@@ -322,6 +322,43 @@ export function SanitizeSliceDomId(rawId: string, fallback = 'slice'): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
+/**
+ * Classifies whether a Company Integration option represents a flat-file import connection.
+ * Evaluates explicit `IntegrationID` and `IntegrationClassName` on the row itself first so a sibling
+ * connector with a driver class never hides a built-in `'Flat File Import'` row, while a non-flat-file
+ * driver class can never spoof flat-file classification by type label alone.
+ */
+export function IsFlatFileIntegrationOption(
+  summary: FlatFileIntegrationOption,
+  allSummaries: readonly FlatFileIntegrationOption[]
+): boolean {
+  const trimmedId = (summary.IntegrationID ?? '').trim();
+  const trimmedClass = (summary.IntegrationClassName ?? '').trim();
+  if (trimmedId.length > 0 && UUIDsEqual(trimmedId, FLAT_FILE_INTEGRATION_ID)) {
+    return true;
+  }
+  if (trimmedClass.length > 0 && trimmedClass.toLowerCase() === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase()) {
+    return true;
+  }
+  if (trimmedClass.length > 0) {
+    return false;
+  }
+  const typeLower = (summary.IntegrationTypeName ?? '').trim().toLowerCase();
+  if (typeLower === 'flat file import') {
+    return true;
+  }
+  if (trimmedId.length > 0 || typeLower.length > 0) {
+    return false;
+  }
+  const hasAnyMetadata = allSummaries.some(
+    s =>
+      Boolean((s.IntegrationID ?? '').trim()) ||
+      Boolean((s.IntegrationClassName ?? '').trim()) ||
+      Boolean((s.IntegrationTypeName ?? '').trim())
+  );
+  return !hasAnyMetadata;
+}
+
 /** Hydrates editable UI slices from a matched saved layout, rebinding sheet names and header casing. */
 export function BuildEditableSlicesFromSavedLayout(
   layout: FlatFileSavedLayout,
@@ -364,7 +401,7 @@ export function BuildEditableSlicesFromSavedLayout(
     };
 
     const { ColumnMappings: columnMappings, AdditionalFieldMappings: additionalFieldMappings } =
-      buildSavedColumnMappings(sheet, savedSlice);
+      buildSavedColumnMappings(sheet, savedSlice, entity);
     const refMappings = (savedSlice.ReferenceMappings ?? []).map(ref => ({
       ...ref,
       SourceParentKeyColumn: rebindCol(ref.SourceParentKeyColumn),
@@ -631,7 +668,8 @@ function resolveSheetForSavedSlice(
 
 function buildSavedColumnMappings(
   sheet: FlatFileParsedSheet | undefined,
-  savedSlice: FlatFileEntitySliceSpec
+  savedSlice: FlatFileEntitySliceSpec,
+  _entity?: FlatFileEntityDescriptor
 ): {
   ColumnMappings: FlatFileEditableColumnMapping[];
   AdditionalFieldMappings: FlatFileFieldMappingEntry[];
@@ -639,17 +677,17 @@ function buildSavedColumnMappings(
   const additionalFieldMappings: FlatFileFieldMappingEntry[] = [];
   const columns = sheet?.Columns ?? [];
 
-  const keyColsExact = new Set(savedSlice.ExternalKeyColumns);
-  const keyColsLower = new Set(savedSlice.ExternalKeyColumns.map(c => c.toLowerCase()));
-  const keyColsNorm = new Set(
-    savedSlice.ExternalKeyColumns.map(c => NormalizeColumnName(c)).filter(n => n.length > 0)
-  );
-  const isKeyHeader = (headerName: string, normalizedHeader: string): boolean =>
-    keyColsExact.has(headerName) ||
-    keyColsLower.has(headerName.toLowerCase()) ||
-    (normalizedHeader.length > 0 && keyColsNorm.has(normalizedHeader));
-
   if (columns.length === 0) {
+    const keyColsExact = new Set(savedSlice.ExternalKeyColumns);
+    const keyColsLower = new Set(savedSlice.ExternalKeyColumns.map(c => c.toLowerCase()));
+    const keyColsNorm = new Set(
+      savedSlice.ExternalKeyColumns.map(c => NormalizeColumnName(c)).filter(n => n.length > 0)
+    );
+    const isKeyHeader = (headerName: string, normalizedHeader: string): boolean =>
+      keyColsExact.has(headerName) ||
+      keyColsLower.has(headerName.toLowerCase()) ||
+      (normalizedHeader.length > 0 && keyColsNorm.has(normalizedHeader));
+
     const savedByKey = new Map<string, FlatFileFieldMappingEntry>();
     for (const fm of savedSlice.FieldMappings) {
       if (fm.SourceColumn.trim().length === 0) {
@@ -681,11 +719,11 @@ function buildSavedColumnMappings(
   }
 
   // Match exact header names first, then case-insensitive exact names, then non-empty normalized names
-  // so sibling headers sharing a normalized key (e.g. 'First-Name' vs 'First_Name') never collide and
-  // punctuation-only headers ('#', NormalizedName === '') never spuriously match.
+  // (storing all indices per normalized name so sibling headers sharing a normalized key never collide
+  // onto the first column, and each ExternalKeyColumns entry resolves to at most one column index).
   const exactIndexByName = new Map<string, number>();
   const lowerIndexByName = new Map<string, number>();
-  const normIndexByName = new Map<string, number>();
+  const normIndicesByName = new Map<string, number[]>();
   for (let i = 0; i < columns.length; i++) {
     const col = columns[i];
     if (!exactIndexByName.has(col.Name)) {
@@ -695,8 +733,25 @@ function buildSavedColumnMappings(
     if (!lowerIndexByName.has(lower)) {
       lowerIndexByName.set(lower, i);
     }
-    if (col.NormalizedName.length > 0 && !normIndexByName.has(col.NormalizedName)) {
-      normIndexByName.set(col.NormalizedName, i);
+    if (col.NormalizedName.length > 0) {
+      const list = normIndicesByName.get(col.NormalizedName) ?? [];
+      list.push(i);
+      normIndicesByName.set(col.NormalizedName, list);
+    }
+  }
+
+  const keyColIndices = new Set<number>();
+  for (const keyCol of savedSlice.ExternalKeyColumns) {
+    const exactIdx = exactIndexByName.get(keyCol) ?? lowerIndexByName.get(keyCol.toLowerCase());
+    if (exactIdx !== undefined) {
+      keyColIndices.add(exactIdx);
+      continue;
+    }
+    const norm = NormalizeColumnName(keyCol);
+    const normIndices = norm.length > 0 ? normIndicesByName.get(norm) : undefined;
+    if (normIndices && normIndices.length > 0) {
+      const unclaimed = normIndices.find(idx => !keyColIndices.has(idx));
+      keyColIndices.add(unclaimed ?? normIndices[0]);
     }
   }
 
@@ -724,16 +779,23 @@ function buildSavedColumnMappings(
 
   for (const fm of unresolvedForNormPass) {
     const norm = NormalizeColumnName(fm.SourceColumn);
-    const normIdx = norm.length > 0 ? normIndexByName.get(norm) : undefined;
-    if (normIdx !== undefined) {
-      if (!matchedByColIndex.has(normIdx)) {
-        matchedByColIndex.set(normIdx, fm);
+    const normIndices = norm.length > 0 ? normIndicesByName.get(norm) : undefined;
+    if (normIndices && normIndices.length > 0) {
+      const unclaimedIdx = normIndices.find(idx => !matchedByColIndex.has(idx));
+      if (unclaimedIdx !== undefined) {
+        matchedByColIndex.set(unclaimedIdx, fm);
       } else {
-        additionalFieldMappings.push({ ...fm, SourceColumn: columns[normIdx].Name });
+        additionalFieldMappings.push({ ...fm, SourceColumn: columns[normIndices[0]].Name });
       }
     } else {
-      // Preserve saved mappings whose source column is absent from this uploaded sheet instead of silently dropping them.
-      additionalFieldMappings.push({ ...fm });
+      // Retain absent-column saved mappings only when they carry a DefaultValue or TransformPipelineJson
+      // (preventing unremovable MISSING_SOURCE_COLUMN warnings or null overwrites on bare absent columns).
+      const hasDefault = fm.DefaultValue !== undefined && fm.DefaultValue !== null;
+      const hasTransform =
+        typeof fm.TransformPipelineJson === 'string' && fm.TransformPipelineJson.trim().length > 0;
+      if (hasDefault || hasTransform) {
+        additionalFieldMappings.push({ ...fm });
+      }
     }
   }
 
@@ -745,7 +807,7 @@ function buildSavedColumnMappings(
         InferredType: col.InferredType,
         SampleValue: col.SampleValues[0] ?? '',
         DestinationField: matched?.DestinationField ?? '',
-        IsExternalKey: isKeyHeader(col.Name, col.NormalizedName),
+        IsExternalKey: keyColIndices.has(idx),
         TransformPipelineJson: matched?.TransformPipelineJson ?? null,
         DefaultValue: matched?.DefaultValue ?? null,
         Confidence: matched ? 1 : undefined,
@@ -795,25 +857,37 @@ function buildSuggestedSlice(
   entityName: string,
   suggestions: readonly FlatFileColumnSuggestion[]
 ): FlatFileEditableSlice {
-  const suggestionByCol = new Map<string, FlatFileColumnSuggestion>();
-  for (const s of suggestions) {
-    const existing = suggestionByCol.get(s.SourceColumn);
-    if (!existing || s.Confidence > existing.Confidence) {
-      suggestionByCol.set(s.SourceColumn, s);
-    }
-  }
-
   const fkFieldNames = new Set(
     (entity?.Fields ?? [])
       .filter(f => Boolean(f.RelatedEntityName))
       .map(f => f.Name.toLowerCase())
   );
 
+  // Deduplicate by both SourceColumn and SuggestedFieldName (highest confidence first) so two columns
+  // are never auto-mapped to the same destination field on a single slice.
+  const colOrderByName = new Map(sheet.Columns.map((col, idx) => [col.Name, idx]));
+  const eligible = suggestions
+    .filter(s => !fkFieldNames.has(s.SuggestedFieldName.toLowerCase()))
+    .sort((a, b) => {
+      if (b.Confidence !== a.Confidence) return b.Confidence - a.Confidence;
+      return (colOrderByName.get(a.SourceColumn) ?? Number.MAX_SAFE_INTEGER) -
+        (colOrderByName.get(b.SourceColumn) ?? Number.MAX_SAFE_INTEGER);
+    });
+
+  const suggestionByCol = new Map<string, FlatFileColumnSuggestion>();
+  const claimedDestFieldsLower = new Set<string>();
+  for (const s of eligible) {
+    const destLower = s.SuggestedFieldName.toLowerCase();
+    if (suggestionByCol.has(s.SourceColumn) || claimedDestFieldsLower.has(destLower)) {
+      continue;
+    }
+    suggestionByCol.set(s.SourceColumn, s);
+    claimedDestFieldsLower.add(destLower);
+  }
+
   const columnMappings: FlatFileEditableColumnMapping[] = sheet.Columns.map(col => {
     const hit = suggestionByCol.get(col.Name);
-    const destField = hit && !fkFieldNames.has(hit.SuggestedFieldName.toLowerCase())
-      ? hit.SuggestedFieldName
-      : '';
+    const destField = hit ? hit.SuggestedFieldName : '';
     return {
       SourceColumn: col.Name,
       InferredType: col.InferredType,
@@ -1098,18 +1172,22 @@ export function MergeAiSuggestionsIntoSlices(
         .filter(f => Boolean(f.RelatedEntityName))
         .map(f => f.Name.toLowerCase())
     );
-    // Avoid proposing destination fields already claimed by manual/saved-layout mappings or AdditionalFieldMappings.
+    // Avoid proposing destination fields already claimed by manual/saved-layout mappings, AdditionalFieldMappings,
+    // untouched existing mappings, or higher-confidence AI suggestions on another column in the same slice.
     const claimedDestFieldsLower = new Set<string>();
     for (const fm of slice.AdditionalFieldMappings ?? []) {
       const destLower = fm.DestinationField.trim().toLowerCase();
       if (destLower.length > 0) claimedDestFieldsLower.add(destLower);
     }
-    for (const cm of slice.ColumnMappings) {
-      if (
-        (cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout') &&
-        cm.DestinationField.trim().length > 0
-      ) {
-        claimedDestFieldsLower.add(cm.DestinationField.trim().toLowerCase());
+    const lockedColIndices = new Set<number>();
+    for (let i = 0; i < slice.ColumnMappings.length; i++) {
+      const cm = slice.ColumnMappings[i];
+      if (cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout' || cm.ManuallyCleared === true) {
+        lockedColIndices.add(i);
+        const destLower = cm.DestinationField.trim().toLowerCase();
+        if (destLower.length > 0) {
+          claimedDestFieldsLower.add(destLower);
+        }
       }
     }
     const byCol = new Map<string, FlatFileColumnSuggestion>();
@@ -1122,11 +1200,35 @@ export function MergeAiSuggestionsIntoSlices(
         byCol.set(colKey, s);
       }
     }
-    const updatedCols = slice.ColumnMappings.map(col => {
-      if (col.BadgeKind === 'manual' || col.BadgeKind === 'saved-layout' || col.ManuallyCleared === true) {
-        return col;
-      }
+    // Unlocked columns that have no replacement suggestion keep their existing mapping; reserve those fields too.
+    const eligibleCandidates: Array<{ Index: number; Hit: FlatFileColumnSuggestion }> = [];
+    for (let i = 0; i < slice.ColumnMappings.length; i++) {
+      if (lockedColIndices.has(i)) continue;
+      const col = slice.ColumnMappings[i];
       const hit = byCol.get(col.SourceColumn.toLowerCase());
+      if (hit) {
+        eligibleCandidates.push({ Index: i, Hit: hit });
+      } else {
+        const existingDest = col.DestinationField.trim().toLowerCase();
+        if (existingDest.length > 0) {
+          claimedDestFieldsLower.add(existingDest);
+        }
+      }
+    }
+    eligibleCandidates.sort((a, b) =>
+      b.Hit.Confidence !== a.Hit.Confidence ? b.Hit.Confidence - a.Hit.Confidence : a.Index - b.Index
+    );
+    const assignedByIndex = new Map<number, FlatFileColumnSuggestion>();
+    for (const candidate of eligibleCandidates) {
+      const destLower = candidate.Hit.SuggestedFieldName.toLowerCase();
+      if (claimedDestFieldsLower.has(destLower)) {
+        continue;
+      }
+      claimedDestFieldsLower.add(destLower);
+      assignedByIndex.set(candidate.Index, candidate.Hit);
+    }
+    const updatedCols = slice.ColumnMappings.map((col, idx) => {
+      const hit = assignedByIndex.get(idx);
       if (!hit) {
         return col;
       }

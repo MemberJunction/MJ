@@ -446,6 +446,78 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     expect(scopedCustomRuns.map(r => r.RunID)).toEqual(['RUN-SCOPED-CUSTOM']);
     expect(scopedCustomRuns[0]?.CanRetry).toBe(true);
 
+    // Pass 12: shared classifier rejects spoofed non-flat-file DriverClassName AND LoadRecentRunsCallback drains overlapping LoadIntegrationsCallback chains
+    const OVERLAP_UUID_1 = 'f1111111-1111-4111-8111-111111111111';
+    const OVERLAP_UUID_2 = 'f2222222-2222-4222-8222-222222222222';
+    const SPOOF_UUID = 'f3333333-3333-4333-8333-333333333333';
+    let resolveLoad1!: (rows: FakeCompanyIntegrationRow[]) => void;
+    let resolveLoad2!: (rows: FakeCompanyIntegrationRow[]) => void;
+    dataService.LoadCompanyIntegrations
+      .mockImplementationOnce(() => new Promise<FakeCompanyIntegrationRow[]>(res => { resolveLoad1 = res; }))
+      .mockImplementationOnce(() => new Promise<FakeCompanyIntegrationRow[]>(res => { resolveLoad2 = res; }));
+    dataService.LoadRecentRuns.mockResolvedValueOnce([
+      {
+        RunID: 'RUN-OVERLAP-2',
+        CompanyIntegrationID: OVERLAP_UUID_2,
+        IntegrationType: 'Custom Label 2',
+        IntegrationName: 'Custom 2',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:30:00Z',
+        RelativeTime: '30m ago',
+        TotalRecords: 3,
+        RunByUser: 'Alex Rivera',
+      },
+      {
+        RunID: 'RUN-SPOOF-DENIED',
+        CompanyIntegrationID: SPOOF_UUID,
+        IntegrationType: 'Flat File Import',
+        IntegrationName: 'Spoofed',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:31:00Z',
+        RelativeTime: '29m ago',
+        TotalRecords: 3,
+        RunByUser: 'Alex Rivera',
+      },
+    ]);
+    const p1 = host.LoadIntegrationsCallback(false);
+    const p2 = host.LoadIntegrationsCallback(true);
+    const overlapRunsPromise = host.LoadRecentRunsCallback(20, null);
+    resolveLoad1([
+      { ID: OVERLAP_UUID_1, Name: 'Old 1', Integration: 'Custom Label 1', DriverClassName: 'FlatFileIntegrationConnector', IsActive: true, Configuration: null },
+    ]);
+    await p1;
+    // Load 2 is still in flight; LoadRecentRuns must NOT have fired yet with stale data
+    resolveLoad2([
+      { ID: OVERLAP_UUID_2, Name: 'Custom 2', Integration: 'Custom Label 2', DriverClassName: 'FlatFileIntegrationConnector', IsActive: true, Configuration: null },
+      { ID: SPOOF_UUID, Name: 'Spoofed', Integration: 'Flat File Import', DriverClassName: 'SalesforceConnector', IsActive: true, Configuration: null },
+    ]);
+    await p2;
+    const overlapRuns = await overlapRunsPromise;
+    expect(dataService.LoadRecentRuns).toHaveBeenLastCalledWith(20, expect.anything(), null, null, [OVERLAP_UUID_2]);
+    expect(overlapRuns.map(r => r.RunID)).toEqual(['RUN-OVERLAP-2']);
+    expect(overlapRuns[0]?.CanRetry).toBe(true);
+
+    // Scoped query against the spoofed non-flat-file connection returns the row with CanRetry=false
+    dataService.LoadRecentRuns.mockResolvedValueOnce([
+      {
+        RunID: 'RUN-SPOOF-DENIED',
+        CompanyIntegrationID: SPOOF_UUID,
+        IntegrationType: 'Flat File Import',
+        IntegrationName: 'Spoofed',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:31:00Z',
+        RelativeTime: '29m ago',
+        TotalRecords: 3,
+        RunByUser: 'Alex Rivera',
+      },
+    ]);
+    const spoofScopedRuns = await host.LoadRecentRunsCallback(20, SPOOF_UUID);
+    expect(spoofScopedRuns.map(r => r.RunID)).toEqual(['RUN-SPOOF-DENIED']);
+    expect(spoofScopedRuns[0]?.CanRetry).toBe(false);
+
     const registeredTools = navigation.SetAgentClientTools.mock.calls.at(-1)?.[1] as Array<{
       Name: string;
       Handler: (p: Record<string, unknown>) => Promise<{ Success: boolean }>;

@@ -303,12 +303,17 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         return ParseFlatFileSourcesFromConfig(companyIntegration.Configuration);
     }
 
+    /** Maximum age in milliseconds for cached parsed sheets on a connector instance so updated storage files are re-read. */
+    private static readonly sheetCacheTtlMs = 30_000;
+
     private cachedSheetsKey: string | null = null;
     private cachedSheets: ResolvedFlatFileSheet[] | null = null;
+    private cachedSheetsAt = 0;
 
     private invalidateSheetCache(): void {
         this.cachedSheetsKey = null;
         this.cachedSheets = null;
+        this.cachedSheetsAt = 0;
     }
 
     private async loadAllSheets(
@@ -323,7 +328,12 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
                 ? `mem:v${this.inMemoryVersion}:${this.inMemorySources.length}`
                 : companyIntegration.Configuration ?? '';
         const cacheKey = `${userScope}::${companyIntegration.ID ?? ''}::${sourceScope}`;
-        if (!bypassCache && this.cachedSheets && this.cachedSheetsKey === cacheKey) {
+        if (
+            !bypassCache &&
+            this.cachedSheets &&
+            this.cachedSheetsKey === cacheKey &&
+            Date.now() - this.cachedSheetsAt < FlatFileIntegrationConnector.sheetCacheTtlMs
+        ) {
             return this.cachedSheets;
         }
         const parsedPairs: Array<{ Descriptor: FlatFileSourceDescriptor; Sheets: FlatFileParsedSheet[] }> = [];
@@ -355,6 +365,7 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         }
         this.cachedSheetsKey = cacheKey;
         this.cachedSheets = resolved;
+        this.cachedSheetsAt = Date.now();
         return resolved;
     }
 

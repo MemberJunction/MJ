@@ -1458,26 +1458,36 @@ function stripXmlCommentsAndCdata(xml: string): string {
     while (cursor < xml.length) {
         const commentStart = xml.indexOf('<!--', cursor);
         const cdataStart = xml.indexOf('<![CDATA[', cursor);
+        const piStart = xml.indexOf('<?', cursor);
         const nextComment = commentStart >= 0 ? commentStart : Number.POSITIVE_INFINITY;
         const nextCdata = cdataStart >= 0 ? cdataStart : Number.POSITIVE_INFINITY;
-        if (!Number.isFinite(nextComment) && !Number.isFinite(nextCdata)) {
+        const nextPi = piStart >= 0 ? piStart : Number.POSITIVE_INFINITY;
+        const earliest = Math.min(nextComment, nextCdata, nextPi);
+        if (!Number.isFinite(earliest)) {
             out += xml.slice(cursor);
             break;
         }
-        if (nextComment <= nextCdata) {
+        if (earliest === nextComment) {
             out += xml.slice(cursor, commentStart);
             const commentEnd = xml.indexOf('-->', commentStart + 4);
             if (commentEnd < 0) {
                 break;
             }
             cursor = commentEnd + 3;
-        } else {
+        } else if (earliest === nextCdata) {
             out += xml.slice(cursor, cdataStart);
             const cdataEnd = xml.indexOf(']]>', cdataStart + 9);
             if (cdataEnd < 0) {
                 break;
             }
             cursor = cdataEnd + 3;
+        } else {
+            out += xml.slice(cursor, piStart);
+            const piEnd = xml.indexOf('?>', piStart + 2);
+            if (piEnd < 0) {
+                break;
+            }
+            cursor = piEnd + 2;
         }
     }
     return out;

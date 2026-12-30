@@ -26,7 +26,7 @@
           ValueField="ID"
           [ValuePrimitive]="true"
           DefaultItem="Preview only (no write)"
-          [Disabled]="IsImporting"
+          [Disabled]="IsImporting || IsLoading"
           [ngModel]="SelectedIntegrationID"
           (ngModelChange)="SelectIntegration($event)">
         </mj-dropdown>
@@ -43,10 +43,11 @@
           variant="flat"
           size="sm"
           class="stepper-item"
+          [id]="InstanceIdPrefix + 'step-tab-' + stepDef.Step"
           [class.stepper-item--active]="CurrentStep === stepDef.Step"
           [class.stepper-item--done]="CurrentStep > stepDef.Step && IsStepReachable(stepDef.Step)"
           [attr.aria-selected]="CurrentStep === stepDef.Step"
-          [attr.aria-controls]="CurrentStep === stepDef.Step ? InstanceIdPrefix + 'step-panel-' + stepDef.Step : null"
+          [attr.aria-controls]="!IsLoading && CurrentStep === stepDef.Step ? InstanceIdPrefix + 'step-panel-' + stepDef.Step : null"
           [attr.data-step]="stepDef.Step"
           [disabled]="IsImporting || !IsStepReachable(stepDef.Step)"
           (click)="GoToStep(stepDef.Step)">
@@ -97,7 +98,7 @@
              STEP 1: Upload & Inspect Files
              ================================================================ -->
         @if (CurrentStep === 1) {
-          <section [id]="InstanceIdPrefix + 'step-panel-1'" role="tabpanel" class="c" data-section="step-upload">
+          <section [id]="InstanceIdPrefix + 'step-panel-1'" role="tabpanel" [attr.aria-labelledby]="InstanceIdPrefix + 'step-tab-1'" class="c" data-section="step-upload">
             <div
               class="dropzone"
               [class.dropzone--active]="IsDragOver"
@@ -225,7 +226,7 @@
              STEP 2: Review & Map Columns
              ================================================================ -->
         @if (CurrentStep === 2) {
-          <section [id]="InstanceIdPrefix + 'step-panel-2'" role="tabpanel" class="c" data-section="step-mapping">
+          <section [id]="InstanceIdPrefix + 'step-panel-2'" role="tabpanel" [attr.aria-labelledby]="InstanceIdPrefix + 'step-tab-2'" class="c" data-section="step-mapping">
             <div class="box re">
               <div class="c4 gr">
                 <label class="lbl" [attr.for]="InstanceIdPrefix + 'layout-name'">Import Layout Name</label>
@@ -586,7 +587,7 @@
              STEP 3: Pre-Flight Validation (Dry Run)
              ================================================================ -->
         @if (CurrentStep === 3) {
-          <section [id]="InstanceIdPrefix + 'step-panel-3'" role="tabpanel" class="c" data-section="step-preflight">
+          <section [id]="InstanceIdPrefix + 'step-panel-3'" role="tabpanel" [attr.aria-labelledby]="InstanceIdPrefix + 'step-tab-3'" class="c" data-section="step-preflight">
             @if (DryRunReport) {
               <div class="g3">
                 <div class="kpi-card">
@@ -807,7 +808,7 @@
              STEP 4: Import Outcome & Past Imports History
              ================================================================ -->
         @if (CurrentStep === 4) {
-          <section [id]="InstanceIdPrefix + 'step-panel-4'" role="tabpanel" class="c" data-section="step-results">
+          <section [id]="InstanceIdPrefix + 'step-panel-4'" role="tabpanel" [attr.aria-labelledby]="InstanceIdPrefix + 'step-tab-4'" class="c" data-section="step-results">
             @if (LastImportResult) {
               <div class="c" data-section="import-outcome">
                 <mj-alert

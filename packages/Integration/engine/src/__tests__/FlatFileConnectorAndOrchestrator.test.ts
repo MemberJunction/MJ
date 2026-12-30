@@ -3550,7 +3550,7 @@ describe('FlatFileImportOrchestrator', () => {
             ContextUser: makeTestUser(),
         });
         expect(resPipe.Success).toBe(true);
-        expect(upsertedMapIds[1]).toBe('OrgCode|A|B||ItemCode|1');
+        expect(upsertedMapIds[1]).toBe('ffck:["A|B","1"]');
 
         // 6. FlatFileEntityMapSync persists deterministic non-empty FlatFileSliceID and reclaims legacy empty-SliceID maps
         const savedEntityMapConfigs: string[] = [];
@@ -3652,5 +3652,507 @@ describe('FlatFileImportOrchestrator', () => {
         storageBody = 'ID,Name\n1,Old\n2,New\n';
         const secondObjs = await connector.DiscoverObjects(ci, makeTestUser());
         expect(secondObjs[0].Description).toContain('2 row(s)');
+    });
+
+    it('covers Pass 12 engine fixes: fail-closed fencing tombstones, trimmed explicit entities, omitted write-target & zero-entity preview RBAC, lossless composite PKs, sibling-safe EntityMap sync, ReleaseLocalResources on FinishRun error, malformed batch results, and sheet cache TTL', async () => {
+        // 1. CreateMJFlatFileRunLogger fail-closed fencing & lost-run tombstone retention
+        let runRowState = {
+            ID: 'RUN-TOMB-1',
+            CompanyIntegrationID: 'CI-TOMB',
+            Status: 'In Progress',
+            OwnerToken: null as string | null,
+            HeartbeatAt: null as Date | null,
+            LeaseExpiresAt: null as Date | null,
+            CancelRequestedAt: null as Date | null,
+            EndedAt: null as Date | null,
+            TotalRecords: 0,
+            Comments: '',
+            ErrorLog: null as string | null,
+            RunByUserID: '',
+            StartedAt: null as Date | null,
+            ConfigData: '',
+        };
+        let finishSaves = 0;
+        const tombProvider = {
+            Entities: [],
+            GetEntityObject: async () => ({
+                get ID() { return runRowState.ID; },
+                set ID(v: string) { runRowState.ID = v; },
+                get CompanyIntegrationID() { return runRowState.CompanyIntegrationID; },
+                set CompanyIntegrationID(v: string) { runRowState.CompanyIntegrationID = v; },
+                get Status() { return runRowState.Status; },
+                set Status(v: string) { runRowState.Status = v; },
+                get OwnerToken() { return runRowState.OwnerToken; },
+                set OwnerToken(v: string | null) { runRowState.OwnerToken = v; },
+                get HeartbeatAt() { return runRowState.HeartbeatAt; },
+                set HeartbeatAt(v: Date | null) { runRowState.HeartbeatAt = v; },
+                get LeaseExpiresAt() { return runRowState.LeaseExpiresAt; },
+                set LeaseExpiresAt(v: Date | null) { runRowState.LeaseExpiresAt = v; },
+                get CancelRequestedAt() { return runRowState.CancelRequestedAt; },
+                get EndedAt() { return runRowState.EndedAt; },
+                set EndedAt(v: Date | null) { runRowState.EndedAt = v; },
+                get TotalRecords() { return runRowState.TotalRecords; },
+                set TotalRecords(v: number) { runRowState.TotalRecords = v; },
+                get Comments() { return runRowState.Comments; },
+                set Comments(v: string) { runRowState.Comments = v; },
+                get ErrorLog() { return runRowState.ErrorLog; },
+                set ErrorLog(v: string | null) { runRowState.ErrorLog = v; },
+                get RunByUserID() { return runRowState.RunByUserID; },
+                set RunByUserID(v: string) { runRowState.RunByUserID = v; },
+                get StartedAt() { return runRowState.StartedAt; },
+                set StartedAt(v: Date | null) { runRowState.StartedAt = v; },
+                get ConfigData() { return runRowState.ConfigData; },
+                set ConfigData(v: string) { runRowState.ConfigData = v; },
+                Load: async () => true,
+                Save: async () => {
+                    if (runRowState.Status !== 'In Progress') {
+                        finishSaves++;
+                    }
+                    return true;
+                },
+            }),
+        } as unknown as IMetadataProvider;
+
+        const runLogger = CreateMJFlatFileRunLogger(tombProvider);
+        const startedRunId = await runLogger.StartRun(
+            { CompanyIntegrationID: 'CI-TOMB', LayoutName: 'L', TotalPlannedRecords: 1 },
+            makeTestUser()
+        );
+        // Simulate Worker B reclaiming the still-'In Progress' run with a new OwnerToken
+        runRowState.OwnerToken = '99999999-9999-4999-8999-999999999999';
+        const renewAfterReclaim = await runLogger.RenewLease?.(startedRunId, makeTestUser());
+        expect(renewAfterReclaim?.OwnershipLost).toBe(true);
+        // Tombstone must remain sticky across repeated abort checks and block FinishRun from clobbering Worker B
+        expect(runLogger.HasLocalAbortSignal?.(startedRunId).OwnershipLost).toBe(true);
+        expect(runLogger.HasLocalAbortSignal?.(startedRunId).OwnershipLost).toBe(true);
+        expect((await runLogger.CheckOwnership?.(startedRunId, makeTestUser()))?.Owned).toBe(false);
+        await runLogger.FinishRun(
+            { RunID: startedRunId, Status: 'Failed', TotalRecords: 0, Comments: 'should skip', ErrorLog: null },
+            makeTestUser()
+        );
+        expect(finishSaves).toBe(0);
+        expect(runRowState.Status).toBe('In Progress');
+        expect(runRowState.OwnerToken).toBe('99999999-9999-4999-8999-999999999999');
+
+        // 2. Whitespace-padded request.Entities[i].Name trims cleanly during ExecuteImport
+        const hTrim = createInMemoryHarness();
+        const trimmedEntities = createCommerceEntities().map(e => ({ ...e, Name: ` ${e.Name} ` }));
+        const trimOrch = new FlatFileImportOrchestrator({
+            RecordWriter: hTrim.MakeWriter(),
+            RecordMapStore: hTrim.RecordMapStore,
+            LayoutStore: hTrim.LayoutStore,
+        });
+        const trimRes = await trimOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-TRIM-ENT',
+            Files: [{ FileName: 'cust.csv', ContentText: 'FirstName,Email\nAda,ada@example.com\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-trim',
+                Name: 'Trim Entity',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'cust.csv',
+                    SourceSheetName: 'cust',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: trimmedEntities,
+            ContextUser: makeTestUser(),
+        });
+        expect(trimRes.Success).toBe(true);
+        expect(trimRes.RecordsCreated).toBe(1);
+
+        // 3. RBAC: explicit Entities omitting a denied write-target still throws Access denied,
+        //    AND PreviewImport skips recordMapStore.LoadByEntity when all entities are permission-filtered to 0
+        const deniedAllMeta = {
+            Entities: [
+                {
+                    ID: '11111111-1111-4111-8111-111111111111',
+                    Name: 'Customers',
+                    Fields: [{ Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: true }],
+                    GetUserPermisions: () => ({ CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false }),
+                },
+                {
+                    ID: '22222222-2222-4222-8222-222222222222',
+                    Name: 'Orders',
+                    Fields: [{ Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: true }],
+                    GetUserPermisions: () => ({ CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false }),
+                },
+            ],
+        } as unknown as IMetadataProvider;
+        const loadSpyZero = vi.fn(async () => new Map<string, FlatFileExistingRecordMapEntry>());
+        const zeroPermOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: deniedAllMeta,
+            RecordWriter: async () => ({ Success: true, Action: 'Create', MJRecordID: 'MJ-1' }),
+            RecordMapStore: { LoadByEntity: loadSpyZero, Upsert: async () => undefined },
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: async () => undefined },
+        });
+        const orderOnlySpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-zero',
+            Name: 'Zero Perm',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-o',
+                SourceFileName: 'orders.csv',
+                SourceSheetName: 'orders',
+                TargetEntityName: 'Orders',
+                ExternalKeyColumns: ['OrderNum'],
+                FieldMappings: [{ SourceColumn: 'OrderDate', DestinationField: 'OrderDate' }],
+                ReferenceMappings: [{
+                    DestinationField: 'CustomerID',
+                    ParentEntityName: 'Customers',
+                    SourceParentKeyColumn: 'CustEmail',
+                    IsRequired: true,
+                }],
+            }],
+        };
+        // Explicit Entities contains only an unrelated entity, omitting denied write target 'Orders'
+        const unrelatedDesc: FlatFileEntityDescriptor = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Name: 'Unrelated',
+            Fields: [{ Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true }],
+        };
+        await expect(
+            zeroPermOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-RBAC-OMIT',
+                Files: [{ FileName: 'orders.csv', ContentText: 'OrderNum,CustEmail,OrderDate\nO1,a@x.com,2026-01-01\n' }],
+                MappingSpec: orderOnlySpec,
+                Entities: [unrelatedDesc],
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/Access denied/i);
+
+        await zeroPermOrch.PreviewImport({
+            CompanyIntegrationID: 'CI-RBAC-ZERO',
+            Files: [{ FileName: 'orders.csv', ContentText: 'OrderNum,CustEmail,OrderDate\nO1,a@x.com,2026-01-01\n' }],
+            MappingSpec: orderOnlySpec,
+            ContextUser: makeTestUser(),
+        });
+        expect(loadSpyZero).not.toHaveBeenCalled();
+
+        // 4. Composite PK lossless round-trip for trailing/leading/double pipes AND rejection of partial composite key
+        const loadedCompositeKeys: Array<Array<{ FieldName: string; Value: unknown }>> = [];
+        const savedCompositeIds: string[] = [];
+        const pipePairs = [
+            { FieldName: 'OrgCode', Value: 'a|' },
+            { FieldName: 'ItemCode', Value: '|b||c' },
+        ];
+        const compProvider2 = {
+            Entities: [{
+                ID: '33333333-3333-4333-8333-333333333333',
+                Name: 'CompositeItems',
+                Fields: [
+                    { Name: 'OrgCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                    { Name: 'ItemCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                    { Name: 'Label', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false },
+                ],
+                PrimaryKeys: [{ Name: 'OrgCode' }, { Name: 'ItemCode' }],
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false }),
+            }],
+            GetEntityObject: async () => ({
+                EntityInfo: {
+                    Name: 'CompositeItems',
+                    Fields: [
+                        { Name: 'OrgCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                        { Name: 'ItemCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                        { Name: 'Label', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false },
+                    ],
+                    PrimaryKeys: [{ Name: 'OrgCode' }, { Name: 'ItemCode' }],
+                },
+                Dirty: true,
+                GetFieldByName: () => null,
+                NewRecord: () => undefined,
+                InnerLoad: async (ck: CompositeKey) => {
+                    loadedCompositeKeys.push(ck.KeyValuePairs.map(kv => ({ FieldName: kv.FieldName, Value: kv.Value })));
+                    return true;
+                },
+                SetMany: () => undefined,
+                Save: async () => true,
+                PrimaryKey: { KeyValuePairs: pipePairs } as unknown as CompositeKey,
+            } as unknown as BaseEntity),
+        } as unknown as IMetadataProvider;
+        let existingMapForComp = new Map<string, FlatFileExistingRecordMapEntry>();
+        const compOrch2 = new FlatFileImportOrchestrator({
+            MetadataProvider: compProvider2,
+            RecordMapStore: {
+                LoadByEntity: async () => new Map(existingMapForComp),
+                Upsert: async entry => {
+                    savedCompositeIds.push(entry.EntityRecordID);
+                    existingMapForComp.set(entry.ExternalSystemRecordID.toLowerCase(), {
+                        EntityRecordID: entry.EntityRecordID,
+                        ExternalSystemRecordID: entry.ExternalSystemRecordID,
+                    });
+                },
+            },
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: async () => undefined },
+        });
+        const compDesc2: FlatFileEntityDescriptor = {
+            ID: '33333333-3333-4333-8333-333333333333',
+            Name: 'CompositeItems',
+            Fields: [
+                { Name: 'OrgCode', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: true },
+                { Name: 'ItemCode', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: true },
+                { Name: 'Label', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const compSpec2: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-comp2',
+            Name: 'Comp 2',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-comp2',
+                SourceFileName: 'comp.csv',
+                SourceSheetName: 'comp',
+                TargetEntityName: 'CompositeItems',
+                ExternalKeyColumns: ['Key'],
+                FieldMappings: [
+                    { SourceColumn: 'OrgCode', DestinationField: 'OrgCode' },
+                    { SourceColumn: 'ItemCode', DestinationField: 'ItemCode' },
+                    { SourceColumn: 'Label', DestinationField: 'Label' },
+                ],
+            }],
+        };
+        const createPipeRes = await compOrch2.ExecuteImport({
+            CompanyIntegrationID: 'CI-COMP2',
+            Files: [{ FileName: 'comp.csv', ContentText: 'Key,OrgCode,ItemCode,Label\nk1,a|,|b||c,First\n' }],
+            MappingSpec: compSpec2,
+            Entities: [compDesc2],
+            ContextUser: makeTestUser(),
+        });
+        expect(createPipeRes.Success).toBe(true);
+        expect(savedCompositeIds[0]).toBe('ffck:["a|","|b||c"]');
+
+        const updatePipeRes = await compOrch2.ExecuteImport({
+            CompanyIntegrationID: 'CI-COMP2',
+            Files: [{ FileName: 'comp.csv', ContentText: 'Key,OrgCode,ItemCode,Label\nk1,a|,|b||c,Updated\n' }],
+            MappingSpec: compSpec2,
+            Entities: [compDesc2],
+            ContextUser: makeTestUser(),
+        });
+        expect(updatePipeRes.Success).toBe(true);
+        expect(loadedCompositeKeys[0]).toEqual(pipePairs);
+
+        // Partial 1-part ID must fail closed instead of binding only 1 PK column to InnerLoad
+        existingMapForComp = new Map([['k1', { EntityRecordID: 'PARTIAL_ONLY', ExternalSystemRecordID: 'k1' }]]);
+        const partialRes = await compOrch2.ExecuteImport({
+            CompanyIntegrationID: 'CI-COMP2',
+            Files: [{ FileName: 'comp.csv', ContentText: 'Key,OrgCode,ItemCode,Label\nk1,a|,|b||c,Bad\n' }],
+            MappingSpec: compSpec2,
+            Entities: [compDesc2],
+            ContextUser: makeTestUser(),
+        });
+        expect(partialRes.Success).toBe(false);
+        expect(partialRes.RecordsErrored).toBe(1);
+        expect(loadedCompositeKeys).toHaveLength(1);
+
+        // 5. FlatFileEntityMapSync does not steal a sibling active slice's EntityMap via fallback name matching
+        const siblingMap = {
+            ID: 'EM-SIB-2',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'data.csv::data::slice-2',
+            Status: 'Active',
+            SyncEnabled: false,
+            Configuration: JSON.stringify({
+                ManagedBy: 'FlatFileImportWizard',
+                FlatFileSliceID: 'slice-2',
+                LayoutID: 'layout-sib',
+                LayoutFingerprintHash: 'fp-sib',
+            }),
+            Save: vi.fn(async () => true),
+        };
+        const createdSibMaps: Array<{ ExternalObjectName: string; Configuration: string }> = [];
+        const sibSyncMd = {
+            Entities: [{
+                ID: '11111111-1111-4111-8111-111111111111',
+                Name: 'Customers',
+                Fields: [{ Name: 'FirstName', Type: 'nvarchar' }],
+            }],
+            GetEntityObject: async (name: string) => {
+                if (name === 'MJ: Company Integration Entity Maps') {
+                    const obj = {
+                        ID: `EM-NEW-${createdSibMaps.length + 1}`,
+                        EntityID: '',
+                        CompanyIntegrationID: '',
+                        ExternalObjectName: '',
+                        ExternalObjectLabel: '',
+                        SyncDirection: '',
+                        ConflictResolution: '',
+                        DeleteBehavior: '',
+                        SyncEnabled: false,
+                        Priority: 0,
+                        Status: '',
+                        Configuration: '',
+                        Save: async () => {
+                            createdSibMaps.push({
+                                ExternalObjectName: obj.ExternalObjectName,
+                                Configuration: obj.Configuration,
+                            });
+                            return true;
+                        },
+                    };
+                    return obj;
+                }
+                return { Save: async () => true };
+            },
+        } as unknown as IMetadataProvider;
+        const sibSyncRv = {
+            RunView: async (params: { EntityName: string }) =>
+                params.EntityName === 'MJ: Company Integration Entity Maps'
+                    ? { Success: true, Results: [siblingMap] }
+                    : { Success: true, Results: [] },
+        };
+        await SyncFlatFileLayoutToEntityMaps(
+            'CI-SIB',
+            {
+                LayoutID: 'layout-sib',
+                Name: 'Sibling Sync',
+                FingerprintHash: 'fp-sib',
+                NormalizedHeaders: ['firstname'],
+                UpdatedAt: '2026-01-01T00:00:00Z',
+                UsageCount: 1,
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-sib',
+                    Name: 'Sibling Sync',
+                    RejectOnValidationError: true,
+                    EntitySlices: [
+                        {
+                            SliceID: '   ',
+                            SourceFileName: 'data.csv',
+                            SourceSheetName: 'data',
+                            TargetEntityName: 'Customers',
+                            ExternalKeyColumns: ['FirstName'],
+                            FieldMappings: [{ SourceColumn: 'FirstName', DestinationField: 'FirstName' }],
+                        },
+                        {
+                            SliceID: 'slice-2',
+                            SourceFileName: 'data.csv',
+                            SourceSheetName: 'data',
+                            TargetEntityName: 'Customers',
+                            ExternalKeyColumns: ['FirstName'],
+                            FieldMappings: [{ SourceColumn: 'FirstName', DestinationField: 'FirstName' }],
+                        },
+                    ],
+                },
+            },
+            makeTestUser(),
+            sibSyncMd,
+            sibSyncRv as unknown as Parameters<typeof SyncFlatFileLayoutToEntityMaps>[4]
+        );
+        // Slice 1 ('slice-1') must create its own map rather than stealing siblingMap ('slice-2')
+        expect(createdSibMaps).toHaveLength(1);
+        expect(JSON.parse(createdSibMaps[0].Configuration)['FlatFileSliceID']).toBe('slice-1');
+        expect(JSON.parse(siblingMap.Configuration)['FlatFileSliceID']).toBe('slice-2');
+
+        // 6. ReleaseLocalResources is invoked even when FinishRun throws
+        const releasedRunIds: string[] = [];
+        const finishThrowOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async () => ({ Success: true, Action: 'Create', MJRecordID: 'MJ-1' }),
+            RecordMapStore: createInMemoryHarness().RecordMapStore,
+            RunLogger: {
+                StartRun: async () => 'RUN-FIN-THROW',
+                LogRecordDetail: async () => undefined,
+                FinishRun: async () => {
+                    throw new Error('finish boom');
+                },
+                ReleaseLocalResources: id => {
+                    releasedRunIds.push(id);
+                },
+            },
+        });
+        const finishThrowRes = await finishThrowOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FIN-THROW',
+            Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nA,a@x.com\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-ft',
+                Name: 'Finish Throw',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(finishThrowRes.Success).toBe(true);
+        expect(releasedRunIds).toEqual(['RUN-FIN-THROW']);
+
+        // 7. Malformed BatchRecordWriter Results never throw TypeError or cross-wire unkeyed rows
+        const badBatchOrch = new FlatFileImportOrchestrator({
+            BatchRecordWriter: async () => ({ Results: undefined } as unknown as { Results: [] }),
+            RecordMapStore: createInMemoryHarness().RecordMapStore,
+        });
+        const badBatchRes = await badBatchOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-BAD-BATCH',
+            Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nA,a@x.com\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-bb',
+                Name: 'Bad Batch',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(badBatchRes.Success).toBe(false);
+        expect(badBatchRes.RecordsErrored).toBe(1);
+
+        // 8. FlatFileIntegrationConnector sheet cache expires after TTL on DiscoverFields
+        let fetchCount = 0;
+        let ttlBody = 'ID,Name\n1,A\n';
+        const ttlConnector = new FlatFileIntegrationConnector(async () => {
+            fetchCount++;
+            return { ContentText: ttlBody };
+        });
+        const ttlCi = makeCompanyIntegration(
+            JSON.stringify({ flatFileSources: [{ FileName: 'ttl.csv', StoragePath: 'imports/ttl.csv' }] })
+        );
+        const nowSpy = vi.spyOn(Date, 'now');
+        try {
+            nowSpy.mockReturnValue(1_000_000);
+            const f1 = await ttlConnector.DiscoverFields(ttlCi, 'ttl', makeTestUser());
+            expect(f1.map(f => f.Name)).toEqual(['ID', 'Name']);
+            expect(fetchCount).toBe(1);
+
+            nowSpy.mockReturnValue(1_010_000); // within 30s TTL -> cached
+            await ttlConnector.DiscoverFields(ttlCi, 'ttl', makeTestUser());
+            expect(fetchCount).toBe(1);
+
+            ttlBody = 'ID,Name,Tier\n1,A,Gold\n';
+            nowSpy.mockReturnValue(1_031_000); // past 30s TTL -> refreshes
+            const f2 = await ttlConnector.DiscoverFields(ttlCi, 'ttl', makeTestUser());
+            expect(f2.map(f => f.Name)).toEqual(['ID', 'Name', 'Tier']);
+            expect(fetchCount).toBe(2);
+        } finally {
+            nowSpy.mockRestore();
+        }
     });
 });

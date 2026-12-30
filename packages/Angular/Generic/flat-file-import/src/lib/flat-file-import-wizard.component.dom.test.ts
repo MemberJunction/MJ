@@ -28,6 +28,7 @@ import { FlatFileImportWizardWidgetComponent } from './flat-file-import-wizard.c
 import {
   BuildActionFilesPayload,
   BuildEditableSlicesFromSavedLayout,
+  BuildEditableSlicesFromSuggestions,
   BuildMappingSpecFromEditableSlices,
   BuildSheetKey,
   FLAT_FILE_SAVED_LAYOUTS_KEY,
@@ -2095,7 +2096,8 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
               { SourceColumn: 'First-Name', DestinationField: 'FirstName' },
               { SourceColumn: 'First_Name', DestinationField: 'MiddleName' },
               { SourceColumn: 'First-Name', DestinationField: 'ExtraNote' }, // fan-out from First-Name
-              { SourceColumn: 'MissingLegacyCol', DestinationField: 'IsaParentWritable' }, // unmatched header preserved
+              { SourceColumn: 'MissingLegacyCol', DestinationField: 'IsaParentWritable', DefaultValue: 'fallback' }, // unmatched header with default preserved
+              { SourceColumn: 'DroppedBareLegacyCol', DestinationField: 'ExtraNote' }, // bare absent column dropped (Pass 12)
               { SourceColumn: '', DestinationField: 'ComputedVirtual', DefaultValue: 'const' }, // synthetic
             ],
           },
@@ -2106,9 +2108,12 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     expect(hydrated).toHaveLength(1);
     const colBySrc = new Map(hydrated[0].ColumnMappings.map(c => [c.SourceColumn, c]));
     expect(colBySrc.get('First-Name')?.DestinationField).toBe('FirstName');
+    expect(colBySrc.get('First-Name')?.IsExternalKey).toBe(true);
     expect(colBySrc.get('First_Name')?.DestinationField).toBe('MiddleName');
+    expect(colBySrc.get('First_Name')?.IsExternalKey).toBe(false);
     expect(colBySrc.get('#')?.DestinationField).toBe('');
     expect(hydrated[0].AdditionalFieldMappings?.some(m => m.SourceColumn === 'MissingLegacyCol')).toBe(true);
+    expect(hydrated[0].AdditionalFieldMappings?.some(m => m.SourceColumn === 'DroppedBareLegacyCol')).toBe(false);
 
     // 3. MergeAiSuggestionsIntoSlices respects AdditionalFieldMappings as customization and skips claimed destinations
     const mergedAi = MergeAiSuggestionsIntoSlices(
@@ -2170,5 +2175,200 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     const blocked = await instance.RunImport();
     expect(blocked).toBeNull();
     instance.IsLoading = false;
+  });
+
+  it('covers Pass 12 UI fixes: single-column ExternalKey matching, normalized sibling fan-out avoidance, Step 2->3 AI cancellation race, AI duplicate destination dedup, shared flat-file classifier, locked-mode null history skip, and tab ARIA polish', async () => {
+    // 1. Normalized fallback matches two sibling columns sharing NormalizedName without colliding onto column 0
+    const siblingSheet = ParseDelimitedText('First-Name,First_Name\nAlice,Marie\n', {
+      FileName: 'sib.csv',
+      SheetName: 'sib',
+    });
+    const sibEntity: FlatFileEntityDescriptor = {
+      ID: '11111111-1111-4111-8111-111111111177',
+      Name: 'People',
+      Fields: [
+        { Name: 'FirstName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+        { Name: 'MiddleName', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+      ],
+    };
+    const sibLayout: FlatFileSavedLayout = {
+      LayoutID: 'lay-sib-norm',
+      Name: 'Sibling Norm',
+      FingerprintHash: siblingSheet.Fingerprint.Hash,
+      NormalizedHeaders: siblingSheet.Fingerprint.NormalizedHeaders,
+      UpdatedAt: '2026-01-01T00:00:00Z',
+      UsageCount: 1,
+      MappingSpec: {
+        Version: '1.0',
+        LayoutFingerprintHash: siblingSheet.Fingerprint.Hash,
+        Name: 'Sibling Norm',
+        RejectOnValidationError: true,
+        EntitySlices: [
+          {
+            SliceID: 's1',
+            SourceFileName: 'sib.csv',
+            SourceSheetName: 'sib',
+            TargetEntityName: 'People',
+            ExternalKeyColumns: ['First Name'],
+            FieldMappings: [
+              { SourceColumn: 'First Name', DestinationField: 'FirstName' },
+              { SourceColumn: 'First.Name', DestinationField: 'MiddleName' },
+            ],
+          },
+        ],
+      },
+    };
+    const sibSlices = BuildEditableSlicesFromSavedLayout(sibLayout, [siblingSheet], [sibEntity]);
+    expect(sibSlices[0].ColumnMappings[0].DestinationField).toBe('FirstName');
+    expect(sibSlices[0].ColumnMappings[1].DestinationField).toBe('MiddleName');
+    expect(sibSlices[0].ColumnMappings.filter(c => c.IsExternalKey).map(c => c.SourceColumn)).toEqual(['First-Name']);
+
+    // 2. AI suggestion deduplication: MergeAiSuggestionsIntoSlices & BuildEditableSlicesFromSuggestions never map two columns to the same DestinationField
+    const dupSheet = ParseDelimitedText('EmailPrimary,EmailSecondary\na@x.com,b@x.com\n', {
+      FileName: 'dup.csv',
+      SheetName: 'dup',
+    });
+    const dupEntity: FlatFileEntityDescriptor = {
+      ID: '11111111-1111-4111-8111-111111111188',
+      Name: 'Contacts',
+      Fields: [
+        { Name: 'Email', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+      ],
+    };
+    const collidingSuggestions = [
+      {
+        SourceColumn: 'EmailPrimary',
+        SourceFileName: 'dup.csv',
+        SourceSheetName: 'dup',
+        SuggestedEntityName: 'Contacts',
+        SuggestedFieldName: 'Email',
+        Confidence: 0.72,
+        Rationale: 'lower',
+        MatchedBy: 'ai' as const,
+      },
+      {
+        SourceColumn: 'EmailSecondary',
+        SourceFileName: 'dup.csv',
+        SourceSheetName: 'dup',
+        SuggestedEntityName: 'Contacts',
+        SuggestedFieldName: 'Email',
+        Confidence: 0.96,
+        Rationale: 'higher',
+        MatchedBy: 'ai' as const,
+      },
+    ];
+    const suggestedSlices = BuildEditableSlicesFromSuggestions([dupSheet], collidingSuggestions, [dupEntity]);
+    expect(suggestedSlices[0].ColumnMappings.find(c => c.SourceColumn === 'EmailSecondary')?.DestinationField).toBe('Email');
+    expect(suggestedSlices[0].ColumnMappings.find(c => c.SourceColumn === 'EmailPrimary')?.DestinationField).toBe('');
+
+    const emptyBaseSlice = BuildEditableSlicesFromSuggestions([dupSheet], [], [dupEntity]);
+    emptyBaseSlice[0].TargetEntityName = 'Contacts';
+    const mergedDedup = MergeAiSuggestionsIntoSlices(emptyBaseSlice, [dupSheet], collidingSuggestions, [dupEntity]);
+    expect(mergedDedup[0].ColumnMappings.find(c => c.SourceColumn === 'EmailSecondary')?.DestinationField).toBe('Email');
+    expect(mergedDedup[0].ColumnMappings.find(c => c.SourceColumn === 'EmailPrimary')?.DestinationField).toBe('');
+
+    // 3. Shared classifier: built-in 'Flat File Import' row without ID/ClassName is NOT hidden by a sibling Salesforce row,
+    //    and a non-flat-file IntegrationClassName cannot spoof 'Flat File Import' by label
+    const BUILTIN_CI = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    const SPOOF_CI = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+    const SF_CI = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
+    const mixedSummaries: FlatFileIntegrationOption[] = [
+      { ID: BUILTIN_CI, Name: 'Built-in CSV', IntegrationTypeName: 'Flat File Import', IsActive: true, Configuration: null },
+      { ID: SPOOF_CI, Name: 'Spoofed', IntegrationTypeName: 'Flat File Import', IntegrationClassName: 'SalesforceConnector', IsActive: true, Configuration: null },
+      { ID: SF_CI, Name: 'Salesforce', IntegrationTypeName: 'Salesforce', IntegrationClassName: 'SalesforceConnector', IsActive: true, Configuration: null },
+    ];
+    const { fixture, instance } = await renderWidget({
+      showIntegrationPicker: true,
+      integrations: mixedSummaries,
+      runs: [
+        {
+          RunID: 'RUN-BUILTIN',
+          CompanyIntegrationID: BUILTIN_CI,
+          IntegrationName: 'Built-in CSV',
+          Status: 'Failed',
+          StatusColor: 'error',
+          RelativeTime: '1m ago',
+          TotalRecords: 5,
+          RunByUser: 'Tester',
+          CanRetry: true,
+        },
+        {
+          RunID: 'RUN-SPOOF',
+          CompanyIntegrationID: SPOOF_CI,
+          IntegrationName: 'Spoofed',
+          Status: 'Failed',
+          StatusColor: 'error',
+          RelativeTime: '1m ago',
+          TotalRecords: 5,
+          RunByUser: 'Tester',
+          CanRetry: true,
+        },
+      ],
+    });
+    expect(instance.AvailableIntegrations.map(i => i.ID)).toEqual([BUILTIN_CI]);
+    expect(instance.IsRunRetryable(instance.RecentRuns[0])).toBe(true);
+    expect(instance.IsRunRetryable(instance.RecentRuns[1])).toBe(false);
+
+    // 4. RequestAiSuggestions in-flight is cancelled when navigating Step 2 -> Step 3 (cannot mutate slices or clear DryRunReport)
+    let resolveAi!: (outcome: { Success: boolean; Message: string; MatchedSavedLayout: null; Suggestions: typeof collidingSuggestions }) => void;
+    instance.EntityDescriptors = [dupEntity];
+    instance.PreviewImportFn = () =>
+      new Promise(res => {
+        resolveAi = res;
+      });
+    instance.HandleParsedFiles([{ FileName: 'dup.csv', ContentText: 'EmailPrimary,EmailSecondary\na@x.com,b@x.com\n' }]);
+    instance.GoToStep(2);
+    const aiPromise = instance.RequestAiSuggestions();
+    expect(instance.IsSuggestingWithAi).toBe(true);
+    instance.GoToStep(3);
+    expect(instance.IsSuggestingWithAi).toBe(false);
+    expect(instance.DryRunReport).not.toBeNull();
+    resolveAi({ Success: true, Message: 'late', MatchedSavedLayout: null, Suggestions: collidingSuggestions });
+    await aiPromise;
+    expect(instance.CurrentStep).toBe(3);
+    expect(instance.DryRunReport).not.toBeNull();
+
+    // 5. Tab ARIA polish: active tab has id + aria-controls matching panel's aria-labelledby, and omits aria-controls while IsLoading
+    fixture.detectChanges();
+    const activePanel = fixture.nativeElement.querySelector('section[role="tabpanel"]') as HTMLElement | null;
+    expect(activePanel?.getAttribute('aria-labelledby')).toBe(`${instance.InstanceIdPrefix}step-tab-3`);
+    let resolveReload!: (opts: FlatFileIntegrationOption[]) => void;
+    instance.LoadIntegrationsFn = () =>
+      new Promise<FlatFileIntegrationOption[]>(res => {
+        resolveReload = res;
+      });
+    const reloadPromise = instance.LoadInitialData();
+    const tabsWhileLoading = Array.from(fixture.nativeElement.querySelectorAll('button[role="tab"]')) as HTMLElement[];
+    expect(instance.IsLoading).toBe(true);
+    expect(tabsWhileLoading.every(t => t.getAttribute('aria-controls') === null)).toBe(true);
+    resolveReload(mixedSummaries);
+    await reloadPromise;
+    expect(instance.IsLoading).toBe(false);
+  });
+
+  it('skips unscoped history query in locked single-connection mode when no flat-file connection matches (Pass 12)', async () => {
+    const SF_CI = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
+    const locked = await renderWidget({
+      showIntegrationPicker: false,
+      integrations: [{ ID: SF_CI, Name: 'Salesforce', IntegrationTypeName: 'Salesforce', IntegrationClassName: 'SalesforceConnector', IsActive: true, Configuration: null }],
+      runs: [
+        {
+          RunID: 'RUN-LEAK',
+          CompanyIntegrationID: SF_CI,
+          IntegrationName: 'Other',
+          Status: 'Success',
+          StatusColor: 'success',
+          RelativeTime: '1m ago',
+          TotalRecords: 1,
+          RunByUser: 'Tester',
+        },
+      ],
+    });
+    expect(locked.instance.SelectedIntegrationID).toBeNull();
+    expect(locked.instance.RecentRuns).toEqual([]);
+    expect(locked.loadRecentRuns).not.toHaveBeenCalled();
+    await locked.instance.RefreshHistory();
+    expect(locked.instance.RecentRuns).toEqual([]);
+    expect(locked.loadRecentRuns).not.toHaveBeenCalled();
   });
 });

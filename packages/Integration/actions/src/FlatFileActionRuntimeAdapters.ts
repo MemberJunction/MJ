@@ -491,7 +491,7 @@ export function CreateMJFileStorageContentLoader(
                         `StoragePath '${storagePath}' for flat file '${source.FileName}' refers to a directory, not a file.`
                     );
                 }
-                if (typeof metadata?.size === 'number' && Number.isFinite(metadata.size)) {
+                if (typeof metadata?.size === 'number' && Number.isFinite(metadata.size) && metadata.size >= 0) {
                     metaSize = metadata.size;
                 }
                 if (typeof metadata?.contentType === 'string') {
@@ -510,13 +510,20 @@ export function CreateMJFileStorageContentLoader(
         }
 
         const isGoogleSheetExport = metaContentType === 'application/vnd.google-apps.spreadsheet';
+        const isXlsxMime =
+            metaContentType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
         if (isGoogleSheetExport && (source.Format === 'csv' || source.Format === 'tsv')) {
             throw new FlatFileInvalidInputError(
                 `Flat file '${source.FileName}' is a Google Workspace spreadsheet (exported as XLSX) and cannot be parsed with explicit Format '${source.Format}'.`
             );
         }
+        if (isXlsxMime && (source.Format === 'csv' || source.Format === 'tsv')) {
+            throw new FlatFileInvalidInputError(
+                `Flat file '${source.FileName}' has XLSX content type and cannot be parsed with explicit Format '${source.Format}'.`
+            );
+        }
         const effectiveMaxFileBytes =
-            declaredXlsx || isGoogleSheetExport
+            declaredXlsx || isGoogleSheetExport || isXlsxMime
                 ? Math.min(maxFileBytes, MAX_STORED_XLSX_BYTES)
                 : maxFileBytes;
 
@@ -526,6 +533,8 @@ export function CreateMJFileStorageContentLoader(
             );
         }
 
+        const rejectZipMagicFormat =
+            source.Format === 'csv' || source.Format === 'tsv' ? source.Format : undefined;
         const bytes = await downloadBoundedStorageBytes(
             driver,
             storagePath,
@@ -533,7 +542,8 @@ export function CreateMJFileStorageContentLoader(
             metaSize,
             effectiveMaxFileBytes,
             options?.AbortSignal,
-            isGoogleSheetExport
+            isGoogleSheetExport,
+            rejectZipMagicFormat
         );
         const hasZipMagic =
             bytes.byteLength >= 4 &&
@@ -541,7 +551,13 @@ export function CreateMJFileStorageContentLoader(
             bytes[1] === 0x4b &&
             bytes[2] === 0x03 &&
             bytes[3] === 0x04;
-        const isBinary = declaredXlsx || isGoogleSheetExport || (source.Format === undefined && hasZipMagic);
+        if (hasZipMagic && rejectZipMagicFormat) {
+            throw new FlatFileInvalidInputError(
+                `Flat file '${source.FileName}' contains binary ZIP/XLSX data and cannot be parsed with explicit Format '${rejectZipMagicFormat}'.`
+            );
+        }
+        const isBinary =
+            declaredXlsx || isGoogleSheetExport || isXlsxMime || (source.Format === undefined && hasZipMagic);
         if (isBinary && bytes.byteLength > MAX_STORED_XLSX_BYTES) {
             throw new FlatFileInvalidInputError(
                 `Flat file '${source.FileName}' (${bytes.byteLength} bytes) exceeds maximum compressed XLSX size (${MAX_STORED_XLSX_BYTES} bytes).`
@@ -808,7 +824,8 @@ async function readBoundedStreamResult(
     streamResult: Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>['GetObjectStream']>>>,
     fileName: string,
     maxFileBytes: number,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    rejectZipMagicFormat?: 'csv' | 'tsv'
 ): Promise<Uint8Array> {
     const stream = streamResult.Stream;
     const reportedTotal = streamResult.ContentRange?.Total;
@@ -832,6 +849,8 @@ async function readBoundedStreamResult(
     try {
         const chunks: Uint8Array[] = [];
         let total = 0;
+        const head4 = new Uint8Array(4);
+        let headLen = 0;
         try {
             for await (const rawChunk of stream) {
                 if (abortSignal?.aborted) {
@@ -842,6 +861,23 @@ async function readBoundedStreamResult(
                     rawChunk instanceof Uint8Array
                         ? rawChunk
                         : Buffer.from(String(rawChunk));
+                if (rejectZipMagicFormat && headLen < 4 && chunk.byteLength > 0) {
+                    const take = Math.min(4 - headLen, chunk.byteLength);
+                    head4.set(chunk.subarray(0, take), headLen);
+                    headLen += take;
+                    if (
+                        headLen === 4 &&
+                        head4[0] === 0x50 &&
+                        head4[1] === 0x4b &&
+                        head4[2] === 0x03 &&
+                        head4[3] === 0x04
+                    ) {
+                        safeDestroyStream(stream);
+                        throw new FlatFileInvalidInputError(
+                            `Flat file '${fileName}' contains binary ZIP/XLSX data and cannot be parsed with explicit Format '${rejectZipMagicFormat}'.`
+                        );
+                    }
+                }
                 total += chunk.byteLength;
                 if (total > maxFileBytes) {
                     safeDestroyStream(stream);
@@ -852,7 +888,7 @@ async function readBoundedStreamResult(
                 chunks.push(chunk);
             }
         } catch (streamErr) {
-            if (streamErr instanceof BoundedDownloadAbortError) {
+            if (streamErr instanceof BoundedDownloadAbortError || streamErr instanceof FlatFileInvalidInputError) {
                 throw streamErr;
             }
             if (abortSignal?.aborted) {
@@ -882,19 +918,56 @@ async function downloadBoundedStorageBytes(
     metaSize: number | undefined,
     maxFileBytes: number,
     abortSignal?: AbortSignal,
-    isGoogleSheetExport: boolean = false
+    isGoogleSheetExport: boolean = false,
+    rejectZipMagicFormat?: 'csv' | 'tsv'
 ): Promise<Uint8Array> {
     if (abortSignal?.aborted) {
         throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
     }
 
+    const callGetObject = async (): Promise<Buffer> => {
+        try {
+            const buf = await driver.GetObject({ fullPath: storagePath });
+            if (abortSignal?.aborted) {
+                throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+            }
+            return buf;
+        } catch (err) {
+            if (err instanceof BoundedDownloadAbortError) {
+                throw err;
+            }
+            if (abortSignal?.aborted) {
+                throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+            }
+            throw err;
+        }
+    };
+
+    const callGetObjectStream = async (
+        params: Parameters<NonNullable<typeof driver.GetObjectStream>>[0]
+    ): Promise<Awaited<ReturnType<NonNullable<typeof driver.GetObjectStream>>>> => {
+        try {
+            const streamRes = await driver.GetObjectStream!(params);
+            if (abortSignal?.aborted) {
+                safeDestroyStream(streamRes.Stream);
+                throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+            }
+            return streamRes;
+        } catch (err) {
+            if (err instanceof BoundedDownloadAbortError) {
+                throw err;
+            }
+            if (abortSignal?.aborted) {
+                throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+            }
+            throw err;
+        }
+    };
+
     // Google Workspace native spreadsheets (application/vnd.google-apps.spreadsheet) cannot be read via
     // GetObjectStream — GoogleDriveFileStorage requires GetObject (which exports to XLSX bytes).
     if (isGoogleSheetExport) {
-        const buffer = await driver.GetObject({ fullPath: storagePath });
-        if (abortSignal?.aborted) {
-            throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
-        }
+        const buffer = await callGetObject();
         if (buffer.byteLength > maxFileBytes) {
             throw new FlatFileInvalidInputError(
                 `Flat file '${fileName}' (${buffer.byteLength} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
@@ -907,24 +980,39 @@ async function downloadBoundedStorageBytes(
         if (metaSize === 0) {
             // 0-byte objects and virtual cloud exports (e.g. Google Sheets) use an unranged bounded stream
             // so chunk-by-chunk ceiling enforcement still protects Node heap without triggering HTTP 416.
-            const streamResult = await driver.GetObjectStream({ fullPath: storagePath });
-            return readBoundedStreamResult(streamResult, fileName, maxFileBytes, abortSignal);
+            const streamResult = await callGetObjectStream({ fullPath: storagePath });
+            return readBoundedStreamResult(streamResult, fileName, maxFileBytes, abortSignal, rejectZipMagicFormat);
         }
 
         try {
-            const streamResult = await driver.GetObjectStream({
+            const streamResult = await callGetObjectStream({
                 fullPath: storagePath,
                 Range: { Start: 0, End: maxFileBytes },
             });
-            return await readBoundedStreamResult(streamResult, fileName, maxFileBytes, abortSignal);
+            return await readBoundedStreamResult(
+                streamResult,
+                fileName,
+                maxFileBytes,
+                abortSignal,
+                rejectZipMagicFormat
+            );
         } catch (err) {
-            if (err instanceof BoundedDownloadAbortError || abortSignal?.aborted) {
+            if (err instanceof BoundedDownloadAbortError || err instanceof FlatFileInvalidInputError) {
                 throw err;
+            }
+            if (abortSignal?.aborted) {
+                throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
             }
             if (isRangeStreamUnsupportedError(err)) {
                 // Retry once via an unranged bounded stream (never falling back to unbounded GetObject).
-                const streamResult = await driver.GetObjectStream({ fullPath: storagePath });
-                return readBoundedStreamResult(streamResult, fileName, maxFileBytes, abortSignal);
+                const streamResult = await callGetObjectStream({ fullPath: storagePath });
+                return readBoundedStreamResult(
+                    streamResult,
+                    fileName,
+                    maxFileBytes,
+                    abortSignal,
+                    rejectZipMagicFormat
+                );
             }
             // Do not fall back to unbounded GetObject on 404/403/500/network/mid-stream errors.
             throw err;
@@ -944,10 +1032,7 @@ async function downloadBoundedStorageBytes(
             `Flat file '${fileName}' (${metaSize} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
         );
     }
-    const buffer = await driver.GetObject({ fullPath: storagePath });
-    if (abortSignal?.aborted) {
-        throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
-    }
+    const buffer = await callGetObject();
     if (buffer.byteLength > maxFileBytes) {
         throw new FlatFileInvalidInputError(
             `Flat file '${fileName}' (${buffer.byteLength} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`

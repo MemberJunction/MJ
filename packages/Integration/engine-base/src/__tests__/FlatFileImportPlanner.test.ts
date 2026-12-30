@@ -3370,4 +3370,186 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         expect(parsed?.CreatedByUserID).toBe('11111111-1111-4111-8111-111111111111');
         expect(parsed?.UpdatedByUserID).toBe('22222222-2222-4222-8222-222222222222');
     });
+
+    it('covers Pass 12 engine-base fixes: cubic ReDoS via overlapping intervening atoms, regex replacement amplification, multi-number & Basic/Bearer PII redaction, decimal(p,0) split parity, XML PI date1904 safety, and trimmed DestinationField', () => {
+        // 1. Cubic ReDoS via overlapping intervening literal/fixed-quantifier/group AND Replacement amplification rejected
+        const sheet = ParseDelimitedText('Code\nABC\n', { FileName: 'items.csv', SheetName: 'items' });
+        const entity: FlatFileEntityDescriptor = {
+            ID: 'E4444444-4444-4444-8444-444444444444',
+            Name: 'Items',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const runRegex = (pattern: string, replacement: unknown = '$0', flags = '') =>
+            SplitAndLinkRows(
+                [sheet],
+                {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-p12-rx',
+                    Name: 'P12 Regex',
+                    RejectOnValidationError: true,
+                    EntitySlices: [
+                        {
+                            SliceID: 's1',
+                            SourceFileName: 'items.csv',
+                            SourceSheetName: 'items',
+                            TargetEntityName: 'Items',
+                            ExternalKeyColumns: ['Code'],
+                            FieldMappings: [
+                                {
+                                    SourceColumn: 'Code',
+                                    DestinationField: ' Code ', // also exercises trimmed DestinationField (#23)
+                                    TransformPipelineJson: JSON.stringify([
+                                        { Type: 'regex', Config: { Pattern: pattern, Flags: flags, Replacement: replacement } },
+                                    ]),
+                                },
+                            ],
+                        },
+                    ],
+                },
+                [entity]
+            );
+
+        for (const badPattern of [
+            'a+aa+aa+x',
+            '.*-.*-.*x',
+            'a+a{1}a+a{1}a+x',
+            'a+(?:a)a+(?:a)a+x',
+            '(?:,a)+,a(?:,a)+,a(?:,a)+x',
+        ]) {
+            const plan = runRegex(badPattern);
+            expect(plan.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE'), `Expected reject: ${badPattern}`).toBe(true);
+        }
+
+        // Exponential Replacement amplification vectors rejected; safe multi-group formatting passes
+        expect(runRegex('.*', '$&$&$&$&').DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+        expect(runRegex('(.*)', '$1$1').DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+        expect(runRegex('((.*))', '$1$2').DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+        expect(runRegex('a', "$`").DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+        expect(runRegex('a', 'x'.repeat(257)).DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+        const safeFormatted = runRegex('^(\\d{3})(\\d{4})$', '$1-$2');
+        expect(safeFormatted.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(false);
+        expect(safeFormatted.DryRun.Issues.some(i => i.Code === 'UNKNOWN_DESTINATION_FIELD')).toBe(false);
+        expect(safeFormatted.PlannedByEntity.get('Items')?.[0]?.Fields['Code']).toBe('ABC');
+
+        // 2. Multi-number spans hitting >=20 digits AND Basic/Bearer Base64 credentials with '/' and '=' are redacted
+        const piiA = ParseDelimitedText(
+            'ColA,ColB\n' +
+                '"4532-1234-5678-9012 90210-1234 555-123-4567","555-123-4567 555-234-5678 555-345-6789"\n' +
+                '"(555) 123-4567 90210-1234 555-987-6543","123-45-6789-90210-1234-555-123-4567"\n' +
+                '"Auth: Basic dXNlcj/wYXNz==","Auth: Bearer tok/en=123, ok"\n',
+            { FileName: 'pii12.csv', SheetName: 'pii12' }
+        );
+        const piiPayload = BuildAiColumnMappingPromptPayload([piiA], []);
+        const [a0, a1, a2] = piiPayload.SourceSheets[0].Columns[0].SampleValues;
+        const [b0, b1, b2] = piiPayload.SourceSheets[0].Columns[1].SampleValues;
+        expect(a0).not.toContain('4532-1234-5678-9012');
+        expect(a0).not.toContain('555-123-4567');
+        expect(b0).not.toContain('555-123-4567');
+        expect(b0).not.toContain('555-234-5678');
+        expect(b0).not.toContain('555-345-6789');
+        expect(a1).not.toContain('(555) 123-4567');
+        expect(a1).not.toContain('555-987-6543');
+        expect(b1).not.toContain('123-45-6789');
+        expect(b1).not.toContain('555-123-4567');
+        expect(a2).toBe('Auth: Basic [redacted]');
+        expect(b2).toBe('Auth: Bearer [redacted], ok');
+
+        // 3. decimal(18, 0) split column accepts $100, '100.00', and '1e2' (unlike SQL int/bigint)
+        const decZeroEntity: FlatFileEntityDescriptor = {
+            ID: 'E5555555-5555-4555-8555-555555555555',
+            Name: 'WholeDollars',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Amount', Type: 'decimal', Precision: 18, Scale: 0, AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const decSheet = ParseDelimitedText('Code,Qty,Amount\nD1,1,$100\nD2,2,100.00\nD3,2,1e2\n', {
+            FileName: 'dec0.csv',
+            SheetName: 'dec0',
+        });
+        const decPlan = SplitAndLinkRows(
+            [decSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-dec0',
+                Name: 'Dec0 Split',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's-dec0',
+                        SourceFileName: 'dec0.csv',
+                        SourceSheetName: 'dec0',
+                        TargetEntityName: 'WholeDollars',
+                        ExternalKeyColumns: ['Code'],
+                        FieldMappings: [{ SourceColumn: 'Amount', DestinationField: 'Amount' }],
+                        RowExpansion: { QuantityColumn: 'Qty', SplitAmountColumns: ['Amount'] },
+                    },
+                ],
+            },
+            [decZeroEntity]
+        );
+        expect(decPlan.DryRun.IsValid).toBe(true);
+        expect(decPlan.PlannedByEntity.get('WholeDollars')?.map(r => r.Fields['Amount'])).toEqual([100, 50, 50, 50, 50]);
+
+        // 4. XML Processing Instructions containing <!--, apostrophe, or > cannot hide or spoof date1904="1"
+        const buildZipWithWorkbookXml = (wbXml: string): Uint8Array => {
+            const nameBytes = new TextEncoder().encode('xl/workbook.xml');
+            const dataBytes = new TextEncoder().encode(wbXml);
+            const lh = new Uint8Array(30 + nameBytes.byteLength);
+            const lv = new DataView(lh.buffer);
+            lv.setUint32(0, 0x04034b50, true);
+            lv.setUint16(4, 20, true);
+            lv.setUint16(8, 0, true);
+            lv.setUint32(18, dataBytes.byteLength, true);
+            lv.setUint32(22, dataBytes.byteLength, true);
+            lv.setUint16(26, nameBytes.byteLength, true);
+            lh.set(nameBytes, 30);
+
+            const cd = new Uint8Array(46 + nameBytes.byteLength);
+            const cv = new DataView(cd.buffer);
+            cv.setUint32(0, 0x02014b50, true);
+            cv.setUint16(4, 20, true);
+            cv.setUint16(6, 20, true);
+            cv.setUint16(10, 0, true);
+            cv.setUint32(20, dataBytes.byteLength, true);
+            cv.setUint32(24, dataBytes.byteLength, true);
+            cv.setUint16(28, nameBytes.byteLength, true);
+            cv.setUint32(42, 0, true);
+            cd.set(nameBytes, 46);
+
+            const cdStart = lh.byteLength + dataBytes.byteLength;
+            const eocd = new Uint8Array(22);
+            const ev = new DataView(eocd.buffer);
+            ev.setUint32(0, 0x06054b50, true);
+            ev.setUint16(8, 1, true);
+            ev.setUint16(10, 1, true);
+            ev.setUint32(12, cd.byteLength, true);
+            ev.setUint32(16, cdStart, true);
+
+            const out = new Uint8Array(cdStart + cd.byteLength + eocd.byteLength);
+            out.set(lh, 0);
+            out.set(dataBytes, lh.byteLength);
+            out.set(cd, cdStart);
+            out.set(eocd, cdStart + cd.byteLength);
+            return out;
+        };
+        expect(
+            DetectXlsxDate1904Sync(
+                buildZipWithWorkbookXml('<?xml version="1.0"?><?custom <!-- ?><workbook><workbookPr date1904="1"/></workbook>')
+            )
+        ).toBe(true);
+        expect(
+            DetectXlsxDate1904Sync(
+                buildZipWithWorkbookXml("<?xml version=\"1.0\"?><?app don't ?><workbook><workbookPr date1904=\"1\"/></workbook>")
+            )
+        ).toBe(true);
+        expect(
+            DetectXlsxDate1904Sync(
+                buildZipWithWorkbookXml('<?xml version="1.0"?><?app a>b <workbookPr date1904="1"/> ?><workbook></workbook>')
+            )
+        ).toBe(false);
+    });
 });

@@ -62,9 +62,8 @@ import {
   DetectFlatFileFormat,
   EncodeUint8ArrayToBase64,
   ExtractEntityDescriptorsFromMetadata,
-  FLAT_FILE_CONNECTOR_CLASS_NAME,
-  FLAT_FILE_INTEGRATION_ID,
   FormatFileSize,
+  IsFlatFileIntegrationOption,
   IsRetryableFlatFileRunStatus,
   MergeAiSuggestionsIntoSlices,
   ReadSavedLayoutsFromConfig,
@@ -386,19 +385,25 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         const postSelectRunGen = ++this.historyGeneration;
         try {
           const scopedId = this.ShowIntegrationPicker ? null : this.SelectedIntegrationID;
-          const loadedRuns = this.LoadRecentRunsFn
-            ? await this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, scopedId)
-            : await this.clientService.LoadRecentRuns(
-                DEFAULT_HISTORY_LIMIT,
-                scopedId,
-                this.effectiveProvider,
-                this.getFlatFileIntegrationIDs()
-              );
-          if (this.isDestroyed) {
-            return;
-          }
-          if (postSelectRunGen === this.historyGeneration) {
-            this.RecentRuns = loadedRuns;
+          if (!this.ShowIntegrationPicker && !scopedId) {
+            if (postSelectRunGen === this.historyGeneration) {
+              this.RecentRuns = [];
+            }
+          } else {
+            const loadedRuns = this.LoadRecentRunsFn
+              ? await this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, scopedId)
+              : await this.clientService.LoadRecentRuns(
+                  DEFAULT_HISTORY_LIMIT,
+                  scopedId,
+                  this.effectiveProvider,
+                  this.getFlatFileIntegrationIDs()
+                );
+            if (this.isDestroyed) {
+              return;
+            }
+            if (postSelectRunGen === this.historyGeneration) {
+              this.RecentRuns = loadedRuns;
+            }
           }
         } catch (runsErr) {
           if (this.isDestroyed) {
@@ -440,6 +445,10 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const reqGen = ++this.historyGeneration;
     try {
       const filterId = this.ShowIntegrationPicker ? null : this.SelectedIntegrationID;
+      if (!this.ShowIntegrationPicker && !filterId) {
+        this.RecentRuns = [];
+        return;
+      }
       const runs = this.LoadRecentRunsFn
         ? await this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, filterId)
         : await this.clientService.LoadRecentRuns(
@@ -505,7 +514,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   /** Active flat-file integration options rendered in the header connection dropdown. */
   public get AvailableIntegrations(): FlatFileIntegrationOption[] {
     const active = this.Summaries.filter(s => s.IsActive);
-    const base = active.filter(s => isFlatFileSummary(s, this.Summaries));
+    const base = active.filter(s => IsFlatFileIntegrationOption(s, this.Summaries));
     let next = base;
     if (
       this.SelectedIntegrationID &&
@@ -565,6 +574,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
 
   public GoToStep(step: FlatFileWizardStep): void {
     if (this.IsImporting || !this.IsStepReachable(step)) return;
+    if (step !== 2) {
+      this.cancelInFlightAiSuggestions();
+    }
     if (step === 3) {
       this.RunPreflightCheck();
       void this.loadExistingParentKeysAndRevalidate();
@@ -778,6 +790,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       const currentFilesKey = this.UploadedFiles.map(f => f.FileName.toLowerCase()).join('|');
       if (
         this.isDestroyed ||
+        this.IsImporting ||
+        this.CurrentStep !== 2 ||
         requestGen !== this.aiSuggestionGeneration ||
         !UUIDsEqual(ciSnapshot, this.SelectedIntegrationID) ||
         currentFilesKey !== fileSnapshotKey
@@ -982,7 +996,6 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     fieldName: string
   ): void {
     const isMapped = fieldName.trim().length > 0;
-    const prevDestLower = mapping.DestinationField.trim().toLowerCase();
     mapping.DestinationField = fieldName;
     mapping.BadgeKind = isMapped ? 'manual' : 'unmapped';
     mapping.ManuallyCleared = !isMapped;
@@ -1000,9 +1013,6 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
           return false;
         }
         if (!isMapped && fmSrcLower.length > 0 && fmSrcLower === srcLower) {
-          return false;
-        }
-        if (!isMapped && prevDestLower.length > 0 && fmDestLower === prevDestLower && fmSrcLower === srcLower) {
           return false;
         }
         return true;
@@ -1594,7 +1604,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       return null;
     }
 
-    // Lock immediately before any async pre-flight lookup so rapid double-clicks cannot launch concurrent imports.
+    // Lock immediately before any async pre-flight lookup so rapid double-clicks cannot launch concurrent imports,
+    // and invalidate any in-flight AI suggestion call so it cannot mutate mappings during execution.
+    this.cancelInFlightAiSuggestions();
     this.IsImporting = true;
     this.ErrorMessage = null;
     this.safeDetectChanges();
@@ -1738,7 +1750,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   public IsRunRetryable(run: FlatFileRecentRunSummary): boolean {
     if (run.CompanyIntegrationID && this.Summaries.length > 0) {
       const summary = this.Summaries.find(s => UUIDsEqual(s.ID, run.CompanyIntegrationID));
-      if (summary && !isFlatFileSummary(summary, this.Summaries)) {
+      if (summary && !IsFlatFileIntegrationOption(summary, this.Summaries)) {
         return false;
       }
     }
@@ -1799,7 +1811,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const candidateID = this.CompanyIntegrationID ?? preferredID;
     if (candidateID) {
       const matched = this.Summaries.find(s => UUIDsEqual(s.ID, candidateID));
-      const isFlatFile = matched ? isFlatFileSummary(matched, this.Summaries) : false;
+      const isFlatFile = matched ? IsFlatFileIntegrationOption(matched, this.Summaries) : false;
       // Honor explicit @Input() CompanyIntegrationID unconditionally; for persisted preferences,
       // only auto-select when the connection is still active and configured as a flat-file integration.
       if (matched && (isExplicitInput || (matched.IsActive !== false && isFlatFile))) {
@@ -1813,7 +1825,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         return;
       }
     }
-    const flatFileMatches = this.Summaries.filter(s => isFlatFileSummary(s, this.Summaries));
+    const flatFileMatches = this.Summaries.filter(s => IsFlatFileIntegrationOption(s, this.Summaries));
     const firstActive = flatFileMatches.find(s => s.IsActive !== false) ?? flatFileMatches[0];
     this.SelectedIntegrationID = firstActive?.ID ?? null;
     this.refreshSavedLayoutsForSelection();
@@ -1875,7 +1887,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   }
 
   private getFlatFileIntegrationIDs(): string[] {
-    return this.Summaries.filter(s => isFlatFileSummary(s, this.Summaries)).map(s => s.ID);
+    return this.Summaries.filter(s => IsFlatFileIntegrationOption(s, this.Summaries)).map(s => s.ID);
   }
 
   private applyCompanyIntegrationIDChange(normalized: string | null, fromInputSetter: boolean): void {
@@ -2073,7 +2085,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       if (hydrated.MatchedAnySlice) {
         this.MatchedSavedLayout = suggestionResult.MatchedSavedLayout;
         this.refreshMatchedSavedLayoutSheetKeys();
-        this.LayoutName = this.MatchedSavedLayout.Name;
+        if (!this.hasManualLayoutNameEdit) {
+          this.LayoutName = this.MatchedSavedLayout.Name;
+        }
         this.EditableSlices = hydrated.Slices;
         this.sliceSequence = Math.max(this.sliceSequence, this.EditableSlices.length + 1);
         this.recomputeLoadOrder();
@@ -2219,7 +2233,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       if (hydrated.MatchedAnySlice) {
         this.MatchedSavedLayout = suggestionResult.MatchedSavedLayout;
         this.refreshMatchedSavedLayoutSheetKeys();
-        this.LayoutName = this.MatchedSavedLayout.Name;
+        if (!this.hasManualLayoutNameEdit) {
+          this.LayoutName = this.MatchedSavedLayout.Name;
+        }
         this.EditableSlices = hydrated.Slices;
         this.sliceSequence = Math.max(this.sliceSequence, this.EditableSlices.length + 1);
         this.recomputeLoadOrder();
@@ -2278,11 +2294,24 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       entity.Fields.filter(f => Boolean(f.RelatedEntityName)).map(f => f.Name.toLowerCase())
     );
     const result = SuggestColumnMappings([sheet], [entity], []);
-    const byCol = new Map(
-      result.Suggestions
-        .filter(s => !fkFieldNames.has(s.SuggestedFieldName.toLowerCase()))
-        .map(s => [s.SourceColumn, s])
-    );
+    const colOrderByName = new Map(slice.ColumnMappings.map((cm, idx) => [cm.SourceColumn, idx]));
+    const sorted = result.Suggestions
+      .filter(s => !fkFieldNames.has(s.SuggestedFieldName.toLowerCase()))
+      .sort((a, b) => {
+        if (b.Confidence !== a.Confidence) return b.Confidence - a.Confidence;
+        return (colOrderByName.get(a.SourceColumn) ?? Number.MAX_SAFE_INTEGER) -
+          (colOrderByName.get(b.SourceColumn) ?? Number.MAX_SAFE_INTEGER);
+      });
+    const byCol = new Map<string, FlatFileColumnSuggestion>();
+    const claimedDestLower = new Set<string>();
+    for (const s of sorted) {
+      const destLower = s.SuggestedFieldName.toLowerCase();
+      if (byCol.has(s.SourceColumn) || claimedDestLower.has(destLower)) {
+        continue;
+      }
+      byCol.set(s.SourceColumn, s);
+      claimedDestLower.add(destLower);
+    }
     for (const mapping of slice.ColumnMappings) {
       mapping.TransformPipelineJson = null;
       mapping.DefaultValue = null;
@@ -2641,31 +2670,4 @@ function extractLowerFileExtension(fileName: string): string {
   const trimmed = fileName.trim().toLowerCase();
   const lastDot = trimmed.lastIndexOf('.');
   return lastDot >= 0 ? trimmed.slice(lastDot) : '';
-}
-
-function isFlatFileSummary(
-  summary: FlatFileIntegrationOption,
-  allSummaries: readonly FlatFileIntegrationOption[]
-): boolean {
-  if (summary.IntegrationID && UUIDsEqual(summary.IntegrationID, FLAT_FILE_INTEGRATION_ID)) {
-    return true;
-  }
-  if (
-    summary.IntegrationClassName &&
-    summary.IntegrationClassName.trim().toLowerCase() === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase()
-  ) {
-    return true;
-  }
-  const hasExplicitIdsOrClasses = allSummaries.some(
-    s => Boolean(s.IntegrationID) || Boolean(s.IntegrationClassName)
-  );
-  if (hasExplicitIdsOrClasses) {
-    return false;
-  }
-  const typeLower = (summary.IntegrationTypeName ?? '').trim().toLowerCase();
-  if (typeLower === 'flat file import') {
-    return true;
-  }
-  const hasExplicitTypeNames = allSummaries.some(s => Boolean(s.IntegrationTypeName));
-  return !hasExplicitTypeNames;
 }

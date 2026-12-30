@@ -76,12 +76,15 @@ export async function SyncFlatFileLayoutToEntityMaps(
         existingMapsByKey.set(buildEntityMapKey(em.ExternalObjectName, em.EntityID), em);
     }
 
+    const effectiveSliceIds = slices.map((s, idx) => s.SliceID.trim() || `slice-${idx + 1}`);
+    const activeSliceIdsLower = new Set<string>(effectiveSliceIds.map(id => id.toLowerCase()));
+
     // Count (baseObjectName, entityId) pairs so multi-slice mappings targeting the same sheet + entity don't collide.
     const basePairCounts = new Map<string, number>();
     for (let i = 0; i < slices.length; i++) {
         const entityInfo = resolveTargetEntityInfo(entitiesById, entitiesByName, slices[i]);
         if (!entityInfo) continue;
-        const baseName = resolveBaseExternalObjectName(slices[i], i);
+        const baseName = resolveBaseExternalObjectName(slices[i], i, effectiveSliceIds[i]);
         const key = buildEntityMapKey(baseName, entityInfo.ID);
         basePairCounts.set(key, (basePairCounts.get(key) ?? 0) + 1);
     }
@@ -97,9 +100,10 @@ export async function SyncFlatFileLayoutToEntityMaps(
             continue;
         }
 
-        const baseObjectName = resolveBaseExternalObjectName(slice, i);
+        const effectiveSliceID = effectiveSliceIds[i];
+        const baseObjectName = resolveBaseExternalObjectName(slice, i, effectiveSliceID);
         const collidesWithinLayout = (basePairCounts.get(buildEntityMapKey(baseObjectName, entityInfo.ID)) ?? 0) > 1;
-        const rawSliceSuffix = `::${slice.SliceID || `slice-${i + 1}`}`;
+        const rawSliceSuffix = `::${effectiveSliceID}`;
         // Clamp slice suffix so layout/hash disambiguation tails are never truncated away by the 500-char limit.
         const clampedSliceSuffix = collidesWithinLayout ? clampString(rawSliceSuffix, 200) : '';
         const layoutSuffix = `${clampedSliceSuffix}::${(layout.LayoutID || `layout-${i + 1}`).slice(0, 32)}`;
@@ -110,9 +114,10 @@ export async function SyncFlatFileLayoutToEntityMaps(
             existingEntityMaps,
             layout,
             entityInfo.ID,
-            slice.SliceID,
+            effectiveSliceID,
             baseObjectName,
-            activeEntityMapKeys
+            activeEntityMapKeys,
+            activeSliceIdsLower
         );
 
         let externalObjectName: string;
@@ -148,7 +153,7 @@ export async function SyncFlatFileLayoutToEntityMaps(
                         (existingMap && isOccupiedByDifferentOwner(existingMap, layout)))
                 ) {
                     const disambigHash = createHash('sha256')
-                        .update(`${layout.LayoutID}:${slice.SliceID}:${i}:${attempt}`)
+                        .update(`${layout.LayoutID}:${effectiveSliceID}:${i}:${attempt}`)
                         .digest('hex')
                         .slice(0, 12);
                     const retrySuffix = `${clampedSliceSuffix}::${disambigHash}`;
@@ -177,6 +182,7 @@ export async function SyncFlatFileLayoutToEntityMaps(
             externalObjectName,
             entityInfo,
             slice,
+            effectiveSliceID,
             layout.LayoutID,
             layout.FingerprintHash,
             i + 1,
@@ -273,7 +279,8 @@ function findExistingMapOwnedByLayout(
     entityID: string,
     sliceID: string,
     baseObjectName: string,
-    alreadyClaimedKeys: ReadonlySet<string>
+    alreadyClaimedKeys: ReadonlySet<string>,
+    activeSliceIdsLower: ReadonlySet<string>
 ): MJCompanyIntegrationEntityMapEntity | undefined {
     const normalizedEntityID = NormalizeUUID(entityID);
     const sliceIdLower = sliceID.trim().toLowerCase();
@@ -292,8 +299,13 @@ function findExistingMapOwnedByLayout(
             continue;
         }
         const ownership = parseFlatFileMapOwnership(em);
-        if (sliceIdLower.length > 0 && ownership.SliceID.toLowerCase() === sliceIdLower) {
+        const ownedSliceLower = ownership.SliceID.toLowerCase();
+        if (sliceIdLower.length > 0 && ownedSliceLower === sliceIdLower) {
             return em;
+        }
+        // Never allow a fallback name match to steal an EntityMap explicitly owned by a sibling active slice.
+        if (ownedSliceLower.length > 0 && activeSliceIdsLower.has(ownedSliceLower) && ownedSliceLower !== sliceIdLower) {
+            continue;
         }
         const extLower = em.ExternalObjectName.trim().toLowerCase();
         if (extLower === baseLower || extLower.startsWith(`${baseLower}::`)) {
@@ -401,13 +413,17 @@ function resolveTargetEntityInfo(
     return entitiesByName.get(slice.TargetEntityName.trim().toLowerCase());
 }
 
-function resolveBaseExternalObjectName(slice: FlatFileEntitySliceSpec, index: number): string {
+function resolveBaseExternalObjectName(
+    slice: FlatFileEntitySliceSpec,
+    index: number,
+    effectiveSliceID?: string
+): string {
     const sheet = (slice.SourceSheetName ?? '').trim();
     const file = (slice.SourceFileName ?? '').trim();
     if (file && sheet && file.toLowerCase() !== sheet.toLowerCase()) {
         return `${file}::${sheet}`;
     }
-    return sheet || file || slice.SliceID || `flat-file-slice-${index + 1}`;
+    return sheet || file || effectiveSliceID || slice.SliceID.trim() || `flat-file-slice-${index + 1}`;
 }
 
 function clampString(value: string, maxLength: number): string {
@@ -430,6 +446,7 @@ async function upsertEntityMap(
     externalObjectName: string,
     entityInfo: EntityInfo,
     slice: FlatFileEntitySliceSpec,
+    effectiveSliceID: string,
     layoutID: string,
     fingerprintHash: string,
     priority: number,
@@ -465,7 +482,7 @@ async function upsertEntityMap(
     entityMap.Status = 'Active';
     entityMap.Configuration = JSON.stringify({
         ManagedBy: 'FlatFileImportWizard',
-        FlatFileSliceID: slice.SliceID.trim() || `slice-${priority}`,
+        FlatFileSliceID: effectiveSliceID,
         LayoutID: layoutID,
         LayoutFingerprintHash: fingerprintHash,
         SourceFileName: slice.SourceFileName,

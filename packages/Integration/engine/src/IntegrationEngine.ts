@@ -1157,13 +1157,19 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // healthy process — possibly another worker — and must not be adopted. Only unowned runs or
         // runs whose lease has lapsed are orphan CANDIDATES. The claim sproc below re-evaluates the
         // same predicate atomically, so this filter is a cheap pre-screen, not the correctness gate.
-        const dialect = prov instanceof DatabaseProviderBase ? prov.Dialect : undefined;
+        const effectiveProv = prov instanceof Metadata ? Metadata.Provider : prov; // global-provider-ok: Metadata instances proxy Metadata.Provider; unwrap wrapper to inspect Dialect
+        const dialectCandidate =
+            effectiveProv instanceof DatabaseProviderBase
+                ? effectiveProv.Dialect
+                : effectiveProv && typeof effectiveProv === 'object' && 'Dialect' in effectiveProv
+                    ? (effectiveProv as { Dialect?: { CurrentTimestampInstant?: () => string; CurrentTimestampUTC?: () => string } }).Dialect
+                    : undefined;
         const currentInstantSql =
-            typeof dialect?.CurrentTimestampInstant === 'function'
-                ? dialect.CurrentTimestampInstant()
-                : typeof dialect?.CurrentTimestampUTC === 'function'
-                    ? dialect.CurrentTimestampUTC()
-                    : 'GETUTCDATE()';
+            typeof dialectCandidate?.CurrentTimestampInstant === 'function'
+                ? dialectCandidate.CurrentTimestampInstant()
+                : typeof dialectCandidate?.CurrentTimestampUTC === 'function'
+                    ? dialectCandidate.CurrentTimestampUTC()
+                    : 'CURRENT_TIMESTAMP';
         const rv = new RunView();
         const orphanedRuns = await rv.RunView<MJCompanyIntegrationRunEntity>({
             EntityName: 'MJ: Company Integration Runs',

@@ -848,15 +848,16 @@ export class FlatFileImportOrchestrator {
                 ? entities
                 : this.resolveTargetEntities(undefined, request.TargetEntityNames, effectiveSpec, request.ContextUser);
 
+        const hasMetadataCatalog =
+            (request.Entities !== undefined && request.Entities.length > 0) ||
+            Boolean((this.metadataProvider ?? Metadata.Provider)?.Entities?.length);
         const existingKeys = await this.loadExistingParentKeysForPreview(
             request,
             effectiveSpec,
             sheets,
-            effectiveEntities
+            effectiveEntities,
+            hasMetadataCatalog
         );
-        const hasMetadataCatalog =
-            (request.Entities !== undefined && request.Entities.length > 0) ||
-            Boolean((this.metadataProvider ?? Metadata.Provider)?.Entities?.length);
         const plan = SplitAndLinkRows(sheets, effectiveSpec, effectiveEntities, existingKeys, {
             RequireKnownEntities: hasMetadataCatalog,
         });
@@ -994,7 +995,7 @@ export class FlatFileImportOrchestrator {
         }
         const liveByLower = new Map<string, EntityInfo>();
         for (const ent of provider.Entities) {
-            liveByLower.set(ent.Name.toLowerCase(), ent);
+            liveByLower.set(ent.Name.trim().toLowerCase(), ent);
         }
         const slicesById = new Map<string, FlatFileEntitySliceSpec>();
         for (const slice of mappingSpec.EntitySlices) {
@@ -1003,7 +1004,8 @@ export class FlatFileImportOrchestrator {
 
         for (const [entityName, records] of plan.PlannedByEntity.entries()) {
             if (records.length === 0) continue;
-            const liveEntity = liveByLower.get(entityName.toLowerCase());
+            const entityLower = entityName.trim().toLowerCase();
+            const liveEntity = liveByLower.get(entityLower);
             if (!liveEntity) continue;
 
             const chain: EntityInfo[] = [liveEntity];
@@ -1034,8 +1036,8 @@ export class FlatFileImportOrchestrator {
                 continue;
             }
 
-            const entityMap = recordMapsByEntity.get(entityName.toLowerCase());
-            const entityDesc = entityByNameLower.get(entityName.toLowerCase());
+            const entityMap = recordMapsByEntity.get(entityLower);
+            const entityDesc = entityByNameLower.get(entityLower);
             const sliceHashPrepCache = new Map<
                 string,
                 {
@@ -1302,6 +1304,7 @@ export class FlatFileImportOrchestrator {
                             request.ContextUser
                         );
                     } catch (cleanupErr) {
+                        runLogger.ReleaseLocalResources?.(runId);
                         LogError(
                             `[FlatFileImportOrchestrator] Failed to release losing concurrent run '${runId}': ${
                                 cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)
@@ -1323,7 +1326,7 @@ export class FlatFileImportOrchestrator {
                 if (plannedRecords.length > 0) {
                     await checkOwnershipBoundary(true);
                 }
-                const entityDesc = entityByNameLower.get(entityName.toLowerCase());
+                const entityDesc = entityByNameLower.get(entityName.trim().toLowerCase());
 
                 const layerOutcome = await this.executeSingleEntityLayer(
                     request,
@@ -1367,6 +1370,7 @@ export class FlatFileImportOrchestrator {
                         request.ContextUser
                     );
                 } catch (finishErr) {
+                    runLogger.ReleaseLocalResources?.(runId);
                     LogError(
                         `[FlatFileImportOrchestrator] Import completed (Success=${success}), but failed to finalize run '${runId}': ${
                             finishErr instanceof Error ? finishErr.message : String(finishErr)
@@ -1927,9 +1931,12 @@ export class FlatFileImportOrchestrator {
                 continue;
             }
 
+            const batchResults = Array.isArray(batchOutcome?.Results) ? batchOutcome.Results : [];
             const resultByExtLower = new Map<string, FlatFileBatchWriteItemResult>();
-            for (const itemRes of batchOutcome.Results) {
-                resultByExtLower.set(itemRes.ExternalID.trim().toLowerCase(), itemRes);
+            for (const itemRes of batchResults) {
+                if (itemRes && typeof itemRes.ExternalID === 'string' && itemRes.ExternalID.trim().length > 0) {
+                    resultByExtLower.set(itemRes.ExternalID.trim().toLowerCase(), itemRes);
+                }
             }
 
             const queuedEntriesByExtLower = new Map<string, { Entry: PendingBatchEntry; WriteResult: FlatFileBatchWriteItemResult }>();
@@ -1940,10 +1947,16 @@ export class FlatFileImportOrchestrator {
                 liveTotals.Processed++;
 
                 // Never fall back to positional indexing for keyed items — a shorter/reordered Results array
-                // would cross-wire one record's MJRecordID onto a different ExternalID!
+                // would cross-wire one record's MJRecordID onto a different ExternalID — and never match a
+                // keyed result onto an unkeyed row by position.
+                const positionalResult = batchResults[i];
                 const writeResult = item.HasExternalKey
                     ? resultByExtLower.get(item.ExtKeyLower)
-                    : batchOutcome.Results[i];
+                    : positionalResult &&
+                        (typeof positionalResult.ExternalID !== 'string' ||
+                            positionalResult.ExternalID.trim().length === 0)
+                      ? positionalResult
+                      : undefined;
                 const sourceRowNumber = item.Planned?.SourceRowNumber ?? 0;
 
                 if (!writeResult || !writeResult.Success || !writeResult.MJRecordID) {
@@ -2208,7 +2221,7 @@ export class FlatFileImportOrchestrator {
                     RecordID: miss.Record.ExternalRecord.ExternalID,
                     Action:
                         miss.Record.ExternalRecord.ExternalID.trim().length > 0 &&
-                        entityMap.has(miss.Record.ExternalRecord.ExternalID.toLowerCase())
+                        entityMap.has(miss.Record.ExternalRecord.ExternalID.trim().toLowerCase())
                             ? 'UPDATE'
                             : 'INSERT',
                     IsSuccess: false,
@@ -2279,9 +2292,16 @@ export class FlatFileImportOrchestrator {
                     Records: [writeInput],
                     ContextUser: request.ContextUser,
                 });
+                const singleResults = Array.isArray(batchRes?.Results) ? batchRes.Results : [];
                 const matched = hasExternalKey
-                    ? batchRes.Results.find(r => r.ExternalID.trim().toLowerCase() === extKeyLower)
-                    : batchRes.Results[0];
+                    ? singleResults.find(
+                          r => r && typeof r.ExternalID === 'string' && r.ExternalID.trim().toLowerCase() === extKeyLower
+                      )
+                    : singleResults[0] &&
+                        (typeof singleResults[0].ExternalID !== 'string' ||
+                            singleResults[0].ExternalID.trim().length === 0)
+                      ? singleResults[0]
+                      : undefined;
                 writeResult = matched ?? {
                     Success: false,
                     Action: existing ? 'Update' : 'Create',
@@ -2461,25 +2481,37 @@ export class FlatFileImportOrchestrator {
                 const failClosed = provider instanceof DatabaseProviderBase;
                 const liveByLower = new Map<string, EntityInfo>();
                 for (const ent of provider.Entities) {
-                    liveByLower.set(ent.Name.toLowerCase(), ent);
+                    liveByLower.set(ent.Name.trim().toLowerCase(), ent);
                 }
-                const filtered = explicitEntities.filter(desc => {
-                    const liveEntity = liveByLower.get(desc.Name.trim().toLowerCase());
+                const filtered: FlatFileEntityDescriptor[] = [];
+                for (const desc of explicitEntities) {
+                    const trimmedName = desc.Name.trim();
+                    const liveEntity = liveByLower.get(trimmedName.toLowerCase());
                     if (!liveEntity) {
-                        return true;
+                        filtered.push(trimmedName === desc.Name ? desc : { ...desc, Name: trimmedName });
+                        continue;
                     }
-                    const lower = liveEntity.Name.toLowerCase();
+                    const lower = liveEntity.Name.trim().toLowerCase();
                     const needsWrite = mode === 'execute' && writeTargetNamesLower.has(lower);
                     const check = checkEntityAndAncestorPermissions(liveEntity, contextUser, needsWrite, failClosed);
                     if (!check.Allowed) {
                         if (mode === 'execute' && (needsWrite || referencedParentNamesLower.has(lower))) {
                             throw new Error(check.Reason);
                         }
-                        return false;
+                        continue;
                     }
-                    return true;
-                });
+                    filtered.push(liveEntity.Name === desc.Name ? desc : { ...desc, Name: liveEntity.Name });
+                }
                 if (mode === 'execute') {
+                    // Enforce permissions for every write target and referenced parent even if omitted from explicitEntities.
+                    for (const targetLower of writeTargetNamesLower) {
+                        const liveTarget = liveByLower.get(targetLower);
+                        if (!liveTarget) continue;
+                        const check = checkEntityAndAncestorPermissions(liveTarget, contextUser, true, failClosed);
+                        if (!check.Allowed) {
+                            throw new Error(check.Reason);
+                        }
+                    }
                     for (const parentLower of referencedParentNamesLower) {
                         const liveParent = liveByLower.get(parentLower);
                         if (!liveParent) continue;
@@ -2491,7 +2523,10 @@ export class FlatFileImportOrchestrator {
                 }
                 return filtered;
             }
-            return [...explicitEntities];
+            return explicitEntities.map(desc => {
+                const trimmedName = desc.Name.trim();
+                return trimmedName === desc.Name ? desc : { ...desc, Name: trimmedName };
+            });
         }
 
         const provider = this.metadataProvider ?? Metadata.Provider;
@@ -2625,7 +2660,8 @@ export class FlatFileImportOrchestrator {
         request: FlatFilePreviewRequest,
         spec: FlatFileMappingSpec,
         sheets: readonly FlatFileParsedSheet[],
-        entities: readonly FlatFileEntityDescriptor[]
+        entities: readonly FlatFileEntityDescriptor[],
+        hasMetadataCatalog: boolean
     ): Promise<Map<string, Set<string>>> {
         const merged = new Map<string, Set<string>>();
         if (request.ExistingParentKeysByEntity) {
@@ -2650,9 +2686,9 @@ export class FlatFileImportOrchestrator {
             const lower = trimmedParent.toLowerCase();
             if (!lower) continue;
             const desc = entityByNameLower.get(lower);
-            // When entity descriptors were resolved (permission-filtered), skip parent entities absent from
-            // the permitted catalog so preview cannot probe record maps for denied entities.
-            if (entities.length > 0 && !desc) {
+            // Whenever a metadata catalog exists (even if permission-filtering removed every entity),
+            // skip parent entities absent from the permitted descriptors so preview cannot probe denied record maps.
+            if (hasMetadataCatalog && !desc) {
                 continue;
             }
             const existing = await this.recordMapStore.LoadByEntity(
@@ -3280,6 +3316,12 @@ export class FlatFileImportOrchestrator {
     }
 }
 
+/** Maximum lost-run tombstones retained per logger instance to bound memory in long-lived worker processes. */
+const MAX_LOST_RUN_TOMBSTONES = 1000;
+
+/** Prefix marking JSON-encoded composite primary key tuples that contain '|' or this prefix verbatim. */
+const ESCAPED_COMPOSITE_PK_PREFIX = 'ffck:';
+
 /**
  * Creates a live MJ `FlatFileRunLogger` backed by `MJ: Company Integration Runs`,
  * `MJ: Company Integration Run Details`, and MJ's atomic {@link RunOwnershipService}
@@ -3303,13 +3345,26 @@ export function CreateMJFlatFileRunLogger(
         return resolveDatabaseProvider(provider, runViewProvider) ?? null;
     };
 
-    const cleanupRunOwnership = (runID: string): void => {
+    const stopRunHeartbeat = (runID: string): void => {
         const ownership = ownershipByRunId.get(runID);
         ownership?.StopHeartbeat();
         ownershipByRunId.delete(runID);
         ownerTokenByRunId.delete(runID);
-        lostRuns.delete(runID);
         cancelledRuns.delete(runID);
+    };
+
+    const markRunLost = (runID: string): void => {
+        stopRunHeartbeat(runID);
+        if (lostRuns.has(runID)) {
+            lostRuns.delete(runID);
+        }
+        lostRuns.add(runID);
+        if (lostRuns.size > MAX_LOST_RUN_TOMBSTONES) {
+            const oldest = lostRuns.values().next().value;
+            if (oldest !== undefined) {
+                lostRuns.delete(oldest);
+            }
+        }
     };
 
     return {
@@ -3526,11 +3581,13 @@ export function CreateMJFlatFileRunLogger(
                         `Failed to atomically claim newly created run '${run.ID}' via RunOwnershipService.`
                     );
                 }
+                lostRuns.delete(run.ID);
+                cancelledRuns.delete(run.ID);
                 ownershipByRunId.set(run.ID, ownership);
                 ownerTokenByRunId.set(run.ID, ownership.OwnerToken);
                 ownership.StartHeartbeat({
                     onLost: () => {
-                        lostRuns.add(run.ID);
+                        markRunLost(run.ID);
                     },
                     onCancelRequested: () => {
                         cancelledRuns.add(run.ID);
@@ -3549,12 +3606,14 @@ export function CreateMJFlatFileRunLogger(
                     `Failed to create integration run record: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`
                 );
             }
+            lostRuns.delete(run.ID);
+            cancelledRuns.delete(run.ID);
             ownerTokenByRunId.set(run.ID, ownerToken);
             return run.ID;
         },
         RenewLease: async (runID, contextUser) => {
             if (lostRuns.has(runID)) {
-                cleanupRunOwnership(runID);
+                stopRunHeartbeat(runID);
                 return { OwnershipLost: true };
             }
             if (cancelledRuns.has(runID)) {
@@ -3564,7 +3623,7 @@ export function CreateMJFlatFileRunLogger(
             if (ownership) {
                 const res = await ownership.Renew();
                 if (!res.Renewed) {
-                    cleanupRunOwnership(runID);
+                    markRunLost(runID);
                     return { OwnershipLost: true };
                 }
                 if (res.CancelRequested) {
@@ -3572,6 +3631,11 @@ export function CreateMJFlatFileRunLogger(
                     return { CancelRequested: true };
                 }
                 return undefined;
+            }
+            const expectedToken = ownerTokenByRunId.get(runID);
+            if (!expectedToken) {
+                markRunLost(runID);
+                return { OwnershipLost: true };
             }
             const md = provider ?? new Metadata();
             const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
@@ -3582,13 +3646,13 @@ export function CreateMJFlatFileRunLogger(
                 return;
             }
             const loaded = await run.Load(runID);
-            const expectedToken = ownerTokenByRunId.get(runID);
             if (
                 !loaded ||
                 run.Status !== 'In Progress' ||
-                (expectedToken && (!run.OwnerToken || !UUIDsEqual(run.OwnerToken, expectedToken)))
+                !run.OwnerToken ||
+                !UUIDsEqual(run.OwnerToken, expectedToken)
             ) {
-                ownerTokenByRunId.delete(runID);
+                markRunLost(runID);
                 return { OwnershipLost: true };
             }
             if (run.CancelRequestedAt != null) {
@@ -3607,7 +3671,7 @@ export function CreateMJFlatFileRunLogger(
         },
         HasLocalAbortSignal: runID => {
             if (lostRuns.has(runID)) {
-                cleanupRunOwnership(runID);
+                stopRunHeartbeat(runID);
                 return { OwnershipLost: true, CancelRequested: false };
             }
             return {
@@ -3616,11 +3680,11 @@ export function CreateMJFlatFileRunLogger(
             };
         },
         ReleaseLocalResources: runID => {
-            cleanupRunOwnership(runID);
+            stopRunHeartbeat(runID);
         },
         CheckOwnership: async (runID, _contextUser) => {
             if (lostRuns.has(runID)) {
-                cleanupRunOwnership(runID);
+                stopRunHeartbeat(runID);
                 return { Owned: false, CancelRequested: false };
             }
             if (cancelledRuns.has(runID)) {
@@ -3630,11 +3694,14 @@ export function CreateMJFlatFileRunLogger(
             if (ownership) {
                 const boundary = await ownership.CheckBoundary();
                 if (!boundary.Owned) {
-                    cleanupRunOwnership(runID);
+                    markRunLost(runID);
                 } else if (boundary.CancelRequested) {
                     cancelledRuns.add(runID);
                 }
                 return boundary;
+            }
+            if (!ownerTokenByRunId.has(runID)) {
+                return { Owned: false, CancelRequested: false };
             }
             return { Owned: true, CancelRequested: false };
         },
@@ -3668,6 +3735,13 @@ export function CreateMJFlatFileRunLogger(
             }
         },
         FinishRun: async (info, contextUser) => {
+            if (lostRuns.has(info.RunID)) {
+                stopRunHeartbeat(info.RunID);
+                LogError(
+                    `[FlatFileImportOrchestrator] Skipping FinishRun for '${info.RunID}' because ownership was already lost.`
+                );
+                return;
+            }
             const ownership = ownershipByRunId.get(info.RunID);
             const expectedToken = ownerTokenByRunId.get(info.RunID);
             try {
@@ -3715,10 +3789,19 @@ export function CreateMJFlatFileRunLogger(
                     }
                     const released = await ownership.Release(info.Status);
                     if (!released) {
+                        markRunLost(info.RunID);
                         LogError(
                             `[FlatFileImportOrchestrator] spReleaseCompanyIntegrationRun returned false for '${info.RunID}' (ownership reclaimed before release).`
                         );
                     }
+                    return;
+                }
+
+                if (!expectedToken) {
+                    markRunLost(info.RunID);
+                    LogError(
+                        `[FlatFileImportOrchestrator] Skipping FinishRun for '${info.RunID}' because no active ownership token is held.`
+                    );
                     return;
                 }
 
@@ -3734,11 +3817,13 @@ export function CreateMJFlatFileRunLogger(
                 if (!loaded) {
                     return;
                 }
-                // Fence FinishRun: never overwrite a run already reclaimed/finalized by orphan recovery or another worker.
+                // Fail-closed fence on FinishRun: never overwrite a run without a matching active OwnerToken.
                 if (
                     run.Status !== 'In Progress' ||
-                    (expectedToken && (!run.OwnerToken || !UUIDsEqual(run.OwnerToken, expectedToken)))
+                    !run.OwnerToken ||
+                    !UUIDsEqual(run.OwnerToken, expectedToken)
                 ) {
+                    markRunLost(info.RunID);
                     LogError(
                         `[FlatFileImportOrchestrator] Skipping FinishRun for '${info.RunID}' because ownership was lost or status is already '${run.Status}'.`
                     );
@@ -3759,7 +3844,7 @@ export function CreateMJFlatFileRunLogger(
                     throw new Error(msg);
                 }
             } finally {
-                cleanupRunOwnership(info.RunID);
+                stopRunHeartbeat(info.RunID);
             }
         },
     };
@@ -4102,7 +4187,7 @@ function indexEntityDescriptorsByName(
 ): Map<string, FlatFileEntityDescriptor> {
     const map = new Map<string, FlatFileEntityDescriptor>();
     for (const entity of entities) {
-        map.set(entity.Name.toLowerCase(), entity);
+        map.set(entity.Name.trim().toLowerCase(), entity);
     }
     return map;
 }
@@ -4131,7 +4216,7 @@ function buildPreflightKeySets(
     }
     if (extraKeys) {
         for (const [entityName, keys] of extraKeys.entries()) {
-            const lower = entityName.toLowerCase();
+            const lower = entityName.trim().toLowerCase();
             const set = result.get(lower) ?? new Set<string>();
             for (const key of keys) {
                 set.add(key);
@@ -4185,7 +4270,7 @@ function getOrCreateEntityRecordMap(
     recordMapsByEntity: Map<string, Map<string, FlatFileExistingRecordMapEntry>>,
     entityName: string
 ): Map<string, FlatFileExistingRecordMapEntry> {
-    const lower = entityName.toLowerCase();
+    const lower = entityName.trim().toLowerCase();
     let entityMap = recordMapsByEntity.get(lower);
     if (!entityMap) {
         entityMap = new Map<string, FlatFileExistingRecordMapEntry>();
@@ -4617,20 +4702,80 @@ function collectBatchExternalIdsByEntity(
 function buildCompositeKeyFromRecordId(entity: BaseEntity, existingRecordId: string): CompositeKey {
     const compositeKey = new CompositeKey();
     const pkFields = entity.EntityInfo?.PrimaryKeys ?? [];
+    const entityLabel = entity.EntityInfo?.Name ?? 'unknown';
     if (pkFields.length === 1) {
         // Bind single-PK values directly so natural PKs containing '|' are never mis-parsed as Field|Value segments.
         compositeKey.KeyValuePairs = [{ FieldName: pkFields[0].Name, Value: existingRecordId }];
         return compositeKey;
     }
-    if (pkFields.length > 1 && !existingRecordId.includes('||')) {
-        const parts = existingRecordId.split('|');
-        if (parts.length === pkFields.length) {
+    if (pkFields.length > 1) {
+        if (existingRecordId.startsWith(ESCAPED_COMPOSITE_PK_PREFIX)) {
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(existingRecordId.slice(ESCAPED_COMPOSITE_PK_PREFIX.length));
+            } catch {
+                throw new Error(`Invalid escaped composite primary key '${existingRecordId}' for entity '${entityLabel}'.`);
+            }
+            if (!Array.isArray(parsed) || parsed.length !== pkFields.length) {
+                throw new Error(
+                    `Malformed composite primary key for entity '${entityLabel}': expected ${pkFields.length} key components.`
+                );
+            }
+            const values: string[] = [];
+            for (const entry of parsed) {
+                if (typeof entry !== 'string' || entry.length === 0) {
+                    throw new Error(
+                        `Malformed composite primary key for entity '${entityLabel}': all ${pkFields.length} components must be non-empty strings.`
+                    );
+                }
+                values.push(entry);
+            }
             compositeKey.KeyValuePairs = pkFields.map((pk, idx) => ({
                 FieldName: pk.Name,
-                Value: parts[idx],
+                Value: values[idx],
             }));
             return compositeKey;
         }
+        if (!existingRecordId.includes('||')) {
+            const parts = existingRecordId.split('|');
+            if (parts.length === pkFields.length && parts.every(p => p.length > 0)) {
+                compositeKey.KeyValuePairs = pkFields.map((pk, idx) => ({
+                    FieldName: pk.Name,
+                    Value: parts[idx],
+                }));
+                return compositeKey;
+            }
+            throw new Error(
+                `Malformed composite primary key '${existingRecordId}' for entity '${entityLabel}': expected ${pkFields.length} key components, got ${parts.length}.`
+            );
+        }
+        // Backwards-compatible decode for legacy compact URL segments (`Field|Val||Field2|Val2`),
+        // strictly validated so partial/malformed segments can never bind a subset of PK columns.
+        compositeKey.LoadFromURLSegment(entity.EntityInfo, existingRecordId);
+        const expectedPkLower = new Set(pkFields.map(pk => pk.Name.toLowerCase()));
+        const seenPkLower = new Set<string>();
+        const pairs = compositeKey.KeyValuePairs ?? [];
+        for (const kv of pairs) {
+            const fieldLower = (kv.FieldName ?? '').trim().toLowerCase();
+            if (
+                !expectedPkLower.has(fieldLower) ||
+                seenPkLower.has(fieldLower) ||
+                kv.Value === null ||
+                kv.Value === undefined ||
+                String(kv.Value).length === 0
+            ) {
+                throw new Error(
+                    `Malformed composite primary key segment '${existingRecordId}' for entity '${entityLabel}'.`
+                );
+            }
+            seenPkLower.add(fieldLower);
+        }
+        if (seenPkLower.size !== pkFields.length) {
+            throw new Error(
+                `Incomplete composite primary key '${existingRecordId}' for entity '${entityLabel}': matched ${seenPkLower.size} of ${pkFields.length} primary key columns.`
+            );
+        }
+        return compositeKey;
     }
     compositeKey.LoadFromURLSegment(entity.EntityInfo, existingRecordId);
     return compositeKey;
@@ -4645,19 +4790,16 @@ function serializeEntityRecordId(entity: BaseEntity, fallback?: string): string 
         if (!allPresent) {
             return fallback ?? '';
         }
-        // When a composite PK component contains '|', use CompositeKey's compact URL segment format (`Field|Val||...`)
-        // so buildCompositeKeyFromRecordId round-trips without splitting inside a component value.
+        const values = pairs.map(kv => String(kv.Value));
+        // When any composite PK component contains '|' (or the first starts with our escape prefix),
+        // encode as a JSON tuple so values with leading/trailing '|' or '||' round-trip losslessly.
         if (
-            pairs.length > 1 &&
-            pairs.some(kv => String(kv.Value).includes('|')) &&
-            typeof entity.PrimaryKey?.ToCompactURLSegment === 'function'
+            values.length > 1 &&
+            (values.some(v => v.includes('|')) || values[0].startsWith(ESCAPED_COMPOSITE_PK_PREFIX))
         ) {
-            const segment = entity.PrimaryKey.ToCompactURLSegment();
-            if (segment && segment.length > 0) {
-                return segment;
-            }
+            return `${ESCAPED_COMPOSITE_PK_PREFIX}${JSON.stringify(values)}`;
         }
-        return pairs.map(kv => String(kv.Value)).join('|');
+        return values.join('|');
     }
     if (typeof entity.PrimaryKey?.ToCompactURLSegment === 'function') {
         const segment = entity.PrimaryKey.ToCompactURLSegment();

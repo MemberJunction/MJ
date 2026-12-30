@@ -537,7 +537,11 @@ export class IntegrationDataService {
         const ms = startedAt instanceof Date ? startedAt.getTime() : Date.parse(startedAt);
         return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
       };
-      merged.sort((a, b) => toEpochMs(b.StartedAt) - toEpochMs(a.StartedAt));
+      merged.sort((a, b) => {
+        const ta = toEpochMs(a.StartedAt);
+        const tb = toEpochMs(b.StartedAt);
+        return tb === ta ? 0 : tb - ta;
+      });
       rawRows = merged.slice(0, limit);
     } else {
       const extraFilter = trimmedCI

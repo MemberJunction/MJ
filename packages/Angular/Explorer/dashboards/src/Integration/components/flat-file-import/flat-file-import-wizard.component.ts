@@ -14,9 +14,8 @@ import type {
   FlatFileImportExecutionOutcome,
 } from '@memberjunction/integration-engine-base';
 import {
-  FLAT_FILE_CONNECTOR_CLASS_NAME,
-  FLAT_FILE_INTEGRATION_ID,
   FlatFileImportWizardWidgetComponent,
+  IsFlatFileIntegrationOption,
   IsRetryableFlatFileRunStatus,
   type FlatFileImportExecutor,
   type FlatFileIntegrationOption,
@@ -94,6 +93,7 @@ export class FlatFileImportWizardComponent
   private readonly dataService = inject(IntegrationDataService);
   private lastStateSnapshot: FlatFileWizardStateSnapshot | null = null;
   private knownFlatFileIntegrationIDs = new UUIDSet();
+  private knownNonFlatFileIntegrationIDs = new UUIDSet();
   private customFlatFileIntegrationIDs = new UUIDSet();
   private integrationsLoadPromise: Promise<void> | null = null;
   private integrationsLoadGeneration = 0;
@@ -110,28 +110,7 @@ export class FlatFileImportWizardComponent
     this.integrationsLoadPromise = loadGate;
     try {
       const integrations = await this.dataService.LoadCompanyIntegrations(forceRefresh, this.RunViewToUse);
-      const known = new UUIDSet();
-      const custom = new UUIDSet();
-      for (const integration of integrations) {
-        const typeLower = (integration.Integration ?? '').trim().toLowerCase();
-        const classLower = (integration.DriverClassName ?? '').trim().toLowerCase();
-        const isFlatFile =
-          typeLower === 'flat file import' ||
-          (Boolean(integration.IntegrationID) && UUIDsEqual(integration.IntegrationID, FLAT_FILE_INTEGRATION_ID)) ||
-          classLower === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase();
-        if (isFlatFile) {
-          known.Add(integration.ID);
-          if (typeLower !== 'flat file import') {
-            custom.Add(integration.ID);
-          }
-        }
-      }
-      if (loadGen === this.integrationsLoadGeneration) {
-        this.knownFlatFileIntegrationIDs = known;
-        this.customFlatFileIntegrationIDs = custom;
-        this.hasLoadedIntegrations = true;
-      }
-      return integrations.map(integration => ({
+      const options: FlatFileIntegrationOption[] = integrations.map(integration => ({
         ID: integration.ID,
         Name: integration.Name,
         IntegrationID: integration.IntegrationID ?? null,
@@ -140,6 +119,26 @@ export class FlatFileImportWizardComponent
         IsActive: integration.IsActive !== false,
         Configuration: integration.Configuration,
       }));
+      const known = new UUIDSet();
+      const nonFlatFile = new UUIDSet();
+      const custom = new UUIDSet();
+      for (const option of options) {
+        if (IsFlatFileIntegrationOption(option, options)) {
+          known.Add(option.ID);
+          if ((option.IntegrationTypeName ?? '').trim().toLowerCase() !== 'flat file import') {
+            custom.Add(option.ID);
+          }
+        } else {
+          nonFlatFile.Add(option.ID);
+        }
+      }
+      if (loadGen === this.integrationsLoadGeneration) {
+        this.knownFlatFileIntegrationIDs = known;
+        this.knownNonFlatFileIntegrationIDs = nonFlatFile;
+        this.customFlatFileIntegrationIDs = custom;
+        this.hasLoadedIntegrations = true;
+      }
+      return options;
     } finally {
       resolveLoad();
       if (this.integrationsLoadPromise === loadGate) {
@@ -152,10 +151,12 @@ export class FlatFileImportWizardComponent
     limit: number,
     companyIntegrationID: string | null
   ): Promise<FlatFileRecentRunSummary[]> => {
-    // Always await any in-flight LoadIntegrationsCallback (and lazily warm once if never loaded)
+    // Always drain any overlapping in-flight LoadIntegrationsCallback (and lazily warm once if never loaded)
     // so both unfiltered SQL scoping AND scoped CanRetry recognize custom flat-file connections.
     if (this.integrationsLoadPromise) {
-      await this.integrationsLoadPromise;
+      while (this.integrationsLoadPromise) {
+        await this.integrationsLoadPromise;
+      }
     } else if (!this.hasLoadedIntegrations) {
       try {
         await this.LoadIntegrationsCallback(false);
@@ -177,11 +178,14 @@ export class FlatFileImportWizardComponent
           )
         : await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null, 'Flat File Import');
     const isFlatFileRun = (run: (typeof runs)[number]): boolean => {
-      const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
-      if (typeLower === 'flat file import') {
+      if (run.CompanyIntegrationID && this.knownNonFlatFileIntegrationIDs.Has(run.CompanyIntegrationID)) {
+        return false;
+      }
+      if (run.CompanyIntegrationID && this.knownFlatFileIntegrationIDs.Has(run.CompanyIntegrationID)) {
         return true;
       }
-      return Boolean(run.CompanyIntegrationID) && this.knownFlatFileIntegrationIDs.Has(run.CompanyIntegrationID);
+      const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
+      return typeLower === 'flat file import';
     };
     const filtered = companyIntegrationID
       ? runs.filter(

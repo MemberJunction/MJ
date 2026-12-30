@@ -1854,5 +1854,144 @@ describe('Flat-File Import MJ Actions', () => {
             expect(headErr instanceof Error ? headErr.message : '').toContain('StorageRootNotConfiguredError');
             expect(ClassifyFlatFileActionError(headErr, 'Test').ResultCode).toBe('UNEXPECTED_ERROR');
         });
+
+        it('covers Pass 12 fixes: trims MappingSpec fields, rejects ZIP/XLSX payloads with explicit csv/tsv Format (inline & stored), rejects negative metadata.size, and classifies cancelled driver throws', async () => {
+            // 1. ParseMappingSpecJsonParam trims LayoutFingerprintHash, SourceFileName, ExternalKeyColumns, SourceColumn, SplitAmountColumns
+            const parsedSpec = ParseMappingSpecJsonParam(
+                JSON.stringify({
+                    Version: '1.0',
+                    LayoutFingerprintHash: '  fp-trimmed  ',
+                    EntitySlices: [
+                        {
+                            TargetEntityName: 'Orders',
+                            SourceFileName: '  orders.csv  ',
+                            ExternalKeyColumns: ['  OrderNum  ', '  LineNum  '],
+                            FieldMappings: [
+                                { SourceColumn: '  Total  ', DestinationField: 'TotalAmount' },
+                            ],
+                            RowExpansion: {
+                                QuantityColumn: 'Qty',
+                                SplitAmountColumns: ['  Total  ', '  Tax  '],
+                            },
+                        },
+                    ],
+                })
+            );
+            expect(parsedSpec.ErrorMessage).toBeUndefined();
+            expect(parsedSpec.MappingSpec?.LayoutFingerprintHash).toBe('fp-trimmed');
+            const slice = parsedSpec.MappingSpec!.EntitySlices[0];
+            expect(slice.SourceFileName).toBe('orders.csv');
+            expect(slice.ExternalKeyColumns).toEqual(['OrderNum', 'LineNum']);
+            expect(slice.FieldMappings[0].SourceColumn).toBe('Total');
+            expect(slice.RowExpansion?.SplitAmountColumns).toEqual(['Total', 'Tax']);
+
+            // 2. Inline base64 ZIP magic with explicit Format: 'csv' or 'tsv' is rejected
+            const zipB64 = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]).toString('base64');
+            expect(
+                ParseFilesJsonParam(
+                    JSON.stringify([{ FileName: 'data.csv', Format: 'csv', ContentBase64: zipB64 }])
+                ).ErrorMessage
+            ).toMatch(/binary ZIP\/XLSX.*Format 'csv'/i);
+            expect(
+                ParseFilesJsonParam(
+                    JSON.stringify([{ FileName: 'data.tsv', Format: 'tsv', ContentBase64: zipB64 }])
+                ).ErrorMessage
+            ).toMatch(/binary ZIP\/XLSX.*Format 'tsv'/i);
+
+            // 3. Stored file: XLSX MIME with Format:'csv' rejected before download; streaming ZIP magic aborts on first chunk
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount').mockReturnValue({
+                account: { ID: VALID_STORAGE_ACCOUNT_ID, Name: 'S3', ProviderID: VALID_STORAGE_PROVIDER_ID },
+                provider: { ID: VALID_STORAGE_PROVIDER_ID, IsActive: true },
+            } as unknown as ReturnType<typeof FileStorageEngine.Instance.ResolveStorageAccount>);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertAccountAccess').mockResolvedValue(undefined);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertTrackedObjectsReadable').mockResolvedValue(undefined);
+
+            const streamSpyMime = vi.fn();
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: true,
+                GetObjectMetadata: vi.fn(async () => ({
+                    size: 120,
+                    isDirectory: false,
+                    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                })),
+                GetObjectStream: streamSpyMime,
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'sheet.csv', Format: 'csv', StoragePath: 'imports/sheet.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser()
+                )
+            ).rejects.toThrow(/XLSX content type.*Format 'csv'/i);
+            expect(streamSpyMime).not.toHaveBeenCalled();
+
+            let chunksRead = 0;
+            const destroySpy = vi.fn();
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: true,
+                GetObjectMetadata: vi.fn(async () => ({ size: 10_000, isDirectory: false, contentType: 'application/octet-stream' })),
+                GetObjectStream: vi.fn(async () => ({
+                    Stream: {
+                        destroy: destroySpy,
+                        async *[Symbol.asyncIterator]() {
+                            chunksRead++;
+                            yield new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]);
+                            chunksRead++;
+                            yield new Uint8Array(4096);
+                        },
+                    },
+                })),
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'disguised.csv', Format: 'csv', StoragePath: 'imports/disguised.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser()
+                )
+            ).rejects.toThrow(/binary ZIP\/XLSX.*Format 'csv'/i);
+            expect(chunksRead).toBe(1);
+            expect(destroySpy).toHaveBeenCalled();
+
+            // 4. Negative metadata.size is treated as unknown (rejected on non-streaming driver)
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: false,
+                GetObjectMetadata: vi.fn(async () => ({ size: -1, isDirectory: false })),
+                GetObject: vi.fn(async () => Buffer.from('a,b\n1,2\n')),
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'neg.csv', StoragePath: 'imports/neg.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser()
+                )
+            ).rejects.toThrow(/Unable to verify file size/i);
+
+            // 5. Driver throw while AbortSignal is aborted classifies as cancellation on GetObject & GetObjectStream
+            const abortCtrl3 = new AbortController();
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: false,
+                GetObjectMetadata: vi.fn(async () => ({ size: 100, isDirectory: false })),
+                GetObject: vi.fn(async () => {
+                    abortCtrl3.abort();
+                    throw new Error('ECONNRESET');
+                }),
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            let abortThrowErr: unknown;
+            try {
+                await ResolveStoredFlatFileInputs(
+                    [{ FileName: 'a.csv', StoragePath: 'imports/a.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser(),
+                    undefined,
+                    { AbortSignal: abortCtrl3.signal }
+                );
+            } catch (err) {
+                abortThrowErr = err;
+            }
+            const classifiedAbort = ClassifyFlatFileActionError(abortThrowErr, 'Test');
+            expect(classifiedAbort.ResultCode).toBe('UNEXPECTED_ERROR');
+            expect(classifiedAbort.Message).toBe('The flat file import operation was cancelled.');
+        });
     });
 });

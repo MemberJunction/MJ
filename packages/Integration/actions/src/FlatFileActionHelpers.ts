@@ -284,7 +284,7 @@ export function ParseMappingSpecJsonParam(
         MappingSpec: {
             Version: '1.0',
             LayoutFingerprintHash:
-                typeof obj['LayoutFingerprintHash'] === 'string' ? obj['LayoutFingerprintHash'] : '',
+                typeof obj['LayoutFingerprintHash'] === 'string' ? obj['LayoutFingerprintHash'].trim() : '',
             Name: trimmedName.length > 0 ? trimmedName : 'Flat File Import',
             EntitySlices: slices,
             RejectOnValidationError: obj['RejectOnValidationError'] !== false,
@@ -480,16 +480,21 @@ function parseSingleInputFile(
                 ErrorMessage: `FilesJSON[${index}] ('${fileName}') contains invalid base64 in 'ContentBase64'.`,
             };
         }
-        // Sniff ZIP local-file-header magic (PK\x03\x04) on extensionless base64 payloads even after leading whitespace.
+        // Sniff ZIP local-file-header magic (PK\x03\x04) on base64 payloads even after leading whitespace.
         const headBytes = base64Info.Head8.length >= 8 ? Buffer.from(base64Info.Head8, 'base64') : null;
-        const isZipBase64 =
-            format === undefined &&
+        const hasZipMagic =
             headBytes !== null &&
             headBytes.length >= 4 &&
             headBytes[0] === 0x50 &&
             headBytes[1] === 0x4b &&
             headBytes[2] === 0x03 &&
             headBytes[3] === 0x04;
+        if (hasZipMagic && (format === 'csv' || format === 'tsv')) {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') contains binary ZIP/XLSX data and cannot be parsed with explicit Format '${format}'.`,
+            };
+        }
+        const isZipBase64 = format === undefined && hasZipMagic;
         if (isZipBase64) {
             format = 'xlsx';
         }
@@ -592,7 +597,7 @@ function parseSliceEntry(
         }
     }
     const extKeyCols = Array.isArray(s['ExternalKeyColumns'])
-        ? (s['ExternalKeyColumns'] as string[])
+        ? (s['ExternalKeyColumns'] as string[]).map(c => c.trim())
         : [];
     if (extKeyCols.length > MAX_EXTERNAL_KEY_COLUMNS_PER_SLICE) {
         return {
@@ -625,7 +630,7 @@ function parseSliceEntry(
     return {
         Slice: {
             SliceID: sliceId,
-            SourceFileName: typeof s['SourceFileName'] === 'string' ? s['SourceFileName'] : '',
+            SourceFileName: typeof s['SourceFileName'] === 'string' ? s['SourceFileName'].trim() : '',
             SourceSheetName: typeof s['SourceSheetName'] === 'string' ? s['SourceSheetName'] : '',
             TargetEntityName: targetEntityName,
             TargetEntityID: rawTargetEntityId,
@@ -761,7 +766,7 @@ function parseFieldMappingsArray(
                 ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].IsKeyField must be a boolean.`,
             };
         }
-        const normalizedSourceColumn = f['SourceColumn'].trim().length === 0 ? '' : f['SourceColumn'];
+        const normalizedSourceColumn = f['SourceColumn'].trim();
         if (normalizedSourceColumn.length === 0 && defaultValue === null && transformPipelineJson === null) {
             return {
                 ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] requires non-empty 'SourceColumn' unless 'DefaultValue' or a non-empty 'TransformPipelineJson' is supplied.`,
@@ -885,7 +890,7 @@ function parseRowExpansionField(
                 ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion.SplitAmountColumns must contain only non-empty strings.`,
             };
         }
-        splitCols = obj['SplitAmountColumns'] as string[];
+        splitCols = (obj['SplitAmountColumns'] as string[]).map(c => c.trim());
     }
     if (
         obj['SequenceFieldName'] !== undefined &&
