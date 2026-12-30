@@ -1,4 +1,4 @@
-import { UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDMap } from '@memberjunction/global';
 import type { RubricNodeSnapshot, RubricScaleSnapshot, RubricVersionSnapshot } from './types.js';
 
 /**
@@ -79,7 +79,7 @@ export function ScoringProjection(version: RubricVersionSnapshot): unknown {
 
 /** Everything, including wording. Nodes sorted by key, properties sorted by the JSON serializer below. */
 export function ContentProjection(version: RubricVersionSnapshot): unknown {
-    const scales = new Map(version.scales.map(scale => [scale.id, scale]));
+    const scales = new UUIDMap<RubricScaleSnapshot>(version.scales.map(scale => [scale.id, scale]));
     return {
         bands: [...version.bands]
             .sort((a, b) => a.sequence - b.sequence || CompareCodePoints(a.label, b.label))
@@ -96,11 +96,12 @@ export function ContentProjection(version: RubricVersionSnapshot): unknown {
         nodes: [...version.nodes]
             .sort((a, b) => CompareCodePoints(a.key, b.key))
             .map(node => {
-                const scale = node.scaleId ? scales.get(node.scaleId) : undefined;
+                const scale = node.scaleId ? scales.Get(node.scaleId) : undefined;
+                const levelById = scale ? IndexByUUID(scale.levels, item => item.id) : null;
                 const mappedExamples = (node.examples ?? [])
                     .map(example => {
-                        const level = example.scaleLevelId
-                            ? scale?.levels.find(item => UUIDsEqual(item.id, example.scaleLevelId))
+                        const level = example.scaleLevelId && levelById
+                            ? levelById.Get(example.scaleLevelId)
                             : undefined;
                         return {
                             normalizedValue: level ? CanonicalNumber(level.normalizedValue) : null,
@@ -119,7 +120,7 @@ export function ContentProjection(version: RubricVersionSnapshot): unknown {
                 return {
                     anchors: [...(node.anchors ?? [])]
                         .map(anchor => {
-                            const level = scale?.levels.find(item => UUIDsEqual(item.id, anchor.scaleLevelId));
+                            const level = anchor.scaleLevelId && levelById ? levelById.Get(anchor.scaleLevelId) : undefined;
                             return {
                                 anchorValue: anchor.anchorValue ?? null,
                                 descriptor: anchor.descriptor,

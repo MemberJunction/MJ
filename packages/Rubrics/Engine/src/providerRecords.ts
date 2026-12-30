@@ -5,7 +5,7 @@ import { RubricPromptExecutionError, type RubricDecisionOutput, type RubricDecis
 import { RUBRIC_JUDGE_PLACEHOLDER } from './LLMRubricEvaluator.js';
 import type { RubricCriterionTemplateData, RubricPromptData } from './promptData.js';
 import { LogError, RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { ConversationEngine, MJAIPromptEntity, MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionExampleEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
 import { EvidenceJson, HighestNonDraftVersion, type RubricNodeSnapshot, type ScoredNode } from '@memberjunction/rubrics-base';
 import { RubricEngine, type RubricEvaluationStore, type RubricRecords } from './RubricEngine.js';
@@ -204,16 +204,24 @@ async function copyAnchorsAndBands(
     nodes: Array<RubricNodeSnapshot & { sourceCriterionId?: string }>,
 ): Promise<void> {
     const baseCriteria = await listRows(provider, user, 'MJ: Rubric Criteria', `RubricVersionID='${baseId}'`);
-    const byKey = new Map(baseCriteria.map(row => [String(row.Key ?? ''), String(row.ID ?? '')]));
-    const baseIds = [...byKey.values()].filter(id => id.length > 0);
+    const byKey = new Map(baseCriteria.map(row => [String(row.Key ?? ''), {
+        id: String(row.ID ?? ''),
+        scaleId: row.ScaleID == null ? null : String(row.ScaleID),
+    }]));
+    const byId = new Map(baseCriteria.map(row => [String(row.ID ?? ''), {
+        id: String(row.ID ?? ''),
+        scaleId: row.ScaleID == null ? null : String(row.ScaleID),
+    }]));
+    const baseIds = [...byId.keys()].filter(id => id.length > 0);
     const anchors = baseIds.length === 0
         ? []
         : await listRows(provider, user, 'MJ: Rubric Criterion Levels', `CriterionID IN (${baseIds.map(id => `'${id}'`).join(',')})`);
     const baseExamples = baseIds.length === 0
         ? []
-        : await listExamplesSafely(provider, user, baseIds);
+        : await listRows(provider, user, 'MJ: Rubric Criterion Examples', `RubricCriterionID IN (${baseIds.map(id => `'${id}'`).join(',')})`);
     for (const node of nodes) {
-        const sourceId = node.sourceCriterionId ?? byKey.get(node.key);
+        const source = (node.sourceCriterionId ? byId.get(node.sourceCriterionId) : undefined) ?? byKey.get(node.key);
+        const sourceId = source?.id;
         if (sourceId) {
             for (const anchor of anchors.filter(row => String(row.CriterionID) === sourceId)) {
                 const level = await provider.GetEntityObject('MJ: Rubric Criterion Levels', user);
@@ -225,10 +233,11 @@ async function copyAnchorsAndBands(
                 if (!await level.Save()) throw new Error(level.LatestResult?.CompleteMessage || level.LatestResult?.Message || `Could not copy an anchor for ${node.key}.`);
             }
         }
-        const callerExamples = node.examples ?? [];
-        if (callerExamples.length > 0) {
-            await persistNodeExamples(provider, user, node.id, node.key, callerExamples);
-        } else if (sourceId) {
+        if (node.examples !== undefined) {
+            if (node.examples.length > 0) {
+                await persistNodeExamples(provider, user, node.id, node.key, node.examples);
+            }
+        } else if (sourceId && sameScaleId(source?.scaleId ?? null, node.scaleId ?? null)) {
             for (const ex of baseExamples.filter(row => String(row.RubricCriterionID) === sourceId)) {
                 const example = await provider.GetEntityObject('MJ: Rubric Criterion Examples', user);
                 example.NewRecord();
@@ -257,21 +266,10 @@ async function copyAnchorsAndBands(
     }
 }
 
-async function listExamplesSafely(
-    provider: RubricProvider,
-    user: unknown,
-    criterionIds: string[],
-): Promise<Record<string, unknown>[]> {
-    try {
-        return await listRows(
-            provider,
-            user,
-            'MJ: Rubric Criterion Examples',
-            `RubricCriterionID IN (${criterionIds.map(id => `'${id}'`).join(',')})`,
-        );
-    } catch {
-        return [];
-    }
+function sameScaleId(left: string | null, right: string | null): boolean {
+    if (left == null && right == null) return true;
+    if (left == null || right == null) return false;
+    return UUIDsEqual(left, right);
 }
 
 async function saveCallerSuppliedExamples(

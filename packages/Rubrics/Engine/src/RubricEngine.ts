@@ -482,17 +482,8 @@ export class RubricEngine {
         const levels = scaleIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Scale Levels', `ScaleID IN (${scaleIds.map(sqlLiteral).join(', ')})`);
         const criterionIds = criteria.map(row => text(row.ID)).filter(id => id.length > 0);
         const anchors = criterionIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Criterion Levels', `CriterionID IN (${criterionIds.map(sqlLiteral).join(', ')})`);
-        const examples = criterionIds.length === 0 ? [] : await this.loadCriterionExamples(criterionIds);
+        const examples = criterionIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${criterionIds.map(sqlLiteral).join(', ')})`, 'Sequence');
         return SnapshotFromRows({ version, rubricId: text(version.RubricID), criteria, anchors, examples, bands, scales, levels });
-    }
-
-    private async loadCriterionExamples(criterionIds: string[]): Promise<Record<string, unknown>[]> {
-        try {
-            return await this.records.rows('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${criterionIds.map(sqlLiteral).join(', ')})`, 'Sequence');
-        } catch {
-            // Preserve compatibility with older stubbed RubricRecords implementations that do not handle this entity.
-            return [];
-        }
     }
 
     /**

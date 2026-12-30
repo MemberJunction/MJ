@@ -43875,7 +43875,7 @@ export const MJProcessRunItemSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Default Value: getutcdate()`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
-        * * Display Name: Entity
+        * * Display Name: Entity Name
         * * SQL Data Type: nvarchar(255)`),
   });
 });
@@ -47073,11 +47073,11 @@ export const MJRecordDigestTypeSourceSchema = /* @__PURE__ */ deferredEntitySche
         * * Default Value: getutcdate()`),
     RecordDigestType: z.string().nullable().describe(`
         * * Field Name: RecordDigestType
-        * * Display Name: Record Digest Type
+        * * Display Name: Record Digest Type Name
         * * SQL Data Type: nvarchar(255)`),
     SourceEntity: z.string().nullable().describe(`
         * * Field Name: SourceEntity
-        * * Display Name: Source Entity
+        * * Display Name: Source Entity Name
         * * SQL Data Type: nvarchar(255)`),
   });
 });
@@ -47231,27 +47231,27 @@ export const MJRecordDigestTypeSchema = /* @__PURE__ */ deferredEntitySchema(() 
         * * Default Value: getutcdate()`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
-        * * Display Name: Entity
+        * * Display Name: Entity Name
         * * SQL Data Type: nvarchar(255)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
-        * * Display Name: Agent
+        * * Display Name: Agent Name
         * * SQL Data Type: nvarchar(255)`),
     Prompt: z.string().nullable().describe(`
         * * Field Name: Prompt
-        * * Display Name: Prompt
+        * * Display Name: Prompt Name
         * * SQL Data Type: nvarchar(255)`),
     RunAsUser: z.string().nullable().describe(`
         * * Field Name: RunAsUser
-        * * Display Name: Run As User
+        * * Display Name: Run As User Name
         * * SQL Data Type: nvarchar(100)`),
     ReaderRole: z.string().nullable().describe(`
         * * Field Name: ReaderRole
-        * * Display Name: Reader Role
+        * * Display Name: Reader Role Name
         * * SQL Data Type: nvarchar(50)`),
     BuilderRole: z.string().nullable().describe(`
         * * Field Name: BuilderRole
-        * * Display Name: Builder Role
+        * * Display Name: Builder Role Name
         * * SQL Data Type: nvarchar(50)`),
   });
 });
@@ -48337,7 +48337,7 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(200)`),
     RunAsUser: z.string().nullable().describe(`
         * * Field Name: RunAsUser
-        * * Display Name: Run As User
+        * * Display Name: Run As User Name
         * * SQL Data Type: nvarchar(100)`),
   });
 });
@@ -49324,12 +49324,12 @@ export const MJRubricCriterionExampleSchema = /* @__PURE__ */ deferredEntitySche
         * * Default Value: newsequentialid()`),
     RubricCriterionID: z.string().describe(`
         * * Field Name: RubricCriterionID
-        * * Display Name: Rubric Criterion ID
+        * * Display Name: Rubric Criterion
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Rubric Criteria (vwRubricCriteria.ID)`),
     ScaleLevelID: z.string().nullable().describe(`
         * * Field Name: ScaleLevelID
-        * * Display Name: Scale Level ID
+        * * Display Name: Scale Level
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Rubric Scale Levels (vwRubricScaleLevels.ID)`),
     NumericValue: z.number().nullable().describe(`
@@ -49365,11 +49365,11 @@ export const MJRubricCriterionExampleSchema = /* @__PURE__ */ deferredEntitySche
         * * Default Value: getutcdate()`),
     RubricCriterion: z.string().nullable().describe(`
         * * Field Name: RubricCriterion
-        * * Display Name: Rubric Criterion
+        * * Display Name: Rubric Criterion Name
         * * SQL Data Type: nvarchar(255)`),
     ScaleLevel: z.string().nullable().describe(`
         * * Field Name: ScaleLevel
-        * * Display Name: Scale Level
+        * * Display Name: Scale Level Name
         * * SQL Data Type: nvarchar(100)`),
   });
 });

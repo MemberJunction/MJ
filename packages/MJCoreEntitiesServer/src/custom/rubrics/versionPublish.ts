@@ -1,4 +1,4 @@
-import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { HighestNonDraftVersion, RubricVersionDiff, SnapshotFromRows, Sha256Hex, type RubricNodeSnapshot, type RubricVersionSnapshot, type VersionBump } from '@memberjunction/rubrics-base';
 
 export class RubricPublishError extends Error {
@@ -45,6 +45,10 @@ export function ValidateRubricTree(version: RubricVersionSnapshot): { errors: st
     // UUIDMap, so every lookup below is case-insensitive. The advisory-ancestor walk used to look up
     // a raw parentId in a normalized-key Map and silently stopped on upper-case (SQL Server) IDs.
     const byId = new UUIDMap<RubricNodeSnapshot>(version.nodes.map((node): [string, RubricNodeSnapshot] => [node.id, node]));
+    const scalesById = IndexByUUID(version.scales, scale => scale.id);
+    const levelIdsByScale = new UUIDMap<UUIDSet>(
+        version.scales.map(scale => [scale.id, new UUIDSet(scale.levels.map(level => level.id))]),
+    );
     const keys = new Set<string>();
     const childrenOf = (id: string) => version.nodes.filter(item => UUIDsEqual(item.parentId, id));
     for (const node of version.nodes) {
@@ -58,12 +62,13 @@ export function ValidateRubricTree(version: RubricVersionSnapshot): { errors: st
         if (node.nodeType === 'Group' && childrenOf(node.id).length === 0) {
             errors.push(`${node.key} is an empty group.`);
         }
-        if (node.scaleId && !version.scales.some(scale => UUIDsEqual(scale.id, node.scaleId))) {
+        const scale = node.scaleId ? scalesById.Get(node.scaleId) : undefined;
+        if (node.scaleId && !scale) {
             errors.push(`${node.key} names a scale that is not on this version.`);
         }
-        const scale = node.scaleId ? version.scales.find(item => UUIDsEqual(item.id, node.scaleId)) : undefined;
+        const levelIds = scale ? levelIdsByScale.Get(scale.id) : undefined;
         for (const example of node.examples ?? []) {
-            validateCriterionExample(errors, node.key, scale, example);
+            validateCriterionExample(errors, node.key, scale, levelIds, example);
         }
         if (node.isGate && (node.gateMinimumScore === undefined || node.gateMinimumScore === null)) {
             errors.push(`${node.key} is a gate with no minimum score.`);
@@ -212,7 +217,7 @@ async function loadSnapshot(run: RowRun, versionId: string, rubricId: string): P
         : await rows(run, 'MJ: Rubric Criterion Levels', `CriterionID IN (${criterionIds.map(id => `'${id}'`).join(',')})`);
     const exampleRows = criterionIds.length === 0
         ? []
-        : await loadCriterionExamples(run, criterionIds);
+        : await rows(run, 'MJ: Rubric Criterion Examples', `RubricCriterionID IN (${criterionIds.map(id => `'${id}'`).join(',')})`);
     const bands = await rows(run, 'MJ: Rubric Bands', `RubricVersionID='${versionId}'`);
     const scaleIds = [...new Set(criteria.map(row => read(row, 'ScaleID')).filter((id): id is string => typeof id === 'string'))];
     const scales = [];
@@ -228,19 +233,11 @@ async function loadSnapshot(run: RowRun, versionId: string, rubricId: string): P
     return SnapshotFromRows({ version, rubricId, criteria, anchors: anchorRows, examples: exampleRows, bands, scales, levels });
 }
 
-async function loadCriterionExamples(run: RowRun, criterionIds: string[]): Promise<unknown[]> {
-    const result = await run('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${criterionIds.map(id => `'${id}'`).join(',')})`);
-    if (!result.Success) {
-        // Older test fakes that predate graded examples may not stub this entity; treat absent stub cleanly only when empty.
-        return [];
-    }
-    return result.Results ?? [];
-}
-
 function validateCriterionExample(
     errors: string[],
     criterionKey: string,
     scale: RubricVersionSnapshot['scales'][number] | undefined,
+    levelIds: UUIDSet | undefined,
     example: NonNullable<RubricNodeSnapshot['examples']>[number],
 ): void {
     const hasLevel = Boolean(example.scaleLevelId);
@@ -258,7 +255,7 @@ function validateCriterionExample(
     if (hasLevel && scale.scaleType !== 'Levels') {
         errors.push(`Example on ${criterionKey} specifies ScaleLevelID on a non-Levels scale.`);
     }
-    if (hasLevel && scale.scaleType === 'Levels' && !scale.levels.some(level => UUIDsEqual(level.id, example.scaleLevelId))) {
+    if (hasLevel && scale.scaleType === 'Levels' && (!example.scaleLevelId || !levelIds?.Has(example.scaleLevelId))) {
         errors.push(`Example on ${criterionKey} references a ScaleLevelID outside its criterion scale.`);
     }
     if (hasNumeric && scale.scaleType !== 'Numeric') {
