@@ -335,30 +335,36 @@ export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySc
         * * Field Name: ID
         * * Display Name: ID
         * * SQL Data Type: uniqueidentifier
-        * * Default Value: newsequentialid()`),
+        * * Default Value: newsequentialid()
+        * * Description: Unique identifier for the agent channel policy rule.`),
     AgentUserPolicyCommunicationChannelID: z.string().describe(`
         * * Field Name: AgentUserPolicyCommunicationChannelID
         * * Display Name: Agent User Policy Communication Channel ID
         * * SQL Data Type: uniqueidentifier
-        * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)`),
+        * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
+        * * Description: Foreign key to the parent agent user policy communication channel.`),
     Name: z.string().describe(`
         * * Field Name: Name
         * * Display Name: Name
-        * * SQL Data Type: nvarchar(200)`),
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-readable name describing this channel policy rule.`),
     Description: z.string().nullable().describe(`
         * * Field Name: Description
         * * Display Name: Description
-        * * SQL Data Type: nvarchar(MAX)`),
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional plain-English explanation of when this rule matches and what it permits.`),
     RuleOrder: z.number().describe(`
         * * Field Name: RuleOrder
         * * Display Name: Rule Order
         * * SQL Data Type: int
-        * * Default Value: 100`),
+        * * Default Value: 100
+        * * Description: Deterministic sort order used when displaying and evaluating channel policy rules.`),
     IsActive: z.boolean().describe(`
         * * Field Name: IsActive
         * * Display Name: Is Active
         * * SQL Data Type: bit
-        * * Default Value: 1`),
+        * * Default Value: 1
+        * * Description: When 1, this rule participates in channel policy evaluation; inactive rules are ignored.`),
     FilterJSON: z.string().describe(`
         * * Field Name: FilterJSON
         * * Display Name: Filter JSON
@@ -372,43 +378,52 @@ export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySc
     AllowedSubAgentIDsJSON: z.string().nullable().describe(`
         * * Field Name: AllowedSubAgentIDsJSON
         * * Display Name: Allowed Sub Agent I Ds JSON
-        * * SQL Data Type: nvarchar(MAX)`),
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents.`),
     AllowedSkillIDsJSON: z.string().nullable().describe(`
         * * Field Name: AllowedSkillIDsJSON
         * * Display Name: Allowed Skill I Ds JSON
-        * * SQL Data Type: nvarchar(MAX)`),
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills.`),
     BoundActionParamsJSON: z.string().nullable().describe(`
         * * Field Name: BoundActionParamsJSON
         * * Display Name: Bound Action Params JSON
-        * * SQL Data Type: nvarchar(MAX)`),
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions.`),
     RequiresApproval: z.boolean().describe(`
         * * Field Name: RequiresApproval
         * * Display Name: Requires Approval
         * * SQL Data Type: bit
-        * * Default Value: 1`),
+        * * Default Value: 1
+        * * Description: When 1, side-effect actions and external replies require explicit owner approval before executing.`),
     AllowExternalSend: z.boolean().describe(`
         * * Field Name: AllowExternalSend
         * * Display Name: Allow External Send
         * * SQL Data Type: bit
-        * * Default Value: 0`),
+        * * Default Value: 0
+        * * Description: When 1, permits external outbound delivery without manual approval when also permitted by org policy.`),
     MaxAgentTurnsPerThread: z.number().describe(`
         * * Field Name: MaxAgentTurnsPerThread
         * * Display Name: Max Agent Turns Per Thread
         * * SQL Data Type: int
-        * * Default Value: 3`),
+        * * Default Value: 3
+        * * Description: Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts.`),
     MaxRepliesPerThreadPerHour: z.number().describe(`
         * * Field Name: MaxRepliesPerThreadPerHour
         * * Display Name: Max Replies Per Thread Per Hour
         * * SQL Data Type: int
-        * * Default Value: 5`),
+        * * Default Value: 5
+        * * Description: Maximum outbound replies permitted on a single thread within any rolling one-hour window.`),
     DailySpendCapUSD: z.number().nullable().describe(`
         * * Field Name: DailySpendCapUSD
         * * Display Name: Daily Spend Cap USD
-        * * SQL Data Type: decimal(12, 4)`),
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional daily AI spend ceiling in USD for runs matched under this rule.`),
     PerSenderDailySpendCapUSD: z.number().nullable().describe(`
         * * Field Name: PerSenderDailySpendCapUSD
         * * Display Name: Per Sender Daily Spend Cap USD
-        * * SQL Data Type: decimal(12, 4)`),
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional per-sender daily AI spend ceiling in USD to contain inbound floods.`),
     IsolationMode: z.union([z.literal('CleanContext'), z.literal('HomeThread')]).describe(`
         * * Field Name: IsolationMode
         * * Display Name: Isolation Mode
@@ -422,7 +437,8 @@ export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySc
     PresetKey: z.string().nullable().describe(`
         * * Field Name: PresetKey
         * * Display Name: Preset Key
-        * * SQL Data Type: nvarchar(60)`),
+        * * SQL Data Type: nvarchar(60)
+        * * Description: Optional starter preset identifier linking this rule to a ready-made plain-English template.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -447,21 +463,25 @@ export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySc
         * * Field Name: ID
         * * Display Name: ID
         * * SQL Data Type: uniqueidentifier
-        * * Default Value: newsequentialid()`),
+        * * Default Value: newsequentialid()
+        * * Description: Unique identifier for the channel rate ledger bucket row.`),
     AgentID: z.string().describe(`
         * * Field Name: AgentID
         * * Display Name: Agent ID
         * * SQL Data Type: uniqueidentifier
-        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)`),
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: Foreign key to the AI Agent whose channel activity is metered in this ledger row.`),
     OwnerUserID: z.string().describe(`
         * * Field Name: OwnerUserID
         * * Display Name: Owner User ID
         * * SQL Data Type: uniqueidentifier
-        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Foreign key to the owning User for this agent channel ledger bucket.`),
     ChannelKey: z.string().describe(`
         * * Field Name: ChannelKey
         * * Display Name: Channel Key
-        * * SQL Data Type: nvarchar(40)`),
+        * * SQL Data Type: nvarchar(40)
+        * * Description: Communication channel key (for example email or sms) scoped to this rate bucket.`),
     BucketType: z.union([z.literal('AgentDailySpend'), z.literal('OrgDailySpend'), z.literal('PoliteDeclineDaily'), z.literal('SenderDailySpend'), z.literal('ThreadAgentTurns'), z.literal('ThreadHourlyReplies')]).describe(`
         * * Field Name: BucketType
         * * Display Name: Bucket Type
@@ -473,33 +493,40 @@ export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySc
     *   * PoliteDeclineDaily
     *   * SenderDailySpend
     *   * ThreadAgentTurns
-    *   * ThreadHourlyReplies`),
+    *   * ThreadHourlyReplies
+        * * Description: Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily).`),
     BucketKey: z.string().describe(`
         * * Field Name: BucketKey
         * * Display Name: Bucket Key
-        * * SQL Data Type: nvarchar(320)`),
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID).`),
     WindowStart: z.date().describe(`
         * * Field Name: WindowStart
         * * Display Name: Window Start
-        * * SQL Data Type: datetimeoffset`),
+        * * SQL Data Type: datetimeoffset
+        * * Description: Inclusive UTC start timestamp of this fixed rate or spend window.`),
     WindowEnd: z.date().describe(`
         * * Field Name: WindowEnd
         * * Display Name: Window End
-        * * SQL Data Type: datetimeoffset`),
+        * * SQL Data Type: datetimeoffset
+        * * Description: Exclusive UTC end timestamp of this fixed rate or spend window.`),
     EventCount: z.number().describe(`
         * * Field Name: EventCount
         * * Display Name: Event Count
         * * SQL Data Type: int
-        * * Default Value: 0`),
+        * * Default Value: 0
+        * * Description: Cumulative count of metered turns, replies, or polite declines recorded in this window.`),
     SpendUSD: z.number().describe(`
         * * Field Name: SpendUSD
         * * Display Name: Spend USD
         * * SQL Data Type: decimal(12, 6)
-        * * Default Value: 0`),
+        * * Default Value: 0
+        * * Description: Cumulative AI spend in USD recorded in this window.`),
     AlertSentAt: z.date().nullable().describe(`
         * * Field Name: AlertSentAt
         * * Display Name: Alert Sent At
-        * * SQL Data Type: datetimeoffset`),
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -517,7 +544,7 @@ export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySc
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
-        * * SQL Data Type: nvarchar(255)`),
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 

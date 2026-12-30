@@ -650,25 +650,25 @@ export class MJAIAgentCategoryResolver extends ResolverBase {
 //****************************************************************************
 @ObjectType({ description: "Explicit allowlist channel policy rules evaluated with strict intersection (weakest wins) to compute a run CapabilityEnvelope." })
 export class MJAIAgentChannelPolicyRule_ {
-    @Field() 
+    @Field({description: "Unique identifier for the agent channel policy rule."}) 
     @MaxLength(36)
     ID: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Foreign key to the parent agent user policy communication channel."}) 
     @MaxLength(36)
     AgentUserPolicyCommunicationChannelID?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Human-readable name describing this channel policy rule."}) 
     @MaxLength(200)
     Name?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Optional plain-English explanation of when this rule matches and what it permits."}) 
     Description?: string;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Deterministic sort order used when displaying and evaluating channel policy rules."}) 
     RuleOrder?: number;
         
-    @Field(() => Boolean, {nullable: true}) 
+    @Field(() => Boolean, {nullable: true, description: "When 1, this rule participates in channel policy evaluation; inactive rules are ignored."}) 
     IsActive?: boolean;
         
     @Field({nullable: true, description: "Allowlisted CompositeFilter JSON predicate evaluated against server-computed Sender.*, Thread.*, and Message.* attributes."}) 
@@ -677,38 +677,38 @@ export class MJAIAgentChannelPolicyRule_ {
     @Field({nullable: true, description: "JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions."}) 
     AllowedActionIDsJSON?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents."}) 
     AllowedSubAgentIDsJSON?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills."}) 
     AllowedSkillIDsJSON?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions."}) 
     BoundActionParamsJSON?: string;
         
-    @Field(() => Boolean, {nullable: true}) 
+    @Field(() => Boolean, {nullable: true, description: "When 1, side-effect actions and external replies require explicit owner approval before executing."}) 
     RequiresApproval?: boolean;
         
-    @Field(() => Boolean, {nullable: true}) 
+    @Field(() => Boolean, {nullable: true, description: "When 1, permits external outbound delivery without manual approval when also permitted by org policy."}) 
     AllowExternalSend?: boolean;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts."}) 
     MaxAgentTurnsPerThread?: number;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Maximum outbound replies permitted on a single thread within any rolling one-hour window."}) 
     MaxRepliesPerThreadPerHour?: number;
         
-    @Field(() => Float, {nullable: true}) 
+    @Field(() => Float, {nullable: true, description: "Optional daily AI spend ceiling in USD for runs matched under this rule."}) 
     DailySpendCapUSD?: number;
         
-    @Field(() => Float, {nullable: true}) 
+    @Field(() => Float, {nullable: true, description: "Optional per-sender daily AI spend ceiling in USD to contain inbound floods."}) 
     PerSenderDailySpendCapUSD?: number;
         
     @Field({nullable: true, description: "Context isolation mode enforced for matching runs (CleanContext omits Home Thread, memory notes, Canon, and data sources; HomeThread is permitted only for private owner runs)."}) 
     @MaxLength(30)
     IsolationMode?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Optional starter preset identifier linking this rule to a ready-made plain-English template."}) 
     @MaxLength(60)
     PresetKey?: string;
         
@@ -898,43 +898,43 @@ export class MJAIAgentChannelPolicyRuleResolver extends ResolverBase {
 //****************************************************************************
 @ObjectType({ description: "Durable multi-pod ledger tracking agent channel turn loops, hourly thread reply counts, per-sender/agent/org daily spend ceilings, and polite-decline rate limits." })
 export class MJAIAgentChannelRateLedger_ {
-    @Field() 
+    @Field({description: "Unique identifier for the channel rate ledger bucket row."}) 
     @MaxLength(36)
     ID: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Foreign key to the AI Agent whose channel activity is metered in this ledger row."}) 
     @MaxLength(36)
     AgentID?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Foreign key to the owning User for this agent channel ledger bucket."}) 
     @MaxLength(36)
     OwnerUserID?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Communication channel key (for example email or sms) scoped to this rate bucket."}) 
     @MaxLength(40)
     ChannelKey?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily)."}) 
     @MaxLength(40)
     BucketType?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID)."}) 
     @MaxLength(320)
     BucketKey?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Inclusive UTC start timestamp of this fixed rate or spend window."}) 
     WindowStart?: Date;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Exclusive UTC end timestamp of this fixed rate or spend window."}) 
     WindowEnd?: Date;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Cumulative count of metered turns, replies, or polite declines recorded in this window."}) 
     EventCount?: number;
         
-    @Field(() => Float, {nullable: true}) 
+    @Field(() => Float, {nullable: true, description: "Cumulative AI spend in USD recorded in this window."}) 
     SpendUSD?: number;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts."}) 
     AlertSentAt?: Date;
         
     @Field() 
@@ -948,7 +948,7 @@ export class MJAIAgentChannelRateLedger_ {
     Agent?: string;
         
     @Field({nullable: true}) 
-    @MaxLength(255)
+    @MaxLength(100)
     OwnerUser?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })

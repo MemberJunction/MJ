@@ -2276,42 +2276,6 @@ export class MJAIAgentCategoryEntity extends BaseEntity<MJAIAgentCategoryEntityT
 
 
 /**
- * Channel-definition-level presentation/chrome config.
- *
- * Stored as a JSON object in the `UIConfig` column of the `MJ: AI Agent Channels` entity.
- * CodeGen emits a strongly-typed `UIConfigObject` accessor on `AIAgentChannelEntity`
- * that returns `MJAIAgentChannelEntity_IChannelUIConfig | null`.
- *
- * Distinct from the channel's `ConfigSchema` column, which validates the *per-session*
- * `AIAgentSessionChannel.Config` state-of-record. This bag is the channel-definition's
- * own UI chrome, read in-memory by the host when rendering channel tabs and placing the
- * channel's surface. Extensible with no DB change — add future chrome fields here.
- */
-export interface MJAIAgentChannelEntity_IChannelUIConfig {
-    /** Human label for the tab/chrome. Null → fall back to the channel's Name. */
-    DisplayName?: string | null;
-    /** Optional group for clustering channels in the UI. Null → ungrouped. */
-    GroupName?: string | null;
-    /** Chrome accent. Prefer a semantic design-token name (e.g. "--mj-brand-primary"); hex allowed but discouraged. */
-    Color?: string | null;
-    /** Font Awesome class, e.g. "fa-solid fa-satellite-dish". */
-    Icon?: string | null;
-    /** Display order within a group/list. */
-    SortOrder?: number | null;
-    /**
-     * Where the channel's surface shows when a call starts: "stage" fills the call, "pip" floats in a
-     * picture-in-picture box over it, "tab" sits on its tab in the side panel, "hidden" shows nowhere until
-     * the user moves it. Null → "tab". The user's own move wins over this, when AllowedPlacements allows it.
-     */
-    Placement?: 'stage' | 'pip' | 'tab' | 'hidden' | null;
-    /**
-     * Where the user may move the channel's surface. Null or empty → anywhere. A Placement missing from
-     * this list is replaced by the first placement listed here.
-     */
-    AllowedPlacements?: Array<'stage' | 'pip' | 'tab' | 'hidden'> | null;
-}
-
-/**
  * MJ: AI Agent Channel Policy Rules - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: AIAgentChannelPolicyRule
@@ -2346,6 +2310,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
+    * * Description: Unique identifier for the agent channel policy rule.
     */
     get ID(): string {
         return this.Get('ID');
@@ -2359,6 +2324,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Agent User Policy Communication Channel ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
+    * * Description: Foreign key to the parent agent user policy communication channel.
     */
     get AgentUserPolicyCommunicationChannelID(): string {
         return this.Get('AgentUserPolicyCommunicationChannelID');
@@ -2371,6 +2337,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: Name
     * * Display Name: Name
     * * SQL Data Type: nvarchar(200)
+    * * Description: Human-readable name describing this channel policy rule.
     */
     get Name(): string {
         return this.Get('Name');
@@ -2383,6 +2350,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: Description
     * * Display Name: Description
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional plain-English explanation of when this rule matches and what it permits.
     */
     get Description(): string | null {
         return this.Get('Description');
@@ -2396,6 +2364,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Rule Order
     * * SQL Data Type: int
     * * Default Value: 100
+    * * Description: Deterministic sort order used when displaying and evaluating channel policy rules.
     */
     get RuleOrder(): number {
         return this.Get('RuleOrder');
@@ -2409,6 +2378,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Is Active
     * * SQL Data Type: bit
     * * Default Value: 1
+    * * Description: When 1, this rule participates in channel policy evaluation; inactive rules are ignored.
     */
     get IsActive(): boolean {
         return this.Get('IsActive');
@@ -2447,6 +2417,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: AllowedSubAgentIDsJSON
     * * Display Name: Allowed Sub Agent I Ds JSON
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents.
     */
     get AllowedSubAgentIDsJSON(): string | null {
         return this.Get('AllowedSubAgentIDsJSON');
@@ -2459,6 +2430,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: AllowedSkillIDsJSON
     * * Display Name: Allowed Skill I Ds JSON
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills.
     */
     get AllowedSkillIDsJSON(): string | null {
         return this.Get('AllowedSkillIDsJSON');
@@ -2471,6 +2443,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: BoundActionParamsJSON
     * * Display Name: Bound Action Params JSON
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions.
     */
     get BoundActionParamsJSON(): string | null {
         return this.Get('BoundActionParamsJSON');
@@ -2484,6 +2457,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Requires Approval
     * * SQL Data Type: bit
     * * Default Value: 1
+    * * Description: When 1, side-effect actions and external replies require explicit owner approval before executing.
     */
     get RequiresApproval(): boolean {
         return this.Get('RequiresApproval');
@@ -2497,6 +2471,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Allow External Send
     * * SQL Data Type: bit
     * * Default Value: 0
+    * * Description: When 1, permits external outbound delivery without manual approval when also permitted by org policy.
     */
     get AllowExternalSend(): boolean {
         return this.Get('AllowExternalSend');
@@ -2510,6 +2485,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Max Agent Turns Per Thread
     * * SQL Data Type: int
     * * Default Value: 3
+    * * Description: Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts.
     */
     get MaxAgentTurnsPerThread(): number {
         return this.Get('MaxAgentTurnsPerThread');
@@ -2523,6 +2499,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Max Replies Per Thread Per Hour
     * * SQL Data Type: int
     * * Default Value: 5
+    * * Description: Maximum outbound replies permitted on a single thread within any rolling one-hour window.
     */
     get MaxRepliesPerThreadPerHour(): number {
         return this.Get('MaxRepliesPerThreadPerHour');
@@ -2535,6 +2512,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: DailySpendCapUSD
     * * Display Name: Daily Spend Cap USD
     * * SQL Data Type: decimal(12, 4)
+    * * Description: Optional daily AI spend ceiling in USD for runs matched under this rule.
     */
     get DailySpendCapUSD(): number | null {
         return this.Get('DailySpendCapUSD');
@@ -2547,6 +2525,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: PerSenderDailySpendCapUSD
     * * Display Name: Per Sender Daily Spend Cap USD
     * * SQL Data Type: decimal(12, 4)
+    * * Description: Optional per-sender daily AI spend ceiling in USD to contain inbound floods.
     */
     get PerSenderDailySpendCapUSD(): number | null {
         return this.Get('PerSenderDailySpendCapUSD');
@@ -2577,6 +2556,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: PresetKey
     * * Display Name: Preset Key
     * * SQL Data Type: nvarchar(60)
+    * * Description: Optional starter preset identifier linking this rule to a ready-made plain-English template.
     */
     get PresetKey(): string | null {
         return this.Get('PresetKey');
@@ -2642,6 +2622,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
+    * * Description: Unique identifier for the channel rate ledger bucket row.
     */
     get ID(): string {
         return this.Get('ID');
@@ -2655,6 +2636,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Agent ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: Foreign key to the AI Agent whose channel activity is metered in this ledger row.
     */
     get AgentID(): string {
         return this.Get('AgentID');
@@ -2668,6 +2650,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Owner User ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Foreign key to the owning User for this agent channel ledger bucket.
     */
     get OwnerUserID(): string {
         return this.Get('OwnerUserID');
@@ -2680,6 +2663,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: ChannelKey
     * * Display Name: Channel Key
     * * SQL Data Type: nvarchar(40)
+    * * Description: Communication channel key (for example email or sms) scoped to this rate bucket.
     */
     get ChannelKey(): string {
         return this.Get('ChannelKey');
@@ -2700,6 +2684,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     *   * SenderDailySpend
     *   * ThreadAgentTurns
     *   * ThreadHourlyReplies
+    * * Description: Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily).
     */
     get BucketType(): 'AgentDailySpend' | 'OrgDailySpend' | 'PoliteDeclineDaily' | 'SenderDailySpend' | 'ThreadAgentTurns' | 'ThreadHourlyReplies' {
         return this.Get('BucketType');
@@ -2712,6 +2697,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: BucketKey
     * * Display Name: Bucket Key
     * * SQL Data Type: nvarchar(320)
+    * * Description: Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID).
     */
     get BucketKey(): string {
         return this.Get('BucketKey');
@@ -2724,6 +2710,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: WindowStart
     * * Display Name: Window Start
     * * SQL Data Type: datetimeoffset
+    * * Description: Inclusive UTC start timestamp of this fixed rate or spend window.
     */
     get WindowStart(): Date {
         return this.Get('WindowStart');
@@ -2736,6 +2723,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: WindowEnd
     * * Display Name: Window End
     * * SQL Data Type: datetimeoffset
+    * * Description: Exclusive UTC end timestamp of this fixed rate or spend window.
     */
     get WindowEnd(): Date {
         return this.Get('WindowEnd');
@@ -2749,6 +2737,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Event Count
     * * SQL Data Type: int
     * * Default Value: 0
+    * * Description: Cumulative count of metered turns, replies, or polite declines recorded in this window.
     */
     get EventCount(): number {
         return this.Get('EventCount');
@@ -2762,6 +2751,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Spend USD
     * * SQL Data Type: decimal(12, 6)
     * * Default Value: 0
+    * * Description: Cumulative AI spend in USD recorded in this window.
     */
     get SpendUSD(): number {
         return this.Get('SpendUSD');
@@ -2774,6 +2764,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: AlertSentAt
     * * Display Name: Alert Sent At
     * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts.
     */
     get AlertSentAt(): Date | null {
         return this.Get('AlertSentAt');
@@ -2814,7 +2805,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     /**
     * * Field Name: OwnerUser
     * * Display Name: Owner User
-    * * SQL Data Type: nvarchar(255)
+    * * SQL Data Type: nvarchar(100)
     */
     get OwnerUser(): string | null {
         return this.Get('OwnerUser');
