@@ -581,4 +581,74 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     wsRef.current?.ClearMultiSelection();
     expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual([]);
   });
+
+  it('renders real image thumbnails, inline video & audio player tiles, speed toggle, and Preview Pane expand in React L1R', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const data = makeData();
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      {
+        ID: 'hosted:hc-r1',
+        FileName: 'teams-image-1.png',
+        ContentType: 'image/png',
+        SizeBytes: 68,
+        AttachmentKind: 'HostedImage',
+        SourceLabel: 'Teams',
+      },
+      {
+        ID: 'att-vid-r1',
+        FileName: 'cellar-demo.mp4',
+        ContentType: 'video/mp4',
+        SizeBytes: 4096,
+      },
+      {
+        ID: 'att-aud-r1',
+        FileName: 'tasting-voice.mp3',
+        ContentType: 'audio/mpeg',
+        SizeBytes: 2048,
+      },
+    ];
+
+    const thumbSpy = vi.fn(async () => ({
+      Success: true,
+      Name: 'teams-image-1.png',
+      ContentType: 'image/png',
+      Base64Content: tinyPng,
+      SizeBytes: 68,
+    }));
+    const contentSpy = vi.fn(async (_msgId: string, attId: string) => {
+      if (attId === 'att-vid-r1') {
+        return { Success: true, Name: 'cellar-demo.mp4', ContentType: 'video/mp4', Base64Content: btoa('ftypisom'), SizeBytes: 8 };
+      }
+      if (attId === 'att-aud-r1') {
+        return { Success: true, Name: 'tasting-voice.mp3', ContentType: 'audio/mpeg', Base64Content: btoa('ID3demo'), SizeBytes: 7 };
+      }
+      return { Success: true, Name: 'teams-image-1.png', ContentType: 'image/png', Base64Content: tinyPng, SizeBytes: 68 };
+    });
+
+    const { getByTestId } = render(
+      <MJInboxWorkspace
+        Data={data}
+        Callbacks={{
+          OnGetAttachmentThumbnail: thumbSpy,
+          OnGetAttachmentContent: contentSpy,
+        }}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-attachment-thumb-hosted:hc-r1')).toBeTruthy();
+      expect(getByTestId('inbox-video-el-att-vid-r1')).toBeTruthy();
+      expect(getByTestId('inbox-audio-el-att-aud-r1')).toBeTruthy();
+    });
+
+    const speedBtn = getByTestId('inbox-audio-speed-att-aud-r1');
+    expect(speedBtn.textContent).toBe('1x');
+    fireEvent.click(speedBtn);
+    expect(speedBtn.textContent).toBe('1.5x');
+
+    fireEvent.click(getByTestId('inbox-media-expand-att-vid-r1'));
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-att-preview-video')).toBeTruthy();
+    });
+  });
 });

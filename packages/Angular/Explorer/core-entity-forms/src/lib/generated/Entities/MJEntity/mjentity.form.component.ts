@@ -155,7 +155,13 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJEngagementEventsPrincipalEntityID', sectionName: 'Engagement Events (Principal Entity ID)', isExpanded: false },
             { sectionKey: 'mJEngagementEventsSourceEntityID', sectionName: 'Engagement Events (Source Entity ID)', isExpanded: false },
             { sectionKey: 'mJScopedNotificationTargets', sectionName: 'Scoped Notification Targets', isExpanded: false },
-            { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false }
+            { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false },
+            { sectionKey: 'mJRecordDigestCitations', sectionName: 'Record Digest Citations', isExpanded: false },
+            { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false },
+            { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false },
+            { sectionKey: 'mJProcessRunItems', sectionName: 'Process Run Items', isExpanded: false },
+            { sectionKey: 'mJRecordDigestTypeSources', sectionName: 'Record Digest Type Sources', isExpanded: false },
+            { sectionKey: 'mJRecordDigestDocuments', sectionName: 'Record Digest Documents', isExpanded: false }
         ]);
     }
 }

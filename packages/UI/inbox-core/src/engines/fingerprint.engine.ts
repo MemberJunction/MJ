@@ -84,7 +84,7 @@ function projectAttachments(
 ): ReadonlyArray<readonly [string, string, string, number, boolean, string, string, string, number, string, string, string, string]> {
   if (!attachments || attachments.length === 0) return [];
   return attachments.map((a) => [
-    normalizeIdKey(a.ID),
+    (a.ID ?? '').trim(),
     a.FileName ?? '',
     a.ContentType ?? '',
     a.SizeBytes,
