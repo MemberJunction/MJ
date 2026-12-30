@@ -20,10 +20,11 @@ import {
     type TableColumn,
 } from './computed-columns';
 import { RecordsOf, type DeclaredColumnRun, type EntityColumns } from './declared-column-run';
-import { LoadFieldRows, NewRecordSQL } from './declared-column-pass';
-import { PlanFieldChanges, type FieldRow } from './field-settings';
+import { FieldPlanFor, LoadFieldRows, NewFieldConfigurationFor, NewRecordSQL } from './declared-column-pass';
+import type { FieldRow } from './field-settings';
 import { CombinedRecordSQL, StoredRecord } from './field-sync';
 import { UpdateFieldSQL } from './field-update-sql';
+import { PlanNamedFieldChanges } from './name-field';
 import { ReadableTableColumns, ReadTableState } from './table-state';
 
 /** The database work this step needs, so it can run against a stand-in. */
@@ -196,7 +197,7 @@ export async function ApplyPreparedChange(context: DeclaredMetadataContext, prep
     const save = async (sql: string | null, description: string): Promise<void> => {
         if (sql !== null) await context.Database.Execute(sql, description);
     };
-    const created = NewRecordSQL(entity, change.Column, { DeclaredColumn: record }, context.Schema, context.Dialect);
+    const created = NewRecordSQL(entity, change.Column, NewFieldConfigurationFor(FieldPlanFor(context.Run, entity.Name), change.Column, record), context.Schema, context.Dialect);
     const recordAfter = row ? CombinedRecordSQL(row, record, 'next', context.Schema, context.Dialect) : null;
     if (change.Drop || change.Add) {
         await save(row ? recordBeforeChange(context, row, record) : created, `SQL text to save the sources of ${entity.Name}.${change.Column} before its table changes`);
@@ -253,7 +254,7 @@ export async function ApplyFieldSettings(context: DeclaredMetadataContext): Prom
         for (const setting of fields) {
             const row = rowOf(rows, entity, setting.Name);
             if (!row) continue;
-            const { Sets } = PlanFieldChanges(row, setting.Field);
+            const { Sets } = PlanNamedFieldChanges(row, setting.Field, rows.get(NormalizeUUID(entity.ID)) ?? [], context.Run.NamesDecided(entity.Name));
             if (Object.keys(Sets).length === 0) continue;
             await context.Database.Execute(
                 UpdateFieldSQL({ EntityID: entity.ID, Name: String(row.Name) }, Sets, context.Schema, context.Dialect),

@@ -4,14 +4,17 @@
  */
 import type { IDeclaredColumnField, IDeclaredColumnRecord } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
-import { MergeFieldConfiguration, PlanFieldChanges, type ConfigurationChanges, type FieldRow, type FieldValue } from './field-settings';
+import { MergeFieldConfiguration, type ConfigurationChanges, type FieldRow, type FieldValue } from './field-settings';
 import { ReleaseGuessedNameSQL, UpdateFieldSQL, type ConfigurationPatch, type FieldKey } from './field-update-sql';
+import { PlanNamedFieldChanges, type NamedFieldChanges } from './name-field';
 
 /** What one entity's fields should look like. */
 export interface EntityFieldPlan {
     EntityName: string;
     /** `Field` of each declared column and each `Fields` entry, keyed by lower-case field name. */
     Settings: ReadonlyMap<string, IDeclaredColumnField>;
+    /** Lower-case names of the fields whose name mark the declarations decide. */
+    NamesDecided: ReadonlySet<string>;
     /** CodeGen's records, keyed by lower-case field name. */
     Records: ReadonlyMap<string, IDeclaredColumnRecord>;
     /** Keep the records of copied columns: CodeGen writes no view that could tell what they copy. */
@@ -72,12 +75,12 @@ function configurationPatch(row: FieldRow, plan: EntityFieldPlan): Configuration
 }
 
 /** The statements for one field row. */
-function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | undefined, result: FieldSyncResult, schema: string, dialect: SQLDialect): string[] {
+function syncRow(row: FieldRow, rows: readonly FieldRow[], plan: EntityFieldPlan, pinnedName: string | undefined, result: FieldSyncResult, schema: string, dialect: SQLDialect): string[] {
     const name = String(row.Name);
     const settings = plan.Settings.get(lower(name));
-    const changes = settings ? PlanFieldChanges(row, settings) : { Sets: {}, Mismatches: [] };
+    const changes: NamedFieldChanges = settings ? PlanNamedFieldChanges(row, settings, rows, plan.NamesDecided) : { Sets: {}, Mismatches: [] };
     result.Failures.push(...changes.Mismatches.map(m => `${plan.EntityName}.${name}: ${m}`));
-    const sets: Record<string, FieldValue> = { ...changes.Sets };
+    const sets = { ...changes.Sets };
     // Another field gives way to the declared name when CodeGen only guessed it, or it is a declared
     // column that no longer says it is the name.
     const guessed = row.AutoUpdateIsNameField === true || row.AutoUpdateIsNameField === 1;
@@ -105,7 +108,7 @@ export function PlanEntityFieldSync(rows: FieldRow[], plan: EntityFieldPlan, sch
     }
     const pinnedName = [...plan.Settings].find(([, field]) => field.IsNameField === true)?.[0];
     for (const row of rows) {
-        result.Statements.push(...syncRow(row, plan, pinnedName, result, schema, dialect));
+        result.Statements.push(...syncRow(row, rows, plan, pinnedName, result, schema, dialect));
     }
     return result;
 }

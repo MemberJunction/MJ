@@ -164,16 +164,26 @@ describe('DeclaredColumnRun: name fields', () => {
         expect(messages(r)).toEqual(['Declared column "A" on Cats: the entity would have two pinned name fields: A, Name.']);
     });
 
-    it('refuses a declared name beside a hand-pinned one, unless Fields unpins it', () => {
-        const fields = { Fields: [pinned] };
-        expect(run([cats({ NewColumns: [named('A')] }, fields)]).run.Errors).toHaveLength(1);
-        expect(run([cats({ NewColumns: [named('A')], Fields: [{ Name: 'Name', Field: { IsNameField: false } }] }, fields)]).run.Errors).toEqual([]);
+    it.each([
+        ['a declared column', { NewColumns: [named('A')] }, 'A'],
+        ['"Fields"', { Fields: [{ Name: 'Age', Field: { IsNameField: true } }] }, 'Age'],
+    ])('a name pinned by hand stays the name beside one from %s, with a warning', (_what, info, declared) => {
+        const { run: r, world } = run([cats(info, { Fields: [pinned, { Name: 'Age', Type: 'int' }] })]);
+        expect(r.Errors).toEqual([]);
+        expect(r.Warnings).toEqual([expect.stringContaining(`"Name" was made the name field of Cats by hand, so "${declared}" is not used as its name`)]);
+        expect(r.NameFieldOverride(world.Entity('Cats'))).toEqual({ NameField: 'Name', IsVirtual: false, IsComputed: false });
+    });
+
+    it('Fields can take the mark off the name pinned by hand', () => {
+        const { run: r, world } = run([cats({ NewColumns: [named('A')], Fields: [{ Name: 'Name', Field: { IsNameField: false } }] }, { Fields: [pinned] })]);
+        expect([r.Errors, r.Warnings]).toEqual([[], []]);
+        expect(r.NameFieldOverride(world.Entity('Cats'))?.NameField).toBe('A');
     });
 
     it('does not count a column being removed, or a guessed name', () => {
         const old = { ...applied('Old'), IsNameField: true, AutoUpdateIsNameField: false };
         const { run: r } = run([cats({ NewColumns: [named('A')] }, { Fields: [{ Name: 'Name', IsNameField: true }, old] })]);
-        expect(r.Errors).toEqual([]);
+        expect([r.Errors, r.Warnings]).toEqual([[], []]);
     });
 
     it('NameFieldOverride prefers the declared column, then a Fields setting', () => {

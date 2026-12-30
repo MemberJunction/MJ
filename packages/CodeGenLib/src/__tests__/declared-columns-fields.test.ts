@@ -135,7 +135,7 @@ describe('field statements', () => {
 });
 
 function plan(extra: Partial<EntityFieldPlan> = {}): EntityFieldPlan {
-    return { EntityName: 'Cats', Settings: new Map(), Records: new Map(), Columns: [], ...extra };
+    return { EntityName: 'Cats', Settings: new Map(), NamesDecided: new Set(), Records: new Map(), Columns: [], ...extra };
 }
 
 const newRecord: IDeclaredColumnRecord = { Declaration: { Name: 'Label', Expressions: [{ Platform: 'sqlserver', SQL: 'Name' }] }, Sources: [{ Entity: 'Cats', Field: 'Name' }] };
@@ -171,16 +171,34 @@ describe('PlanEntityFieldSync', () => {
     });
 
     it('takes the name field away from a field CodeGen only guessed', () => {
-        const rows = [fieldRow('Label'), fieldRow('Title', { IsNameField: true }), fieldRow('Pinned', { IsNameField: 1, AutoUpdateIsNameField: 0 })];
+        const rows = [fieldRow('Label'), fieldRow('Title', { IsNameField: true })];
         const result = sync(rows, plan({ Settings: new Map([['label', { IsNameField: true }]]) }));
         expect(result.Statements).toHaveLength(2);
         // The statement is a migration too, and in another database a person may have chosen that name.
         expect(result.Statements[1]).toMatch(/\[IsNameField\] = 0 WHERE \[EntityID\] = 'e' AND \[Name\] = 'Title' AND \[AutoUpdateIsNameField\] = 1$/);
     });
 
+    it('claims the name only where no other field was pinned by hand, as a database that gets the statement may have one', () => {
+        const p = plan({ Columns: ['Old', 'Label'], NamesDecided: new Set(['old', 'label']), Settings: new Map([['label', { IsNameField: true }]]) });
+        const [statement] = sync([fieldRow('Label')], p).Statements;
+        expect(statement).toContain("[IsNameField] = CASE WHEN EXISTS (SELECT 1 FROM [__mj].[EntityField] pinned WHERE pinned.[EntityID] = 'e' AND pinned.[IsNameField] = 1 " +
+            "AND pinned.[AutoUpdateIsNameField] = 0 AND LOWER(pinned.[Name]) NOT IN ('label', 'old')) THEN 0 ELSE 1 END, [AutoUpdateIsNameField] = 0");
+    });
+
+    it('leaves the name to a field pinned by hand, logs the same claim, and then writes nothing', () => {
+        const p = plan({ Columns: ['Label'], NamesDecided: new Set(['label']), Settings: new Map([['label', { IsNameField: true }]]) });
+        const byHand = fieldRow('Title', { IsNameField: 1, AutoUpdateIsNameField: 0 });
+        const first = sync([fieldRow('Label'), byHand], p).Statements;
+        expect(first).toEqual([expect.stringContaining('[IsNameField] = CASE WHEN EXISTS')]);
+        expect(sync([fieldRow('Label', { IsNameField: 0, AutoUpdateIsNameField: 0 }), byHand], p).Statements).toEqual([]);
+        // Two pinned names, as an earlier version of the migration left them, become one.
+        expect(sync([fieldRow('Label', { IsNameField: 1, AutoUpdateIsNameField: 0 }), byHand], p).Statements).toEqual(
+            [expect.stringMatching(/^UPDATE \[__mj\]\.\[EntityField\] SET \[IsNameField\] = CASE WHEN EXISTS .*\[Name\] = 'Label'$/)]);
+    });
+
     it('moves the name from one declared column to another, leaving one name field', () => {
         const rows = [fieldRow('Old', { IsNameField: true, AutoUpdateIsNameField: false }), fieldRow('Label')];
-        const result = sync(rows, plan({ Columns: ['Old', 'Label'], Settings: new Map([['label', { IsNameField: true }]]) }));
+        const result = sync(rows, plan({ Columns: ['Old', 'Label'], NamesDecided: new Set(['old', 'label']), Settings: new Map([['label', { IsNameField: true }]]) }));
         expect(result.Statements[0]).toContain("[IsNameField] = 0 WHERE [EntityID] = 'e' AND [Name] = 'Old'");
     });
 

@@ -21,9 +21,10 @@ import type { BaseViewGenerationContext, CodeGenConnection, CodeGenQueryResult }
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
 import type { ColumnChange } from '../Database/declared-columns/computed-columns';
+import { PlanFieldChanges } from '../Database/declared-columns/field-settings';
 import type { DeclaredMetadataContext } from '../Database/declared-columns/metadata-pass';
 import { BuildMetadataSupportObjectsSQL } from '../Database/providers/postgresql/metadataSupportObjects';
-import { entity, idOf, record, restoreMetadata, useMetadata } from './fixtures/declared-columns';
+import { entity, fieldRow, idOf, record, restoreMetadata, useMetadata } from './fixtures/declared-columns';
 
 /** Records every query; `Recordsets` answers by the first pattern that matches. */
 class RecordingConnection {
@@ -228,6 +229,23 @@ describe('ManageMetadata: the step before fields are read', () => {
         expect(JSON.parse(pending!.Configuration).DeclaredColumn.Sources).toEqual([{ Entity: 'Cats', Field: 'Name' }]);
         expect([...ManageMetadataBase.ModifiedEntityList].sort()).toEqual(['Cats', 'Lions']);
         expect(ManageMetadataBase.EntitiesRequiringViewRegen).toEqual([]);
+    });
+
+    it('creates the field of a computed column with its declared ID and Configuration, once', async () => {
+        const Field = { ID: 'b0000000-0000-0000-0000-000000000001', Configuration: { Clone: { Policy: 'Copy' } } };
+        useMetadata([{ Name: 'Cats', Fields: [{ Name: 'Name' }], Info: { NewColumns: [{ ...computed('UPPER(Name)'), Field }] } }]);
+        const md = manage();
+        expect(await md.Computed((await md.Context(connection().Pool))!)).toBe(true);
+        const row = { EntityID: idOf('Cats'), EntityName: 'Cats', FieldName: 'Label', Type: 'nvarchar', Length: 10, AllowsNull: true, IsVirtual: true };
+        const insert = md.Insert(row);
+        expect(insert).toContain(Field.ID);
+        expect(insert).not.toContain('new-id');
+        expect(insert).toContain('"Clone":{"Policy":"Copy"}');
+
+        // The next run finds the field and its record, and queues nothing that could give it another ID.
+        const pending = ManageMetadataBase.PendingDeclaredFields.get(ManageMetadataBase.DeclaredFieldKey(idOf('Cats'), 'Label'));
+        const stored = fieldRow('Label', { ID: Field.ID, Configuration: pending!.Configuration });
+        expect(PlanFieldChanges(stored, Field)).toEqual({ Sets: {}, Mismatches: [] });
     });
 
     it('on PostgreSQL, writes an IS-A child\'s view again once the parent has the new field', async () => {

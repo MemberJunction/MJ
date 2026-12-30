@@ -50,6 +50,7 @@ import { TrimTrailingStatementTerminators } from "../Misc/sql_text";
 import { SQLLogging } from "../Misc/sql_logging";
 import { DeclaredColumnRun } from './declared-columns/declared-column-run';
 import { ViewsWithTableOf } from './declared-columns/computed-moves';
+import { FieldPlanFor, PendingFieldFor, type PendingDeclaredField } from './declared-columns/declared-column-pass';
 import { ApplyComputedColumns, ApplyFieldSettings, type DeclaredMetadataContext } from './declared-columns/metadata-pass';
 import type { FieldRow } from './declared-columns/field-settings';
 import { ConfigEntityIndex, DedupeRelatedEntities, DesiredOrganicKey, OrganicKeyNeedsUpdate, OrganicKeyRelatedRowKey, OrganicKeyRelatedRowNeedsUpdate, OrganicKeyRelatedRowValues, OrganicKeyRowKey, OrganicKeyRowValues } from "./organic-key-sync";
@@ -1069,7 +1070,7 @@ export class ManageMetadataBase {
    }
 
    /** Records and IDs for the declared columns whose field rows this run is about to insert. */
-   public static PendingDeclaredFields: ReadonlyMap<string, { ID?: string; Configuration: string }> = new Map();
+   public static PendingDeclaredFields: ReadonlyMap<string, PendingDeclaredField> = new Map();
 
    public static DeclaredFieldKey(entityID: string, fieldName: string): string {
       return `${NormalizeUUID(entityID)}.${fieldName.toLowerCase()}`;
@@ -1896,15 +1897,17 @@ export class ManageMetadataBase {
 
    /**
     * Works out what the file no longer declares. Only entities whose table the file still lists are
-    * considered, and only rows CodeGen wrote from the file.
+    * considered, and only rows CodeGen wrote from the file. An entity out of scope counts as not listed.
     * @param organicKeysBefore organic key state before this run's config pass; null skips organic keys
     */
    protected async buildConfigRetractionPlan(
       pool: CodeGenConnection,
       config: Record<string, unknown>,
       organicKeysBefore: OrganicKeyStateRow[] | null,
+      excludeSchemas: string[],
    ): Promise<ConfigRetractionPlan> {
       const entities = await this.loadEntityRefsForRetraction(pool);
+      const inScope = (entity: ConfigEntityRef): boolean => this.isSchemaInScope(entity.SchemaName, excludeSchemas);
 
       // Soft keys: table entries and VirtualEntities entries, resolved on schema + table like the writer.
       const listed = new Set<string>();
@@ -1914,7 +1917,7 @@ export class ManageMetadataBase {
          if (!entity) {
             continue;
          }
-         listed.add(NormalizeKey(entity.ID));
+         if (inScope(entity)) listed.add(NormalizeKey(entity.ID));
          for (const fk of table.ForeignKeys ?? []) {
             declaredForeignKeys.add(FieldKey(entity.ID, fk.FieldName));
          }
@@ -1927,7 +1930,7 @@ export class ManageMetadataBase {
          if (!entity) {
             continue;
          }
-         listed.add(NormalizeKey(entity.ID));
+         if (inScope(entity)) listed.add(NormalizeKey(entity.ID));
          for (const f of fields) {
             declaredValueLists.add(FieldKey(entity.ID, f.FieldName));
          }
@@ -1945,7 +1948,7 @@ export class ManageMetadataBase {
          const declaredTransitiveObjects = new Set<string>();
          for (const tableConfig of this.extractOrganicKeysFromConfig(config)) {
             const owner = ResolveConfigEntity(entities, tableConfig.SchemaName, tableConfig.TableName, true);
-            if (owner) {
+            if (owner && inScope(owner)) {
                organicListed.add(NormalizeKey(owner.ID));
             }
             for (const ok of tableConfig.OrganicKeys) {
@@ -2049,7 +2052,7 @@ export class ManageMetadataBase {
     * when `retractRemovedSoftKeys` is on. Every change goes through the migration log.
     * @param organicKeysBefore organic key state captured before processOrganicKeyConfig ran
     */
-   protected async retractRemovedConfigDeclarations(pool: CodeGenConnection, organicKeysBefore: OrganicKeyStateRow[] | null): Promise<boolean> {
+   protected async retractRemovedConfigDeclarations(pool: CodeGenConnection, organicKeysBefore: OrganicKeyStateRow[] | null, excludeSchemas: string[]): Promise<boolean> {
       const config = ManageMetadataBase.GetSoftPKFKConfig();
       if (!config) {
          return true;
@@ -2060,7 +2063,7 @@ export class ManageMetadataBase {
          return true;
       }
       try {
-         const plan = await this.buildConfigRetractionPlan(pool, config, organicKeysBefore);
+         const plan = await this.buildConfigRetractionPlan(pool, config, organicKeysBefore, excludeSchemas);
          const applying = configInfo.retractRemovedSoftKeys === true;
          const lines = this.describeConfigRetractionPlan(plan, applying);
          if (lines.length === 0) {
@@ -2628,7 +2631,7 @@ export class ManageMetadataBase {
     * Each declares a 1:1 snapshot of an existing entity's base view. Because the shape is
     * identical to the source entity, NO new entity is minted — the existing entity is reused
     * (its RLS applies unchanged, §6.1). For each declaration this:
-    *   1. resolves the source entity,
+    *   1. resolves the source entity, and skips it when its schema is not in scope,
     *   2. derives the column shape from the entity's base-view fields (SQLFullType),
     *   3. emits the physical table (materialized_<Name>) + wrapper view (materialized_vw<Name>)
     *      via the cross-engine DDL primitive (create-if-absent, so a migration-provided table
@@ -2637,7 +2640,7 @@ export class ManageMetadataBase {
     *      source entity.
     * Population is the refresh driver's job (a later phase); rows land in Status='Building'.
     */
-   protected async processBaseViewMaterializations(pool: CodeGenConnection): Promise<{ success: boolean; processedCount: number }> {
+   protected async processBaseViewMaterializations(pool: CodeGenConnection, excludeSchemas: string[]): Promise<{ success: boolean; processedCount: number }> {
       const config = ManageMetadataBase.getSoftPKFKConfig();
       if (!config) return { success: true, processedCount: 0 };
 
@@ -2681,6 +2684,7 @@ export class ManageMetadataBase {
             logError(`    > Base-view materialization: source entity not found (${decl.EntityName ?? `${decl.SchemaName ?? coreSchema}.${decl.BaseTable}`}) — skipping`);
             continue;
          }
+         if (!this.isSchemaInScope(entity.SchemaName, excludeSchemas)) continue;
 
          // SECURITY (Leak 1 / C2 for base views): refuse to materialize an EXTERNAL entity that is
          // read-RLS-protected. An external entity's live reads are REFUSED under RLS (the read path throws —
@@ -3470,7 +3474,7 @@ export class ManageMetadataBase {
       // A new column's field row is inserted with its record.
       ManageMetadataBase.PendingDeclaredFields = new Map(computed.Records.map(({ Entity, Field, Record }) => [
          ManageMetadataBase.DeclaredFieldKey(Entity.ID, Field),
-         { Configuration: JSON.stringify({ DeclaredColumn: Record }) },
+         PendingFieldFor(FieldPlanFor(context.Run, Entity.Name), Field, Record),
       ]));
       // An IS-A child's view selects the column from the same table.
       const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
@@ -3738,7 +3742,7 @@ export class ManageMetadataBase {
 
       // Soft FKs, value lists and organic keys that CodeGen wrote from additionalSchemaInfo and the
       // file no longer declares: reported, or removed when retractRemovedSoftKeys is on (#4535).
-      if (! await this.retractRemovedConfigDeclarations(pool, organicKeysBeforeConfig)) {
+      if (! await this.retractRemovedConfigDeclarations(pool, organicKeysBeforeConfig, excludeSchemas)) {
          logError('   Error retracting declarations removed from additionalSchemaInfo — see the errors above');
          bSuccess = false;
       }
@@ -3746,7 +3750,7 @@ export class ManageMetadataBase {
       // Config-driven base-view materialization — emit the physical table + wrapper view and
       // attach an "MJ: Materialized Results" row to the existing entity. Runs AFTER entity fields
       // are managed so the snapshot shape reflects the current base view (plan §4.1).
-      const baseViewMatResult = await this.processBaseViewMaterializations(pool);
+      const baseViewMatResult = await this.processBaseViewMaterializations(pool, excludeSchemas);
       if (baseViewMatResult.processedCount > 0) {
          logStatus(`    > Base-view materialization: processed ${baseViewMatResult.processedCount} declaration${baseViewMatResult.processedCount === 1 ? '' : 's'} from config`);
       }
@@ -6444,7 +6448,7 @@ export class ManageMetadataBase {
          // Apply soft value-list config from additionalSchemaInfo Fields[]
          // Runs AFTER CHECK constraint pass so CHECK-derived values are authoritative
          const stepValueListStartTime: Date = new Date();
-         if (! await this.applyValueListConfig(pool)) {
+         if (! await this.applyValueListConfig(pool, excludeSchemas)) {
             logError('Error applying soft value-list configuration');
             // Non-fatal: soft value-lists are supplementary
          }
@@ -7142,8 +7146,9 @@ export class ManageMetadataBase {
     * values are already in the database. A field whose list a CHECK constraint owns is skipped, as
     * is a field holding a different list that was not written from the file. Rows written here are
     * stamped `Source = 'Config'`, which is what lets a later run retract them (#4535).
+    * The configuration covers every schema; only entities in scope are written.
     */
-   protected async applyValueListConfig(pool: CodeGenConnection): Promise<boolean> {
+   protected async applyValueListConfig(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       const config = ManageMetadataBase.getSoftPKFKConfig();
       if (!config) return true;
 
@@ -7161,6 +7166,7 @@ export class ManageMetadataBase {
 
          for (const [schemaTable, fields] of fieldLists) {
             const [schemaName, tableName] = schemaTable.split('.');
+            if (!this.isSchemaInScope(schemaName, excludeSchemas)) continue;
             const result = await this.applyValueListsForTable(
                pool, schemaName, tableName, fields, allEntityFieldValues
             );

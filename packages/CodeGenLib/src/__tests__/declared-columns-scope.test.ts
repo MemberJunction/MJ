@@ -45,7 +45,7 @@ class TestCodeGen extends SQLCodeGenBase {
 class TestManageMetadata extends ManageMetadataBase {
     public Context(pool: CodeGenConnection) { return this.createDeclaredMetadataContext(pool); }
     public Computed(context: DeclaredMetadataContext) { return this.applyDeclaredComputedColumns(context); }
-    public Retract(pool: CodeGenConnection) { return this.retractRemovedConfigDeclarations(pool, null); }
+    public Retract(pool: CodeGenConnection) { return this.retractRemovedConfigDeclarations(pool, null, []); }
 }
 
 /** Answers from the metadata in use, and records everything it is asked to run. */
@@ -84,7 +84,7 @@ const plainName = { Name: 'Name', IsNameField: true, AutoUpdateIsNameField: fals
 
 /** A core entity with two pinned name fields, which is an error where CodeGen manages it. */
 const twoNames: EntitySpec = {
-    Name: 'CoreBad', Schema: '__mj', Fields: [plainName], Info: { NewColumns: [col('Label', 'UPPER(Name)', isName)] },
+    Name: 'CoreBad', Schema: '__mj', Fields: [plainName], Info: { NewColumns: [col('Label', 'UPPER(Name)', isName)], Fields: [{ Name: 'Name', Field: { IsNameField: true } }] },
 };
 const cats: EntitySpec = { Name: 'Cats', Fields: [plainName], Info: { NewColumns: [col('Shout', 'UPPER(Name)')] } };
 

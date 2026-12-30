@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import path from 'path';
 
 import { DeclaredColumnRun, RecordsOf, type EntityColumns } from './declared-columns/declared-column-run';
-import { CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithChangedRecords, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements, LoadFieldRows, NewDeclaredFields, NewRecordSQL, OrderSchemas, type FieldSyncState } from './declared-columns/declared-column-pass';
+import { CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithChangedRecords, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements, LoadFieldRows, NewDeclaredFields, NewRecordSQL, OrderSchemas, PendingFieldFor, type FieldSyncState, type PendingDeclaredField } from './declared-columns/declared-column-pass';
 import { ComputedMoves, EntitiesWithComputedColumns, UnappliedComputedColumns, ViewsWithTableOf, type ComputedRemoval } from './declared-columns/computed-moves';
 import { DROP_COMPUTED_ADVICE, IsMovingToTable, LoadTableColumns } from './declared-columns/computed-columns';
 import { ApplyPreparedChange, MayBeInTable, PrepareTableChanges, type DeclaredMetadataContext, type PreparedChange } from './declared-columns/metadata-pass';
@@ -5166,7 +5166,8 @@ export class SQLCodeGenBase {
     protected ReportDeclaredWarnings(run: DeclaredColumnRun, entities: EntityInfo[]): void {
         for (const warning of run.Warnings) LogWarning(`   > ${warning}`);
         for (const entity of entities) {
-            const named = run.For(entity.Name)?.Columns.some(c => c.Column.Field?.IsNameField);
+            const name = run.NameFieldOverride(entity)?.NameField;
+            const named = run.For(entity.Name)?.Columns.some(c => c.Column.Name === name);
             if (named && entity.Permissions.some(p => p.ReadRLSFilterID)) {
                 LogWarning(`   > ${entity.Name} has row filters and a declared name. Users with a row filter on it will not see that name, ` +
                     `or any column on other entities that copies it, even for records they can read.`);
@@ -5195,14 +5196,11 @@ export class SQLCodeGenBase {
             await SQLLogging.LogSQLAndExecute(pool, statement, 'SQL text to save declared column sources before the view changes');
         }
         ManageMetadataBase.AddNewEntitiesToModifiedList(EntitiesWithChangedRecords(run, planned, rows).map(e => e.Name));
-        const pending = new Map<string, { ID?: string; Configuration: string }>();
+        const pending = new Map<string, PendingDeclaredField>();
         for (const entity of planned) {
             const plan = FieldPlanFor(run, entity.Name);
             for (const [field, record] of plan.Records) {
-                pending.set(ManageMetadataBase.DeclaredFieldKey(entity.ID, field), {
-                    ID: plan.Settings.get(field)?.ID,
-                    Configuration: JSON.stringify({ ...(plan.Settings.get(field)?.Configuration ?? {}), DeclaredColumn: record }),
-                });
+                pending.set(ManageMetadataBase.DeclaredFieldKey(entity.ID, field), PendingFieldFor(plan, field, record));
             }
         }
         ManageMetadataBase.PendingDeclaredFields = pending;

@@ -9,6 +9,7 @@ import * as sql from 'mssql';
 import type { IDeclaredColumnRecord } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLDialect } from '@memberjunction/sql-dialect';
 import { UpdateFieldSQL, type ConfigurationPatch } from '../Database/declared-columns/field-update-sql';
+import { NameClaim } from '../Database/declared-columns/name-field';
 
 const S = '_mj_replay_test';
 const KEY = { EntityID: 'e1', Name: "It's" };
@@ -54,6 +55,7 @@ describe.each(engines)('logged Configuration updates on %s', (name, engine) => {
         const table = db?.Dialect.QuoteSchema(S, 'EntityField');
         const q = (column: string) => db.Dialect.QuoteIdentifier(column);
         const text = name === 'PostgreSQL' ? 'text' : 'nvarchar(max)';
+        const flag = name === 'PostgreSQL' ? 'boolean' : 'bit';
         const literal = (value: string | null): string => value === null ? 'NULL' : `${name === 'PostgreSQL' ? '' : 'N'}'${value.replace(/'/g, "''")}'`;
 
         /** Runs the statement twice, as a repeated migration would, and returns the value each time. */
@@ -82,7 +84,8 @@ describe.each(engines)('logged Configuration updates on %s', (name, engine) => {
             await db.Open();
             await cleanUp();
             await db.Run(`CREATE SCHEMA ${q(S)}`);
-            await db.Run(`CREATE TABLE ${table} (${q('EntityID')} varchar(50), ${q('Name')} varchar(50), ${q('Description')} ${text}, ${q('Configuration')} ${text})`);
+            await db.Run(`CREATE TABLE ${table} (${q('EntityID')} varchar(50), ${q('Name')} varchar(50), ${q('Description')} ${text}, ${q('Configuration')} ${text}, ` +
+                `${q('IsNameField')} ${flag} DEFAULT ${db.Dialect.BooleanLiteral(false)}, ${q('AutoUpdateIsNameField')} ${flag} DEFAULT ${db.Dialect.BooleanLiteral(true)})`);
         });
         afterAll(async () => {
             await cleanUp();
@@ -142,6 +145,24 @@ describe.each(engines)('logged Configuration updates on %s', (name, engine) => {
             const stored = { ...other, DeclaredColumn: theirs };
             expect(await json(JSON.stringify(stored), { Keys })).toEqual({ ...stored, ...written });
             expect(await json(null, { Keys, ...replace })).toEqual({ ...written, DeclaredColumn: next });
+        });
+
+        it.each([
+            ['no other name', 'other', false, true, true],
+            ['a guessed name', 'other', true, true, true],
+            ['a name pinned by hand', 'other', true, false, false],
+            ['a pinned field the declarations decide', 'DECIDED', true, false, true],
+        ])('claims the name beside %s', async (_what, otherName, isName, autoUpdate, claims) => {
+            const bit = (value: boolean) => db.Dialect.BooleanLiteral(value);
+            const claim = { IsNameField: new NameClaim(KEY.EntityID, new Set([KEY.Name.toLowerCase(), 'decided'])), AutoUpdateIsNameField: false };
+            for (const patch of [undefined, replace]) {
+                await db.Run(`DELETE FROM ${table}`);
+                await db.Run(`INSERT INTO ${table} (${q('EntityID')}, ${q('Name')}) VALUES ('e1', ${literal(KEY.Name)})`);
+                await db.Run(`INSERT INTO ${table} (${['EntityID', 'Name', 'IsNameField', 'AutoUpdateIsNameField'].map(q).join(', ')}) VALUES ('e1', '${otherName}', ${bit(isName)}, ${bit(autoUpdate)}), ('e2', 'else', ${bit(true)}, ${bit(false)})`);
+                for (let run = 0; run < 2; run++) await db.Run(UpdateFieldSQL(KEY, claim, S, db.Dialect, patch));
+                const [row] = await db.Run(`SELECT ${q('IsNameField')} AS n, ${q('AutoUpdateIsNameField')} AS a FROM ${table} WHERE ${q('Name')} = ${literal(KEY.Name)}`);
+                expect([Boolean(row.n), Boolean(row.a)]).toEqual([claims, false]);
+            }
         });
 
         it('handles values longer than a short string of the database', async () => {

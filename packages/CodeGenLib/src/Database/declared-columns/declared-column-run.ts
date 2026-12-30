@@ -9,6 +9,7 @@ import { DeclarationError, type ColumnPlatform } from './column-declaration';
 import { ComposeColumnSQL, type ComposedColumn, type ViewColumn } from './column-sql';
 import { ResolveDeclaredColumns, type ResolvedColumn } from './resolve-columns';
 import { EntitiesNotInExcludedSchemas } from '../schema-filters';
+import { NamePinnedByHand } from './name-field';
 import { FileColumnDeclarations, IsFieldSettingsEntry, type SchemaInfoConfig } from './schema-declarations';
 import { EntityForTable, NamesView, SourceEntityOf } from './view-columns';
 import type { ViewDependency } from './view-order';
@@ -154,7 +155,7 @@ export class DeclaredColumnRun {
         return settings;
     }
 
-    /** The errors that need no SQL: views CodeGen does not own, unknown fields and second name fields. */
+    /** The errors that need no SQL: views CodeGen does not own, unknown fields and second declared names. */
     private checkEntity(declared: EntityColumns): void {
         const { Entity: entity, Columns: columns, Fields: fields } = declared;
         if (columns.length === 0 && fields.length === 0) return;
@@ -176,35 +177,57 @@ export class DeclaredColumnRun {
         this.checkNameFields(declared);
     }
 
+    /** The names of the fields declared to be the entity's name, a column before a setting. */
+    private declaredNameFields(declared: EntityColumns): string[] {
+        const names = [
+            ...declared.Columns.filter(c => c.Column.Field?.IsNameField).map(c => c.Column.Name),
+            ...declared.Fields.filter(f => f.Field.IsNameField).map(f => f.Name),
+        ];
+        return [...new Map(names.map(name => [lower(name), name])).values()];
+    }
+
     private checkNameFields(declared: EntityColumns): void {
-        const { Entity: entity, Columns: columns, Fields: fields } = declared;
-        const pinned = new Map<string, string>();
-        const declaredNames = new Set(columns.map(c => lower(c.Column.Name)));
-        for (const c of columns.filter(c => c.Column.Field?.IsNameField)) pinned.set(lower(c.Column.Name), c.Column.Name);
-        for (const f of fields.filter(f => f.Field.IsNameField)) pinned.set(lower(f.Name), f.Name);
-        if (pinned.size === 0) return;
-        const unpinned = new Set(fields.filter(f => f.Field.IsNameField === false).map(f => lower(f.Name)));
-        for (const f of entity.Fields.filter(f => f.IsNameField && !f.AutoUpdateIsNameField)) {
-            const key = lower(f.Name);
-            if (!declaredNames.has(key) && !unpinned.has(key) && !declared.Removed.some(r => lower(r) === key)) pinned.set(key, f.Name);
-        }
-        if (pinned.size > 1) {
-            const names = [...pinned.values()];
+        const { Entity: entity } = declared;
+        const names = this.declaredNameFields(declared);
+        if (names.length > 1) {
             this.Errors.push(new DeclarationError(entity.Name, names[0], `the entity would have two pinned name fields: ${names.join(', ')}.`));
+        }
+        const byHand = this.namePinnedByHand(entity);
+        if (names.length === 1 && byHand !== undefined) {
+            this.Warnings.push(`"${byHand}" was made the name field of ${entity.Name} by hand, so "${names[0]}" is not used as its name. ` +
+                `To use it, turn off IsNameField on "${byHand}", or declare that under "Fields".`);
         }
     }
 
     /**
+     * Lower-case names of the entity's fields whose name mark the declarations decide: the declared
+     * columns, those being removed, and the fields whose settings say whether they are the name.
+     */
+    public NamesDecided(entityName: string): ReadonlySet<string> {
+        const declared = this.For(entityName);
+        return new Set([
+            ...(declared?.Columns ?? []).map(c => c.Column.Name),
+            ...(declared?.Removed ?? []),
+            ...(declared?.Fields ?? []).filter(f => typeof f.Field.IsNameField === 'boolean').map(f => f.Name),
+        ].map(lower));
+    }
+
+    private namePinnedByHand(entity: EntityInfo): string | undefined {
+        return NamePinnedByHand(entity.Fields, this.NamesDecided(entity.Name));
+    }
+
+    /**
      * The name field CodeGen should use for `entity` when declarations change it, or null to use
-     * the entity's metadata.
+     * the entity's metadata. A declared name yields to one pinned by hand.
      */
     public NameFieldOverride(entity: EntityInfo): NameFieldChoice | null {
         const declared = this.For(entity.Name);
         if (!declared) return null;
-        const column = declared.Columns.find(c => c.Column.Field?.IsNameField)?.Column;
+        const [declaredName] = this.declaredNameFields(declared);
+        const name = declaredName === undefined ? undefined : this.namePinnedByHand(entity) ?? declaredName;
+        const column = declared.Columns.find(c => name !== undefined && lower(c.Column.Name) === lower(name))?.Column;
         if (column) return { NameField: column.Name, IsVirtual: true, IsComputed: column.Computed === true };
-        const setting = declared.Fields.find(f => f.Field.IsNameField)?.Name;
-        const field = setting ? entity.Fields.find(f => lower(f.Name) === lower(setting)) : undefined;
+        const field = name === undefined ? undefined : entity.Fields.find(f => lower(f.Name) === lower(name));
         if (field) return { NameField: field.Name, IsVirtual: field.IsVirtual, IsComputed: field.IsComputed === true };
         const current = entity.NameField?.Name;
         const removed = current !== undefined && declared.Removed.some(r => lower(r) === lower(current));

@@ -31,6 +31,7 @@ export function FieldPlanFor(run: DeclaredColumnRun, entityName: string): Entity
         EntityName: entityName,
         KeepCopies: !run.WritesView(entityName),
         Settings: settings,
+        NamesDecided: run.NamesDecided(entityName),
         Records: run.Records().get(lower(entityName)) ?? new Map<string, IDeclaredColumnRecord>(),
         Columns: (declared?.Columns ?? []).map(c => c.Column.Name),
     };
@@ -71,6 +72,23 @@ export interface NewFieldConfiguration {
     [key: string]: unknown;
 }
 
+/** The `Configuration` a new field starts with: the keys its declaration sets, and CodeGen's record. */
+export function NewFieldConfigurationFor(plan: EntityFieldPlan, field: string, record: IDeclaredColumnRecord): NewFieldConfiguration {
+    return { ...plan.Settings.get(lower(field))?.Configuration, DeclaredColumn: record };
+}
+
+/** What the insert of a declared column's field row takes from its declaration. */
+export interface PendingDeclaredField {
+    ID?: string;
+    /** JSON text. */
+    Configuration: string;
+}
+
+/** The one source of {@link PendingDeclaredField}, for computed columns and view columns. */
+export function PendingFieldFor(plan: EntityFieldPlan, field: string, record: IDeclaredColumnRecord): PendingDeclaredField {
+    return { ID: plan.Settings.get(lower(field))?.ID, Configuration: JSON.stringify(NewFieldConfigurationFor(plan, field, record)) };
+}
+
 /**
  * The update that saves a new column's record wherever the field already exists. It finds nothing
  * on this database, which has no such field. On another one the logged insert is skipped for that
@@ -103,7 +121,6 @@ export function EntitiesWithChangedRecords(run: DeclaredColumnRun, entities: Ent
 export interface NewDeclaredField {
     Entity: EntityInfo;
     Name: string;
-    ID?: string;
     Configuration: NewFieldConfiguration;
 }
 
@@ -117,8 +134,7 @@ export function NewDeclaredFields(run: DeclaredColumnRun, entities: EntityInfo[]
         const missing = new Map(names.filter(n => !present.has(lower(n))).map(n => [lower(n), n]));
         return [...missing].flatMap(([key, Name]) => {
             const record = plan.Records.get(key);
-            const settings = plan.Settings.get(key);
-            return record ? [{ Entity: entity, Name, ID: settings?.ID, Configuration: { ...settings?.Configuration, DeclaredColumn: record } }] : [];
+            return record ? [{ Entity: entity, Name, Configuration: NewFieldConfigurationFor(plan, key, record) }] : [];
         });
     });
 }

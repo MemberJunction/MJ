@@ -8,6 +8,7 @@ import type { IDeclaredColumnRecord } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { DoBlockSQL } from './do-block';
 import type { FieldValue } from './field-settings';
+import { NameClaim } from './name-field';
 
 export function SQLLiteral(value: FieldValue, dialect: SQLDialect): string {
     if (value === null) return 'NULL';
@@ -149,10 +150,10 @@ export function ReleaseGuessedNameSQL(field: FieldKey, schema: string, dialect: 
  * another database can have the same field under another ID. A stored `Configuration` that is not a
  * JSON object is left as it is, and the other columns are still written.
  */
-export function UpdateFieldSQL(field: FieldKey, sets: Record<string, FieldValue>, schema: string, dialect: SQLDialect, configuration?: ConfigurationPatch): string {
+export function UpdateFieldSQL(field: FieldKey, sets: Record<string, FieldValue | NameClaim>, schema: string, dialect: SQLDialect, configuration?: ConfigurationPatch): string {
     const table = dialect.QuoteSchema(schema, 'EntityField');
     const where = `${dialect.QuoteIdentifier('EntityID')} = ${SQLLiteral(field.EntityID, dialect)} AND ${dialect.QuoteIdentifier('Name')} = ${SQLLiteral(field.Name, dialect)}`;
-    const assignments = Object.entries(sets).map(([column, value]) => `${dialect.QuoteIdentifier(column)} = ${SQLLiteral(value, dialect)}`);
+    const assignments = Object.entries(sets).map(([column, value]) => `${dialect.QuoteIdentifier(column)} = ${value instanceof NameClaim ? value.SQL(table, dialect) : SQLLiteral(value, dialect)}`);
     if (configuration && dialect.PlatformKey === 'postgresql') return patchPLpgSQL(table, where, assignments, configuration, dialect);
     if (configuration) assignments.push(`${dialect.QuoteIdentifier('Configuration')} = ${configurationTSQL(configuration, dialect)}`);
     return `UPDATE ${table} SET ${assignments.join(', ')} WHERE ${where}`;
