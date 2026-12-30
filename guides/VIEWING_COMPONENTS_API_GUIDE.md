@@ -238,18 +238,21 @@ Who authors `ComponentSpec`s:
 - **Custom integrations & Open Apps** packaging reusable interactive panels in `metadata/components/`.
 - **Any AI agent** (such as Skip, domain copilots, or custom studio agents) synthesizing interactive views over governed MJ data.
 
-### 4.1 Shipped Viewing `ComponentSpec` Catalog (`metadata/components/`)
+### 4.1 Host-Injected Viewing Displays (`props.displays`) & Shipped Generic Grid
 
-| Component / Utility | Language | Key Props | Key Events |
+Viewing modalities are injected directly by the host via `props.displays` (backed by `@memberjunction/display-react` / `@memberjunction/display-core` / `@memberjunction/viewing-core`), so `ComponentSpec` authors use them without declaring `Generic/Viewing` registry dependencies. `EntityDataGrid` remains a pure-JS registry generic (`metadata/components/code/generic/entity-data-grid.js`) for backwards compatibility with MJ 6.2 hosts.
+
+| Surface / Component | Source | Key Props | Key Events / Callbacks |
 |---|---|---|---|
-| **`UserViewViewer`** | `tsx` | `viewId`, `viewName`, `entityName`, `viewMode` (`'grid'\|'cards'\|'kanban'\|'pivot'`), `showViewSwitcher`, `showFilterPills`, `showOpenInExplorer`, `extraFilter`, `pageSize`, `kanbanGroupByField`, `pivotConfig` | `viewChanged`, `viewModeChanged`, `rowClick` |
-| **`EntityDataGrid`** | `tsx` | `entityName`, `records`, `columns`, `sortable`, `selectable`, `pageSize`, `extraFilter` | `rowClick`, `selectionChange`, `sortChange` |
-| **`KanbanBoard`** | `tsx` | `records`, `entityName`, `groupByField`, `columnOrder`, `wipLimits`, `sortByField`, `sortDirection`, `includeUnassignedColumn`, `unassignedLabel` | `cardClick` |
-| **`PivotMatrix`** | `tsx` | `records`, `entityName`, `rowFields`, `columnFields`, `values`, `showGrandTotals`, `cellVisualization` | `cellClick` |
-| **`FilterPillBar`** | `tsx` | `filterState`, `entityName`, `readOnly` | `filterRemove`, `clearAll` |
-| **`RecordCardGrid`** | `tsx` | `records`, `entityName`, `titleField`, `subtitleField`, `badgeField`, `metricField` | `cardClick` |
-| **`ViewingQueryHelpers`** | `ts` (utility) | Pure-TS helper exports (`MJUtil_ViewingQueryHelpers`) | — |
-| **`ViewingFilterHelpers`** | `ts` (utility) | Pure-TS filter AST & pill helpers (`MJUtil_ViewingFilterHelpers`) | — |
+| **`displays.UserViewViewer`** | `props.displays` (host-injected) | `ViewID`, `ViewName`, `EntityName`, `ExtraFilter`, `Utilities`, `Callbacks` | `OnRowClick`, `OnViewChanged`, `OnViewModeChanged` |
+| **`displays.QueryViewer`** | `props.displays` (host-injected) | `QueryID`, `QueryName`, `CategoryPath`, `Parameters`, `Utilities`, `Callbacks` | `OnRowClick`, `OnDataLoaded` |
+| **`displays.DataViewer`** | `props.displays` (host-injected) | `Data`, `ViewType`, `Config`, `Utilities`, `Callbacks` | `OnRowClick`, `OnViewTypeChange` |
+| **`displays.DataGrid`** | `props.displays` (host-injected) | `Data`, `Columns`, `Config` | `OnRowClick`, `OnSortChange`, `OnSelectionChange` |
+| **`displays.CardGallery`** | `props.displays` (host-injected) | `Data`, `Config` (`titleField`, `subtitleField`, `badgeField`, `metricField`) | `OnCardClick` |
+| **`displays.KanbanBoard`** | `props.displays` (host-injected) | `Data`, `Config` (`groupByField`, `titleField`, `wipLimits`, `sortByField`) | `OnCardClick` |
+| **`displays.PivotTable`** | `props.displays` (host-injected) | `Data`, `Config` (`rowFields`, `columnFields`, `values`, `showGrandTotals`) | `OnCellClick` |
+| **`displays.ChartDisplay`** | `props.displays` (host-injected) | `Data`, `Config` (`chartType`, `categoryField`, `valueField`, `seriesField`) | `OnPointClick` |
+| **`EntityDataGrid`** | `metadata/components/` (`js`, legacy-compatible generic) | `entityName`, `fields`, `extraFilter`, `orderBy`, `pageSize`, `selectionMode`, `exportable` | `onRowClick`, `onSelectionChanged`, `onSortChanged`, `onFilterChanged` |
 
 ### 4.2 Security Contract: `dataRequirements.views` & `utilities.views`
 
@@ -396,13 +399,13 @@ export function PipelineCommandPanel({ utilities, callbacks }: PipelineCommandPr
 
 ### 4.4 Recipe 2 — Multi-View Composition & Cross-Component Wiring in TSX
 
-Any `ComponentSpec` can declare shipped viewing components (`UserViewViewer`, `KanbanBoard`, `PivotMatrix`, `FilterPillBar`) in `dependencies` and wire synchronized cross-filtering, shared selection state, and drill-down handoff:
+Any `ComponentSpec` can render host-injected displays (`displays.UserViewViewer`, `displays.KanbanBoard`, `displays.PivotTable`, `displays.DataGrid`, etc.) directly from `props.displays` and wire synchronized cross-filtering, shared selection state, and drill-down handoff without declaring registry dependencies:
 
 ```tsx
 interface ExecutiveSalesCockpitProps {
-  components: {
+  displays: {
     KanbanBoard: React.ComponentType<Record<string, unknown>>;
-    PivotMatrix: React.ComponentType<Record<string, unknown>>;
+    PivotTable: React.ComponentType<Record<string, unknown>>;
     UserViewViewer: React.ComponentType<Record<string, unknown>>;
   };
   utilities: {
@@ -419,8 +422,8 @@ interface ExecutiveSalesCockpitProps {
   };
 }
 
-export function ExecutiveSalesCockpit({ components, utilities, callbacks }: ExecutiveSalesCockpitProps) {
-  const { KanbanBoard, PivotMatrix, UserViewViewer } = components;
+export function ExecutiveSalesCockpit({ displays, utilities, callbacks }: ExecutiveSalesCockpitProps) {
+  const { KanbanBoard, PivotTable, UserViewViewer } = displays;
   const [deals, setDeals] = React.useState<Array<Record<string, unknown>>>([]);
   const [drillFilter, setDrillFilter] = React.useState<string>('');
   const [selectedDeal, setSelectedDeal] = React.useState<Record<string, unknown> | null>(null);
@@ -440,35 +443,33 @@ export function ExecutiveSalesCockpit({ components, utilities, callbacks }: Exec
 
   return (
     <div style={{ display: 'grid', gap: '20px' }}>
-      {/* Top: Pivot Matrix cross-filters the bottom UserViewViewer */}
-      <PivotMatrix
-        records={deals}
-        entityName="Deals"
-        rowFields={['Region']}
-        columnFields={['Tier']}
-        values={[{ field: 'Amount', op: 'sum', format: 'currency' }]}
-        cellVisualization="heatmap"
-        showGrandTotals={true}
-        onCellClick={handlePivotCellClick}
+      {/* Top: Pivot Table cross-filters the bottom UserViewViewer */}
+      <PivotTable
+        Data={deals}
+        Config={{
+          rowFields: ['Region'],
+          columnFields: ['Tier'],
+          values: [{ field: 'Amount', op: 'sum', format: 'currency' }],
+          showGrandTotals: true,
+        }}
+        OnCellClick={handlePivotCellClick}
       />
 
       {/* Middle: Interactive Kanban Board sharing synchronized selection */}
       <KanbanBoard
-        records={deals}
-        entityName="Deals"
-        groupByField="Stage"
-        wipLimits={{ Proposal: 5, Negotiation: 3 }}
-        onCardClick={(evt: { record: Record<string, unknown> }) => setSelectedDeal(evt.record)}
+        Data={deals}
+        Config={{ groupByField: 'Stage', titleField: 'Name', wipLimits: { Proposal: 5, Negotiation: 3 } }}
+        OnCardClick={(evt: { record: Record<string, unknown> }) => setSelectedDeal(evt.record)}
       />
 
       {/* Bottom: Live UserViewViewer filtered dynamically by Pivot click */}
       <UserViewViewer
-        entityName="Deals"
-        viewName="Open Pipeline"
-        viewMode="grid"
-        extraFilter={drillFilter}
-        showOpenInExplorer={true}
-        onRowClick={(evt: { record: Record<string, unknown> }) =>
+        EntityName="Deals"
+        ViewName="Open Pipeline"
+        ExtraFilter={drillFilter}
+        Utilities={utilities}
+        Callbacks={callbacks}
+        OnRowClick={(evt: { record: Record<string, unknown> }) =>
           callbacks.OpenEntityRecord?.('Deals', {
             KeyValuePairs: [{ FieldName: 'ID', Value: evt.record['ID'] }],
           })

@@ -361,7 +361,7 @@ describe('ng-react host registries (props.primitives + props.displays) & bridged
     expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Kanban');
   });
 
-  it('renders host displays.KanbanBoard & displays.PivotTable directly and compiles restored pure-JS EntityDataGrid (#8309)', () => {
+  it('renders host displays.KanbanBoard & displays.PivotTable directly and compiles + renders restored pure-JS EntityDataGrid (#8309)', async () => {
     const EntityDataGridComp = compileGenericJsComponent('entity-data-grid', React);
     expect(typeof EntityDataGridComp).toBe('function');
 
@@ -370,6 +370,49 @@ describe('ng-react host registries (props.primitives + props.displays) & bridged
       { ID: '1', Name: 'Alpha', Status: 'Open', Amount: 100 },
       { ID: '2', Name: 'Beta', Status: 'Won', Amount: 250 },
     ];
+
+    const runViewMock = vi.fn(async () => ({
+      Success: true,
+      Results: sampleRows,
+      TotalRowCount: sampleRows.length,
+    }));
+    const StubDataGrid = ({ data }: { data?: Array<Record<string, unknown>> }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'stub-entity-data-grid' },
+        (data ?? []).map((row) => String(row['Name'] ?? '')).join('|'),
+      );
+
+    const gridContainer = renderIntoDom(
+      React.createElement(EntityDataGridComp, {
+        entityName: 'Deals',
+        fields: ['Name', 'Status'],
+        utilities: {
+          rv: { RunView: runViewMock },
+          md: {
+            Entities: [
+              {
+                Name: 'Deals',
+                Fields: [
+                  { Name: 'ID', IsPrimaryKey: true, DisplayName: 'ID' },
+                  { Name: 'Name', DisplayName: 'Name' },
+                  { Name: 'Status', DisplayName: 'Status' },
+                ],
+              },
+            ],
+          },
+        },
+        components: { DataGrid: StubDataGrid },
+        styles: {},
+        callbacks: {},
+      }),
+    );
+
+    // Let async RunView effect resolve and commit
+    await vi.waitFor(() => {
+      expect(runViewMock).toHaveBeenCalled();
+      expect(gridContainer.querySelector('[data-testid="stub-entity-data-grid"]')?.textContent).toBe('Alpha|Beta');
+    });
 
     const kanbanContainer = renderIntoDom(
       React.createElement(displays.KanbanBoard as unknown as React.FunctionComponent<Record<string, unknown>>, {

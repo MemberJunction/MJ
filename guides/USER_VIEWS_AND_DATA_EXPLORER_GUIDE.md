@@ -406,7 +406,7 @@ flowchart LR
     RL["@memberjunction/react-linter\n(.d.ts Synthesis & Strict TSX Checks)"]
     RR["@memberjunction/react-runtime\n(Babel TSX/TS Compiler & CreateViewingUtilities)"]
     NR["@memberjunction/ng-react\n(BridgeDataProvider & ComponentAccessPolicy)"]
-    MC["MJ: Components (ComponentSpecs)\nUserViewViewer · EntityDataGrid · FilterPillBar\nRecordCardGrid · KanbanBoard · PivotMatrix"]
+    MC["Host props.displays & MJ: Components\nDataViewer · UserViewViewer · QueryViewer\nDataGrid · CardGallery · KanbanBoard · PivotTable · EntityDataGrid"]
 
     VC --> RR
     IC --> RL
@@ -416,7 +416,7 @@ flowchart LR
     NR --> MC
 ```
 
-- **Pure-TS Utility Parts (`language: 'ts'`, `type: 'utility'`)**: Compiled and type-checked under `strict: true` and `erasableSyntaxOnly: true` (`ViewingQueryHelpers`, `ViewingFilterHelpers`).
+- **Pure-TS Utility Parts (`language: 'ts'`, `type: 'utility'`)**: Compiled and type-checked under `strict: true` and `erasableSyntaxOnly: true` for reusable non-UI TypeScript helper parts.
 - **Default-Deny `dataRequirements.views` Allowlist & Host-Side FLS**: Inside `<mj-react-component>`, `utilities.views` enforces fail-closed allowlists and strips caller-denied FLS columns on every fetch.
 - **Full TSX/JSX Authoring Recipes**: See **[`VIEWING_COMPONENTS_API_GUIDE.md`](VIEWING_COMPONENTS_API_GUIDE.md#4-authoring-first-class-componentspec-tsx--jsx-components)**.
 
