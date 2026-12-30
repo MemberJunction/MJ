@@ -60,6 +60,14 @@ export class MJCommsTurnkeySetupController {
 
   private render(): void {
     if (this.destroyed) return;
+    const activeInput =
+      document.activeElement instanceof HTMLInputElement && this.container.contains(document.activeElement)
+        ? {
+            testId: document.activeElement.getAttribute("data-testid"),
+            selStart: document.activeElement.selectionStart,
+            selEnd: document.activeElement.selectionEnd,
+          }
+        : null;
     const shell = el("div", "mj-aux-turnkey-shell");
     shell.setAttribute("data-testid", "comms-turnkey-setup");
 
@@ -170,6 +178,7 @@ export class MJCommsTurnkeySetupController {
       const capLbl = el("label", "mj-aux-field-label", "Org Daily Spend Cap (USD)");
       const capIn = el("input", "mj-aux-input");
       capIn.type = "number";
+      capIn.setAttribute("data-testid", "turnkey-org-daily-cap");
       capIn.min = "0";
       capIn.value = String(this.state.OrgDailySpendCapUSD);
       capIn.addEventListener("input", () => this.callbacks.OnOrgDailySpendCapChange?.(Number(capIn.value) || 0));
@@ -180,6 +189,7 @@ export class MJCommsTurnkeySetupController {
       const senderCapLbl = el("label", "mj-aux-field-label", "Per-Sender Daily Spend Cap (USD)");
       const senderCapIn = el("input", "mj-aux-input");
       senderCapIn.type = "number";
+      senderCapIn.setAttribute("data-testid", "turnkey-sender-daily-cap");
       senderCapIn.min = "0";
       senderCapIn.value = String(this.state.PerSenderDailySpendCapUSD);
       senderCapIn.addEventListener("input", () =>
@@ -192,6 +202,7 @@ export class MJCommsTurnkeySetupController {
       const domLbl = el("label", "mj-aux-field-label", "Configured Colleague Domains (comma-separated, default empty)");
       const domIn = el("input", "mj-aux-input");
       domIn.type = "text";
+      domIn.setAttribute("data-testid", "turnkey-colleague-domains");
       domIn.placeholder = "e.g. team.example.org";
       domIn.value = this.state.ColleagueDomainsText;
       domIn.addEventListener("input", () => this.callbacks.OnColleagueDomainsChange?.(domIn.value));
@@ -212,5 +223,14 @@ export class MJCommsTurnkeySetupController {
     layout.append(detail);
     shell.append(layout);
     this.container.replaceChildren(shell);
+    if (activeInput?.testId) {
+      const restored = this.container.querySelector<HTMLInputElement>(`input[data-testid="${activeInput.testId}"]`);
+      if (restored) {
+        restored.focus();
+        if (restored.type !== "number" && activeInput.selStart !== null && activeInput.selEnd !== null) {
+          restored.setSelectionRange(activeInput.selStart, activeInput.selEnd);
+        }
+      }
+    }
   }
 }

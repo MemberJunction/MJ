@@ -1,13 +1,8 @@
 /**
  * @fileoverview Server-enforced High-Level Remotable Operations for Agent Inboxes & My Agents UX.
  *
- * Consolidates multi-entity reads/mutations into atomic, `ContextUser`-authorized server RPCs:
- * - `AgentInbox.GetAgentOverview`: Loads agent inbox account, phone identities, active channel rules,
- *   plain-English summary, and recent activity in a single round-trip.
- * - `AgentInbox.UpdateAgentHandle`: Atomically validates handle syntax + uniqueness across
- *   `MJ: Inbox Accounts` and `MJ: AI Agents`, updates the agent + inbox account, and rolls back on failure.
- * - `AgentInbox.ApplyPolicyPreset`: Atomically ensures the Email channel policy row exists and applies
- *   a canonical Safety Preset with server-enforced `AllowExternalSend = false` invariants.
+ * All operations enforce `ContextUser` authentication, strict ownership/RBAC checks,
+ * server-side domain/handle validation, and the launch 0-auto-send invariant.
  *
  * @module @memberjunction/ai-agents
  */
@@ -15,21 +10,21 @@
 import {
     AGENT_CHANNEL_RULE_PRESETS,
     AGENT_INBOX_APPLY_PRESET_OP_KEY,
-    AGENT_INBOX_GET_OVERVIEW_OP_KEY,
     AGENT_INBOX_CREATE_PERSONAL_AGENT_OP_KEY,
+    AGENT_INBOX_GET_OVERVIEW_OP_KEY,
     AGENT_INBOX_UPDATE_HANDLE_OP_KEY,
     FormatChannelPolicyRulesToPlainEnglish,
     ValidateAgentEmailLocalPart,
     type AgentInboxApplyPresetInput,
     type AgentInboxApplyPresetOutput,
     type AgentInboxChannelRuleSummaryDTO,
+    type AgentInboxCreatePersonalAgentInput,
+    type AgentInboxCreatePersonalAgentOutput,
     type AgentInboxGetOverviewInput,
     type AgentInboxGetOverviewOutput,
     type AgentInboxOverviewAccountDTO,
     type AgentInboxOverviewRecentItemDTO,
     type AgentInboxUpdateHandleInput,
-    type AgentInboxCreatePersonalAgentInput,
-    type AgentInboxCreatePersonalAgentOutput,
     type AgentInboxUpdateHandleOutput,
 } from '@memberjunction/ai-core-plus';
 import {
@@ -50,12 +45,23 @@ import type {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
-const EMAIL_BASE_MESSAGE_TYPE_ID = 'E3D5A0B2-5E7C-4A2E-9F1E-3B6A9C8D2E01';
+export const EMAIL_BASE_MESSAGE_TYPE_ID = 'E3D5A0B2-5E7C-4A2E-9F1E-3B6A9C8D2E01';
 const MAX_RECENT_THREADS = 12; // Overview card displays up to 12 most recent agent inbox threads
-const MAX_RULES_RETURNED = 100; // Caps channel policy rules returned per overview payload to bound response size
+export const MAX_RULES_RETURNED = 100; // Caps channel policy rules returned per overview payload to bound response size
+const STRICT_DOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const STRICT_EMAIL_PATTERN = /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const E164_PHONE_PATTERN = /^\+[1-9]\d{7,14}$/;
 
-function isAuthenticatedUser(user: UserInfo | null | undefined): user is UserInfo {
+export function IsAuthenticatedUser(user: UserInfo | null | undefined): user is UserInfo {
     return Boolean(user?.ID && user.IsActive !== false);
+}
+
+function isAdminUser(user: UserInfo): boolean {
+    if (user.Type === 'Owner') return true;
+    return (user.UserRoles ?? []).some((ur) => {
+        const role = (ur.Role ?? '').trim().toLowerCase();
+        return role === 'administrator' || role === 'agent administrator';
+    });
 }
 
 async function loadOwnedDerivedAgent(
@@ -72,7 +78,32 @@ async function loadOwnedDerivedAgent(
         throw new RemoteOperationError('NOT_FOUND', 'Agent not found.');
     }
     if (!agent.OwnerUserID || !UUIDsEqual(agent.OwnerUserID, user.ID)) {
-        throw new RemoteOperationError('FORBIDDEN', 'Only the owner of a personal agent instance may modify its inbox configuration.');
+        throw new RemoteOperationError(
+            'FORBIDDEN',
+            'Only the owner of a personal agent instance may modify its inbox configuration.',
+        );
+    }
+    return agent;
+}
+
+export async function LoadReadableAgentForUser(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    agentId: string,
+): Promise<MJAIAgentEntity> {
+    if (!IsValidUUID(agentId)) {
+        throw new RemoteOperationError('VALIDATION_ERROR', 'Valid AgentID is required.');
+    }
+    const agent = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', user);
+    const loaded = await agent.Load(agentId);
+    if (!loaded) {
+        throw new RemoteOperationError('NOT_FOUND', 'Agent not found or not accessible.');
+    }
+    // Fail closed against cross-user IDOR: derived personal agents (ParentID != null && OwnerUserID != null)
+    // are readable ONLY by their owner (or org admins). Root/shared platform agents remain readable via entity RBAC.
+    const isPersonalDerivedAgent = Boolean(agent.ParentID && agent.OwnerUserID);
+    if (isPersonalDerivedAgent && !UUIDsEqual(agent.OwnerUserID, user.ID) && !isAdminUser(user)) {
+        throw new RemoteOperationError('FORBIDDEN', 'Not authorized to view this personal agent.');
     }
     return agent;
 }
@@ -84,13 +115,10 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
 > {
     public readonly OperationKey = AGENT_INBOX_GET_OVERVIEW_OP_KEY;
     public override readonly RequiredScope = 'entity:read';
-
-    public override get DisallowMagicLinkScope(): boolean {
-        return true;
-    }
+    public override readonly AllowScopeLimitedPrincipals = false;
 
     protected override async Authorize(_input: AgentInboxGetOverviewInput, user: UserInfo): Promise<boolean> {
-        return isAuthenticatedUser(user);
+        return IsAuthenticatedUser(user);
     }
 
     protected override async InternalExecute(
@@ -100,25 +128,20 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
         _context: RemoteOpServerContext,
     ): Promise<AgentInboxGetOverviewOutput> {
         const agentId = (input.AgentID ?? '').trim();
-        if (!IsValidUUID(agentId)) {
-            throw new RemoteOperationError('VALIDATION_ERROR', 'Valid AgentID is required.');
-        }
-
-        const agent = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', user);
-        const loaded = await agent.Load(agentId);
-        if (!loaded) {
-            throw new RemoteOperationError('NOT_FOUND', 'Agent not found or not accessible.');
-        }
+        const agent = await LoadReadableAgentForUser(provider, user, agentId);
 
         const rv = RunView.FromMetadataProvider(provider);
-        const escapedAgentId = EscapeSQLString(agentId);
+        const escapedAgentId = EscapeSQLString(agent.ID);
         const escapedUserId = EscapeSQLString(user.ID);
+        const accountOwnerFilter = agent.ParentID && agent.OwnerUserID
+            ? `AgentID = '${escapedAgentId}' AND OwnerUserID = '${escapedUserId}' AND IsActive = 1`
+            : `AgentID = '${escapedAgentId}' AND (OwnerUserID = '${escapedUserId}' OR AccountScope = 'Org Shared') AND IsActive = 1`;
 
         const [accountsRes, identitiesRes, policiesRes] = await Promise.all([
             rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'DisplayLabel' | 'AddressOrHandle' | 'IsActive'>>(
                 {
                     EntityName: 'MJ: Inbox Accounts',
-                    ExtraFilter: `AgentID = '${escapedAgentId}' AND IsActive = 1`,
+                    ExtraFilter: accountOwnerFilter,
                     Fields: ['ID', 'DisplayLabel', 'AddressOrHandle', 'IsActive'],
                     MaxRows: 10,
                     ResultType: 'simple',
@@ -150,7 +173,8 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
         ]);
 
         const accounts = accountsRes.Success ? (accountsRes.Results ?? []) : [];
-        const emailAccount = accounts.find((a) => (a.AddressOrHandle ?? '').includes('@')) ?? accounts[0] ?? null;
+        // Strictly select an email-addressed inbox account; never misidentify an SMS/phone account as email
+        const emailAccount = accounts.find((a) => STRICT_EMAIL_PATTERN.test((a.AddressOrHandle ?? '').trim())) ?? null;
         const inboxAccount: AgentInboxOverviewAccountDTO | null = emailAccount
             ? {
                   AccountID: emailAccount.ID,
@@ -161,27 +185,31 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
             : null;
 
         const phoneNumbers = (identitiesRes.Success ? (identitiesRes.Results ?? []) : [])
-            .filter((i) => (i.IdentityType ?? '').toLowerCase() === 'phone' && Boolean(i.IdentityValue))
+            .filter((i) => (i.IdentityType === 'PhoneNumber' || (i.IdentityType ?? '').toLowerCase() === 'phone') && Boolean(i.IdentityValue))
             .map((i) => i.IdentityValue);
 
         const policyId = policiesRes.Success ? (policiesRes.Results?.[0]?.ID ?? null) : null;
         let rules: AgentInboxChannelRuleSummaryDTO[] = [];
         if (policyId && IsValidUUID(policyId)) {
-            const channelsRes = await rv.RunView<Pick<MJAIAgentUserPolicyCommunicationChannelEntity, 'ID'>>(
+            const channelsRes = await rv.RunView<
+                Pick<MJAIAgentUserPolicyCommunicationChannelEntity, 'ID' | 'CommunicationBaseMessageTypeID'>
+            >(
                 {
                     EntityName: 'MJ: AI Agent User Policy Communication Channels',
                     ExtraFilter: `AgentUserPolicyID = '${EscapeSQLString(policyId)}'`,
-                    Fields: ['ID'],
+                    Fields: ['ID', 'CommunicationBaseMessageTypeID'],
                     MaxRows: 20,
                     ResultType: 'simple',
                 },
                 user,
             );
-            const channelIds = (channelsRes.Success ? (channelsRes.Results ?? []) : [])
+            // Scope rules strictly to the Email channel for Email Overview & Rule Builder
+            const emailChannelIds = (channelsRes.Success ? (channelsRes.Results ?? []) : [])
+                .filter((c) => UUIDsEqual(c.CommunicationBaseMessageTypeID, EMAIL_BASE_MESSAGE_TYPE_ID))
                 .map((c) => c.ID)
                 .filter((id) => IsValidUUID(id));
-            if (channelIds.length > 0) {
-                const inClause = channelIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            if (emailChannelIds.length > 0) {
+                const inClause = emailChannelIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
                 const rulesRes = await rv.RunView<MJAIAgentChannelPolicyRuleEntity>(
                     {
                         EntityName: 'MJ: AI Agent Channel Policy Rules',
@@ -204,7 +232,7 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
                         AllowedActionIDsJSON: r.AllowedActionIDsJSON ?? null,
                         BoundActionParamsJSON: r.BoundActionParamsJSON ?? null,
                         RequiresApproval: r.RequiresApproval,
-                        AllowExternalSend: r.AllowExternalSend,
+                        AllowExternalSend: false,
                         IsolationMode: r.IsolationMode === 'HomeThread' ? 'HomeThread' : 'CleanContext',
                         DailySpendCapUSD: r.DailySpendCapUSD ?? null,
                         PresetKey: (r as unknown as { PresetKey?: string | null }).PresetKey ?? null,
@@ -226,7 +254,7 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
             }>(
                 {
                     EntityName: 'MJ: Inbox Threads',
-                    ExtraFilter: `AccountID = '${EscapeSQLString(inboxAccount.AccountID)}'`,
+                    ExtraFilter: `AccountID = '${EscapeSQLString(inboxAccount.AccountID)}' AND OwnerUserID = '${escapedUserId}'`,
                     OrderBy: 'LastMessageAt DESC',
                     MaxRows: MAX_RECENT_THREADS,
                     Fields: ['ID', 'Subject', 'LastMessageAt', 'LatestSenderSummary'],
@@ -248,9 +276,8 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
                       }>(
                           {
                               EntityName: 'MJ: Inbox Messages',
-                              ExtraFilter: `ThreadID IN (${threadIn})`,
+                              ExtraFilter: `ThreadID IN (${threadIn}) AND OwnerUserID = '${escapedUserId}'`,
                               Fields: ['ThreadID', 'TrustState', 'SanitizerStatus'],
-                              MaxRows: 100,
                               ResultType: 'simple',
                           },
                           user,
@@ -258,27 +285,35 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
                     : { Success: true, Results: [] };
 
                 const threadStatusMap = new Map<string, { Held: boolean; Untrusted: boolean }>();
-                for (const m of msgsRes.Success ? (msgsRes.Results ?? []) : []) {
-                    const key = m.ThreadID.toLowerCase();
-                    const cur = threadStatusMap.get(key) ?? { Held: false, Untrusted: false };
-                    if (m.SanitizerStatus === 'Held' || m.TrustState === 'Quarantined') cur.Held = true;
-                    if (m.TrustState === 'Untrusted') cur.Untrusted = true;
-                    threadStatusMap.set(key, cur);
+                if (msgsRes.Success && msgsRes.Results) {
+                    for (const m of msgsRes.Results) {
+                        const key = m.ThreadID.toLowerCase();
+                        const cur = threadStatusMap.get(key) ?? { Held: false, Untrusted: false };
+                        if (m.SanitizerStatus === 'Held' || m.TrustState === 'Quarantined') cur.Held = true;
+                        if (m.TrustState === 'Untrusted') cur.Untrusted = true;
+                        threadStatusMap.set(key, cur);
+                    }
                 }
 
                 for (const t of threads) {
-                    const st = threadStatusMap.get(t.ID.toLowerCase()) ?? { Held: false, Untrusted: false };
-                    if (st.Held) {
+                    const st = threadStatusMap.get(t.ID.toLowerCase());
+                    if (st?.Held) {
                         heldCount++;
-                    } else {
+                    } else if (st) {
                         handledCount++;
                     }
                     const dt = t.LastMessageAt ? new Date(t.LastMessageAt) : null;
                     recentActivity.push({
                         ThreadID: t.ID,
                         Subject: t.Subject || '(No subject)',
-                        StatusLabel: st.Held ? 'Held / Quarantined' : st.Untrusted ? 'Tainted / Approval' : 'Handled',
-                        StatusTone: st.Held ? 'muted' : st.Untrusted ? 'warn' : 'ok',
+                        StatusLabel: !st
+                            ? 'Stored'
+                            : st.Held
+                              ? 'Held / Quarantined'
+                              : st.Untrusted
+                                ? 'Tainted / Approval'
+                                : 'Handled',
+                        StatusTone: !st ? 'muted' : st.Held ? 'muted' : st.Untrusted ? 'warn' : 'ok',
                         TimestampLabel: dt && !Number.isNaN(dt.getTime()) ? dt.toLocaleDateString() : 'Recent',
                         SenderSummary: t.LatestSenderSummary || 'Inbound message',
                     });
@@ -286,11 +321,7 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
             }
         }
 
-        const effectiveEmail =
-            inboxAccount?.AddressOrHandle?.includes('@')
-                ? inboxAccount.AddressOrHandle
-                : agent.EmailAddress ?? null;
-
+        const effectiveEmail = inboxAccount?.AddressOrHandle || agent.EmailAddress || null;
         const plainEnglishSummary = FormatChannelPolicyRulesToPlainEnglish(
             rules.map((r) => ({
                 Name: r.Name,
@@ -298,7 +329,7 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
                 FilterJSON: r.FilterJSON,
                 AllowedActionIDsJSON: r.AllowedActionIDsJSON,
                 RequiresApproval: r.RequiresApproval,
-                AllowExternalSend: r.AllowExternalSend,
+                AllowExternalSend: false,
                 IsolationMode: r.IsolationMode,
                 DailySpendCapUSD: r.DailySpendCapUSD,
             })),
@@ -327,13 +358,10 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
 > {
     public readonly OperationKey = AGENT_INBOX_UPDATE_HANDLE_OP_KEY;
     public override readonly RequiredScope = 'entity:write';
-
-    public override get DisallowMagicLinkScope(): boolean {
-        return true;
-    }
+    public override readonly AllowScopeLimitedPrincipals = false;
 
     protected override async Authorize(_input: AgentInboxUpdateHandleInput, user: UserInfo): Promise<boolean> {
-        return isAuthenticatedUser(user);
+        return IsAuthenticatedUser(user);
     }
 
     protected override async InternalExecute(
@@ -348,7 +376,7 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
             throw new RemoteOperationError('VALIDATION_ERROR', validation.Message || 'Invalid email local part.');
         }
         const domain = (input.Domain ?? '').trim().toLowerCase();
-        if (!domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) {
+        if (!domain || !STRICT_DOMAIN_PATTERN.test(domain)) {
             throw new RemoteOperationError('VALIDATION_ERROR', 'Invalid email domain.');
         }
 
@@ -389,16 +417,23 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
 
         const previousEmail = agent.EmailAddress;
         agent.EmailAddress = normalizedAddress;
-        const saved = await agent.Save();
-        if (!saved) {
-            throw new RemoteOperationError('SAVE_FAILED', agent.LatestResult?.CompleteMessage || 'Failed to save agent email address.');
+        if (!(await agent.Save())) {
+            throw new RemoteOperationError(
+                'SAVE_FAILED',
+                agent.LatestResult?.CompleteMessage || 'Failed to save agent email address.',
+            );
         }
 
         let updatedAccount: AgentInboxOverviewAccountDTO | null = null;
-        const acctLookup = await rv.RunView<{ ID: string; AddressOrHandle: string | null; DisplayLabel: string | null; IsActive: boolean }>(
+        const acctLookup = await rv.RunView<{
+            ID: string;
+            AddressOrHandle: string | null;
+            DisplayLabel: string | null;
+            IsActive: boolean;
+        }>(
             {
                 EntityName: 'MJ: Inbox Accounts',
-                ExtraFilter: `AgentID = '${escapedAgentId}' AND IsActive = 1`,
+                ExtraFilter: `AgentID = '${escapedAgentId}' AND OwnerUserID = '${EscapeSQLString(user.ID)}' AND IsActive = 1`,
                 Fields: ['ID', 'AddressOrHandle', 'DisplayLabel', 'IsActive'],
                 MaxRows: 5,
                 ResultType: 'simple',
@@ -411,9 +446,8 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
             throw new RemoteOperationError('EXECUTION_ERROR', acctLookup.ErrorMessage || 'Could not verify agent inbox account.');
         }
 
-        const targetAcct =
-            (acctLookup.Results ?? []).find((r) => (r.AddressOrHandle ?? '').includes('@')) ??
-            (acctLookup.Results ?? [])[0];
+        // Strictly match email accounts only (never overwrite SMS/phone accounts!)
+        const targetAcct = (acctLookup.Results ?? []).find((r) => STRICT_EMAIL_PATTERN.test((r.AddressOrHandle ?? '').trim())) ?? null;
         if (targetAcct) {
             try {
                 const acctEntity = await provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', user);
@@ -433,7 +467,10 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
             } catch (err) {
                 agent.EmailAddress = previousEmail;
                 await agent.Save().catch(() => false);
-                throw new RemoteOperationError('SAVE_FAILED', err instanceof Error ? err.message : 'Failed to synchronize agent inbox account.');
+                throw new RemoteOperationError(
+                    'SAVE_FAILED',
+                    err instanceof Error ? err.message : 'Failed to synchronize agent inbox account.',
+                );
             }
         }
 
@@ -452,13 +489,10 @@ export class AgentInboxApplyPolicyPresetServerOperation extends BaseRemotableOpe
 > {
     public readonly OperationKey = AGENT_INBOX_APPLY_PRESET_OP_KEY;
     public override readonly RequiredScope = 'entity:write';
-
-    public override get DisallowMagicLinkScope(): boolean {
-        return true;
-    }
+    public override readonly AllowScopeLimitedPrincipals = false;
 
     protected override async Authorize(_input: AgentInboxApplyPresetInput, user: UserInfo): Promise<boolean> {
-        return isAuthenticatedUser(user);
+        return IsAuthenticatedUser(user);
     }
 
     protected override async InternalExecute(
@@ -512,7 +546,10 @@ export class AgentInboxApplyPolicyPresetServerOperation extends BaseRemotableOpe
             newChannel.CommunicationBaseMessageTypeID = EMAIL_BASE_MESSAGE_TYPE_ID;
             newChannel.Mode = 'Reply With Approval';
             if (!(await newChannel.Save())) {
-                throw new RemoteOperationError('SAVE_FAILED', newChannel.LatestResult?.CompleteMessage || 'Could not create email channel policy.');
+                throw new RemoteOperationError(
+                    'SAVE_FAILED',
+                    newChannel.LatestResult?.CompleteMessage || 'Could not create email channel policy.',
+                );
             }
             emailChannelId = newChannel.ID;
         }
@@ -551,6 +588,7 @@ export class AgentInboxApplyPolicyPresetServerOperation extends BaseRemotableOpe
         ruleEntity.IsActive = true;
         ruleEntity.FilterJSON = preset.FilterJSON;
         ruleEntity.AllowedActionIDsJSON = preset.AllowedActionIDsJSON;
+        ruleEntity.BoundActionParamsJSON = preset.BoundActionParamsJSON ?? null;
         if (preset.AllowedActionIDsJSON === '[]') {
             ruleEntity.AllowedSkillIDsJSON = '[]';
             ruleEntity.AllowedSubAgentIDsJSON = '[]';
@@ -561,9 +599,16 @@ export class AgentInboxApplyPolicyPresetServerOperation extends BaseRemotableOpe
         ruleEntity.MaxAgentTurnsPerThread = preset.MaxAgentTurnsPerThread;
         ruleEntity.MaxRepliesPerThreadPerHour = preset.MaxRepliesPerThreadPerHour;
         ruleEntity.DailySpendCapUSD = preset.DefaultDailySpendCapUSD;
+        const ruleWithPreset = ruleEntity as unknown as { PresetKey?: string | null };
+        if ('PresetKey' in ruleWithPreset) {
+            ruleWithPreset.PresetKey = preset.PresetKey;
+        }
 
         if (!(await ruleEntity.Save())) {
-            throw new RemoteOperationError('SAVE_FAILED', ruleEntity.LatestResult?.CompleteMessage || 'Failed to save policy rule preset.');
+            throw new RemoteOperationError(
+                'SAVE_FAILED',
+                ruleEntity.LatestResult?.CompleteMessage || 'Failed to save policy rule preset.',
+            );
         }
 
         return {
@@ -577,8 +622,6 @@ export class AgentInboxApplyPolicyPresetServerOperation extends BaseRemotableOpe
     }
 }
 
-const E164_PHONE_PATTERN = /^\+[1-9]\d{7,14}$/;
-
 @RegisterClass(BaseRemotableOperation, AGENT_INBOX_CREATE_PERSONAL_AGENT_OP_KEY)
 export class AgentInboxCreatePersonalAgentServerOperation extends BaseRemotableOperation<
     AgentInboxCreatePersonalAgentInput,
@@ -586,16 +629,13 @@ export class AgentInboxCreatePersonalAgentServerOperation extends BaseRemotableO
 > {
     public readonly OperationKey = AGENT_INBOX_CREATE_PERSONAL_AGENT_OP_KEY;
     public override readonly RequiredScope = 'entity:write';
-
-    public override get DisallowMagicLinkScope(): boolean {
-        return true;
-    }
+    public override readonly AllowScopeLimitedPrincipals = false;
 
     protected override async Authorize(
         _input: AgentInboxCreatePersonalAgentInput,
         user: UserInfo,
     ): Promise<boolean> {
-        return isAuthenticatedUser(user);
+        return IsAuthenticatedUser(user);
     }
 
     protected override async InternalExecute(
@@ -650,8 +690,44 @@ export class AgentInboxCreatePersonalAgentServerOperation extends BaseRemotableO
             normalizedEmail = handleRes.Output.NormalizedAddress;
         }
 
-        // Ensure user governance policy exists for this owned agent
+        // Persist phone identity if provided (never silently drop submitted phone setup!)
         const rv = RunView.FromMetadataProvider(provider);
+        if (cleanPhone) {
+            const existingPhone = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: AI Bridge Agent Identities',
+                    ExtraFilter: `AgentID = '${EscapeSQLString(agent.ID)}' AND IdentityType = 'PhoneNumber' AND IdentityValue = '${EscapeSQLString(cleanPhone)}'`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            if (!existingPhone.Success) {
+                throw new RemoteOperationError(
+                    'EXECUTION_ERROR',
+                    existingPhone.ErrorMessage || 'Failed to check existing phone identity.',
+                );
+            }
+            if ((existingPhone.Results?.length ?? 0) === 0) {
+                const phoneId = await provider.GetEntityObject<MJAIBridgeAgentIdentityEntity>(
+                    'MJ: AI Bridge Agent Identities',
+                    user,
+                );
+                phoneId.NewRecord();
+                phoneId.AgentID = agent.ID;
+                phoneId.IdentityType = 'PhoneNumber';
+                phoneId.IdentityValue = cleanPhone;
+                if (!(await phoneId.Save())) {
+                    throw new RemoteOperationError(
+                        'SAVE_FAILED',
+                        phoneId.LatestResult?.CompleteMessage || 'Failed to save agent phone identity.',
+                    );
+                }
+            }
+        }
+
+        // Ensure user governance policy exists — fail closed if policy creation fails!
         const polRes = await rv.RunView<{ ID: string }>(
             {
                 EntityName: 'MJ: AI Agent User Policies',
@@ -662,20 +738,30 @@ export class AgentInboxCreatePersonalAgentServerOperation extends BaseRemotableO
             },
             user,
         );
-        let policyId: string | null = polRes.Success ? (polRes.Results?.[0]?.ID ?? null) : null;
+        if (!polRes.Success) {
+            throw new RemoteOperationError(
+                'EXECUTION_ERROR',
+                polRes.ErrorMessage || 'Failed to check agent governance policy.',
+            );
+        }
+        let policyId: string | null = polRes.Results?.[0]?.ID ?? null;
         if (!policyId) {
             const pol = await provider.GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', user);
             pol.NewRecord();
             pol.AgentID = agent.ID;
             pol.UserID = user.ID;
             pol.Status = 'Active';
-            if (await pol.Save()) {
-                policyId = pol.ID;
+            if (!(await pol.Save())) {
+                throw new RemoteOperationError(
+                    'SAVE_FAILED',
+                    pol.LatestResult?.CompleteMessage || 'Failed to create agent governance policy.',
+                );
             }
+            policyId = pol.ID;
         }
 
         let appliedPreset: AgentInboxCreatePersonalAgentOutput['AppliedPresetKey'] = null;
-        if (policyId && input.StarterPresetKey) {
+        if (input.StarterPresetKey) {
             const presetOp = new AgentInboxApplyPolicyPresetServerOperation();
             const presetRes = await presetOp.ExecuteServer(
                 {

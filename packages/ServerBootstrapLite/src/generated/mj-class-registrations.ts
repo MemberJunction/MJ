@@ -1418,7 +1418,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (87 classes)
+// @memberjunction/ai-agents (89 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1429,6 +1429,8 @@ import {
     AgentInboxApplyPolicyPresetServerOperation,
     AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxSaveChannelPolicyRuleServerOperation,
+    AgentInboxSimulateChannelPolicyServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
@@ -2100,8 +2102,9 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (111 classes)
+// @memberjunction/inbox-server (112 classes)
 import {
+    AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -3479,6 +3482,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentInboxApplyPolicyPresetServerOperation,
     AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxSaveChannelPolicyRuleServerOperation,
+    AgentInboxSimulateChannelPolicyServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
@@ -3569,12 +3574,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     OpenCodeAdapter,
     PiAdapter,
     StdioJsonAdapter,
-    AgentArchitectAgent,
-    AgentBuilderAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentArchitectAgent,
+    AgentBuilderAgent,
     PlanningDesignerAgent,
     WorkflowAgentWriter,
     FormBuilderAgent,
@@ -3773,12 +3778,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
     MJMLSearchStrategyComparisonEntityServer,
-    MJMLTrainingPipelineEntityServer,
-    MJMLTrainingSnapshotEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJMLTrainingPipelineEntityServer,
+    MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -3977,12 +3982,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubCommitFilesToBranchAction,
     GitHubCreateOrUpdateIssueAction,
     GitHubCreatePullRequestAction,
-    GitHubGetPullRequestContextAction,
-    GitHubGetRepositoryContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubGetPullRequestContextAction,
+    GitHubGetRepositoryContextAction,
     GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
     GitHubMergePullRequestAction,
@@ -4124,6 +4129,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -4180,13 +4186,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxGetViewCountsServerOperation,
     InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
-    InboxListAccountFoldersServerOperation,
-    InboxListChannelsServerOperation,
-    InboxListMessageActionsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxListAccountFoldersServerOperation,
+    InboxListChannelsServerOperation,
+    InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsByUserViewServerOperation,
@@ -4354,7 +4360,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1947;
+export const CLASS_REGISTRATIONS_COUNT = 1950;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

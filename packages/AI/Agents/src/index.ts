@@ -267,3 +267,4 @@ export * from './operations/comms-turnkey-setup.operations';
 export * from './helpers/AgentInboxOrgPolicyHelper';
 export * from './helpers/AgentPoliteDeclineService';
 export * from './operations/agent-inbox.operations';
+export * from './operations/agent-inbox-rules.operations';

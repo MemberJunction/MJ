@@ -131,6 +131,7 @@ export class MJAgentSimpleOverviewComponent
 
     private controller: MJAgentSimpleOverviewController | null = null;
     private loadGeneration = 0;
+    private mutationGeneration = 0;
     private state: AgentSimpleOverviewState = {
         ...CreateEmptySimpleOverviewState(),
         Presets: mapPresetsToOptions(),
@@ -360,7 +361,7 @@ export class MJAgentSimpleOverviewComponent
             this.BannerMessage.emit({ Style: 'error', Text: 'Remote operation provider is unavailable.' });
             return;
         }
-        const gen = this.loadGeneration;
+        const mutGen = ++this.mutationGeneration;
         this.patchState({ IsApplyingPreset: true });
         try {
             const out = await routeOpOrThrow<AgentInboxApplyPresetInput, AgentInboxApplyPresetOutput>(remote, AGENT_INBOX_APPLY_PRESET_OP_KEY,
@@ -370,7 +371,7 @@ export class MJAgentSimpleOverviewComponent
                     PresetKey: presetKey,
                 },
             );
-            if (gen === this.loadGeneration && UUIDsEqual(this.AgentID, targetAgentId)) {
+            if (mutGen === this.mutationGeneration && UUIDsEqual(this.AgentID, targetAgentId)) {
                 this.patchState({ PresetEditorOpen: false });
                 this.RulesUpdated.emit();
                 await this.Refresh();
@@ -385,7 +386,7 @@ export class MJAgentSimpleOverviewComponent
                 Text: err instanceof Error ? err.message : 'Failed to apply preset.',
             });
         } finally {
-            if (gen === this.loadGeneration) {
+            if (mutGen === this.mutationGeneration) {
                 this.patchState({ IsApplyingPreset: false });
             }
         }

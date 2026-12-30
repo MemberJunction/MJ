@@ -46,5 +46,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/filter-core": "6.3.0-edge.7"
   }
 }

@@ -15,6 +15,7 @@ import {
     OnChanges,
     OnDestroy,
     Output,
+    SimpleChanges,
     ViewChild,
     inject,
 } from '@angular/core';
@@ -65,6 +66,7 @@ export class MJAgentSetupHelperComponent
     private rawDraftMap = new Map<string, AgentSetupDraftProposal>();
     private conversationId: string | null = null;
     private msgSeq = 0;
+    private turnGeneration = 0;
     private state: AgentSetupHelperState = {
         Visible: false,
         SelectedAgentName: null,
@@ -91,14 +93,29 @@ export class MJAgentSetupHelperComponent
                 OnInputChange: (v) => this.patch({ InputDraft: v }),
                 OnSend: (text) => void this.sendTurn(text),
                 OnApplyDraft: (proposal: AgentSetupHelperDraftProposal) => {
-                    const raw = this.rawDraftMap.get(proposal.Summary);
+                    const raw = this.rawDraftMap.get(proposal.ProposalID || proposal.Summary);
                     if (raw) this.ApplyDraftRequested.emit(raw);
                 },
             },
         });
     }
 
-    public ngOnChanges(): void {
+    public ngOnChanges(changes: SimpleChanges): void {
+        if (changes['SelectedAgentID']) {
+            this.turnGeneration++;
+            this.conversationId = null;
+            this.rawDraftMap.clear();
+            this.patch({
+                Visible: this.Visible,
+                SelectedAgentName: this.SelectedAgentName,
+                ActivePage: this.ActivePage,
+                Messages: [],
+                InputDraft: '',
+                IsSending: false,
+                ErrorMessage: null,
+            });
+            return;
+        }
         this.patch({
             Visible: this.Visible,
             SelectedAgentName: this.SelectedAgentName,
@@ -111,7 +128,7 @@ export class MJAgentSetupHelperComponent
         this.controller = null;
     }
 
-    private async ensureConversationId(): Promise<string> {
+    private async ensureConversationId(turnGen: number): Promise<string | null> {
         if (this.conversationId) return this.conversationId;
         const conv = await this.ProviderToUse.GetEntityObject<MJConversationEntity>(
             'MJ: Conversations',
@@ -123,6 +140,7 @@ export class MJAgentSetupHelperComponent
         if (!(await conv.Save())) {
             throw new Error(conv.LatestResult?.CompleteMessage || 'Could not start setup helper conversation.');
         }
+        if (turnGen !== this.turnGeneration) return null;
         this.conversationId = conv.ID;
         return conv.ID;
     }
@@ -133,6 +151,7 @@ export class MJAgentSetupHelperComponent
             this.patch({ ErrorMessage: 'Remote operation provider is unavailable.' });
             return;
         }
+        const turnGen = this.turnGeneration;
         const userMsg = { ID: `u-${++this.msgSeq}`, Role: 'user' as const, Text: text };
         this.patch({
             Messages: [...this.state.Messages, userMsg],
@@ -141,7 +160,8 @@ export class MJAgentSetupHelperComponent
             ErrorMessage: null,
         });
         try {
-            const convId = await this.ensureConversationId();
+            const convId = await this.ensureConversationId(turnGen);
+            if (!convId || turnGen !== this.turnGeneration) return;
             const res = await remote.RouteOperation<
                 MyAgentsScopedSetupTurnInput,
                 MyAgentsScopedSetupTurnOutput
@@ -151,6 +171,7 @@ export class MJAgentSetupHelperComponent
                 SelectedAgentID: this.SelectedAgentID ?? null,
                 ActivePage: this.ActivePage,
             });
+            if (turnGen !== this.turnGeneration) return;
             if (!res.Success || !res.Output || !res.Output.Success) {
                 this.patch({
                     ErrorMessage: res.Output?.ErrorMessage || res.ErrorMessage || 'Setup helper request failed.',
@@ -161,8 +182,10 @@ export class MJAgentSetupHelperComponent
             let mappedDraft: AgentSetupHelperDraftProposal | null = null;
             if (rawDraft) {
                 const summary = rawDraft.PlainEnglishSummary || 'Apply proposed configuration draft';
-                this.rawDraftMap.set(summary, rawDraft);
+                const proposalId = `draft-${++this.msgSeq}`;
+                this.rawDraftMap.set(proposalId, rawDraft);
                 mappedDraft = {
+                    ProposalID: proposalId,
                     Summary: summary,
                     SuggestedPresetKey: rawDraft.ProposedPresetKey ?? null,
                     SuggestedEmailLocalPart: rawDraft.ProposedEmailAddress ?? null,
@@ -176,9 +199,13 @@ export class MJAgentSetupHelperComponent
             };
             this.patch({ Messages: [...this.state.Messages, assistantMsg] });
         } catch (err) {
-            this.patch({ ErrorMessage: err instanceof Error ? err.message : 'Setup helper failed.' });
+            if (turnGen === this.turnGeneration) {
+                this.patch({ ErrorMessage: err instanceof Error ? err.message : 'Setup helper failed.' });
+            }
         } finally {
-            this.patch({ IsSending: false });
+            if (turnGen === this.turnGeneration) {
+                this.patch({ IsSending: false });
+            }
         }
     }
 

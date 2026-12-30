@@ -4,6 +4,7 @@
  */
 
 export interface AgentSetupHelperDraftProposal {
+  ProposalID?: string;
   Summary: string;
   SuggestedPresetKey?: string | null;
   SuggestedEmailLocalPart?: string | null;

@@ -126,14 +126,22 @@
 }
 
 .mj-aux-input {
-  flex: 1 1 140px;
-  min-width: 120px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 7px 10px;
   border: 1px solid var(--mj-border-default);
   border-radius: 8px;
   background: var(--mj-bg-surface);
   color: var(--mj-text-primary);
   font-size: 13px;
+  line-height: 1.4;
+}
+
+.mj-aux-email-picker__row .mj-aux-input,
+.mj-aux-drawer__footer .mj-aux-input {
+  flex: 1 1 140px;
+  width: auto;
 }
 
 .mj-aux-input:focus {
@@ -686,4 +694,88 @@
   background: color-mix(in srgb, var(--mj-status-success) 12%, var(--mj-bg-surface));
   color: var(--mj-status-success);
   border: 1px solid color-mix(in srgb, var(--mj-status-success) 35%, transparent);
+}
+
+.mj-aux-rbs-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mj-aux-rbs-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .mj-aux-rbs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mj-aux-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .mj-aux-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mj-aux-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.mj-aux-chip-btn--active {
+  border-color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  font-weight: 600;
+}
+
+.mj-aux-rbs-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mj-aux-rbs-verdict {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--mj-status-warning) 45%, transparent);
+  background: color-mix(in srgb, var(--mj-status-warning) 10%, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.mj-aux-rbs-bound {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mj-aux-rbs-decline {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--mj-status-warning) 45%, transparent);
+  background: color-mix(in srgb, var(--mj-status-warning) 10%, var(--mj-bg-surface));
+  color: var(--mj-status-warning);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }

@@ -130,7 +130,20 @@ export class MJAgentGuidedSetupWizardComponent
                         EmailCheckResult: null,
                     });
                 },
-                OnToggleCreateNew: (c) => this.patch({ CreateNewMode: c, ErrorMessage: null }),
+                OnToggleCreateNew: (c) =>
+                    this.patch(
+                        c
+                            ? {
+                                  CreateNewMode: true,
+                                  EmailLocalPartDraft: '',
+                                  EmailDomain: this.AgentEmailDomain,
+                                  PhoneDraft: '',
+                                  PhoneVerified: false,
+                                  EmailCheckResult: null,
+                                  ErrorMessage: null,
+                              }
+                            : { CreateNewMode: false, ErrorMessage: null },
+                    ),
                 OnNewAgentNameChange: (n) => this.patch({ NewAgentNameDraft: n }),
                 OnEmailLocalPartChange: (l) => this.patch({ EmailLocalPartDraft: l, EmailCheckResult: null }),
                 OnCheckEmail: () => void this.checkEmail(),

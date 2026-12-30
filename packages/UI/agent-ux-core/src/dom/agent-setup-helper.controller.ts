@@ -56,6 +56,14 @@ export class MJAgentSetupHelperController {
       return;
     }
 
+    const activeInput =
+      document.activeElement instanceof HTMLInputElement && this.container.contains(document.activeElement)
+        ? {
+            testId: document.activeElement.getAttribute("data-testid"),
+            selStart: document.activeElement.selectionStart,
+            selEnd: document.activeElement.selectionEnd,
+          }
+        : null;
     const panel = el("aside", "mj-aux-drawer");
     panel.setAttribute("data-testid", "scoped-agent-manager-panel");
     panel.setAttribute("aria-label", "Scoped Setup Helper");
@@ -128,6 +136,7 @@ export class MJAgentSetupHelperController {
     const input = el("input", "mj-aux-input");
     input.type = "text";
     input.placeholder = "Ask how to configure rules, spend caps, or handles...";
+    input.setAttribute("data-testid", "setup-helper-chat-input");
     input.value = this.state.InputDraft;
     input.addEventListener("input", () => this.callbacks.OnInputChange?.(input.value));
 
@@ -147,5 +156,14 @@ export class MJAgentSetupHelperController {
     panel.append(footer);
 
     this.container.replaceChildren(panel);
+    if (activeInput?.testId) {
+      const restored = this.container.querySelector<HTMLInputElement>(`input[data-testid="${activeInput.testId}"]`);
+      if (restored) {
+        restored.focus();
+        if (activeInput.selStart !== null && activeInput.selEnd !== null) {
+          restored.setSelectionRange(activeInput.selStart, activeInput.selEnd);
+        }
+      }
+    }
   }
 }

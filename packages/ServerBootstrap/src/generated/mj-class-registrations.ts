@@ -1665,7 +1665,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (87 classes)
+// @memberjunction/ai-agents (89 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1676,6 +1676,8 @@ import {
     AgentInboxApplyPolicyPresetServerOperation,
     AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxSaveChannelPolicyRuleServerOperation,
+    AgentInboxSimulateChannelPolicyServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
@@ -2560,8 +2562,9 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (111 classes)
+// @memberjunction/inbox-server (112 classes)
 import {
+    AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -4021,6 +4024,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AgentInboxApplyPolicyPresetServerOperation,
     AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxSaveChannelPolicyRuleServerOperation,
+    AgentInboxSimulateChannelPolicyServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
@@ -4216,12 +4221,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SpreadsheetArtifactFileExporter,
     SpreadsheetArtifactPreviewer,
     StoredFileArtifactFileExporter,
-    SvgArtifactFileExporter,
-    SvgArtifactPreviewer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    SvgArtifactFileExporter,
+    SvgArtifactPreviewer,
     TeamsMessagingExtension,
     VideoArtifactPreviewer,
     VideoProductionArtifactPreviewer,
@@ -4420,12 +4425,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
-    WorkSurfaceDisconnectConnectedAccountServerOperation,
-    WorkSurfaceDisconnectPreferenceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
+    WorkSurfaceDisconnectPreferenceServerOperation,
     EntityDataGridRelatedEntityGenerator,
     JoinGridRelatedEntityGenerator,
     PostgreSQLCodeGenProvider,
@@ -4624,12 +4629,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
-    GetDashboardAction,
-    GetDefaultFormScaffoldForEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetDashboardAction,
+    GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
@@ -4815,6 +4820,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     KnowledgeHubSyncVectorsAction,
     ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
+    AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -4827,13 +4833,13 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CalendarListEventsServerOperation,
     CalendarListSourcesServerOperation,
     CalendarRespondToEventServerOperation,
-    CalendarSuggestTimesServerOperation,
-    CalendarUpdateEventServerOperation,
-    CategorizeAndTagInboxThreadAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CalendarSuggestTimesServerOperation,
+    CalendarUpdateEventServerOperation,
+    CategorizeAndTagInboxThreadAction,
     CoreInboxSnapshotSink,
     DeterministicT0Resolver,
     DraftInboxReplyAction,
@@ -5041,7 +5047,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2186;
+export const CLASS_REGISTRATIONS_COUNT = 2189;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

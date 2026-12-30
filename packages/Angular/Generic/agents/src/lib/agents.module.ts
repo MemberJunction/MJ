@@ -18,6 +18,7 @@ import { MJAgentSimpleOverviewComponent } from './components/agent-simple-overvi
 import { MJAgentGuidedSetupWizardComponent } from './components/agent-guided-setup-wizard.component';
 import { MJAgentSetupHelperComponent } from './components/agent-setup-helper.component';
 import { MJCommsTurnkeySetupComponent } from './components/comms-turnkey-setup.component';
+import { MJAgentRuleBuilderSimulatorComponent } from './components/agent-rule-builder-simulator.component';
 
 /**
  * Module providing reusable AI Agent UI components.
@@ -57,7 +58,8 @@ import { MJCommsTurnkeySetupComponent } from './components/comms-turnkey-setup.c
         MJAgentSimpleOverviewComponent,
         MJAgentGuidedSetupWizardComponent,
         MJAgentSetupHelperComponent,
-        MJCommsTurnkeySetupComponent
+        MJCommsTurnkeySetupComponent,
+        MJAgentRuleBuilderSimulatorComponent
     ],
     imports: [
         CommonModule,
@@ -82,7 +84,8 @@ import { MJCommsTurnkeySetupComponent } from './components/comms-turnkey-setup.c
         MJAgentSimpleOverviewComponent,
         MJAgentGuidedSetupWizardComponent,
         MJAgentSetupHelperComponent,
-        MJCommsTurnkeySetupComponent
+        MJCommsTurnkeySetupComponent,
+        MJAgentRuleBuilderSimulatorComponent
     ]
 })
 export class AgentsModule {}
