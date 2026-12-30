@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/workflow-studio-core",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Pure workflow draft model, immutable operations, semantic diff and structural validation.",
   "type": "module",
   "mjUILayer": "L0",
@@ -59,6 +59,6 @@
     "jsdom": "^26.1.0"
   },
   "dependencies": {
-    "@memberjunction/diagram-core": "6.3.0-edge.7"
+    "@memberjunction/diagram-core": "6.3.0-edge.8"
   }
 }

@@ -486,6 +486,36 @@ describe('ArtifactPermissionEngine — Default Entity-Level Read/Update Delegati
         expect(directRes).toMatchObject({ CanRead: true, CanEdit: true, Source: 'Delegate' });
     });
 
+    it('(h) ResolvePermissionsBatch keeps case-sensitive non-UUID host primary keys distinct (H1)', async () => {
+        const ids = [artifactId, rlsHiddenRecordId];
+        const fixture = createProviderFixture({
+            Entities: [
+                createMockEntityInfo({
+                    ID: projectsEntityId,
+                    Name: 'Test: Keys',
+                    ResolvePermissions: () => createEntityPermissions({ CanRead: true })
+                })
+            ],
+            Artifacts: ids.map((ID, i) => ({
+                ID,
+                UserID: ownerId,
+                DelegateEntityID: projectsEntityId,
+                DelegateRecordID: i ? 'memo' : 'Memo'
+            })),
+            HostRecordsByEntity: {
+                'Test: Keys': [{ ID: 'Memo' }]
+            }
+        });
+
+        const result = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(
+            fixture.Provider,
+            ids,
+            readerUser
+        );
+
+        expect(ids.map((id) => result.get(id)?.CanRead)).toEqual([true, false]);
+    });
+
     it('(g) MJRecordArtifactEntity is registered for MJ: Record Artifacts and exposes strongly typed fields and schema', () => {
         const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseEntity, 'MJ: Record Artifacts');
         expect(reg).toBeDefined();

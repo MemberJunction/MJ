@@ -1,5 +1,125 @@
 # @memberjunction/ai-agent-harness
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 7b4afd3: Add `HarborTaskDriver` (Contract C/S-2) strictly over `SubstrateSandboxProvider` and register the `Harbor Task` record in `metadata/test-types/`. Enforces fail-closed image digest and CPU/memory template verification in `SubstrateSandboxProvider`, derived template names, rejection of arbitrary `sourceSnapshotTag`, strict host-only Substrate endpoint/atespace/template resolution (rejecting unauthorized `config.substrate` keys), digest-verified bundle storage in `BuildMJTestMapping` with instruction delivery to the agent and `tests/` materialization only into the verifier, bounded path-safe agent-to-verifier output artifact transfer, authoritative reward-file grading (removing stdout fallback and verifying exit codes), empty `targetLogId` for `TestRun.TargetLogID` compatibility, infrastructure classification for null exit codes, faithful `sourceAttribution` provenance, `verifier.TimeoutSec` enforcement, unit regression tests, and deterministic integration bundle `IT249`.
+- 66701e9: Scrub sensitive QA credentials, personal/third-party email addresses, residual real thread fixtures, and local developer home paths across shipped runtime code, onboarding prompt metadata, test fixtures, scripts, and documentation. In `@memberjunction/ng-entity-communications`, derive the preview sender address from the active provider's current user email with a neutral `sender@example.com` fallback.
+
+### Patch Changes
+
+- 60cb5c3: Fix concurrency, cancellation, cache isolation, checkpoint/lease coordination, and lifecycle state bugs across AI core, agent execution, prompt execution, MCP client, agent harness, and computer-use packages:
+  - `@memberjunction/ai`: Fence `RealtimeReconnectController` reentrant reconnects and `Reset()` generations, enforce pinned-head char budgets in `RealtimeConversationMemory` after middle eviction, and track `AITransportManager` fetch slots in a stack with single-close guards.
+  - `@memberjunction/ai-agent-harness`: Add cross-process lockfile synchronization with stale-PID recovery for account pool mutations, clean up provisioned sandboxes/leases/checkpoints on startup and failover failures, abort and cancel remote cloud sessions when `EndSession()` races with active turns, separate step-boundary from hibernation checkpoint tags, and await distributed coordinator lease release before freeing local workspace leases.
+  - `@memberjunction/ai-agents`: Abort externally cancelled runs and snapshot tracked entries before awaiting in `AgentRunWatchdog`, claim a paused run with a saved resume claim before `Limits.ResumePausedRun` dispatches its worker, so one caller resumes it, only the worker that holds the claim can start, and a run whose worker did not start can be resumed again, save the run on a provider instance of its own during the resume, so a refused save of the worker does not undo it, guard `NotetakerAudioRetentionService` shard purges with a purge lease that keeps the status of an expired failed session, and preserve tree/workflow budget caps on checkpoint resume.
+  - `@memberjunction/ai-core-plus`: Guard `AgentUserPolicyEngine` cache writes with invalidation epochs and consume `MJAIAgentRunEntityExtended` trusted cancellation marks atomically on `Save()` entry.
+  - `@memberjunction/ai-mcp-client`: Serialize `TestConnection` on the connection queue using an isolated probe when disconnected so concurrent active connections are never torn down, and record the outcome of the test on the connection.
+  - `@memberjunction/ai-prompts`: Track and finalize errored/cancelled `AIPromptRun` records in `ExecutePrompt`, wait for parent parallel run inserts before launching child runs, preserve in-flight run tracking across `FlushPendingSaves()`, drain in-flight tasks on parallel cancellation, and treat a failure as cancelled only when the caller cancelled it, not when the error text contains the word.
+  - `@memberjunction/aiengine`: Gate `AIEngine.Config()` and `EnsureLoaded()` on combined `this.Loaded` (`this._loaded && this.Base.Loaded`) and only mark `this._loaded = this.Base.Loaded` so transient `AIEngineBase` partial-load failures retry on subsequent calls.
+  - `@memberjunction/computer-use`: Retain/release browser refs synchronously around context creation and recycling, enforce atomic mutating-effect reservation and observation expiry re-checks in `GuardedStepExecutor`, isolate checkpoint judge caches, use a dedicated signal for `forceFinalJudge` on step deadlines, and scope cancellation per `RunContext`.
+  - `@memberjunction/computer-use-engine`: Isolate `Run()`/`Replay()` invocation state and media persistence correlation in `MJComputerUseEngine`, and prevent timed-out or cancelled replays from falling back to LLM execution in `ComputerUseTestDriver`.
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e1de6f8]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [83519f0]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [fb0e6b1]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [7870f5f]
+- Updated dependencies [f185101]
+- Updated dependencies [7feeea1]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [f10b54c]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [b3db50e]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [8408e88]
+- Updated dependencies [64b76a9]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [8618012]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/ai-agents@6.3.0-edge.8
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+  - @memberjunction/templates@6.3.0-edge.8
+  - @memberjunction/credentials@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

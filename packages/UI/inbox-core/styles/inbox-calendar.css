@@ -11,44 +11,158 @@
     --mj-cal-slot-warning: var(--mj-status-warning);
   }
 
-  /* Topbar Inbox / Calendar mode switcher & My Day chip */
+  /* Topbar Option C: Morphing Workspace Switcher Pill (Inbox | Calendar | Scheduling) & My Day chip */
   .mj-cal-mode-switch {
+    position: relative;
+    isolation: isolate;
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    padding: 2px;
-    border-radius: 8px;
+    padding: 3px;
+    border-radius: 11px;
     background: var(--mj-bg-surface-sunken);
     border: 1px solid var(--mj-border-default);
-    margin-left: 12px;
+  }
+
+  .mj-cal-mode-switch::before {
+    content: '';
+    position: absolute;
+    position-anchor: --mj-inbox-active-pill;
+    inset-block: anchor(self-start) anchor(self-end);
+    inset-inline: anchor(self-start) anchor(self-end);
+    border-radius: 8px;
+    background: var(--mj-brand-primary);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-brand-primary) 34%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mj-cal-mode-switch::before {
+      transition: inset 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .mj-cal-mode-switch::before {
+      background: Highlight;
+      border: 2px solid HighlightText;
+    }
   }
 
   .mj-cal-mode-btn {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
+    gap: 7px;
+    height: 31px;
+    padding: 0 13px;
     border: 0;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
     color: var(--mj-text-secondary);
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
   }
 
-  .mj-cal-mode-btn:hover {
+  .mj-cal-mode-btn:hover:not([aria-current='page']) {
     color: var(--mj-text-primary);
     background: var(--mj-bg-surface-hover);
   }
 
+  .mj-cal-mode-btn[aria-current='page'],
   .mj-cal-mode-btn[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
-    color: var(--mj-brand-primary);
-    font-weight: 600;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mj-brand-primary) 28%, transparent);
+    anchor-name: --mj-inbox-active-pill;
+    color: var(--mj-brand-on-primary);
+    font-weight: 650;
+  }
+
+  @supports not (position-anchor: --mj-inbox-active-pill) {
+    .mj-cal-mode-switch::before {
+      content: none;
+    }
+
+    .mj-cal-mode-btn[aria-current='page'],
+    .mj-cal-mode-btn[aria-pressed='true'] {
+      background: var(--mj-brand-primary);
+      box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-brand-primary) 34%, transparent),
+        inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    }
+  }
+
+  .mj-cal-mode-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-secondary);
+    border: 1px solid var(--mj-border-default);
+  }
+
+  .mj-cal-mode-count[hidden] {
+    display: none;
+  }
+
+  .mj-cal-mode-btn[aria-current='page'] .mj-cal-mode-count,
+  .mj-cal-mode-btn[aria-pressed='true'] .mj-cal-mode-count {
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-primary);
+    border-color: transparent;
+  }
+
+  /* Narrow-width responsive topbar adaptations so 320px viewports never clip switcher or actions (Astra M6) */
+  @media (max-width: 640px) {
+    .mj-inbox-topbar {
+      padding: 8px 10px;
+      gap: 8px;
+    }
+
+    .mj-inbox-topbar-left {
+      max-width: 100%;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .mj-inbox-topbar-right {
+      flex-wrap: wrap;
+      max-width: 100%;
+      gap: 6px;
+    }
+
+    .mj-cal-mode-switch {
+      max-width: 100%;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .mj-cal-mode-btn {
+      padding: 0 9px;
+      gap: 5px;
+      font-size: 12px;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .mj-cal-mode-btn {
+      padding: 0 8px;
+      height: 29px;
+    }
+
+    .mj-cal-mode-btn:not([aria-current='page']) .mj-cal-mode-label {
+      display: none;
+    }
   }
 
   .mj-cal-myday-toggle {
@@ -1203,10 +1317,33 @@
     display: flex;
     align-items: center;
     justify-content: flex-start;
+    flex-wrap: wrap;
     gap: 10px;
     padding: 12px 18px;
     border-top: 1px solid var(--mj-border-default);
     background: var(--mj-bg-surface-card);
+  }
+
+  .mj-cal-modal-fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .mj-cal-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   /* Live Invite Conflict Strip inside Meeting Invite Card */
@@ -1240,5 +1377,180 @@
     justify-content: space-between;
     gap: 8px;
     font-weight: 600;
+  }
+
+  /* Calendar Loading Skeleton & Spinner State */
+  .mj-cal-stage-wrap {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .mj-cal-stage-wrap[data-loading='true'] > .mj-cal-grid-wrap,
+  .mj-cal-stage-wrap[data-loading='true'] > .mj-cal-agenda {
+    opacity: 0.45;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+
+  .mj-cal-loading-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: var(--mj-z-dropdown, 20);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--mj-bg-surface) 58%, transparent);
+    backdrop-filter: blur(1px);
+  }
+
+  .mj-cal-skeleton-layer {
+    position: absolute;
+    inset: 44px 12px 12px 58px;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .mj-cal-skeleton-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--mj-cal-col-count, 5), minmax(0, 1fr));
+    gap: 10px;
+    height: 100%;
+  }
+
+  .mj-cal-skeleton-col {
+    position: relative;
+    height: 100%;
+  }
+
+  .mj-cal-skeleton-block,
+  .mj-cal-skeleton-agenda-card,
+  .mj-cal-skeleton-dot,
+  .mj-cal-skeleton-line {
+    background: linear-gradient(
+      90deg,
+      var(--mj-bg-surface-sunken) 25%,
+      color-mix(in srgb, var(--mj-border-default) 55%, var(--mj-bg-surface-sunken)) 50%,
+      var(--mj-bg-surface-sunken) 75%
+    );
+    background-size: 200% 100%;
+    animation: mj-cal-shimmer 1.4s ease-in-out infinite;
+  }
+
+  .mj-cal-skeleton-block {
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--mj-border-subtle);
+  }
+
+  .mj-cal-skeleton-agenda {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 8px 4px;
+  }
+
+  .mj-cal-skeleton-agenda-card {
+    height: 54px;
+    border-radius: 8px;
+    border: 1px solid var(--mj-border-subtle);
+  }
+
+  .mj-cal-source-skeleton {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 4px;
+  }
+
+  .mj-cal-skeleton-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .mj-cal-skeleton-line {
+    flex: 1;
+    height: 12px;
+    border-radius: 4px;
+  }
+
+  .mj-cal-loading-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    border-radius: 999px;
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface-elevated);
+    box-shadow: var(--mj-shadow-md);
+    color: var(--mj-text-primary);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .mj-cal-spinner {
+    display: inline-block;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--mj-brand-primary) 24%, transparent);
+    border-top-color: var(--mj-brand-primary);
+    animation: mj-cal-spin 0.7s linear infinite;
+    flex-shrink: 0;
+  }
+
+  .mj-cal-spinner--sm {
+    width: 13px;
+    height: 13px;
+    border-width: 2px;
+  }
+
+  .mj-cal-spinner--on-primary {
+    border-color: color-mix(in srgb, var(--mj-brand-on-primary) 32%, transparent);
+    border-top-color: var(--mj-brand-on-primary);
+  }
+
+  .mj-cal-modal-saving-status {
+    margin-left: auto;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--mj-text-secondary);
+  }
+
+  @keyframes mj-cal-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes mj-cal-shimmer {
+    0% {
+      background-position: 200% 0;
+    }
+    100% {
+      background-position: -200% 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mj-cal-skeleton-block,
+    .mj-cal-skeleton-agenda-card,
+    .mj-cal-skeleton-dot,
+    .mj-cal-skeleton-line {
+      animation: none;
+    }
+
+    .mj-cal-spinner {
+      animation-duration: 1.5s;
+    }
   }
 }

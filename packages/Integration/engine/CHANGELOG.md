@@ -1,5 +1,105 @@
 # @memberjunction/integration-engine
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 71607a5: A mapped custom property is now requested from the vendor. `FetchContext.RequestedSourceFields` was part of the connector contract but the engine never set it, so connectors for APIs that return only the properties they are asked for (HubSpot, Elevate, SFMC) requested their built-in list and a mapped property outside it never arrived (#6171). The engine now sends the distinct source fields of the active pull field maps with every page of a pull, plus the fields read by `combine` and `custom` transforms, the record filter and the source delete flag. The list is `undefined` when there is nothing to ask for, and discovery reads never carry it.
+
+  Fields that now arrive could have been written or matched on wrongly, so a sync is stricter:
+  - **Push-only field maps (`DestToSource`) no longer write on a pull.** Their source field still stays out of the overflow column. A pull of a map with only push-only field maps is skipped with an `ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS` warning, in MemberJunction peer sync too.
+  - **A push sends a push-only field's local value whenever the vendor's differs**, whatever the conflict policy, because MJ owns it. A blank (null or `''`) is sent only when the last synced snapshot shows there was a value to clear, also when the vendor's record cannot be read first.
+  - **Clearing the last filled field of a record the vendor already has is now sent.** It used to be skipped as an empty update and never tried again.
+  - **A push matches MJ field names in any upper/lower case spelling**, so a pull map to `tier` and a push map from `Tier` are one two-way field and follow the conflict policy.
+  - **A key made of several fields matches existing rows only when every part has a value.** With a part missing, empty (`''`) or push-only, the record map decides, and a record with no record map is created.
+  - **A field excluded from sync is excluded in any upper/lower case spelling, and when it arrives inside a nested object**, so it is not written or kept in overflow. Its field map does not run at all, so a default value cannot stand in for it, in a key or anywhere else.
+  - **`partitionReconcile` now applies a source delete flag that is set or cleared** when no mapped field changed. The first sync after upgrading applies every partition of a map with a source delete flag once, because older partition snapshots do not record deletions.
+
+  `FieldTransformEngine.GetReferencedFields(expression)` in `@memberjunction/global` returns the record fields a custom expression reads, from the same parsed expression the engine evaluates.
+
+  Connector authors: add these names to the fields you already request, do not replace them, because the primary key, the watermark field and unmapped columns are not guaranteed to be in the list.
+
+- 6b8ca93: Warm per-connection catalog object fields in batched, budget-aware queries (`WarmCatalogObjects`) before invoking `Connector.TestConnection` in `IntegrationConnectorCreationPipeline.stageConnectionTest`, add an optional `BaseIntegrationConnector.GetConnectionTestObjectNames` hook so connectors can declare specific objects (or `[]`) to warm even on wide catalogs past `FIELD_ROW_BUDGET`, emit a diagnostic warning when default pre-warming leaves active objects cold, bound `ConnectionTest` independently of `RunDeadlineMs` (`ConnectionTestTimeoutMs`, default 16min, with override settings named in the timeout error) with an idempotent release handle and `AbortSignal`-aware `WarmCatalogObjects` so transient pins and cold-loaded rows are always released exactly once (`ReleaseTransientCatalogObjects`) even when `TestConnection` or warming hangs past the deadline or settles late, and key `BaseRESTIntegrationConnector.GetCachedFields`'s per-instance memo on `CatalogFieldCacheVersion` and `CurrentCatalogCI` so cold-start discovery runs succeed at ConnectionTest without leaking pins or leaving stale field rows resident for Introspect, syncs, or subsequent discovery runs.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [07f701b]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [8d4c404]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/network-utils@6.3.0-edge.8
+  - @memberjunction/health@6.3.0-edge.8
+  - @memberjunction/integration-engine-base@6.3.0-edge.8
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.8
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

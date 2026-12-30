@@ -1,0 +1,28 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT268 - Unified Inbox CachePolicy NoCache Enforcement (Sync Scrub, Approval Redaction, Live Read-Through)",
+    "Description": "Verifies fail-closed CachePolicy='NoCache' enforcement across Unified Inbox sync insert/update scrubbing, live read-through hydration with zero DB write-back and revocation fail-closed, approval request BodyPreview/ReplySource.BodyPreview omission with valid HMAC binding and post-dispatch/cancel scrubbing, blocking of AI triage/draft/promotion/graph/vector indexing, and cached channel regression parity across SQL Server and PostgreSQL.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "NoCache channels persist NULL body/html/digest/snippet/triage columns, scrub stale rows on re-sync, hydrate authorized viewers live without DB writes, omit BodyPreview and ReplySource.BodyPreview from approval requests while preserving HMAC verification, block AI/vector/graph/promotion paths, and leave cached channels unaffected."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-nocache-policy"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "44B2FCB6-1D8D-40F5-9E40-DF0BBC785F3E"
+  },
+  "sync": {
+    "lastModified": "2026-12-30T14:17:07.423Z",
+    "checksum": "887d3525cd80f06a8899ff5f591c2fd3619276db352f34215741b742cece6300"
+  }
+}

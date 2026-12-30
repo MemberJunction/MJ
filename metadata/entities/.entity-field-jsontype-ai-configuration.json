@@ -24,8 +24,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Model Types&Name=ModelConfiguration"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:05:10.184Z",
-            "checksum": "5fb77744ef15a3cb5fa2f36e14727d5681302fe2035f349d6c5660695a78053d"
+            "lastModified": "2026-12-29T23:36:20.788Z",
+            "checksum": "68f7a8c283c97b4de968dafb2d33797039f32dfdf46b954fbc45c09bfba3c511"
           }
         }
       ]
@@ -58,8 +58,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Models&Name=ModelConfiguration"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:05:10.197Z",
-            "checksum": "5fb77744ef15a3cb5fa2f36e14727d5681302fe2035f349d6c5660695a78053d"
+            "lastModified": "2026-12-29T23:36:20.807Z",
+            "checksum": "68f7a8c283c97b4de968dafb2d33797039f32dfdf46b954fbc45c09bfba3c511"
           }
         }
       ]
@@ -91,8 +91,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Model Vendors&Name=ModelConfiguration"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:05:10.209Z",
-            "checksum": "5fb77744ef15a3cb5fa2f36e14727d5681302fe2035f349d6c5660695a78053d"
+            "lastModified": "2026-12-29T23:36:20.824Z",
+            "checksum": "68f7a8c283c97b4de968dafb2d33797039f32dfdf46b954fbc45c09bfba3c511"
           }
         }
       ]
@@ -124,8 +124,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompts&Name=PromptConfiguration"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:05:10.222Z",
-            "checksum": "654f5a394cbbccf515d6e4057da9bbcad67ee2b85a5c6e48ac79846662b9f0cb"
+            "lastModified": "2026-12-29T23:36:20.843Z",
+            "checksum": "ea225e17956b59c04fd7f3dcaee6553be0181149e6d4c2a1e2d6472eee842e8d"
           }
         }
       ]
@@ -157,8 +157,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompt Models&Name=PromptConfiguration"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:05:10.235Z",
-            "checksum": "389a1f85ea6c0076875510484bcc43810b01423c582968bb874146e7bea6990a"
+            "lastModified": "2026-12-29T23:36:20.860Z",
+            "checksum": "24e14f96e4b607fad691608541182825ad2b0a3b01d00a678f00674a97a3e9e8"
           }
         }
       ]
@@ -192,8 +192,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Vendors&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:05:10.246Z",
-            "checksum": "e3240584773f8acafbb5e6ce27d5187863b5542fa789ff6c2baaeedb31a09f47"
+            "lastModified": "2026-12-29T23:36:20.878Z",
+            "checksum": "03bb4914380b9a9f27785286b067ee0a537974b9a7c64dfb633796f7c7319cf5"
           }
         }
       ]

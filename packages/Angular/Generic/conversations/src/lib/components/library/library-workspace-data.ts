@@ -78,7 +78,12 @@ export interface InitialScopedWorkspaceLoadResult {
   RemainingPermOffsets: number[];
 }
 
-export const VERSION_SUMMARY_FIELDS: string[] = [
+/**
+ * Lightweight version metadata columns fetched on initial Library list load.
+ * Explicitly excludes both `Content` and `Configuration` so initial render never transfers
+ * heavy document blobs, embedded base64 thumbnails, or preview manifests before first paint.
+ */
+export const VERSION_METADATA_FIELDS: string[] = [
   'ID',
   'ArtifactID',
   'VersionNumber',
@@ -87,8 +92,19 @@ export const VERSION_SUMMARY_FIELDS: string[] = [
   'ContentMode',
   'MimeType',
   'FileName',
-  'Configuration',
   '__mj_UpdatedAt',
+];
+
+/** Narrow projection used to lazy-hydrate card previews & poster file IDs for visible cards only. */
+export const VERSION_CONFIGURATION_FIELDS: string[] = [
+  'ID',
+  'ArtifactID',
+  'Configuration',
+];
+
+export const VERSION_SUMMARY_FIELDS: string[] = [
+  ...VERSION_METADATA_FIELDS,
+  'Configuration',
 ];
 
 export const ARTIFACT_PERMISSION_SUMMARY_FIELDS: string[] = [
@@ -164,12 +180,14 @@ export async function LoadLibraryFirstPage(
         ExtraFilter: `${envFilter} AND OwnerID='${safeUserId}'`,
         OrderBy: 'Name ASC',
         IgnoreMaxRows: true,
+        SkipTotalRowCount: true,
         ResultType: 'entity_object',
       },
       {
         EntityName: 'MJ: Collection Permissions',
         ExtraFilter: `UserID='${safeUserId}' AND CanRead=1`,
         IgnoreMaxRows: true,
+        SkipTotalRowCount: true,
         ResultType: 'entity_object',
       },
     ],
@@ -222,14 +240,16 @@ export async function LoadLibraryFirstPage(
     ...sharedColIds,
   ]);
 
-  // Batch 2: Shared collections, collection-artifact links, Page 0 of directly shared artifacts,
-  // and lightweight environment-scoped ID verification for any excess Page 0 direct share candidates
+  // Batch 2: Shared collections, depth-1 child collections, collection-artifact links, Page 0 of
+  // directly shared artifacts, lightweight env-scoped ID verification for excess Page 0 shares,
+  // and metadata-only versions for already-verified owned artifacts.
   const batch2Queries: RunViewParams[] = [];
   const sharedColIndices: number[] = [];
   const colLinksIndices: number[] = [];
   const directSharedArtIndices: number[] = [];
   const remainingDirectSharedEnvCheckIndices: number[] = [];
   const immediateVersionIndices: number[] = [];
+  const depth1ChildColIndices: number[] = [];
 
   for (const chunk of ChunkIds(sharedColIds)) {
     sharedColIndices.push(batch2Queries.length);
@@ -238,6 +258,7 @@ export async function LoadLibraryFirstPage(
       ExtraFilter: `${envFilter} AND ID IN (${SqlUuidInList(chunk)})`,
       OrderBy: 'Name ASC',
       IgnoreMaxRows: true,
+      SkipTotalRowCount: true,
       ResultType: 'entity_object',
     });
   }
@@ -249,6 +270,7 @@ export async function LoadLibraryFirstPage(
       ExtraFilter: `CollectionID IN (${SqlUuidInList(chunk)})`,
       Fields: ['ID', 'CollectionID', 'ArtifactID', 'ArtifactVersionID', 'Sequence'],
       IgnoreMaxRows: true,
+      SkipTotalRowCount: true,
       ResultType: 'simple',
     });
   }
@@ -261,6 +283,7 @@ export async function LoadLibraryFirstPage(
       OrderBy: '__mj_UpdatedAt DESC, ID DESC',
       StartRow: 0,
       MaxRows: chunk.length,
+      SkipTotalRowCount: true,
       ResultType: 'entity_object',
     });
   }
@@ -282,6 +305,20 @@ export async function LoadLibraryFirstPage(
   for (const verQuery of BuildScopedArtifactVersionQueries(ownedArtifacts.map(a => a.ID))) {
     immediateVersionIndices.push(batch2Queries.length);
     batch2Queries.push(verQuery);
+  }
+
+  // Speculatively fold depth-1 child collection lookup into Batch 2 so flat collection trees
+  // require zero extra serial HTTP round-trips.
+  for (const chunk of ChunkIds(accessibleColIds)) {
+    depth1ChildColIndices.push(batch2Queries.length);
+    batch2Queries.push({
+      EntityName: 'MJ: Collections',
+      ExtraFilter: `${envFilter} AND ParentID IN (${SqlUuidInList(chunk)})`,
+      OrderBy: 'Name ASC',
+      IgnoreMaxRows: true,
+      SkipTotalRowCount: true,
+      ResultType: 'entity_object',
+    });
   }
 
   const batch2Results = batch2Queries.length > 0 ? await rv.RunViews(batch2Queries, user) : [];
@@ -332,12 +369,33 @@ export async function LoadLibraryFirstPage(
   const allCollections = DedupeEntitiesById([...ownedCollections, ...sharedCollections]);
   const combinedCollectionLinks = [...rawCollectionLinks];
 
-  // Walk descendant child collections whose ParentID belongs to an accessible ancestor collection
+  // Collect depth-1 child collections discovered in Batch 2, only keeping children whose parent
+  // belongs to the verified environment-scoped collection set.
   if (accessibleColIds.length > 0) {
     const seenDescendantColNorms = new Set(allCollections.map((c) => NormalizeUUID(c.ID)));
-    let frontier = UniqueIds(allCollections.map((c) => c.ID));
     const newlyDiscoveredColIds: string[] = [];
-    for (let depth = 0; depth < MAX_COLLECTION_ANCESTRY_DEPTH && frontier.length > 0; depth++) {
+    let frontier: string[] = [];
+
+    for (const idx of depth1ChildColIndices) {
+      const res = batch2Results[idx];
+      if (!res?.Success || !res.Results) continue;
+      for (const col of res.Results as MJCollectionEntity[]) {
+        const parentAllowed = Boolean(col.ParentID && seenDescendantColNorms.has(NormalizeUUID(col.ParentID)));
+        const inTargetEnv = !col.EnvironmentID || NormalizeUUID(col.EnvironmentID) === targetEnvNorm;
+        if (parentAllowed && inTargetEnv) {
+          const norm = NormalizeUUID(col.ID);
+          if (!seenDescendantColNorms.has(norm)) {
+            seenDescendantColNorms.add(norm);
+            allCollections.push(col);
+            newlyDiscoveredColIds.push(col.ID);
+            frontier.push(col.ID);
+          }
+        }
+      }
+    }
+
+    // Only walk deeper (depth >= 1) when Batch 2 actually discovered child collections.
+    for (let depth = 1; depth < MAX_COLLECTION_ANCESTRY_DEPTH && frontier.length > 0; depth++) {
       const childQueries: RunViewParams[] = [];
       for (const chunk of ChunkIds(frontier)) {
         childQueries.push({
@@ -345,6 +403,7 @@ export async function LoadLibraryFirstPage(
           ExtraFilter: `${envFilter} AND ParentID IN (${SqlUuidInList(chunk)})`,
           OrderBy: 'Name ASC',
           IgnoreMaxRows: true,
+          SkipTotalRowCount: true,
           ResultType: 'entity_object',
         });
       }
@@ -377,6 +436,7 @@ export async function LoadLibraryFirstPage(
           ExtraFilter: `CollectionID IN (${SqlUuidInList(chunk)})`,
           Fields: ['ID', 'CollectionID', 'ArtifactID', 'ArtifactVersionID', 'Sequence'],
           IgnoreMaxRows: true,
+          SkipTotalRowCount: true,
           ResultType: 'simple',
         });
       }
@@ -397,36 +457,63 @@ export async function LoadLibraryFirstPage(
   const collectionOnlyIds = (await linkedArtifactIds(rv, user, collectionLinks))
     .filter(id => !knownIds.Has(id));
   signal?.throwIfAborted();
-  const collectionOnlyArtifacts: MJArtifactEntity[] = [];
-  if (collectionOnlyIds.length) {
-    const queries = ChunkIds(collectionOnlyIds).map((chunk): RunViewParams => ({
+
+  // Batch 3: Fetch collection-only artifact headers AND metadata-only versions for already-verified
+  // directSharedArtifacts in one combined RunViews call instead of two serial round-trips.
+  const summaries: VersionSummaryRow[] = [];
+  for (const idx of immediateVersionIndices) {
+    summaries.push(...((batch2Results[idx]?.Results ?? []) as VersionSummaryRow[]));
+  }
+  const verifiedDirectSharedIds = UniqueIds(
+    directSharedArtifacts.filter(a => !ownedArtNormIds.has(NormalizeUUID(a.ID))).map(a => a.ID),
+  );
+  const batch3Queries: RunViewParams[] = [];
+  const colOnlyArtIndices: number[] = [];
+  const directSharedVerIndices: number[] = [];
+
+  for (const chunk of ChunkIds(collectionOnlyIds)) {
+    colOnlyArtIndices.push(batch3Queries.length);
+    batch3Queries.push({
       EntityName: 'MJ: Artifacts',
       ExtraFilter: `${envFilter} AND ${visibleFilter} AND ID IN (${SqlUuidInList(chunk)})`,
       OrderBy: '__mj_UpdatedAt DESC',
       IgnoreMaxRows: true,
+      SkipTotalRowCount: true,
       ResultType: 'entity_object',
-    }));
-    const results = await rv.RunViews(queries, user);
+    });
+  }
+  for (const verQuery of BuildScopedArtifactVersionQueries(verifiedDirectSharedIds)) {
+    directSharedVerIndices.push(batch3Queries.length);
+    batch3Queries.push(verQuery);
+  }
+
+  const collectionOnlyArtifacts: MJArtifactEntity[] = [];
+  if (batch3Queries.length > 0) {
+    const batch3Results = await rv.RunViews(batch3Queries, user);
     signal?.throwIfAborted();
-    AssertRunViewsSucceeded(results);
-    for (const result of results) {
-      for (const art of (result.Results ?? []) as MJArtifactEntity[]) {
+    AssertRunViewsSucceeded(batch3Results);
+    for (const idx of colOnlyArtIndices) {
+      for (const art of (batch3Results[idx]?.Results ?? []) as MJArtifactEntity[]) {
         if (!art.EnvironmentID || NormalizeUUID(art.EnvironmentID) === targetEnvNorm) {
           collectionOnlyArtifacts.push(art);
         }
       }
     }
+    for (const idx of directSharedVerIndices) {
+      summaries.push(...((batch3Results[idx]?.Results ?? []) as VersionSummaryRow[]));
+    }
   }
 
   const allArtifacts = DedupeEntitiesById([...ownedArtifacts, ...directSharedArtifacts, ...collectionOnlyArtifacts]);
-  const summaries: VersionSummaryRow[] = [];
-  for (const idx of immediateVersionIndices) {
-    summaries.push(...((batch2Results[idx]?.Results ?? []) as VersionSummaryRow[]));
-  }
-  // Check the environment and visibility on the parent before fetching shared version configuration.
-  const sharedIds = allArtifacts.filter(a => !ownedArtNormIds.has(NormalizeUUID(a.ID))).map(a => a.ID);
-  if (sharedIds.length) {
-    const results = await rv.RunViews(BuildScopedArtifactVersionQueries(sharedIds), user);
+  const alreadyFetchedVersionArtNorms = new Set<string>([
+    ...ownedArtNormIds,
+    ...verifiedDirectSharedIds.map((id) => NormalizeUUID(id)),
+  ]);
+  const remainingSharedIds = allArtifacts
+    .filter((a) => !alreadyFetchedVersionArtNorms.has(NormalizeUUID(a.ID)))
+    .map((a) => a.ID);
+  if (remainingSharedIds.length) {
+    const results = await rv.RunViews(BuildScopedArtifactVersionQueries(remainingSharedIds), user);
     signal?.throwIfAborted();
     AssertRunViewsSucceeded(results);
     for (const result of results) {
@@ -488,6 +575,7 @@ async function linkedArtifactIds(
     ExtraFilter: `ID IN (${SqlUuidInList(chunk)})`,
     Fields: ['ID', 'ArtifactID'],
     IgnoreMaxRows: true,
+    SkipTotalRowCount: true,
     ResultType: 'simple',
   }));
   const results = await rv.RunViews(queries, user);
@@ -501,8 +589,10 @@ async function linkedArtifactIds(
 }
 
 /**
- * Builds portable per-chunk version summary queries ordered newest-first per artifact so callers
+ * Builds portable per-chunk version metadata queries ordered newest-first per artifact so callers
  * group and pick the latest version across any database provider without vendor-specific SQL.
+ * Explicitly excludes heavy `Content` and `Configuration` columns on initial list load;
+ * visible cards hydrate `Configuration` lazily via {@link LoadArtifactVersionConfigurations}.
  */
 export function BuildScopedArtifactVersionQueries(artifactIds: ReadonlyArray<string>): RunViewParams[] {
   const queries: RunViewParams[] = [];
@@ -511,13 +601,51 @@ export function BuildScopedArtifactVersionQueries(artifactIds: ReadonlyArray<str
     queries.push({
       EntityName: 'MJ: Artifact Versions',
       ExtraFilter: `ArtifactID IN (${inList})`,
-      Fields: VERSION_SUMMARY_FIELDS,
+      Fields: VERSION_METADATA_FIELDS,
       OrderBy: 'ArtifactID ASC, VersionNumber DESC',
       IgnoreMaxRows: true,
+      SkipTotalRowCount: true,
       ResultType: 'simple',
     });
   }
   return queries;
+}
+
+/**
+ * Lazily fetches `Configuration` blobs ONLY for specific latest-version IDs of visible Library cards
+ * (never historical versions and never `Content`). Returns a map keyed by normalized version ID.
+ */
+export async function LoadArtifactVersionConfigurations(
+  rv: RunView,
+  user: UserInfo,
+  versionIds: ReadonlyArray<string>,
+  signal?: AbortSignal,
+): Promise<Map<string, string | null>> {
+  const configsByNormVersionId = new Map<string, string | null>();
+  const uniqueVersionIds = UniqueIds(versionIds);
+  if (uniqueVersionIds.length === 0) {
+    return configsByNormVersionId;
+  }
+  signal?.throwIfAborted();
+  const queries: RunViewParams[] = ChunkIds(uniqueVersionIds).map((chunk) => ({
+    EntityName: 'MJ: Artifact Versions',
+    ExtraFilter: `ID IN (${SqlUuidInList(chunk)})`,
+    Fields: VERSION_CONFIGURATION_FIELDS,
+    IgnoreMaxRows: true,
+    SkipTotalRowCount: true,
+    ResultType: 'simple',
+  }));
+  const results = await rv.RunViews(queries, user);
+  signal?.throwIfAborted();
+  AssertRunViewsSucceeded(results);
+  for (const res of results) {
+    for (const row of (res?.Results ?? []) as Array<{ ID: string; Configuration?: string | null }>) {
+      if (row?.ID) {
+        configsByNormVersionId.set(NormalizeUUID(row.ID), row.Configuration ?? null);
+      }
+    }
+  }
+  return configsByNormVersionId;
 }
 
 /** Leave room for scope predicates in each provider's IN-list and query size limits. */

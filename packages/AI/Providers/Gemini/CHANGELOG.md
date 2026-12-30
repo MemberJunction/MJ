@@ -1,5 +1,51 @@
 # Change Log - @memberjunction/ai-gemini
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- d0ba4d4: Add a shared Workflow Studio for Chat artifacts and the Workflows app. Edit a versioned draft with Agent Manager, test steps with sample data or budgeted AI calls, and review changes before publishing. The agent form shows the published workflow and opens the same draft for edits.
+
+  Add the Workflow artifact type, an instantiable Flow template, unique draft linkage, protected publication receipts and transactional publication with permission and drift checks. Rebase drafts onto live changes with explicit conflict resolution, reconcile concurrent edits and limit AI preview spending. Preserve workflow settings during conversion, improve Agent Manager diagnostics and connected account guidance, and publish its evaluation rubric and seven scenarios.
+
+  Allow workflow editors to repair unavailable bindings and publish scheduled and on-demand workflows. Mark record-change triggers as preview only and block their publication until events can run as the workflow owner. Restrict event writes to the caller’s permissions and accept only validated change predicates. Keep cloned prompts shared, skip duplicate workflow versions when only key order changes, and block template extensions during preview pricing and execution.
+
+  Upgrade the Workflows app with a resizable/collapsible Folders and `MJ: AI Agent Categories` sidebar (moving starter workflows into Create Workflow), inline Workflow/Trigger/Date/Status filters on the Runs tab with authentic server-provenance trigger badges, obstacle-avoiding Visio-style orthogonal connectors (`Orthogonal` / `Curved` toolbar toggle, default `Orthogonal`) with label-aware auto-spacing, a resizable right-docked in-memory `Test Run` panel with a compact disclosure pill, and a Clean Flow View default for embedded Workflow Artifacts in MJ Chat — persisting all layout, filter, and viewing preferences per user via `UserInfoEngine`.
+
+### Patch Changes
+
+- 86c367b: Fixes remaining effort-level and thinking gaps from #5530 across LLM providers:
+  - `GeminiLLM.createStreamingRequest` forwards `tools` and `toolConfig` via `applyToolParams` (matching non-streaming and preserving `thinkingConfig`).
+  - `AnthropicLLM` captures real `@anthropic-ai/sdk` `content_block_delta` / `thinking_delta` (`delta.thinking`) streaming chunks and shares budget-form `thinking.budget_tokens` and `max_tokens` resolution between streaming and non-streaming.
+  - `BedrockLLM` maps `effortLevel` / `reasoningBudgetTokens` onto Claude adaptive (`thinking: { type: 'adaptive' }` + `output_config.effort`) and budget-form (`thinking: { type: 'enabled', budget_tokens }` with `max_tokens > budget_tokens`) requests, gates incompatible sampling parameters and assistant prefill, parses all response content blocks (instead of only `content[0].text`), accumulates streaming `thinking_delta` chunks, and warns when `effortLevel` is passed for non-Anthropic or unimplemented Bedrock model families (`mistral.magistral-*`, `xai.grok-*`).
+  - `AzureLLM` forwards `reasoning_effort` with the `extra-parameters: pass-through` header required by `@azure-rest/ai-inference` on both non-streaming and streaming paths (OpenAI 3-band/named scale for GPT-5\*, Inception 4-tier scale for Mercury-2).
+  - `MistralLLM` maps non-`'none'`/`'0'` `effortLevel` to `promptMode: 'reasoning'` only for `magistral-*` models; for non-Magistral models (`mistral-small-2603`, `mistral-medium-3-5`) it omits `promptMode` and warns because those models use `reasoning_effort` (stripped by `@mistralai/mistralai` v1.14.0) and reject `prompt_mode`.
+  - `GroqLLM` fixes `Number.isNaN(string)` parsing so named effort levels on Qwen map to `'default'` (with a warning) instead of `'none'`, and captures streaming `delta.reasoning` chunks.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [e778978]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [f185101]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [4af179c]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+  - @memberjunction/ai-gemini-live-protocol@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

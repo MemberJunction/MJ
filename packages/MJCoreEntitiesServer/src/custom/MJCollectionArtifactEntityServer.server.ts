@@ -22,7 +22,9 @@ import {
     ArtifactPermissionEngine,
     CheckRestrictedRenditionsWideningForCollection,
     MJCollectionArtifactEntity,
-    type MJUserViewEntity
+    type MJUserViewEntity,
+    type ResolvedArtifactPermissions,
+    type ResolvedCollectionPermissions
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { GetGlobalObjectStore, IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -474,37 +476,12 @@ export const CollectionArtifactPostRunViewHook: PostRunViewHook = async (
         .filter((id): id is string => Boolean(id));
     const versionToArtifactMap = await batchResolveArtifactIdsForVersions(provider, versionIds);
 
-    const collectionCanReadCache = new Map<string, boolean>();
-    const artifactCanReadCache = new Map<string, boolean>();
+    const uniqueColIds: string[] = [];
+    const seenCols = new Set<string>();
+    const uniqueArtIds: string[] = [];
+    const seenArts = new Set<string>();
+    const rowPairs: Array<{ row: CollectionArtifactViewRow; colNorm: string; artNorm: string }> = [];
 
-    const checkCollectionRead = async (collectionId: string): Promise<boolean> => {
-        const key = NormalizeUUID(collectionId);
-        const cached = collectionCanReadCache.get(key);
-        if (cached !== undefined) return cached;
-        const perms = await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissions(
-            provider,
-            collectionId,
-            contextUser
-        );
-        collectionCanReadCache.set(key, perms.CanRead);
-        return perms.CanRead;
-    };
-
-    const checkArtifactRead = async (artifactId: string): Promise<boolean> => {
-        const key = NormalizeUUID(artifactId);
-        const cached = artifactCanReadCache.get(key);
-        if (cached !== undefined) return cached;
-        const canRead = await ArtifactPermissionEngine.Instance.CheckPermission(
-            provider,
-            artifactId,
-            contextUser,
-            'Read'
-        );
-        artifactCanReadCache.set(key, canRead);
-        return canRead;
-    };
-
-    const filtered: CollectionArtifactViewRow[] = [];
     for (const row of rows) {
         const collectionId = readRowField(row, 'CollectionID');
         const versionId = readRowField(row, 'ArtifactVersionID');
@@ -515,12 +492,56 @@ export const CollectionArtifactPostRunViewHook: PostRunViewHook = async (
         if (!artifactId) {
             continue;
         }
-        const [canReadCol, canReadArtifact] = await Promise.all([
-            checkCollectionRead(collectionId),
-            checkArtifactRead(artifactId)
-        ]);
-        if (canReadCol && canReadArtifact) {
-            filtered.push(originalFields ? stripSyntheticFields(row, originalFields) : row);
+        const colNorm = NormalizeUUID(collectionId);
+        const artNorm = NormalizeUUID(artifactId);
+        if (!seenCols.has(colNorm)) {
+            seenCols.add(colNorm);
+            uniqueColIds.push(collectionId);
+        }
+        if (!seenArts.has(artNorm)) {
+            seenArts.add(artNorm);
+            uniqueArtIds.push(artifactId);
+        }
+        rowPairs.push({ row, colNorm, artNorm });
+    }
+
+    const collectionCanReadCache = new Map<string, boolean>();
+    const artifactCanReadCache = new Map<string, boolean>();
+
+    if (rowPairs.length > 0) {
+        try {
+            const [colPermsMap, artPermsMap]: [
+                Map<string, ResolvedCollectionPermissions>,
+                Map<string, ResolvedArtifactPermissions>
+            ] = await Promise.all([
+                ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissionsBatch(
+                    provider,
+                    uniqueColIds,
+                    contextUser
+                ),
+                ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(provider, uniqueArtIds, contextUser),
+            ]);
+
+            for (const colId of uniqueColIds) {
+                collectionCanReadCache.set(NormalizeUUID(colId), Boolean(colPermsMap.get(colId)?.CanRead));
+            }
+            for (const artId of uniqueArtIds) {
+                artifactCanReadCache.set(NormalizeUUID(artId), Boolean(artPermsMap.get(artId)?.CanRead));
+            }
+        } catch (error) {
+            LogError(
+                `CollectionArtifactPostRunViewHook failed batch resolving CanRead for ${uniqueColIds.length} collection(s) and ${uniqueArtIds.length} artifact(s): ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            return FinalizePostRunViewResult(params, results, [], rows.length, sqlScopedSet);
+        }
+    }
+
+    const filtered: CollectionArtifactViewRow[] = [];
+    for (const pair of rowPairs) {
+        if (collectionCanReadCache.get(pair.colNorm) && artifactCanReadCache.get(pair.artNorm)) {
+            filtered.push(originalFields ? stripSyntheticFields(pair.row, originalFields) : pair.row);
         }
     }
 

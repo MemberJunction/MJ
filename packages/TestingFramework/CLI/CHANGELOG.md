@@ -1,5 +1,138 @@
 # @memberjunction/testing-cli
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- a44b618: Add MJ Bench core infrastructure (`mj-bench/` store, Draft 2020-12 schemas, immutable `mj-bench-v1.0.json` manifest, declarative `MJ: AI Configurations`, configuration-aware preferred model selection in `BaseModelRunner`, `AIConfigurationID` and judge configuration execution binding, `MJBenchEngine`, `mj test bench` CLI subcommands, Testing Workbench `MJ Bench` tab, and release-cut gate workflow) and fix three UI polish defects in the Testing Workbench (`0 / 0` canary coverage display, `EVALUATION` score pill clipping, and `Eval Architect` drawer bottom clearance).
+- e0e6006: Add unified `WorldManifest` schema, validator, additive OpenApp DAG composer, `{{world.*}}` variable resolver, and Node IO subpath; add `PlaywrightTestDriver` and `metadata/test-types/.playwright-test-type.json`; add fail-safe `IntegrationTestDriver` `noTeardown` mode (`MJ_ESTATE_CERTIFICATION=1` / `MJ_IT_NO_TEARDOWN=1`); register all 26 Core MJ `packages/IntegrationTests/world/*.mjs` seeders in `world-modules`; wire `docker/regression/world-vars.mjs`; wire `EvaluateSuiteSkipGate` into `mj test run`; and add `mj test estate-certify` CLI command with SHA-bound receipts and opt-in release certification workflow documentation.
+- 0f43caf: Consolidate Testing Workbench navigation into a single-level Explorer App Nav (`Overview`, `Explorer`, `Runs`, `Benchmarks`, `Analytics`, `Review & Judges`, `Canaries`), generalize MJ Bench into a metadata-driven `Benchmarks` workspace auto-loaded via `Testing.GetBenchmarkLeaderboard` with suite-scoped Pareto and Matrix views, move Harbor import/export into Explorer and Suite Form menus, feature-gate unconfigured Eval Architect chrome, wire `EvaluationPreferencesService` in Runs and Test Suite Runs, guard `PromptEvalDriver` persisted `TargetLogID`, purge superseded dogfood benchmark metadata, and polish Testing/Rubric forms and documentation.
+
+  Notable type updates:
+  - `TestRunSummary.score` is now `number | null` so in-progress (`Running`) runs are not coerced to `0`.
+  - Aligned exported helper property casing in `@memberjunction/testing-cli` `mj-bench.ts` (`BuildTargetScoresResult.TargetScores`, `BenchmarkTargetMatch.Target` / `Source`) to MJ PascalCase conventions.
+
+### Patch Changes
+
+- eedf365: Add Contract C Slice C/S-1 inert Harbor task bundle interoperability: `@memberjunction/testing-harbor` with strongly-typed `task.toml` parsing and validation, deterministic length-prefixed SHA-256 `taskDigestSha256` calculation, safe `reward.json` / `reward.txt` parsing, strict path-traversal/symlink/hardlink/archive-bomb defenses (including bounded pure-TS tar/tar.gz decoding), `MJ: Tests` `Configuration.harbor` import/export mapping, `mj harbor` CLI commands, and the standalone L1/L2 `<mj-harbor-import-preview>` widget using semantic `--mj-*` tokens and `mjButton` with zero untrusted code execution.
+- 4e1bf49: `mj test` and the integration test bootstrap now let one SQL Server statement run for 2 minutes. Before, neither connection pool set a request timeout, so the `mssql` driver stopped every statement after 15 seconds. On a busy CI machine the first run of a large query can take longer than that, and the check failed. `MJ_TEST_REQUEST_TIMEOUT` (milliseconds, `0` = no limit) sets another value for both pools.
+- 235b9fe: MJ Bench v1.1: add Model, Model-Family, and Blended Config benchmarking (`configKind`, `vendor`, `modelFamily`, `modelsUsed`, zero-boilerplate `--model`/`--models`/`--family` runtime pinning, opt-in Model Family presets under `metadata-optional/mj-bench/`, and Kind/Vendor filter pills & provenance in the Benchmarks UI) and integrate direct `MJBenchEngine` `inconclusive` verdict classification (exit code `2`), empirical variance calibration (`mj test bench calibrate` / `--calibrate N`), and `--advisory` shadow-mode release gating.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e1de6f8]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [89b1eeb]
+- Updated dependencies [93c0d06]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [83519f0]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [fb0e6b1]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [20ddd4f]
+- Updated dependencies [170d527]
+- Updated dependencies [728ebac]
+- Updated dependencies [eedf365]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [aedaa65]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [7870f5f]
+- Updated dependencies [f185101]
+- Updated dependencies [7feeea1]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [f10b54c]
+- Updated dependencies [e47b858]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [4e1bf49]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [a44b618]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [8408e88]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [e52b40d]
+- Updated dependencies [b7002ac]
+- Updated dependencies [5c76424]
+- Updated dependencies [8618012]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [0f43caf]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/ai-agents@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/testing-engine@6.3.0-edge.8
+  - @memberjunction/generic-database-provider@6.3.0-edge.8
+  - @memberjunction/computer-use-engine@6.3.0-edge.8
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.8
+  - @memberjunction/testing-engine-base@6.3.0-edge.8
+  - @memberjunction/testing-harbor@6.3.0-edge.8
+  - @memberjunction/rubrics@6.3.0-edge.8
+  - @memberjunction/testing-integration@6.3.0-edge.8
+  - @memberjunction/rubrics-base@6.3.0-edge.8
+  - @memberjunction/dynamic-packages@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

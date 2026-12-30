@@ -1,5 +1,11 @@
 # @memberjunction/public-pages-core
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 4a01865: Publish pinned Library artifacts and Media Studio cuts to MJ Pages. Authors can choose authenticated links, public snapshots, or both, with independent refresh schedules and display settings. Verify publisher permissions and signed snapshots before delivery, revalidate cached Pages, and bind media playback to current publication or guest access. Docs and Slides support per-embed chrome, and presentations play authorized media while keeping data blocks frozen.
+
 ## 6.3.0-edge.7
 
 ### Patch Changes
