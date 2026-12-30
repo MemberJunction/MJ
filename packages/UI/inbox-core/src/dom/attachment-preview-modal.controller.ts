@@ -15,6 +15,7 @@
 
 import {
   BuildSafeImageDataUrl,
+  BuildSandboxedHtmlPreviewDocument,
   ClassifyAttachmentForPreview,
   DecodeAttachmentText,
   DecodeBase64ToBytes,
@@ -27,6 +28,11 @@ import {
   type InboxDecodedTextPreview,
   type InboxDocxPreviewResult,
 } from '../engines/attachment-preview.engine.js';
+import {
+  ParseMarkdownDocument,
+  type MarkdownBlockNode,
+  type MarkdownInlineNode,
+} from '../engines/markdown-preview.engine.js';
 import {
   ParseSpreadsheetAttachment,
   type InboxSpreadsheetPreviewModel,
@@ -135,6 +141,9 @@ export interface InboxAttachmentPreviewPrintPayload {
   PdfBlobUrl?: string;
 }
 
+/** Active content view mode for HTML and Markdown attachment previews. */
+export type InboxAttachmentContentViewMode = 'preview' | 'source';
+
 /** Presentation surface for {@link MJInboxAttachmentPreviewModalController}. */
 export type InboxAttachmentPreviewPresentation = 'modal' | 'pane';
 
@@ -173,6 +182,9 @@ export class MJInboxAttachmentPreviewModalController {
   private rawBase64: string | null = null;
   private rawBytes: Uint8Array | null = null;
   private decodedText: InboxDecodedTextPreview | null = null;
+  private sandboxedHtmlSrcdoc: string | null = null;
+  private markdownBlocks: MarkdownBlockNode[] | null = null;
+  private contentViewMode: InboxAttachmentContentViewMode = 'preview';
   private docxPreview: InboxDocxPreviewResult | null = null;
   private spreadsheetPreview: InboxSpreadsheetPreviewModel | null = null;
   private activeSheetIndex = 0;
@@ -283,6 +295,7 @@ export class MJInboxAttachmentPreviewModalController {
     this.descriptor = ClassifyAttachmentForPreview(item.FileName, item.ContentType);
     this.externalReferenceUrl = ValidateSafeHttpsUrl(item.ExternalUrl) ?? null;
     this.imageZoomMode = 'fit';
+    this.contentViewMode = 'preview';
     this.errorMessage = null;
     const wasOpen = this.options.IsOpen;
     this.options.IsOpen = true;
@@ -338,6 +351,18 @@ export class MJInboxAttachmentPreviewModalController {
 
   public GetCurrentItem(): InboxAttachmentPreviewItem | null {
     return this.item ? { ...this.item } : null;
+  }
+
+  /** Active content view mode (`'preview'` or `'source'`) for HTML and Markdown previews. */
+  public GetContentViewMode(): InboxAttachmentContentViewMode {
+    return this.contentViewMode;
+  }
+
+  /** Switch content view mode (`'preview'` or `'source'`) and re-render immediately. */
+  public SetContentViewMode(mode: InboxAttachmentContentViewMode): void {
+    if (this.contentViewMode === mode) return;
+    this.contentViewMode = mode;
+    this.Render();
   }
 
   /** Stable `messageId:attachmentId` key of the currently previewed attachment, or `null` when closed. */
@@ -627,6 +652,24 @@ export class MJInboxAttachmentPreviewModalController {
       return;
     }
 
+    if (descriptor.Kind === 'html') {
+      this.decodedText = DecodeAttachmentText(bytes, false);
+      this.sandboxedHtmlSrcdoc = BuildSandboxedHtmlPreviewDocument(this.decodedText.Text);
+      this.markdownBlocks = null;
+      this.isLoading = false;
+      this.Render();
+      return;
+    }
+
+    if (descriptor.Kind === 'markdown') {
+      this.decodedText = DecodeAttachmentText(bytes, false);
+      this.markdownBlocks = ParseMarkdownDocument(this.decodedText.Text);
+      this.sandboxedHtmlSrcdoc = null;
+      this.isLoading = false;
+      this.Render();
+      return;
+    }
+
     if (descriptor.Kind === 'text') {
       this.decodedText = DecodeAttachmentText(bytes, descriptor.IsJson);
       this.isLoading = false;
@@ -767,6 +810,9 @@ export class MJInboxAttachmentPreviewModalController {
     this.rawBase64 = null;
     this.rawBytes = null;
     this.decodedText = null;
+    this.sandboxedHtmlSrcdoc = null;
+    this.markdownBlocks = null;
+    this.contentViewMode = 'preview';
     this.docxPreview = null;
     this.spreadsheetPreview = null;
     this.activeSheetIndex = 0;
@@ -848,6 +894,10 @@ export class MJInboxAttachmentPreviewModalController {
 
     const actions = CreateEl(doc, 'div', 'mj-inbox-att-preview-actions');
     const ready = !this.isLoading && !this.errorMessage && this.rawBytes !== null;
+
+    if (ready && (descriptor.Kind === 'html' || descriptor.Kind === 'markdown')) {
+      actions.appendChild(this.buildPreviewModeToggle(doc));
+    }
 
     // MJ Convention: Primary action button sits leftmost before secondary actions and Close.
     if (ready || !this.externalReferenceUrl) {
@@ -951,6 +1001,30 @@ export class MJInboxAttachmentPreviewModalController {
     return header;
   }
 
+  private buildPreviewModeToggle(doc: Document): HTMLElement {
+    const group = CreateEl(doc, 'div', 'mj-inbox-att-preview-mode-toggle');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Document preview mode');
+    group.dataset['testid'] = 'inbox-att-preview-mode-toggle';
+
+    const previewBtn = CreateBtn(doc, 'mj-inbox-att-preview-mode-btn', '', 'inbox-att-preview-mode-preview');
+    previewBtn.setAttribute('aria-pressed', String(this.contentViewMode === 'preview'));
+    const eyeIcon = CreateEl(doc, 'i', 'fa-solid fa-eye');
+    eyeIcon.setAttribute('aria-hidden', 'true');
+    previewBtn.append(eyeIcon, doc.createTextNode('Preview'));
+    this.contentListeners.Add(previewBtn, 'click', () => this.SetContentViewMode('preview'));
+
+    const sourceBtn = CreateBtn(doc, 'mj-inbox-att-preview-mode-btn', '', 'inbox-att-preview-mode-source');
+    sourceBtn.setAttribute('aria-pressed', String(this.contentViewMode === 'source'));
+    const codeIcon = CreateEl(doc, 'i', 'fa-solid fa-code');
+    codeIcon.setAttribute('aria-hidden', 'true');
+    sourceBtn.append(codeIcon, doc.createTextNode('Source'));
+    this.contentListeners.Add(sourceBtn, 'click', () => this.SetContentViewMode('source'));
+
+    group.append(previewBtn, sourceBtn);
+    return group;
+  }
+
   private canPrintCurrentPreview(
     descriptor: InboxAttachmentPreviewDescriptor,
     ready: boolean,
@@ -959,6 +1033,8 @@ export class MJInboxAttachmentPreviewModalController {
     if (descriptor.Kind === 'image') return Boolean(this.imageDataUrl);
     if (descriptor.Kind === 'pdf') return Boolean(this.pdfBlobUrl);
     if (descriptor.Kind === 'spreadsheet') return Boolean(this.spreadsheetPreview && this.spreadsheetPreview.Sheets.length > 0);
+    if (descriptor.Kind === 'html') return this.decodedText !== null;
+    if (descriptor.Kind === 'markdown') return this.decodedText !== null;
     if (descriptor.Kind === 'text') return this.decodedText !== null;
     if (descriptor.Kind === 'docx') return Boolean(this.docxPreview && this.docxPreview.Paragraphs.length > 0);
     return false;
@@ -1000,6 +1076,20 @@ export class MJInboxAttachmentPreviewModalController {
         break;
       case 'spreadsheet':
         body.appendChild(this.buildSpreadsheetPreview(doc, item, descriptor));
+        break;
+      case 'html':
+        body.appendChild(
+          this.contentViewMode === 'source'
+            ? this.buildTextPreview(doc)
+            : this.buildHtmlPreview(doc, item),
+        );
+        break;
+      case 'markdown':
+        body.appendChild(
+          this.contentViewMode === 'source'
+            ? this.buildTextPreview(doc)
+            : this.buildMarkdownPreview(doc),
+        );
         break;
       case 'text':
         body.appendChild(this.buildTextPreview(doc));
@@ -1310,6 +1400,58 @@ export class MJInboxAttachmentPreviewModalController {
     return wrap;
   }
 
+  private buildHtmlPreview(doc: Document, item: InboxAttachmentPreviewItem): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-att-preview-html-wrap');
+    const frame = doc.createElement('iframe');
+    frame.className = 'mj-inbox-att-preview-html-frame';
+    frame.dataset['testid'] = 'inbox-att-preview-html-frame';
+    // Strictly empty sandbox="" — ZERO allow-scripts, ZERO allow-same-origin, ZERO allow-forms,
+    // ZERO allow-popups, ZERO allow-top-navigation. Combined with strict CSP meta & pre-stripping.
+    frame.setAttribute('sandbox', '');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.title = item.FileName;
+    frame.srcdoc = this.sandboxedHtmlSrcdoc ?? BuildSandboxedHtmlPreviewDocument(this.decodedText?.Text ?? '');
+    wrap.appendChild(frame);
+
+    if (this.decodedText?.Truncated) {
+      const notice = CreateEl(
+        doc,
+        'div',
+        'mj-inbox-att-preview-fallback-bar',
+        `Showing first ${this.decodedText.Text.length.toLocaleString()} of ${this.decodedText.TotalChars.toLocaleString()} characters. Download the file to view the full HTML document.`,
+      );
+      notice.dataset['testid'] = 'inbox-att-preview-truncated-notice';
+      wrap.appendChild(notice);
+    }
+    return wrap;
+  }
+
+  private buildMarkdownPreview(doc: Document): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-att-preview-markdown-wrap');
+    const article = CreateEl(doc, 'article', 'mj-inbox-att-preview-markdown');
+    article.dataset['testid'] = 'inbox-att-preview-markdown';
+
+    const blocks = this.markdownBlocks ?? [];
+    if (blocks.length === 0) {
+      article.appendChild(CreateEl(doc, 'p', 'mj-inbox-att-preview-state-sub', 'This Markdown document is empty.'));
+    } else {
+      appendMarkdownBlocksDom(doc, blocks, article);
+    }
+    wrap.appendChild(article);
+
+    if (this.decodedText?.Truncated) {
+      const notice = CreateEl(
+        doc,
+        'div',
+        'mj-inbox-att-preview-fallback-bar',
+        `Showing first ${this.decodedText.Text.length.toLocaleString()} of ${this.decodedText.TotalChars.toLocaleString()} characters. Download the file to view the full Markdown document.`,
+      );
+      notice.dataset['testid'] = 'inbox-att-preview-truncated-notice';
+      wrap.appendChild(notice);
+    }
+    return wrap;
+  }
+
   private buildTextPreview(doc: Document): HTMLElement {
     const wrap = CreateEl(doc, 'div', 'mj-inbox-att-preview-text-wrap');
     const pre = CreateEl(doc, 'pre', 'mj-inbox-att-preview-pre');
@@ -1603,6 +1745,13 @@ export class MJInboxAttachmentPreviewModalController {
       return;
     }
 
+    if (payload.Kind === 'markdown' && payload.TextContent !== undefined) {
+      const blocks = ParseMarkdownDocument(payload.TextContent);
+      appendMarkdownBlocksDom(frameDoc, blocks, frameDoc.body);
+      onReady();
+      return;
+    }
+
     const pre = frameDoc.createElement('pre');
     pre.textContent = payload.TextContent ?? '';
     frameDoc.body.appendChild(pre);
@@ -1613,6 +1762,179 @@ export class MJInboxAttachmentPreviewModalController {
     if (this.activePrintFrame) {
       this.activePrintFrame.remove();
       this.activePrintFrame = null;
+    }
+  }
+}
+
+function appendMarkdownBlocksDom(
+  doc: Document,
+  blocks: ReadonlyArray<MarkdownBlockNode>,
+  parent: HTMLElement,
+): void {
+  for (const block of blocks) {
+    switch (block.Kind) {
+      case 'heading': {
+        const el = doc.createElement(`h${block.Level}`);
+        appendMarkdownInlinesDom(doc, block.Children, el);
+        parent.appendChild(el);
+        break;
+      }
+      case 'paragraph': {
+        const p = doc.createElement('p');
+        block.Lines.forEach((line, idx) => {
+          if (idx > 0) p.appendChild(doc.createElement('br'));
+          appendMarkdownInlinesDom(doc, line, p);
+        });
+        parent.appendChild(p);
+        break;
+      }
+      case 'code': {
+        const blockWrap = CreateEl(doc, 'div', 'mj-inbox-md-code-block');
+        if (block.Language) {
+          blockWrap.appendChild(CreateEl(doc, 'div', 'mj-inbox-md-code-lang', block.Language));
+        }
+        const pre = doc.createElement('pre');
+        const code = doc.createElement('code');
+        code.textContent = block.Code;
+        pre.appendChild(code);
+        blockWrap.appendChild(pre);
+        parent.appendChild(blockWrap);
+        break;
+      }
+      case 'hr': {
+        parent.appendChild(doc.createElement('hr'));
+        break;
+      }
+      case 'blockquote': {
+        const bq = doc.createElement('blockquote');
+        appendMarkdownBlocksDom(doc, block.Children, bq);
+        parent.appendChild(bq);
+        break;
+      }
+      case 'list': {
+        const listEl = doc.createElement(block.Ordered ? 'ol' : 'ul');
+        if (block.Ordered && block.Start > 1) {
+          (listEl as HTMLOListElement).start = block.Start;
+        }
+        for (const item of block.Items) {
+          const li = doc.createElement('li');
+          if (item.Checked !== null) {
+            li.className = 'mj-inbox-md-task-item';
+            const check = CreateEl(
+              doc,
+              'span',
+              item.Checked ? 'mj-inbox-md-task-box mj-inbox-md-task-box--checked' : 'mj-inbox-md-task-box',
+            );
+            check.setAttribute('aria-hidden', 'true');
+            const icon = CreateEl(
+              doc,
+              'i',
+              item.Checked ? 'fa-solid fa-check' : 'fa-regular fa-square',
+            );
+            check.appendChild(icon);
+            const taskText = CreateEl(doc, 'span', 'mj-inbox-md-task-text');
+            appendMarkdownInlinesDom(doc, item.Children, taskText);
+            li.append(check, taskText);
+          } else {
+            appendMarkdownInlinesDom(doc, item.Children, li);
+          }
+          listEl.appendChild(li);
+        }
+        parent.appendChild(listEl);
+        break;
+      }
+      case 'table': {
+        const tableWrap = CreateEl(doc, 'div', 'mj-inbox-md-table-wrap');
+        const table = doc.createElement('table');
+        const thead = doc.createElement('thead');
+        const headTr = doc.createElement('tr');
+        block.Headers.forEach((h, idx) => {
+          const th = doc.createElement('th');
+          th.scope = 'col';
+          th.dataset['align'] = block.Alignments[idx] ?? 'left';
+          appendMarkdownInlinesDom(doc, h, th);
+          headTr.appendChild(th);
+        });
+        thead.appendChild(headTr);
+        table.appendChild(thead);
+
+        const tbody = doc.createElement('tbody');
+        for (const row of block.Rows) {
+          const tr = doc.createElement('tr');
+          row.forEach((cell, idx) => {
+            const td = doc.createElement('td');
+            td.dataset['align'] = block.Alignments[idx] ?? 'left';
+            appendMarkdownInlinesDom(doc, cell, td);
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        tableWrap.appendChild(table);
+        parent.appendChild(tableWrap);
+        break;
+      }
+    }
+  }
+}
+
+function appendMarkdownInlinesDom(
+  doc: Document,
+  inlines: ReadonlyArray<MarkdownInlineNode>,
+  parent: HTMLElement,
+): void {
+  for (const node of inlines) {
+    switch (node.Kind) {
+      case 'text':
+        parent.appendChild(doc.createTextNode(node.Text));
+        break;
+      case 'code': {
+        const code = doc.createElement('code');
+        code.textContent = node.Text;
+        parent.appendChild(code);
+        break;
+      }
+      case 'strong': {
+        const strong = doc.createElement('strong');
+        appendMarkdownInlinesDom(doc, node.Children, strong);
+        parent.appendChild(strong);
+        break;
+      }
+      case 'em': {
+        const em = doc.createElement('em');
+        appendMarkdownInlinesDom(doc, node.Children, em);
+        parent.appendChild(em);
+        break;
+      }
+      case 'del': {
+        const del = doc.createElement('del');
+        appendMarkdownInlinesDom(doc, node.Children, del);
+        parent.appendChild(del);
+        break;
+      }
+      case 'link': {
+        const anchor = doc.createElement('a');
+        anchor.href = node.Href;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        appendMarkdownInlinesDom(doc, node.Children, anchor);
+        parent.appendChild(anchor);
+        break;
+      }
+      case 'image': {
+        if (node.SafeHref) {
+          const anchor = doc.createElement('a');
+          anchor.className = 'mj-inbox-md-image-link';
+          anchor.href = node.SafeHref;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          anchor.textContent = `[Image: ${node.Alt}]`;
+          parent.appendChild(anchor);
+        } else {
+          parent.appendChild(CreateEl(doc, 'span', 'mj-inbox-md-image-alt', `[Image: ${node.Alt}]`));
+        }
+        break;
+      }
     }
   }
 }

@@ -1,11 +1,14 @@
+import { createRef } from 'react';
 import { render, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
+  SANDBOXED_HTML_PREVIEW_CSP,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
 import {
   MJInboxAttachModal,
+  MJInboxAttachmentPreviewModal,
   MJInboxChannelRegistryModal,
   MJInboxComposeModal,
   MJInboxComposer,
@@ -13,6 +16,8 @@ import {
   MJInboxThreadDetail,
   MJInboxThreadList,
   MJInboxWorkspace,
+  type MJInboxAttachmentPreviewModalHandle,
+  type MJInboxWorkspaceHandle,
 } from '../index.js';
 
 function makeData(): InboxWorkspaceData {
@@ -290,6 +295,45 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(false);
   });
 
+  it('supports L1R React parity for sandboxed HTML & Markdown previews with Preview | Source toggle', () => {
+    const modalRef = createRef<MJInboxAttachmentPreviewModalHandle>();
+    const { container } = render(
+      <MJInboxAttachmentPreviewModal ref={modalRef} IsOpen={false} Presentation="pane" />,
+    );
+
+    const htmlReport = '<!doctype html><html><head><style>h1{color:#1d4ed8;}</style></head><body><h1>ICF Audit Summary</h1><script>alert(1)</script></body></html>';
+    modalRef.current!.OpenPreview({
+      FileName: 'ICF Audit Summary.html',
+      ContentType: 'text/html',
+      SizeBytes: htmlReport.length,
+      ContentBase64: Buffer.from(htmlReport, 'utf8').toString('base64'),
+    });
+
+    const frame = container.querySelector<HTMLIFrameElement>('[data-testid="inbox-att-preview-html-frame"]');
+    expect(frame).not.toBeNull();
+    expect(frame?.getAttribute('sandbox')).toBe('');
+    expect(frame?.srcdoc).toContain(SANDBOXED_HTML_PREVIEW_CSP);
+    expect(frame?.srcdoc.toLowerCase()).not.toContain('<script');
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-mode-source"]')!);
+    expect(container.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toBe(htmlReport);
+
+    const mdReport = '# ICF Tasting Notes\n\n| Region | Score |\n| --- | ---: |\n| Savoie | 96 |';
+    modalRef.current!.OpenPreview({
+      FileName: 'ICF-Tasting-Notes.md',
+      ContentType: 'text/markdown',
+      SizeBytes: mdReport.length,
+      ContentBase64: Buffer.from(mdReport, 'utf8').toString('base64'),
+    });
+
+    const mdArticle = container.querySelector<HTMLElement>('[data-testid="inbox-att-preview-markdown"]');
+    expect(mdArticle?.querySelector('h1')?.textContent).toBe('ICF Tasting Notes');
+    expect(mdArticle?.querySelector('table tbody td')?.textContent).toBe('Savoie');
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-mode-source"]')!);
+    expect(container.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toBe(mdReport);
+  });
+
   it('renders sleek paperclip badge strictly when AttachmentCount > 0 and supports built-in Attachments view in React L1R', () => {
     const data = makeData();
     const withAtt = {
@@ -340,5 +384,201 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(container.querySelector('[data-testid="inbox-thread-row-t-att-2"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
     expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
+  });
+
+  it('renders optimistic subject + shimmer skeleton in MJInboxThreadDetail for uncached threads and hides it immediately when hydrated', () => {
+    const data = makeData();
+    const uncached = {
+      ...data.Threads[0]!,
+      ID: 't-uncached-react',
+      Subject: 'ICF Cold-Chain Audit Briefing',
+      Messages: [],
+      IsHydrated: false,
+    };
+    const { container, rerender } = render(
+      <MJInboxThreadDetail Thread={uncached} LoadingThread={true} />,
+    );
+    expect(container.querySelector('.mj-inbox-reader-subject')?.textContent).toBe('ICF Cold-Chain Audit Briefing');
+    expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).not.toBeNull();
+
+    const hydrated = {
+      ...data.Threads[0]!,
+      ID: 't-uncached-react',
+      Subject: 'ICF Cold-Chain Audit Briefing',
+      IsHydrated: true,
+    };
+    rerender(<MJInboxThreadDetail Thread={hydrated} LoadingThread={false} />);
+    expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
+  });
+
+  it('supports L1R React parity: Compose From account selector dynamic fields, smart recipient autocomplete, outbound attachments, and zero duplicate floating queued toast', async () => {
+    const data = makeData();
+    data.ChannelTypes[0]!.Capabilities = {
+      ...data.ChannelTypes[0]!.Capabilities,
+      SupportsOutboundAttachments: true,
+      MaxAttachmentSizeBytes: 10 * 1024 * 1024,
+      MaxAttachmentCount: 5,
+    };
+    data.ChannelTypes.push({
+      ID: 'ch-collab',
+      Name: 'MJ Collaboration',
+      DisplayName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
+      Category: 'FirstParty',
+      AuthMode: 'Native',
+      Icon: 'fa-solid fa-comments',
+      IsActive: true,
+      Capabilities: {
+        Shape: 'Conversation',
+        ConversationModel: 'chat-stream',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
+        SupportsRichHtml: false,
+        SupportsThreads: true,
+        SupportsAttachments: true,
+        SupportsOutboundAttachments: false,
+        SupportsNewConversation: true,
+        ReadStateMode: 'Bidirectional',
+        CachePolicy: 'EncryptedBodyCache',
+        ExternalAudienceAware: false,
+      },
+    });
+    data.Accounts.push({
+      ID: 'acct-collab',
+      ChannelTypeID: 'ch-collab',
+      ChannelTypeName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
+      Category: 'FirstParty',
+      DisplayLabel: 'ICF Collaboration Chat',
+      AddressOrHandle: 'claire@icf.example',
+      AccountScope: 'Personal',
+      HealthStatus: 'Healthy',
+      IsActive: true,
+    });
+
+    const searchSpy = vi.fn(async () => [
+      {
+        ID: 'cand-icf-1',
+        Name: 'Henri Delacroix',
+        Address: 'henri.delacroix@icf.example',
+        Organization: 'ICF Cellar',
+        IsExternal: false,
+        Source: 'Recent' as const,
+        Frequency: 7,
+      },
+    ]);
+    const sendReplySpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 't-1',
+      MessageID: 'm-queued-no-toast',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    }));
+
+    const cancelSpy = vi.fn(async () => true);
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace
+        Data={data}
+        LayoutPrefs={{ AlwaysShowEmailComposer: true }}
+        Callbacks={{
+          OnSearchRecipients: searchSpy,
+          OnSendReply: sendReplySpy,
+          OnCancelUndoOutbox: cancelSpy,
+        }}
+      />,
+    );
+
+    // 1. Compose modal From selector adapts dynamically by provider capabilities
+    fireEvent.click(getByTestId('inbox-compose-btn'));
+    expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-subject"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Email');
+
+    // Smart autocomplete with Recent pill + Enter selection
+    const toInput = getByTestId('inbox-compose-to-input') as HTMLInputElement;
+    fireEvent.input(toInput, { target: { value: 'henri' } });
+    await vi.waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith('henri', 'acct-1');
+      expect(container.querySelector('.mj-inbox-suggest-source')?.textContent).toBe('Recent');
+    });
+    fireEvent.keyDown(toInput, { key: 'Enter' });
+    expect(container.querySelector('[data-testid="inbox-compose-chip-to-henri.delacroix@icf.example"]')).not.toBeNull();
+
+    // Switching From selector to chat-stream account hides Cc/Bcc, Subject, Attach button, and updates mode pill to Chat
+    const acctSelect = getByTestId('inbox-compose-account-select') as HTMLSelectElement;
+    fireEvent.change(acctSelect, { target: { value: 'acct-collab' } });
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Chat');
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-subject"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).toBeNull();
+    fireEvent.click(getByTestId('inbox-compose-cancel-btn'));
+
+    // 2. Thread reply composer exposes Attach button and sending queues inline card WITHOUT duplicate floating queued toast
+    expect(container.querySelector('[data-testid="inbox-composer-attach-btn"]')).not.toBeNull();
+    const replyArea = getByTestId('inbox-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.input(replyArea, { target: { value: 'ICF reply with clean inline Undo only.' } });
+    fireEvent.click(getByTestId('inbox-composer-send-btn'));
+    await vi.waitFor(() => {
+      expect(sendReplySpy).toHaveBeenCalledTimes(1);
+    });
+    expect(container.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-queued-undo-m-queued-no-toast"]')).not.toBeNull();
+  });
+
+  it('supports Wave 4 multi-select bulk bar, right-click bulk menu, and collapsed Aa formatting toolbar with L1R imperative handle', async () => {
+    const data = makeData();
+    const secondThread = {
+      ...data.Threads[0]!,
+      ID: 't-2',
+      Subject: 'ICF Teams Cellar Sync',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation' as const,
+      SourceChannelKind: 'Teams' as const,
+      LastActivityAt: '2026-12-27T11:00:00.000Z',
+    };
+    data.Threads = [data.Threads[0]!, secondThread];
+
+    const actionSpy = vi.fn(async () => true);
+    const wsRef = createRef<MJInboxWorkspaceHandle>();
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace
+        ref={wsRef}
+        Data={data}
+        LayoutPrefs={{ AlwaysShowEmailComposer: true }}
+        Callbacks={{ OnThreadAction: actionSpy }}
+      />,
+    );
+
+    // Formatting toolbar hidden by default in inline reply; Aa toggle reveals it
+    const replyToolbar = container.querySelector<HTMLElement>('.mj-he-toolbar[role="toolbar"]')!;
+    const replyToggle = getByTestId('inbox-composer-format-toggle');
+    expect(replyToolbar.hidden).toBe(true);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(replyToggle);
+    expect(replyToolbar.hidden).toBe(false);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Multi-select both mixed threads via checkboxes
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-1'));
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-2'));
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual(['t-1', 't-2']);
+    expect(getByTestId('inbox-bulk-count').textContent).toBe('2 selected');
+
+    // Right-click inside selection opens bulk context menu with badge
+    fireEvent.contextMenu(getByTestId('inbox-thread-row-t-1'), { clientX: 100, clientY: 140 });
+    expect(getByTestId('inbox-ctx-bulk-header').textContent).toContain('2 threads selected');
+    fireEvent.click(getByTestId('inbox-ctx-bulk-star'));
+    await vi.waitFor(() => {
+      expect(actionSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Clear selection via imperative L1R handle
+    wsRef.current?.ClearMultiSelection();
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual([]);
   });
 });

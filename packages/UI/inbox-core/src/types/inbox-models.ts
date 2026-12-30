@@ -94,8 +94,26 @@ export interface InboxChannelCapabilitiesModel {
   /** Whether users may edit the conversation subject line. */
   SupportsSubjectEditing?: boolean;
   SupportsRichHtml: boolean;
+  /** Whether the provider supports rich-text formatting controls (`Aa` toolbar toggle & shortcuts); defaults to `SupportsRichHtml`. */
+  SupportsRichFormatting?: boolean;
+  /** Whether threads from this provider can be archived / reopened (defaults to `true`). */
+  SupportsArchive?: boolean;
+  /** Whether threads from this provider can be snoozed (defaults to `true`). */
+  SupportsSnooze?: boolean;
+  /** Whether threads from this provider can be starred / unstarred (defaults to `true`). */
+  SupportsStar?: boolean;
+  /** Whether threads from this provider support adding/removing tags (defaults to `true`). */
+  SupportsTags?: boolean;
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
+  /** Whether the provider accepts outbound file attachments on new messages and replies/forwards. */
+  SupportsOutboundAttachments?: boolean;
+  /** Maximum per-file attachment size in bytes permitted by this provider. */
+  MaxAttachmentSizeBytes?: number;
+  /** Maximum number of attachments permitted per outbound message by this provider. */
+  MaxAttachmentCount?: number;
+  /** Whether the provider can start brand-new conversations from `+ Compose` without an existing thread/channel target (defaults to true). */
+  SupportsNewConversation?: boolean;
   /** Whether the channel supports calendar/meeting invite cards and RSVP actions. */
   SupportsCalendar?: boolean;
   /** Whether the channel supports quoting an individual message into the reply composer. */
@@ -1195,7 +1213,10 @@ export interface InboxCategoryOptionModel {
   Description?: string | null;
 }
 
-/** Autocomplete candidate for People / Organization recipient picker. */
+/** Origin source hint for a smart recipient autocomplete candidate. */
+export type InboxRecipientCandidateSource = 'Recent' | 'Directory';
+
+/** Autocomplete candidate for People / Organization / Recent / Directory recipient picker. */
 export interface InboxRecipientCandidate {
   ID: string;
   Name: string;
@@ -1203,6 +1224,14 @@ export interface InboxRecipientCandidate {
   Organization?: string | null;
   EntityName?: string | null;
   IsExternal: boolean;
+  /** Ranked origin pill shown in the autocomplete dropdown (`Recent` frequent correspondent vs `Directory`). */
+  Source?: InboxRecipientCandidateSource;
+  /** Interaction count for `Recent` correspondents (used for ranking). */
+  Frequency?: number;
+  /** ISO-8601 timestamp of most recent interaction with this correspondent. */
+  LastInteractionAt?: string | null;
+  /** Optional validated avatar URL when available. */
+  AvatarUrl?: string | null;
 }
 
 /** W3C-style TextQuoteAnchor for durable inline entity links and click-to-redact spans. */
@@ -2039,5 +2068,7 @@ export interface InboxWorkspaceData {
   InitialChannelID?: string | null;
   InitialThreadID?: string | null;
   IsLoading?: boolean;
+  /** Thread ID currently fetching full messages over the network (never set for cached hits). */
+  LoadingThreadID?: string | null;
   LoadError?: string | null;
 }

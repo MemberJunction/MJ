@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectorRef, ChangeDetectionStrategy, OnInit, OnDestroy, HostListener } from '@angular/core';
 import { MJCredentialEntity, MJCredentialTypeEntity, MJCredentialCategoryEntity } from '@memberjunction/core-entities';
 import { IsUniqueViolation, RunView } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsValueEncrypted, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -177,6 +177,20 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
       this.ExpiresAt = value;
     }
 
+    /**
+     * True when the credential being edited has stored values the server did not send. They cannot be
+     * shown, so unless {@link ReplacingValues} is on, a save leaves them exactly as they are.
+     */
+    public StoredValuesHidden = false;
+
+    /** True once the user has chosen to enter a full new set of values over hidden stored ones. */
+    public ReplacingValues = false;
+
+    /** Whether the value inputs are shown, validated and saved. */
+    public get EditingValues(): boolean {
+        return !this.StoredValuesHidden || this.ReplacingValues;
+    }
+
     // Dynamic credential values based on type schema
     public CredentialValues: CredentialValues = {};
 
@@ -255,6 +269,10 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
         if (!this.name.trim() || !this.SelectedTypeId) {
             return false;
         }
+        // Stored values that are being kept were validated when they were entered
+        if (!this.EditingValues) {
+            return true;
+        }
         // Check required fields
         for (const field of this.SchemaFields) {
             if (field.required && !this.CredentialValues[field.name]) {
@@ -311,6 +329,8 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
         this.IsDefault = false;
         this.ExpiresAt = null;
         this.CredentialValues = {};
+        this.StoredValuesHidden = false;
+        this.ReplacingValues = false;
         this.SchemaFields = [];
         this.ShowSecretFields.clear();
         this.NameError = null;
@@ -327,6 +347,12 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
 
         // Parse the type schema
         this.OnTypeChange();
+
+        // The server masks stored values, so there is nothing to show or parse
+        this.StoredValuesHidden = IsValueEncrypted(credential.Values);
+        if (this.StoredValuesHidden) {
+            return;
+        }
 
         // Parse stored values and filter out "undefined" strings
         try {
@@ -345,6 +371,21 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
             console.error('Error parsing credential values:', e);
             this.CredentialValues = {};
         }
+    }
+
+    /** Opens the value inputs, empty except for the type's defaults, to replace hidden stored values. */
+    public StartReplacingValues(): void {
+        this.CredentialValues = {};
+        this.ReplacingValues = true;
+        this.OnTypeChange();
+    }
+
+    /** Discards what was entered and goes back to keeping the stored values. */
+    public CancelReplacingValues(): void {
+        this.CredentialValues = {};
+        this.ShowSecretFields.clear();
+        this.ReplacingValues = false;
+        this.cdr.markForCheck();
     }
 
     private async loadCategories(): Promise<void> {
@@ -485,7 +526,7 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
         }
 
         // Validate all fields against schema constraints
-        const validationErrors = this.validateAllFields();
+        const validationErrors = this.EditingValues ? this.validateAllFields() : [];
         if (validationErrors.length > 0) {
             const errorMessage = validationErrors.length === 1
                 ? validationErrors[0]
@@ -528,9 +569,11 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
             entity.IsDefault = this.IsDefault;
             entity.ExpiresAt = this.ExpiresAt;
 
-            // Clean credential values before saving (remove "undefined" strings and empty non-required fields)
-            const cleanedValues = this.cleanCredentialValues();
-            entity.Values = JSON.stringify(cleanedValues);
+            // Clean credential values before saving (remove "undefined" strings and empty non-required fields).
+            // Hidden values that are not being replaced are left alone: writing the blank form would erase them.
+            if (this.EditingValues) {
+                entity.Values = JSON.stringify(this.cleanCredentialValues());
+            }
 
             const success = await entity.Save();
 

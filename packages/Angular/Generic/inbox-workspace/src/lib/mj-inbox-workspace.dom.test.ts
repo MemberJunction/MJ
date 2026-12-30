@@ -1895,8 +1895,9 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     await flushMicrotasks();
     fixture.detectChanges();
 
-    // Undo toast MUST appear immediately and composer must NOT remain stuck on 'Queueing...'
-    const undoBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]');
+    // Inline Queued card Undo button MUST appear immediately (no duplicate floating toast) and composer must NOT remain stuck on 'Queueing...'
+    expect(el.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+    const undoBtn = el.querySelector<HTMLButtonElement>('[data-testid^="inbox-queued-undo-"]');
     expect(undoBtn).not.toBeNull();
     expect(el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')?.textContent).not.toBe(
       'Queueing...',
@@ -3897,8 +3898,9 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       await flushMicrotasks();
       await flushMicrotasks();
 
+      expect(fixture.nativeElement.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
       const undoBtn = fixture.nativeElement.querySelector(
-        '[data-testid="inbox-outbox-undo-btn"]',
+        `[data-testid="inbox-queued-undo-${queuedUndoMsgId}"]`,
       ) as HTMLButtonElement;
       expect(undoBtn).not.toBeNull();
       undoBtn.click();
@@ -4768,6 +4770,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     const blockedDraftId = '80000000-0000-4000-8000-00000000c123';
     const targetEntId = '90000000-0000-4000-8000-00000000c121';
 
+    let hasQueuedReply = false;
     let hasCancelledReply = false;
     const attachInputs: Array<Record<string, unknown>> = [];
 
@@ -4876,7 +4879,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               OutboxError: 'Previously cancelled',
             },
           ];
-          if (hasCancelledReply) {
+          if (hasQueuedReply || hasCancelledReply) {
             messages.push({
               ID: undoneMsgId,
               ThreadID: threadId,
@@ -4890,8 +4893,9 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               Subject: 'Re: Cycle 12 Attach Thread',
               BodyPlainText: 'UNSENT reply text after undo.',
               ReceivedAt: '2026-12-26T10:10:00.000Z',
-              IsDraft: true,
-              OutboxState: 'Cancelled',
+              IsDraft: hasCancelledReply,
+              OutboxState: hasCancelledReply ? 'Cancelled' : 'Queued Undo',
+              ...(hasCancelledReply ? {} : { OutboxSendsAt: new Date(Date.now() + 10_000).toISOString() }),
             });
           }
           return {
@@ -4939,6 +4943,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
           };
         }
         case 'Inbox.ReplyToThread':
+          hasQueuedReply = true;
           return {
             Success: true,
             ResultCode: 'SUCCESS',
@@ -5031,7 +5036,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       (
         fixture.nativeElement.querySelector(
-          '[data-testid="inbox-outbox-undo-btn"]',
+          '[data-testid^="inbox-queued-undo-"]',
         ) as HTMLButtonElement
       ).click();
       await flushMicrotasks();
@@ -7329,6 +7334,132 @@ describe('Connected Inbox layout preferences', () => {
         AccountID: 'acct-icf-mail',
         ForceFullSync: true,
       });
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('maps metadata-driven outbound attachment capabilities, routes Inbox.SearchRecipients with AccountID + cache, and escapes LIKE wildcards on fallback', async () => {
+    const ops: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+    let failRemoteSearch = false;
+    const provider = createMockProvider(async (key, input) => {
+      ops.push({ Key: key, Input: { ...input } });
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-outlook-cap',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: JSON.stringify({
+                    Shape: 'Mail',
+                    SupportsRichHtml: true,
+                    SupportsThreads: true,
+                    SupportsAttachments: true,
+                    SupportsOutboundAttachments: true,
+                    MaxAttachmentSizeBytes: 3 * 1024 * 1024,
+                    MaxAttachmentCount: 6,
+                    ReadStateMode: 'Bidirectional',
+                    CachePolicy: 'EncryptedBodyCache',
+                    ExternalAudienceAware: true,
+                  }),
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-icf-cap',
+                  ChannelTypeID: 'ch-outlook-cap',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'ICF Mail',
+                  AddressOrHandle: 'claire@icf.example',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.SearchRecipients':
+          if (failRemoteSearch) {
+            return { Success: false, ResultCode: 'UNAVAILABLE', ErrorMessage: 'Offline', Output: {} };
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              CandidatesJSON: JSON.stringify([
+                {
+                  ID: 'rc-1',
+                  Name: 'Henri Delacroix',
+                  Address: 'henri.delacroix@icf.example',
+                  Organization: 'ICF Board',
+                  IsExternal: false,
+                  Source: 'Recent',
+                  Frequency: 11,
+                },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ThreadsJSON: '[]', ThreadSummariesJSON: '[]', TotalCount: 0 } };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      const ch = fixture.componentInstance.WorkspaceData.ChannelTypes[0]!;
+      expect(ch.Capabilities.SupportsOutboundAttachments).toBe(true);
+      expect(ch.Capabilities.MaxAttachmentSizeBytes).toBe(3 * 1024 * 1024);
+      expect(ch.Capabilities.MaxAttachmentCount).toBe(6);
+
+      // 1. Account-scoped Inbox.SearchRecipients invoked + cached on second identical call
+      const first = await fixture.componentInstance.WorkspaceCallbacks.OnSearchRecipients!('henri', 'acct-icf-cap');
+      expect(first).toHaveLength(1);
+      expect(first[0]!.Source).toBe('Recent');
+      expect(first[0]!.Frequency).toBe(11);
+      expect(ops.filter((o) => o.Key === 'Inbox.SearchRecipients')).toHaveLength(1);
+      expect(ops.find((o) => o.Key === 'Inbox.SearchRecipients')?.Input).toMatchObject({
+        AccountID: 'acct-icf-cap',
+        Query: 'henri',
+      });
+
+      const cached = await fixture.componentInstance.WorkspaceCallbacks.OnSearchRecipients!('henri', 'acct-icf-cap');
+      expect(cached).toHaveLength(1);
+      expect(ops.filter((o) => o.Key === 'Inbox.SearchRecipients')).toHaveLength(1);
+
+      // 2. Fallback path when Inbox.SearchRecipients fails does not throw on SQL LIKE wildcards
+      failRemoteSearch = true;
+      const fallback = await fixture.componentInstance.WorkspaceCallbacks.OnSearchRecipients!("o'%_[test]", 'acct-icf-cap');
+      expect(Array.isArray(fallback)).toBe(true);
     } finally {
       fixture.destroy();
     }

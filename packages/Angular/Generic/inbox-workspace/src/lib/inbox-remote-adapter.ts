@@ -52,7 +52,7 @@ import {
   type MJInboxThreadEntity,
   type MJUserEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, MJLruCache, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   BuildRecordPreviewData,
   CoercePreviewDraftValue,
@@ -438,8 +438,17 @@ interface ParsedCapabilities {
   SupportsQuoteReply?: boolean;
   SupportsCalendar?: boolean;
   SupportsRichHtml?: boolean;
+  SupportsRichFormatting?: boolean;
+  SupportsArchive?: boolean;
+  SupportsSnooze?: boolean;
+  SupportsStar?: boolean;
+  SupportsTags?: boolean;
   SupportsThreads?: boolean;
   SupportsAttachments?: boolean;
+  SupportsOutboundAttachments?: boolean;
+  MaxAttachmentSizeBytes?: number;
+  MaxAttachmentCount?: number;
+  SupportsNewConversation?: boolean;
   ReadStateMode?: string;
   CachePolicy?: string;
   ExternalAudienceAware?: boolean;
@@ -996,6 +1005,34 @@ class InboxGetViewCountsClientOperation extends BaseRemotableOperation<
   { Success: boolean; ViewCountsJSON: string; ErrorMessage?: string }
 > {
   public readonly OperationKey = 'Inbox.GetViewCounts';
+}
+
+/** Lightweight client proxy for `Inbox.SearchRecipients` provider-scoped smart autocomplete. */
+class InboxSearchRecipientsClientOperation extends BaseRemotableOperation<
+  { AccountID: string; Query: string; Limit?: number },
+  { Success: boolean; CandidatesJSON: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.SearchRecipients';
+}
+
+/** Client-side short-lived cache TTL for provider-scoped recipient autocomplete responses. */
+const CLIENT_RECIPIENT_SEARCH_CACHE_TTL_MS = 60_000; // matches server 60s TTL for instant keystroke hits
+
+/** Maximum entries cached client-side for recipient autocomplete queries. */
+const CLIENT_RECIPIENT_SEARCH_CACHE_MAX_ENTRIES = 120; // bounds browser memory across accounts and queries
+
+const clientRecipientSearchCache = new MJLruCache<string, InboxRecipientCandidate[]>({
+  maxSize: CLIENT_RECIPIENT_SEARCH_CACHE_MAX_ENTRIES,
+  ttlMs: CLIENT_RECIPIENT_SEARCH_CACHE_TTL_MS,
+});
+
+function escapeAdapterLikePattern(raw: string): string {
+  const escapedWildcards = raw
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_')
+    .replace(/\[/g, '\\[');
+  return EscapeSQLString(escapedWildcards);
 }
 
 /** Lightweight client proxy for `Inbox.ListAccountFolders` server operation. */
@@ -3424,14 +3461,51 @@ export class InboxRemoteDataAdapter {
     return { Allowed: res.Output.Allowed, Items: items, Reason: res.Output.Reason };
   }
 
-  /** Search People, Employees, Users, and Organizations via `RunView.FromMetadataProvider` for To/CC/BCC type-ahead. */
+  /**
+   * Provider-scoped smart recipient autocomplete.
+   * When `accountID` is provided, invokes `Inbox.SearchRecipients` (recent frequent correspondents +
+   * provider directory + MJ Core Users/Contacts, strictly RLS+FLS scoped) with a short-lived client
+   * cache keyed by `(user, accountID, query)`, and falls back gracefully to local `RunView` search.
+   */
   public async SearchRecipientCandidates(
     query: string,
     internalDomains: ReadonlyArray<string>,
+    accountID?: string | null,
   ): Promise<InboxRecipientCandidate[]> {
     const trimmed = query.trim();
+    const cleanedAccountId = accountID?.trim() || null;
+
+    if (cleanedAccountId) {
+      const userId = this.provider.CurrentUser?.ID?.trim().toLowerCase() ?? 'anon';
+      const cacheKey = `${userId}::${cleanedAccountId.toLowerCase()}::${trimmed.toLowerCase()}`;
+      const cached = clientRecipientSearchCache.Get(cacheKey);
+      if (cached) {
+        return cached.map((c) => ({ ...c }));
+      }
+      try {
+        const res = await new InboxSearchRecipientsClientOperation().Execute(
+          {
+            AccountID: cleanedAccountId,
+            Query: trimmed,
+            Limit: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          },
+          { provider: this.provider },
+        );
+        if (res.Success && res.Output?.Success && res.Output.CandidatesJSON) {
+          const parsed = safeParseArray<InboxRecipientCandidate>(res.Output.CandidatesJSON);
+          clientRecipientSearchCache.Set(
+            cacheKey,
+            parsed.map((c) => ({ ...c })),
+          );
+          return parsed;
+        }
+      } catch {
+        // Fall through cleanly to local RunView fallback when remote op is unavailable.
+      }
+    }
+
     if (!trimmed) return [];
-    const escaped = EscapeSQLString(trimmed);
+    const escaped = escapeAdapterLikePattern(trimmed);
     const rv = RunView.FromMetadataProvider(this.provider);
     const out: InboxRecipientCandidate[] = [];
     const seen = new Set<string>();
@@ -3448,7 +3522,7 @@ export class InboxRemoteDataAdapter {
       const users = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>(
         {
           EntityName: 'MJ: Users',
-          ExtraFilter: `IsActive = 1 AND (Name LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          ExtraFilter: `IsActive = 1 AND (Name LIKE '%${escaped}%' ESCAPE '\\' OR Email LIKE '%${escaped}%' ESCAPE '\\')`,
           MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
           Fields: ['ID', 'Name', 'Email'],
           ResultType: 'simple',
@@ -3465,6 +3539,7 @@ export class InboxRemoteDataAdapter {
             Organization: 'MemberJunction Users',
             EntityName: 'MJ: Users',
             IsExternal: isExternalAddress(u.Email, internalDomains),
+            Source: 'Directory',
           });
         }
       }
@@ -3475,7 +3550,7 @@ export class InboxRemoteDataAdapter {
       const emps = await rv.RunView<Pick<MJEmployeeEntity, 'ID' | 'FirstName' | 'LastName' | 'Email' | 'Title'>>(
         {
           EntityName: 'MJ: Employees',
-          ExtraFilter: `Active = 1 AND (FirstName LIKE '%${escaped}%' OR LastName LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          ExtraFilter: `Active = 1 AND (FirstName LIKE '%${escaped}%' ESCAPE '\\' OR LastName LIKE '%${escaped}%' ESCAPE '\\' OR Email LIKE '%${escaped}%' ESCAPE '\\')`,
           MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
           Fields: ['ID', 'FirstName', 'LastName', 'Email', 'Title'],
           ResultType: 'simple',
@@ -3493,6 +3568,7 @@ export class InboxRemoteDataAdapter {
             Organization: e.Title || 'Employee Directory',
             EntityName: 'MJ: Employees',
             IsExternal: isExternalAddress(e.Email, internalDomains),
+            Source: 'Directory',
           });
         }
       }
@@ -3515,8 +3591,8 @@ export class InboxRemoteDataAdapter {
         entity.Fields.find((f) => f.Name === 'FirstName')?.Name;
       const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
       if (pkNames.length === 0) continue;
-      const filterParts = [`${emailField} LIKE '%${escaped}%'`];
-      if (nameField) filterParts.push(`${nameField} LIKE '%${escaped}%'`);
+      const filterParts = [`${emailField} LIKE '%${escaped}%' ESCAPE '\\'`];
+      if (nameField) filterParts.push(`${nameField} LIKE '%${escaped}%' ESCAPE '\\'`);
       const rows = await rv.RunView<Record<string, string | null>>(
         {
           EntityName: entity.Name,
@@ -4379,8 +4455,35 @@ export class InboxRemoteDataAdapter {
           ? { SupportsCalendar: caps.SupportsCalendar }
           : {}),
         SupportsRichHtml: caps.SupportsRichHtml ?? true,
+        ...(typeof caps.SupportsRichFormatting === 'boolean'
+          ? { SupportsRichFormatting: caps.SupportsRichFormatting }
+          : {}),
+        ...(typeof caps.SupportsArchive === 'boolean'
+          ? { SupportsArchive: caps.SupportsArchive }
+          : {}),
+        ...(typeof caps.SupportsSnooze === 'boolean'
+          ? { SupportsSnooze: caps.SupportsSnooze }
+          : {}),
+        ...(typeof caps.SupportsStar === 'boolean'
+          ? { SupportsStar: caps.SupportsStar }
+          : {}),
+        ...(typeof caps.SupportsTags === 'boolean'
+          ? { SupportsTags: caps.SupportsTags }
+          : {}),
         SupportsThreads: caps.SupportsThreads ?? true,
         SupportsAttachments: caps.SupportsAttachments ?? true,
+        ...(typeof caps.SupportsOutboundAttachments === 'boolean'
+          ? { SupportsOutboundAttachments: caps.SupportsOutboundAttachments }
+          : {}),
+        ...(typeof caps.MaxAttachmentSizeBytes === 'number' && caps.MaxAttachmentSizeBytes > 0
+          ? { MaxAttachmentSizeBytes: caps.MaxAttachmentSizeBytes }
+          : {}),
+        ...(typeof caps.MaxAttachmentCount === 'number' && caps.MaxAttachmentCount > 0
+          ? { MaxAttachmentCount: caps.MaxAttachmentCount }
+          : {}),
+        ...(typeof caps.SupportsNewConversation === 'boolean'
+          ? { SupportsNewConversation: caps.SupportsNewConversation }
+          : {}),
         ReadStateMode: readStateMode,
         CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
         ExternalAudienceAware: caps.ExternalAudienceAware ?? true,
