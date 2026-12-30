@@ -200,7 +200,10 @@ this visual quality standard before merging:
 5. **Crisp 2–5 word connector labels (`EdgesByPathID[*].Label`)**: Always set a short 2–5 word label
    (`<= 32` characters, e.g., `High Confidence`, `Escalate to LLM`, `Urgent / VIP`, `Fallback`) on every
    connector — **never** paragraph prose on edge pills. Keep full technical rationale in `Path.Description`
-   for hover tooltips.
+   for hover tooltips. Authors can edit or clear a connector's pill label directly in the Workflow Studio
+   Path inspector (`Connector label`), and changing a path's condition automatically clears any stale
+   override so pills never contradict live rules (Agent Manager `set_visual_edge` `Label` parameter support
+   is tracked as a follow-up in `@memberjunction/ai-agents`).
 6. **Zero semantic drift & live screenshot verification**: All UUID keys in `NodesByStepID`,
    `EdgesByPathID`, and `Anchor.ElementID` MUST be lowercase and pass `ValidateWorkflowDiagramOverlay`
    in strict mode plus `CompileFlowToTaskGraph` equivalence checks (`diagram-flow-equivalence.test.ts`).

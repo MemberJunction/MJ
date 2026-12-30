@@ -23,6 +23,7 @@ import {
     CanonicalWorkflowJSON,
     ComputeWorkflowDraftDiff,
     MergeWorkflowDrafts,
+    ResolveWorkflowVisualKey,
     ValidateWorkflowDraftStructure,
     WithNormalizedWorkflowVisualRoots,
     type WorkflowDraftChange,
@@ -1250,6 +1251,11 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         this.inspector = this.builder = undefined;
     }
 
+    private readPathVisualLabel(pathID: string): string | undefined {
+        const visualKey = ResolveWorkflowVisualKey(this.Document?.VisualEdgesByID, pathID);
+        return visualKey ? this.Document?.VisualEdgesByID?.[visualKey]?.Label : undefined;
+    }
+
     private mount(): void {
         this.unmount();
         if (!this.host || !this.Document || this.Panel !== 'Inspector') return;
@@ -1258,8 +1264,24 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         const Path = PathID && this.Document.PathsByID[PathID];
         if (PathID && Path) {
             this.builder = new MJWorkflowConditionBuilderController(this.host, {
-                Path, Mode: this.Mode, ReadOnly: this.ReadOnly, IsDecision: this.Document.StepsByID[Path.OriginStepID]?.StepType === 'Decision',
-                OnPathPatch: Changes => { if (this.CanWrite) this.apply({ Type: 'update_path', PathID, Changes }); }
+                Path,
+                Mode: this.Mode,
+                ReadOnly: this.ReadOnly,
+                IsDecision: this.Document.StepsByID[Path.OriginStepID]?.StepType === 'Decision',
+                VisualLabel: this.readPathVisualLabel(PathID),
+                OnPathPatch: Changes => {
+                    if (!this.CanWrite) return;
+                    const previousLabel = this.readPathVisualLabel(PathID);
+                    this.apply({ Type: 'update_path', PathID, Changes });
+                    if (this.readPathVisualLabel(PathID) !== previousLabel) {
+                        this.mount();
+                    }
+                },
+                OnVisualLabelChange: Label => {
+                    if (this.CanWrite) {
+                        this.applyVisual({ Type: 'set_visual_edge', PathID, Geometry: { Label } });
+                    }
+                },
             });
         } else if (this.StepID && this.Document.StepsByID[this.StepID]) {
             void this.inspect(this.StepID, this.selection);

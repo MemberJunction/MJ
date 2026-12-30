@@ -4,7 +4,7 @@ import {
     NormalizeWorkflowSize,
     SyncWorkflowVisualMirrorsInPlace,
 } from './diagram/visual-geometry.js';
-import { PruneWorkflowVisualReferences } from './diagram/visual-identity.js';
+import { PruneWorkflowVisualReferences, ResolveWorkflowVisualKey } from './diagram/visual-identity.js';
 import type {
     WorkflowDraftDocument,
     WorkflowDraftOperation,
@@ -74,6 +74,32 @@ function syncPatchedStepVisual(d: WorkflowDraftDocument, key: string, changes: P
     }
 }
 
+function clearStaleEdgeVisualLabel(
+    d: WorkflowDraftDocument,
+    key: string,
+    previous: WorkflowDraftPath | undefined,
+    changes: Partial<WorkflowDraftPath>,
+    next: WorkflowDraftPath,
+): void {
+    if (!previous || !d.VisualEdgesByID) return;
+    const prevCond = previous.Condition ?? '';
+    const nextCond = next.Condition ?? '';
+    const conditionChanged = Object.hasOwn(changes, 'Condition') && prevCond !== nextCond;
+    const isUnconditional = !prevCond.trim() && !nextCond.trim();
+    const descriptionChangedOnUnconditional =
+        isUnconditional &&
+        Object.hasOwn(changes, 'Description') &&
+        (previous.Description ?? '') !== (next.Description ?? '');
+    if (!conditionChanged && !descriptionChangedOnUnconditional) return;
+    const visualKey = ResolveWorkflowVisualKey(d.VisualEdgesByID, key);
+    const visualEdge = visualKey ? d.VisualEdgesByID[visualKey] : undefined;
+    if (!visualEdge || !Object.hasOwn(visualEdge, 'Label')) return;
+    delete visualEdge.Label;
+    if (Object.keys(visualEdge).length === 0 && visualKey) {
+        delete d.VisualEdgesByID[visualKey];
+    }
+}
+
 function changePath(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation, { PathID: string }>): void {
     const key = WorkflowKey(op.PathID);
     const items = d.PathsByID;
@@ -84,9 +110,10 @@ function changePath(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation
         PruneWorkflowVisualReferences(d, { RemovedPathIDs: [key] });
         return;
     }
+    const previous = items[key];
     const fields = op.Type === 'connect_steps' ? op.Path : op.Changes;
     ensureFields(fields, ['ID']);
-    const path = { ...items[key], ...fields } as WorkflowDraftPath;
+    const path = { ...previous, ...fields } as WorkflowDraftPath;
     path.OriginStepID = WorkflowKey(path.OriginStepID);
     path.DestinationStepID = WorkflowKey(path.DestinationStepID);
     requireItem(d.StepsByID, path.OriginStepID);
@@ -100,6 +127,9 @@ function changePath(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation
         for (const [, p] of siblings) if (p.Sequence >= path.Sequence) p.Sequence++;
     }
     items[key] = path;
+    if (op.Type === 'update_path') {
+        clearStaleEdgeVisualLabel(d, key, previous, op.Changes, path);
+    }
 }
 
 function changeStep(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation, { StepID: string }>): void {

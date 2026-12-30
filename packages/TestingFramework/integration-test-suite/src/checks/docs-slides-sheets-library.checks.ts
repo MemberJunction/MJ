@@ -115,6 +115,7 @@ import {
     RunDiagramFrozenProjectionSecurityCheck,
     RunDiagramSixPeersTwoPodsRelayCheck,
     RunDiagramToolLibraryContractCheck,
+    RunLiveDiagramTwoPeerWebSocketConvergence,
     RunWorkflowDecorativePaletteAndEquivalenceCheck,
 } from './diagram-collaboration';
 import { ExportDiagramToJson } from '@memberjunction/diagram-core';
@@ -5145,6 +5146,34 @@ async function checkDslc17DiagramLeafRoomReadOnlyAndGuestGate(ctx: IntegrationCh
             { provider: ownerProvider },
         );
         Assert(!guestRes.Success, 'DSLC17: Guest sharing must remain closed for Diagram artifacts');
+
+        // 5. Promote grantee to CanEdit=true and verify real two-peer WebSocket CRDT convergence on live MJAPI (PR1-M08 F-4)
+        diagramPerm.CanEdit = true;
+        Assert(await diagramPerm.Save(), `DSLC17 promoting grantee CanEdit failed: ${diagramPerm.LatestResult?.CompleteMessage}`);
+
+        const [ownerTicketRes, editorTicketRes] = (await Promise.all([
+            ownerProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID }),
+            granteeProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID }),
+        ])) as Array<{
+            MintArtifactCollaborationTicket?: {
+                Success: boolean;
+                ErrorMessage?: string | null;
+                Ticket?: string | null;
+                WsPath?: string | null;
+                CanRead: boolean;
+                CanEdit: boolean;
+            };
+        } | null>;
+        const ownerMinted = ownerTicketRes?.MintArtifactCollaborationTicket;
+        const editorMinted = editorTicketRes?.MintArtifactCollaborationTicket;
+        Assert(ownerMinted?.Success === true && Boolean(ownerMinted.Ticket) && ownerMinted.CanEdit, `DSLC17 owner edit ticket failed: ${ownerMinted?.ErrorMessage ?? ''}`);
+        Assert(editorMinted?.Success === true && Boolean(editorMinted.Ticket) && editorMinted.CanEdit, `DSLC17 grantee edit ticket failed: ${editorMinted?.ErrorMessage ?? ''}`);
+
+        const ownerPath = ownerMinted!.WsPath && ownerMinted!.WsPath.startsWith('/') ? ownerMinted!.WsPath : '/collaboration/yjs';
+        const editorPath = editorMinted!.WsPath && editorMinted!.WsPath.startsWith('/') ? editorMinted!.WsPath : '/collaboration/yjs';
+        const ownerWsUrl = `${wsScheme}//${httpUrl.host}${ownerPath}?ticket=${encodeURIComponent(ownerMinted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+        const editorWsUrl = `${wsScheme}//${httpUrl.host}${editorPath}?ticket=${encodeURIComponent(editorMinted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+        await RunLiveDiagramTwoPeerWebSocketConvergence(ownerWsUrl, editorWsUrl);
     } finally {
         if (diagramPerm?.IsSaved) await diagramPerm.Delete();
         if (diagramVersion?.IsSaved) await diagramVersion.Delete();
@@ -5236,7 +5265,7 @@ export const DocsSlidesSheetsLibraryClientChecks: NamedCheck[] = [
     },
     {
         Id: 'docs-slides-sheets-library-client.DSLC17',
-        Name: 'DSLC17: Diagram leaf room WebSocket read-only write rejection and closed guest-share gate over GraphQL',
+        Name: 'DSLC17: Diagram leaf room WebSocket read-only rejection, two-peer live CRDT convergence, and closed guest-share gate over GraphQL',
         RequiresMutation: true,
         Fn: checkDslc17DiagramLeafRoomReadOnlyAndGuestGate,
     },

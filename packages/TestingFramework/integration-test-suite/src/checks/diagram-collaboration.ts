@@ -11,12 +11,15 @@
  *    Mermaid dialects, SVG, JSON) via `CreateDiagramArchiveAdapter()` using fictional ICF fixtures.
  *  - DC3: Frozen projection FLS/masking (`ProjectDiagramForFreeze` + `ProjectWorkflowToDiagram`
  *    `SafeLabelsOnly: true`) ensuring zero sentinel leakage to restricted readers.
- *  - DC4: Six concurrent peers across two pods over a two-pod `IYjsRoomRelay` (`HermeticTwoPodRelayBus`
- *    + `HermeticPodRoomRelay`), real typed `DiagramOperation` convergence, single compaction lease
- *    winner, deterministic `MaterializeDiagram` orphan/cycle repair, and bounded Awareness frames (`<= 16 KiB`).
+ *  - DC4: Six concurrent `Y.Doc` peers across two real `ArtifactCollaborationServer` pods over the
+ *    production `InMemoryYjsRelayBus` + `InMemoryYjsRoomRelay` (`@memberjunction/server`), real
+ *    `PopulateDiagramCrdt` / `ApplyDiagramOperationsToCrdt` / `ReadDiagramFromCrdt` CRDT codec and
+ *    `y-protocols/sync` wire frames, single compaction lease winner, deterministic `MaterializeDiagram`
+ *    orphan/cycle repair, and bounded Awareness frames (`<= 16 KiB`).
  *  - DC5: Workflow Studio decorative annotation palette (phase groups, swimlanes, sticky notes,
  *    callouts, floating labels, concise connector pills) with zero execution drift on compile.
  */
+import 'reflect-metadata';
 import { DiagramToolLibrary } from '@memberjunction/ai-agents';
 import {
     BaseArtifactToolLibrary,
@@ -27,23 +30,33 @@ import {
     type FlowCompilerStep,
 } from '@memberjunction/ai-core-plus';
 import {
+    ApplyDiagramOperationsToCrdt,
+    BuildDiagramPresencePreview,
     CreateDiagramArchiveAdapter,
+    DecodeCollaborationBinaryFrame,
+    DIAGRAM_PRESENCE_MAX_BYTES,
+    EncodeAwarenessUpdateFrame,
+    EncodeYjsSyncStep1Frame,
+    EncodeYjsUpdateFrame,
     MaterializeDiagram,
+    PopulateDiagramCrdt,
     ProjectDiagramForFreeze,
+    ReadDiagramFromCrdt,
+    ReconstructDiagramJsonFromCrdt,
+    ValidateDiagramCrdt,
+    type DiagramCrdtOperation,
     type RawDiagramCrdtSnapshot,
 } from '@memberjunction/artifacts-core';
-import { UserInfo } from '@memberjunction/core';
+import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
 import {
-    ApplyDiagramOperation,
     DIAGRAM_SCHEMA_VERSION,
     ExportDiagramToJson,
     NormalizeDiagramDocument,
     type DiagramDocument,
-    type DiagramOperation,
 } from '@memberjunction/diagram-core';
 import { ExportDiagram, ImportDiagram } from '@memberjunction/diagram-core/formats';
-import { MJGlobal } from '@memberjunction/global';
-import type { IYjsRoomRelay, YjsRelayMessage, YjsRelayMessageHandler } from '@memberjunction/server';
+import { MJGlobal, NormalizeUUID } from '@memberjunction/global';
+import type { YjsRelayMessage } from '@memberjunction/server';
 import {
     Assert,
     AssertEqual,
@@ -64,9 +77,10 @@ import {
 // Ensure side-effect @RegisterClass registration for DiagramToolLibrary is loaded.
 void DiagramToolLibrary;
 
-const MAX_AWARENESS_BYTES = 16_384; // §6.8 awareness coalescing payload ceiling
 const CARD_SENTINEL = 'ICF_RESTRICTED_GRANT_AMOUNT_984210';
 const PROMPT_SENTINEL = 'ICF_PRIVATE_PROMPT_TOKEN_77412';
+const RELAY_CONVERGENCE_TIMEOUT_MS = 5_000; // Bounded wait ceiling for in-process cross-pod relay delivery
+const LIVE_WS_CONVERGENCE_TIMEOUT_MS = 10_000; // Bounded wait ceiling for live MJAPI WebSocket peer convergence
 
 function makeIcfOwnerUser(): UserInfo {
     return new UserInfo(undefined, {
@@ -436,347 +450,620 @@ export function RunDiagramFrozenProjectionSecurityCheck(): void {
     Assert(serializedWf.includes('Score Proposal') && serializedWf.includes('Claire Review'), 'Frozen workflow scene must retain safe step names');
 }
 
+type ServerCollabModule = typeof import('@memberjunction/server');
+type CollaborationRoom = NonNullable<
+    Awaited<ReturnType<ServerCollabModule['ArtifactCollaborationServer']['prototype']['GetOrCreateRoom']>>
+>;
+type CollaborationYDoc = CollaborationRoom['Doc'];
+type CollaborationAwareness = CollaborationRoom['Awareness'];
+
+interface PeerCrdtSpec {
+    PeerID: string;
+    Pod: 'pod-a' | 'pod-b';
+    Op: DiagramCrdtOperation;
+    CursorX: number;
+}
+
 /**
- * Hermetic in-process two-pod relay conforming strictly to `@memberjunction/server`'s `IYjsRoomRelay`
- * contract without importing the `@memberjunction/server` barrel (which runs `LoadConfig()` at module load).
+ * Loads production `@memberjunction/server` collaboration exports lazily so DB-free unit tests
+ * importing this check module never trigger `LoadConfig()` validation at module load time.
  */
-class HermeticTwoPodRelayBus {
-    private readonly handlersByRoom = new Map<string, Set<{ InstanceID: string; Handler: YjsRelayMessageHandler }>>();
-    private readonly compactionLeases = new Map<string, { Owner: string; ExpiresAtMs: number }>();
-
-    private keyFor(artifactOrRoomKey: string, providerKey?: string): string {
-        const normalized = artifactOrRoomKey.trim().toLowerCase();
-        if (normalized.includes(':')) return normalized;
-        return `${(providerKey ?? 'default').trim().toLowerCase()}:${normalized}`;
-    }
-
-    public Register(roomKey: string, instanceId: string, handler: YjsRelayMessageHandler): () => void {
-        const key = this.keyFor(roomKey);
-        let set = this.handlersByRoom.get(key);
-        if (!set) {
-            set = new Set();
-            this.handlersByRoom.set(key, set);
+async function loadServerCollaborationModule(): Promise<
+    Pick<ServerCollabModule, 'ArtifactCollaborationServer' | 'InMemoryYjsRelayBus' | 'InMemoryYjsRoomRelay'>
+> {
+    // Dynamic import required to avoid eagerly running MJServer's top-level LoadConfig() DB env validation
+    // during Vitest discovery; @memberjunction/server is statically declared in package.json dependencies.
+    const envKeys = ['DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD'] as const;
+    const savedEnv = new Map<string, string | undefined>();
+    for (const key of envKeys) {
+        if (!process.env[key]) {
+            savedEnv.set(key, process.env[key]);
+            process.env[key] = 'dc4-collab-placeholder';
         }
-        const entry = { InstanceID: instanceId, Handler: handler };
-        set.add(entry);
-        return () => {
-            const current = this.handlersByRoom.get(key);
-            if (!current) return;
-            current.delete(entry);
-            if (current.size === 0) this.handlersByRoom.delete(key);
+    }
+    try {
+        const mod = await import('@memberjunction/server');
+        return {
+            ArtifactCollaborationServer: mod.ArtifactCollaborationServer,
+            InMemoryYjsRelayBus: mod.InMemoryYjsRelayBus,
+            InMemoryYjsRoomRelay: mod.InMemoryYjsRoomRelay,
         };
-    }
-
-    public HasPeerSubscribers(roomKey: string, excludeInstanceId: string): boolean {
-        const set = this.handlersByRoom.get(this.keyFor(roomKey));
-        if (!set) return false;
-        for (const entry of set) {
-            if (entry.InstanceID !== excludeInstanceId) return true;
+    } finally {
+        for (const [key, prev] of savedEnv.entries()) {
+            if (prev === undefined) delete process.env[key];
+            else process.env[key] = prev;
         }
-        return false;
-    }
-
-    public TryAcquireLease(roomKey: string, instanceId: string, ttlMs: number): boolean {
-        const key = this.keyFor(roomKey);
-        const now = Date.now();
-        const existing = this.compactionLeases.get(key);
-        if (existing && existing.ExpiresAtMs > now && existing.Owner !== instanceId) return false;
-        this.compactionLeases.set(key, { Owner: instanceId, ExpiresAtMs: now + Math.max(100, ttlMs) });
-        return true;
-    }
-
-    public ReleaseLease(roomKey: string, instanceId: string): void {
-        const key = this.keyFor(roomKey);
-        const existing = this.compactionLeases.get(key);
-        if (existing && existing.Owner === instanceId) this.compactionLeases.delete(key);
-    }
-
-    public async Publish(message: YjsRelayMessage): Promise<number> {
-        const set = this.handlersByRoom.get(this.keyFor(message.ArtifactID, message.ProviderKey));
-        if (!set) return 0;
-        let delivered = 0;
-        for (const entry of Array.from(set)) {
-            if (entry.InstanceID === message.OriginInstanceID) continue;
-            delivered++;
-            await entry.Handler(message);
-        }
-        return delivered;
     }
 }
 
-class HermeticPodRoomRelay implements IYjsRoomRelay {
-    public readonly InstanceID: string;
-    private readonly bus: HermeticTwoPodRelayBus;
-    private readonly unsubscribers = new Set<() => void>();
-
-    constructor(bus: HermeticTwoPodRelayBus, instanceId: string) {
-        this.bus = bus;
-        this.InstanceID = instanceId;
-    }
-
-    public HasRoomPeers(roomKey: string): boolean {
-        return this.bus.HasPeerSubscribers(roomKey, this.InstanceID);
-    }
-
-    public TryAcquireCompactionLease(roomKey: string, ttlMs: number): boolean {
-        return this.bus.TryAcquireLease(roomKey, this.InstanceID, ttlMs);
-    }
-
-    public ReleaseCompactionLease(roomKey: string): void {
-        this.bus.ReleaseLease(roomKey, this.InstanceID);
-    }
-
-    public async SubscribeRoom(roomKey: string, handler: YjsRelayMessageHandler): Promise<() => void> {
-        const unsub = this.bus.Register(roomKey, this.InstanceID, handler);
-        this.unsubscribers.add(unsub);
-        return () => {
-            unsub();
-            this.unsubscribers.delete(unsub);
+function createSharedDiagramDbProvider(
+    artifactId: string,
+    ownerUser: UserInfo,
+    initialJson: string,
+    providerTag: string,
+): { Versions: Array<{ ID: string; VersionNumber: number; Content: string }>; Provider: IMetadataProvider } {
+    let workingState: string | undefined;
+    const versions: Array<{ ID: string; VersionNumber: number; Content: string }> = [
+        { ID: 'v-1', VersionNumber: 1, Content: initialJson },
+    ];
+    const runQuery = (req: RunViewParams) => {
+        if (req.EntityName === 'MJ: Artifacts') {
+            return { Success: true, Results: [{ ID: artifactId, Type: 'Diagram', UserID: ownerUser.ID }] };
+        }
+        if (req.EntityName === 'MJ: Artifact Versions') {
+            return { Success: true, Results: versions.slice(-1) };
+        }
+        return {
+            Success: true,
+            Results: workingState ? [{ ID: 'ws-dc4', ArtifactID: artifactId, YjsState: workingState }] : [],
         };
-    }
+    };
+    const provider = {
+        ProviderKey: providerTag,
+        RunView: (async (req: RunViewParams) => runQuery(req)) as IRunViewProvider['RunView'],
+        RunViews: (async (reqs: RunViewParams[]) => reqs.map(runQuery)) as IRunViewProvider['RunViews'],
+        GetEntityObject: (async (name: string) => ({
+            ID: `v-${versions.length + 1}`,
+            VersionNumber: versions.length + 1,
+            Content: '',
+            YjsState: '',
+            NewRecord() { /* stub */ },
+            async LoadFromData() { return true; },
+            async Save(this: { ID: string; VersionNumber: number; Content: string; YjsState: string }) {
+                if (name === 'MJ: Artifact Versions') {
+                    versions.push({ ID: this.ID, VersionNumber: this.VersionNumber, Content: this.Content });
+                } else {
+                    workingState = this.YjsState;
+                }
+                return true;
+            },
+        })) as IMetadataProvider['GetEntityObject'],
+    } as unknown as IMetadataProvider;
+    return { Versions: versions, Provider: provider };
+}
 
-    public async PublishToRoom(message: Omit<YjsRelayMessage, 'OriginInstanceID'>): Promise<number> {
-        return await this.bus.Publish({ ...message, OriginInstanceID: this.InstanceID });
-    }
-
-    public async Shutdown(): Promise<void> {
-        for (const unsub of this.unsubscribers) unsub();
-        this.unsubscribers.clear();
+function syncPeerDocFromRoom(
+    peerDoc: CollaborationYDoc,
+    peerAwareness: CollaborationAwareness,
+    room: CollaborationRoom,
+): void {
+    const step1 = EncodeYjsSyncStep1Frame(peerDoc);
+    const serverReply = DecodeCollaborationBinaryFrame(step1, room.Doc, room.Awareness);
+    if (serverReply.Kind === 'sync' && serverReply.ReplyFrame) {
+        DecodeCollaborationBinaryFrame(serverReply.ReplyFrame, peerDoc, peerAwareness);
     }
 }
 
-/** DC4: Six concurrent peers across two pods via IYjsRoomRelay + deterministic MaterializeDiagram repair. */
+async function waitForCondition(predicate: () => boolean, timeoutMs: number, label: string): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    Assert(predicate(), `Timed out waiting for ${label}`);
+}
+
+function buildSixPeerCrdtOperations(): readonly PeerCrdtSpec[] {
+    return [
+        {
+            PeerID: 'peer-1',
+            Pod: 'pod-a',
+            CursorX: 120,
+            Op: {
+                Kind: 'upsert-node',
+                Node: {
+                    ID: 'peer-1-node',
+                    Kind: 'process',
+                    Label: 'Peer 1 Blind Score',
+                    Position: { X: 464, Y: 104 },
+                    Size: { Width: 220, Height: 84 },
+                    Ports: [],
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                    ZIndex: 10,
+                },
+            },
+        },
+        {
+            PeerID: 'peer-2',
+            Pod: 'pod-a',
+            CursorX: 240,
+            Op: {
+                Kind: 'upsert-node',
+                Node: {
+                    ID: 'peer-2-node',
+                    Kind: 'decision',
+                    Label: 'Peer 2 Tie Break?',
+                    Position: { X: 464, Y: 240 },
+                    Size: { Width: 220, Height: 96 },
+                    Ports: [],
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                    ZIndex: 11,
+                },
+            },
+        },
+        {
+            PeerID: 'peer-3',
+            Pod: 'pod-a',
+            CursorX: 360,
+            Op: {
+                Kind: 'upsert-annotation',
+                Annotation: {
+                    ID: 'peer-3-note',
+                    Kind: 'sticky',
+                    Text: 'Peer 3 tasting note',
+                    Position: { X: 740, Y: 104 },
+                    Size: { Width: 200, Height: 84 },
+                    Tone: 'warning',
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                    ZIndex: 10,
+                },
+            },
+        },
+        {
+            PeerID: 'peer-4',
+            Pod: 'pod-b',
+            CursorX: 480,
+            Op: {
+                Kind: 'upsert-node',
+                Node: {
+                    ID: 'peer-4-node',
+                    Kind: 'manual-operation',
+                    Label: 'Peer 4 Jury Sign-Off',
+                    Position: { X: 464, Y: 400 },
+                    Size: { Width: 220, Height: 88 },
+                    Ports: [],
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                    ZIndex: 12,
+                },
+            },
+        },
+        {
+            PeerID: 'peer-5',
+            Pod: 'pod-b',
+            CursorX: 600,
+            Op: {
+                Kind: 'upsert-group',
+                Group: {
+                    ID: 'peer-5-zone',
+                    Kind: 'group',
+                    Label: 'Peer 5 Jury Zone',
+                    Position: { X: 424, Y: 48 },
+                    Size: { Width: 300, Height: 480 },
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                    ZIndex: 10,
+                },
+            },
+        },
+        {
+            PeerID: 'peer-6',
+            Pod: 'pod-b',
+            CursorX: 720,
+            Op: {
+                Kind: 'upsert-annotation',
+                Annotation: {
+                    ID: 'peer-6-callout',
+                    Kind: 'callout',
+                    Text: 'Peer 6 quorum verified',
+                    Position: { X: 740, Y: 240 },
+                    Size: { Width: 200, Height: 84 },
+                    Tone: 'info',
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                    ZIndex: 11,
+                },
+            },
+        },
+    ];
+}
+
+function assertDeterministicCrdtRepair(
+    docCtor: new () => CollaborationYDoc,
+    artifactId: string,
+): void {
+    const rawSnapshot: RawDiagramCrdtSnapshot = {
+        Meta: { SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: artifactId, Title: 'Six-Peer Diagram', Direction: 'vertical', DefaultRouting: 'orthogonal' },
+        Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+        Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+        Groups: [
+            { ID: 'g-a', Kind: 'group', Label: 'Zone A', ParentGroupID: 'g-b', Position: { X: 0, Y: 0 }, Size: { Width: 300, Height: 200 }, PageID: 'p1', LayerID: 'l1' },
+            { ID: 'g-b', Kind: 'group', Label: 'Zone B', ParentGroupID: 'g-a', Position: { X: 40, Y: 40 }, Size: { Width: 200, Height: 120 }, PageID: 'p1', LayerID: 'l1' },
+        ],
+        Nodes: [
+            { ID: 'n1', Kind: 'process', Label: 'Peer 1 Node', GroupID: 'missing-group', Position: { X: 80, Y: 80 }, Size: { Width: 200, Height: 80 }, Ports: [], PageID: 'p1', LayerID: 'l1' },
+        ],
+        Edges: [
+            { ID: 'e-orphan', SourceNodeID: 'n1', TargetNodeID: 'deleted-by-peer-2', PageID: 'p1', LayerID: 'l1' },
+        ],
+        Annotations: [
+            { ID: 'a-detached', Kind: 'callout', Text: 'Peer 6 Note', Position: { X: 360, Y: 80 }, Size: { Width: 180, Height: 80 }, Anchor: { Kind: 'node', PageID: 'p1', ElementID: 'deleted-by-peer-2' }, PageID: 'p1', LayerID: 'l1' },
+        ],
+    };
+    const materialized1 = MaterializeDiagram(rawSnapshot);
+    const materialized2 = MaterializeDiagram(rawSnapshot);
+    AssertEqual(materialized1.Document.Edges.length, 0, 'Orphan edge must be suppressed during materialization');
+    Assert(materialized1.Document.Nodes[0]?.GroupID == null, 'Node inside deleted group must be lifted cleanly');
+    Assert(materialized1.Document.Groups.find((g) => g.ID === 'g-b')?.ParentGroupID == null, 'Group cycle must break deterministically at greatest canonical key');
+    Assert((materialized1.Document.Annotations ?? [])[0]?.Anchor == null, 'Annotation referencing deleted node must detach cleanly');
+    Assert(materialized1.Diagnostics.length >= 3, 'MaterializeDiagram must record repair diagnostics');
+    AssertEqual(JSON.stringify(materialized1), JSON.stringify(materialized2), 'MaterializeDiagram must be deterministic and idempotent');
+
+    // Also verify real PopulateDiagramCrdt -> ReadDiagramFromCrdt round-trip on the repaired document
+    const checkDoc = new docCtor();
+    try {
+        Assert(PopulateDiagramCrdt(checkDoc, materialized1.Document, { Origin: 'repair-check' }), 'PopulateDiagramCrdt must accept repaired diagram');
+        const readBack = ReadDiagramFromCrdt(checkDoc);
+        Assert(readBack !== null && readBack.Document.Nodes.length === 1, 'ReadDiagramFromCrdt must recover repaired diagram node');
+        AssertEqual(ValidateDiagramCrdt(checkDoc).Valid, true, 'Repaired diagram CRDT must validate cleanly');
+    } finally {
+        checkDoc.destroy();
+    }
+}
+
+/**
+ * DC4: Drives six real `Y.Doc` peers (3 on Pod A, 3 on Pod B) through the real Diagram CRDT codec
+ * (`PopulateDiagramCrdt`, `ApplyDiagramOperationsToCrdt`, `ReadDiagramFromCrdt`, `y-protocols/sync`)
+ * and two real production `ArtifactCollaborationServer` instances connected by `InMemoryYjsRelayBus`
+ * and `InMemoryYjsRoomRelay`.
+ */
 export async function RunDiagramSixPeersTwoPodsRelayCheck(): Promise<void> {
-    const bus = new HermeticTwoPodRelayBus();
-    const podA = new HermeticPodRoomRelay(bus, 'pod-a');
-    const podB = new HermeticPodRoomRelay(bus, 'pod-b');
-    const artifactId = '66666666-6666-4666-8666-666666666666';
-    const roomKey = `default:${artifactId}`;
+    const { ArtifactCollaborationServer, InMemoryYjsRelayBus, InMemoryYjsRoomRelay } = await loadServerCollaborationModule();
 
-    const receivedOnPodA: YjsRelayMessage[] = [];
-    const receivedOnPodB: YjsRelayMessage[] = [];
-    const unsubA = await podA.SubscribeRoom(roomKey, (msg) => {
-        receivedOnPodA.push(msg);
-    });
-    const unsubB = await podB.SubscribeRoom(roomKey, (msg) => {
-        receivedOnPodB.push(msg);
-    });
+    // Distinct subclasses are required because ArtifactCollaborationServer extends BaseSingleton
+    // (keyed by constructor name), matching MJServer's diagram-relay.test.ts two-pod harness.
+    class DiagramRelayPodAServer extends ArtifactCollaborationServer {
+        public constructor() {
+            super();
+        }
+    }
+    class DiagramRelayPodBServer extends ArtifactCollaborationServer {
+        public constructor() {
+            super();
+        }
+    }
+
+    const artifactId = '66666666-6666-4666-8666-666666666666';
+    const ownerUser = makeIcfOwnerUser();
+    const peerUser = makeRestrictedReaderUser();
+    const initialJson = ExportDiagramToJson(BuildFictionalIcfDiagramDocument(), false);
+    const db = createSharedDiagramDbProvider(artifactId, ownerUser, initialJson, 'dc4-two-pod-tenant');
+
+    const bus = new InMemoryYjsRelayBus();
+    const relayA = new InMemoryYjsRoomRelay(bus, 'pod-a');
+    const relayB = new InMemoryYjsRoomRelay(bus, 'pod-b');
+    const podA = new DiagramRelayPodAServer();
+    const podB = new DiagramRelayPodBServer();
+    Assert(podA !== podB, 'Two-pod relay check must instantiate two distinct ArtifactCollaborationServer pods');
+    podA.SetRoomRelay(relayA);
+    podB.SetRoomRelay(relayB);
+    podA.SetMetadataProviderOverride(db.Provider);
+    podB.SetMetadataProviderOverride(db.Provider);
+
+    const publishedRelayMessages: Array<{ Message: YjsRelayMessage; Delivered: number }> = [];
+    const origPublish = bus.Publish.bind(bus);
+    bus.Publish = async (msg: YjsRelayMessage): Promise<number> => {
+        const delivered = await origPublish(msg);
+        publishedRelayMessages.push({ Message: msg, Delivered: delivered });
+        return delivered;
+    };
+
+    const peerHandles: Array<{ Spec: PeerCrdtSpec; Doc: CollaborationYDoc; Awareness: CollaborationAwareness }> = [];
 
     try {
-        Assert(podA.HasRoomPeers(roomKey) && podB.HasRoomPeers(roomKey), 'Both pods must see each other as peers');
-        // Compaction lease must have a single winner across pods
-        Assert(podA.TryAcquireCompactionLease(roomKey, 5_000), 'Pod A should acquire compaction lease');
-        Assert(!podB.TryAcquireCompactionLease(roomKey, 5_000), 'Pod B must be refused while Pod A holds lease');
-        podA.ReleaseCompactionLease(roomKey);
-        Assert(podB.TryAcquireCompactionLease(roomKey, 5_000), 'Pod B should acquire lease after Pod A releases');
-        podB.ReleaseCompactionLease(roomKey);
+        const roomA = await podA.GetOrCreateRoom(artifactId, ownerUser, db.Provider);
+        const roomB = await podB.GetOrCreateRoom(artifactId, peerUser, db.Provider);
+        Assert(roomA !== null && roomB !== null, 'Both production ArtifactCollaborationServer pods must open the Diagram room');
+        Assert(roomA!.Doc !== roomB!.Doc, 'Pod A and Pod B must maintain distinct Y.Doc instances');
+        AssertEqual(roomA!.RoomKind, 'diagram', 'Pod A must resolve trusted leaf RoomKind="diagram"');
+        AssertEqual(roomB!.RoomKind, 'diagram', 'Pod B must resolve trusted leaf RoomKind="diagram"');
+        AssertEqual(ReadDiagramFromCrdt(roomA!.Doc)?.Document.Nodes.length, 3, 'Pod A must hydrate 3 initial ICF nodes into Diagram CRDT');
+        AssertEqual(ReadDiagramFromCrdt(roomB!.Doc)?.Document.Nodes.length, 3, 'Pod B must hydrate 3 initial ICF nodes into Diagram CRDT');
 
-        // 6 peers (3 on Pod A, 3 on Pod B) each author a distinct typed DiagramOperation and
-        // publish one sync-update + one bounded awareness frame across the two-pod relay.
-        const peerOperations: ReadonlyArray<{ PeerID: string; Pod: HermeticPodRoomRelay; Op: DiagramOperation }> = [
-            {
-                PeerID: 'peer-1',
-                Pod: podA,
-                Op: {
-                    Type: 'add_node',
-                    Node: {
-                        ID: 'peer-1-node',
-                        Kind: 'process',
-                        Label: 'Peer 1 Blind Score',
-                        Position: { X: 464, Y: 104 },
-                        Size: { Width: 220, Height: 84 },
-                        PageID: 'page-main',
-                        LayerID: 'layer-base',
-                        ZIndex: 10,
-                    },
-                },
-            },
-            {
-                PeerID: 'peer-2',
-                Pod: podA,
-                Op: {
-                    Type: 'add_node',
-                    Node: {
-                        ID: 'peer-2-node',
-                        Kind: 'decision',
-                        Label: 'Peer 2 Tie Break?',
-                        Position: { X: 464, Y: 240 },
-                        Size: { Width: 220, Height: 96 },
-                        PageID: 'page-main',
-                        LayerID: 'layer-base',
-                        ZIndex: 11,
-                    },
-                },
-            },
-            {
-                PeerID: 'peer-3',
-                Pod: podA,
-                Op: {
-                    Type: 'add_annotation',
-                    Annotation: {
-                        ID: 'peer-3-note',
-                        Kind: 'sticky',
-                        Text: 'Peer 3 tasting note',
-                        Position: { X: 740, Y: 104 },
-                        Size: { Width: 200, Height: 84 },
-                        Tone: 'warning',
-                        PageID: 'page-main',
-                        LayerID: 'layer-base',
-                        ZIndex: 10,
-                    },
-                },
-            },
-            {
-                PeerID: 'peer-4',
-                Pod: podB,
-                Op: {
-                    Type: 'add_node',
-                    Node: {
-                        ID: 'peer-4-node',
-                        Kind: 'manual-operation',
-                        Label: 'Peer 4 Jury Sign-Off',
-                        Position: { X: 464, Y: 400 },
-                        Size: { Width: 220, Height: 88 },
-                        PageID: 'page-main',
-                        LayerID: 'layer-base',
-                        ZIndex: 12,
-                    },
-                },
-            },
-            {
-                PeerID: 'peer-5',
-                Pod: podB,
-                Op: {
-                    Type: 'add_group',
-                    Group: {
-                        ID: 'peer-5-zone',
-                        Kind: 'group',
-                        Label: 'Peer 5 Jury Zone',
-                        Position: { X: 424, Y: 48 },
-                        Size: { Width: 300, Height: 480 },
-                        PageID: 'page-main',
-                        LayerID: 'layer-base',
-                        ZIndex: 10,
-                    },
-                },
-            },
-            {
-                PeerID: 'peer-6',
-                Pod: podB,
-                Op: {
-                    Type: 'add_annotation',
-                    Annotation: {
-                        ID: 'peer-6-callout',
-                        Kind: 'callout',
-                        Text: 'Peer 6 quorum verified',
-                        Position: { X: 740, Y: 240 },
-                        Size: { Width: 200, Height: 84 },
-                        Tone: 'info',
-                        PageID: 'page-main',
-                        LayerID: 'layer-base',
-                        ZIndex: 11,
-                    },
-                },
-            },
-        ];
+        const relayRoomKey =
+            !roomA!.ProviderKey || roomA!.ProviderKey === 'default'
+                ? artifactId.trim().toLowerCase()
+                : `${roomA!.ProviderKey}::${NormalizeUUID(artifactId)}`;
+        Assert(relayA.HasRoomPeers(relayRoomKey) && relayB.HasRoomPeers(relayRoomKey), 'Production InMemoryYjsRoomRelay must detect peer pods');
 
-        let podADoc: DiagramDocument = BuildFictionalIcfDiagramDocument();
-        let podBDoc: DiagramDocument = BuildFictionalIcfDiagramDocument();
+        // Production compaction lease must allow exactly one winner across pods
+        Assert(relayA.TryAcquireCompactionLease(relayRoomKey, 5_000), 'Pod A should acquire production compaction lease');
+        Assert(!relayB.TryAcquireCompactionLease(relayRoomKey, 5_000), 'Pod B must be refused while Pod A holds lease');
+        relayA.ReleaseCompactionLease(relayRoomKey);
+        Assert(relayB.TryAcquireCompactionLease(relayRoomKey, 5_000), 'Pod B should acquire lease after Pod A releases');
+        relayB.ReleaseCompactionLease(relayRoomKey);
 
-        for (let idx = 0; idx < peerOperations.length; idx++) {
-            const { PeerID, Pod, Op } = peerOperations[idx];
-            const appliedLocal = ApplyDiagramOperation(Pod === podA ? podADoc : podBDoc, Op, { CanEdit: true });
-            if (!appliedLocal.Success) {
-                throw new Error(`${PeerID} operation failed: ${appliedLocal.Message}`);
-            }
-            if (Pod === podA) podADoc = appliedLocal.Document;
-            else podBDoc = appliedLocal.Document;
+        const YDocCtor = roomA!.Doc.constructor as new () => CollaborationYDoc;
+        const AwarenessCtor = roomA!.Awareness.constructor as new (doc: CollaborationYDoc) => CollaborationAwareness;
 
-            const updateBytes = new TextEncoder().encode(JSON.stringify({ peer: PeerID, op: Op }));
-            const awarenessBytes = new TextEncoder().encode(
-                JSON.stringify({ peer: PeerID, domain: 'diagram', pageId: 'page-main', cursor: { x: (idx + 1) * 20, y: 80 } }),
+        // 1. Hydrate 6 real Y.Doc peers (3 connected to Pod A, 3 connected to Pod B) via y-protocols/sync
+        for (const spec of buildSixPeerCrdtOperations()) {
+            const peerDoc = new YDocCtor();
+            const peerAwareness = new AwarenessCtor(peerDoc);
+            const assignedRoom = spec.Pod === 'pod-a' ? roomA! : roomB!;
+            syncPeerDocFromRoom(peerDoc, peerAwareness, assignedRoom);
+            AssertEqual(ReadDiagramFromCrdt(peerDoc)?.Document.Nodes.length, 3, `${spec.PeerID} must hydrate initial 3 nodes over sync protocol`);
+            peerHandles.push({ Spec: spec, Doc: peerDoc, Awareness: peerAwareness });
+        }
+
+        // 2. Each of the 6 peers executes a real DiagramCrdtOperation and transmits both its Yjs sync-update
+        //    frame and a bounded Awareness frame into its assigned ArtifactCollaborationServer pod.
+        const relayStartIdx = publishedRelayMessages.length;
+        for (const { Spec, Doc, Awareness } of peerHandles) {
+            const assignedRoom = Spec.Pod === 'pod-a' ? roomA! : roomB!;
+            const deltas: Uint8Array[] = [];
+            const onUpdate = (update: Uint8Array): void => {
+                deltas.push(update);
+            };
+            Doc.on('update', onUpdate);
+            const applied = ApplyDiagramOperationsToCrdt(Doc, [Spec.Op], 'local');
+            Doc.off('update', onUpdate);
+            Assert(applied.Applied, `${Spec.PeerID} CRDT operation failed: ${applied.ErrorMessage ?? ''}`);
+            AssertEqual(deltas.length, 1, `${Spec.PeerID} must emit exactly one Yjs CRDT transaction delta`);
+
+            const syncFrame = EncodeYjsUpdateFrame(deltas[0]!);
+            DecodeCollaborationBinaryFrame(syncFrame, assignedRoom.Doc, assignedRoom.Awareness);
+
+            const preview = BuildDiagramPresencePreview({
+                PageID: 'page-main',
+                Cursor: { X: Spec.CursorX, Y: 120 },
+                SelectedIDs: [Spec.PeerID],
+            });
+            Awareness.setLocalState({
+                user: { id: Spec.PeerID, name: Spec.PeerID },
+                diagram: preview,
+            });
+            const awarenessFrame = EncodeAwarenessUpdateFrame(Awareness, [Doc.clientID]);
+            Assert(
+                awarenessFrame.byteLength <= DIAGRAM_PRESENCE_MAX_BYTES,
+                `${Spec.PeerID} awareness frame (${awarenessFrame.byteLength}B) must stay within ${DIAGRAM_PRESENCE_MAX_BYTES}B budget`,
             );
-            Assert(awarenessBytes.byteLength <= MAX_AWARENESS_BYTES, 'Awareness frame must stay within 16,384-byte budget');
-
-            await Pod.PublishToRoom({
-                MessageType: 'sync-update',
-                ArtifactID: artifactId,
-                ProviderKey: 'default',
-                PayloadBase64: Buffer.from(updateBytes).toString('base64'),
-            });
-            await Pod.PublishToRoom({
-                MessageType: 'awareness',
-                ArtifactID: artifactId,
-                ProviderKey: 'default',
-                PayloadBase64: Buffer.from(awarenessBytes).toString('base64'),
-            });
+            DecodeCollaborationBinaryFrame(awarenessFrame, assignedRoom.Doc, assignedRoom.Awareness);
         }
 
-        // Cross-pod delivery: Pod B receives all 6 messages from Pod A's 3 peers; Pod A receives all 6 from Pod B's 3 peers
-        AssertEqual(receivedOnPodB.length, 6, 'Pod B must receive 6 cross-pod frames from Pod A peers');
-        AssertEqual(receivedOnPodA.length, 6, 'Pod A must receive 6 cross-pod frames from Pod B peers');
-        Assert(receivedOnPodB.every((m) => m.OriginInstanceID === 'pod-a'), 'Pod B must not receive self-echoed frames');
-        Assert(receivedOnPodA.every((m) => m.OriginInstanceID === 'pod-b'), 'Pod A must not receive self-echoed frames');
-
-        // Replay remote sync-update deltas on each pod and verify identical canonical convergence across all 6 peers
-        for (const msg of receivedOnPodA.filter((m) => m.MessageType === 'sync-update')) {
-            const payload = JSON.parse(Buffer.from(msg.PayloadBase64, 'base64').toString('utf8')) as { op: DiagramOperation };
-            const res = ApplyDiagramOperation(podADoc, payload.op, { CanEdit: true });
-            if (!res.Success) {
-                throw new Error(`Pod A failed to replay remote op: ${res.Message}`);
-            }
-            podADoc = res.Document;
-        }
-        for (const msg of receivedOnPodB.filter((m) => m.MessageType === 'sync-update')) {
-            const payload = JSON.parse(Buffer.from(msg.PayloadBase64, 'base64').toString('utf8')) as { op: DiagramOperation };
-            const res = ApplyDiagramOperation(podBDoc, payload.op, { CanEdit: true });
-            if (!res.Success) {
-                throw new Error(`Pod B failed to replay remote op: ${res.Message}`);
-            }
-            podBDoc = res.Document;
-        }
-        AssertEqual(podADoc.Nodes.length, 6, 'Converged Pod A diagram must contain initial 3 + 3 peer-added nodes');
-        AssertEqual(podBDoc.Nodes.length, 6, 'Converged Pod B diagram must contain initial 3 + 3 peer-added nodes');
-        AssertEqual(podADoc.Groups.length, 2, 'Converged Pod A diagram must contain initial + Peer 5 group');
-        AssertEqual((podADoc.Annotations ?? []).length, 3, 'Converged Pod A diagram must contain initial + Peer 3/6 annotations');
-        AssertEqual(
-            ExportDiagramToJson(NormalizeDiagramDocument(podADoc)),
-            ExportDiagramToJson(NormalizeDiagramDocument(podBDoc)),
-            'Pod A and Pod B must converge to identical canonical Diagram JSON after six-peer cross-pod relay',
+        // 3. Wait for real cross-pod relay delivery to settle and converge both ArtifactCollaborationServer pods
+        await waitForCondition(
+            () => {
+                const a = ReadDiagramFromCrdt(roomA!.Doc)?.Document;
+                const b = ReadDiagramFromCrdt(roomB!.Doc)?.Document;
+                const relayed = publishedRelayMessages.slice(relayStartIdx);
+                const syncRelays = relayed.filter((e) => e.Message.MessageType === 'sync-update');
+                return (
+                    syncRelays.length >= 6 &&
+                    a?.Nodes.length === 6 &&
+                    b?.Nodes.length === 6 &&
+                    a?.Groups.length === 2 &&
+                    b?.Groups.length === 2 &&
+                    (a?.Annotations?.length ?? 0) === 3 &&
+                    (b?.Annotations?.length ?? 0) === 3
+                );
+            },
+            RELAY_CONVERGENCE_TIMEOUT_MS,
+            'two-pod Diagram CRDT convergence across 6 peers',
         );
 
-        // Pure MaterializeDiagram deterministic convergence on concurrent delete + parent cycle + orphan edge
-        const rawSnapshot: RawDiagramCrdtSnapshot = {
-            Meta: { SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: artifactId, Title: 'Six-Peer Diagram', Direction: 'vertical', DefaultRouting: 'orthogonal' },
-            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
-            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
-            Groups: [
-                { ID: 'g-a', Kind: 'group', Label: 'Zone A', ParentGroupID: 'g-b', Position: { X: 0, Y: 0 }, Size: { Width: 300, Height: 200 }, PageID: 'p1', LayerID: 'l1' },
-                { ID: 'g-b', Kind: 'group', Label: 'Zone B', ParentGroupID: 'g-a', Position: { X: 40, Y: 40 }, Size: { Width: 200, Height: 120 }, PageID: 'p1', LayerID: 'l1' },
-            ],
-            Nodes: [
-                { ID: 'n1', Kind: 'process', Label: 'Peer 1 Node', GroupID: 'missing-group', Position: { X: 80, Y: 80 }, Size: { Width: 200, Height: 80 }, Ports: [], PageID: 'p1', LayerID: 'l1' },
-            ],
-            Edges: [
-                { ID: 'e-orphan', SourceNodeID: 'n1', TargetNodeID: 'deleted-by-peer-2', PageID: 'p1', LayerID: 'l1' },
-            ],
-            Annotations: [
-                { ID: 'a-detached', Kind: 'callout', Text: 'Peer 6 Note', Position: { X: 360, Y: 80 }, Size: { Width: 180, Height: 80 }, Anchor: { Kind: 'node', PageID: 'p1', ElementID: 'deleted-by-peer-2' }, PageID: 'p1', LayerID: 'l1' },
-            ],
-        };
-        const materialized1 = MaterializeDiagram(rawSnapshot);
-        const materialized2 = MaterializeDiagram(rawSnapshot);
-        AssertEqual(materialized1.Document.Edges.length, 0, 'Orphan edge must be suppressed during materialization');
-        Assert(materialized1.Document.Nodes[0]?.GroupID == null, 'Node inside deleted group must be lifted cleanly');
-        Assert(materialized1.Document.Groups.find((g) => g.ID === 'g-b')?.ParentGroupID == null, 'Group cycle must break deterministically at greatest canonical key');
-        Assert((materialized1.Document.Annotations ?? [])[0]?.Anchor == null, 'Annotation referencing deleted node must detach cleanly');
-        Assert(materialized1.Diagnostics.length >= 3, 'MaterializeDiagram must record repair diagnostics');
-        AssertEqual(JSON.stringify(materialized1), JSON.stringify(materialized2), 'MaterializeDiagram must be deterministic and idempotent');
+        const relayedAfterEdits = publishedRelayMessages.slice(relayStartIdx);
+        const podASyncRelays = relayedAfterEdits.filter((e) => e.Message.OriginInstanceID === 'pod-a' && e.Message.MessageType === 'sync-update');
+        const podBSyncRelays = relayedAfterEdits.filter((e) => e.Message.OriginInstanceID === 'pod-b' && e.Message.MessageType === 'sync-update');
+        AssertEqual(podASyncRelays.length, 3, 'Pod A must publish 3 sync-update relay messages for its 3 peers without echo');
+        AssertEqual(podBSyncRelays.length, 3, 'Pod B must publish 3 sync-update relay messages for its 3 peers without echo');
+        Assert(podASyncRelays.every((e) => e.Delivered === 1), 'Every Pod A relay message must deliver to Pod B only (0 self-echo)');
+        Assert(podBSyncRelays.every((e) => e.Delivered === 1), 'Every Pod B relay message must deliver to Pod A only (0 self-echo)');
+
+        // 4. Sync all 6 peer Y.Docs back from their pods and assert identical canonical Diagram JSON everywhere
+        const podAJson = ReconstructDiagramJsonFromCrdt(roomA!.Doc);
+        const podBJson = ReconstructDiagramJsonFromCrdt(roomB!.Doc);
+        Assert(podAJson !== null && podBJson !== null, 'Both pods must reconstruct valid Diagram JSON from CRDT');
+        AssertEqual(podAJson, podBJson, 'Pod A and Pod B must converge to identical canonical Diagram JSON');
+        AssertEqual(ValidateDiagramCrdt(roomA!.Doc).Valid, true, 'Converged Pod A CRDT must validate');
+        AssertEqual(ValidateDiagramCrdt(roomB!.Doc).Valid, true, 'Converged Pod B CRDT must validate');
+
+        for (const { Spec, Doc, Awareness } of peerHandles) {
+            syncPeerDocFromRoom(Doc, Awareness, Spec.Pod === 'pod-a' ? roomA! : roomB!);
+            AssertEqual(
+                ReconstructDiagramJsonFromCrdt(Doc),
+                podAJson,
+                `${Spec.PeerID} must converge to identical canonical Diagram JSON after two-pod relay`,
+            );
+        }
+
+        // 5. Verify deterministic MaterializeDiagram repair + CRDT round-trip
+        assertDeterministicCrdtRepair(YDocCtor, artifactId);
     } finally {
-        unsubA();
-        unsubB();
+        for (const handle of peerHandles) {
+            handle.Awareness.destroy();
+            handle.Doc.destroy();
+        }
         await podA.Shutdown();
         await podB.Shutdown();
+    }
+}
+
+/**
+ * Runs a live two-peer WebSocket CRDT convergence test against a running MJAPI `/collaboration/yjs`
+ * endpoint using two real `Y.Doc` clients, `y-protocols/sync` framing, and `ApplyDiagramOperationsToCrdt`.
+ * Invoked by IT171 (`docs-slides-sheets-library-client.DSLC17`, PR1-M08 F-4).
+ */
+export async function RunLiveDiagramTwoPeerWebSocketConvergence(wsUrlA: string, wsUrlB: string): Promise<void> {
+    const { ArtifactCollaborationServer } = await loadServerCollaborationModule();
+
+    class EphemeralCtorProbeServer extends ArtifactCollaborationServer {
+        public constructor() {
+            super();
+        }
+    }
+
+    // Acquire the exact runtime Y.Doc & Awareness constructors used by MJServer / artifacts-core.
+    const probeArtifactId = '77777777-7777-4777-8777-777777777777';
+    const ownerUser = makeIcfOwnerUser();
+    const probeDb = createSharedDiagramDbProvider(
+        probeArtifactId,
+        ownerUser,
+        ExportDiagramToJson(BuildFictionalIcfDiagramDocument(), false),
+        'dslc17-ctor-probe',
+    );
+    const probeServer = new EphemeralCtorProbeServer();
+    probeServer.SetMetadataProviderOverride(probeDb.Provider);
+    const probeRoom = await probeServer.GetOrCreateRoom(probeArtifactId, ownerUser, probeDb.Provider);
+    Assert(probeRoom !== null, 'Unable to initialize Y.Doc constructor probe for live WebSocket convergence');
+    const YDocCtor = probeRoom!.Doc.constructor as new () => CollaborationYDoc;
+    const AwarenessCtor = probeRoom!.Awareness.constructor as new (doc: CollaborationYDoc) => CollaborationAwareness;
+    await probeServer.Shutdown();
+
+    const docA = new YDocCtor();
+    const awarenessA = new AwarenessCtor(docA);
+    const docB = new YDocCtor();
+    const awarenessB = new AwarenessCtor(docB);
+
+    const openPeer = (wsUrl: string, doc: CollaborationYDoc, awareness: CollaborationAwareness): Promise<WebSocket> =>
+        new Promise<WebSocket>((resolve, reject) => {
+            const socket = new WebSocket(wsUrl);
+            socket.binaryType = 'arraybuffer';
+            const openTimer = setTimeout(() => {
+                try { socket.close(); } catch { /* ignore */ }
+                reject(new Error(`Live Diagram WS peer timed out connecting to ${wsUrl}`));
+            }, LIVE_WS_CONVERGENCE_TIMEOUT_MS);
+
+            socket.addEventListener('open', () => {
+                clearTimeout(openTimer);
+                socket.send(EncodeYjsSyncStep1Frame(doc));
+                resolve(socket);
+            });
+            socket.addEventListener('message', (event: MessageEvent) => {
+                if (!(event.data instanceof ArrayBuffer)) return;
+                const decoded = DecodeCollaborationBinaryFrame(new Uint8Array(event.data), doc, awareness);
+                if (decoded.Kind === 'sync' && decoded.ReplyFrame) {
+                    socket.send(decoded.ReplyFrame);
+                }
+            });
+            socket.addEventListener('error', () => {
+                clearTimeout(openTimer);
+                reject(new Error(`Live Diagram WS error connecting to ${wsUrl}`));
+            });
+        });
+
+    let wsA: WebSocket | null = null;
+    let wsB: WebSocket | null = null;
+    try {
+        [wsA, wsB] = await Promise.all([
+            openPeer(wsUrlA, docA, awarenessA),
+            openPeer(wsUrlB, docB, awarenessB),
+        ]);
+
+        // Wait for both peers to complete initial y-protocols/sync hydration from live MJAPI
+        await waitForCondition(
+            () =>
+                (ReadDiagramFromCrdt(docA)?.Document.Nodes.length ?? 0) >= 3 &&
+                (ReadDiagramFromCrdt(docB)?.Document.Nodes.length ?? 0) >= 3,
+            LIVE_WS_CONVERGENCE_TIMEOUT_MS,
+            'initial live WS Diagram CRDT hydration on both peers',
+        );
+
+        const applyAndSend = (
+            socket: WebSocket,
+            doc: CollaborationYDoc,
+            op: DiagramCrdtOperation,
+            label: string,
+        ): void => {
+            const deltas: Uint8Array[] = [];
+            const listener = (delta: Uint8Array): void => { deltas.push(delta); };
+            doc.on('update', listener);
+            const applied = ApplyDiagramOperationsToCrdt(doc, [op], 'local');
+            doc.off('update', listener);
+            Assert(applied.Applied && deltas.length === 1, `${label} CRDT mutation failed: ${applied.ErrorMessage ?? ''}`);
+            socket.send(EncodeYjsUpdateFrame(deltas[0]!));
+        };
+
+        // Concurrent edits over live WebSockets from Owner (Peer A) and Editor Grantee (Peer B)
+        applyAndSend(
+            wsA,
+            docA,
+            {
+                Kind: 'upsert-node',
+                Node: {
+                    ID: 'ws-peer-owner-node',
+                    Kind: 'process',
+                    Label: 'Owner Live WS Node',
+                    Position: { X: 480, Y: 140 },
+                    Size: { Width: 220, Height: 84 },
+                    Ports: [],
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                },
+            },
+            'Owner live WS upsert-node',
+        );
+        applyAndSend(
+            wsB,
+            docB,
+            {
+                Kind: 'upsert-annotation',
+                Annotation: {
+                    ID: 'ws-peer-grantee-note',
+                    Kind: 'sticky',
+                    Text: 'Peer Live WS Note',
+                    Position: { X: 480, Y: 280 },
+                    Size: { Width: 200, Height: 84 },
+                    Tone: 'info',
+                    PageID: 'page-main',
+                    LayerID: 'layer-base',
+                },
+            },
+            'Grantee live WS upsert-annotation',
+        );
+
+        // Both live WebSocket peers must converge to contain BOTH concurrent edits
+        await waitForCondition(
+            () => {
+                const a = ReadDiagramFromCrdt(docA)?.Document;
+                const b = ReadDiagramFromCrdt(docB)?.Document;
+                return Boolean(
+                    a?.Nodes.some((n) => n.ID === 'ws-peer-owner-node') &&
+                    a?.Annotations?.some((n) => n.ID === 'ws-peer-grantee-note') &&
+                    b?.Nodes.some((n) => n.ID === 'ws-peer-owner-node') &&
+                    b?.Annotations?.some((n) => n.ID === 'ws-peer-grantee-note'),
+                );
+            },
+            LIVE_WS_CONVERGENCE_TIMEOUT_MS,
+            'live MJAPI WebSocket convergence of concurrent Diagram edits across two peers',
+        );
+
+        const jsonA = ReconstructDiagramJsonFromCrdt(docA);
+        const jsonB = ReconstructDiagramJsonFromCrdt(docB);
+        Assert(jsonA !== null && jsonB !== null, 'Both live WS peers must reconstruct valid Diagram JSON');
+        AssertEqual(jsonA, jsonB, 'Live WS peers must converge to identical canonical Diagram JSON');
+        AssertEqual(ValidateDiagramCrdt(docA).Valid, true, 'Converged live WS peer A CRDT must validate');
+        AssertEqual(ValidateDiagramCrdt(docB).Valid, true, 'Converged live WS peer B CRDT must validate');
+    } finally {
+        try { wsA?.close(); } catch { /* ignore */ }
+        try { wsB?.close(); } catch { /* ignore */ }
+        awarenessA.destroy();
+        awarenessB.destroy();
+        docA.destroy();
+        docB.destroy();
     }
 }
 
@@ -930,7 +1217,7 @@ export const DiagramCollaborationChecks: NamedCheck[] = [
     },
     {
         Id: 'diagram-collaboration.DC4',
-        Name: 'DC4: Six concurrent peers across two pods over IYjsRoomRelay + deterministic MaterializeDiagram repair',
+        Name: 'DC4: Six Y.Doc peers across two production ArtifactCollaborationServer pods over InMemoryYjsRoomRelay + deterministic MaterializeDiagram repair',
         Fn: RunDiagramSixPeersTwoPodsRelayCheck,
     },
     {
