@@ -71,11 +71,15 @@ export class MJScheduledJobEntityServer extends MJScheduledJobEntity {
             return false;
         }
         if (proposed === null) {
-            // When an Owner activates or saves an ownerless shipped job without specifying an owner,
-            // assign the caller so the job does not remain ownerless and fail every run.
-            if (stored === null && this.Status === 'Active') {
-                this.OwnerUserID = caller.ID;
-                return true;
+            if (this.Status === 'Active') {
+                // When an Owner activates or saves an ownerless shipped job without specifying an owner,
+                // assign the caller so the job does not remain ownerless and fail every run.
+                if (stored === null) {
+                    this.OwnerUserID = caller.ID;
+                    return true;
+                }
+                // Never allow clearing OwnerUserID to null on an already-owned Active job.
+                return false;
             }
             return stored === null || caller.IsOwner;
         }

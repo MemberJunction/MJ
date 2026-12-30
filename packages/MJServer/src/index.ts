@@ -60,7 +60,7 @@ import { SetMessageSendPolicy } from '@memberjunction/core-actions';
 import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
-import { PrepareSubscriptionOperation } from './SubscriptionOperation.js';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute } from './SubscriptionOperation.js';
 import { CreateServerActionExecutionPolicy } from './services/ActionExecutionPolicy.js';
 import { ResolveSchemaPoolCredentials, ServerPoolVerification } from './services/PoolVerification.js';
 import { UsageReservations } from './services/UsageReservations.js';
@@ -644,7 +644,7 @@ MessagingAppServerContext.Instance.Configure({
 });
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
-import { execute, subscribe, type GraphQLSchema } from 'graphql';
+import { subscribe, type GraphQLSchema } from 'graphql';
 import { BaseServerMiddleware, ServerMiddlewareContext } from './middleware/BaseServerMiddleware.js';
 import { HumanTaskProviderDefaults, SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
 import { NotificationEngine } from '@memberjunction/notifications';
@@ -2027,7 +2027,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
           )
         );
       },
-      execute: (args) => RunGraphQLOperationWithImpersonationSession(args, execute),
+      execute: () => RefuseWebSocketExecute(),
       subscribe: (args) => RunGraphQLOperationWithImpersonationSession(args, subscribe),
       // context() now just reads the already-validated payload — no I/O, no logging
       context: async (ctx) => {

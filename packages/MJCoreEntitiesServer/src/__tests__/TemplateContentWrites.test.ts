@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { EntityInfo, UserInfo } from '@memberjunction/core';
 import { MJTemplateContentEntityServer } from '../custom/MJTemplateContentEntityServer.server.js';
 
 vi.mock('../custom/template-extraction', () => ({ RunTemplateExtractionPipeline: vi.fn() }));
@@ -64,24 +64,25 @@ describe('template content writes', () => {
             { ID: customEditorId, Name: 'Template Editor' },
             { ID: customViewerId, Name: 'Analyst' },
         ];
-        const makePermissions = (user: UserInfo) => {
-            const ids = new Set((user.UserRoles ?? []).map(r => r.RoleID));
-            const hasUI = ids.has(uiRoleId);
-            const hasDev = ids.has(devRoleId);
-            const hasIntegration = ids.has(integrationRoleId);
-            const hasEditor = ids.has(customEditorId);
-            return {
-                CanCreate: hasDev || hasIntegration || hasEditor,
-                CanUpdate: hasUI || hasDev || hasIntegration || hasEditor,
-                CanDelete: hasUI || hasDev || hasIntegration,
-            };
-        };
-        const entityStub = { GetUserPermisions: makePermissions };
+        const templateContentsEntity = new EntityInfo({
+            ID: '66666666-6666-4666-8666-666666666666',
+            Name: 'MJ: Template Contents',
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            Permissions: [
+                { RoleID: uiRoleId, CanRead: true, CanCreate: false, CanUpdate: true, CanDelete: true, Type: 'Allow' },
+                { RoleID: devRoleId, CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true, Type: 'Allow' },
+                { RoleID: integrationRoleId, CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true, Type: 'Allow' },
+                { RoleID: customEditorId, CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false, Type: 'Allow' },
+                { RoleID: customViewerId, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false, Type: 'Allow' },
+            ],
+        });
         const makeRow = (userRoles: Array<{ RoleID: string; Role: string }>) => {
             const record = content('User');
             record.ContextCurrentUser = makeRealUser('User', userRoles);
             record.ProviderToUse.Roles = roles;
-            record.ProviderToUse.EntityByName = (name: string) => name === 'MJ: Template Contents' ? entityStub : undefined;
+            record.ProviderToUse.EntityByName = (name: string) => name === 'MJ: Template Contents' ? templateContentsEntity : undefined;
             Object.assign(record, { IsSaved: true });
             return record;
         };

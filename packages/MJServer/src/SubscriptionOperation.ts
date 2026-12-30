@@ -20,6 +20,11 @@ function refuse(message: string, code: string): readonly GraphQLError[] {
     return [new GraphQLError(message, { extensions: { code } })];
 }
 
+/** Defense-in-depth execute stub for graphql-ws: only subscriptions are supported over WebSocket. */
+export function RefuseWebSocketExecute(): { errors: readonly GraphQLError[] } {
+    return { errors: refuse('Only subscriptions are supported over WebSocket.', 'BAD_USER_INPUT') };
+}
+
 /** Returning execution arguments from onSubscribe transfers schema validation to this hook. */
 export async function PrepareSubscriptionOperation(
     input: SubscriptionOperationInput

@@ -1,6 +1,6 @@
 import { buildSchema, GraphQLError, parse } from 'graphql';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrepareSubscriptionOperation, type SubscriptionOperationInput } from '../SubscriptionOperation.js';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute, type SubscriptionOperationInput } from '../SubscriptionOperation.js';
 import { ValidateImpersonationWebSocketSubscribe } from '../auth/impersonationGuard.js';
 
 vi.mock('../auth/impersonationGuard.js', () => ({ ValidateImpersonationWebSocketSubscribe: vi.fn() }));
@@ -95,5 +95,14 @@ describe('PrepareSubscriptionOperation', () => {
             ...input, Query: 'subscription { event { a: name b: name } }', Limits: { MaxDepth: 1, MaxAliases: 1 },
         });
         expect(result).toMatchObject([{ message: expect.stringContaining('depth') }, { message: expect.stringContaining('alias') }]);
+    });
+
+    it('RefuseWebSocketExecute rejects non-subscription execution as defense in depth', () => {
+        expect(RefuseWebSocketExecute()).toEqual({
+            errors: [expect.objectContaining({
+                message: 'Only subscriptions are supported over WebSocket.',
+                extensions: { code: 'BAD_USER_INPUT' },
+            })],
+        });
     });
 });

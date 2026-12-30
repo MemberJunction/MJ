@@ -21,9 +21,9 @@ function fixture() {
     vi.spyOn(entity, 'GetUserPermisions').mockReturnValue(rights);
     vi.spyOn(Provider, 'EntityByName').mockReturnValue(entity);
     const view = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue(rows());
+    const verifyRLS = vi.spyOn(Provider, 'VerifyRecordRLS').mockResolvedValue(true);
     const scope = vi.fn<(path: string, resource: string) => Promise<void>>().mockResolvedValue(undefined);
-    const filter = vi.fn(() => 'Enabled=1 OR Public=1');
-    return { policy: new IntegrationWritePolicy({ User, Provider }, scope, filter), rights, view, scope, filter, User };
+    return { policy: new IntegrationWritePolicy({ User, Provider }, scope), rights, view, verifyRLS, scope, User };
 }
 
 describe('IntegrationWritePolicy', () => {
@@ -49,17 +49,26 @@ describe('IntegrationWritePolicy', () => {
     });
 
     it.each(['IntegrationSyncScheduledJobDriver', 'IntegrationDiscoveryScheduledJobDriver'])(
-        'applies caller visibility and update filters for %s', async DriverClass => {
-            const { policy, scope, view, User } = fixture();
+        'applies caller visibility and verifies Update RLS on %s without pushing RLS SQL through ExtraFilter', async DriverClass => {
+            const { policy, scope, view, verifyRLS, User } = fixture();
             view.mockResolvedValueOnce(rows(job)).mockResolvedValueOnce(rows({ ID: typeID.toUpperCase(), DriverClass }))
                 .mockResolvedValueOnce(rows({ ID: parentID.toUpperCase() }));
             expect((await policy.LoadSchedule(jobID, EntityPermissionType.Update)).Job).toBe(job);
             expect(scope).toHaveBeenCalledWith('entity:update', 'MJ: Scheduled Jobs');
             expect(view).toHaveBeenNthCalledWith(1, expect.objectContaining({
-                ExtraFilter: `ID='${jobID}' AND (Enabled=1 OR Public=1)`, BypassCache: true
+                ExtraFilter: `ID='${jobID}'`, BypassCache: true
             }), User);
+            expect(verifyRLS).toHaveBeenCalledTimes(1);
+            expect(verifyRLS).toHaveBeenCalledWith(job, User, EntityPermissionType.Update);
             for (const [, caller] of view.mock.calls) expect(caller).toBe(User);
         });
+
+    it('refuses Update/Delete targets that fail VerifyRecordRLS', async () => {
+        const { policy, view, verifyRLS } = fixture();
+        view.mockResolvedValueOnce(rows(job));
+        verifyRLS.mockResolvedValueOnce(false);
+        await expect(policy.LoadSchedule(jobID, EntityPermissionType.Update)).rejects.toThrow('Integration target unavailable');
+    });
 
     it.each(['{', 'null', '{}', '{"CompanyIntegrationID":42}', '{"CompanyIntegrationID":"invalid"}'])(
         'rejects malformed schedule bindings %s', async Configuration => {

@@ -11226,7 +11226,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ErrorMessage: 'Ad-hoc SQL has no approved query definition and cannot run when RequireApproved is set.',
                 };
             }
-            return this.ExecuteAdhocQuery(params, effectiveContextUser);
+            return this.ExecuteAdhocQuery(params, effectiveContextUser, limits);
         }
 
         let finalSQL: string | undefined;
@@ -11604,7 +11604,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Executes an ad-hoc SQL query directly, with security validation.
      * SQL must be a SELECT or WITH (CTE) statement — mutations are rejected.
      */
-    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo, limits?: ReadLimits): Promise<RunQueryResult> {
         try {
             const validator = SQLExpressionValidator.Instance;
             const validation = validator.ValidateFullQuery(params.SQL!, this.PlatformKey);
@@ -11616,7 +11616,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return ReadLimits.QueryFailure({ QueryName: 'Ad-Hoc Query' }, MarkClientSafeRefusal(new Error(reason)));
             }
 
-            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser);
+            const effectiveLimits = limits ?? GetEnforcedReadLimits();
+            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser, effectiveLimits);
 
             return {
                 Success: true,
@@ -11650,12 +11651,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private async runAdhocSQL(
         params: RunQueryParams,
         contextUser?: UserInfo,
+        limits: ReadLimits = GetEnforcedReadLimits(),
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
         const syntheticAdhocQuery = { ID: 'adhoc', Name: 'Ad-Hoc Query', QueryEntities: [] } as unknown as MJQueryEntityExtended;
         const preRenderTouchesRC =
             !IsSystemUser(contextUser) && this.queryTouchesRecordChanges(syntheticAdhocQuery, params.SQL ?? '');
         const usePaging = !preRenderTouchesRC && QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
+        const maxRows = limits.QueryRows(undefined, contextUser);
         const rendered = GenericDatabaseProvider.renderReadQuery(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
             ContextUser: contextUser,
@@ -11665,14 +11668,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             SkipRelationAllowList: contextUser ? IsSystemUser(contextUser) : false,
             ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } }
                 // One extra row lets the caller distinguish overflow from a complete read.
-                : IsSystemUser(contextUser) ? {} : { MaxRows: GetOrCreateReadLimits().Policy.MaxQueryRows + 1 }),
+                : Number.isFinite(maxRows) ? { MaxRows: maxRows + 1 } : {}),
         });
         this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
-            const limits = GetOrCreateReadLimits();
-            limits.AssertRows(result.length, limits.QueryRows(undefined, contextUser));
+            limits.AssertRows(result.length, maxRows);
             const filteredResult = await this.filterRecordChangeQueryRowsIfNeeded(
                 syntheticAdhocQuery,
                 rendered.Trace.AfterTemplates,
