@@ -20,12 +20,16 @@ export class MJProcessRunFormComponent extends BaseFormComponent {
             { sectionKey: 'executionDetails', sectionName: 'Execution Details', isExpanded: true },
             { sectionKey: 'progressAndResults', sectionName: 'Progress and Results', isExpanded: true },
             { sectionKey: 'resumeAndConfiguration', sectionName: 'Resume and Configuration', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJProcessRunDetails', sectionName: 'Process Run Details', isExpanded: false },
             { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false },
             { sectionKey: 'mJRecordCloneLogs', sectionName: 'Record Clone Logs', isExpanded: false },
             { sectionKey: 'mJMLScoringRuns', sectionName: 'ML Scoring Runs', isExpanded: false },
-            { sectionKey: 'mJFeaturePipelineRederivationLeases', sectionName: 'Feature Pipeline Rederivation Leases', isExpanded: false }
+            { sectionKey: 'mJFeaturePipelineRederivationLeases', sectionName: 'Feature Pipeline Rederivation Leases', isExpanded: false },
+            { sectionKey: 'mJProcessScheduleStates', sectionName: 'Process Schedule States', isExpanded: false },
+            { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false },
+            { sectionKey: 'mJProcessRunItems', sectionName: 'Process Run Items', isExpanded: false }
         ]);
     }
 }

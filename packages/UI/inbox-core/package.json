@@ -6,6 +6,7 @@
   "mjUILayer": "L0",
   "mjUILayerExports": {
     ".": "L0",
+    "./calendar": "L0",
     "./dom": "L1"
   },
   "sideEffects": [
@@ -24,13 +25,18 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./calendar": {
+      "types": "./dist/calendar-entry.d.ts",
+      "default": "./dist/calendar-entry.js"
+    },
     "./dom": {
       "types": "./dist/dom/index.d.ts",
       "default": "./dist/dom/index.js"
     },
     "./inbox-tokens.css": "./styles/inbox-tokens.css",
     "./inbox-widgets.css": "./styles/inbox-widgets.css",
-    "./styles/*": "./styles/*"
+    "./styles/*": "./styles/*",
+    "./inbox-calendar.css": "./styles/inbox-calendar.css"
   },
   "scripts": {
     "clean": "rimraf dist",

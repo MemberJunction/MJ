@@ -170,6 +170,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: false,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {

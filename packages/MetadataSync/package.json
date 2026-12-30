@@ -42,6 +42,7 @@
   },
   "dependencies": {
     "@inquirer/prompts": "^8.2.0",
+    "@memberjunction/ai-core-plus": "6.3.0-edge.7",
     "@memberjunction/cli-core": "6.3.0-edge.7",
     "@memberjunction/config": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",

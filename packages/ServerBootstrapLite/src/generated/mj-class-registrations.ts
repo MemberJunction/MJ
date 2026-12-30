@@ -301,7 +301,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (672 classes)
+// @memberjunction/core-entities (681 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -777,6 +777,8 @@ import {
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessRunItemEntity,
+    MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -804,6 +806,13 @@ import {
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
+    MJRecordDigestCitationEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestTypeSourceEntity,
     MJRecordGeoCodeEntity,
     MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
@@ -2072,12 +2081,22 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (87 classes)
+// @memberjunction/inbox-server (98 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
     BizAppsCollaborationSink,
+    CalendarAttachEventToRecordServerOperation,
+    CalendarCancelEventServerOperation,
+    CalendarCreateEventServerOperation,
+    CalendarGetEventDossierServerOperation,
+    CalendarGetFreeBusyServerOperation,
+    CalendarListEventsServerOperation,
+    CalendarListSourcesServerOperation,
+    CalendarRespondToEventServerOperation,
+    CalendarSuggestTimesServerOperation,
+    CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
     CoreInboxSnapshotSink,
     DeterministicT0Resolver,
@@ -2092,6 +2111,7 @@ import {
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
@@ -2911,6 +2931,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJProcessRunItemEntity,
+    MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -2938,6 +2960,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
+    MJRecordDigestCitationEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestTypeSourceEntity,
     MJRecordGeoCodeEntity,
     MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
@@ -3102,6 +3131,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     QueryVisibilityRule,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
@@ -3111,10 +3144,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     LoopbackBridge,
     OpenAISipBridge,
     MJAIAgentEntityExtended,
@@ -3306,6 +3335,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetBusinessCentralAccountBalancesAction,
     GetBusinessCentralCustomersAction,
     GetBusinessCentralDimensionsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     GetBusinessCentralGLAccountsAction,
     GetBusinessCentralGeneralLedgerEntriesAction,
     GetBusinessCentralSalesInvoicesAction,
@@ -3315,10 +3348,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetGLEntriesAction,
     GetQuickBooksAccountBalancesAction,
     GetQuickBooksDimensionsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     GetQuickBooksGLCodesAction,
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
@@ -3510,6 +3539,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     DiscoverStage,
     EmbedContentItemStage,
     EmbedStage,
@@ -3519,10 +3552,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphStage,
     HeadlessPageRenderer,
     HtmlExtractor,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
@@ -3714,6 +3743,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
@@ -3723,10 +3756,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJSplitTestEntityServer,
     MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
@@ -3918,6 +3947,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
@@ -3927,10 +3960,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
     ListObjectsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     ListStorageAccountsAction,
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
@@ -4048,6 +4077,16 @@ const CLASS_REGISTRATIONS_8: any[] = [
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
     BizAppsCollaborationSink,
+    CalendarAttachEventToRecordServerOperation,
+    CalendarCancelEventServerOperation,
+    CalendarCreateEventServerOperation,
+    CalendarGetEventDossierServerOperation,
+    CalendarGetFreeBusyServerOperation,
+    CalendarListEventsServerOperation,
+    CalendarListSourcesServerOperation,
+    CalendarRespondToEventServerOperation,
+    CalendarSuggestTimesServerOperation,
+    CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
     CoreInboxSnapshotSink,
     DeterministicT0Resolver,
@@ -4062,6 +4101,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
@@ -4111,6 +4151,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
@@ -4131,10 +4175,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
@@ -4250,7 +4290,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1895;
+export const CLASS_REGISTRATIONS_COUNT = 1915;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

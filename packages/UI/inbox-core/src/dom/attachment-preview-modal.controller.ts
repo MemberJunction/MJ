@@ -17,17 +17,22 @@ import {
   BuildSafeImageDataUrl,
   BuildSandboxedHtmlPreviewDocument,
   ClassifyAttachmentForPreview,
+  DEFAULT_MEDIA_PLAYBACK_RATES,
   DecodeAttachmentText,
   DecodeBase64ToBytes,
   ExtractDocxParagraphs,
   InferAttachmentSourceLabel,
+  IsSafeAudioMime,
+  IsSafeVideoMime,
   IsValidPdfBytes,
+  NextMediaPlaybackRate,
   ValidateSafeHttpsUrl,
   type InboxAttachmentPreviewDescriptor,
   type InboxAttachmentPreviewKind,
   type InboxDecodedTextPreview,
   type InboxDocxPreviewResult,
 } from '../engines/attachment-preview.engine.js';
+import type { InboxMediaPlaybackCoordinator } from '../engines/media-attachment-cache.engine.js';
 import {
   ParseMarkdownDocument,
   type MarkdownBlockNode,
@@ -159,6 +164,8 @@ export interface InboxAttachmentPreviewModalControllerOptions {
   /** Invoked whenever open state transitions (`true` on open, `false` on close). */
   OnOpenChange?: (isOpen: boolean) => void;
   OnClose?: () => void;
+  /** Shared media playback coordinator so Preview Pane playback pauses inline thread tiles. */
+  PlaybackCoordinator?: InboxMediaPlaybackCoordinator;
   OnDownload?: (fileName: string, contentType: string, bytes: Uint8Array) => void;
   OnPrint?: (payload: InboxAttachmentPreviewPrintPayload) => void;
 }
@@ -199,6 +206,9 @@ export class MJInboxAttachmentPreviewModalController {
   private pdfMode: 'canvas' | 'iframe' = 'iframe';
   private pdfCanvasEl: HTMLCanvasElement | null = null;
   private imageDataUrl: string | null = null;
+  private mediaBlobUrl: string | null = null;
+  private mediaDecodeFailed = false;
+  private mediaPlaybackDisposer: (() => void) | null = null;
   private externalReferenceUrl: string | null = null;
   private fallbackReason: string | null = null;
   private previewConvertedFrom: string | null = null;
@@ -234,10 +244,24 @@ export class MJInboxAttachmentPreviewModalController {
 
   public Update(next: Partial<InboxAttachmentPreviewModalControllerOptions>): void {
     const prevExpanded = Boolean(this.options.IsExpandedWidth);
+    const prevPresentation = this.options.Presentation;
     this.options = { ...this.options, ...next };
     if (next.IsOpen === false) {
       this.Close();
     } else {
+      const presentationUnchanged =
+        next.Presentation === undefined || next.Presentation === prevPresentation;
+      const isActiveMediaPreview =
+        this.options.IsOpen &&
+        presentationUnchanged &&
+        Boolean(this.mediaBlobUrl) &&
+        !this.mediaDecodeFailed &&
+        (this.descriptor?.Kind === 'video' || this.descriptor?.Kind === 'audio') &&
+        Boolean((this.isPaneMode() ? this.paneEl : this.dialogEl)?.querySelector('video, audio'));
+      if (isActiveMediaPreview) {
+        this.syncExpandButtonInPlace();
+        return;
+      }
       this.Render();
       if (
         next.IsExpandedWidth !== undefined &&
@@ -365,17 +389,18 @@ export class MJInboxAttachmentPreviewModalController {
     this.Render();
   }
 
-  /** Stable `messageId:attachmentId` key of the currently previewed attachment, or `null` when closed. */
+  /** Stable case-preserving `messageId:attachmentId` key of the currently previewed attachment, or `null` when closed. */
   public GetActiveAttachmentKey(): string | null {
     if (!this.options.IsOpen || !this.item?.MessageID || !this.item?.AttachmentID) {
       return null;
     }
-    return `${this.item.MessageID.toLowerCase()}:${this.item.AttachmentID.toLowerCase()}`;
+    return `${this.item.MessageID.trim()}:${this.item.AttachmentID.trim()}`;
   }
 
   public Render(): void {
     const hostEl = this.isPaneMode() ? this.paneEl : this.dialogEl;
     if (!this.container || !hostEl) return;
+    this.disposeMediaPlaybackRegistration();
     this.contentListeners.Clear();
     ClearEl(hostEl);
 
@@ -624,6 +649,24 @@ export class MJInboxAttachmentPreviewModalController {
       return;
     }
 
+    if (descriptor.Kind === 'video' || descriptor.Kind === 'audio') {
+      const safeMime =
+        descriptor.Kind === 'video'
+          ? IsSafeVideoMime(descriptor.NormalizedContentType)
+          : IsSafeAudioMime(descriptor.NormalizedContentType);
+      if (safeMime && bytes.byteLength > 0) {
+        const blobUrl = this.createTrackedBlobUrl(bytes, descriptor.NormalizedContentType);
+        const cleaned = base64.replace(/\s+/g, '');
+        this.mediaBlobUrl = blobUrl ?? `data:${descriptor.NormalizedContentType};base64,${cleaned}`;
+      } else {
+        this.mediaBlobUrl = null;
+    this.mediaDecodeFailed = false;
+      }
+      this.isLoading = false;
+      this.Render();
+      return;
+    }
+
     if (descriptor.Kind === 'pdf') {
       this.pdfValidBytes = IsValidPdfBytes(bytes);
       this.pdfBlobUrl = this.pdfValidBytes ? this.createTrackedBlobUrl(bytes, 'application/pdf') : null;
@@ -807,6 +850,7 @@ export class MJInboxAttachmentPreviewModalController {
   }
 
   private resetPreviewArtifacts(): void {
+    this.mediaDecodeFailed = false;
     this.rawBase64 = null;
     this.rawBytes = null;
     this.decodedText = null;
@@ -841,6 +885,8 @@ export class MJInboxAttachmentPreviewModalController {
     this.pdfFitWidth = true;
     this.pdfMode = 'iframe';
     this.imageDataUrl = null;
+    this.mediaBlobUrl = null;
+    this.disposeMediaPlaybackRegistration();
     this.externalReferenceUrl = null;
     this.fallbackReason = null;
     this.previewConvertedFrom = null;
@@ -1071,6 +1117,12 @@ export class MJInboxAttachmentPreviewModalController {
       case 'image':
         body.appendChild(this.buildImagePreview(doc, item));
         break;
+      case 'video':
+        body.appendChild(this.buildVideoPreview(doc, item));
+        break;
+      case 'audio':
+        body.appendChild(this.buildAudioPreview(doc, item));
+        break;
       case 'pdf':
         body.appendChild(this.buildPdfPreview(doc, item));
         break;
@@ -1148,6 +1200,169 @@ export class MJInboxAttachmentPreviewModalController {
       this.Render();
     });
     stage.appendChild(img);
+    return stage;
+  }
+
+  private disposeMediaPlaybackRegistration(): void {
+    if (this.mediaPlaybackDisposer) {
+      this.mediaPlaybackDisposer();
+      this.mediaPlaybackDisposer = null;
+    }
+  }
+
+  /** Update the Preview Pane expand/collapse header button in place without recreating playing media elements. */
+  private syncExpandButtonInPlace(): void {
+    const hostEl = this.isPaneMode() ? this.paneEl : this.dialogEl;
+    if (!hostEl) return;
+    const expandBtn = hostEl.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-expand"]');
+    if (!expandBtn) return;
+    const doc = hostEl.ownerDocument;
+    const isExpanded = Boolean(this.options.IsExpandedWidth);
+    expandBtn.className = isExpanded
+      ? 'mj-inbox-btn-secondary mj-inbox-att-preview-expand-btn'
+      : 'mj-inbox-btn-subtle mj-inbox-att-preview-expand-btn';
+    expandBtn.setAttribute('aria-pressed', String(isExpanded));
+    expandBtn.setAttribute(
+      'aria-label',
+      isExpanded ? 'Collapse to side-by-side split view' : 'Expand preview to full width',
+    );
+    expandBtn.title = isExpanded
+      ? 'Back to split view (Esc)'
+      : 'Expand preview to full reading width';
+    ClearEl(expandBtn);
+    const expandIcon = CreateEl(
+      doc,
+      'i',
+      isExpanded
+        ? 'fa-solid fa-down-left-and-up-right-to-center'
+        : 'fa-solid fa-up-right-and-down-left-from-center',
+    );
+    expandIcon.setAttribute('aria-hidden', 'true');
+    expandBtn.append(
+      expandIcon,
+      doc.createTextNode(isExpanded ? 'Back to Split View' : 'Expand'),
+    );
+  }
+
+  private bindPreviewMediaCoordinator(mediaEl: HTMLMediaElement, key: string): void {
+    const coordinator = this.options.PlaybackCoordinator;
+    if (!coordinator) return;
+    this.disposeMediaPlaybackRegistration();
+    this.mediaPlaybackDisposer = coordinator.Register(key, () => {
+      if (!mediaEl.paused) {
+        try {
+          mediaEl.pause();
+        } catch {
+          // Ignore jsdom unimplemented pause errors.
+        }
+      }
+    });
+    this.contentListeners.Add(mediaEl, 'play', () => coordinator.NotifyPlay(key));
+    this.contentListeners.Add(mediaEl, 'pause', () => coordinator.NotifyPause(key));
+    this.contentListeners.Add(mediaEl, 'ended', () => coordinator.NotifyPause(key));
+  }
+
+  private handlePreviewMediaDecodeError(
+    doc: Document,
+    stage: HTMLElement,
+    item: InboxAttachmentPreviewItem,
+    coordKey: string,
+  ): void {
+    this.mediaDecodeFailed = true;
+    this.options.PlaybackCoordinator?.NotifyPause(coordKey);
+    this.disposeMediaPlaybackRegistration();
+    ClearEl(stage);
+    stage.appendChild(
+      this.buildUnsupportedCard(
+        doc,
+        item,
+        this.descriptor ?? ClassifyAttachmentForPreview(item.FileName, item.ContentType),
+      ),
+    );
+  }
+
+  private buildVideoPreview(doc: Document, item: InboxAttachmentPreviewItem): HTMLElement {
+    if (!this.mediaBlobUrl || this.mediaDecodeFailed) {
+      return this.buildUnsupportedCard(
+        doc,
+        item,
+        this.descriptor ?? ClassifyAttachmentForPreview(item.FileName, item.ContentType),
+      );
+    }
+    const stage = CreateEl(doc, 'div', 'mj-inbox-att-preview-video-stage');
+    const video = doc.createElement('video');
+    video.className = 'mj-inbox-att-preview-video';
+    video.dataset['testid'] = 'inbox-att-preview-video';
+    video.src = this.mediaBlobUrl;
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.setAttribute('playsinline', '');
+    video.setAttribute('aria-label', `Video preview: ${item.FileName}`);
+    const coordKey = `preview::${this.GetActiveAttachmentKey() ?? item.FileName}`;
+    this.bindPreviewMediaCoordinator(video, coordKey);
+    this.contentListeners.Add(video, 'error', () => {
+      this.handlePreviewMediaDecodeError(doc, stage, item, coordKey);
+    });
+    stage.appendChild(video);
+    return stage;
+  }
+
+  private buildAudioPreview(doc: Document, item: InboxAttachmentPreviewItem): HTMLElement {
+    if (!this.mediaBlobUrl || this.mediaDecodeFailed) {
+      return this.buildUnsupportedCard(
+        doc,
+        item,
+        this.descriptor ?? ClassifyAttachmentForPreview(item.FileName, item.ContentType),
+      );
+    }
+    const stage = CreateEl(doc, 'div', 'mj-inbox-att-preview-audio-stage');
+    const card = CreateEl(doc, 'div', 'mj-inbox-att-preview-audio-card');
+
+    const headerRow = CreateEl(doc, 'div', 'mj-inbox-att-preview-audio-head');
+    const iconWrap = CreateEl(doc, 'span', 'mj-inbox-att-preview-audio-icon');
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.appendChild(CreateEl(doc, 'i', 'fa-solid fa-music'));
+    const titleWrap = CreateEl(doc, 'div', 'mj-inbox-att-preview-audio-meta');
+    titleWrap.append(
+      CreateEl(doc, 'strong', 'mj-inbox-att-preview-audio-name', item.FileName),
+      CreateEl(
+        doc,
+        'span',
+        'mj-inbox-att-preview-audio-sub',
+        [this.descriptor?.NormalizedContentType, item.SizeBytes > 0 ? FormatAttachmentSize(item.SizeBytes) : null]
+          .filter(Boolean)
+          .join(' · '),
+      ),
+    );
+    headerRow.append(iconWrap, titleWrap);
+
+    const audio = doc.createElement('audio');
+    audio.className = 'mj-inbox-att-preview-audio';
+    audio.dataset['testid'] = 'inbox-att-preview-audio';
+    audio.src = this.mediaBlobUrl;
+    audio.controls = true;
+    audio.preload = 'metadata';
+    audio.setAttribute('aria-label', `Audio preview: ${item.FileName}`);
+    const coordKey = `preview::${this.GetActiveAttachmentKey() ?? item.FileName}`;
+    this.bindPreviewMediaCoordinator(audio, coordKey);
+    this.contentListeners.Add(audio, 'error', () => {
+      this.handlePreviewMediaDecodeError(doc, stage, item, coordKey);
+    });
+
+    let rate = DEFAULT_MEDIA_PLAYBACK_RATES[0] ?? 1;
+    const speedBar = CreateEl(doc, 'div', 'mj-inbox-att-preview-audio-speed-row');
+    speedBar.appendChild(CreateEl(doc, 'span', 'mj-inbox-att-preview-audio-speed-label', 'Playback speed'));
+    const speedBtn = CreateBtn(doc, 'mj-inbox-audio-speed-btn', `${rate}x`, 'inbox-att-preview-audio-speed');
+    this.contentListeners.Add(speedBtn, 'click', () => {
+      rate = NextMediaPlaybackRate(rate);
+      speedBtn.textContent = `${rate}x`;
+      audio.playbackRate = rate;
+    });
+    speedBar.appendChild(speedBtn);
+
+    card.append(headerRow, audio, speedBar);
+    stage.appendChild(card);
     return stage;
   }
 

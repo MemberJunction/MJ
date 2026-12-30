@@ -1,52 +1,68 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+    Pressable,
+    RefreshControl,
+    ScrollView,
+    Text,
+    TextInput,
+    View,
+} from 'react-native';
 import { router } from 'expo-router';
 import { UUIDsEqual } from '@memberjunction/global';
+import type {
+    CalendarConflictCheckResult,
+    CalendarEventModel,
+    CalendarRsvpAction,
+    CalendarSourceSummary,
+} from '@memberjunction/inbox-core/calendar';
+import { UseMobileCalendarStore } from '@/calendar/calendar-store';
+import { MobileCalendarScreen } from '@/calendar/MobileCalendarScreen';
 import { Icons } from '@/components/Icon';
 import type {
     LoadInboxMessagesResult,
     SendInboxReplyParams,
     SendInboxReplyResult,
 } from '@/data/services/unified-inbox';
-import {
-    MobileInboxStore,
-    UseMobileInboxStore,
-    type InboxTriageCommitHandler,
-} from '@/inbox/inbox-store';
-import {
-    MobileInboxThreadDetail,
-    ResolveInboxChannelAccent,
-    ResolveInboxPriorityColors,
-} from '@/inbox/MobileInboxThreadDetail';
+import { MobileInboxStore, UseMobileInboxStore, type MobileInboxStoreSnapshot } from '@/inbox/inbox-store';
 import {
     ApplyInboxTriageAction,
     CommitPendingInboxUndo,
     ComputeInboxFilterCounts,
     CreateInitialInboxState,
-    FilterInboxThreads,
+    FilterInboxThreadsWithQuery,
     GetUndoRemainingSeconds,
-    INBOX_CHANNEL_LABELS,
     MarkInboxThreadReadState,
     RollbackInboxTriageAction,
     SetInboxFilter,
     ShouldRenderInboxAiChrome,
+    ToggleInboxThreadStarred,
     UndoInboxAction,
-    type InboxDataSourceMode,
+    UpdateInboxEntityLinkStatus,
     type InboxFilter,
-    type InboxMessageItem,
+    type InboxLinkedEntity,
     type InboxThreadItem,
     type InboxTriageState,
 } from '@/inbox/inbox-triage-state';
+import { MobileConnectedRecordsSheet } from '@/inbox/MobileConnectedRecordsSheet';
+import { MobileInboxSwipeRow, type SwipeTrayMode } from '@/inbox/MobileInboxSwipeRow';
+import { MobileInboxThreadDetail } from '@/inbox/MobileInboxThreadDetail';
+import { MobileInboxTodayStrip } from '@/inbox/MobileInboxTodayStrip';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
-import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+import { CreateMobileInboxStyles } from '@/inbox/mobile-inbox-screen.styles';
+
+/** Callback invoked when a triage action commits after the 10-second Undo window. */
+export type InboxTriageCommitHandler = (
+    threadKey: string,
+    kind: 'archive' | 'snooze',
+) => Promise<void>;
 
 /** Props for {@link MobileInboxScreen}. */
 export interface MobileInboxScreenProps {
-    /** Optional deep-linked thread key (e.g. from `inbox/:threadKey`). */
+    /** Optional deep-linked thread key (`/inbox/:threadKey`). */
     readonly InitialThreadKey?: string | null;
-    /** Optional injected threads for testing. Production reads live data from {@link MobileInboxStore}. */
+    /** Optional injected threads for deterministic unit/component testing (bypasses live store). */
     readonly InitialThreads?: readonly InboxThreadItem[];
-    /** Optional triage commit handler used alongside injected `InitialThreads`. */
+    /** Optional commit callback used alongside injected `InitialThreads`. */
     readonly OnCommitTriage?: InboxTriageCommitHandler;
     /** Optional mark-read handler used alongside injected `InitialThreads`. */
     readonly OnMarkRead?: (threadKey: string, isRead: boolean) => Promise<void>;
@@ -55,18 +71,43 @@ export interface MobileInboxScreenProps {
     /** Optional reply sender override passed through to {@link MobileInboxThreadDetail}. */
     readonly OnSendReply?: (params: SendInboxReplyParams) => Promise<SendInboxReplyResult>;
     /** Optional injected per-thread messages for deterministic detail-view tests. */
-    readonly InitialMessagesByThread?: Readonly<Record<string, readonly InboxMessageItem[]>>;
+    readonly InitialMessagesByThread?: Readonly<Record<string, readonly import('@/inbox/inbox-triage-state').InboxMessageItem[]>>;
     /** Zero-Agent-Coupling opt-in flag (`false` by default -> 0px AI chrome). */
     readonly AiExtensionEnabled?: boolean;
     /** Optional navigation handler override (defaults to Expo Router). */
     readonly OnOpenEntityRecord?: (entityName: string, recordId: string) => void;
     /** Whether to render a compact top header (true on standalone route, false inside hosted AppShell). */
     readonly ShowHeader?: boolean;
+    /** Optional calendar events powering the Option A Today Strip & integrated Calendar view. */
+    readonly CalendarEvents?: readonly CalendarEventModel[];
+    /** Optional calendar sources powering the integrated Option A Calendar view. */
+    readonly CalendarSources?: readonly CalendarSourceSummary[];
+    /** Optional deterministic clock override for Today Strip & Calendar views. */
+    readonly CalendarFixedNow?: Date;
+    /** Optional initial search text. */
+    readonly InitialSearchQuery?: string;
+    /** Optional initial surface mode (`inbox` or `calendar`). */
+    readonly InitialActiveMode?: 'inbox' | 'calendar';
+    /** Optional row key to render with its Option A swipe tray revealed initially (for demos/tests). */
+    readonly InitialSwipeRowKey?: string | null;
+    /** Swipe tray side for `InitialSwipeRowKey`. */
+    readonly InitialSwipeRowMode?: SwipeTrayMode;
+    /** Optional handler overriding inline Calendar view switch. */
+    readonly OnOpenCalendar?: (dateKey?: string, eventID?: string) => void;
+    /** Optional Join Meeting handler for Today Strip & Calendar events. */
+    readonly OnJoinMeeting?: (url: string, event: CalendarEventModel) => void;
+    /** Optional RSVP handler for meeting invites embedded in threads. */
+    readonly OnRespondToInvite?: (threadKey: string, action: CalendarRsvpAction) => void;
+    /** Optional pre-computed conflict-check maps keyed by ThreadKey. */
+    readonly InviteConflictByThreadKey?: Readonly<Record<string, CalendarConflictCheckResult>>;
 }
 
 const FILTER_CHIPS: ReadonlyArray<{ readonly Key: InboxFilter; readonly Label: string }> = [
     { Key: 'all', Label: 'All' },
     { Key: 'unread', Label: 'Unread' },
+    { Key: 'outlook', Label: 'Outlook' },
+    { Key: 'teams', Label: 'Teams' },
+    { Key: 'slack', Label: 'Slack' },
     { Key: 'shared', Label: 'Shared' },
     { Key: 'external', Label: 'External' },
 ];
@@ -74,13 +115,12 @@ const FILTER_CHIPS: ReadonlyArray<{ readonly Key: InboxFilter; readonly Label: s
 const UNDO_TICK_INTERVAL_MS = 1000; // 1-second UI countdown tick for the 10-second Undo banner
 
 /**
- * Mobile Unified Inbox triage surface backed by `MJInboxMobilePlugin` and
- * {@link MobileInboxStore}.
+ * Option A Mobile Unified Inbox & Integrated Today Calendar triage surface backed by
+ * `MJInboxMobilePlugin`, {@link MobileInboxStore}, and shared L0 `@memberjunction/inbox-core/calendar`.
  *
- * Automatically uses `'MJ: Inbox Threads'` when Unified Inbox is installed on the connected
- * tenant, offers an `Inbox | Notifications` segmented toggle when both Unified Inbox and
- * `'MJ: User Notifications'` exist, and falls back gracefully to `'MJ: User Notifications'`
- * on tenants without Unified Inbox. Tapping a thread opens {@link MobileInboxThreadDetail}.
+ * Features native swipe trays (Read/Snooze right, Star/Archive left), 10s Undo banner,
+ * search + channel chips, collapsible Today/Up-Next calendar strip, pull-up Connected Records
+ * sheet, embedded meeting invite RSVP, and Zero-Agent-Coupling (0px AI chrome by default).
  */
 export function MobileInboxScreen({
     InitialThreadKey = null,
@@ -93,10 +133,22 @@ export function MobileInboxScreen({
     AiExtensionEnabled = false,
     OnOpenEntityRecord,
     ShowHeader = true,
+    CalendarEvents,
+    CalendarSources,
+    CalendarFixedNow,
+    InitialSearchQuery = '',
+    InitialActiveMode = 'inbox',
+    InitialSwipeRowKey = null,
+    InitialSwipeRowMode = 'closed',
+    OnOpenCalendar,
+    OnJoinMeeting,
+    OnRespondToInvite,
+    InviteConflictByThreadKey,
 }: MobileInboxScreenProps) {
     const { Colors } = UseTheme();
-    const styles = UseThemedStyles(createStyles);
+    const styles = UseThemedStyles(CreateMobileInboxStyles);
     const storeSnapshot = UseMobileInboxStore();
+    const calendarSnapshot = UseMobileCalendarStore();
     const isFixtureMode = InitialThreads !== undefined;
 
     const [fixtureState, setFixtureState] = useState<InboxTriageState>(() =>
@@ -107,6 +159,11 @@ export function MobileInboxScreen({
         }),
     );
     const [openThreadKey, setOpenThreadKey] = useState<string | null>(null);
+    const [searchQuery, setSearchQuery] = useState<string>(InitialSearchQuery);
+    const [activeMode, setActiveMode] = useState<'inbox' | 'calendar'>(InitialActiveMode);
+    const [calendarFocusEventID, setCalendarFocusEventID] = useState<string | null>(null);
+    const [sheetThreadKey, setSheetThreadKey] = useState<string | null>(null);
+    const [sheetInitialRecordID, setSheetInitialRecordID] = useState<string | null>(null);
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
     // Keep deep-linked selection synchronized and refresh/resolve absent warm deep-linked threads.
@@ -170,24 +227,40 @@ export function MobileInboxScreen({
 
     const filterCounts = useMemo(() => ComputeInboxFilterCounts(state.Threads), [state.Threads]);
     const visibleThreads = useMemo(
-        () => FilterInboxThreads(state.Threads, state.ActiveFilter),
-        [state.Threads, state.ActiveFilter],
+        () => FilterInboxThreadsWithQuery(state.Threads, state.ActiveFilter, searchQuery),
+        [state.Threads, state.ActiveFilter, searchQuery],
     );
     const activeOpenThread = useMemo(() => {
         if (!openThreadKey) return null;
         return state.Threads.find((t) => UUIDsEqual(t.ThreadKey, openThreadKey)) ?? null;
     }, [openThreadKey, state.Threads]);
+    const activeSheetThread = useMemo(() => {
+        if (!sheetThreadKey) return null;
+        return state.Threads.find((t) => UUIDsEqual(t.ThreadKey, sheetThreadKey)) ?? null;
+    }, [sheetThreadKey, state.Threads]);
+
+    const effectiveCalendarEvents: readonly CalendarEventModel[] = useMemo(() => {
+        if (CalendarEvents !== undefined) return CalendarEvents;
+        return calendarSnapshot.MyDayEvents.length > 0
+            ? calendarSnapshot.MyDayEvents
+            : calendarSnapshot.Events;
+    }, [CalendarEvents, calendarSnapshot.MyDayEvents, calendarSnapshot.Events]);
+
+    const hasCalendarCapability =
+        CalendarEvents !== undefined ||
+        (CalendarSources !== undefined && CalendarSources.length > 0) ||
+        calendarSnapshot.Available;
 
     const undoSeconds = GetUndoRemainingSeconds(state.PendingUndo, nowMs);
     const showAiChrome = ShouldRenderInboxAiChrome(state);
     const showSourceToggle =
         !isFixtureMode && storeSnapshot.HasUnifiedInbox && storeSnapshot.HasNotifications;
-    const activeSource: InboxDataSourceMode = isFixtureMode
+    const activeSource: MobileInboxStoreSnapshot['ActiveSource'] = isFixtureMode
         ? 'inbox'
         : storeSnapshot.ActiveSource;
 
     const handleSelectSource = useCallback(
-        (source: InboxDataSourceMode) => {
+        (source: MobileInboxStoreSnapshot['ActiveSource']) => {
             if (!isFixtureMode) {
                 setOpenThreadKey(null);
                 void MobileInboxStore.Instance.SetActiveSource(source);
@@ -235,6 +308,17 @@ export function MobileInboxScreen({
         [isFixtureMode, openThreadKey],
     );
 
+    const handleToggleStar = useCallback(
+        (threadKey: string) => {
+            if (isFixtureMode) {
+                setFixtureState((prev) => ToggleInboxThreadStarred(prev, threadKey));
+            } else {
+                void MobileInboxStore.Instance.ToggleThreadStarred(threadKey);
+            }
+        },
+        [isFixtureMode],
+    );
+
     const handleToggleRead = useCallback(
         (threadKey: string, nextIsRead: boolean) => {
             if (isFixtureMode) {
@@ -251,6 +335,32 @@ export function MobileInboxScreen({
             }
         },
         [isFixtureMode, OnMarkRead],
+    );
+
+    const handleConfirmLinkedEntity = useCallback(
+        (threadKey: string, link: InboxLinkedEntity) => {
+            if (isFixtureMode) {
+                setFixtureState((prev) =>
+                    UpdateInboxEntityLinkStatus(prev, threadKey, link.EntityName, link.RecordID, 'confirm'),
+                );
+            } else if (link.LinkID) {
+                void MobileInboxStore.Instance.SubmitEntityLinkFeedback(threadKey, link, 'confirm');
+            }
+        },
+        [isFixtureMode],
+    );
+
+    const handleDismissLinkedEntity = useCallback(
+        (threadKey: string, link: InboxLinkedEntity) => {
+            if (isFixtureMode) {
+                setFixtureState((prev) =>
+                    UpdateInboxEntityLinkStatus(prev, threadKey, link.EntityName, link.RecordID, 'dismiss'),
+                );
+            } else if (link.LinkID) {
+                void MobileInboxStore.Instance.SubmitEntityLinkFeedback(threadKey, link, 'dismiss');
+            }
+        },
+        [isFixtureMode],
     );
 
     const handleUndo = useCallback(() => {
@@ -287,11 +397,56 @@ export function MobileInboxScreen({
         [OnOpenEntityRecord],
     );
 
+    const handleOpenCalendarSurface = useCallback(
+        (dateKey?: string, eventID?: string) => {
+            if (OnOpenCalendar) {
+                OnOpenCalendar(dateKey, eventID);
+                return;
+            }
+            setCalendarFocusEventID(eventID ?? null);
+            setActiveMode('calendar');
+        },
+        [OnOpenCalendar],
+    );
+
     const handleDismissMissingNotice = useCallback(() => {
         if (!isFixtureMode) {
             MobileInboxStore.Instance.DismissMissingThreadNotice();
         }
     }, [isFixtureMode]);
+
+    if (activeMode === 'calendar' && hasCalendarCapability) {
+        return (
+            <View style={styles.container} testID="mobile-inbox-calendar-mode">
+                <View style={styles.modeSwitchBar}>
+                    <Pressable
+                        testID="inbox-mode-back-to-inbox"
+                        accessibilityRole="button"
+                        onPress={() => setActiveMode('inbox')}
+                        style={styles.modeBackBtn}
+                    >
+                        <Icons.ChevronLeft size={16} color={Colors.brand} />
+                        <Text style={styles.modeBackText}>Inbox ({filterCounts.unread})</Text>
+                    </Pressable>
+                    <Text style={styles.modeTitle}>Calendar</Text>
+                    <View style={styles.modeSpacer} />
+                </View>
+                <MobileCalendarScreen
+                    ShowHeader={false}
+                    InitialEventID={calendarFocusEventID}
+                    InitialSources={CalendarSources}
+                    InitialEvents={CalendarEvents}
+                    FixedNow={CalendarFixedNow}
+                    OnOpenThread={(threadId) => {
+                        setActiveMode('inbox');
+                        setOpenThreadKey(threadId);
+                    }}
+                    OnOpenRecord={handleOpenEntity}
+                    OnJoinMeeting={OnJoinMeeting}
+                />
+            </View>
+        );
+    }
 
     if (activeOpenThread) {
         return (
@@ -299,8 +454,15 @@ export function MobileInboxScreen({
                 Thread={activeOpenThread}
                 OnBack={() => setOpenThreadKey(null)}
                 OnToggleRead={handleToggleRead}
+                OnSnooze={handleSnooze}
+                OnToggleStar={handleToggleStar}
                 OnArchive={handleArchive}
                 OnOpenEntityRecord={handleOpenEntity}
+                OnConfirmLinkedEntity={handleConfirmLinkedEntity}
+                OnDismissLinkedEntity={handleDismissLinkedEntity}
+                OnRespondToInvite={OnRespondToInvite}
+                InviteConflictCheck={InviteConflictByThreadKey?.[activeOpenThread.ThreadKey] ?? null}
+                InviteCheckedSourceCount={CalendarSources?.length ?? 1}
                 InitialMessages={InitialMessagesByThread?.[activeOpenThread.ThreadKey]}
                 OnLoadMessages={OnLoadThreadMessages}
                 OnSendReply={OnSendReply}
@@ -334,6 +496,32 @@ export function MobileInboxScreen({
                         <Text style={styles.title}>{headerTitle}</Text>
                         <Text style={styles.subtitle}>{subtitleCopy}</Text>
                     </View>
+                    {hasCalendarCapability ? (
+                        <Pressable
+                            testID="inbox-header-calendar-btn"
+                            accessibilityRole="button"
+                            accessibilityLabel="Open Calendar"
+                            onPress={() => handleOpenCalendarSurface()}
+                            style={styles.calendarPillBtn}
+                        >
+                            <Icons.Calendar size={14} color={Colors.brand} />
+                            <Text style={styles.calendarPillBtnText}>Calendar</Text>
+                        </Pressable>
+                    ) : null}
+                </View>
+            ) : hasCalendarCapability ? (
+                <View style={styles.header}>
+                    <Text style={styles.subtitle}>{subtitleCopy}</Text>
+                    <Pressable
+                        testID="inbox-header-calendar-btn"
+                        accessibilityRole="button"
+                        accessibilityLabel="Open Calendar"
+                        onPress={() => handleOpenCalendarSurface()}
+                        style={styles.calendarPillBtn}
+                    >
+                        <Icons.Calendar size={14} color={Colors.brand} />
+                        <Text style={styles.calendarPillBtnText}>Calendar</Text>
+                    </Pressable>
                 </View>
             ) : null}
 
@@ -414,6 +602,38 @@ export function MobileInboxScreen({
                     </Pressable>
                 </View>
             ) : null}
+
+            {effectiveCalendarEvents.length > 0 ? (
+                <MobileInboxTodayStrip
+                    Events={effectiveCalendarEvents}
+                    FixedNow={CalendarFixedNow}
+                    OnOpenCalendar={handleOpenCalendarSurface}
+                    OnJoinMeeting={OnJoinMeeting}
+                />
+            ) : null}
+
+            <View style={styles.searchWrap}>
+                <Icons.Search size={14} color={Colors.ink3} />
+                <TextInput
+                    testID="inbox-search-input"
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    placeholder="Search threads, people, records…"
+                    placeholderTextColor={Colors.ink3}
+                    style={styles.searchInput}
+                />
+                {searchQuery.length > 0 ? (
+                    <Pressable
+                        testID="inbox-search-clear"
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear search"
+                        onPress={() => setSearchQuery('')}
+                        style={styles.searchClearBtn}
+                    >
+                        <Icons.X size={13} color={Colors.ink3} />
+                    </Pressable>
+                ) : null}
+            </View>
 
             <ScrollView
                 horizontal
@@ -500,11 +720,13 @@ export function MobileInboxScreen({
                             {!isFixtureMode && storeSnapshot.Loading ? 'Loading inbox…' : 'Nothing to triage'}
                         </Text>
                         <Text style={styles.emptySub}>
-                            {state.Threads.length === 0
-                                ? activeSource === 'inbox'
-                                    ? 'You have no open inbox threads right now.'
-                                    : 'You have no pending notifications right now.'
-                                : `No threads match the ${state.ActiveFilter} filter right now.`}
+                            {searchQuery.trim().length > 0
+                                ? `No threads match "${searchQuery.trim()}".`
+                                : state.Threads.length === 0
+                                  ? activeSource === 'inbox'
+                                      ? 'You have no open inbox threads right now.'
+                                      : 'You have no pending notifications right now.'
+                                  : `No threads match the ${state.ActiveFilter} filter right now.`}
                         </Text>
                     </View>
                 ) : (
@@ -513,142 +735,27 @@ export function MobileInboxScreen({
                             state.SelectedThreadKey &&
                                 UUIDsEqual(state.SelectedThreadKey, thread.ThreadKey),
                         );
-                        const badgeColor = ResolveInboxChannelAccent(thread.Channel, Colors);
-                        const priorityColors = thread.Priority
-                            ? ResolveInboxPriorityColors(thread.Priority, Colors)
-                            : null;
+                        const initialSwipe: SwipeTrayMode =
+                            InitialSwipeRowKey && UUIDsEqual(InitialSwipeRowKey, thread.ThreadKey)
+                                ? InitialSwipeRowMode
+                                : 'closed';
                         return (
-                            <View
+                            <MobileInboxSwipeRow
                                 key={thread.ThreadKey}
-                                testID={`inbox-thread-${thread.ThreadKey}`}
-                                style={[styles.threadCard, isSelected && styles.threadCardSelected]}
-                            >
-                                <Pressable
-                                    testID={`inbox-thread-open-${thread.ThreadKey}`}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={`Open ${thread.Subject}`}
-                                    onPress={() => setOpenThreadKey(thread.ThreadKey)}
-                                    style={styles.threadBodyPressable}
-                                >
-                                    <View style={styles.threadTop}>
-                                        <View style={styles.senderRow}>
-                                            {thread.IsUnread ? <View style={styles.unreadDot} /> : null}
-                                            <Text
-                                                style={[
-                                                    styles.senderName,
-                                                    thread.IsUnread && styles.senderNameUnread,
-                                                ]}
-                                                numberOfLines={1}
-                                            >
-                                                {thread.SenderName}
-                                            </Text>
-                                        </View>
-                                        <View style={styles.timeRow}>
-                                            <Text style={styles.timeText}>{thread.ReceivedLabel}</Text>
-                                            <Icons.ChevronRight size={13} color={Colors.ink3} />
-                                        </View>
-                                    </View>
-
-                                    <Text style={styles.subject} numberOfLines={1}>
-                                        {thread.Subject}
-                                    </Text>
-                                    <Text style={styles.preview} numberOfLines={2}>
-                                        {thread.Preview}
-                                    </Text>
-
-                                    <View style={styles.pillRow}>
-                                        <View style={[styles.channelPill, { borderColor: badgeColor }]}>
-                                            <Text style={[styles.channelPillText, { color: badgeColor }]}>
-                                                {INBOX_CHANNEL_LABELS[thread.Channel]}
-                                            </Text>
-                                        </View>
-                                        {thread.Priority && priorityColors ? (
-                                            <View
-                                                testID={`inbox-priority-${thread.ThreadKey}`}
-                                                style={[
-                                                    styles.priorityPill,
-                                                    { backgroundColor: priorityColors.Bg },
-                                                ]}
-                                            >
-                                                <Text
-                                                    style={[
-                                                        styles.priorityPillText,
-                                                        { color: priorityColors.Text },
-                                                    ]}
-                                                >
-                                                    {thread.Priority}
-                                                </Text>
-                                            </View>
-                                        ) : null}
-                                        {thread.IsShared ? (
-                                            <View style={styles.metaPill}>
-                                                <Text style={styles.metaPillText}>Shared</Text>
-                                            </View>
-                                        ) : null}
-                                        {thread.IsExternal ? (
-                                            <View style={styles.externalPill}>
-                                                <Text style={styles.externalPillText}>External</Text>
-                                            </View>
-                                        ) : null}
-                                        {thread.LinkedEntities.map((linked) => (
-                                            <Pressable
-                                                key={`${linked.EntityName}:${linked.RecordID}`}
-                                                accessibilityRole="button"
-                                                onPress={() =>
-                                                    handleOpenEntity(linked.EntityName, linked.RecordID)
-                                                }
-                                                style={styles.entityPill}
-                                            >
-                                                <Icons.Database size={11} color={Colors.brand} />
-                                                <Text style={styles.entityPillText} numberOfLines={1}>
-                                                    {linked.Label}
-                                                </Text>
-                                            </Pressable>
-                                        ))}
-                                    </View>
-                                </Pressable>
-
-                                <View style={styles.triageBar}>
-                                    <Pressable
-                                        testID={`inbox-mark-read-${thread.ThreadKey}`}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={
-                                            thread.IsUnread
-                                                ? `Mark ${thread.Subject} read`
-                                                : `Mark ${thread.Subject} unread`
-                                        }
-                                        onPress={() =>
-                                            handleToggleRead(thread.ThreadKey, thread.IsUnread)
-                                        }
-                                        style={styles.triageBtn}
-                                    >
-                                        <Icons.Check size={14} color={Colors.ink2} />
-                                        <Text style={styles.triageBtnText}>
-                                            {thread.IsUnread ? 'Read' : 'Unread'}
-                                        </Text>
-                                    </Pressable>
-                                    <Pressable
-                                        testID={`inbox-archive-${thread.ThreadKey}`}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={`Archive ${thread.Subject}`}
-                                        onPress={() => handleArchive(thread.ThreadKey)}
-                                        style={styles.triageBtn}
-                                    >
-                                        <Icons.Archive size={14} color={Colors.ink2} />
-                                        <Text style={styles.triageBtnText}>Archive</Text>
-                                    </Pressable>
-                                    <Pressable
-                                        testID={`inbox-snooze-${thread.ThreadKey}`}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={`Snooze ${thread.Subject}`}
-                                        onPress={() => handleSnooze(thread.ThreadKey)}
-                                        style={styles.triageBtn}
-                                    >
-                                        <Icons.Clock size={14} color={Colors.ink2} />
-                                        <Text style={styles.triageBtnText}>Snooze</Text>
-                                    </Pressable>
-                                </View>
-                            </View>
+                                Thread={thread}
+                                IsSelected={isSelected}
+                                InitialSwipeMode={initialSwipe}
+                                OnOpenThread={setOpenThreadKey}
+                                OnToggleRead={handleToggleRead}
+                                OnSnooze={handleSnooze}
+                                OnToggleStar={handleToggleStar}
+                                OnArchive={handleArchive}
+                                OnOpenConnectedSheet={(t, link) => {
+                                    setSheetThreadKey(t.ThreadKey);
+                                    setSheetInitialRecordID(link?.RecordID ?? t.LinkedEntities[0]?.RecordID ?? null);
+                                }}
+                                OnOpenEntityRecord={handleOpenEntity}
+                            />
                         );
                     })
                 )}
@@ -670,245 +777,36 @@ export function MobileInboxScreen({
                     </Pressable>
                 </View>
             ) : null}
+
+            <MobileConnectedRecordsSheet
+                Visible={Boolean(activeSheetThread)}
+                Links={activeSheetThread?.LinkedEntities ?? []}
+                InitialSelectedRecordID={sheetInitialRecordID}
+                OnClose={() => setSheetThreadKey(null)}
+                OnConfirmLink={
+                    isFixtureMode || activeSheetThread?.LinkedEntities.some((l) => Boolean(l.LinkID))
+                        ? (link) => {
+                              if (activeSheetThread) {
+                                  handleConfirmLinkedEntity(activeSheetThread.ThreadKey, link);
+                              }
+                          }
+                        : undefined
+                }
+                OnDismissLink={
+                    isFixtureMode || activeSheetThread?.LinkedEntities.some((l) => Boolean(l.LinkID))
+                        ? (link) => {
+                              if (activeSheetThread) {
+                                  handleDismissLinkedEntity(activeSheetThread.ThreadKey, link);
+                              }
+                          }
+                        : undefined
+                }
+                OnOpenRecord={(entityName, recordID) => {
+                    setSheetThreadKey(null);
+                    handleOpenEntity(entityName, recordID);
+                }}
+            />
         </View>
     );
 }
 
-const createStyles = (Colors: MobileColorPalette) =>
-    StyleSheet.create({
-        container: { flex: 1, backgroundColor: Colors.bg },
-        header: {
-            paddingHorizontal: Spacing.lg,
-            paddingTop: Spacing.md,
-            paddingBottom: Spacing.xs,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-        },
-        title: { fontSize: 28, fontWeight: Type.bold, color: Colors.ink, letterSpacing: -0.5 },
-        subtitle: { fontSize: 13, color: Colors.ink3, marginTop: 2 },
-        segmentedWrap: {
-            flexDirection: 'row',
-            marginHorizontal: Spacing.lg,
-            marginTop: Spacing.sm,
-            padding: 3,
-            borderRadius: Radius.lg,
-            backgroundColor: Colors.surface2,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: Colors.line2,
-            gap: 4,
-        },
-        segmentedBtn: {
-            flex: 1,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            paddingVertical: 8,
-            paddingHorizontal: 10,
-            borderRadius: Radius.md,
-        },
-        segmentedBtnActive: {
-            backgroundColor: Colors.surface,
-            ...Shadow.card,
-        },
-        segmentedLabel: { fontSize: 13, fontWeight: Type.medium, color: Colors.ink3 },
-        segmentedLabelActive: { fontWeight: Type.semibold, color: Colors.ink },
-        segmentedBadge: {
-            minWidth: 20,
-            paddingHorizontal: 6,
-            paddingVertical: 1.5,
-            borderRadius: Radius.pill,
-            backgroundColor: Colors.surface,
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-        },
-        segmentedBadgeActive: { backgroundColor: Colors.brandSoft },
-        segmentedBadgeText: { fontSize: 11, fontWeight: Type.bold, color: Colors.ink3 },
-        segmentedBadgeTextActive: { color: Colors.brand },
-        filterRail: { flexGrow: 0, flexShrink: 0, marginTop: Spacing.sm },
-        filterContent: { paddingHorizontal: Spacing.lg, paddingBottom: Spacing.sm, gap: Spacing.xs },
-        filterChip: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            paddingHorizontal: 12,
-            paddingVertical: 7,
-            borderRadius: Radius.pill,
-            backgroundColor: Colors.surface,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: Colors.line2,
-            flexShrink: 0,
-        },
-        filterChipActive: { backgroundColor: Colors.ink, borderColor: Colors.ink },
-        filterLabel: { fontSize: 13, fontWeight: Type.semibold, color: Colors.ink2 },
-        filterLabelActive: { color: Colors.inverse },
-        filterCount: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.ink3 },
-        filterCountActive: { color: Colors.inverse },
-        aiSlot: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            marginHorizontal: Spacing.lg,
-            marginBottom: Spacing.xs,
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            borderRadius: Radius.md,
-            backgroundColor: Colors.brandSoft,
-        },
-        aiSlotText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.brand },
-        errorBanner: {
-            marginHorizontal: Spacing.lg,
-            marginBottom: Spacing.xs,
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            borderRadius: Radius.md,
-            backgroundColor: Colors.dangerSoft,
-        },
-        errorBannerText: { fontSize: 12.5, color: Colors.danger, fontWeight: Type.medium },
-        missingNoticeBanner: {
-            marginHorizontal: Spacing.lg,
-            marginBottom: Spacing.xs,
-            paddingHorizontal: 12,
-            paddingVertical: 9,
-            borderRadius: Radius.md,
-            backgroundColor: Colors.warnSoft,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: Colors.line2,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-        },
-        missingNoticeText: { flex: 1, fontSize: 12.5, color: Colors.ink2, fontWeight: Type.medium },
-        missingNoticeDismiss: {
-            paddingHorizontal: 8,
-            paddingVertical: 4,
-            borderRadius: Radius.sm,
-            backgroundColor: Colors.surface,
-        },
-        missingNoticeDismissText: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.ink2 },
-        list: {
-            paddingHorizontal: Spacing.lg,
-            paddingTop: Spacing.xs,
-            paddingBottom: 96,
-            gap: Spacing.sm,
-        },
-        threadCard: {
-            backgroundColor: Colors.surface,
-            borderRadius: Radius.lg,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: Colors.line2,
-            padding: 14,
-            gap: 6,
-            ...Shadow.card,
-        },
-        threadCardSelected: { borderColor: Colors.brand, borderWidth: 1.5 },
-        threadBodyPressable: { gap: 6 },
-        threadTop: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-        },
-        senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
-        unreadDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.brand, flexShrink: 0 },
-        senderName: { fontSize: 13, fontWeight: Type.medium, color: Colors.ink2, flex: 1 },
-        senderNameUnread: { fontWeight: Type.bold, color: Colors.ink },
-        timeRow: { flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 },
-        timeText: { fontSize: 11.5, color: Colors.ink3 },
-        subject: { fontSize: 15, fontWeight: Type.bold, color: Colors.ink, letterSpacing: -0.2 },
-        preview: { fontSize: 13, color: Colors.ink3, lineHeight: 18 },
-        pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2, alignItems: 'center' },
-        channelPill: {
-            paddingHorizontal: 9,
-            paddingVertical: 3.5,
-            borderRadius: Radius.pill,
-            borderWidth: 1,
-            backgroundColor: Colors.surface2,
-            flexShrink: 0,
-        },
-        channelPillText: { fontSize: 11, fontWeight: Type.bold },
-        priorityPill: {
-            paddingHorizontal: 9,
-            paddingVertical: 3.5,
-            borderRadius: Radius.pill,
-            flexShrink: 0,
-        },
-        priorityPillText: { fontSize: 11, fontWeight: Type.bold },
-        metaPill: {
-            paddingHorizontal: 9,
-            paddingVertical: 3.5,
-            borderRadius: Radius.pill,
-            backgroundColor: Colors.surface2,
-            flexShrink: 0,
-        },
-        metaPillText: { fontSize: 11, fontWeight: Type.medium, color: Colors.ink3 },
-        externalPill: {
-            paddingHorizontal: 9,
-            paddingVertical: 3.5,
-            borderRadius: Radius.pill,
-            backgroundColor: Colors.warnSoft,
-            flexShrink: 0,
-        },
-        externalPillText: { fontSize: 11, fontWeight: Type.semibold, color: Colors.warn },
-        entityPill: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 4,
-            paddingHorizontal: 9,
-            paddingVertical: 3.5,
-            borderRadius: Radius.pill,
-            backgroundColor: Colors.brandSoft,
-            maxWidth: 210,
-            flexShrink: 0,
-        },
-        entityPillText: { fontSize: 11, fontWeight: Type.semibold, color: Colors.brand },
-        triageBar: {
-            flexDirection: 'row',
-            flexWrap: 'wrap',
-            gap: 8,
-            marginTop: 6,
-            paddingTop: 8,
-            borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: Colors.line2,
-        },
-        triageBtn: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 5,
-            paddingHorizontal: 11,
-            paddingVertical: 6,
-            borderRadius: Radius.md,
-            backgroundColor: Colors.surface2,
-            flexShrink: 0,
-        },
-        triageBtnText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.ink2 },
-        empty: { alignItems: 'center', paddingTop: 56, gap: 6, paddingHorizontal: Spacing.lg },
-        emptyTitle: { fontSize: 16, fontWeight: Type.semibold, color: Colors.ink },
-        emptySub: { fontSize: 13, color: Colors.ink3, textAlign: 'center' },
-        undoBanner: {
-            position: 'absolute',
-            left: Spacing.lg,
-            right: Spacing.lg,
-            bottom: Spacing.lg,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            paddingHorizontal: 14,
-            paddingVertical: 12,
-            borderRadius: Radius.lg,
-            backgroundColor: Colors.ink,
-            ...Shadow.cardLarge,
-        },
-        undoCopy: { flex: 1, fontSize: 13, fontWeight: Type.medium, color: Colors.inverse },
-        undoBtn: {
-            paddingHorizontal: 12,
-            paddingVertical: 6,
-            borderRadius: Radius.md,
-            backgroundColor: Colors.brand,
-        },
-        undoBtnText: { fontSize: 12.5, fontWeight: Type.bold, color: Colors.inverse },
-    });

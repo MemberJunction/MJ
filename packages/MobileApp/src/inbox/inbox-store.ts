@@ -34,6 +34,10 @@ import {
     MarkUnifiedInboxThreadReadInMJ,
 } from '@/data/services/unified-inbox';
 import {
+    SetUnifiedInboxThreadStarredInMJ,
+    SubmitUnifiedInboxLinkFeedbackInMJ,
+} from '@/data/services/mobile-inbox-context';
+import {
     ApplyInboxTriageAction,
     CommitPendingInboxUndo,
     ComputeInboxUnreadCount,
@@ -43,6 +47,9 @@ import {
     MarkInboxThreadReadState,
     RollbackInboxTriageAction,
     SetInboxFilter,
+    ToggleInboxThreadStarred,
+    UpdateInboxEntityLinkStatus,
+    type InboxLinkedEntity,
     UndoInboxAction,
     type InboxDataSourceMode,
     type InboxFilter,
@@ -373,6 +380,105 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
      * Marks a thread read or unread optimistically, synchronizing unread badge counts
      * immediately and persisting to MJ (rolling back cleanly on error).
      */
+
+    /** Optimistically toggles thread star and persists via `Inbox.SetStarred`, rolling back on failure. */
+    public async ToggleThreadStarred(
+        threadKey: string,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<boolean> {
+        const cleanKey = threadKey.trim();
+        if (!cleanKey) return false;
+        const target = findThreadByKey(this.snapshot.State.Threads, cleanKey);
+        const source = resolveThreadSource(target, this.snapshot.ActiveSource);
+        if (source !== 'inbox') return false;
+        const nextIsStarred = !(target?.IsStarred ?? false);
+
+        const nextState = ToggleInboxThreadStarred(this.snapshot.State, cleanKey);
+        if (nextState !== this.snapshot.State) {
+            this.syncActiveCacheAndPublish({ ...this.snapshot, State: nextState });
+        }
+
+        const gen = this.storeGen;
+        try {
+            await SetUnifiedInboxThreadStarredInMJ(cleanKey, nextIsStarred, provider, contextUser);
+            return true;
+        } catch (err) {
+            if (this.storeGen === gen) {
+                const message =
+                    err instanceof Error && err.message.trim()
+                        ? err.message.trim()
+                        : 'Could not update starred status.';
+                const rolledBack = ToggleInboxThreadStarred(this.snapshot.State, cleanKey);
+                this.syncActiveCacheAndPublish({
+                    ...this.snapshot,
+                    State: { ...rolledBack, LastError: message },
+                });
+            }
+            return false;
+        }
+    }
+
+    /** Persists Confirm/Dismiss feedback on an `MJ: Inbox Entity Links` row via `Inbox.SubmitLinkFeedback`. */
+    public async SubmitEntityLinkFeedback(
+        threadKey: string,
+        link: InboxLinkedEntity,
+        action: 'confirm' | 'dismiss',
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<boolean> {
+        const cleanKey = threadKey.trim();
+        if (!cleanKey || !link.LinkID) return false;
+        const targetThread = findThreadByKey(this.snapshot.State.Threads, cleanKey);
+        const prevLink = targetThread?.LinkedEntities.find(
+            (l) => l.EntityName === link.EntityName && l.RecordID === link.RecordID,
+        );
+        const prevConfirmed = prevLink?.Confirmed;
+        const prevDismissed = prevLink?.Dismissed;
+
+        const optimistic = UpdateInboxEntityLinkStatus(
+            this.snapshot.State,
+            cleanKey,
+            link.EntityName,
+            link.RecordID,
+            action,
+        );
+        if (optimistic !== this.snapshot.State) {
+            this.syncActiveCacheAndPublish({ ...this.snapshot, State: optimistic });
+        }
+
+        const gen = this.storeGen;
+        try {
+            await SubmitUnifiedInboxLinkFeedbackInMJ(link.LinkID, action, provider, contextUser);
+            return true;
+        } catch (err) {
+            if (this.storeGen === gen) {
+                const message =
+                    err instanceof Error && err.message.trim()
+                        ? err.message.trim()
+                        : 'Could not save connected record feedback.';
+                // Reconcile ONLY the single affected link against CURRENT state so concurrent archive/PendingUndo/star changes are preserved!
+                const current = this.snapshot.State;
+                const patchedThreads = current.Threads.map((t) => {
+                    if (!UUIDsEqual(t.ThreadKey, cleanKey)) return t;
+                    return {
+                        ...t,
+                        LinkedEntities: t.LinkedEntities.map((l) =>
+                            l.EntityName === link.EntityName && l.RecordID === link.RecordID
+                                ? { ...l, Confirmed: prevConfirmed, Dismissed: prevDismissed }
+                                : l,
+                        ),
+                    };
+                });
+                this.syncActiveCacheAndPublish({
+                    ...this.snapshot,
+                    State: { ...current, Threads: patchedThreads, LastError: message },
+                });
+            }
+            return false;
+        }
+    }
+
     public async MarkThreadRead(
         threadKey: string,
         isRead: boolean,

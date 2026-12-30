@@ -183,7 +183,8 @@
     "@memberjunction/work-queue-engine": "6.3.0-edge.7",
     "@memberjunction/work-queue-samples": "6.3.0-edge.7",
     "@memberjunction/work-queue-server": "6.3.0-edge.7",
-    "cosmiconfig": "^9.0.0"
+    "cosmiconfig": "^9.0.0",
+    "@memberjunction/record-digests-engine": "6.3.0-edge.7"
   },
   "devDependencies": {
     "@memberjunction/global": "6.3.0-edge.7",
