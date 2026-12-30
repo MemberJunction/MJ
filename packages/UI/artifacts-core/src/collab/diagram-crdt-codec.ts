@@ -865,6 +865,9 @@ export function ReconstructDiagramJsonFromCrdt(doc: Y.Doc): string | null {
 function validateCardRef(card: DiagramCard, path: string): string | null {
     if (card.Kind === 'EntityView') return card.ViewID.trim() && card.EntityName.trim() ? null : `${path}: EntityView requires ViewID and EntityName.`;
     if (card.Kind === 'Artifact') return card.ArtifactID.trim() ? null : `${path}: Artifact card requires ArtifactID.`;
+    if (card.Kind === 'LiveEntityRecord') {
+        return card.EntityName.trim() && card.RecordID.trim() ? null : `${path}: LiveEntityRecord requires EntityName and RecordID.`;
+    }
     if (card.Kind === 'SavedQuery') {
         if (!card.QueryID.trim()) return `${path}: SavedQuery requires QueryID.`;
         for (const [k, v] of Object.entries(card.Parameters ?? {})) {

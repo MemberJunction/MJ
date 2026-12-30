@@ -112,6 +112,7 @@ export function ClassifyProtectedArtifactLeaf(params: {
 function validateCardReference(card: DiagramCard, path: string): string | null {
     if (card.Kind === 'EntityView') return card.ViewID.trim() && card.EntityName.trim() ? null : `${path}: EntityView card requires ViewID and EntityName.`;
     if (card.Kind === 'Artifact') return card.ArtifactID.trim() ? null : `${path}: Artifact card requires ArtifactID.`;
+    if (card.Kind === 'LiveEntityRecord') return card.EntityName.trim() && card.RecordID.trim() ? null : `${path}: LiveEntityRecord card requires EntityName and RecordID.`;
     if (card.Kind === 'SavedQuery') {
         if (!card.QueryID.trim()) return `${path}: SavedQuery card requires QueryID.`;
         for (const [k, v] of Object.entries(card.Parameters ?? {})) {
