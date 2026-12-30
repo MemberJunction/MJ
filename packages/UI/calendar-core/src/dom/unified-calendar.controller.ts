@@ -52,13 +52,13 @@ import {
   AddCalendarDays,
   ComputeCurrentTimePercent,
   ComputeWorkweekDateKeys,
-  DEFAULT_AGENDA_DAYS,
   DEFAULT_CALENDAR_GRID_END_HOUR,
   DEFAULT_CALENDAR_GRID_START_HOUR,
   FormatCalendarDateKey,
   ParseCalendarDateKey,
 } from '../engines/calendar-layout.engine.js';
 import { CalendarPlacementEngine } from '../engines/calendar-placement.engine.js';
+import { ComputeCalendarVisibleWindow } from '../engines/calendar-window-cache.engine.js';
 import { MJCalendarEventModalController } from './calendar-event-modal.controller.js';
 import {
   RenderDataCalendarBody,
@@ -107,6 +107,8 @@ export interface UnifiedCalendarCallbacks {
   OnBeforeModeChange?: (from: CalendarMode, to: CalendarMode) => boolean;
   OnViewModeChanged?: (mode: CalendarMode) => void;
   OnDateRangeChanged?: (windowStartIso: string, windowEndIso: string, anchorDateKey: string) => void;
+  /** Opt-in: renders a Refresh button in the toolbar and invokes this callback on click. */
+  OnRefresh?: () => void;
 
   // Data-Viewing record callbacks
   OnBeforeRecordSelect?: (eventKey: string, item: CalendarItem) => boolean;
@@ -406,6 +408,14 @@ export class MJUnifiedCalendarController {
       DefaultDateKey: defaultDateKey ?? FormatCalendarDateKey(this.anchorDate),
       DefaultStartHour: defaultStartHour,
     });
+  }
+
+  /** Immediately close any open event/reschedule modal and invalidate in-flight modal submissions. */
+  public CloseEventModal(): void {
+    if (this.isDestroyed) return;
+    this.modalSessionGen++;
+    this.eventModalCtrl.Close();
+    this.closeEditDialog(false);
   }
 
   /** Programmatically select a Data-Viewing record key; honors `OnBeforeRecordSelect`. */
@@ -1053,44 +1063,10 @@ export class MJUnifiedCalendarController {
 
   private computeVisibleDateWindow(): { StartIso: string; EndIso: string; AnchorDateKey: string } {
     const anchorKey = FormatCalendarDateKey(this.anchorDate);
-    if (this.mode === 'month') {
-      const weeks = CalendarPlacementEngine.GetMonthWeeks(this.anchorDate);
-      const firstDay = weeks[0]?.[0] ?? StartOfDay(this.anchorDate);
-      const lastWeek = weeks[weeks.length - 1];
-      const lastDay = lastWeek?.[lastWeek.length - 1] ?? firstDay;
-      const endExclusive = AddDays(lastDay, 1);
-      return {
-        StartIso: StartOfDay(firstDay).toISOString(),
-        EndIso: StartOfDay(endExclusive).toISOString(),
-        AnchorDateKey: anchorKey,
-      };
-    }
-    if (this.mode === 'week') {
-      const workweek = ComputeWorkweekDateKeys(anchorKey);
-      const monKey = workweek[0] ?? anchorKey;
-      const start = ParseCalendarDateKey(monKey);
-      const endExclusive = AddDays(start, WORKWEEK_STEP_DAYS);
-      return {
-        StartIso: StartOfDay(start).toISOString(),
-        EndIso: StartOfDay(endExclusive).toISOString(),
-        AnchorDateKey: anchorKey,
-      };
-    }
-    if (this.mode === 'day') {
-      const start = StartOfDay(this.anchorDate);
-      const endExclusive = AddDays(start, 1);
-      return {
-        StartIso: start.toISOString(),
-        EndIso: endExclusive.toISOString(),
-        AnchorDateKey: anchorKey,
-      };
-    }
-    // Agenda
-    const start = StartOfDay(this.anchorDate);
-    const endExclusive = AddDays(start, DEFAULT_AGENDA_DAYS);
+    const win = ComputeCalendarVisibleWindow(this.mode, this.anchorDate);
     return {
-      StartIso: start.toISOString(),
-      EndIso: endExclusive.toISOString(),
+      StartIso: win.StartIso,
+      EndIso: win.EndIso,
       AnchorDateKey: anchorKey,
     };
   }
@@ -1747,6 +1723,13 @@ export class MJUnifiedCalendarController {
     this.listeners.Add(todayBtn, 'click', () => this.Today());
     this.listeners.Add(nextBtn, 'click', () => this.Next());
     navGroup.append(prevBtn, todayBtn, nextBtn);
+    if (this.callbacks.OnRefresh) {
+      const refreshBtn = CreateBtn(doc, 'mj-cal-btn', '↻', 'cal-nav-refresh');
+      refreshBtn.setAttribute('aria-label', 'Refresh calendar');
+      refreshBtn.title = 'Refresh calendar';
+      this.listeners.Add(refreshBtn, 'click', () => this.callbacks.OnRefresh?.());
+      navGroup.appendChild(refreshBtn);
+    }
     left.appendChild(navGroup);
 
     const heading = CreateEl(doc, 'h2', 'mj-cal-title mj-cal-range-title', this.formatToolbarRangeLabel(anchorKey));
