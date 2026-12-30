@@ -125,6 +125,10 @@ function resolveSafeFixtureFileInsideDir(configuredDir: string, candidateName: s
 
 /**
  * Return accurate per-source {@link InboxChannelCapabilities} for Email, Calendar, Slack, or Teams.
+ * Uses `CachePolicy: 'EncryptedBodyCache'` with a 90-day retention window (`MaxCacheDays: 90`) to
+ * match the seeded first-party cached channels (OutlookGraph, GmailOAuth, TeamsDelegatedChat, Slack,
+ * SharedMailbox) so local/fixture runs exercise the exact same cached-body lifecycle while still
+ * allowing per-channel `CapabilitiesJSON` overrides to tighten to `'NoCache'`.
  */
 export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceKind): InboxChannelCapabilities {
   switch (source) {
@@ -148,8 +152,8 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsSharedMailbox: true,
         EditableMessages: true,
         PushTransport: 'Native',
-        CachePolicy: 'NoCache',
-        MaxCacheDays: 0,
+        CachePolicy: 'EncryptedBodyCache',
+        MaxCacheDays: 90,
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
@@ -175,8 +179,8 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsSharedMailbox: false,
         EditableMessages: true,
         PushTransport: 'Native',
-        CachePolicy: 'NoCache',
-        MaxCacheDays: 0,
+        CachePolicy: 'EncryptedBodyCache',
+        MaxCacheDays: 90,
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
@@ -202,8 +206,8 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsSharedMailbox: true,
         EditableMessages: true,
         PushTransport: 'Native',
-        CachePolicy: 'NoCache',
-        MaxCacheDays: 0,
+        CachePolicy: 'EncryptedBodyCache',
+        MaxCacheDays: 90,
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
@@ -232,8 +236,8 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsSharedMailbox: true,
         EditableMessages: true,
         PushTransport: 'Native',
-        CachePolicy: 'NoCache',
-        MaxCacheDays: 0,
+        CachePolicy: 'EncryptedBodyCache',
+        MaxCacheDays: 90,
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,

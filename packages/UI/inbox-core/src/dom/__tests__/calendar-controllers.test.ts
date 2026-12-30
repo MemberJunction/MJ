@@ -687,4 +687,219 @@ describe('L1 Calendar DOM Controllers', () => {
     ws.Destroy();
     host.remove();
   });
+
+  it('Smoke Fix #1: displays skeleton & "Loading calendar..." overlay while fetching and clears cleanly when loaded', async () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const ctrl = new MJInboxCalendarWorkspaceController({
+      Sources: [],
+      Events: [],
+      IsLoading: true,
+      ViewMode: 'week',
+      AnchorDateKey: '2026-10-15',
+      Now: new Date(2026, 9, 15, 12, 0, 0, 0),
+    });
+    ctrl.Mount(host);
+
+    // Loading overlay, spinner pill, grid skeleton, and sidebar source skeletons are immediately rendered
+    expect(host.querySelector('[data-testid="cal-loading-overlay"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="cal-loading-indicator"]')?.textContent).toContain('Loading calendar...');
+    expect(host.querySelectorAll('.mj-cal-skeleton-block').length).toBeGreaterThan(0);
+    expect(host.querySelectorAll('.mj-cal-source-skeleton').length).toBeGreaterThan(0);
+    expect(host.querySelector('.mj-cal-stage-wrap')?.getAttribute('aria-busy')).toBe('true');
+
+    // Loading clears when data arrives
+    ctrl.Update({ Sources: sources, Events: events, IsLoading: false });
+    expect(host.querySelector('[data-testid="cal-loading-overlay"]')).toBeNull();
+    expect(host.querySelector('.mj-cal-stage-wrap')?.getAttribute('aria-busy')).toBeNull();
+    expect(host.querySelectorAll('.mj-cal-source-skeleton')).toHaveLength(0);
+
+    // Also verifies Agenda view renders agenda skeleton cards while loading
+    ctrl.Update({ ViewMode: 'agenda', IsLoading: true });
+    expect(host.querySelectorAll('.mj-cal-skeleton-agenda-card').length).toBeGreaterThan(0);
+
+    ctrl.Destroy();
+    host.remove();
+  });
+
+  it('Smoke Fix #2: auto-focuses Title on open, hides Calendar dropdown for 1 writable calendar, and shows spinner + "Saving event..." in flight', async () => {
+    const allSources = CreateIcfCalendarFixtureSources();
+    const singleWritableSource = [allSources[0]!];
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    let resolveSubmit!: (res: { Success: boolean; ErrorMessage?: string }) => void;
+    const submittedDrafts: Array<Record<string, unknown>> = [];
+    const modal = new MJInboxCalendarEventModalController({
+      OnSubmit: (draft) => {
+        submittedDrafts.push(draft as unknown as Record<string, unknown>);
+        return new Promise((resolve) => {
+          resolveSubmit = resolve;
+        });
+      },
+    });
+    modal.Mount(host);
+
+    // 1. Single writable calendar: hides Calendar dropdown and auto-focuses Title immediately
+    modal.Open({
+      Sources: singleWritableSource,
+      ExistingEvents: events,
+      DefaultDateKey: '2026-10-15',
+      DefaultStartHour: 10,
+    });
+    expect(host.querySelector('[data-testid="calendar-modal-source-select"]')).toBeNull();
+    const titleInput = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    expect(document.activeElement).toBe(titleInput);
+
+    // 2. While submit is in flight: explicit spinner + "Saving event..." inside submit button & dialog busy
+    titleInput.value = 'ICF Cold-Chain Sync';
+    titleInput.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!.click();
+
+    const submitBtnWhileSaving = host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!;
+    expect(submitBtnWhileSaving.disabled).toBe(true);
+    expect(submitBtnWhileSaving.getAttribute('aria-busy')).toBe('true');
+    expect(submitBtnWhileSaving.textContent).toContain('Saving event...');
+    expect(host.querySelector('[data-testid="calendar-modal-saving-spinner"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="calendar-modal-saving-status"]')?.textContent).toContain('Saving event...');
+    expect(submittedDrafts).toHaveLength(1);
+    expect(submittedDrafts[0]?.['SourceID']).toBe(singleWritableSource[0]!.SourceID);
+
+    resolveSubmit({ Success: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(host.querySelector('[data-testid="calendar-event-modal"]')).toBeNull();
+
+    // 3. Multiple writable calendars: Calendar dropdown IS visible
+    modal.Open({
+      Sources: allSources,
+      ExistingEvents: events,
+      DefaultDateKey: '2026-10-15',
+      DefaultStartHour: 10,
+    });
+    expect(host.querySelector('[data-testid="calendar-modal-source-select"]')).not.toBeNull();
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="calendar-modal-subject-input"]'));
+
+    // Astra M9 & M10 regression: while submitting, entire fieldset is disabled & backdrop/close clicks cannot dismiss modal
+    const titleMulti = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    titleMulti.value = 'Locked While Saving';
+    titleMulti.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!.click();
+    const fieldset = host.querySelector<HTMLFieldSetElement>('fieldset.mj-cal-modal-fieldset');
+    expect(fieldset?.disabled).toBe(true);
+    const closeBtn = host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-close-btn"]')!;
+    expect(closeBtn.disabled).toBe(true);
+    closeBtn.click();
+    host.querySelector<HTMLElement>('[data-testid="calendar-event-modal-backdrop"]')!.click();
+    expect(host.querySelector('[data-testid="calendar-event-modal"]')).not.toBeNull();
+    resolveSubmit({ Success: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(host.querySelector('[data-testid="calendar-event-modal"]')).toBeNull();
+
+    // Astra L1 regression: 0 writable calendars hides dropdown cleanly
+    const readOnlySources = allSources.map((s) => ({ ...s, CanEdit: false }));
+    modal.Open({ Sources: readOnlySources, ExistingEvents: events, DefaultDateKey: '2026-10-15' });
+    expect(host.querySelector('[data-testid="calendar-modal-source-select"]')).toBeNull();
+
+    modal.Destroy();
+    host.remove();
+  });
+
+  it('Option C Morphing Workspace Switcher Pill removes duplicate static Inbox title and morphs active pill + contextual CTA between Inbox and Calendar', async () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        Threads: [],
+        ChannelTypes: [],
+        Accounts: [],
+        MessagesByThread: {},
+        EntityLinksByThread: {},
+        Rules: [],
+        PromotionSinks: [],
+        PromotionTargets: [],
+        RecipientCandidates: [],
+        TriagePromptOptions: [],
+        DraftPromptOptions: [],
+        SlotContributions: [],
+        ViewCounts: { Inbox: 4, InboxUnread: 4, NeedsReply: 1, Starred: 0, Snoozed: 0, Archive: 0, Sent: 0, Attachments: 0 },
+        Governance: { EffectivePolicy: CreateFailClosedGovernancePolicy(), LockedByTier: {} },
+      },
+      CalendarSources: sources,
+      CalendarEvents: events,
+      CalendarNow: new Date('2026-10-15T12:00:00Z'),
+      Callbacks: {
+        OnLoadCalendarEvents: async () => ({ Success: true, Events: events, Sources: sources, IncompleteSources: [] }),
+        OnOpenScheduling: vi.fn(),
+      },
+    });
+    ws.Mount(host);
+
+    // No redundant static .mj-inbox-brand beside the morphing switcher pill!
+    expect(host.querySelector('.mj-inbox-brand')).toBeNull();
+    const switcher = host.querySelector('[data-testid="inbox-workspace-switcher"]');
+    expect(switcher).not.toBeNull();
+    const inboxModeBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!;
+    const calModeBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!;
+    const schedBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!;
+    expect(inboxModeBtn.getAttribute('aria-current')).toBe('page');
+    expect(host.querySelector('[data-testid="inbox-mode-unread-badge"]')?.textContent).toBe('4');
+    expect(calModeBtn.getAttribute('aria-current')).toBeNull();
+    expect(schedBtn).not.toBeNull();
+    // Astra Round 2 L2: external Scheduling nav button does not carry toggle aria-pressed semantics
+    expect(schedBtn.hasAttribute('aria-pressed')).toBe(false);
+    // Inbox mode contextual primary CTA is + Compose
+    expect(host.querySelector('[data-testid="inbox-compose-btn"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-topbar-new-event-btn"]')).toBeNull();
+
+    // Astra Round 2 M4: focus Calendar button before clicking -> switcher DOM and keyboard focus are preserved!
+    calModeBtn.focus();
+    calModeBtn.click();
+    expect(host.querySelector('[data-testid="inbox-workspace-switcher"]')).toBe(switcher);
+    expect(host.querySelector('[data-testid="inbox-mode-calendar-btn"]')).toBe(calModeBtn);
+    expect(document.activeElement).toBe(calModeBtn);
+    expect(calModeBtn.getAttribute('aria-current')).toBe('page');
+    expect(inboxModeBtn.getAttribute('aria-current')).toBeNull();
+    // Astra Round 2 M3: + New Event CTA is disabled when OnCreateCalendarEvent is not wired (even with writable sources)
+    const disabledNewEventBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-topbar-new-event-btn"]');
+    expect(disabledNewEventBtn).not.toBeNull();
+    expect(disabledNewEventBtn?.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="inbox-compose-btn"]')).toBeNull();
+
+    // Wire OnCreateCalendarEvent -> + New Event CTA becomes enabled cleanly
+    const wsCallbacks = (ws as unknown as { callbacks: { OnCreateCalendarEvent?: () => Promise<{ Success: boolean }> } }).callbacks;
+    wsCallbacks.OnCreateCalendarEvent = async () => ({ Success: true });
+    ws.UpdateCalendarData(sources, events);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-topbar-new-event-btn"]')?.disabled).toBe(false);
+
+    // Astra M7 regression: UpdateCalendarData invalidates an older in-flight window load so stale empty response cannot overwrite it
+    let resolveSlowWindow!: (res: { Success: boolean; Events: CalendarEventModel[]; Sources: typeof sources; IncompleteSources: [] }) => void;
+    const wsInternals = ws as unknown as {
+      calendarEvents: CalendarEventModel[];
+      callbacks: { OnLoadCalendarEvents?: (s: string, e: string) => Promise<{ Success: boolean; Events: CalendarEventModel[]; Sources: typeof sources; IncompleteSources: [] }> };
+      loadCalendarWindow: (s: string, e: string) => Promise<void>;
+    };
+    wsInternals.callbacks.OnLoadCalendarEvents = () =>
+      new Promise((resolve) => {
+        resolveSlowWindow = resolve;
+      });
+    const slowLoad = wsInternals.loadCalendarWindow('2026-10-01T00:00:00Z', '2026-10-31T00:00:00Z');
+    // Underlying stage grid is inert while loading (Astra M8)
+    expect(host.querySelector('.mj-cal-grid-wrap')?.hasAttribute('inert')).toBe(true);
+    ws.UpdateCalendarData(sources, events);
+    resolveSlowWindow({ Success: true, Events: [], Sources: sources, IncompleteSources: [] });
+    await slowLoad;
+    expect(wsInternals.calendarEvents.length).toBe(events.length);
+
+    ws.Destroy();
+    host.remove();
+  });
 });

@@ -1,5 +1,77 @@
 # @memberjunction/export-engine
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 2d639a2: Keep viewer-scoped spreadsheet data out of shared edits and remove generated cells when a live table is deleted. Verify document data before export, disclose sampled rows, and preserve block configuration, chart values, workbook names and CSV coordinates. Improve Docs and Sheets synthesis diagnostics, AI formula cache invalidation and frozen table comparisons. Cover slide polish permissions and prose preservation with regression tests.
+- 27113b0: Share logical slide geometry, readable Brand Kit colors and structured Markdown across HTML, PDF and editable PowerPoint. Presentation synthesis supports all 16 layouts and checks chart references. Slide tools can analyze density, split content and move detail into speaker notes while respecting locks.
+
+  Slides Studio scales the same canvas in drawers, presentation windows, miniatures and version comparisons. Editors can repair overflow and choose slides-only or handout PDFs.
+
+  Preserve supporting text, chart roles and slide identities across editing, collaboration and PowerPoint round trips. Guest previews and version comparisons verify each frozen block. PDF export stops when assets fail, and messaging attachments report missing PowerPoint images.
+
+  Slide comparisons now replace embedded snapshots with block summaries. Collaborative decks retain deletions and stable timestamps, and slide tools protect locked positions. PowerPoint exports apply the same viewer permissions when regenerating or patching a deck, preserve untouched native formatting, and number slides in presentation order.
+
+### Patch Changes
+
+- cab949c: Protect prompt messages and agent action outputs with opt-in PII redaction, pseudonymization or blocking. Restore authorized responses and streams while keeping prompt-run logs scrubbed. Add export and post-permission MCP and A2A scrubbing, optional Presidio and local GLiNER detectors, and a DBAutoDoc advisor that reports aggregate findings and proposes field protection settings.
+
+  Carry protection across delegated agents, summary and naming prompts, nested templates, and inherited configurations. Preserve JSON formatting and numeric precision during scrubbing, restore framework responses for the vault owner, and reject semantic export and entity policies when no Stage-2 extractor is available.
+
+  Prevent read-only agents from invoking actions that disallow tainted input even when the action declares itself a read.
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [29a9a26]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [6588fbe]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [85a5a81]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [b3db50e]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cf585f9]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [77e8490]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/artifacts-core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/pii-protection@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

@@ -1,5 +1,63 @@
 # @memberjunction/ng-explorer-modules
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 326b44a: Holistic security, formatting, lift-and-shift parity, and L0–L5 layering hardening across display, viewing, forms, entity/query viewers, and standards checks.
+  - Removed unused pre-release `DrilldownTabsPaneComponent` (`@memberjunction/ng-entity-viewer`) and `LegacyViewRendererBridge` (`@memberjunction/ng-data-viewer`).
+
+### Patch Changes
+
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [d7b364c]
+- Updated dependencies [e40c625]
+- Updated dependencies [49c01cc]
+- Updated dependencies [799945f]
+- Updated dependencies [37c534b]
+- Updated dependencies
+- Updated dependencies [71c6988]
+- Updated dependencies [66dc9a0]
+- Updated dependencies [aedaa65]
+- Updated dependencies [e1a822c]
+- Updated dependencies [c80bb55]
+- Updated dependencies [e4be30e]
+- Updated dependencies [61532b0]
+- Updated dependencies [53de261]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [563ea6b]
+- Updated dependencies [09aa2ec]
+- Updated dependencies [75fc4f7]
+- Updated dependencies [07f701b]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [326b44a]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [0f43caf]
+- Updated dependencies [9400d64]
+- Updated dependencies [9852ac9]
+- Updated dependencies [d90d40f]
+- Updated dependencies [8e603d2]
+- Updated dependencies [03c171c]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [926bf36]
+- Updated dependencies [6677273]
+- Updated dependencies [7d98275]
+- Updated dependencies [617a495]
+- Updated dependencies [311ef47]
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.8
+  - @memberjunction/ng-explorer-core@6.3.0-edge.8
+  - @memberjunction/ng-shared@6.3.0-edge.8
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.8
+  - @memberjunction/ng-workspace-initializer@6.3.0-edge.8
+  - @memberjunction/ng-container-directives@6.3.0-edge.8
+  - @memberjunction/ng-link-directives@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

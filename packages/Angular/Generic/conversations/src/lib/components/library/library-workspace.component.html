@@ -1085,8 +1085,10 @@
   <div class="library-cards-grid">
     @for (item of items; track item.Id) {
       <article
+        #libraryItemCard
         class="library-item-card"
-        [class.selected]="ActiveItem?.Id === item.Id"
+        [class.selected]="IsItemSelected(item.Id)"
+        [attr.data-artifact-id]="item.Id"
         draggable="true"
         (dragstart)="OnItemDragStart(item, $event)"
         (dragend)="OnItemDragEnd()"
@@ -1298,7 +1300,7 @@
         @for (item of items; track item.Id) {
           <tr
             class="library-table-row"
-            [class.selected]="ActiveItem?.Id === item.Id"
+            [class.selected]="IsItemSelected(item.Id)"
             draggable="true"
             (dragstart)="OnItemDragStart(item, $event)"
             (dragend)="OnItemDragEnd()"

@@ -1,0 +1,379 @@
+/**
+ * @fileoverview Bounded single-hop `ExternalDestinationPolicy` and SSRF-hardening tests for `WebsiteCrawl`.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import {
+    DeriveExternalRootURL,
+    ExternalDestinationPolicy,
+    HostMatchesPattern,
+    ValidatePublicExternalUrlSyntax,
+} from '../Websites/generic/ExternalDestinationPolicy';
+import { CrawlFetchers, CrawlOptions, CrawlPage, WebsiteCrawl } from '../Websites/generic/WebsiteCrawl';
+
+async function drain(crawl: WebsiteCrawl, token?: string | null): Promise<{ found: string[]; token?: string }> {
+    const run = crawl.Run(token);
+    const found: string[] = [];
+    for (;;) {
+        const next = await run.next();
+        if (next.done === true) {
+            return { found, token: next.value.ResumeToken };
+        }
+        found.push(next.value.URL);
+    }
+}
+
+function makeOptions(overrides: Partial<CrawlOptions> = {}): CrawlOptions {
+    return {
+        SeedURL: 'https://org.test/',
+        RootURL: 'https://org.test/',
+        Pattern: /.*/,
+        MaxDepth: 3,
+        FollowLinks: true,
+        SiblingFanOut: false,
+        UseSitemaps: false,
+        DelayMs: 0,
+        RespectRobotsTxt: true,
+        Signal: new AbortController().signal,
+        ...overrides,
+    };
+}
+
+/** Deterministic offline URL validator simulating public DNS while rejecting known private/rebinding test hosts. */
+const mockPublicValidator = vi.fn(async (rawUrl: string) => {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    if (host.includes('rebind') || host.includes('internal-dns')) {
+        throw new Error('URL resolves to a private or reserved address and was blocked');
+    }
+});
+
+describe('ExternalDestinationPolicy — SSRF & host pattern hardening', () => {
+    it('blocks non-http(s) schemes, embedded credentials, localhost, private/loopback/link-local/metadata IPv4 & IPv6', () => {
+        const blocked = [
+            'file:///etc/passwd',
+            'ftp://boards.greenhouse.io/acme',
+            'gopher://127.0.0.1:6379/_INFO',
+            'javascript:alert(1)',
+            'https://user:pass@boards.greenhouse.io/acme',
+            'http://localhost/admin',
+            'http://sub.localhost/admin',
+            'http://service.internal/metrics',
+            'http://printer.local/',
+            'http://127.0.0.1/secret',
+            'http://10.0.0.1/metadata',
+            'http://172.16.0.5/api',
+            'http://192.168.1.1/router',
+            'http://169.254.169.254/latest/meta-data/',
+            'http://0.0.0.0/',
+            'http://[::1]/',
+            'http://[::ffff:127.0.0.1]/',
+            'http://[::ffff:169.254.169.254]/latest/meta-data/',
+            'http://[fe80::1]/',
+            'http://[fc00::1]/',
+        ];
+        for (const url of blocked) {
+            expect(ValidatePublicExternalUrlSyntax(url).Valid, `expected ${url} to be blocked`).toBe(false);
+        }
+        expect(ValidatePublicExternalUrlSyntax('https://boards.greenhouse.io/acme').Valid).toBe(true);
+    });
+
+    it('matches exact hosts and subdomain wildcards safely while rejecting suffix spoofs, unexpected ports, and bare *', () => {
+        expect(HostMatchesPattern(new URL('https://boards.greenhouse.io/acme'), 'boards.greenhouse.io')).toBe(true);
+        expect(HostMatchesPattern(new URL('https://BOARDS.GREENHOUSE.IO./acme'), 'boards.greenhouse.io')).toBe(true);
+        expect(HostMatchesPattern(new URL('https://boards.greenhouse.io:8443/acme'), 'boards.greenhouse.io')).toBe(false);
+        expect(HostMatchesPattern(new URL('https://boards.greenhouse.io:8443/acme'), 'boards.greenhouse.io:8443')).toBe(true);
+
+        expect(HostMatchesPattern(new URL('https://acme.bamboohr.com/careers'), '*.bamboohr.com')).toBe(true);
+        expect(HostMatchesPattern(new URL('https://jobs.acme.bamboohr.com/careers'), '*.bamboohr.com')).toBe(true);
+        // Must NOT match apex or suffix spoof!
+        expect(HostMatchesPattern(new URL('https://bamboohr.com/careers'), '*.bamboohr.com')).toBe(false);
+        expect(HostMatchesPattern(new URL('https://evilbamboohr.com/careers'), '*.bamboohr.com')).toBe(false);
+        // Bare '*' is always refused.
+        expect(HostMatchesPattern(new URL('https://anything.example/'), '*')).toBe(false);
+    });
+
+    it('derives tenant path prefixes cleanly when ScopeToLandingPathPrefix is enabled', () => {
+        expect(DeriveExternalRootURL('https://boards.greenhouse.io/acme', true)).toBe('https://boards.greenhouse.io/acme');
+        expect(DeriveExternalRootURL('https://boards.greenhouse.io/acme/index.html', true)).toBe('https://boards.greenhouse.io/acme');
+        expect(DeriveExternalRootURL('https://boards.greenhouse.io/acme', false)).toBe('https://boards.greenhouse.io/');
+    });
+
+    it('fails closed when neither AllowedHostPatterns, AllowExternalHost, nor AllowAnyPublicExternalHost is set', async () => {
+        const policy = new ExternalDestinationPolicy({ UrlValidator: mockPublicValidator });
+        const decision = await policy.EvaluateTransition('https://org.test/careers', 'https://boards.greenhouse.io/acme', {
+            SeedURL: 'https://org.test/',
+            RootURL: 'https://org.test/',
+            CurrentExternalHops: 0,
+            NextExternalHops: 1,
+            TransitionKind: 'link',
+            AdmittedExternalOrigins: [],
+        });
+        expect(decision.Allowed).toBe(false);
+    });
+
+    it('invokes DNS/SSRF validator and rejects hosts resolving to private addresses (DNS rebinding guard)', async () => {
+        const policy = new ExternalDestinationPolicy({
+            AllowedHostPatterns: ['*.example.test'],
+            UrlValidator: mockPublicValidator,
+        });
+        const decision = await policy.EvaluateTransition('https://org.test/', 'https://rebind.example.test/jobs', {
+            SeedURL: 'https://org.test/',
+            RootURL: 'https://org.test/',
+            CurrentExternalHops: 0,
+            NextExternalHops: 1,
+            TransitionKind: 'link',
+            AdmittedExternalOrigins: [],
+        });
+        expect(decision.Allowed).toBe(false);
+        expect(decision.Reason).toMatch(/private or reserved/i);
+    });
+});
+
+describe('WebsiteCrawl — bounded single-hop external destination crawling', () => {
+    it('follows 1 off-site hop to an allowlisted portal, stays within the tenant prefix, and blocks sibling tenants and 2nd hops', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html: '<a href="/careers">Careers</a><a href="https://unlisted.test/ad">Ad</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://org.test/careers': {
+                Html: '<a href="https://boards.greenhouse.io/acme">View Openings</a><a href="http://169.254.169.254/latest/meta-data/">IMDS</a>',
+                FinalURL: 'https://org.test/careers',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme': {
+                Html: [
+                    '<a href="/acme/jobs/101">Engineer</a>',
+                    '<a href="/other-tenant/jobs/999">Other Company Job</a>',
+                    '<a href="https://jobs.lever.co/acme">Second Hop Portal</a>',
+                ].join(''),
+                FinalURL: 'https://boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/101': {
+                Html: '<h1>Engineer</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/101',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/other-tenant/jobs/999': {
+                Html: '<h1>Sibling Tenant</h1>',
+                FinalURL: 'https://boards.greenhouse.io/other-tenant/jobs/999',
+                Status: 200,
+            },
+            'https://jobs.lever.co/acme': {
+                Html: '<h1>Second Hop</h1>',
+                FinalURL: 'https://jobs.lever.co/acme',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => {
+                reads.push(url);
+                return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+            },
+            Text: async (url) => {
+                if (url === 'https://boards.greenhouse.io/robots.txt') {
+                    return 'User-agent: *\nAllow: /acme/\nDisallow: /acme/private/\n';
+                }
+                return null;
+            },
+        };
+
+        const { found } = await drain(
+            new WebsiteCrawl(
+                makeOptions({
+                    ExternalDestination: {
+                        MaxExternalHops: 1,
+                        MaxExternalHosts: 1,
+                        AllowedHostPatterns: ['boards.greenhouse.io', 'jobs.lever.co'],
+                        UrlValidator: mockPublicValidator,
+                    },
+                }),
+                fetchers,
+            ),
+        );
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://org.test/careers',
+            'https://boards.greenhouse.io/acme',
+            'https://boards.greenhouse.io/acme/jobs/101',
+        ]);
+        expect(reads).not.toContain('https://unlisted.test/ad');
+        expect(reads).not.toContain('http://169.254.169.254/latest/meta-data/');
+        expect(reads).not.toContain('https://boards.greenhouse.io/other-tenant/jobs/999');
+        expect(reads).not.toContain('https://jobs.lever.co/acme');
+    });
+
+    it('allows a single off-site HTTP redirect from root to an allowlisted portal, but blocks a 2nd-hop redirect chain or SSRF redirect', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html: '<a href="/go-careers">Careers</a><a href="/go-ssrf">Bad</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            // Root -> 1st external hop redirect (allowed!)
+            'https://org.test/go-careers': {
+                Html: '<a href="/acme/jobs/1">Role 1</a><a href="/acme/bounce">Bounce</a>',
+                FinalURL: 'https://boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            // Root -> redirect to private IP (BLOCKED!)
+            'https://org.test/go-ssrf': {
+                Html: 'secret metadata',
+                FinalURL: 'http://169.254.169.254/latest/meta-data/',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Role 1</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+            // 1st external host -> redirect to 2nd external host (hop 2: BLOCKED!)
+            'https://boards.greenhouse.io/acme/bounce': {
+                Html: '<a href="https://jobs.lever.co/acme/secret">Hidden</a>',
+                FinalURL: 'https://jobs.lever.co/acme',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => {
+                reads.push(url);
+                return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+            },
+            Text: async () => null,
+        };
+
+        const { found } = await drain(
+            new WebsiteCrawl(
+                makeOptions({
+                    ExternalDestination: {
+                        MaxExternalHops: 1,
+                        MaxExternalHosts: 2,
+                        AllowedHostPatterns: ['boards.greenhouse.io', 'jobs.lever.co'],
+                        UrlValidator: mockPublicValidator,
+                    },
+                }),
+                fetchers,
+            ),
+        );
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://boards.greenhouse.io/acme',
+            'https://boards.greenhouse.io/acme/jobs/1',
+        ]);
+        expect(found).not.toContain('http://169.254.169.254/latest/meta-data/');
+        expect(found).not.toContain('https://jobs.lever.co/acme');
+        expect(reads).not.toContain('https://jobs.lever.co/acme/secret');
+    });
+
+    it('discovers embedded external portals via <iframe src> when IncludeIframeSources is true and honors AllowExternalHost predicate', async () => {
+        const predicate = vi.fn((_from: string, to: string) => to.includes('/acme'));
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html: '<iframe title="Open Positions" src="https://acme.bamboohr.com/careers/list"></iframe><iframe src="https://other.bamboohr.com/careers"></iframe>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://acme.bamboohr.com/careers/list': {
+                Html: '<a href="/careers/list/42">Director of IT</a>',
+                FinalURL: 'https://acme.bamboohr.com/careers/list',
+                Status: 200,
+            },
+            'https://acme.bamboohr.com/careers/list/42': {
+                Html: '<h1>Director of IT</h1>',
+                FinalURL: 'https://acme.bamboohr.com/careers/list/42',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => site[url] ?? { Html: '', FinalURL: url, Status: 404 },
+            Text: async () => null,
+        };
+
+        const { found } = await drain(
+            new WebsiteCrawl(
+                makeOptions({
+                    ExternalDestination: {
+                        MaxExternalHops: 1,
+                        AllowedHostPatterns: ['*.bamboohr.com'],
+                        AllowExternalHost: predicate,
+                        IncludeIframeSources: true,
+                        UrlValidator: mockPublicValidator,
+                    },
+                }),
+                fetchers,
+            ),
+        );
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://acme.bamboohr.com/careers/list',
+            'https://acme.bamboohr.com/careers/list/42',
+        ]);
+        expect(predicate).toHaveBeenCalled();
+    });
+
+    it('preserves external hop counts and admitted host limits across resume tokens (no hop reset after resume)', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html: '<a href="https://boards.greenhouse.io/acme">Jobs</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<a href="/acme/jobs/1">Job 1</a><a href="https://jobs.lever.co/acme">Escape Hop 2</a>',
+                FinalURL: 'https://boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Job 1</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+            'https://jobs.lever.co/acme': {
+                Html: '<h1>Should never be crawled</h1>',
+                FinalURL: 'https://jobs.lever.co/acme',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => {
+                reads.push(url);
+                return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+            },
+            Text: async () => null,
+        };
+        const extOpts = {
+            MaxExternalHops: 1,
+            MaxExternalHosts: 2,
+            AllowedHostPatterns: ['boards.greenhouse.io', 'jobs.lever.co'],
+            UrlValidator: mockPublicValidator,
+        };
+
+        const found: string[] = [];
+        let token: string | undefined | null = null;
+        for (let step = 0; step < 10; step++) {
+            const part = await drain(
+                new WebsiteCrawl(makeOptions({ Deadline: new Date(0), ExternalDestination: extOpts }), fetchers),
+                token,
+            );
+            found.push(...part.found);
+            token = part.token;
+            if (!token) {
+                break;
+            }
+        }
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://boards.greenhouse.io/acme',
+            'https://boards.greenhouse.io/acme/jobs/1',
+        ]);
+        expect(reads).not.toContain('https://jobs.lever.co/acme');
+    });
+});

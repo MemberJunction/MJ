@@ -1,5 +1,147 @@
 # @memberjunction/browser-extension-host
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- c31fdd7: Update Inbox app, resource, and workspace brand/onboarding icons to `fa-solid fa-envelope`, compact the Explorer shell top-nav search bar and action gaps below 1400px so `mj-app-nav` does not prematurely overflow at 1280×720, sync `prompt-categories` before `prompts` in regression DB setup so Inbox prompt category lookups resolve on fresh databases, and resolve pre-existing CI baseline hygiene issues (Turbo remote-cache PR gating in `browser-extension-ci.yml`, stale Angular/Server class-registration manifests, `__mj.ts` GraphQL schema import order, spec anti-pattern casts in `browser-extension-host`, and `check:standards` compliance).
+
+### Patch Changes
+
+- d5e82a0: Raise the browser extension side panel's initial-bundle error limit from 60 MB to 80 MB, the limit MJExplorer already uses. The bundle had grown to 60.01 MB, which failed the build for every PR.
+- ff18a0e: Minify the browser extension side panel's scripts. The initial bundle drops from 60 MB to 23 MB, and the bundle limits now warn at 30 MB and fail at 35 MB.
+- 1fb69a3: Upgrade white-label `BrandManifest` and `NativeBrandBuilder` to v2 (`--target mobile|desktop|extension|all`) with backward-compatible Option C Desktop `api.explorerUrl`/`api.allowedExplorerOrigins` support, legal/support `links` propagation, Decisions D1–D3 enforcement (desktop control default OFF, dual-tier mobile distribution with Apple PrivacyInfo.xcprivacy manifest and Apple Sign In toggle, and public-CWS vs enterprise-MDM browser extension stamping), and a single shared `@resvg/resvg-js` SVG-to-PNG rasterizer wired into `ExtensionBrandBuilder`.
+- 8e6aea1: Add the extensible `BaseExtensionContextProvider` registry and four reference context providers (`LinkedInPersonContextProvider`, `CompanyWebsiteOrgProvider`, `CoachMarkPlaybookProvider`, `InboxCaptureProvider`), ship the 3-level progressive-disclosure Side Panel UX (`Overview`, `Chat`, `Inbox`, `Guide`) with Dark/Light theme sync, Connected Apps drawer, opt-in Under the Hood technical inspector, live `/auth/login-screen` runtime BrandKit hydration, Chrome Web Store DOM/dependency compliance cleanup, and the `browser-extension-ci` workflow.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [3360bec]
+- Updated dependencies [799945f]
+- Updated dependencies [1fb69a3]
+- Updated dependencies [8e6aea1]
+- Updated dependencies [93c0d06]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [e1a822c]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [06ac398]
+- Updated dependencies [20727ed]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [75fc4f7]
+- Updated dependencies [07f701b]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [b3db50e]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [9be51bb]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [8408e88]
+- Updated dependencies [64b76a9]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [0ceb39d]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [02ec209]
+- Updated dependencies [9b5b044]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [926bf36]
+- Updated dependencies [86708c2]
+- Updated dependencies [7d98275]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+- Updated dependencies [12b5ca7]
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ng-artifacts@6.3.0-edge.8
+  - @memberjunction/computer-use@6.3.0-edge.8
+  - @memberjunction/ng-base-types@6.3.0-edge.8
+  - @memberjunction/ng-conversations@6.3.0-edge.8
+  - @memberjunction/ai-control-security-core@6.3.0-edge.8
+  - @memberjunction/ai-realtime-client@6.3.0-edge.8
+  - @memberjunction/realtime-runtime@6.3.0-edge.8
+  - @memberjunction/conversations-runtime@6.3.0-edge.8
+  - @memberjunction/browser-extension-core@6.3.0-edge.8
+  - @memberjunction/ng-browser-extension@6.3.0-edge.8
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ai-engine-base@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-shared-generic@6.3.0-edge.8
+  - @memberjunction/ng-agent-client@6.3.0-edge.8
+  - @memberjunction/ng-notifications@6.3.0-edge.8
+  - @memberjunction/ai-agent-client@6.3.0-edge.8
+  - @memberjunction/theme-engine@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

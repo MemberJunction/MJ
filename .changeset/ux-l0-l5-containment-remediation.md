@@ -21,7 +21,6 @@
 "@memberjunction/ng-trees": minor
 "@memberjunction/react-display-showcase": minor
 "@memberjunction/server-bootstrap-lite": minor
-"mj_explorer": minor
 ---
 
 Implement true L0 -> L1 -> thin L1A (Angular) & L1R (React) containment across all 14 display widgets and eliminate L3 split-brain:

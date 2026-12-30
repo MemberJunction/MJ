@@ -1,5 +1,36 @@
 # @memberjunction/ai-vertex
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 0d53669: Unwrap single-field `API Key` credentials (`{ apiKey }`) to the bare trimmed key string in `FormatCredentialValuesForAIDriver()` before passing resolved `MJ: Credentials` values to AI model drivers in `ResolvePlatformAICredential`, `BaseModelRunner.resolveCredentialById`, and `AIEngine`. Multi-field credentials (Vertex AI `Google Cloud Platform`, `AWS IAM`, `Azure Service Principal`, and `API Key with Endpoint` with a non-empty `endpoint`) and brace-prefixed values remain JSON-encoded, and credentials resolving to empty values fail over cleanly (or throw on explicit per-request `credentialId` overrides) instead of returning a truthy `'{"apiKey":""}'` string. Also teach `ParseVertexAICredentials` to accept bare Google Cloud API key strings for Vertex AI's global route and stop interpolating V8's `SyntaxError.message` into `VertexCredentialsError` so malformed keys never leak secret prefixes.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [e778978]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [86c367b]
+- Updated dependencies [f185101]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [4af179c]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+  - @memberjunction/ai-gemini@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

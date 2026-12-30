@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/pii-local-gliner",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "type": "module",
   "description": "Local Stage-2 PII detection using GLiNER ONNX inference on a worker thread.",
   "main": "dist/index.js",
@@ -33,7 +33,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/pii-protection": "6.3.0-edge.7"
+    "@memberjunction/pii-protection": "6.3.0-edge.8"
   },
   "optionalDependencies": {
     "@huggingface/transformers": "^4.3.1"
