@@ -474,3 +474,142 @@ export function GetRecordChangeQueryRowFilter(): RecordChangeQueryRowFilter | nu
     const candidate = gos?.[RECORD_CHANGE_QUERY_ROW_FILTER_KEY];
     return typeof candidate === 'function' ? (candidate as RecordChangeQueryRowFilter) : null;
 }
+
+const SERVER_ONLY_ENTITY_FIELDS_KEY = '__mj_serverOnlyEntityFields';
+
+/** Registration entry for server-only columns that clients may never query, aggregate, sort, or read in snapshots. */
+export interface ServerOnlyEntityFieldRegistration {
+    readonly EntityName: string;
+    readonly Fields: ReadonlySet<string>;
+    readonly AllowRead?: () => boolean;
+}
+
+function getOrCreateServerOnlyFieldsMap(): Map<string, ServerOnlyEntityFieldRegistration[]> | null {
+    const gos = globalStore();
+    if (!gos) {
+        return null;
+    }
+    let map = gos[SERVER_ONLY_ENTITY_FIELDS_KEY] as Map<string, ServerOnlyEntityFieldRegistration[]> | undefined;
+    if (!map) {
+        map = new Map<string, ServerOnlyEntityFieldRegistration[]>();
+        gos[SERVER_ONLY_ENTITY_FIELDS_KEY] = map;
+    }
+    return map;
+}
+
+/**
+ * Registers server-only entity fields (such as cryptographic password hashes) that MUST NEVER be
+ * referenced in client-supplied SQL clauses (`ExtraFilter`, `OrderBy`, `Aggregates`, `Filter`,
+ * `UserSearchString`, saved views/queries), serialized into `MJ: Record Changes` snapshots, or
+ * exposed to non-privileged reads.
+ *
+ * When `allowRead` returns `true` (e.g., inside a narrow server `AsyncLocalStorage` verification
+ * scope), SQL clause screening and `SELECT` projection allow the column for that scope; snapshot
+ * redaction (`GetAlwaysHiddenSnapshotFields`) ALWAYS hides the column regardless of `allowRead`.
+ */
+export function RegisterServerOnlyEntityFields(
+    entityName: string,
+    fieldNames: readonly string[],
+    allowRead?: () => boolean,
+): void {
+    const normalizedEntity = entityName?.trim().toLowerCase();
+    if (!normalizedEntity) {
+        return;
+    }
+    const normalizedFields = new Set<string>();
+    for (const f of fieldNames) {
+        const clean = f?.trim().toLowerCase();
+        if (clean) {
+            normalizedFields.add(clean);
+        }
+    }
+    if (normalizedFields.size === 0) {
+        return;
+    }
+    const map = getOrCreateServerOnlyFieldsMap();
+    if (!map) {
+        return;
+    }
+    const existing = map.get(normalizedEntity) ?? [];
+    // Deduplicate identical field-set registrations (e.g., repeated module init) while updating allowRead.
+    const key = [...normalizedFields].sort().join('\u0000');
+    const idx = existing.findIndex((entry) => [...entry.Fields].sort().join('\u0000') === key);
+    const registration: ServerOnlyEntityFieldRegistration = {
+        EntityName: entityName.trim(),
+        Fields: normalizedFields,
+        AllowRead: allowRead,
+    };
+    if (idx >= 0) {
+        existing[idx] = registration;
+    } else {
+        existing.push(registration);
+    }
+    map.set(normalizedEntity, existing);
+}
+
+/** True when at least one entity has registered server-only fields in this process. */
+export function HasAnyRegisteredServerOnlyFields(): boolean {
+    const gos = globalStore();
+    const map = gos?.[SERVER_ONLY_ENTITY_FIELDS_KEY] as Map<string, ServerOnlyEntityFieldRegistration[]> | undefined;
+    return Boolean(map && map.size > 0);
+}
+
+/**
+ * Returns the lowercased server-only field names currently denied for `entityName` (respecting each
+ * registration's optional `AllowRead()` scope predicate).
+ */
+export function GetDeniedServerOnlyFields(entityName: string): ReadonlySet<string> {
+    const normalizedEntity = entityName?.trim().toLowerCase();
+    if (!normalizedEntity) {
+        return new Set();
+    }
+    const gos = globalStore();
+    const map = gos?.[SERVER_ONLY_ENTITY_FIELDS_KEY] as Map<string, ServerOnlyEntityFieldRegistration[]> | undefined;
+    const entries = map?.get(normalizedEntity);
+    if (!entries || entries.length === 0) {
+        return new Set();
+    }
+    const denied = new Set<string>();
+    for (const entry of entries) {
+        if (entry.AllowRead && entry.AllowRead()) {
+            continue;
+        }
+        for (const f of entry.Fields) {
+            denied.add(f);
+        }
+    }
+    return denied;
+}
+
+/**
+ * Returns ALL lowercased server-only field names registered for `entityName` regardless of any
+ * active read scope — used for `MJ: Record Changes` snapshot omission and read-time scrubbing so
+ * server-only secrets are never recorded in or returned from audit history.
+ */
+export function GetAlwaysHiddenSnapshotFields(entityName: string): ReadonlySet<string> {
+    const normalizedEntity = entityName?.trim().toLowerCase();
+    if (!normalizedEntity) {
+        return new Set();
+    }
+    const gos = globalStore();
+    const map = gos?.[SERVER_ONLY_ENTITY_FIELDS_KEY] as Map<string, ServerOnlyEntityFieldRegistration[]> | undefined;
+    const entries = map?.get(normalizedEntity);
+    if (!entries || entries.length === 0) {
+        return new Set();
+    }
+    const hidden = new Set<string>();
+    for (const entry of entries) {
+        for (const f of entry.Fields) {
+            hidden.add(f);
+        }
+    }
+    return hidden;
+}
+
+/** Clears all registered server-only entity field declarations. For testing only. */
+export function ClearServerOnlyEntityFields(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[SERVER_ONLY_ENTITY_FIELDS_KEY] = new Map<string, ServerOnlyEntityFieldRegistration[]>();
+    }
+}

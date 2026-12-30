@@ -170,6 +170,8 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceViewCounts,
+} from '@memberjunction/inbox-core';
+import {
   type CalendarConflictCheckResult,
   type CalendarEventDossierModel,
   type CalendarEventDraftInput,
@@ -177,7 +179,7 @@ import {
   type CalendarFreeBusyInterval,
   type CalendarSourceSummary,
   type CalendarSuggestedTimeSlot,
-} from '@memberjunction/inbox-core';
+} from '@memberjunction/calendar-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
 const DEFAULT_QUICK_SNOOZE_HOURS = 4; // half-workday default snooze interval

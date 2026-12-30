@@ -37,7 +37,9 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/inbox-core": "6.3.0-edge.8"
+    "@memberjunction/inbox-core": "6.3.0-edge.8",
+    "@memberjunction/calendar-core": "6.3.0-edge.8",
+    "@memberjunction/calendar-react": "6.3.0-edge.8"
   },
   "peerDependencies": {
     "react": "^19.1.0",

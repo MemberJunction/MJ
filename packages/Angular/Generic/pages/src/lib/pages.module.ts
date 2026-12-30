@@ -3,6 +3,7 @@ import { ArtifactBlockConfigComponent } from './artifact-block-config/artifact-b
 import { BrandKitOverviewWidgetComponent } from './brand-kit-overview/brand-kit-overview-widget.component';
 import { PageBlockEditorComponent } from './page-block-editor/page-block-editor.component';
 import { PageDomainsPanelComponent } from './page-domains-panel/page-domains-panel.component';
+import { PageSettingsPanelComponent } from './page-settings-panel/page-settings-panel.component';
 import { PagesWorkspaceComponent } from './pages-workspace/pages-workspace.component';
 import { SplitTestAnalyticsWidgetComponent } from './split-test-analytics/split-test-analytics-widget.component';
 
@@ -12,6 +13,7 @@ const PAGES_COMPONENTS = [
     PageBlockEditorComponent,
     ArtifactBlockConfigComponent,
     PageDomainsPanelComponent,
+    PageSettingsPanelComponent,
     BrandKitOverviewWidgetComponent,
     SplitTestAnalyticsWidgetComponent,
 ];

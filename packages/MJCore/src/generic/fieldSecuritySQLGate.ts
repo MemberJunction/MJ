@@ -3,7 +3,7 @@ import { AutoQuoteLeavesWordBare, GetDialect, IdentifierMatches } from '@memberj
 import { CurrentFieldSecurityGeneration, EntityInfo, FieldSecurityError, FieldSecurityUserRolesKey } from './entityInfo';
 import { ImpersonationEntityPolicy } from './impersonationEntityPolicy';
 import { UserInfo } from './securityInfo';
-import { DeclaredQueryRelation, GetDeclaredQueryRelation } from './dataHooks';
+import { DeclaredQueryRelation, GetDeclaredQueryRelation, GetDeniedServerOnlyFields, HasAnyRegisteredServerOnlyFields } from './dataHooks';
 
 /** Options for {@link FieldSecuritySQLGate.RelationEntities}. */
 export interface RelationEntitiesOptions {
@@ -231,7 +231,7 @@ export class FieldSecuritySQLGate {
             return null;
         }
         if (!FieldSecuritySQLGate.mayReadRestrictedEntity(context)) {
-            return null; // the common case: this user is denied nothing anywhere, so nothing is scanned
+            return FieldSecuritySQLGate.FindServerOnlyFieldViolation(sql, context);
         }
         const scan = ScanSQLForScreening(sql, context.Dialect);
         if (!scan.Classified) {
@@ -249,8 +249,52 @@ export class FieldSecuritySQLGate {
             return { Kind: 'UnknownRelation', Reference: unknownRelation, Entity: null };
         }
         const analysis = FieldSecuritySQLGate.analyze(sql, scan.Tokens, context);
+        if (analysis.Restricted.size > 0) {
+            const flsViolation = FieldSecuritySQLGate.findDeniedReference(analysis) ?? FieldSecuritySQLGate.findWholeRowConstruct(analysis);
+            if (flsViolation) {
+                return flsViolation;
+            }
+        }
+        return FieldSecuritySQLGate.FindServerOnlyFieldViolation(sql, context);
+    }
+
+    /**
+     * Enforces registered server-only entity fields (e.g., `MJ: Pages.PasswordHash`) WITHOUT
+     * marking unrelated users or unrelated SQL as field-restricted (`CatalogHasDenialsForUser` and
+     * `RefuseUnknownRelations` remain strictly driven by declarative FLS).
+     *
+     * Refuses any SQL that reads an entity with active server-only denials AND references one of
+     * those server-only columns or uses a whole-row construct (`SELECT *`, `FOR JSON`, `row_to_json`)
+     * against that entity. Unrelated SQL (such as `jsonb_array_elements`, `pg_attribute`, or
+     * alternate base views on other entities) is completely untouched.
+     */
+    public static FindServerOnlyFieldViolation(
+        sql: string | null | undefined,
+        context: FieldSecuritySQLContext,
+    ): FieldSecurityViolation | null {
+        if (typeof sql !== 'string' || sql.trim().length === 0 || !HasAnyRegisteredServerOnlyFields()) {
+            return null;
+        }
+        const targetHasServerOnly = Boolean(context.TargetEntity && GetDeniedServerOnlyFields(context.TargetEntity.Name).size > 0);
+        const readHasServerOnly = Boolean(context.ReadEntities?.some((e) => e && GetDeniedServerOnlyFields(e.Name).size > 0));
+        const catalogHasServerOnly = Boolean(context.Catalog?.some((e) => e && GetDeniedServerOnlyFields(e.Name).size > 0));
+        if (!targetHasServerOnly && !readHasServerOnly && !catalogHasServerOnly) {
+            return null;
+        }
+        const scan = ScanSQLForScreening(sql, context.Dialect);
+        if (!scan.Classified) {
+            return { Kind: 'Unresolvable', Reference: scan.Error ?? 'the text could not be read', Entity: null };
+        }
+        const analysis = FieldSecuritySQLGate.analyzeServerOnly(sql, scan.Tokens, context);
         if (analysis.Restricted.size === 0) {
             return null;
+        }
+        const dynamicSQL = FieldSecuritySQLGate.findDynamicSQLCall(scan.Tokens, context.Dialect);
+        if (dynamicSQL) {
+            return { Kind: 'Unresolvable', Reference: `${dynamicSQL}()`, Entity: null };
+        }
+        if (scan.Tokens.some((t) => t.Kind !== 'string' && INVISIBLE_CHARACTER.test(t.Text))) {
+            return { Kind: 'Unresolvable', Reference: 'a name contains an invisible character', Entity: null };
         }
         return FieldSecuritySQLGate.findDeniedReference(analysis) ?? FieldSecuritySQLGate.findWholeRowConstruct(analysis);
     }
@@ -263,7 +307,11 @@ export class FieldSecuritySQLGate {
      * column, so `ORDER BY 3` can sort by a denied field. It is refused as a whole-row construct.
      */
     public static FindSortViolation(orderBy: string | null | undefined, context: FieldSecuritySQLContext): FieldSecurityViolation | null {
-        return FieldSecuritySQLGate.FindViolation(orderBy, context) ?? FieldSecuritySQLGate.findSortByPosition(orderBy, context);
+        return (
+            FieldSecuritySQLGate.FindViolation(orderBy, context) ??
+            FieldSecuritySQLGate.findSortByPosition(orderBy, context) ??
+            FieldSecuritySQLGate.findServerOnlySortByPosition(orderBy, context)
+        );
     }
 
     /**
@@ -398,8 +446,8 @@ export class FieldSecuritySQLGate {
     }
 
     /**
-     * True when `user` is denied at least one field on at least one of `entities`, counting a
-     * declared column hidden from them ({@link EntityInfo.GetEffectiveDeniedReadFields}).
+     * True when `user` is denied at least one field on at least one of `entities` via declarative FLS,
+     * counting a declared column hidden from them ({@link EntityInfo.GetEffectiveDeniedReadFields}).
      */
     public static UserCarriesDenials(entities: Iterable<EntityInfo | null | undefined>, user: UserInfo): boolean {
         for (const entity of entities) {
@@ -632,13 +680,112 @@ export class FieldSecuritySQLGate {
         return analysis;
     }
 
-    /** Adds `entity` to the restricted set when the user is denied a field on it. */
+    /** Adds `entity` to the restricted set when the user is denied a field on it via declarative FLS. */
     private static addIfRestricted(analysis: SQLReadAnalysis, entity: EntityInfo): boolean {
         if (!entity.EffectiveReadFieldSecurityApplies || entity.GetEffectiveDeniedReadFields(analysis.Context.User).size === 0) {
             return false;
         }
         analysis.Restricted.add(entity);
         return true;
+    }
+
+    /** Builds relation bindings and denied names restricted strictly to active server-only entity fields. */
+    private static analyzeServerOnly(sql: string, tokens: SQLScreeningToken[], context: FieldSecuritySQLContext): SQLReadAnalysis {
+        const analysis: SQLReadAnalysis = {
+            SQL: sql,
+            Tokens: tokens,
+            Context: context,
+            Bindings: new Map(),
+            RelationDeclarations: new Set(),
+            AliasDeclarations: new Set(),
+            RestrictedQualifiers: new Set(),
+            Restricted: new Set(),
+            Denied: [],
+        };
+        const addIfServerOnly = (entity: EntityInfo): boolean => {
+            if (GetDeniedServerOnlyFields(entity.Name).size === 0) {
+                return false;
+            }
+            analysis.Restricted.add(entity);
+            return true;
+        };
+        for (const entity of context.ReadEntities ?? []) {
+            addIfServerOnly(entity);
+        }
+        const target = context.TargetEntity;
+        if (target && addIfServerOnly(target)) {
+            for (const name of [target.BaseView, target.BaseTable]) {
+                if (name) FieldSecuritySQLGate.bind(analysis, name, [target], true);
+            }
+        }
+        const index = FieldSecuritySQLGate.relationIndex(context.Catalog);
+        analysis.Tokens.forEach((token, i) => {
+            if (!FieldSecuritySQLGate.isName(token) || FieldSecuritySQLGate.isSymbol(analysis.Tokens[i + 1], '.')) return;
+            const entities = index.get(FoldIdentifier(token.Text));
+            if (!entities) return;
+            const isTarget = FieldSecuritySQLGate.isRelationTarget(analysis.Tokens, i);
+            const hasQualifier = FieldSecuritySQLGate.qualifierStart(analysis.Tokens, i) < i;
+            const qualifierToken = hasQualifier ? analysis.Tokens[i - 2] : undefined;
+            const matchedEntities = isTarget
+                ? entities
+                : entities.filter((e) => {
+                      const foldedToken = FoldIdentifier(token.Text);
+                      const matchesView = Boolean(e.BaseView && FoldIdentifier(e.BaseView) === foldedToken);
+                      const matchesOwnSchema = Boolean(
+                          qualifierToken &&
+                              e.SchemaName &&
+                              FoldIdentifier(qualifierToken.Text) === FoldIdentifier(e.SchemaName),
+                      );
+                      const matchesQualifiedTable = Boolean(
+                          matchesOwnSchema && e.BaseTable && FoldIdentifier(e.BaseTable) === foldedToken,
+                      );
+                      return matchesView || matchesQualifiedTable;
+                  });
+            if (matchedEntities.length === 0) return;
+            const restricted = matchedEntities.filter((e) => addIfServerOnly(e)).length > 0;
+            FieldSecuritySQLGate.bind(analysis, token.Text, matchedEntities, restricted);
+            if (!FieldSecuritySQLGate.isRelationDeclaration(analysis.Tokens, i)) return;
+            analysis.RelationDeclarations.add(i);
+            const aliasIndex = FieldSecuritySQLGate.aliasIndexAfter(analysis.Tokens, i);
+            if (aliasIndex !== null) {
+                analysis.AliasDeclarations.add(aliasIndex);
+                FieldSecuritySQLGate.bind(analysis, analysis.Tokens[aliasIndex].Text, matchedEntities, restricted);
+            }
+        });
+        for (const entity of analysis.Restricted) {
+            const denied = GetDeniedServerOnlyFields(entity.Name);
+            for (const field of entity.Fields) {
+                if (denied.has(field.Name.trim().toLowerCase())) {
+                    analysis.Denied.push({ Name: field.Name, Entity: entity });
+                }
+            }
+        }
+        return analysis;
+    }
+
+    /** Refuses positional ORDER BY (`ORDER BY 3`) on entities with active server-only fields. */
+    private static findServerOnlySortByPosition(orderBy: string | null | undefined, context: FieldSecuritySQLContext): FieldSecurityViolation | null {
+        const target = context?.TargetEntity;
+        if (typeof orderBy !== 'string' || !target || GetDeniedServerOnlyFields(target.Name).size === 0) {
+            return null;
+        }
+        const scan = ScanSQLForScreening(orderBy, context.Dialect);
+        let depth = 0;
+        let itemStart = true;
+        for (const token of scan.Tokens) {
+            if (itemStart && token.Kind === 'number') {
+                return { Kind: 'WholeRow', Reference: `ORDER BY ${token.Text}`, Entity: target };
+            }
+            if (FieldSecuritySQLGate.isSymbol(token, '(')) {
+                depth++;
+                continue;
+            }
+            if (FieldSecuritySQLGate.isSymbol(token, ')')) {
+                depth--;
+            }
+            itemStart = depth === 0 && FieldSecuritySQLGate.isSymbol(token, ',');
+        }
+        return null;
     }
 
     /** Records each relation the text names, its alias, and which of them are restricted. */
@@ -681,12 +828,16 @@ export class FieldSecuritySQLGate {
         return FieldSecuritySQLGate.introducesRelation(tokens, j);
     }
 
-    /** Whether the token at `j` is a FROM, JOIN or APPLY keyword, or a comma in a FROM list. */
+    /** Whether the token at `j` is a FROM, JOIN or APPLY keyword, or a comma in a FROM/JOIN-ON list. */
     private static introducesRelation(tokens: SQLScreeningToken[], j: number): boolean {
         const token = tokens[j];
         if (!token) return false;
         if (token.Kind === 'word' && RELATION_KEYWORDS.has(token.Text.toLowerCase())) return true;
-        return FieldSecuritySQLGate.isSymbol(token, ',') && FieldSecuritySQLGate.clauseAt(tokens, j) === 'from';
+        if (FieldSecuritySQLGate.isSymbol(token, ',')) {
+            const clause = FieldSecuritySQLGate.clauseAt(tokens, j);
+            return clause === 'from' || clause === 'on';
+        }
+        return false;
     }
 
     /** The index of the first part of the dotted name that ends at `i` (`db . schema . name`). */
@@ -712,8 +863,37 @@ export class FieldSecuritySQLGate {
                 if (depth === 0) return FieldSecuritySQLGate.opensJoinGroup(tokens, j) ? 'from' : null;
                 depth--;
             } else if (depth === 0 && token.Kind === 'word') {
+                // Skip qualified column identifiers (`t.order`, `t.from`).
+                if (FieldSecuritySQLGate.isSymbol(tokens[j - 1], '.')) {
+                    continue;
+                }
                 const word = token.Text.toLowerCase();
+                // Skip `AS <keyword>` aliases only when `AS` itself is a real alias keyword (not `1 AS as` or `t.as`)
+                // and never skip structural clause starters (`select`, `from`, `where`, `having`, `join`).
+                const precededByRealAs =
+                    FieldSecuritySQLGate.isWord(tokens[j - 1], 'as') &&
+                    !FieldSecuritySQLGate.isWord(tokens[j - 2], 'as') &&
+                    !FieldSecuritySQLGate.isSymbol(tokens[j - 2], '.');
+                if (precededByRealAs && (word === 'order' || word === 'group' || word === 'on')) {
+                    continue;
+                }
+                // Skip `FROM` that belongs to the `IS [NOT] DISTINCT FROM` predicate operator.
+                if (
+                    word === 'from' &&
+                    FieldSecuritySQLGate.isWord(tokens[j - 1], 'distinct') &&
+                    (FieldSecuritySQLGate.isWord(tokens[j - 2], 'is') || FieldSecuritySQLGate.isWord(tokens[j - 2], 'not'))
+                ) {
+                    continue;
+                }
                 if (word === 'join') return 'from';
+                // `GROUP` / `ORDER` only open top-level clauses when followed by `BY` (not `WITHIN GROUP (...)` or bare aliases).
+                if ((word === 'group' || word === 'order') && !FieldSecuritySQLGate.isWord(tokens[j + 1], 'by')) {
+                    continue;
+                }
+                // `DISTINCT ON (...)` in PostgreSQL is part of the SELECT list, not a JOIN ON clause.
+                if (word === 'on' && FieldSecuritySQLGate.isWord(tokens[j - 1], 'distinct')) {
+                    continue;
+                }
                 if (['select', 'from', 'where', 'on', 'group', 'order', 'having'].includes(word)) return word;
             }
         }

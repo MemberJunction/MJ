@@ -1,6 +1,6 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'auth' | 'error';
 export type ShowcaseTheme = 'light' | 'dark';
-export type ShowcaseSurfaceTab = 'displays' | 'inbox' | 'scheduling' | 'media' | 'record-digests';
+export type ShowcaseSurfaceTab = 'displays' | 'calendar' | 'inbox' | 'scheduling' | 'media' | 'record-digests';
 
 export interface HeaderBarProps {
   Status: ConnectionStatus;
@@ -94,6 +94,15 @@ export function HeaderBar(props: HeaderBarProps) {
               data-testid="showcase-tab-displays-btn"
             >
               Displays
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'calendar'}
+              onClick={() => OnSelectSurfaceTab('calendar')}
+              data-testid="showcase-tab-calendar-btn"
+            >
+              Calendar
             </button>
             <button
               type="button"

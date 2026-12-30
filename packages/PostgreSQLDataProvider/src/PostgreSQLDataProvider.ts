@@ -5,6 +5,7 @@ import {
     UserInfo,
     EntityInfo,
     EntityFieldInfo,
+    GetAlwaysHiddenSnapshotFields,
     EntityFieldTSType,
     ProviderType,
     CompositeKey,
@@ -2953,9 +2954,13 @@ SELECT ${resolvedReturn.finalSelectColumnsSQL} FROM save_result`;
      * entity field, each column rendered as {@link renderResultRowSnapshotColumn} describes.
      */
     private renderResultRowSnapshotSQL(entityInfo: EntityInfo, rowAlias: string): string {
-        const columns = entityInfo.Fields.map(
-            (f) => `${this.renderResultRowSnapshotColumn(f, `${rowAlias}.${this.QuoteIdentifier(f.Name)}`)} AS ${this.QuoteIdentifier(f.Name)}`,
-        );
+        const hiddenFields = GetAlwaysHiddenSnapshotFields(entityInfo.Name);
+        const columns = entityInfo.Fields.map((f) => {
+            const expr = hiddenFields.has(f.Name.trim().toLowerCase())
+                ? 'NULL::text'
+                : this.renderResultRowSnapshotColumn(f, `${rowAlias}.${this.QuoteIdentifier(f.Name)}`);
+            return `${expr} AS ${this.QuoteIdentifier(f.Name)}`;
+        });
         return `(SELECT row_to_json(snapshot_row)::text FROM (SELECT ${columns.join(', ')}) snapshot_row)`;
     }
 

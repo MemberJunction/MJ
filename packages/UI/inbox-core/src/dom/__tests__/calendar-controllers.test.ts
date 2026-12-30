@@ -6,14 +6,14 @@ import {
   CreateIcfCalendarFixtureEvents,
   CreateIcfCalendarFixtureSources,
   CreateIcfFixtureDossier,
-} from '../../engines/calendar-icf-fixtures.js';
+} from '@memberjunction/calendar-core';
 import { MJInboxCalendarWorkspaceController } from '../calendar-workspace.controller.js';
 import { MJInboxWorkspaceController } from '../workspace.controller.js';
 import { MJInboxMyDayRailController } from '../calendar-my-day-rail.controller.js';
 import { MJInboxCalendarEventModalController } from '../calendar-event-modal.controller.js';
 import { BuildMeetingInviteCard } from '../meeting-invite-card.js';
 import { InboxDomListenerBag } from '../dom-helpers.js';
-import type { CalendarEventDossierModel, CalendarEventModel } from '../../types/calendar-models.js';
+import type { CalendarEventDossierModel, CalendarEventModel } from '@memberjunction/calendar-core';
 
 describe('L1 Calendar DOM Controllers', () => {
   it('MJInboxCalendarWorkspaceController renders Week/Day/Agenda, opens Meeting Prep Dossier, and keeps Primary Action Button leftmost', async () => {
@@ -394,6 +394,8 @@ describe('L1 Calendar DOM Controllers', () => {
     };
     const allDayOof = {
       ...base,
+      SourceID: sources[0]!.SourceID,
+      AccountID: sources[0]!.AccountID,
       ID: 'evt-oof-r2',
       ExternalEventID: 'ext-oof-r2',
       ICalUID: 'ical-oof-r2@icf-cheese.org',
@@ -899,6 +901,173 @@ describe('L1 Calendar DOM Controllers', () => {
     await slowLoad;
     expect(wsInternals.calendarEvents.length).toBe(events.length);
 
+    ws.Destroy();
+    host.remove();
+  });
+
+  it('switches to Calendar on ONE single click even when a thread is selected, host echoes query params back into ApplyNavigationState, and async Inbox load finishes', async () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const openThread = {
+      ID: '11111111-1111-1111-1111-111111111111',
+      AccountID: '22222222-2222-2222-2222-222222222222',
+      ChannelTypeID: '33333333-3333-3333-3333-333333333333',
+      ChannelName: 'Outlook',
+      ChannelShape: 'Mail' as const,
+      Subject: 'Q4 Launch Plan',
+      Snippet: 'Ready to ship',
+      SenderName: 'Elena Vance',
+      SenderAddress: 'elena@acme.internal',
+      Participants: [],
+      LastActivityAt: '2026-10-15T09:00:00Z',
+      Status: 'Open' as const,
+      IsRead: false,
+      IsStarred: false,
+      NeedsReply: false,
+      HasSentMessage: false,
+      IsExternalAudience: false,
+      MessageCount: 1,
+      MessagesPerHour: 1,
+      MentionsCurrentUser: false,
+      Tags: [],
+      Messages: [],
+      EntityLinks: [],
+      IsHydrated: true,
+    };
+
+    const baseData = {
+      Threads: [openThread],
+      ChannelTypes: [
+        {
+          ID: '33333333-3333-3333-3333-333333333333',
+          Name: 'Outlook',
+          DisplayName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'FirstParty' as const,
+          AuthMode: 'OAuthDelegated' as const,
+          Icon: 'fa-solid fa-envelope',
+          IsActive: true,
+          Capabilities: {
+            Shape: 'Mail' as const,
+            SupportsRichHtml: true,
+            SupportsThreads: true,
+            SupportsAttachments: true,
+            ReadStateMode: 'Bidirectional' as const,
+            CachePolicy: 'EncryptedBodyCache' as const,
+            ExternalAudienceAware: true,
+          },
+        },
+      ],
+      Accounts: [
+        {
+          ID: '22222222-2222-2222-2222-222222222222',
+          ChannelTypeID: '33333333-3333-3333-3333-333333333333',
+          DisplayLabel: 'Work Mail',
+          AddressOrHandle: 'me@acme.internal',
+          AccountScope: 'Personal' as const,
+          HealthStatus: 'Healthy' as const,
+          IsActive: true,
+        },
+      ],
+      Rules: [],
+      PromotionSinks: [],
+      PromotionTargets: [],
+      RecipientCandidates: [],
+      TriagePromptOptions: [],
+      DraftPromptOptions: [],
+      SlotContributions: [],
+      Governance: { EffectivePolicy: CreateFailClosedGovernancePolicy(), LockedByTier: {} },
+      IsLoading: false,
+    };
+
+    // Simulate Explorer BaseResourceComponent query-param round-trip: OnViewStateChanged writes
+    // query params to the tab, and ObserveTabQueryParams synchronously echoes them back via ApplyNavigationState.
+    let suppressEcho = false;
+    let lastEchoKey = '';
+    const emittedViews: string[] = [];
+    const ws = new MJInboxWorkspaceController({
+      Data: baseData,
+      CalendarSources: sources,
+      CalendarEvents: events,
+      CalendarNow: new Date('2026-10-15T12:00:00Z'),
+      Callbacks: {
+        OnLoadCalendarEvents: async () => ({ Success: true, Events: events, Sources: sources, IncompleteSources: [] }),
+        OnViewStateChanged: (args) => {
+          emittedViews.push(args.View);
+          if (suppressEcho) return;
+          const echoKey = `${args.View}|${args.ChannelID ?? ''}|${args.SelectedThreadID ?? ''}`;
+          if (echoKey === lastEchoKey) return;
+          lastEchoKey = echoKey;
+          suppressEcho = true;
+          try {
+            ws.ApplyNavigationState({
+              View: args.View,
+              ChannelTypeID: args.ChannelID,
+              SelectedThreadID: args.SelectedThreadID,
+            });
+          } finally {
+            suppressEcho = false;
+          }
+        },
+      },
+    });
+    ws.Mount(host);
+
+    // Precondition: Inbox is active and openThread is auto-selected
+    expect(ws.GetStreamState().ActiveView).toBe('inbox');
+    expect(ws.GetStreamState().SelectedThreadID).toBe(openThread.ID);
+
+    // ONE SINGLE CLICK on top-left Calendar switcher button must immediately land and STAY on Calendar!
+    const calModeBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!;
+    const inboxModeBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!;
+    calModeBtn.click();
+
+    expect(ws.GetStreamState().ActiveView).toBe('calendar');
+    expect(ws.GetStreamState().SelectedThreadID).toBeNull();
+    expect(calModeBtn.getAttribute('aria-current')).toBe('page');
+    expect(inboxModeBtn.getAttribute('aria-current')).toBeNull();
+    const calContainer = host.querySelector<HTMLElement>('[data-testid="inbox-calendar-workspace"]')?.parentElement;
+    expect(calContainer?.style.display).toBe('flex');
+    const inboxWorkspaceEl = host.querySelector<HTMLElement>('.mj-inbox-workspace');
+    expect(inboxWorkspaceEl?.style.display).toBe('none');
+
+    // Even a dirty external deep link (?view=calendar&thread=<id>) must stay on Calendar
+    ws.ApplyNavigationState({ View: 'calendar', SelectedThreadID: openThread.ID });
+    expect(ws.GetStreamState().ActiveView).toBe('calendar');
+    expect(ws.GetStreamState().SelectedThreadID).toBeNull();
+
+    // Returning to Inbox via ONE click restores Inbox + previously selected thread
+    inboxModeBtn.click();
+    expect(ws.GetStreamState().ActiveView).toBe('inbox');
+    expect(ws.GetStreamState().SelectedThreadID).toBe(openThread.ID);
+    expect(inboxModeBtn.getAttribute('aria-current')).toBe('page');
+
+    // Clicking Calendar while initial Inbox load is still in flight (IsLoading: true -> false)
+    // must NOT be reverted back to InitialView='inbox' when UpdateData resolves!
+    const wsLoading = new MJInboxWorkspaceController({
+      Data: { ...baseData, Threads: [], IsLoading: true, InitialView: 'inbox' },
+      CalendarSources: sources,
+      CalendarEvents: events,
+      CalendarNow: new Date('2026-10-15T12:00:00Z'),
+      Callbacks: {
+        OnLoadCalendarEvents: async () => ({ Success: true, Events: events, Sources: sources, IncompleteSources: [] }),
+      },
+    });
+    const hostLoading = document.createElement('div');
+    document.body.appendChild(hostLoading);
+    wsLoading.Mount(hostLoading);
+    hostLoading.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!.click();
+    expect(wsLoading.GetStreamState().ActiveView).toBe('calendar');
+
+    wsLoading.UpdateData({ ...baseData, IsLoading: false, InitialView: 'inbox', InitialThreadID: openThread.ID });
+    expect(wsLoading.GetStreamState().ActiveView).toBe('calendar');
+    expect(wsLoading.GetStreamState().SelectedThreadID).toBeNull();
+
+    wsLoading.Destroy();
+    hostLoading.remove();
     ws.Destroy();
     host.remove();
   });

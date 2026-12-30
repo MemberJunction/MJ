@@ -160,6 +160,7 @@ function createDigestInMemoryProvider(opts: {
             if (n === 'MJ: Record Digest Documents') return docEntityInfo;
             return null;
         },
+        Roles: [{ ID: roleId, Name: 'UI' }],
         EntityByID(id: string) {
             if (id === entityId) return contactEntityInfo;
             if (id === docEntId) return docEntityInfo;

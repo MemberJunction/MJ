@@ -43,7 +43,12 @@
               [attr.data-page-id]="page.ID" data-testid="pw-page-item"
               (click)="OnPageItemClick(page.ID)">
               <span class="pw-page-text">
-                <span class="pw-page-name">{{ page.Name }}</span>
+                <span class="pw-page-name">
+                  {{ page.Name }}
+                  @if (page.IsPasswordProtected) {
+                    <i class="fa-solid fa-lock pw-lock-icon" aria-label="Password protected" title="Password protected" data-testid="pw-page-lock-icon"></i>
+                  }
+                </span>
                 <span class="pw-page-slug">/{{ page.Slug }}</span>
               </span>
               <span class="pw-chip" [attr.data-status]="page.Status">{{ page.Status }}</span>
@@ -123,6 +128,15 @@
           (DomainSaved)="OnDomainSaved($event)"
           (RecordOpenRequested)="OnDomainRecordOpenRequested($event)"></mj-page-domains-panel>
       }
+      @case ('settings') {
+        <mj-page-settings-panel
+          [Provider]="Provider"
+          [Page]="SelectedPage"
+          [IsBusy]="IsUpdatingPassword"
+          [LastOutcome]="LastPasswordOutcome"
+          (PasswordChangeRequested)="OnPasswordChangeRequested($event)"
+          (RecordOpenRequested)="OnDomainRecordOpenRequested($event)"></mj-page-settings-panel>
+      }
       @case ('versions') {
         @if (SelectedPage; as page) {
           <div class="pw-versions" data-testid="pw-versions">
@@ -176,6 +190,11 @@
               <span class="pw-muted">/{{ page.Slug }}</span>
               @if (WorkingVersion) {
                 <span class="pw-chip" [attr.data-status]="WorkingVersion.Status">v{{ WorkingVersion.VersionNumber }} · {{ WorkingVersion.Status }}</span>
+              }
+              @if (page.IsPasswordProtected) {
+                <span class="pw-chip pw-chip--protected" data-testid="pw-protected-chip">
+                  <i class="fa-solid fa-lock" aria-hidden="true"></i> Protected
+                </span>
               }
               @if (IsDirty) {
                 <span class="pw-chip" data-status="Unsaved" data-testid="pw-dirty">Unsaved changes</span>

@@ -14,7 +14,7 @@ import type {
   CalendarShowAsKind,
   CalendarSuggestedTimeSlot,
 } from '../types/calendar-models.js';
-import { InboxIdsEqual } from './inbox-ids.js';
+import { CalendarIdsEqual } from './calendar-ids.js';
 import { ExtractAllDayCivilDateKey, GetZonedDayBoundsMs, AddCalendarDays } from './calendar-layout.engine.js';
 
 /** Milliseconds in one minute. */
@@ -161,13 +161,13 @@ export function DetectEventConflicts(
     // Skip transparent/free all-day events; keep busy & oof all-day events!
     if (evt.IsAllDay && !DoesShowAsBlock(evt.ShowAs)) continue;
 
-    if (excludeId && InboxIdsEqual(evt.ID, excludeId)) continue;
+    if (excludeId && CalendarIdsEqual(evt.ID, excludeId)) continue;
     if (excludeExtId && evt.ExternalEventID === excludeExtId) {
       const sourceMatches =
         excludeSourceId
           ? evt.SourceID === excludeSourceId
           : excludeAccountId
-            ? InboxIdsEqual(evt.AccountID, excludeAccountId)
+            ? CalendarIdsEqual(evt.AccountID, excludeAccountId)
             : true;
       // Never suppress a distinct event on another account/source or with a different non-empty ICalUID
       const distinctIcal =

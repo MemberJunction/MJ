@@ -62,7 +62,8 @@
     "@memberjunction/html-editor-core": "6.3.0-edge.8",
     "@memberjunction/record-preview-core": "6.3.0-edge.8",
     "pdfjs-dist": "^4.10.38",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "@memberjunction/calendar-core": "6.3.0-edge.8"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

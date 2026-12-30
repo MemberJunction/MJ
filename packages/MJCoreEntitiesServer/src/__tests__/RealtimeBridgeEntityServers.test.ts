@@ -134,9 +134,12 @@ describe('ValidateIdentityValueFormat', () => {
 });
 
 describe('BuildDuplicateIdentityError', () => {
-    it('allows a unique identity (no other rows)', () => {
+    it('allows a unique identity (no other rows) and fails closed on lookup error (-1)', () => {
         expect(BuildDuplicateIdentityError('prov-1', 'sage@x.com', 0)).toBeNull();
-        expect(BuildDuplicateIdentityError('prov-1', 'sage@x.com', -1)).toBeNull();
+        const err = BuildDuplicateIdentityError('prov-1', 'sage@x.com', -1);
+        expect(err).not.toBeNull();
+        expect(err!.Source).toBe('IdentityValue');
+        expect(err!.Message).toContain('fail-closed');
     });
 
     it('rejects a duplicate (provider, value), naming the value', () => {

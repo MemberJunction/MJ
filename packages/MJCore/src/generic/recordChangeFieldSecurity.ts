@@ -1,6 +1,7 @@
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from "@memberjunction/global";
 import { EntityInfo } from "./entityInfo";
 import { UserInfo } from "./securityInfo";
+import { GetAlwaysHiddenSnapshotFields, HasAnyRegisteredServerOnlyFields } from "./dataHooks";
 
 /**
  * The two metadata lookups this projector needs, and nothing else.
@@ -346,7 +347,7 @@ export class RecordChangeFieldSecurityProjector {
      * own frozen objects are handed back by reference exactly as they are today.
      */
     public ProjectRows<T>(rows: T[]): T[] {
-        if (!rows?.length || (!this.callerCarriesDenials() && !this.hasEncryptedEntities())) {
+        if (!rows?.length || (!this.callerCarriesDenials() && !this.hasEncryptedEntities() && !HasAnyRegisteredServerOnlyFields())) {
             return rows;
         }
         let mutated = false;
@@ -365,7 +366,7 @@ export class RecordChangeFieldSecurityProjector {
      * there is nothing to project.
      */
     public ProjectRow<T>(row: T): T {
-        if (!row || (!this.callerCarriesDenials() && !this.hasEncryptedEntities())) {
+        if (!row || (!this.callerCarriesDenials() && !this.hasEncryptedEntities() && !HasAnyRegisteredServerOnlyFields())) {
             return row;
         }
         return this.projectOne(row);
@@ -425,7 +426,9 @@ export class RecordChangeFieldSecurityProjector {
             return hasFLSDenials ? (this.withholdAllPayloadColumns(source, keys) as T) : row;
         }
 
-        const denied = hasFLSDenials ? this.deniedFieldsForEntity(rawEntityID, entity) : EMPTY_STRING_SET;
+        const flsDenied = hasFLSDenials ? this.deniedFieldsForEntity(rawEntityID, entity) : EMPTY_STRING_SET;
+        const serverOnlyHidden = GetAlwaysHiddenSnapshotFields(entity.Name);
+        const denied = serverOnlyHidden.size > 0 ? new Set<string>([...flsDenied, ...serverOnlyHidden]) : flsDenied;
         const encryptedPolicy = this.encryptedFieldsForEntity(rawEntityID, entity);
         if (denied.size === 0 && encryptedPolicy.AllLower.size === 0) {
             return row;

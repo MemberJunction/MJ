@@ -42,6 +42,8 @@ import {
     Metadata,
     RunView,
     RunViewParams,
+    GetAlwaysHiddenSnapshotFields,
+    GetDeniedServerOnlyFields,
     GetServerSecurityPredicates,
     GetServerSecurityPredicateEntries,
     GetServerSecuritySessionScope,
@@ -208,6 +210,7 @@ import {
     FieldsLackingStoredValue,
     FieldsWrittenWithoutStoredValue,
     RecordChangeSnapshots,
+    StripHiddenSnapshotFields,
     WidenDeleteSnapshot,
     WidenUpdateSnapshots,
 } from './recordChangeSnapshot.js';
@@ -4380,7 +4383,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!isUpdate) {
             return CreateSnapshots(entity);
         }
-        const narrow: RecordChangeSnapshots = { NewData: entity.GetAll(false), OldData: entity.GetAll(true) };
+        const narrow: RecordChangeSnapshots = {
+            NewData: StripHiddenSnapshotFields(entity.EntityInfo.Name, entity.GetAll(false)) ?? {},
+            OldData: StripHiddenSnapshotFields(entity.EntityInfo.Name, entity.GetAll(true)),
+        };
         // When the dialect builds FullRecordJSON from the returned row, the snapshots feed only the
         // diff, which needs a stored value only for a field the object wrote without having read it.
         const allLacking = FieldsLackingStoredValue(entity, user);
@@ -4453,10 +4459,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return false; // the orchestration refuses these; nothing to snapshot
         }
         const widened = await this.widenedDeleteSnapshot(entity, user);
-        if (!widened && entity.EntityInfo.EncryptedFields.length === 0) {
+        const hiddenSnapshotFields = GetAlwaysHiddenSnapshotFields(entity.EntityInfo.Name);
+        if (!widened && entity.EntityInfo.EncryptedFields.length === 0 && hiddenSnapshotFields.size === 0) {
             return false;
         }
-        this._deleteSnapshots.set(entity, await this.encryptSnapshotFields(widened ?? entity.GetAll(true), entity, user));
+        const baseSnapshot = StripHiddenSnapshotFields(entity.EntityInfo.Name, widened ?? entity.GetAll(true)) ?? {};
+        this._deleteSnapshots.set(entity, await this.encryptSnapshotFields(baseSnapshot, entity, user));
         return true;
     }
 
@@ -7096,9 +7104,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // The request's own denied set, shared with its cache key (ResolveRequestDeniedReadFields),
             // so the slot this fill lands in is keyed for the columns it actually selects.
             const flsUser = contextUser ?? this.CurrentUser;
-            const denied: Set<string> = params.ResultType !== 'entity_object'
+            const serverOnlyDenied = params.ResultType !== 'entity_object' ? GetDeniedServerOnlyFields(entityInfo.Name) : null;
+            const baseDenied: Set<string> = params.ResultType !== 'entity_object'
                 ? this.ResolveRequestDeniedReadFields(params, entityInfo, flsUser)
                 : new Set<string>();
+            // Always copy before mutating: ResolveRequestDeniedReadFields returns EntityInfo's
+            // memoized Set, which must NEVER be polluted with scope-dependent server-only fields.
+            const denied: Set<string> = serverOnlyDenied && serverOnlyDenied.size > 0
+                ? new Set<string>([...baseDenied, ...serverOnlyDenied])
+                : baseDenied;
 
             if (params.Fields) {
                 for (const ef of entityInfo.PrimaryKeys) {
@@ -10380,18 +10394,33 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return base;
         }
         if (GenericDatabaseProvider.roleListGrants(query)) {
-            // A role list authorizes on its own, EXCEPT PostRunView-protected entities (Finding 401)
-            // and unrecognized relations (Finding 470): check rendered SQL (or raw SQL if untemplated).
-            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
-                const rawSQL = query.GetPlatformSQL(this.PlatformKey) ?? '';
-                let sqlToCheck = rawSQL;
-                if (rawSQL.includes('{{') || rawSQL.includes('{%')) {
-                    try {
-                        sqlToCheck = this.processQueryParameters(query, parameters, user).finalSQL;
-                    } catch (e) {
-                        return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
-                    }
+            // A role list authorizes on its own, EXCEPT:
+            // 1. Server-only entity fields (e.g. MJ: Pages.PasswordHash) — refused for ALL callers
+            //    outside a trusted server read scope, including Owners and role-listed queries.
+            // 2. PostRunView-protected entities (Finding 401) and unrecognized relations (Finding 470)
+            //    for non-System/non-Owner callers.
+            const rawSQL = query.GetPlatformSQL(this.PlatformKey) ?? '';
+            let sqlToCheck = rawSQL;
+            if (rawSQL.includes('{{') || rawSQL.includes('{%')) {
+                try {
+                    sqlToCheck = this.processQueryParameters(query, parameters, user).finalSQL;
+                } catch (e) {
+                    return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
                 }
+            }
+            const serverOnlyViolation = FieldSecuritySQLGate.FindServerOnlyFieldViolation(sqlToCheck, {
+                User: user,
+                Dialect: this.PlatformKey,
+                Catalog: this.Entities,
+            });
+            if (serverOnlyViolation) {
+                const refusal = { canRun: false, deniedEntities: [], fieldSecurityViolation: serverOnlyViolation };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
                 const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, sqlToCheck);
                 if (protectedEntities.length > 0) {
                     const refusal = { canRun: false, deniedEntities: protectedEntities };
@@ -13501,10 +13530,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * when there is no caller, or for MJ_Metadata, which every principal loads to learn the schema.
      */
     private datasetItemDeniedFields(datasetName: string, entity: EntityInfo | undefined, contextUser: UserInfo | undefined): Set<string> {
-        if (!entity || !contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName || !entity.EffectiveReadFieldSecurityApplies) {
+        if (!entity || !contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
             return new Set<string>();
         }
-        return entity.GetEffectiveDeniedReadFields(contextUser);
+        const serverOnly = GetDeniedServerOnlyFields(entity.Name);
+        if (!entity.EffectiveReadFieldSecurityApplies) {
+            return new Set<string>(serverOnly);
+        }
+        const denied = entity.GetEffectiveDeniedReadFields(contextUser);
+        return serverOnly.size > 0 ? new Set<string>([...denied, ...serverOnly]) : new Set<string>(denied);
     }
 
     /**
@@ -13543,7 +13577,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!entity || !contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
             return rows;
         }
-        return ProjectEntityValueRowsForUser(this, entity, rows, contextUser) ?? rows;
+        const flsProjected = ProjectEntityValueRowsForUser(this, entity, rows, contextUser) ?? rows;
+        const serverOnly = GetDeniedServerOnlyFields(entity.Name);
+        if (serverOnly.size === 0) {
+            return flsProjected;
+        }
+        return flsProjected.map((row) => {
+            if (!row || typeof row !== 'object') {
+                return row;
+            }
+            let copy: Record<string, unknown> | null = null;
+            for (const key of Object.keys(row)) {
+                if (serverOnly.has(key.trim().toLowerCase())) {
+                    copy ??= { ...row };
+                    delete copy[key];
+                }
+            }
+            return copy ?? row;
+        });
     }
 
     /**

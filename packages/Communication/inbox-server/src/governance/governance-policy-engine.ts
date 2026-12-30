@@ -230,7 +230,7 @@ export interface InboxGovernancePolicyRecord {
   UndoWindowSeconds: number;
   ReadDwellMs: number;
   BusyChatCollapseThreshold: number;
-  BodyRetentionDays: number;
+  BodyRetentionDays: number | null;
   AllowedChannelTypeIDsJSON?: string | null;
   EnableAITriage: boolean;
   DefaultTriagePromptID?: string | null;
@@ -336,7 +336,8 @@ export interface EffectiveInboxPolicy {
   UndoWindowSeconds: number;
   ReadDwellMs: number;
   BusyChatCollapseThreshold: number;
-  BodyRetentionDays: number;
+  /** `null` means unlimited/permanent body retention (e.g. dedicated Agent-owned accounts). */
+  BodyRetentionDays: number | null;
   /** `null` means unrestricted across all active channel types. */
   AllowedChannelTypeIDs: string[] | null;
   EnableAITriage: boolean;
@@ -725,7 +726,10 @@ function applyNextPolicyMonotonically(
     effective.MaxAutoSendsPerHour = policy.MaxAutoSendsPerHour;
     if (isUpperTier) locked.MaxAutoSendsPerHour = policy.ScopeLevel;
   }
-  if (policy.BodyRetentionDays < effective.BodyRetentionDays) {
+  if (
+    policy.BodyRetentionDays !== null &&
+    (effective.BodyRetentionDays === null || policy.BodyRetentionDays < effective.BodyRetentionDays)
+  ) {
     effective.BodyRetentionDays = policy.BodyRetentionDays;
     if (isUpperTier) locked.BodyRetentionDays = policy.ScopeLevel;
   }
@@ -1382,4 +1386,58 @@ export async function LoadAndResolveOrgInboxPolicy(
     orgOnly,
     { BaselineInternalDomains: baselineDomains.Valid },
   );
+}
+
+
+/**
+ * Resolves the effective body retention window (in days) for a specific Inbox account.
+ * Dedicated Agent-owned accounts (`account.AgentID != null`) default to permanent retention
+ * (`null` = unlimited, never clamped down to 90 days) unless an explicit numeric override is
+ * stored in `account.SyncPolicyJSON.agentBodyRetentionDays`.
+ */
+export function ResolveAccountEffectiveBodyRetentionDays(
+  effectivePolicy: Pick<EffectiveInboxPolicy, 'BodyRetentionDays'>,
+  account: { AgentID?: string | null; SyncPolicyJSON?: string | null } | null | undefined,
+): number | null {
+  if (account?.AgentID?.trim()) {
+    if (account.SyncPolicyJSON) {
+      try {
+        const parsed = JSON.parse(account.SyncPolicyJSON) as { agentBodyRetentionDays?: number | null };
+        if (typeof parsed.agentBodyRetentionDays === 'number' && parsed.agentBodyRetentionDays >= 0) {
+          return parsed.agentBodyRetentionDays;
+        }
+      } catch {
+        // Ignore malformed SyncPolicyJSON and keep permanent retention
+      }
+    }
+    return null;
+  }
+  return effectivePolicy.BodyRetentionDays;
+}
+
+/**
+ * Evaluates whether an `MJ: Inbox Messages` record's body has exceeded its effective retention window.
+ * Explicitly returns `false` (never expires) when `ResolveAccountEffectiveBodyRetentionDays` resolves
+ * to `null` (unlimited/permanent retention — default for Agent-owned mailboxes).
+ */
+export function IsMessageBodyExpiredByRetention(
+  messageReceivedAt: Date | string | null | undefined,
+  effectivePolicy: Pick<EffectiveInboxPolicy, 'BodyRetentionDays'>,
+  account: { AgentID?: string | null; SyncPolicyJSON?: string | null } | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  const effectiveDays = ResolveAccountEffectiveBodyRetentionDays(effectivePolicy, account);
+  if (effectiveDays === null) {
+    return false;
+  }
+  if (!messageReceivedAt) {
+    return false;
+  }
+  const receivedMs =
+    messageReceivedAt instanceof Date ? messageReceivedAt.getTime() : Date.parse(messageReceivedAt);
+  if (!Number.isFinite(receivedMs)) {
+    return false;
+  }
+  const ageMs = now.getTime() - receivedMs;
+  return ageMs > effectiveDays * 24 * 60 * 60 * 1000;
 }
