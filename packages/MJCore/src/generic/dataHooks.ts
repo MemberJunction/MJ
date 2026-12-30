@@ -10,7 +10,7 @@
  */
 
 import { GetGlobalObjectStore, GlobalObjectStore } from '@memberjunction/global';
-import type { RunViewResult } from './interfaces';
+import type { IMetadataProvider, RunViewResult } from './interfaces';
 import type { RunViewParams } from '../views/runView';
 import type { UserInfo } from './securityInfo';
 import type { BaseEntity } from './baseEntity';
@@ -22,7 +22,8 @@ import type { BaseEntity } from './baseEntity';
  */
 export type PreRunViewHook = (
   params: RunViewParams,
-  contextUser: UserInfo | undefined
+  contextUser: UserInfo | undefined,
+  provider?: IMetadataProvider
 ) => RunViewParams | Promise<RunViewParams>;
 
 /**
@@ -47,11 +48,23 @@ export type PostRunViewHook = (
  */
 export type PreSaveHook = (
   entity: BaseEntity,
-  contextUser: UserInfo | undefined
+  contextUser: UserInfo | undefined,
+  provider?: IMetadataProvider
 ) => boolean | string | Promise<boolean | string>;
 
 /** Well-known hook names used by the data hooks system */
-export type HookName = 'PreRunView' | 'PostRunView' | 'PreSave';
+/**
+ * Hook that runs before a Delete operation on a BaseEntity.
+ * Return `true` to allow the delete, `false` to reject with a default message,
+ * or a string to reject with that custom error message.
+ */
+export type PreDeleteHook = (
+  entity: BaseEntity,
+  contextUser: UserInfo | undefined,
+  provider?: IMetadataProvider
+) => boolean | string | Promise<boolean | string>;
+
+export type HookName = 'PreRunView' | 'PostRunView' | 'PreSave' | 'PreDelete';
 
 const DATA_HOOKS_KEY = '__mj_dataHooks';
 

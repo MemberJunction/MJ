@@ -15,10 +15,13 @@ import { RecordRequireVerifiedEmailSetting } from './tokenEmailScreen.js';
  * {@link initializeAuthProvidersFromMetadata}, which runs later in startup once a database
  * connection and a system user exist.
  */
+const configuredProviderNames = new Set<string>();
+
 export function initializeAuthProviders(): void {
   const factory = AuthProviderFactory.Instance;
 
   // Clear any existing providers
+  configuredProviderNames.clear();
   factory.clear();
 
   // Environment-derived providers are DEFAULTS: each provider class maps its own variables via
@@ -51,11 +54,14 @@ export function initializeAuthProviders(): void {
         // (gated by the global verbose flag). Provider NAMES are surfaced compactly in the
         // startup summary `Auth` line at `standard`.
         factory.register(provider);
+        configuredProviderNames.add(provider.name.trim().toLowerCase());
       } catch (error) {
         LogError(`Failed to initialize auth provider ${providerConfig.name}: ${error}`);
       }
     }
   }
+
+  AuthProviderEngine.Instance.SetConfiguredProviderNames(() => [...configuredProviderNames]);
 
   // NOTE: the "no providers configured" check deliberately does NOT live here any more — see
   // validateAuthProvidersRegistered(). A metadata-only deployment legitimately has an empty
@@ -78,6 +84,7 @@ export function initializeAuthProviders(): void {
  */
 export async function initializeAuthProvidersFromMetadata(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
   try {
+    AuthProviderEngine.Instance.SetConfiguredProviderNames(() => [...configuredProviderNames]);
     await AuthProviderEngine.Instance.Config(false, contextUser, provider);
     const count = await AuthProviderEngine.Instance.RegisterAll(contextUser);
     if (count > 0) {

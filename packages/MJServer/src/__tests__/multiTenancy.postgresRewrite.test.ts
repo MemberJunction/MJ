@@ -99,7 +99,10 @@ function tenantConfig(): MultiTenancyConfig {
 function whereOf(provider: RecordingPostgreSQLProvider): string {
     expect(provider.ExecutedSQL).toHaveLength(1);
     const sql = provider.ExecutedSQL[0];
-    return sql.substring(sql.indexOf(' WHERE ') + ' WHERE '.length);
+    // Default MaxViewRows (10,000) plus one row to detect truncation.
+    const limit = ' LIMIT 10001';
+    expect(sql.endsWith(limit)).toBe(true);
+    return sql.slice(sql.indexOf(' WHERE ') + ' WHERE '.length, -limit.length);
 }
 
 /**

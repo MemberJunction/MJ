@@ -92,3 +92,14 @@ export { AzureKeyVaultKeySource } from './providers/AzureKeyVaultKeySource';
 // Actions for key management and data migration
 export { RotateEncryptionKeyAction } from './actions/RotateEncryptionKeyAction';
 export { EnableFieldEncryptionAction } from './actions/EnableFieldEncryptionAction';
+
+// Key unavailable error & structured server diagnostics
+export {
+    ENCRYPTION_KEY_UNAVAILABLE,
+    ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE,
+    EncryptionKeyUnavailableError,
+    IsEncryptionKeyUnavailable,
+    ReportEncryptionKeyUnavailable,
+    ResetEncryptionKeyUnavailableDiagnostic,
+    type EncryptionKeyDiagnostic,
+} from './EncryptionKeyUnavailableError';

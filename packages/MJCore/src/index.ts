@@ -30,6 +30,8 @@ export * from "./generic/recordChangeFieldSecurity";
 export * from "./generic/entityValueFieldSecurity";
 export * from "./generic/recordReadability";
 export * from "./generic/constraintErrorRedaction";
+export * from "./generic/PublicOperationError";
+export * from "./generic/limitsConfig";
 export * from "./generic/baseRemotableOperation";
 export * from "./generic/remoteOperationDispatch";
 export * from "./generic/entityInfo";

@@ -326,7 +326,7 @@ describe('ViewOperationsHandler — failed view queries return the fixed message
 
     it.each(['returned', 'thrown'] as const)('GetEntityViews, when the views query is %s as a failure', async (mode) => {
         if (mode === 'thrown') mockRunViewFn.mockRejectedValue(new Error(DETAIL));
-        else mockRunViewFn.mockResolvedValue({ Success: false, Results: [], ErrorMessage: DETAIL });
+        else mockRunViewFn.mockResolvedValue({ Success: false, Results: [{ detail: DETAIL }], ErrorMessage: DETAIL, RenderedSQL: DETAIL });
 
         const outcome = await ViewOperationsHandler.getEntityViews('Customers', makeUser());
 

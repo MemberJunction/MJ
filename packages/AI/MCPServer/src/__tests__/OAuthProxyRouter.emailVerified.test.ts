@@ -11,13 +11,15 @@ import type { Application, Request, Response, Router } from 'express';
 import jwt from 'jsonwebtoken';
 import { generateKeyPairSync } from 'node:crypto';
 
-const { mockVerifyUserRecord } = vi.hoisted(() => ({
+const { mockVerifyUserRecord, mockConfigInfo } = vi.hoisted(() => ({
   mockVerifyUserRecord: vi.fn(),
+  mockConfigInfo: { userHandling: { requireVerifiedEmail: false } },
 }));
 
 vi.mock('@memberjunction/server', async () => {
   const screen = await import('../../../../MJServer/src/auth/tokenEmailScreen.js');
   return {
+    configInfo: mockConfigInfo,
     verifyUserRecord: mockVerifyUserRecord,
     ScreenTokenEmailClaims: screen.ScreenTokenEmailClaims,
     IssuerRequiresVerifiedEmail: screen.IssuerRequiresVerifiedEmail,
@@ -140,6 +142,7 @@ describe('OAuth proxy upstream token email verification', () => {
 
   beforeEach(() => {
     mockVerifyUserRecord.mockReset();
+    mockConfigInfo.userHandling = { requireVerifiedEmail: false };
     mockVerifyUserRecord.mockResolvedValue({ ID: 'OWNER-ID', Email: OWNER_EMAIL, IsActive: true });
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

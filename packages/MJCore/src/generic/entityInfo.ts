@@ -645,6 +645,26 @@ export class FieldSecurityError extends Error {
 }
 
 /**
+ * Key that marks a refusal whose message is written for the client: a field-security refusal or
+ * a read-permission refusal. It marks the thrown error or the failed view result (or cache-check
+ * item) that carries it, so a transport that replaces failure messages with a fixed one can let
+ * it through. A symbol key is never serialized and cannot be produced by database text; it is
+ * enumerable so an object spread keeps it.
+ */
+export const ClientSafeRefusalKey: unique symbol = Symbol.for('MemberJunction.ClientSafeRefusal');
+
+/** Marks `target` (an error, a failed result or a cache-check item) as a client-safe refusal and returns it. */
+export function MarkClientSafeRefusal<T extends object>(target: T): T {
+    (target as Record<symbol, unknown>)[ClientSafeRefusalKey] = true;
+    return target;
+}
+
+/** True when `target` was marked by {@link MarkClientSafeRefusal}. */
+export function IsClientSafeRefusal(target: unknown): boolean {
+    return typeof target === 'object' && target !== null && ((target as Record<symbol, unknown>)[ClientSafeRefusalKey] === true || (target as Record<symbol, unknown>)[FieldSecurityRefusalKey] === true);
+}
+
+/**
  * Key that marks a failed view result (or cache-check item) whose message is a field-security
  * refusal, so a transport that replaces failure messages with a fixed one can let it through.
  * A symbol key is never serialized and cannot be produced by database text; it is enumerable so
@@ -3009,6 +3029,11 @@ export class EntityInfo extends BaseInfo {
      * field security switched off and when the user is denied nothing, so callers can treat
      * `size === 0` as the single "nothing to do" condition.
      */
+    /** True when field-level security is enabled on this entity or any IS-A ancestor. */
+    public get FieldLevelSecurityApplies(): boolean {
+        return this.EnableFieldLevelSecurity || this.ParentChain.some(p => p.EnableFieldLevelSecurity);
+    }
+
     public GetDeniedReadFields(user: UserInfo): Set<string> {
         return this.getDeniedFields(user, (p) => !p.CanRead);
     }

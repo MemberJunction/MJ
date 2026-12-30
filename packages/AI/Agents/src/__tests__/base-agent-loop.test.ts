@@ -80,6 +80,7 @@ vi.mock('@memberjunction/aiengine', () => ({
 // The action-execution boundary. ExecuteSingleAction calls ActionEngineServer.Instance.RunAction;
 // buildAgentBaseCatalog reads ActionEngineServer.Instance.Actions.
 vi.mock('@memberjunction/actions', () => ({
+  WithExecutingAgent: <T>(_id: string, fn: () => Promise<T>) => fn(),
     ActionEngineServer: {
         get Instance() {
             return harness.actionEngineInstance;

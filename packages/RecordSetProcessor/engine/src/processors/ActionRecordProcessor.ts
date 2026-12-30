@@ -7,6 +7,7 @@
 
 import { UUIDsEqual, resolveValueMapping } from '@memberjunction/global';
 import { ActionEngineServer } from '@memberjunction/actions';
+import { IMetadataProvider, Metadata } from '@memberjunction/core';
 import { ActionParam } from '@memberjunction/actions-base';
 import {
     IRecordProcessor,
@@ -49,13 +50,21 @@ export class ActionRecordProcessor implements IRecordProcessor {
     }
 
     public async ProcessRecord(record: RecordRef, context: RecordProcessorContext): Promise<RecordResult> {
-        await ActionEngineServer.Instance.Config(false, context.contextUser);
+        const provider = (context as { provider?: IMetadataProvider; Provider?: IMetadataProvider }).provider
+            ?? (context as { Provider?: IMetadataProvider }).Provider
+            ?? Metadata.Provider; // global-provider-ok: fallback when record processor context omits explicit provider
+        await ActionEngineServer.Instance.Config(false, context.contextUser, provider);
         const action = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, this.actionID));
         if (!action) {
             return { Status: 'Failed', ErrorMessage: `Action '${this.actionID}' not found` };
         }
 
+        if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: context.contextUser, Provider: provider })) {
+            return { Status: 'Failed', ErrorMessage: 'Action execution is not permitted.' };
+        }
+
         const result = await ActionEngineServer.Instance.RunAction({
+            Provider: provider,
             Action: action,
             ContextUser: context.contextUser,
             Params: ActionRecordProcessor.buildActionParams(this.inputMapping, record),

@@ -41,6 +41,7 @@ import { Metadata } from "@memberjunction/core";
  */
 @RegisterClass(BaseAction, "Get Entity List")
 export class GetEntityListAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         try {
@@ -53,7 +54,11 @@ export class GetEntityListAction extends BaseAction {
 
             // Get MJ metadata (cached, no DB queries)
             const md = params.Provider ?? new Metadata();
-            let entities = md.Entities;
+            const caller = params.ContextUser;
+            if (!caller?.ID || caller.IsActive === false) {
+                return { Success: false, ResultCode: 'ACCESS_DENIED', Message: 'An active user is required.' };
+            }
+            let entities = md.Entities.filter(entity => entity.GetUserPermisions(caller).CanRead);
 
             // Apply filters
             if (schemaFilter) {

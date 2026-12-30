@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+vi.mock('@memberjunction/core', () => ({ LogErrorEx: vi.fn() }));
 
 // Mock @memberjunction/global before importing the module
 vi.mock('@memberjunction/global', () => ({
@@ -96,21 +97,21 @@ describe('EnvVarKeySource', () => {
         it('should throw for missing environment variable', async () => {
             delete process.env.MISSING_KEY;
             await expect(source.GetKey('MISSING_KEY')).rejects.toThrow(
-                'Encryption key not found in environment variable'
+                'Encryption key unavailable — contact administrator'
             );
         });
 
         it('should throw for empty env var value', async () => {
             process.env.EMPTY_KEY = '';
             await expect(source.GetKey('EMPTY_KEY')).rejects.toThrow(
-                'is empty'
+                'Encryption key unavailable — contact administrator'
             );
         });
 
         it('should throw for whitespace-only env var value', async () => {
             process.env.WHITESPACE_KEY = '   ';
             await expect(source.GetKey('WHITESPACE_KEY')).rejects.toThrow(
-                'is empty'
+                'Encryption key unavailable — contact administrator'
             );
         });
 
@@ -176,7 +177,7 @@ describe('EnvVarKeySource', () => {
                 delete process.env.MJ_KEY_V5;
 
                 await expect(source.GetKey('MJ_KEY', '5')).rejects.toThrow(
-                    'Encryption key not found in environment variable: "MJ_KEY_V5"'
+                    'Encryption key unavailable — contact administrator'
                 );
             });
         });
@@ -214,7 +215,7 @@ describe('EnvVarKeySource', () => {
 
             const result = await source.ValidateKeyAccessibility('MJ_MISSING_KEY');
             expect(result.IsAccessible).toBe(false);
-            expect(result.Error).toContain('MJ_MISSING_KEY');
+            expect(result.Error).not.toContain('MJ_MISSING_KEY');
             expect(result.Error).toContain('not set');
             expect(result.Error).toContain('export');
         });

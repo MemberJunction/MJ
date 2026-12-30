@@ -24,7 +24,7 @@ export class EntityDocumentTemplateParser extends EntityDocumentTemplateParserBa
      * @param entityDocumentName 
      * @returns 
      */
-    protected async Relationship(entityID: string, entityRecord: any, ContextUser: UserInfo, relationshipName: string, maxRows: number, entityDocumentName: string): Promise<string> {
+    protected override async Relationship(entityID: string, entityRecord: object, ContextUser: UserInfo, relationshipName: string, maxRows?: number, entityDocumentName?: string): Promise<string> {
         // super inefficient handling to start, we'll optimize this later to call the related stuff in batch
         const md = this.ProviderToUse;
         const vectorSyncer: EntityVectorSyncer = new EntityVectorSyncer();
@@ -60,6 +60,9 @@ export class EntityDocumentTemplateParser extends EntityDocumentTemplateParserBa
                     // we have the document, now we need to parse it and build a result that is the concatenation of all the parsed documents
                     // start off by creating an instance of the parser using CreateInstance() so we're using the highest priority registered subclass
                     const parser = EntityDocumentTemplateParser.CreateInstance();
+                    if (this._provider) {
+                        (parser as unknown as { _provider?: typeof this._provider })._provider = this._provider;
+                    }
 
                     // now we need to batch the requests to the parser to have the right concurrency
                     const batchSize = 10; // Set the batch size to the desired number of concurrent requests

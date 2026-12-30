@@ -12,3 +12,5 @@ export * from './MJEntityActionEntityExtended';
 
 export * from './RuntimeActionConfigurationSchema';
 export * from './RuntimeActionBridgeBuilder';
+
+export * from './ActionParamFieldSecurity';

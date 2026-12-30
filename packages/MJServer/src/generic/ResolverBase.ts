@@ -1,3 +1,4 @@
+import { CurrentTenantWritePolicy, IsTenantWriteScoped } from '../multiTenancy/index.js';
 import {
   AggregateExpression,
   BaseEntity,
@@ -16,6 +17,8 @@ import {
   LogDebug,
   LogError,
   LogStatus,
+  IsClientSafeRefusal,
+  MarkClientSafeRefusal,
   Metadata,
   ProjectEntityValuesForUser,
   ReadableFieldsTransportKey,
@@ -101,6 +104,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: task types',
   'mj: ai agent requests',
   'mj: conversation details',
+  'mj: scheduled jobs',
+  'mj: api keys',
 ]);
 
 export class ResolverBase {
@@ -992,14 +997,14 @@ export class ResolverBase {
     // provider and the tenant hook splice it into.
     const dialect = this.dialectForProvider(provider);
     if (SQLParser.HasStackedStatements(clause, dialect)) {
-      throw new Error(`Invalid ${label}: multiple statements are not permitted in client-supplied filters`);
+      throw MarkClientSafeRefusal(new Error(`Invalid ${label}: multiple statements are not permitted in client-supplied filters`));
     }
     const balance = IsBalancedSQLFragment(clause, dialect);
     if (!balance.IsBalanced) {
-      throw new Error(`Invalid ${label}: ${balance.Reason}`);
+      throw MarkClientSafeRefusal(new Error(`Invalid ${label}: ${balance.Reason}`));
     }
     if (this.hasBackslashInQuotes(clause, dialect)) {
-      throw new Error(`Invalid ${label}: a backslash inside a quoted string or identifier is not permitted in client-supplied filters`);
+      throw MarkClientSafeRefusal(new Error(`Invalid ${label}: a backslash inside a quoted string or identifier is not permitted in client-supplied filters`));
     }
 
     ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, options);
@@ -1731,9 +1736,9 @@ export class ResolverBase {
       else {
         // The message is the prose a toast shows; `validationErrors` is the same refusal with its
         // field names intact, so the client can paint the fields a server-side ValidateAsync named.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error creating record', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error creating record', {
           extensions: RefusalExtensions('CREATE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else return null;
   }
@@ -1776,7 +1781,7 @@ export class ResolverBase {
       // that hydrates from those values — never loading what the database actually holds.
       const hasNarrowedAuditPayload = this.StripRecordChangePayloadFromClientInput(entityInfo, userInfo, input, clientNewValues);
 
-      if (this.MustLoadTruthFromDatabase(entityInfo, input, hasDeniedReadFields, hasNarrowedAuditPayload)) {
+      if (this.MustLoadTruthFromDatabase(entityInfo, input, hasDeniedReadFields, hasNarrowedAuditPayload, userPayload.userRecord)) {
         // We get here because the entity tracks record changes, OR the client did not provide OldValues,
         // OR field-level security is in play — in every case we need the true old values from the DB
         const cKey = new CompositeKey(
@@ -1839,9 +1844,9 @@ export class ResolverBase {
         // starts from `Message`, then appends `Error` and `Errors` — so nothing previously reported is
         // lost, and it still yields undefined when there is genuinely nothing to say, leaving the
         // fallback below to fire rather than showing the user a blank error.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
           extensions: RefusalExtensions('SAVE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else
       throw new GraphQLError('Save Canceled by BeforeSave() handler in ResolverBase', {
@@ -1885,10 +1890,14 @@ export class ResolverBase {
     entityInfo: EntityInfo,
     input: { OldValues___?: Array<{ Key: string; Value: unknown }> },
     hasDeniedReadFields: boolean,
-    hasNarrowedAuditPayload: boolean
+    hasNarrowedAuditPayload: boolean,
+    user?: UserInfo
   ): boolean {
     return (
       entityInfo.TrackRecordChanges ||
+      IsTenantWriteScoped(entityInfo) ||
+      // A tenant-bearing operation outside the HTTP middleware must also use stored truth.
+      (!!user?.TenantContext && !CurrentTenantWritePolicy()) ||
       ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW.has(entityInfo.Name.trim().toLowerCase()) ||
       !input.OldValues___ ||
       hasDeniedReadFields ||
@@ -2282,9 +2291,9 @@ export class ResolverBase {
         // forward: apps already refuse deletes by overriding Delete() and returning false with the
         // reason on LatestResult, and #3971 proposes a first-class delete-validation seam. Every one
         // of those reasons was being replaced by 'Unknown error' at the API boundary.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
           extensions: RefusalExtensions('DELETE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else {
       throw new GraphQLError('Delete operation canceled by BeforeDelete() handler in ResolverBase', {

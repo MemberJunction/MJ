@@ -1,314 +1,121 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { MJTemplateEntityExtended } from '@memberjunction/core-entities';
+import { TemplateEngineServer } from '../TemplateEngine.js';
+import { TemplateEmbedExtension } from '../extensions/TemplateEmbed.extension.js';
+import { CurrentRenderScope, CurrentTemplateRenderUser, IsInsideTemplateRender } from '../TemplateRenderUser.js';
 
-// ============================================================================
-// Mocks
-// ============================================================================
+const user = { ID: 'reader' } as UserInfo;
+const canRead = vi.fn(() => ({ CanRead: true }));
+const runView = vi.fn();
+const provider = { RunView: runView, EntityByName: () => ({ GetUserPermisions: canRead }) } as unknown as IMetadataProvider;
+const engine = TemplateEngineServer.Instance;
+const id = '695e28fb-ff6e-4ae6-82ea-c60175b0e0cc';
+function target(text: string, templateID = id) {
+    return {
+        IsActive: true, ID: templateID, Name: 'Child',
+        Content: [
+            { ID: 'disabled', Type: 'Text', Priority: 0, TemplateText: 'disabled', IsActive: false },
+            { ID: 'alternate', Type: 'Text', Priority: 2, TemplateText: 'alternate', IsActive: true },
+            { ID: 'body', Type: 'HTML', Priority: 1, TemplateText: text, IsActive: true },
+        ],
+        GetParametersForContent: () => [],
+    } as MJTemplateEntityExtended;
+}
 
-vi.mock('@memberjunction/core', () => ({
-    LogError: vi.fn(),
-    UserInfo: class {},
-}));
-
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: Function) => target,
-}));
-
-vi.mock('@memberjunction/core-entities', () => ({
-    MJTemplateContentEntity: class {
-        ID = '';
-        TemplateText = '';
-        Type = '';
-        Priority = 0;
-    },
-    MJTemplateEntityExtended: class {
-        ID = '';
-        Name = '';
-        Content: Array<Record<string, unknown>> = [];
-        GetContentByType(type: string) {
-            return this.Content.filter((c: Record<string, unknown>) => c.Type === type);
-        }
-        GetHighestPriorityContent() {
-            if (this.Content.length === 0) return null;
-            return [...this.Content].sort(
-                (a, b) => (b.Priority as number) - (a.Priority as number)
-            )[0];
-        }
-    },
-}));
-
-// Mock the TemplateEngineServer
-const { mockRenderTemplateSimple, mockFindTemplate } = vi.hoisted(() => ({
-    mockRenderTemplateSimple: vi.fn(),
-    mockFindTemplate: vi.fn(),
-}));
-vi.mock('../TemplateEngine', () => ({
-    TemplateEngineServer: {
-        Instance: {
-            FindTemplate: mockFindTemplate,
-            RenderTemplateSimple: mockRenderTemplateSimple,
-        },
-    },
-}));
-
-import { TemplateEmbedExtension } from '../extensions/TemplateEmbed.extension';
-import { LogError } from '@memberjunction/core';
-
-describe('TemplateEmbedExtension', () => {
-    let extension: TemplateEmbedExtension;
-    const contextUser = { ID: 'user-1', Name: 'Test' };
-
+describe('controlled template composition', () => {
+    const tag = '{% template "Child" %}';
     beforeEach(() => {
-        vi.clearAllMocks();
-        extension = new TemplateEmbedExtension(contextUser as never);
+        runView.mockResolvedValue({ Success: true, Results: [{ ID: id }] });
+        canRead.mockReturnValue({ CanRead: true });
+        vi.spyOn(engine, 'FindTemplate').mockReturnValue(target('{{ title }}'));
+        engine.SetupNunjucks();
     });
 
-    describe('constructor', () => {
-        it('should set tags to ["template"]', () => {
-            expect(extension.tags).toEqual(['template']);
-        });
+    it('rejects a cached target hidden from the render user', async () => {
+        runView.mockResolvedValueOnce({ Success: true, Results: [] });
+        const result = await engine.RenderTemplateSimple(tag, {}, { ContextUser: user, Provider: provider });
+        expect(result.Message).toMatch(/Template unavailable/);
+        expect(runView).toHaveBeenCalledWith(expect.objectContaining({ EntityName: 'MJ: Templates' }), user);
     });
 
-    describe('parse', () => {
-        it('should call parser methods and return CallExtensionAsync node', () => {
-            const tok = { value: 'template' };
-            const parsedParams = {};
-            const callExtNode = { type: 'CallExtensionAsync' };
-
-            const parser = {
-                nextToken: vi.fn().mockReturnValue(tok),
-                parseSignature: vi.fn().mockReturnValue(parsedParams),
-                advanceAfterBlockEnd: vi.fn(),
-            };
-            const nodes = {
-                CallExtensionAsync: vi.fn(function () { return callExtNode; }),
-            };
-            const lexer = {};
-
-            const result = extension.parse(parser, nodes, lexer);
-
-            expect(parser.nextToken).toHaveBeenCalled();
-            expect(parser.parseSignature).toHaveBeenCalledWith(null, true);
-            expect(parser.advanceAfterBlockEnd).toHaveBeenCalledWith('template');
-            expect(nodes.CallExtensionAsync).toHaveBeenCalledWith(
-                extension, 'run', parsedParams
-            );
-            expect(result).toBe(callExtNode);
-        });
-    });
-
-    describe('run', () => {
-        it('should call callback with error when template name is empty', () => {
-            const context = { ctx: {} };
-            const body = ''; // empty template name
-            const callback = vi.fn();
-
-            extension.run(context, body, callback);
-
-            expect(callback).toHaveBeenCalledWith(expect.any(Error));
-        });
-
-        it('should call callback with error when template is not found', () => {
-            mockFindTemplate.mockReturnValue(null);
-
-            const context = { ctx: {} };
-            const body = 'NonExistentTemplate';
-            const callback = vi.fn();
-
-            extension.run(context, body, callback);
-
-            expect(callback).toHaveBeenCalledWith(expect.any(Error));
-            expect(LogError).toHaveBeenCalled();
-        });
-
-        it('should detect circular template references', () => {
-            const targetTemplate = {
-                Name: 'CircularTemplate',
-                Content: [{ Type: 'HTML', Priority: 1, TemplateText: 'content' }],
-                GetContentByType: vi.fn().mockReturnValue([{ Type: 'HTML', Priority: 1 }]),
-                GetHighestPriorityContent: vi.fn().mockReturnValue({ Type: 'HTML', Priority: 1, TemplateText: 'content' }),
-            };
-            mockFindTemplate.mockReturnValue(targetTemplate);
-
-            const context = {
-                ctx: {
-                    _mjRenderContext: {
-                        templateStack: ['CircularTemplate'], // Already in the stack!
-                        currentContentType: 'HTML',
-                    },
-                },
-            };
-            const body = 'CircularTemplate';
-            const callback = vi.fn();
-
-            extension.run(context, body, callback);
-
-            expect(callback).toHaveBeenCalledWith(expect.any(Error));
-        });
-
-        it('should render embedded template successfully', async () => {
-            const targetTemplate = {
-                Name: 'HeaderTemplate',
-                Content: [{ Type: 'HTML', Priority: 1, TemplateText: '<h1>Header</h1>' }],
-                GetContentByType: vi.fn().mockReturnValue([
-                    { Type: 'HTML', Priority: 1, TemplateText: '<h1>Header</h1>' },
-                ]),
-                GetHighestPriorityContent: vi.fn().mockReturnValue(
-                    { Type: 'HTML', Priority: 1, TemplateText: '<h1>Header</h1>' }
-                ),
-            };
-            mockFindTemplate.mockReturnValue(targetTemplate);
-            mockRenderTemplateSimple.mockResolvedValue({
-                Success: true,
-                Output: '<h1>Header</h1>',
+    it('drops the user and deadline in a deferred continuation', async () => {
+        let resume!: () => void;
+        const gate = new Promise<void>(resolve => { resume = resolve; });
+        let deferred!: Promise<void>;
+        runView.mockImplementationOnce(() => {
+            expect(CurrentTemplateRenderUser()).toBe(user);
+            deferred = gate.then(async () => {
+                expect(CurrentRenderScope()).toBeUndefined();
+                expect(CurrentTemplateRenderUser()).toBeUndefined();
+                expect(IsInsideTemplateRender()).toBe(false);
+                expect((await engine.RenderTemplateSimple('fresh', {})).Output).toBe('fresh');
             });
-
-            const context = { ctx: {} };
-            const body = 'HeaderTemplate';
-            const callback = vi.fn();
-
-            extension.run(context, body, callback);
-
-            // Wait for async operations
-            await new Promise(resolve => setTimeout(resolve, 50));
-
-            expect(callback).toHaveBeenCalledWith(null, '<h1>Header</h1>');
+            return { Success: true, Results: [{ ID: id }] };
         });
-
-        it('should initialize render context if not present', async () => {
-            const targetTemplate = {
-                Name: 'TestTemplate',
-                Content: [{ Type: 'Text', Priority: 1, TemplateText: 'text' }],
-                GetContentByType: vi.fn().mockReturnValue([
-                    { Type: 'Text', Priority: 1, TemplateText: 'text' },
-                ]),
-                GetHighestPriorityContent: vi.fn().mockReturnValue(
-                    { Type: 'Text', Priority: 1, TemplateText: 'text' }
-                ),
-            };
-            mockFindTemplate.mockReturnValue(targetTemplate);
-            mockRenderTemplateSimple.mockResolvedValue({ Success: true, Output: 'text' });
-
-            const context = { ctx: {} };
-            const body = 'TestTemplate';
-            const callback = vi.fn();
-
-            extension.run(context, body, callback);
-
-            // Verify context was initialized
-            expect(context.ctx).toHaveProperty('_mjRenderContext');
-        });
-
-        it('should pop template from stack after successful render', async () => {
-            const targetTemplate = {
-                Name: 'PopTest',
-                Content: [{ Type: 'HTML', Priority: 1, TemplateText: 'test' }],
-                GetContentByType: vi.fn().mockReturnValue([
-                    { Type: 'HTML', Priority: 1, TemplateText: 'test' },
-                ]),
-                GetHighestPriorityContent: vi.fn().mockReturnValue(
-                    { Type: 'HTML', Priority: 1, TemplateText: 'test' }
-                ),
-            };
-            mockFindTemplate.mockReturnValue(targetTemplate);
-            mockRenderTemplateSimple.mockResolvedValue({ Success: true, Output: 'test' });
-
-            const renderContext = {
-                templateStack: [],
-                currentContentType: 'HTML',
-            };
-            const context = { ctx: { _mjRenderContext: renderContext } };
-            const callback = vi.fn();
-
-            extension.run(context, 'PopTest', callback);
-
-            await new Promise(resolve => setTimeout(resolve, 50));
-
-            expect(renderContext.templateStack).toEqual([]);
-        });
-
-        it('should pop template from stack on render failure', async () => {
-            const targetTemplate = {
-                Name: 'FailTest',
-                Content: [{ Type: 'HTML', Priority: 1, TemplateText: 'test' }],
-                GetContentByType: vi.fn().mockReturnValue([
-                    { Type: 'HTML', Priority: 1, TemplateText: 'test' },
-                ]),
-                GetHighestPriorityContent: vi.fn().mockReturnValue(
-                    { Type: 'HTML', Priority: 1, TemplateText: 'test' }
-                ),
-            };
-            mockFindTemplate.mockReturnValue(targetTemplate);
-            mockRenderTemplateSimple.mockResolvedValue({
-                Success: false,
-                Message: 'Render failed',
-            });
-
-            const renderContext = {
-                templateStack: [],
-                currentContentType: 'HTML',
-            };
-            const context = { ctx: { _mjRenderContext: renderContext } };
-            const callback = vi.fn();
-
-            extension.run(context, 'FailTest', callback);
-
-            await new Promise(resolve => setTimeout(resolve, 50));
-
-            expect(renderContext.templateStack).toEqual([]);
-            expect(callback).toHaveBeenCalledWith(expect.any(Error));
-        });
-
-        it('should parse template with type parameter', async () => {
-            const targetTemplate = {
-                Name: 'TypedTemplate',
-                Content: [
-                    { Type: 'HTML', Priority: 1, TemplateText: '<b>HTML</b>' },
-                    { Type: 'Text', Priority: 1, TemplateText: 'Text version' },
-                ],
-                GetContentByType: vi.fn().mockImplementation((type: string) => {
-                    return targetTemplate.Content.filter(c => c.Type === type);
-                }),
-                GetHighestPriorityContent: vi.fn().mockReturnValue(
-                    { Type: 'HTML', Priority: 1, TemplateText: '<b>HTML</b>' }
-                ),
-            };
-            mockFindTemplate.mockReturnValue(targetTemplate);
-            mockRenderTemplateSimple.mockResolvedValue({ Success: true, Output: 'Text version' });
-
-            const context = { ctx: {} };
-            const body = 'TypedTemplate,type=Text';
-            const callback = vi.fn();
-
-            extension.run(context, body, callback);
-
-            await new Promise(resolve => setTimeout(resolve, 50));
-
-            expect(callback).toHaveBeenCalledWith(null, 'Text version');
-        });
+        const result = await engine.RenderTemplateSimple(tag, {}, { ContextUser: user, Provider: provider });
+        expect(result.Success, result.Message).toBe(true);
+        expect(deferred).toBeDefined();
+        resume();
+        await deferred;
     });
 
-    describe('resolveContentType (via run)', () => {
-        it('should fall back to highest priority content when no type match', async () => {
-            const targetTemplate = {
-                Name: 'FallbackTest',
-                Content: [{ Type: 'Special', Priority: 1, TemplateText: 'special' }],
-                GetContentByType: vi.fn().mockReturnValue([]),
-                GetHighestPriorityContent: vi.fn().mockReturnValue(
-                    { Type: 'Special', Priority: 1, TemplateText: 'special' }
-                ),
-            };
-            mockFindTemplate.mockReturnValue(targetTemplate);
-            mockRenderTemplateSimple.mockResolvedValue({ Success: true, Output: 'special' });
+    it.each([true, false])('preserves filters, extensions and escape mode after setup (%s)', async autoescape => {
+        engine.SetupNunjucks();
+        const result = await engine.RenderTemplateSimple(
+            '{% template "Child", data={title: "A&B"} %}|{% template "Child", type="Text" %}|{{ n | jsoninline }}',
+            { n: 2 }, { ContextUser: user, Provider: provider, autoescape });
+        expect(result.Output, result.Message).toBe((autoescape ? 'A&amp;B' : 'A&B') + '|alternate|2');
+        expect(CurrentRenderScope()).toBeUndefined();
+    });
 
-            const renderContext = { templateStack: [], currentContentType: 'NonExistent' };
-            const context = { ctx: { _mjRenderContext: renderContext } };
-            const callback = vi.fn();
+    it('keeps sibling ancestry independent, sharing the embed allowance', async () => {
+        const data = { title: 'x', _mjRenderContext: { templateStack: ['Child'] } };
+        const options = { ContextUser: user, Provider: provider, Limits: { MaxEmbeds: 2 } };
+        expect((await engine.RenderTemplateSimple(tag + tag, data, options)).Output).toBe('xx');
+        expect((await engine.RenderTemplateSimple(tag.repeat(3), data, options)).Message).toMatch(/embed limit/);
+        expect(data._mjRenderContext.templateStack).toEqual(['Child']);
+    });
 
-            extension.run(context, 'FallbackTest', callback);
+    it('detects cycles by identifier across aliases and case variants', async () => {
+        const parent = target(tag, id.toUpperCase());
+        const result = await engine.RenderTemplate(parent, parent.Content[2], {}, true, true, { ContextUser: user, Provider: provider });
+        expect(result.Message).toMatch(/cycle/i);
+    });
 
-            await new Promise(resolve => setTimeout(resolve, 50));
+    it('refuses missing, scoped and unreadable principals before looking up the target', async () => {
+        expect((await engine.RenderTemplateSimple(tag, {})).Success).toBe(false);
+        const limited = { ID: 'limited', IsMagicLinkAnonymous: true } as UserInfo;
+        expect((await engine.RenderTemplateSimple(tag, {}, { ContextUser: limited, Provider: provider })).Success).toBe(false);
+        canRead.mockReturnValue({ CanRead: false });
+        expect((await engine.RenderTemplateSimple(tag, {}, { ContextUser: user, Provider: provider })).Success).toBe(false);
+        expect(engine.FindTemplate).not.toHaveBeenCalled();
+    });
 
-            expect(callback).toHaveBeenCalledWith(null, 'special');
+    it.each(['', '"Child", type="Other"', '"Child", data=1', '"Child", bad=true', '"Child", "extra"'])(
+        'settles invalid arguments %s', async args => {
+            const result = await engine.RenderTemplateSimple('{% template ' + args + ' %}', {}, { ContextUser: user, Provider: provider });
+            expect(result.Success).toBe(false);
         });
+
+    it('refuses missing or inactive targets and content', async () => {
+        const child = target('x');
+        const lookup = vi.mocked(engine.FindTemplate);
+        const render = () => engine.RenderTemplateSimple(tag, {}, { ContextUser: user, Provider: provider });
+        lookup.mockReturnValueOnce(undefined);
+        expect((await render()).Success).toBe(false);
+        child.IsActive = false;
+        lookup.mockReturnValue(child);
+        expect((await render()).Success).toBe(false);
+        child.IsActive = true;
+        child.Content.forEach(row => { row.IsActive = false; });
+        expect((await render()).Success).toBe(false);
+    });
+
+    it('settles once outside a render even when constructed with a user', async () => {
+        const callback = vi.fn();
+        new TemplateEmbedExtension(user).run({ ctx: {} }, 'Child', callback);
+        await vi.waitFor(() => expect(callback).toHaveBeenCalledTimes(1));
+        expect(callback).toHaveBeenCalledWith(expect.any(Error));
     });
 });
