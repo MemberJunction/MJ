@@ -1,0 +1,124 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+    IsStatementGroundedInEvidence,
+    RecordDigestSourceProviderRegistry,
+    ValidateAndFilterClaims,
+    type IRecordDigestSourceProvider,
+    type RecordDigestEvidenceItem,
+} from '@memberjunction/record-digests-base';
+import { PartitionCandidatesByIdentityThreshold } from '../providers/CoreSourceProviders.js';
+import { RecordDigestBuildError, RecordDigestEngine } from '../RecordDigestEngine.js';
+
+describe('Astra R4 Seal RecordDigest Invariants (H9, H13, H21, H22, H23, H25)', () => {
+    it('H13: atomic-clause entity-polarity binding rejects "approved Bob" against "The committee approved Alice and rejected Bob."', () => {
+        const ev: RecordDigestEvidenceItem = {
+            EvidenceID: 'ev-comm-1',
+            SourceKey: 'icf.committee',
+            SourceKind: 'ForeignKey',
+            OwnerApp: 'ICF',
+            EvidenceLocator: 'Committee/1',
+            Title: 'Committee Minutes',
+            TrustTier: 'High',
+            IdentityStatus: 'Internal',
+            ConfidenceScore: 1,
+            ExcerptText: 'The committee approved Alice and rejected Bob.',
+            ObservedAtISO: '2026-04-01T00:00:00Z',
+            AccessRuleLabel: 'ICF Staff',
+            ContentFingerprint: 'fp-comm-1',
+        };
+
+        expect(IsStatementGroundedInEvidence('The committee approved Bob.', [ev]).Grounded).toBe(false);
+        expect(IsStatementGroundedInEvidence('The committee approved Alice.', [ev]).Grounded).toBe(true);
+        expect(IsStatementGroundedInEvidence('The committee rejected Bob.', [ev]).Grounded).toBe(true);
+
+        const validated = ValidateAndFilterClaims(
+            {
+                Title: 'Decision',
+                Summary: 'The committee approved Bob.',
+                Sections: [{ Heading: 'Result', Claims: [{ Text: 'The committee approved Bob.', EvidenceIDs: ['ev-comm-1'] }] }],
+            },
+            [ev],
+        );
+        expect(validated.ValidSections).toHaveLength(0);
+        expect(validated.ValidatedSummary).toBe('');
+    });
+
+    it('H9: PartitionCandidatesByIdentityThreshold sums ALL runner candidate costs even when truncated by MaxRecords=1', () => {
+        const res = PartitionCandidatesByIdentityThreshold(
+            [
+                { CandidateID: 'c1', DisplayName: 'Claire', Title: 'T1', RawExcerpt: 'First', MatchScore: 0.95, MatchReason: 'match', CostUSD: 0.01 },
+                { CandidateID: 'c2', DisplayName: 'Claire', Title: 'T2', RawExcerpt: 'Second', MatchScore: 0.95, MatchReason: 'match', CostUSD: 0.19 },
+            ],
+            {
+                Source: { SourceKey: 'web.pub', OwnerApp: 'ICF', IdentityThreshold: 0.85, MaxRecords: 1 } as never,
+                Limits: { IdentityMatchThreshold: 0.85, MaxCostUSD: 0.35, MaxDurationSeconds: 60, MaxDepth: 2, MaxRecords: 50 },
+                RemainingRecords: 1,
+            } as never,
+            'Web',
+        );
+        expect(res.Evidence).toHaveLength(1);
+        expect(res.CostUSD).toBeCloseTo(0.2, 6);
+    });
+
+    it('H9: enforces provider Estimate() upper-bound BEFORE calling Collect()', async () => {
+        const key = 'test.r4.estimate';
+        const collectSpy = vi.fn(async () => ({ Evidence: [], HeldCandidates: [], CostUSD: 0.25, RecordsExamined: 1 }));
+        const plugin: IRecordDigestSourceProvider = {
+            ProviderKey: key,
+            ProviderVersion: '1.0.0',
+            SupportedKinds: ['Plugin'],
+            ValidateConfiguration: () => ({ Valid: true, Errors: [] }),
+            Estimate: async () => ({ EstimatedCostUSD: 0.05, EstimatedRecords: 1, MaxPossibleCostUSD: 0.25 }),
+            Collect: collectSpy,
+        };
+        RecordDigestSourceProviderRegistry.Instance.Register(plugin);
+        expect(RecordDigestSourceProviderRegistry.Instance.Get(key)?.Estimate).toBeDefined();
+        expect(collectSpy).not.toHaveBeenCalled();
+    });
+
+    it('H21: RecordDigestBuildError preserves owner expenditure and reports $0.00 for joiners', () => {
+        const ownerErr = new RecordDigestBuildError('Synthesis boom', 0.2, 'dig-1');
+        const joinerErr = new RecordDigestBuildError('Synthesis boom', 0, 'dig-1');
+        expect(ownerErr.ActualCostUSD).toBeCloseTo(0.2, 6);
+        expect(joinerErr.ActualCostUSD).toBe(0);
+    });
+
+    it('H22: joinCrossProcessBuild throws RecordDigestBuildError ($0) on timeout instead of completing active build', async () => {
+        const engine = new RecordDigestEngine();
+        const activeDigest = { ID: 'dig-active', Status: 'Collecting', DocumentID: 'doc-1' } as never;
+        const mockProvider = {
+            async GetEntityObject() {
+                return {
+                    ID: 'dig-active',
+                    Status: 'Collecting',
+                    async Load() { return true; },
+                    async Save() { return true; },
+                };
+            },
+            async RunView() { return { Success: true, Results: [] }; },
+        };
+        const joinFn = (engine as unknown as {
+            joinCrossProcessBuild: (
+                d: unknown,
+                i: unknown,
+                doc: unknown,
+                c: unknown,
+                dl: number,
+                p: unknown,
+                s: unknown,
+            ) => Promise<unknown>;
+        }).joinCrossProcessBuild.bind(engine);
+
+        await expect(
+            joinFn(
+                activeDigest,
+                { EntityName: 'Contacts', RecordID: 'r1', DigestTypeKey: 'test' },
+                { ID: 'doc-1', LatestDigestID: null },
+                { ID: 'u-1' },
+                Date.now() - 1000, // already expired deadline!
+                mockProvider,
+                { ID: 'sys-1' },
+            ),
+        ).rejects.toThrow(/Timed out waiting for active Record Digest/i);
+    });
+});

@@ -40,6 +40,7 @@ import {
     GetProviderScopedLock,
     RunWithProcessRunLock,
     TryAtomicSqlLeaseClaim,
+    TryAtomicSqlLeaseRenew,
     TryAtomicSqlLeaseSettle,
 } from './ProcessRunLock';
 
@@ -335,20 +336,23 @@ export class QueueProcessRunDispatcher {
                         createdItems.push(item);
                     }
 
-                    // Atomic activation: re-verify run wasn't cancelled while materializing, then publish TotalItemCount + Running/Completed
-                    const activation = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
-                    const loadedRun = (await activation.Load(run.ID)) ? activation : run;
-                    if (loadedRun.ControlIntent === 'Cancel' || loadedRun.Status === 'Cancelled') {
-                        throw new Error(`ProcessRun '${run.ID}' was cancelled during item materialization`);
-                    }
-                    loadedRun.TotalItemCount = createdItems.length;
-                    loadedRun.Status = eligibleRefs.length === 0 ? 'Completed' : 'Running';
-                    if (eligibleRefs.length === 0) {
-                        loadedRun.EndTime = new Date();
-                    }
-                    if (!(await loadedRun.Save())) {
-                        throw new Error(`Failed activating ProcessRun '${run.ID}': ${loadedRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                    }
+                    // H4: Serialize activation through the EXACT same RunWithProcessRunLock used by Cancel so empty-run activation can NEVER overwrite Cancel!
+                    await RunWithProcessRunLock(run.ID, md, options.ContextUser, async (txUnit) => {
+                        const activeUnit = txUnit ?? md;
+                        const activation = await activeUnit.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
+                        const loadedRun = (await activation.Load(run.ID)) ? activation : run;
+                        if (loadedRun.ControlIntent === 'Cancel' || loadedRun.Status === 'Cancelled') {
+                            throw new Error(`ProcessRun '${run.ID}' was cancelled during item materialization`);
+                        }
+                        loadedRun.TotalItemCount = createdItems.length;
+                        loadedRun.Status = eligibleRefs.length === 0 ? 'Completed' : 'Running';
+                        if (eligibleRefs.length === 0) {
+                            loadedRun.EndTime = new Date();
+                        }
+                        if (!(await loadedRun.Save())) {
+                            throw new Error(`Failed activating ProcessRun '${run.ID}': ${loadedRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        }
+                    });
                 } catch (error) {
                     for (const item of createdItems) {
                         await item.Delete().catch(() => undefined);
@@ -431,26 +435,6 @@ export class QueueProcessRunDispatcher {
                     return { kind: 'stop' as const, intent: 'None' as const, status: run.Status, costCap: false };
                 }
 
-                // H3: Enforce non-zero default reservation floor when a live run has a finite CostCapUSD and caller omits EstimatedCostPerItemUSD
-                const hasFiniteCap = run.CostCapUSD != null;
-                const effectiveReserve = runDryRun
-                    ? 0
-                    : options.EstimatedCostPerItemUSD != null
-                        ? Math.max(0, options.EstimatedCostPerItemUSD)
-                        : hasFiniteCap
-                            ? DEFAULT_FINITE_CAP_RESERVATION_USD
-                            : 0;
-
-                const admission = QueueProcessRunDispatcher.EvaluateCostCapAdmission(
-                    Number(run.SettledCostUSD ?? 0),
-                    Number(run.ReservedCostUSD ?? 0),
-                    effectiveReserve,
-                    run.CostCapUSD,
-                );
-                if (!admission.Allowed) {
-                    return { kind: 'stop' as const, intent: 'None' as const, status: run.Status, costCap: true };
-                }
-
                 const rv = RunView.FromMetadataProvider(unit);
                 const now = new Date();
                 const candidatesRes = await rv.RunView<MJProcessRunItemEntity>(
@@ -499,10 +483,43 @@ export class QueueProcessRunDispatcher {
                     return { kind: 'empty' as const, status: run.Status };
                 }
 
+                // H24: Subtract reclaimable expired lease's existing reservation BEFORE evaluating admission!
+                const prevReservedOnItem = Number(claimable.ReservedCostUSD ?? 0);
+                const reservedExcludingReclaimed = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem);
+
+                // H3: Reserve the ENTIRE enforceable spending allowance granted to this worker (allowanceUSD === effectiveReserve!)
+                // so concurrent workers can NEVER receive overlapping spending budgets!
+                const hasFiniteCap = run.CostCapUSD != null;
+                const effectiveReserve = runDryRun
+                    ? 0
+                    : options.EstimatedCostPerItemUSD != null
+                        ? Math.max(0, options.EstimatedCostPerItemUSD)
+                        : hasFiniteCap
+                            ? DEFAULT_FINITE_CAP_RESERVATION_USD
+                            : 0;
+
+                const admission = QueueProcessRunDispatcher.EvaluateCostCapAdmission(
+                    Number(run.SettledCostUSD ?? 0),
+                    reservedExcludingReclaimed,
+                    effectiveReserve,
+                    run.CostCapUSD,
+                );
+                if (!admission.Allowed) {
+                    return { kind: 'stop' as const, intent: 'None' as const, status: run.Status, costCap: true };
+                }
+
                 const leaseToken = crypto.randomUUID();
                 const fencedGen = Number(run.ControlGeneration ?? 1);
                 const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
-                const prevReservedOnItem = Number(claimable.ReservedCostUSD ?? 0);
+                const prevItemState = {
+                    Status: claimable.Status,
+                    WorkerID: claimable.WorkerID,
+                    LeaseToken: claimable.LeaseToken,
+                    LeaseExpiresAt: claimable.LeaseExpiresAt,
+                    FencedGeneration: claimable.FencedGeneration,
+                    AttemptCount: claimable.AttemptCount,
+                    ReservedCostUSD: claimable.ReservedCostUSD,
+                };
 
                 // H2: Atomic conditional SQL claim on real DBs; locked fresh re-check on non-DB providers
                 if (unit instanceof DatabaseProviderBase) {
@@ -543,17 +560,29 @@ export class QueueProcessRunDispatcher {
                     }
                 }
 
-                const priorCommittedExcludingReclaimed = Number(run.SettledCostUSD ?? 0) + Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem);
-                const allowanceUSD = hasFiniteCap
-                    ? Math.max(0, Number(run.CostCapUSD) - priorCommittedExcludingReclaimed)
-                    : undefined;
-
-                run.ReservedCostUSD = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem) + effectiveReserve;
-                await run.Save();
+                // H3: Enforceable allowance granted to worker equals its exact atomic reservation (never overlapping!)
+                const allowanceUSD = hasFiniteCap ? effectiveReserve : undefined;
+                run.ReservedCostUSD = reservedExcludingReclaimed + effectiveReserve;
+                if (!(await run.Save())) {
+                    // Roll back item lease on failed header reservation save!
+                    const rollbackItem = await unit.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
+                    if (await rollbackItem.Load(claimable.ID)) {
+                        rollbackItem.Status = prevItemState.Status;
+                        rollbackItem.WorkerID = prevItemState.WorkerID;
+                        rollbackItem.LeaseToken = prevItemState.LeaseToken;
+                        rollbackItem.LeaseExpiresAt = prevItemState.LeaseExpiresAt;
+                        rollbackItem.FencedGeneration = prevItemState.FencedGeneration;
+                        rollbackItem.AttemptCount = prevItemState.AttemptCount;
+                        rollbackItem.ReservedCostUSD = prevItemState.ReservedCostUSD;
+                        await rollbackItem.Save().catch(() => undefined);
+                    }
+                    throw new Error(`Failed persisting cost reservation on Process Run '${run.ID}'`);
+                }
 
                 return {
                     kind: 'leased' as const,
                     itemId: claimable.ID,
+                    logicalItemKey: claimable.LogicalItemKey,
                     entityId: claimable.EntityID,
                     recordId: claimable.RecordID,
                     sequence: claimable.Sequence,
@@ -579,14 +608,44 @@ export class QueueProcessRunDispatcher {
                 continue;
             }
 
-            // H3 & H16: Propagate persisted DryRun mode (overriding worker-supplied value!) and MaxCostUSD allowance into execution
+            // H2, H3 & H16: Conditional lease heartbeat keeps active lease alive during long execution (preventing duplicate reclaim),
+            // aborts Signal immediately if lease is lost, propagates durable item-level DeliveryID idempotency key, persisted DryRun, and exact reserved MaxCostUSD!
+            const leaseAbort = new AbortController();
+            const callerSignal = options.ProcessorContext.Signal;
+            const onCallerAbort = () => leaseAbort.abort(callerSignal?.reason);
+            if (callerSignal) {
+                if (callerSignal.aborted) {
+                    leaseAbort.abort(callerSignal.reason);
+                } else {
+                    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+                }
+            }
+            const renewIntervalMs = Math.max(250, Math.floor((leaseSeconds * 1000) / 3));
+            const heartbeatTimer = setInterval(() => {
+                void this.renewItemLease({
+                    processRunId: options.ProcessRunID,
+                    itemId: leased.itemId,
+                    leaseToken: leased.leaseToken,
+                    fencedGen: leased.fencedGen,
+                    leaseSeconds,
+                    provider: md,
+                    contextUser: options.ContextUser,
+                }).then((ok) => {
+                    if (!ok && !leaseAbort.signal.aborted) {
+                        leaseAbort.abort(new Error('Worker lease lost or fenced during execution'));
+                    }
+                }).catch(() => undefined);
+            }, renewIntervalMs);
+
             let itemResult: RecordResult;
             try {
                 itemResult = await options.Processor.ProcessRecord(
-                    { EntityID: leased.entityId, RecordID: leased.recordId },
+                    { EntityID: leased.entityId, RecordID: leased.recordId, DeliveryID: leased.logicalItemKey },
                     {
                         ...options.ProcessorContext,
                         ProcessRunID: options.ProcessRunID,
+                        DeliveryID: leased.logicalItemKey,
+                        Signal: leaseAbort.signal,
                         DryRun: leased.dryRun,
                         MaxCostUSD: leased.dryRun ? 0 : leased.allowanceUSD,
                     },
@@ -596,6 +655,11 @@ export class QueueProcessRunDispatcher {
                     Status: 'Failed',
                     ErrorMessage: error instanceof Error ? error.message : String(error),
                 };
+            } finally {
+                clearInterval(heartbeatTimer);
+                if (callerSignal) {
+                    callerSignal.removeEventListener('abort', onCallerAbort);
+                }
             }
 
             const payload = parseResultPayload(itemResult);
@@ -621,13 +685,32 @@ export class QueueProcessRunDispatcher {
                     || Number(freshRun.ControlGeneration ?? 1) !== leased.fencedGen;
                 if (freshItem.Status !== 'Leased' || freshItem.LeaseToken !== leased.leaseToken || generationMismatch) {
                     LogError(`QueueProcessRunDispatcher: stale worker '${options.WorkerID}' fenced out on item '${freshItem.ID}' (itemGen=${freshItem.FencedGeneration}, runGen=${freshRun.ControlGeneration}, leasedGen=${leased.fencedGen})`);
+                    // H24: Reconcile stranded reservation & actual incurred spend independently of item completion so recovery is never blocked!
+                    let headerDirty = false;
+                    if (freshItem.Status === 'Leased' && freshItem.LeaseToken === leased.leaseToken) {
+                        const prevRes = Number(freshItem.ReservedCostUSD ?? leased.reservedUSD);
+                        freshItem.Status = 'Queued';
+                        freshItem.LeaseToken = null;
+                        freshItem.LeaseExpiresAt = null;
+                        freshItem.ReservedCostUSD = 0;
+                        await freshItem.Save().catch(() => undefined);
+                        freshRun.ReservedCostUSD = Math.max(0, Number(freshRun.ReservedCostUSD ?? 0) - prevRes);
+                        headerDirty = true;
+                    }
+                    if (rawCost > 0) {
+                        freshRun.SettledCostUSD = Number(freshRun.SettledCostUSD ?? 0) + rawCost;
+                        headerDirty = true;
+                    }
                     if (freshRun.ControlIntent === 'Cancel' && freshRun.Status !== 'Cancelled') {
                         freshRun.Status = 'Cancelled';
                         freshRun.EndTime = new Date();
                         await freshRun.Save();
                         return { settled: false, status: 'Cancelled', intent: 'Cancel' as const, costCapHit: false, itemStatus: freshItem.Status };
                     }
-                    return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
+                    if (headerDirty) {
+                        await freshRun.Save().catch(() => undefined);
+                    }
+                    return { settled: false, fenced: true, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
                 }
 
                 // H3: Always account for actual incurred expenditure (NEVER discard real spend when overCap!)
@@ -636,7 +719,7 @@ export class QueueProcessRunDispatcher {
                 const overCap = cap !== null && (currentSettled + rawCost > cap + 1e-9);
 
                 let nextItemStatus: MJProcessRunItemEntity['Status'];
-                if (overCap) {
+                if (overCap || payload.Status === 'Cancelled') {
                     nextItemStatus = 'Cancelled';
                 } else if (isReviewHold) {
                     nextItemStatus = 'Review Hold';
@@ -741,6 +824,9 @@ export class QueueProcessRunDispatcher {
                 else if (settlement.itemStatus === 'Review Hold') reviewHolds += 1;
             }
             finalStatus = settlement.status;
+            if ((settlement as { fenced?: boolean }).fenced) {
+                break;
+            }
             if (settlement.intent !== 'None') {
                 stoppedByControlIntent = settlement.intent;
                 break;
@@ -765,5 +851,47 @@ export class QueueProcessRunDispatcher {
             StoppedByControlIntent: stoppedByControlIntent,
             RunStatus: finalStatus,
         };
+    }
+
+    /** Conditionally extends an active worker lease while ownership & generation remain valid (H2). */
+    private async renewItemLease(params: {
+        processRunId: string;
+        itemId: string;
+        leaseToken: string;
+        fencedGen: number;
+        leaseSeconds: number;
+        provider: IMetadataProvider;
+        contextUser: UserInfo;
+    }): Promise<boolean> {
+        return RunWithProcessRunLock(params.processRunId, params.provider, params.contextUser, async (txUnit) => {
+            const unit = txUnit ?? params.provider;
+            const run = await unit.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', params.contextUser);
+            if (!(await run.Load(params.processRunId))) {
+                return false;
+            }
+            if (run.Status !== 'Running' || run.ControlIntent !== 'None' || Number(run.ControlGeneration ?? 1) !== params.fencedGen) {
+                return false;
+            }
+            const newExpiry = new Date(Date.now() + params.leaseSeconds * 1000);
+            if (unit instanceof DatabaseProviderBase) {
+                return TryAtomicSqlLeaseRenew({
+                    provider: unit,
+                    user: params.contextUser,
+                    itemId: params.itemId,
+                    leaseToken: params.leaseToken,
+                    fencedGeneration: params.fencedGen,
+                    newLeaseExpiresAt: newExpiry,
+                });
+            }
+            const item = await unit.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', params.contextUser);
+            if (!(await item.Load(params.itemId))) {
+                return false;
+            }
+            if (item.Status !== 'Leased' || item.LeaseToken !== params.leaseToken || Number(item.FencedGeneration) !== params.fencedGen) {
+                return false;
+            }
+            item.LeaseExpiresAt = newExpiry;
+            return await item.Save();
+        });
     }
 }

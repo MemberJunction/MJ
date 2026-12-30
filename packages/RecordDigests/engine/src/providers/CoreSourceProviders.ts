@@ -56,13 +56,16 @@ export function PartitionCandidatesByIdentityThreshold(
     const observedAtISO = new Date().toISOString();
     const evidence: RecordDigestEvidenceItem[] = [];
     const held: RecordDigestDisambiguationCandidate[] = [];
+    // H9: Sum ALL runner candidate expenditure BEFORE evidence truncation so ceilings cannot be hidden by MaxRecords!
     let totalCost = 0;
+    for (const c of candidates) {
+        totalCost += Math.max(0, c.CostUSD ?? 0);
+    }
 
     for (const c of candidates) {
         if (evidence.length >= maxRecords) {
             break;
         }
-        totalCost += Math.max(0, c.CostUSD ?? 0);
         const sanitizedExcerpt = SanitizeUntrustedEvidenceText(c.RawExcerpt);
         if (c.MatchScore < threshold) {
             held.push({

@@ -82,6 +82,7 @@ describe('RecordDigestsDashboardResourceComponent', () => {
 
         const editedStudio = {
             ...initialState.Studio,
+            Revision: 4,
             Sources: [
                 {
                     SourceID: '22222222-2222-4222-8222-222222222222',
@@ -112,6 +113,35 @@ describe('RecordDigestsDashboardResourceComponent', () => {
         expect(untouchedSource.Save).not.toHaveBeenCalled();
         expect(dtypeSaved).toBe(false);
         expect(dtype.Revision).toBe(4);
+        expect(comp.WorkspaceState).toBe(initialState);
+    });
+
+    it('H15: rejects stale snapshot save when server Revision advanced concurrently without overwriting concurrent source edits', async () => {
+        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent & {
+            cdr: { markForCheck: () => void };
+            activeLiveDigestTypeId: string | null;
+        };
+        comp.cdr = { markForCheck: vi.fn() };
+        comp.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
+        const initialState = BuildSyntheticICFWorkspaceState();
+        comp.WorkspaceState = initialState;
+
+        const dtype = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            TypeKey: 'sales.prospect',
+            Revision: 5, // Server already advanced to Revision 5!
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+        };
+        const mockProvider = {
+            GetEntityObject: vi.fn(async () => dtype),
+            RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+        };
+        Object.defineProperty(comp, 'ProviderToUse', { get: () => mockProvider });
+
+        const staleSnapshot = { ...initialState.Studio, Revision: 4 };
+        await expect(comp.OnTypePolicySaved(staleSnapshot)).rejects.toThrow(/policy conflict: expected revision 4, but server is at revision 5/i);
+        expect(dtype.Save).not.toHaveBeenCalled();
         expect(comp.WorkspaceState).toBe(initialState);
     });
 });

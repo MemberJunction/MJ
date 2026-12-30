@@ -248,3 +248,50 @@ export async function TryAtomicSqlLeaseSettle(params: {
     );
     return Array.isArray(rows) && rows.length === 1;
 }
+
+/**
+ * Renews an active worker lease heartbeat conditionally on `Status = 'Leased'`, `LeaseToken`,
+ * and `FencedGeneration`. Returns `true` if ownership is still intact and lease was extended (H2).
+ */
+export async function TryAtomicSqlLeaseRenew(params: {
+    provider: DatabaseProviderBase;
+    user: UserInfo;
+    itemId: string;
+    leaseToken: string;
+    fencedGeneration: number;
+    newLeaseExpiresAt: Date;
+}): Promise<boolean> {
+    const { provider, user } = params;
+    const entity = provider.EntityByName('MJ: Process Run Items');
+    if (!entity) {
+        return false;
+    }
+    const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+    const q = (col: string) => provider.QuoteIdentifier(col);
+    const p = (idx: number) => provider.BuildParameterPlaceholder(idx);
+
+    const isPg = provider.PlatformKey === 'postgresql';
+    const sql = isPg
+        ? `UPDATE ${table}
+           SET ${q('LeaseExpiresAt')} = ${p(0)}
+           WHERE ${q('ID')} = ${p(1)}
+             AND ${q('Status')} = 'Leased'
+             AND ${q('LeaseToken')} = ${p(2)}
+             AND ${q('FencedGeneration')} = ${p(3)}
+           RETURNING ${q('ID')}`
+        : `UPDATE ${table}
+           SET ${q('LeaseExpiresAt')} = ${p(0)}
+           OUTPUT INSERTED.${q('ID')}
+           WHERE ${q('ID')} = ${p(1)}
+             AND ${q('Status')} = 'Leased'
+             AND ${q('LeaseToken')} = ${p(2)}
+             AND ${q('FencedGeneration')} = ${p(3)}`;
+
+    const rows = await provider.ExecuteSQL<{ ID: string }>(
+        sql,
+        [params.newLeaseExpiresAt, params.itemId, params.leaseToken, params.fencedGeneration],
+        { description: 'Atomic ProcessRunItem lease renewal heartbeat' },
+        user,
+    );
+    return Array.isArray(rows) && rows.length === 1;
+}

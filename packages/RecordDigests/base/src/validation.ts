@@ -101,6 +101,34 @@ function splitSentences(text: string): string[] {
         .filter((s) => s.length > 0);
 }
 
+/** Splits text into atomic polarity-bounded clauses on punctuation and coordinating conjunctions (H13). */
+function splitAtomicClauses(text: string): string[] {
+    return text
+        .split(/\s*(?:[.!?;]+|\b(?:and|but|while|whereas|however|although|though|yet)\b)\s*/i)
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+}
+
+/** Extracts salient entity/proper-noun/content tokens that must remain bound inside the same polarity clause (H13). */
+function extractProperNounTokens(text: string): string[] {
+    const words = text.match(/\b[A-Z][a-zA-Z0-9'-]{2,}\b/g) ?? [];
+    const sentenceStartMatch = /^\s*([A-Z][a-zA-Z0-9'-]{2,})\b/.exec(text);
+    const sentenceStart = sentenceStartMatch ? sentenceStartMatch[1].toLowerCase() : null;
+    const out: string[] = [];
+    for (let i = 0; i < words.length; i++) {
+        const lower = words[i].toLowerCase();
+        if (STOP_WORDS.has(lower)) continue;
+        // Skip generic sentence-initial determiners/common nouns unless capitalized mid-sentence
+        if (i === 0 && lower === sentenceStart && ['the', 'this', 'that', 'these', 'those', 'member', 'application', 'committee', 'company', 'organization', 'prospect', 'record', 'digest', 'report', 'summary', 'client', 'user'].includes(lower)) {
+            continue;
+        }
+        if (!out.includes(lower)) {
+            out.push(lower);
+        }
+    }
+    return out;
+}
+
 /**
  * Deterministic entailment check verifying a claim or summary sentence is grounded in its cited evidence (H13):
  * 1. Every numeric/year/currency literal must appear in the cited evidence.
@@ -191,6 +219,60 @@ export function IsStatementGroundedInEvidence(
         const evHasNeg = new RegExp(`\\b${neg}\\b`).test(evidenceLower);
         if ((claimHasPos && evHasNeg && !evHasPos) || (claimHasNeg && evHasPos && !evHasNeg)) {
             return { Grounded: false, Reason: `Assertion contradicts cited evidence polarity (${pos}/${neg})` };
+        }
+    }
+
+    // H13: Atomic-clause subject-predicate-object binding — prevents cross-clause entity/polarity swapping
+    // (e.g. "The committee approved Alice and rejected Bob." MUST reject "The committee approved Bob.")!
+    const allAtomicClauses = citedItems.flatMap((it) => splitAtomicClauses(`${it.Title}. ${it.ExcerptText}`));
+    const claimProperNouns = extractProperNounTokens(statementText);
+    const claimPredicates = new Set<string>();
+    for (const [pos, neg] of CONTRADICTION_PAIRS) {
+        if (new RegExp(`\\b${pos}\\b`).test(claimLower)) claimPredicates.add(pos);
+        if (new RegExp(`\\b${neg}\\b`).test(claimLower)) claimPredicates.add(neg);
+    }
+    for (const term of NEGATED_PREDICATES) {
+        if (new RegExp(`\\b${term}\\b`).test(claimLower)) claimPredicates.add(term);
+    }
+
+    if (claimPredicates.size > 0 && (claimProperNouns.length > 0 || allAtomicClauses.length > 1)) {
+        // Every predicate+entity pairing in the claim must be supported inside the SAME atomic clause without negation/contradiction!
+        for (const pred of claimPredicates) {
+            const matchingClauses = allAtomicClauses.filter((clause) => {
+                const clLower = clause.toLowerCase();
+                if (!new RegExp(`\\b${pred}\\b`).test(clLower)) return false;
+                // Check negation parity inside this atomic clause
+                const negRe = new RegExp(`\\b${NEGATION_CUE_PATTERN}\\s+(?:[a-z']+\\s+){0,4}${pred}\\b`);
+                if (negRe.test(clLower) !== negRe.test(claimLower)) return false;
+                return true;
+            });
+            // Check if any proper noun from the claim appears ONLY in a contradictory atomic clause (e.g. "rejected Bob")
+            for (const entityTok of claimProperNouns) {
+                const escapedEntity = entityTok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const entityRe = new RegExp(`\\b${escapedEntity}\\b`);
+                const supportedInSameClause = matchingClauses.some((clause) => entityRe.test(clause.toLowerCase()));
+                const entityInOppositeClause = allAtomicClauses.some((clause) => {
+                    const clLower = clause.toLowerCase();
+                    if (!entityRe.test(clLower)) return false;
+                    // Opposite polarity pair or negated predicate in the entity's own clause
+                    for (const [pos, neg] of CONTRADICTION_PAIRS) {
+                        if (pred === pos && new RegExp(`\\b${neg}\\b`).test(clLower) && !new RegExp(`\\b${pos}\\b`).test(clLower)) return true;
+                        if (pred === neg && new RegExp(`\\b${pos}\\b`).test(clLower) && !new RegExp(`\\b${neg}\\b`).test(clLower)) return true;
+                    }
+                    const negRe = new RegExp(`\\b${NEGATION_CUE_PATTERN}\\s+(?:[a-z']+\\s+){0,4}${pred}\\b`);
+                    if (negRe.test(clLower) !== negRe.test(claimLower)) return true;
+                    return false;
+                });
+                if (entityInOppositeClause && !supportedInSameClause) {
+                    return { Grounded: false, Reason: `Entity '${entityTok}' is bound to opposite polarity for '${pred}' in cited evidence` };
+                }
+                if (matchingClauses.length > 0 && !supportedInSameClause) {
+                    // Predicate is present in some clause, and entity is present elsewhere in evidence, but NEVER in the same atomic clause!
+                    if (entityRe.test(evidenceLower)) {
+                        return { Grounded: false, Reason: `Entity '${entityTok}' and predicate '${pred}' do not co-occur in the same evidence clause` };
+                    }
+                }
+            }
         }
     }
 

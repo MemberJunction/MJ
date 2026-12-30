@@ -190,6 +190,12 @@ export class RecordDigestsDashboardResourceComponent
         if (!(await dtype.Load(this.activeLiveDigestTypeId))) {
             throw new Error(`Record Digest Type '${this.activeLiveDigestTypeId}' could not be loaded`);
         }
+        // H15: Optimistic concurrency check — reject stale snapshot saves rather than overwriting concurrent edits!
+        if (Number(dtype.Revision ?? 1) !== Number(studio.Revision)) {
+            this.WorkspaceState = previousConfirmedState;
+            this.cdr.markForCheck();
+            throw new Error(`Record Digest Type policy conflict: expected revision ${studio.Revision}, but server is at revision ${dtype.Revision}`);
+        }
 
         const rv = new RunView(provider as unknown as IRunViewProvider);
         const srcRes = await rv.RunView<MJRecordDigestTypeSourceEntity>({
@@ -211,28 +217,45 @@ export class RecordDigestsDashboardResourceComponent
             }
             uiRowsByTuple.set(`${r.OwnerApp} ${r.SourceKey} ${r.Sequence}`, r);
         }
+        // H15: When explicit EditedSourceKeys are supplied, ONLY mutate sources the user actually toggled!
+        const explicitEditedIds = studio.EditedSourceKeys ? new UUIDSet(studio.EditedSourceKeys) : null;
+        const explicitEditedTokens = studio.EditedSourceKeys ? new Set(studio.EditedSourceKeys) : null;
         const dirtySources: Array<{ entity: MJRecordDigestTypeSourceEntity; prevEnabled: boolean; nextEnabled: boolean }> = [];
         for (const srcEntity of srcRes.Results ?? []) {
-            // H15: Match strictly by immutable SourceID (O(1) UUIDMap) when present, else full (OwnerApp, SourceKey, Sequence) tuple
             const uiRow = uiRowsById.Get(srcEntity.ID)
                 ?? uiRowsByTuple.get(`${srcEntity.OwnerApp} ${srcEntity.SourceKey} ${srcEntity.Sequence}`);
-            if (uiRow && srcEntity.Enabled !== uiRow.Enabled) {
+            if (!uiRow) continue;
+            if (explicitEditedIds && explicitEditedTokens) {
+                const tupleToken = `${srcEntity.OwnerApp}::${srcEntity.SourceKey}::${srcEntity.Sequence}`;
+                if (!explicitEditedIds.Has(srcEntity.ID) && !explicitEditedTokens.has(tupleToken)) {
+                    continue;
+                }
+            }
+            if (srcEntity.Enabled !== uiRow.Enabled) {
                 dirtySources.push({ entity: srcEntity, prevEnabled: srcEntity.Enabled, nextEnabled: uiRow.Enabled });
             }
         }
 
-        // H15: Save source mutations + revision bump transactionally; never advance Revision on failed source writes!
+        // H15: Save source mutations + revision bump transactionally; check EVERY queued Save() AND Submit()!
         const hasTxGroup = typeof (provider as { CreateTransactionGroup?: unknown }).CreateTransactionGroup === 'function';
         if (hasTxGroup) {
             const tg = await provider.CreateTransactionGroup();
             for (const change of dirtySources) {
                 change.entity.Enabled = change.nextEnabled;
                 change.entity.TransactionGroup = tg;
-                await change.entity.Save();
+                if (!(await change.entity.Save())) {
+                    this.WorkspaceState = previousConfirmedState;
+                    this.cdr.markForCheck();
+                    throw new Error(`Failed queueing transactional save for source '${change.entity.OwnerApp}/${change.entity.SourceKey}'`);
+                }
             }
             dtype.Revision = Number(dtype.Revision ?? 1) + 1;
             dtype.TransactionGroup = tg;
-            await dtype.Save();
+            if (!(await dtype.Save())) {
+                this.WorkspaceState = previousConfirmedState;
+                this.cdr.markForCheck();
+                throw new Error(`Failed queueing transactional revision bump for digest type '${dtype.TypeKey}'`);
+            }
             const committed = await tg.Submit();
             if (!committed) {
                 this.WorkspaceState = previousConfirmedState;

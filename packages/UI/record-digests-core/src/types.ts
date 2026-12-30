@@ -105,6 +105,8 @@ export interface StudioSurfaceData {
     TargetWords: number;
     AudienceLabel: string;
     Sources: StudioSourceRowViewModel[];
+    /** Explicit list of source identifiers (`SourceID` or `OwnerApp::SourceKey::Sequence`) actually toggled in this edit session (H15). */
+    EditedSourceKeys?: string[];
     UninstalledApps: string[];
 }
 

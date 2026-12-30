@@ -17,7 +17,7 @@ import {
     type RecordRef,
     type RecordResult,
 } from '@memberjunction/record-set-processor-base';
-import { RecordDigestEngine } from './RecordDigestEngine.js';
+import { RecordDigestBuildError, RecordDigestEngine } from './RecordDigestEngine.js';
 
 /** Core Action exposing `RecordDigestEngine.GetOrBuild` to agents, workflows, and schedules. */
 @RegisterClass(BaseAction, 'Build Record Digest')
@@ -111,6 +111,8 @@ export class RecordDigestRecordProcessor implements IRecordProcessor {
                     DigestTypeKey: this.digestTypeKey,
                     ForceRefresh: this.forceRefresh,
                     MaxAgeSeconds: this.maxAgeSeconds,
+                    // H2: Durable item-level idempotency key deduplicates builds across worker lease retries!
+                    IdempotencyKey: context.DeliveryID ?? record.DeliveryID,
                 },
                 context.ContextUser,
                 context.Provider,
@@ -119,14 +121,25 @@ export class RecordDigestRecordProcessor implements IRecordProcessor {
             if (output.Status === 'Unchanged') {
                 return { Status: 'Skipped', ResultPayload: output };
             }
+            // H25: Cancelled or non-publishing Failed digest MUST NOT report Succeeded!
+            if (output.Status === 'Cancelled') {
+                return { Status: 'Failed', ErrorMessage: 'Record Digest build was cancelled', ResultPayload: output };
+            }
             if (output.Status === 'Failed') {
                 return { Status: 'Failed', ErrorMessage: output.ErrorMessage ?? 'Digest failed', ResultPayload: output };
             }
             return { Status: 'Succeeded', ResultPayload: output };
         } catch (error) {
+            // H21: Preserve owner-attributed ActualCostUSD (and $0 for coalesced joiners) even on exceptions!
+            const actualCost = error instanceof RecordDigestBuildError ? error.ActualCostUSD : 0;
             return {
                 Status: 'Failed',
                 ErrorMessage: error instanceof Error ? error.message : String(error),
+                ResultPayload: {
+                    ActualCostUSD: actualCost,
+                    Status: 'Failed',
+                    RecordDigestID: error instanceof RecordDigestBuildError ? error.RecordDigestID : undefined,
+                },
             };
         }
     }
