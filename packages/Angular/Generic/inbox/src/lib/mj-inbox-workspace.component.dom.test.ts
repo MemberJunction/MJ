@@ -564,6 +564,7 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
           DisplayName: "Teams",
           DriverClass: "TeamsDelegatedChat",
           Category: "FirstParty",
+          AuthMode: "OAuthDelegated",
           Icon: "fa-solid fa-comments",
           IsActive: true,
           Capabilities: {
@@ -633,7 +634,8 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
               Recipients: [],
               Subject: "ICF Media Pack",
               BodyPlainText: "Media pack",
-              SentAt: "2026-12-27T12:00:00.000Z",
+              SentOrReceivedAt: "2026-12-27T12:00:00.000Z",
+              IsExternalAudience: false,
               OutboxState: "Sent",
               Attachments: [
         {
