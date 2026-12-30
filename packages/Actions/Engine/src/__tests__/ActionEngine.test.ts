@@ -1596,6 +1596,43 @@ describe('ActionEngineServer.RunRuntimeAction: the bridge context carries the ca
         expect(seen[0].runScope).toBe(runScope);
         expect(seen[0].audience).toBe(audience);
     });
+
+    it('sets trustAllowedActionsAsNested only for stored, active, approved Runtime actions', async () => {
+        const engine = new ActionEngineServer();
+        const seen: Array<{ trustAllowedActionsAsNested?: boolean }> = [];
+        mockClassFactory.CreateInstance.mockReturnValue({
+            BuildHandlers: (ctx: { trustAllowedActionsAsNested?: boolean }) => {
+                seen.push(ctx);
+                throw new Error('stop after BuildHandlers');
+            },
+            GetPreamble: () => '',
+        });
+        const runtime = engine as unknown as { RunRuntimeAction(p: RunActionParams): Promise<unknown> };
+        const runWith = (actionOverrides: Record<string, unknown>) =>
+            runtime.RunRuntimeAction({
+                Action: {
+                    ID: 'runtime-1',
+                    Name: 'Runtime Action',
+                    Type: 'Runtime',
+                    Status: 'Active',
+                    CodeApprovalStatus: 'Approved',
+                    IsSaved: true,
+                    Code: 'return 1;',
+                    RuntimeActionConfigurationObject: { permissions: { allowedActions: [], allowedAgents: [], allowedEntities: [] } },
+                    ...actionOverrides,
+                },
+                ContextUser: { ID: 'user-1' },
+                Params: [],
+                Filters: [],
+            } as unknown as RunActionParams).catch(() => undefined);
+
+        await runWith({});
+        await runWith({ IsSaved: false });
+        await runWith({ CodeApprovalStatus: 'Pending' });
+        await runWith({ Status: 'Disabled' });
+
+        expect(seen.map((c) => c.trustAllowedActionsAsNested)).toEqual([true, false, false, false]);
+    });
 });
 
 describe('ActionEngineServer.Config system-user preservation', () => {

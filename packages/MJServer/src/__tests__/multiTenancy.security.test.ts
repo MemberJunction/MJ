@@ -759,13 +759,24 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(CreateTenantPreSaveHook(makeConfig({ enabled: false }))(entity, undefined)).toBe(true);
     });
 
-    it('allows non-tenant reads of unscoped shared core entities while still refusing tenant-scoped entities', () => {
-      const hook = CreateTenantPreRunViewHook(makeConfig());
+    it('allows non-tenant reads and writes of unscoped shared core entities while still refusing tenant-scoped entities', () => {
+      const config = makeConfig();
+      const readHook = CreateTenantPreRunViewHook(config);
       const coreParams = { EntityName: 'Users', ExtraFilter: '' } as RunViewParams;
-      expect(hook(coreParams, makeUser())).toBe(coreParams);
+      expect(readHook(coreParams, makeUser())).toBe(coreParams);
 
       const scopedParams = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      expect(() => hook(scopedParams, makeUser())).toThrow(/tenant context/);
+      expect(() => readHook(scopedParams, makeUser())).toThrow(/tenant context/);
+
+      const saveHook = CreateTenantPreSaveHook(config);
+      const deleteHook = CreateTenantPreDeleteHook(config);
+      const coreEntity = makeEntity('AI Models', null, true);
+      const scopedEntity = makeEntity('Customers', 'tenant-abc', true);
+
+      expect(saveHook(coreEntity, makeUser())).toBe(true);
+      expect(deleteHook(coreEntity, makeUser())).toBe(true);
+      expect(saveHook(scopedEntity, makeUser())).toContain('tenant context');
+      expect(deleteHook(scopedEntity, makeUser())).toBe(false);
     });
   });
 });

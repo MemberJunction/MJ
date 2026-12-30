@@ -54,6 +54,7 @@ export class ReadLimits {
     }
 
     public ChargeBatchItems(count: number): void {
+        if (ServerOperationScopeManager.Instance.IsUnboundedServerRead()) return;
         this.AssertBatchSize(count);
         this.batchItems += count;
     }
@@ -109,7 +110,7 @@ export class ReadLimits {
 
     /** Count JSON in UTF-8, row by row, so a large batch never needs a second full-size buffer. */
     public Charge<T>(rows: readonly T[], max: number, metadata?: object): void {
-        if (max === Infinity) return;
+        if (max === Infinity || ServerOperationScopeManager.Instance.IsUnboundedServerRead()) return;
         this.AssertRows(rows.length, max);
         // JSON arrays have two brackets and a comma between consecutive items.
         let bytes = 2 + Math.max(0, rows.length - 1);

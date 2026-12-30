@@ -356,20 +356,27 @@ export function CreateTenantPreDeleteHook(config: MultiTenancyConfig): TenantWri
   return (entity, user, provider) => validateTenantWrite(config, entity, user, provider, 'Delete') === true;
 }
 
-/** All write modes require a valid request context, even when field validation is off. */
+/** All write modes require a valid request context for tenant-scoped entities, even when field validation is off. */
 function validateTenantWrite(config: MultiTenancyConfig, entity: BaseEntity, contextUser: UserInfo | undefined,
     provider: IMetadataProvider | undefined, operation: 'Save' | 'Delete'): boolean | string {
     if (!config.enabled) return true;
     if (operation === 'Delete' && contextUser && WellKnownUserSource.Instance.IsSystemUser(contextUser)) return true;
+
+    const name = entity.EntityInfo?.Name;
+    const info = provider && name ? provider.EntityByName(name) : entity.EntityInfo;
+    const entityName = info?.Name;
+    // Unscoped/shared entities (e.g. auto-excluded __mj core entities or non-scoped shared entities)
+    // do not belong to a tenant, so work without a tenant context may still save or delete them.
+    if (info && entityName && !isEntityScoped(entityName, info.SchemaName, config)) {
+        return true;
+    }
+
     if (!HasValidTenantContext(contextUser, config)) {
       return `${operation} rejected: a valid tenant context is required.`;
     }
     const tenant = contextUser?.TenantContext;
     if (!tenant || config.writeProtection === 'off' || isAdminUser(contextUser, config.adminRoles)) return true;
 
-    const name = entity.EntityInfo?.Name;
-    const info = provider && name ? provider.EntityByName(name) : entity.EntityInfo;
-    const entityName = info?.Name;
     if (!entityName) return `${operation} rejected: entity metadata is required for tenant validation.`;
     if (!IsTenantWriteScoped(info, config)) return true;
 

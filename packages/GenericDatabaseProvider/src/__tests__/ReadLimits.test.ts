@@ -72,8 +72,13 @@ describe('ReadLimits', () => {
         expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
         ServerOperationScopeManager.Instance.RunWithUnboundedRead(() => {
             expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(Infinity);
+            expect(limits.ViewRows({ MaxRows: 50_000 }, endUser, 2)).toBe(50_000);
+            expect(() => limits.ChargeBatchItems(policy.MaxBatchItems + 10)).not.toThrow();
+            expect(() => limits.Charge(['€', '€', '€'], 50_000)).not.toThrow();
             ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => {
                 expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
+                expect(() => limits.ChargeBatchItems(policy.MaxBatchItems + 1)).toThrow(ReadLimitError);
+                expect(() => limits.Charge(['€'], 1)).toThrow(ReadLimitError);
             });
         });
         expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);

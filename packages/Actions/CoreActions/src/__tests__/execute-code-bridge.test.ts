@@ -180,6 +180,7 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
                 },
             }),
         );
+        expect(stubBuilder.BuildHandlersSpy.mock.calls[0][0].trustAllowedActionsAsNested).not.toBe(true);
 
         // 2. Unknown action name fails cleanly with INVALID_ALLOWED_ACTION
         const missingRes = await action.RunInternal(

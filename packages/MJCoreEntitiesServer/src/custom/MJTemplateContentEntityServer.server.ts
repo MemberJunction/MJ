@@ -7,9 +7,20 @@ import { CallerIsOwner, RecordOwnerOnlyRefusal } from './ownerOnlyWrites.js';
 
 const WRITE_REFUSAL = 'Template content writes require write permission on MJ: Template Contents.';
 
-// Defer to MJ's entity permission metadata on `MJ: Template Contents` so deployments granting
-// write permissions to custom roles work cleanly, while Owners always pass and minimal unit-test
-// providers without EntityByName fall back to canonical Developer / Agent Administrator role checks.
+function permissionAllowsTemplateWrite(
+    perms: { CanCreate?: boolean; CanUpdate?: boolean; CanDelete?: boolean } | null | undefined,
+    operation?: 'create' | 'update' | 'delete'
+): boolean {
+    if (!perms) return false;
+    if (operation === 'create') return perms.CanCreate === true;
+    if (operation === 'update') return perms.CanUpdate === true;
+    if (operation === 'delete') return perms.CanDelete === true;
+    return perms.CanCreate === true || perms.CanUpdate === true;
+}
+
+// Honor MJ's entity permission metadata on `MJ: Template Contents` for non-UI roles (built-in
+// Developer / Agent Administrator / Integration and any custom role explicitly granted write
+// permission), while refusing grants that come solely from the shipped `UI` role.
 export function CanWriteTemplateContent(
     user: UserInfo | undefined,
     provider: IMetadataProvider,
@@ -21,12 +32,28 @@ export function CanWriteTemplateContent(
         ? provider.EntityByName('MJ: Template Contents')
         : undefined;
     if (entity) {
-        const perms = entity.GetUserPermisions(user);
-        if (!perms) return false;
-        if (operation === 'create') return perms.CanCreate === true;
-        if (operation === 'update') return perms.CanUpdate === true;
-        if (operation === 'delete') return perms.CanDelete === true;
-        return perms.CanCreate === true || perms.CanUpdate === true;
+        // First evaluate full effective permissions so explicit Deny rows and API key scopes apply.
+        if (!permissionAllowsTemplateWrite(entity.GetUserPermisions(user), operation)) return false;
+
+        const uiRoleIDs = new UUIDSet(
+            (provider?.Roles ?? [])
+                .filter(role => role.Name?.trim().toLowerCase() === 'ui' && !!role.ID)
+                .map(role => role.ID)
+        );
+        const nonUIRoles = (user.UserRoles ?? []).filter(ur => {
+            const roleName = ur.Role?.trim().toLowerCase();
+            if (roleName === 'ui') return false;
+            if (ur.RoleID && uiRoleIDs.Has(ur.RoleID)) return false;
+            return true;
+        });
+        if (nonUIRoles.length === 0) return false;
+
+        const nonUIUser = Object.assign(
+            Object.create(Object.getPrototypeOf(user) as object | null),
+            user,
+            { UserRoles: nonUIRoles }
+        ) as UserInfo;
+        return permissionAllowsTemplateWrite(entity.GetUserPermisions(nonUIUser), operation);
     }
     const assigned = new UUIDSet((user.UserRoles ?? []).map(role => role.RoleID));
     return (provider?.Roles ?? []).some(role => {

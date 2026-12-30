@@ -1,6 +1,7 @@
 ---
 "@memberjunction/a2aserver": patch
 "@memberjunction/actions": patch
+"@memberjunction/actions-base": patch
 "@memberjunction/actions-content-autotag": patch
 "@memberjunction/action-runtime-host": patch
 "@memberjunction/ai-agents": patch

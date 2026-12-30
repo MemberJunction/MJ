@@ -57,14 +57,10 @@ async function matchesAgent(request: ActionAuthorizationRequest, reader: UserInf
         cursor = agent.BaseAgentID;
     }
 
-    // Trusted server-supplied `ExecuteAgentParams.actionChanges` (`mode: 'add'`) binds an action to
-    // this live run after verifying the agent chain is active and the caller has agent run permission.
-    if (RuntimeAdded === true) return true;
-
     const agentFilter = `AgentID IN ('${[...chain].join("','")}')`;
     const bindingFilter = `${agentFilter} AND ActionID='${ActionID}'`;
     // Check direct agent-action bindings and active action steps first (common hot path);
-    // only query skill bindings when no direct grant, revocation, or action step decided the outcome.
+    // explicit bindings (including revocations) take precedence over runtime-added or skill actions.
     const [actions, steps] = await rv.RunViews<{
         AgentID: string; Status: string;
     }>([
@@ -73,12 +69,15 @@ async function matchesAgent(request: ActionAuthorizationRequest, reader: UserInf
     ], reader);
     if (!actions?.Success || !steps?.Success) return false;
 
-    // The nearest explicit binding wins, including a revocation of an inherited grant.
+    // The nearest explicit binding wins, including a revocation of an inherited grant or runtime/skill addition.
     const grants = new UUIDMap<boolean>();
     for (const row of actions.Results) grants.Set(row.AgentID, row.Status === 'Active' && grants.Get(row.AgentID) !== false);
     for (const id of chain) {
         if (grants.Has(id)) return grants.Get(id) === true;
     }
+    // Trusted server-supplied `ExecuteAgentParams.actionChanges` (`mode: 'add'`) binds an action to
+    // this live run when no explicit revocation exists along the agent's inheritance chain.
+    if (RuntimeAdded === true) return true;
     if (steps.Results.some(row => chain.Has(row.AgentID))) return true;
 
     const [skills, links] = await rv.RunViews<{

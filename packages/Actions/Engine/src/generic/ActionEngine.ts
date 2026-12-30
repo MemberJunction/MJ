@@ -1269,6 +1269,11 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
             RuntimeActionBridgeBuilder
          );
          if (builder) {
+            const isApprovedStoredRuntimeAction =
+               params.Action.IsSaved === true &&
+               params.Action.Type === 'Runtime' &&
+               params.Action.Status === 'Active' &&
+               params.Action.CodeApprovalStatus === 'Approved';
             bridgeHandlers = builder.BuildHandlers({
                action: params.Action,
                config,
@@ -1276,7 +1281,8 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
                abortSignal: params.AbortSignal,
                provider: params.Provider,
                runScope: params.RunScope,
-               audience: params.Audience
+               audience: params.Audience,
+               trustAllowedActionsAsNested: isApprovedStoredRuntimeAction
             });
             preamble = builder.GetPreamble();
          }

@@ -57,14 +57,27 @@ it('refuses agent actions when caller lacks agent run permission', async () => {
     vi.restoreAllMocks();
 });
 
-it('authorizes runtime-added actions for an active agent when caller has run permission', async () => {
+it('authorizes runtime-added actions for an active agent when not explicitly revoked', async () => {
     agent.mockReturnValue(AgentID);
     vi.spyOn(RunView.prototype, 'RunView').mockResolvedValueOnce(rows(
         { ID: AgentID, BaseAgentID: null, Status: 'Active' }
     ));
-    const viewsSpy = vi.spyOn(RunView.prototype, 'RunViews');
+    const viewsSpy = vi.spyOn(RunView.prototype, 'RunViews').mockResolvedValueOnce([rows(), rows()]);
     expect(await policy.Check({ ...request, AgentID, RuntimeAdded: true })).toBeNull();
-    expect(viewsSpy).not.toHaveBeenCalled();
+    expect(viewsSpy).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+});
+
+it('refuses a runtime-added or skill-activated action when explicitly revoked on the agent', async () => {
+    agent.mockReturnValue(AgentID);
+    vi.spyOn(RunView.prototype, 'RunView').mockResolvedValueOnce(rows(
+        { ID: AgentID, BaseAgentID: null, Status: 'Active' }
+    ));
+    vi.spyOn(RunView.prototype, 'RunViews').mockResolvedValueOnce([
+        rows({ AgentID, Status: 'Revoked' }),
+        rows(),
+    ]);
+    expect(await policy.Check({ ...request, AgentID, RuntimeAdded: true })).not.toBeNull();
     vi.restoreAllMocks();
 });
 
