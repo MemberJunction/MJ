@@ -242,6 +242,7 @@ const componentRegistrySchema = z.object({
  */
 const notificationsSchema = z.object({
   emailProvider: z.string().optional(),
+  emailSenderId: z.string().optional(),
   smsProvider: z.string().optional(),
   pushProvider: z.string().optional(),
 }).passthrough();
