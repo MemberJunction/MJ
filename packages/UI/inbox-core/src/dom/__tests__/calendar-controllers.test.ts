@@ -366,4 +366,108 @@ describe('L1 Calendar DOM Controllers', () => {
     ctrl.Destroy();
     host.remove();
   });
+
+  it('R2 regressions: intentional notes/attendee edits submit dirty flags, autocomplete keeps typed query & renders dropdown, all-day OOF excluded from suggestions, and saved edits refresh activeDossier', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const sources = CreateIcfCalendarFixtureSources();
+    const base = CreateIcfCalendarFixtureEvents('2026-10-15')[0]!;
+    const existingEvt = {
+      ...base,
+      ID: 'evt-edit-r2',
+      ExternalEventID: 'ext-edit-r2',
+      ICalUID: 'ical-edit-r2@icf-cheese.org',
+      Subject: 'Original Title',
+      Body: 'Initial notes',
+      StartIso: new Date(2026, 9, 15, 14, 0, 0, 0).toISOString(),
+      EndIso: new Date(2026, 9, 15, 14, 45, 0, 0).toISOString(),
+      IsAllDay: false,
+      IsOrganizer: true,
+      IsPrivate: false,
+      IsEditableComplete: true,
+      Attendees: [
+        { Email: 'henri@fromagerie.example', DisplayName: 'Henri', Type: 'Required' as const, Response: 'Accepted' as const },
+      ],
+    };
+    const allDayOof = {
+      ...base,
+      ID: 'evt-oof-r2',
+      ExternalEventID: 'ext-oof-r2',
+      ICalUID: 'ical-oof-r2@icf-cheese.org',
+      Subject: 'Lyon Travel OOF',
+      StartIso: '2026-10-15T00:00:00.000Z',
+      EndIso: '2026-10-16T00:00:00.000Z',
+      IsAllDay: true,
+      ShowAs: 'oof' as const,
+      ResponseStatus: 'Accepted' as const,
+    };
+
+    const drafts: Array<Record<string, unknown>> = [];
+    const modal = new MJInboxCalendarEventModalController({
+      OnSearchAttendees: async () => [{ Email: 'sophie@icf-cheese.org', DisplayName: 'Sophie Laurent' }],
+      OnSubmit: async (d) => {
+        drafts.push(d as unknown as Record<string, unknown>);
+        return { Success: true };
+      },
+    });
+    modal.Mount(host);
+    modal.Open({ Sources: sources, ExistingEvents: [allDayOof], EventToEdit: existingEvt });
+
+    // OOF all-day conflict blocks suggested slots on that same day!
+    expect(host.querySelector('[data-testid="calendar-modal-conflict-alert"]')).toBeTruthy();
+    expect(host.querySelectorAll('[data-testid^="calendar-modal-slot-"]')).toHaveLength(0);
+
+    // Autocomplete search preserves input value and renders suggestions without nuking the input
+    const attInput = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-attendee-input"]')!;
+    attInput.value = 'sophie';
+    attInput.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-attendee-input"]')?.value).toBe('sophie');
+    expect(host.querySelector('[data-testid="calendar-attendee-suggestion-sophie@icf-cheese.org"]')).toBeTruthy();
+
+    // Intentional notes edit + attendee removal set BodyChanged & AttendeesChanged = true
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-remove-attendee-0"]')?.click();
+    const notes = host.querySelector<HTMLTextAreaElement>('[data-testid="calendar-modal-body-input"]')!;
+    notes.value = 'Updated agenda notes';
+    notes.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.['BodyChanged']).toBe(true);
+    expect(drafts[0]?.['Body']).toBe('Updated agenda notes');
+    expect(drafts[0]?.['AttendeesChanged']).toBe(true);
+    expect(drafts[0]?.['Attendees']).toEqual([]);
+    modal.Destroy();
+
+    // Stale dossier refresh after save + private event guard in MJInboxCalendarWorkspaceController
+    const ws = new MJInboxCalendarWorkspaceController({
+      Sources: sources,
+      Events: [existingEvt],
+      SelectedEventID: existingEvt.ID,
+      InitialDossier: { Event: existingEvt, LinkedRecords: [], RelatedThreads: [], Conflicts: [] },
+      AnchorDateKey: '2026-10-15',
+      Now: new Date(2026, 9, 15, 12, 0, 0, 0),
+      Callbacks: {
+        OnUpdateEvent: async (draft) => ({
+          Success: true,
+          Event: { ...existingEvt, Subject: draft.Subject },
+        }),
+      },
+    });
+    ws.Mount(host);
+    host.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-edit-btn"]')?.click();
+    const subj = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    subj.value = 'Renamed Title After Save';
+    subj.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(host.querySelector('.mj-cal-dossier-title')?.textContent).toBe('Renamed Title After Save');
+    // Reopening Edit must show the newly saved title, NOT 'Original Title'!
+    host.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-edit-btn"]')?.click();
+    expect(host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')?.value).toBe('Renamed Title After Save');
+
+    ws.Destroy();
+    host.remove();
+  });
 });

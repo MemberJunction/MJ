@@ -118,6 +118,15 @@ export class MJInboxCalendarWorkspaceController {
           const idx = this.events.findIndex((e) => InboxIdsEqual(e.ID, res.Event!.ID));
           if (idx >= 0) this.events[idx] = res.Event;
           else this.events.push(res.Event);
+          if (this.activeDossier && InboxIdsEqual(this.activeDossier.Event.ID, res.Event.ID)) {
+            this.activeDossier = {
+              ...this.activeDossier,
+              Event: {
+                ...res.Event,
+                IsEditableComplete: res.Event.IsEditableComplete ?? this.activeDossier.Event.IsEditableComplete,
+              },
+            };
+          }
           this.selectedEventId = res.Event.ID;
           this.render();
         }

@@ -510,6 +510,27 @@ export class InboxCalendarService {
         ICalUID: ev.ICalUID,
         Subject: ev.Subject || '(No title)',
         Body: ev.Body || '',
+        BodyIsHTML: Boolean(ev.Body && /<\/?(div|p|br|span|table|html|body|a|ul|ol|li)\b/i.test(ev.Body)),
+        IsPrivate: (() => {
+          const raw = (eventRes as unknown as { RawEvent?: { sensitivity?: string; visibility?: string } }).RawEvent;
+          return (
+            raw?.sensitivity === 'private' ||
+            raw?.sensitivity === 'confidential' ||
+            raw?.visibility === 'private' ||
+            raw?.visibility === 'confidential' ||
+            ev.Subject === 'Private'
+          );
+        })(),
+        IsEditableComplete: (() => {
+          const raw = (eventRes as unknown as { RawEvent?: { sensitivity?: string; visibility?: string } }).RawEvent;
+          const priv =
+            raw?.sensitivity === 'private' ||
+            raw?.sensitivity === 'confidential' ||
+            raw?.visibility === 'private' ||
+            raw?.visibility === 'confidential' ||
+            ev.Subject === 'Private';
+          return !ev.IsCancelled && !priv;
+        })(),
         StartIso: ev.Start.toISOString(),
         EndIso: ev.End.toISOString(),
         IsAllDay: ev.IsAllDay,
@@ -731,10 +752,10 @@ export class InboxCalendarService {
       }
 
       const timelineStart = new Date(startMs - INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR);
-      const suggestionEnd = new Date(startMs + INVITE_SUGGESTION_HORIZON_DAYS * MS_PER_DAY);
+      const queryEnd = new Date(Math.max(endMs + INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR, startMs + INVITE_SUGGESTION_HORIZON_DAYS * MS_PER_DAY));
       const listRes = await this.ListEvents(provider, user, {
         WindowStartIso: timelineStart.toISOString(),
-        WindowEndIso: suggestionEnd.toISOString(),
+        WindowEndIso: queryEnd.toISOString(),
         SourceIDs: input.SourceIDs,
         IncludeCancelled: false,
       });
@@ -742,52 +763,57 @@ export class InboxCalendarService {
         return { Success: false, CheckedSourceCount: 0, ErrorMessage: listRes.ErrorMessage };
       }
 
+      const blockingSourceIds = new Set(
+        listRes.Sources.filter((src) => src.BlocksAvailability).map((src) => src.SourceID),
+      );
+      const ownerThread = threadRes.Results[0]!;
       const evaluation = DetectEventConflicts(
         {
           StartIso: invite.StartIso,
           EndIso: invite.EndIso,
+          ExcludeAccountID: ownerThread.AccountID,
           ExcludeExternalEventID: invite.ExternalEventID,
           ExcludeICalUID: invite.ICalUID,
+          ExcludeOccurrenceStartIso: invite.StartIso,
+          BlockingSourceIDs: blockingSourceIds.size > 0 ? blockingSourceIds : undefined,
         },
         listRes.Events,
       );
 
       const timelineEndMs = endMs + INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR;
-      const timelineBlocks: CalendarFreeBusyInterval[] = listRes.Events
-        .filter((evt) => {
-          if (evt.IsAllDay || evt.IsCancelled || evt.ResponseStatus === 'Declined') return false;
-          const s = new Date(evt.StartIso).getTime();
-          const e = new Date(evt.EndIso).getTime();
-          return s < timelineEndMs && e > timelineStart.getTime();
-        })
-        .map((evt) => ({
+      const timelineBlocks: CalendarFreeBusyInterval[] = [];
+      const busyForSuggest: CalendarFreeBusyInterval[] = [];
+      for (const evt of listRes.Events) {
+        if (evt.IsCancelled || evt.ResponseStatus === 'Declined') continue;
+        if (blockingSourceIds.size > 0 && !blockingSourceIds.has(evt.SourceID)) continue;
+        if (evt.IsAllDay && evt.ShowAs !== 'busy' && evt.ShowAs !== 'oof') continue;
+        const bounds = ResolveEventEffectiveBoundsMs(evt);
+        if (!bounds) continue;
+        const interval: CalendarFreeBusyInterval = {
           SourceID: evt.SourceID,
           SourceLabel: evt.ProviderLabel,
-          StartIso: evt.StartIso,
-          EndIso: evt.EndIso,
+          StartIso: new Date(bounds.StartMs).toISOString(),
+          EndIso: new Date(bounds.EndMs).toISOString(),
           Status: evt.ShowAs,
           Subject: evt.IsPrivate ? 'Busy' : evt.Subject,
           EventID: evt.ID,
-        }));
-
-      const busyForSuggest: CalendarFreeBusyInterval[] = listRes.Events
-        .filter((evt) => !evt.IsAllDay && !evt.IsCancelled && evt.ResponseStatus !== 'Declined')
-        .map((evt) => ({
-          SourceID: evt.SourceID,
-          SourceLabel: evt.ProviderLabel,
-          StartIso: evt.StartIso,
-          EndIso: evt.EndIso,
-          Status: evt.ShowAs,
-          EventID: evt.ID,
-        }));
+        };
+        busyForSuggest.push(interval);
+        if (bounds.StartMs < timelineEndMs && bounds.EndMs > timelineStart.getTime()) {
+          timelineBlocks.push(interval);
+        }
+      }
 
       const durationMin = Math.max(15, Math.round((endMs - startMs) / 60_000));
       const uncheckedSources = listRes.IncompleteSources.map((s) => s.DisplayName);
       const isComplete = uncheckedSources.length === 0;
+      const maxSuggestEnd = new Date(timelineStart.getTime() + MAX_CALENDAR_WINDOW_DAYS * MS_PER_DAY);
+      const effectiveSuggestEnd = queryEnd > maxSuggestEnd ? maxSuggestEnd : queryEnd;
       const suggestedSlots = ComputeSuggestedTimeSlots({
         WindowStartIso: new Date(Math.max(Date.now(), startMs)).toISOString(),
-        WindowEndIso: suggestionEnd.toISOString(),
+        WindowEndIso: effectiveSuggestEnd.toISOString(),
         BusyIntervals: busyForSuggest,
+        TimeZone: input.TimeZone,
         DurationMinutes: durationMin,
         MaxSlots: 4,
         AllSourcesComplete: isComplete,
@@ -1221,14 +1247,32 @@ export class InboxCalendarService {
     }
 
     const handles: ResolvedCalendarAccountHandle[] = [];
+    const discoveryErrors: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }> = [];
+    const calendarDrivers = new Set(['OutlookGraph', 'Microsoft Graph', 'Gmail', 'GmailOAuth', 'LocalJson', 'LocalJsonMultiSource']);
     for (const acct of acctRes.Results) {
       if (!UUIDsEqual(acct.OwnerUserID, user.ID)) continue;
       const channelType = typesById.get(acct.ChannelTypeID.toLowerCase());
-      if (!channelType) continue;
+      if (!channelType) {
+        discoveryErrors.push({
+          SourceID: BuildCalendarSourceID(acct.ID, 'channel-type-missing'),
+          DisplayName: acct.DisplayLabel || acct.AddressOrHandle || acct.ID,
+          ErrorMessage: 'Inbox channel type for this account could not be resolved.',
+        });
+        continue;
+      }
+      const driverClass = channelType.DriverClass?.trim() ?? '';
       const resolved = await this.resolveAccountHandle(provider, user, acct, channelType);
-      if (resolved) handles.push(resolved);
+      if (resolved) {
+        handles.push(resolved);
+      } else if (calendarDrivers.has(driverClass)) {
+        discoveryErrors.push({
+          SourceID: BuildCalendarSourceID(acct.ID, 'provider-unavailable'),
+          DisplayName: acct.DisplayLabel || acct.AddressOrHandle || driverClass,
+          ErrorMessage: `Calendar provider '${driverClass}' could not be initialized.`,
+        });
+      }
     }
-    return { Handles: handles, DiscoveryErrors: [] };
+    return { Handles: handles, DiscoveryErrors: discoveryErrors };
   }
 
   private async resolveOwnedCalendarHandles(

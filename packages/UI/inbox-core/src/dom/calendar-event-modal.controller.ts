@@ -6,7 +6,7 @@ import type {
   CalendarSuggestedTimeSlot,
 } from '../types/calendar-models.js';
 import { ResolveCalendarFeatureVisibility } from '../engines/calendar-capability.engine.js';
-import { ComputeSuggestedTimeSlots, DetectEventConflicts } from '../engines/calendar-conflict.engine.js';
+import { ComputeSuggestedTimeSlots, DetectEventConflicts, ResolveEventEffectiveBoundsMs } from '../engines/calendar-conflict.engine.js';
 import { AddCalendarDays, ExtractAllDayCivilDateKey, FormatCalendarDateKey } from '../engines/calendar-layout.engine.js';
 import { ClearEl, CreateBtn, CreateEl, InboxDomListenerBag } from './dom-helpers.js';
 
@@ -376,14 +376,19 @@ export class MJInboxCalendarEventModalController {
           WindowStartIso: dayStart.toISOString(),
           WindowEndIso: dayEnd.toISOString(),
           BusyIntervals: this.existingEvents
-            .filter((e) => !e.IsAllDay && !e.IsCancelled)
-            .map((e) => ({
-              SourceID: e.SourceID,
-              SourceLabel: e.ProviderLabel,
-              StartIso: e.StartIso,
-              EndIso: e.EndIso,
-              Status: e.ShowAs,
-            })),
+            .filter((e) => !e.IsCancelled && e.ResponseStatus !== 'Declined' && (!e.IsAllDay || e.ShowAs === 'busy' || e.ShowAs === 'oof'))
+            .map((e) => {
+              const bounds = ResolveEventEffectiveBoundsMs(e);
+              if (!bounds) return null;
+              return {
+                SourceID: e.SourceID,
+                SourceLabel: e.ProviderLabel,
+                StartIso: new Date(bounds.StartMs).toISOString(),
+                EndIso: new Date(bounds.EndMs).toISOString(),
+                Status: e.ShowAs,
+              };
+            })
+            .filter((b): b is NonNullable<typeof b> => b !== null),
           DurationMinutes: durMin,
           MaxSlots: 3,
         });
@@ -417,6 +422,7 @@ export class MJInboxCalendarEventModalController {
         rm.setAttribute('aria-label', `Remove ${att.Email}`);
         this.listeners.Add(rm, 'click', () => {
           this.attendees.splice(i, 1);
+          this.attendeesDirty = true;
           this.render();
         });
         chip.appendChild(rm);
@@ -478,15 +484,17 @@ export class MJInboxCalendarEventModalController {
                 return;
               }
               this.attendeeSuggestions = opts;
-              this.render();
+              renderSuggestions();
             })
             .catch(() => {
               if (this.isModalDestroyed || sessGen !== this.modalSessionGen || searchGen !== this.attendeeSearchGen) {
                 return;
               }
               this.attendeeSuggestions = [];
+              renderSuggestions();
             });
     });
+    renderSuggestions();
     attField.append(attInput, suggestionsHost);
     bodyEl.appendChild(attField);
 
@@ -533,6 +541,7 @@ export class MJInboxCalendarEventModalController {
     notesArea.dataset['testid'] = 'calendar-modal-body-input';
     this.listeners.Add(notesArea, 'input', () => {
       this.body = notesArea.value;
+      this.bodyDirty = true;
     });
     notesField.appendChild(notesArea);
     bodyEl.appendChild(notesField);

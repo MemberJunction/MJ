@@ -2424,6 +2424,8 @@ export class InboxRemoteDataAdapter {
     windowEndIso: string,
     sourceIDs?: string[],
   ): Promise<{
+    Success: boolean;
+    ErrorMessage?: string;
     Events: CalendarEventModel[];
     Sources: CalendarSourceSummary[];
     IncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
@@ -2435,14 +2437,27 @@ export class InboxRemoteDataAdapter {
       );
       if (res.Success && res.Output?.Success) {
         return {
+          Success: true,
           Events: res.Output.Events ?? [],
           Sources: res.Output.Sources ?? [],
           IncompleteSources: res.Output.IncompleteSources ?? [],
         };
       }
-      return { Events: [], Sources: [], IncompleteSources: [] };
-    } catch {
-      return { Events: [], Sources: [], IncompleteSources: [] };
+      return {
+        Success: false,
+        ErrorMessage: res.ErrorMessage ?? res.Output?.ErrorMessage ?? 'Unable to load calendar events.',
+        Events: [],
+        Sources: [],
+        IncompleteSources: [],
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : 'Unable to load calendar events.',
+        Events: [],
+        Sources: [],
+        IncompleteSources: [],
+      };
     }
   }
 
