@@ -11,7 +11,7 @@ import { ComputerUseResult } from '../types/results.js';
 import { StepRecord } from '../types/judge.js';
 import type { ActionExecutionResult, BrowserAction, ClickAction, InteractiveElement, KeyModifier } from '../types/browser.js';
 import { BoundingBox, ToKeyModifier } from '../types/browser.js';
-import { HashesSimilar } from '../utils/perceptual-hash.js';
+import { HashesSimilar } from '../utils/hash-distance.js';
 import {
     ComputerUseTrace,
     TraceStep,

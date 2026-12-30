@@ -583,4 +583,31 @@ describe('no-op ungrounded coordinate clicks (skip when nothing changed)', () =>
         expect(step.PreActionScreenshotHash).toBe('1111222233334444');
         expect(step.ScreenshotHash).not.toBe('1111222233334444');
     });
+
+    it('keeps trace.ts browser-safe with no transitive pngjs or Node-builtin imports', async () => {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const { fileURLToPath } = await import('node:url');
+        const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+        const visited = new Set<string>();
+        const queue = [path.join(root, 'engine/trace.ts')];
+        const forbidden: string[] = [];
+
+        while (queue.length > 0) {
+            const file = queue.pop()!;
+            if (visited.has(file) || !fs.existsSync(file)) continue;
+            visited.add(file);
+            const src = fs.readFileSync(file, 'utf8');
+            for (const m of src.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?from\s+['"]([^'"]+)['"]/gm)) {
+                const spec = m[1];
+                if (spec === 'pngjs' || spec.startsWith('node:') || spec === 'zlib' || spec === 'fs') {
+                    forbidden.push(`${path.relative(root, file)} -> ${spec}`);
+                } else if (spec.startsWith('.')) {
+                    const resolved = path.resolve(path.dirname(file), spec.replace(/\.js$/, '.ts'));
+                    queue.push(resolved);
+                }
+            }
+        }
+        expect(forbidden).toEqual([]);
+    });
 });
