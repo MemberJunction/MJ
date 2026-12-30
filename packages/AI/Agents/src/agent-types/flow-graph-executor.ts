@@ -32,8 +32,8 @@ import {
     type TaskGraphSpec,
     type TaskGraphValidationError,
 } from '@memberjunction/ai-core-plus';
-import { AIEngine } from '@memberjunction/aiengine';
-import { ActionEngineServer } from '@memberjunction/actions';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { GetProviderScopedActions, GetProviderScopedAIEngine } from '../learning/CanonLearningPromptUtils';
 import type { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
 
 /** Projects a step entity onto the compiler's input shape. */
@@ -95,10 +95,13 @@ export function CompileFlowAgentToTaskGraph(
     agentName: string,
     reasoning?: string,
     isolation?: FlowCompilerOptions['Isolation'],
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
 ): FlowCompileResult {
-    const stepEntities = AIEngine.Instance.GetAgentSteps(agentID) ?? [];
-    const pathEntities = stepEntities.flatMap((s) => AIEngine.Instance.GetPathsFromStep(s.ID) ?? []);
-    const agent = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, agentID));
+    const catalog = GetProviderScopedAIEngine(provider, contextUser);
+    const stepEntities = catalog.GetAgentSteps(agentID) ?? [];
+    const pathEntities = stepEntities.flatMap((s) => catalog.GetPathsFromStep(s.ID) ?? []);
+    const agent = (catalog.Agents ?? []).find((a) => UUIDsEqual(a.ID, agentID));
     const resolvedIsolation = isolation ?? agent?.Isolation;
     let config: IFlowAgentTypeConfiguration = {};
     try {
@@ -112,13 +115,14 @@ export function CompileFlowAgentToTaskGraph(
     if (agent?.MaxTimePerRun != null) budget.MaxWallClockMs ??= agent.MaxTimePerRun * 1000;
     if (Object.keys(budget).length) config.workflowBudget = budget;
 
+    const scopedActions = GetProviderScopedActions(provider, contextUser);
     const options: FlowCompilerOptions = {
         WorkflowName: agentName,
         Reasoning: reasoning,
         ...(resolvedIsolation ? { Isolation: resolvedIsolation } : {}),
-        ResolveAgentName: (id) => AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
-        ResolveActionName: (id) => ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
-        ResolvePromptName: (id) => AIEngine.Instance.Prompts.find((p) => UUIDsEqual(p.ID, id))?.Name ?? null,
+        ResolveAgentName: (id) => (catalog.Agents ?? []).find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
+        ResolveActionName: (id) => scopedActions.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
+        ResolvePromptName: (id) => (catalog.Prompts ?? []).find((p) => UUIDsEqual(p.ID, id))?.Name ?? null,
         // Flows have always been walked by a single program counter, so a fan-out is an exclusive
         // choice rather than a parallel start. Compiling as 'parallel' would begin executing
         // branches these flows have never executed. See the compiler's TraversalMode doc.
@@ -191,8 +195,12 @@ export function FindDispatcherOnlyFlowSteps(
  * Custom steps invoke `BaseAgentStepHandler.Execute(ctx, ...)` in-process and cannot run on the
  * detached task-graph dispatcher.
  */
-export function HasActiveCustomFlowSteps(agentID: string): boolean {
-    const activeSteps = AIEngine.Instance.GetAgentSteps(agentID, 'Active') ?? [];
+export function HasActiveCustomFlowSteps(
+    agentID: string,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): boolean {
+    const activeSteps = GetProviderScopedAIEngine(provider, contextUser).GetAgentSteps(agentID, 'Active') ?? [];
     return activeSteps.some((step) => step.StepType === 'Custom');
 }
 
@@ -204,7 +212,9 @@ export function HasActiveCustomFlowSteps(agentID: string): boolean {
 export function ResolveFlowExecutionMode(
     agentID: string,
     hasParentRun: boolean,
-    requested?: 'inRun' | 'dispatch'
+    requested?: 'inRun' | 'dispatch',
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
 ): { Mode: 'inRun' | 'dispatch'; Reason: string } {
     if (requested === 'inRun') {
         return { Mode: 'inRun', Reason: 'requested by the caller' };
@@ -212,7 +222,7 @@ export function ResolveFlowExecutionMode(
     if (hasParentRun) {
         return { Mode: 'inRun', Reason: 'running as a sub-agent, so the calling run needs its result' };
     }
-    if (requested !== 'dispatch' && HasActiveCustomFlowSteps(agentID)) {
+    if (requested !== 'dispatch' && HasActiveCustomFlowSteps(agentID, provider, contextUser)) {
         return { Mode: 'inRun', Reason: 'workflow contains custom step handler(s) that run in-process' };
     }
     return {
@@ -240,9 +250,10 @@ export function CompileAndValidateFlowAgent(
     agentName: string,
     reasoning: string | undefined,
     isolation: FlowCompilerOptions['Isolation'] | undefined,
-    options?: { AllowCustomStepPlaceholders?: boolean }
+    options?: { AllowCustomStepPlaceholders?: boolean; Provider?: IMetadataProvider; ContextUser?: UserInfo }
 ): { Spec: TaskGraphSpec; Excluded: FlowCompileResult['Excluded'] } | { ErrorMessage: string } {
-    const stepEntities = AIEngine.Instance.GetAgentSteps(agentID) ?? [];
+    const catalog = GetProviderScopedAIEngine(options?.Provider, options?.ContextUser);
+    const stepEntities = catalog.GetAgentSteps(agentID) ?? [];
     const activeCustomSteps = stepEntities.filter((s) => s.Status === 'Active' && s.StepType === 'Custom');
     if (activeCustomSteps.length > 0) {
         const dispatcherOnlySteps = FindDispatcherOnlyFlowSteps(stepEntities);
@@ -268,9 +279,9 @@ export function CompileAndValidateFlowAgent(
 
     let compiled: FlowCompileResult;
     if (activeCustomSteps.length > 0 && options?.AllowCustomStepPlaceholders) {
-        const pathEntities = stepEntities.flatMap((s) => AIEngine.Instance.GetPathsFromStep(s.ID) ?? []);
+        const pathEntities = stepEntities.flatMap((s) => catalog.GetPathsFromStep(s.ID) ?? []);
         const resolvedIsolation =
-            isolation ?? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, agentID))?.Isolation;
+            isolation ?? (catalog.Agents ?? []).find((a) => UUIDsEqual(a.ID, agentID))?.Isolation;
         const compilerSteps = stepEntities.map((step): FlowCompilerStep => {
             const base = toCompilerStep(step);
             if (base.StepType === 'Custom') {
@@ -282,18 +293,19 @@ export function CompileAndValidateFlowAgent(
             }
             return base;
         });
+        const scopedActions = GetProviderScopedActions(options?.Provider, options?.ContextUser);
         const compilerOptions: FlowCompilerOptions = {
             WorkflowName: agentName,
             Reasoning: reasoning,
             ...(resolvedIsolation ? { Isolation: resolvedIsolation } : {}),
-            ResolveAgentName: (id) => AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
-            ResolveActionName: (id) => ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
-            ResolvePromptName: (id) => AIEngine.Instance.Prompts.find((p) => UUIDsEqual(p.ID, id))?.Name ?? null,
+            ResolveAgentName: (id) => (catalog.Agents ?? []).find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
+            ResolveActionName: (id) => scopedActions.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null,
+            ResolvePromptName: (id) => (catalog.Prompts ?? []).find((p) => UUIDsEqual(p.ID, id))?.Name ?? null,
             TraversalMode: 'sequential',
         };
         compiled = CompileFlowToTaskGraph(compilerSteps, pathEntities.map(toCompilerPath), compilerOptions);
     } else {
-        compiled = CompileFlowAgentToTaskGraph(agentID, agentName, reasoning, isolation);
+        compiled = CompileFlowAgentToTaskGraph(agentID, agentName, reasoning, isolation, options?.Provider, options?.ContextUser);
     }
 
     if (!compiled.Success || !compiled.Spec) {

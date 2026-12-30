@@ -323,6 +323,127 @@ describe('AgentRunner.ProcessAgentArtifacts — conversationDetailId-optional wi
         expect(requested).toHaveLength(0);
     });
 
+    it('persists an SVG Image artifact with raw SVG markup when payload contains infographic.svg', async () => {
+        const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="100" height="50"/></svg>';
+        const artifact = makeEntity('art-svg-1');
+        const version = makeEntity('ver-svg-1');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: {
+                    infographic: {
+                        svg: svgMarkup,
+                        metadata: { panelCount: 1 },
+                    },
+                },
+            }),
+            undefined,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: 'art-svg-1', versionId: 'ver-svg-1', versionNumber: 1 });
+        expect(String(artifact.TypeID).toLowerCase()).toBe('21f6fcaa-1179-40f7-8f09-5044e645e9b4');
+        expect(version.Content).toBe(svgMarkup);
+    });
+
+    it('extracts raw SVG markup from nested or custom payload keys like chartSvg and actionsChart.svg', async () => {
+        const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420"><rect width="60" height="200"/></svg>';
+
+        const artifact1 = makeEntity('art-svg-2');
+        const version1 = makeEntity('ver-svg-2');
+        const { provider: provider1 } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact1 : version1));
+        await new TestableAgentRunner(provider1).ProcessAgentArtifacts(
+            makeResult({ payload: { chartSvg: svgMarkup } }),
+            undefined,
+            undefined,
+            contextUser,
+            provider1
+        );
+        expect(String(artifact1.TypeID).toLowerCase()).toBe('21f6fcaa-1179-40f7-8f09-5044e645e9b4');
+        expect(version1.Content).toBe(svgMarkup);
+
+        const artifact2 = makeEntity('art-svg-3');
+        const version2 = makeEntity('ver-svg-3');
+        const { provider: provider2 } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact2 : version2));
+        await new TestableAgentRunner(provider2).ProcessAgentArtifacts(
+            makeResult({ payload: { actionsChart: { title: 'Actions', svg: svgMarkup } } }),
+            undefined,
+            undefined,
+            contextUser,
+            provider2
+        );
+        expect(String(artifact2.TypeID).toLowerCase()).toBe('21f6fcaa-1179-40f7-8f09-5044e645e9b4');
+        expect(version2.Content).toBe(svgMarkup);
+    });
+
+    it('persists an interactive ECharts payload as a Chart artifact even when the agent DefaultArtifactTypeID is SVG Image', async () => {
+        engineAgents[0].DefaultArtifactTypeID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4';
+        const artifact = makeEntity('art-chart-1');
+        const version = makeEntity('ver-chart-1');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: {
+                    chart: {
+                        engine: 'echarts',
+                        title: 'MJ: Actions by Category',
+                        option: {
+                            xAxis: { type: 'category', data: ['Data', 'System'] },
+                            yAxis: { type: 'value' },
+                            series: [{ type: 'bar', data: [65, 57] }],
+                        },
+                    },
+                },
+            }),
+            undefined,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: 'art-chart-1', versionId: 'ver-chart-1', versionNumber: 1 });
+        expect(String(artifact.TypeID).toLowerCase()).toBe('17719c80-c816-4641-a729-f8a31915a3f5');
+        const parsed = JSON.parse(String(version.Content));
+        expect(parsed.engine).toBe('echarts');
+        expect(parsed.title).toBe('MJ: Actions by Category');
+        expect(parsed.option.series[0].type).toBe('bar');
+    });
+
+    it('falls back to option.title.text to name a Chart artifact when top-level chart.title is omitted', async () => {
+        engineAgents[0].DefaultArtifactTypeID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4';
+        const artifact = makeEntity('art-chart-title');
+        const version = makeEntity('ver-chart-title');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: {
+                    chart: {
+                        engine: 'echarts',
+                        option: {
+                            title: { text: 'AI Agents by Status' },
+                            series: [{ type: 'pie', data: [{ name: 'Active', value: 42 }] }],
+                        },
+                    },
+                },
+            }),
+            undefined,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(artifact.Name).toBe('AI Agents by Status');
+        expect(version.Name).toBe('AI Agents by Status');
+    });
+
     it("stamps Visibility 'System Only' per the agent's ArtifactCreationMode", async () => {
         engineAgents[0].ArtifactCreationMode = 'System Only';
         const artifact = makeEntity('art-1');

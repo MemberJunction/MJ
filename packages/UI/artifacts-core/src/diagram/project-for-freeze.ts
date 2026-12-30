@@ -811,14 +811,24 @@ function sanitizeNativeDiagramForFreeze(rawDoc: DiagramDocument, titleOverride?:
         throw new Error(`ProjectDiagramForFreeze: invalid Diagram document (${fatal.Code}: ${fatal.Message}).`);
     }
 
-    const maskedCardStub = (card: DiagramCard): DiagramCard => ({
-        Kind: card.Kind,
-        ...(card.Kind === 'EntityView'
-            ? { ViewID: 'masked', EntityName: 'masked', Display: card.Display }
-            : card.Kind === 'SavedQuery'
-              ? { QueryID: 'masked', Display: card.Display }
-              : { ArtifactID: 'masked', Display: card.Display }),
-    }) as DiagramCard;
+    const maskedCardStub = (card: DiagramCard): DiagramCard => {
+        if (card.Kind === 'EntityView') {
+            return { Kind: 'EntityView', ViewID: 'masked', EntityName: 'masked', Display: card.Display };
+        }
+        if (card.Kind === 'SavedQuery') {
+            return { Kind: 'SavedQuery', QueryID: 'masked', Display: card.Display };
+        }
+        if (card.Kind === 'LiveEntityRecord') {
+            return {
+                Kind: 'LiveEntityRecord',
+                EntityName: 'masked',
+                RecordID: '00000000-0000-0000-0000-000000000000',
+                TemplateSpec: { TitleField: 'Name' },
+                RefreshMode: { Kind: 'manual' },
+            };
+        }
+        return { Kind: 'Artifact', ArtifactID: 'masked', Display: card.Display };
+    };
 
     const sanitizeBadges = (badges: DiagramBadge[] | undefined, hasCard: boolean): DiagramBadge[] | undefined => {
         if (hasCard || !Array.isArray(badges) || badges.length === 0) {

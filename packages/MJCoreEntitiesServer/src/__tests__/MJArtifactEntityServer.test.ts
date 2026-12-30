@@ -216,7 +216,7 @@ function makeUser(id: string, name: string): UserInfo {
     return u;
 }
 
-function makeMockProvider(): IMetadataProvider {
+function makeMockProvider(includeRunView = false): IMetadataProvider {
     const entities = [
         { ID: ARTIFACTS_ENTITY_ID, Name: 'MJ: Artifacts' },
         { ID: PROJECTS_ENTITY_ID, Name: 'MJ: Projects' },
@@ -226,7 +226,19 @@ function makeMockProvider(): IMetadataProvider {
         ProviderType: 'Database',
         Entities: entities,
         EntityByID: (id: string) => entities.find((e) => e.ID === id),
-        EntityByName: (name: string) => entities.find((e) => e.Name === name)
+        EntityByName: (name: string) => entities.find((e) => e.Name === name),
+        ...(includeRunView
+            ? {
+                  RunView: async () => ({
+                      Success: true,
+                      Results: [],
+                      RowCount: 0,
+                      TotalRowCount: 0,
+                      ExecutionTime: 0,
+                      ErrorMessage: ''
+                  })
+              }
+            : {})
     } as unknown as IMetadataProvider;
 }
 
@@ -245,7 +257,7 @@ function buildArtifact(opts: {
     host.ID = ARTIFACT_ID;
     host.IsSaved = opts.wasSaved ?? true;
     host.ContextCurrentUser = opts.actor;
-    host.ProviderToUse = makeMockProvider();
+    host.ProviderToUse = makeMockProvider(true);
     host.SeedField('UserID', opts.oldUserId ?? OWNER_ID, opts.newUserId ?? OWNER_ID);
     host.SeedField('DelegateEntityID', opts.oldDelegateEntityId ?? null, opts.newDelegateEntityId ?? null);
     host.SeedField('DelegateRecordID', opts.oldDelegateRecordId ?? null, opts.newDelegateRecordId ?? null);

@@ -12,28 +12,59 @@ import {
 } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { CompositeKey, LogError, RunView, type DataSnapshot, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import {
     BrandKitEngine,
     FilterReadableAnchoredConversations,
     MJArtifactVersionEntity,
     MJConversationDetailEntity,
     MJConversationEntity,
+    UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { CreateJsonSnapshot } from '../../snapshot-helpers';
 import {
+    ApplyErdSchemaRefreshToDocument,
+    ApplyRenderCanvasDeltaToPersistedDocument,
+    BuildDiagramDocumentFromFrozenScene,
     BuildDiagramScene,
+    BuildErdNodePorts,
+    BuildLiveScopeKey,
+    BuildProjectedLiveDiagramDocument,
+    BuildSchemaEdgeFromForeignKey,
+    CloneDiagramValue,
     ComputeDiagramOperationCandidate,
     ComputeDiagramRevision,
+    ComputeIncrementalErdLayout,
+    CreateBoundRecordHandleId,
+    CreateDiagramId,
     DIAGRAM_SCHEMA_VERSION,
     DiagramIdsEqual,
+    DiffErdSchemaDrift,
     ExportDiagramToJson,
+    ExportErdDiagramToMermaid,
     ImportDiagramFromJson,
+    IsFrozenDiagramSceneEnvelope,
+    ParseBindingKey,
     ResolveDiagramExportTheme,
+    SnapBoundRecordToAutoLayout,
+    UpgradeLegacyDiagramDocument,
+    ValidateDiagramDocument,
     type DiagramBrandThemeInput,
     type DiagramDocument,
+    type DiagramEdge,
+    type DiagramGroup,
+    type DiagramNode,
     type DiagramPoint,
     type DiagramViewport,
+    type ErdEntityBinding,
+    type ErdMetadataSnapshot,
+    type ErdPageDrift,
+    type LiveDiagramBinding,
+    type LiveFrame,
+    type LiveProjectionScopeInput,
+    type LiveProjectionVisibilityOptions,
+    type ProjectedLiveNodeIdentity,
+    type ProjectedMember,
 } from '@memberjunction/diagram-core';
 import {
     DEFAULT_PNG_EXPORT_SCALE,
@@ -54,23 +85,33 @@ import {
     type DocumentAnchoredThread,
 } from '@memberjunction/artifacts-core';
 import {
+    type AfterAddSchemaEntitiesEventArgs,
+    type AfterApplySchemaRefreshEventArgs,
+    type AfterExportDiagramEventArgs,
     type DiagramStudioCardDisplay,
     type DiagramStudioCollaborator,
     type DiagramStudioCommentEvent,
     type DiagramStudioExportEvent,
+    type DiagramStudioLiveRecordPreview,
     type DiagramStudioNavigationEvent,
+    type DiagramStudioOperationEventArgs,
     type DiagramStudioOperationsEvent,
     type DiagramStudioPresenceEvent,
+    type DiagramStudioRecordNavigationEventArgs,
     type DiagramStudioReviewEvent,
+    type DiagramStudioSchemaGroup,
+    type DiagramStudioScopedRecordTarget,
     type DiagramStudioSuggestionOverlay,
     type DiagramStudioViewMode,
     type DiagramStudioViewportEvent,
+    type DiagramStudioVisibilityState,
 } from '@memberjunction/ng-diagram-studio';
 import {
     ArtifactExportOption,
     ArtifactNavigationAnchor,
     ArtifactViewerViewMode,
     BaseArtifactViewerPluginComponent,
+    FILE_EXPORT_KEY,
     IArtifactVersionDiffViewer,
     NavigationRequest,
 } from '../base-artifact-viewer.component';
@@ -105,6 +146,33 @@ import {
     type StoredDiagramSuggestionRecord,
 } from '../diagram/diagram-review-utils';
 import type { DiagramImportConfirmEvent } from '../diagram/diagram-import.component';
+import {
+    AsGraphQLProvider,
+    BuildAuthorizedErdSnapshotFromProvider,
+    CollectDocumentLiveBindings,
+    CountErdPageDriftItems,
+    CreateEmptyErdLiveDiagramDocument,
+    DEFAULT_ERD_CARD_HEIGHT_PX,
+    DEFAULT_ERD_CARD_WIDTH_PX,
+    ExtractBindingKeyFromNode,
+    FormatLiveSyncTimeShort,
+    GroupErdEntitiesBySchema,
+    INCREMENTAL_ERD_CLEARANCE_PX,
+    INCREMENTAL_ERD_MAX_RINGS,
+    IsErdNodeOnPage,
+    MAX_HOST_UNDO_HISTORY,
+    RESOLVE_ERD_METADATA_GQL,
+    RESOLVE_LIVE_BINDING_GQL,
+    StripEphemeralLiveNodes,
+    type ResolveErdMetadataGqlResponse,
+    type ResolveLiveBindingGqlResponse,
+    type ServerLiveResolutionDto,
+} from '../diagram/diagram-erd-live-viewer.helper';
+
+interface HostRevisionSnapshot {
+    Document: DiagramDocument;
+    Revision: string;
+}
 
 /** Built-in export menu options exposed by `DiagramArtifactViewerPlugin` (§3.2–3.3, §5.1). */
 const DIAGRAM_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
@@ -147,139 +215,14 @@ export interface DiagramViewerExportResult {
 @Component({
     standalone: false,
     selector: 'mj-diagram-artifact-viewer',
+    templateUrl: './diagram-artifact-viewer.component.html',
+    styleUrls: ['./diagram-artifact-viewer.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
-    template: `
-        <div class="mj-dav" data-testid="diagram-artifact-viewer">
-            @if (IsHistoricalVersion) {
-                <div class="mj-dav__banner" data-testid="diagram-historical-banner">
-                    <i class="fa-solid fa-clock-rotate-left"></i>
-                    <span>Viewing historical version v{{ artifactVersion.VersionNumber }} (read-only)</span>
-                </div>
-            } @else if (LiveSyncStatusBanner; as syncMsg) {
-                <div
-                    class="mj-dav__banner"
-                    [class.mj-dav__banner--warning]="AccessRevoked || LiveSyncUnavailable"
-                    role="status"
-                    data-testid="diagram-collab-status-banner"
-                >
-                    <i class="fa-solid" [class.fa-lock]="AccessRevoked" [class.fa-triangle-exclamation]="LiveSyncUnavailable && !AccessRevoked" [class.fa-rotate]="!AccessRevoked && !LiveSyncUnavailable"></i>
-                    <span>{{ syncMsg }}</span>
-                </div>
-            }
-
-            @if (ExportError) {
-                <div class="mj-dav__banner mj-dav__banner--error" role="alert" data-testid="diagram-export-error-banner">
-                    <i class="fa-solid fa-circle-exclamation"></i>
-                    <span class="mj-dav__banner-text">{{ ExportError }}</span>
-                    <button type="button" class="mj-dav__banner-dismiss" aria-label="Dismiss export error" data-testid="diagram-export-error-dismiss" (click)="OnDismissExportDiagnostics()">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
-                </div>
-            } @else if (ExportDiagnostics.length > 0) {
-                <div class="mj-dav__banner mj-dav__banner--warning" role="status" data-testid="diagram-export-diagnostics-banner">
-                    <i class="fa-solid fa-triangle-exclamation"></i>
-                    <ul class="mj-dav__diag-list">
-                        @for (diag of ExportDiagnostics; track diag.Code + ':' + diag.Message) {
-                            <li [attr.data-diagnostic-code]="diag.Code" [attr.data-diagnostic-severity]="diag.Severity">
-                                <strong>{{ diag.Severity === 'loss' ? 'Fidelity loss' : 'Warning' }} ({{ diag.Code }}):</strong>
-                                {{ diag.Message }}
-                            </li>
-                        }
-                    </ul>
-                    <button type="button" class="mj-dav__banner-dismiss" aria-label="Dismiss export notices" data-testid="diagram-export-diagnostics-dismiss" (click)="OnDismissExportDiagnostics()">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
-                </div>
-            }
-
-            @if (LoadError) {
-                <div class="mj-dav__error" role="alert" data-testid="diagram-load-error">
-                    <i class="fa-solid fa-triangle-exclamation"></i>
-                    <span>{{ LoadError }}</span>
-                </div>
-            } @else if (ActiveDocument; as doc) {
-                @if (ShowImportPanel) {
-                    <div class="mj-dav__import-overlay" data-testid="diagram-import-modal">
-                        <mj-diagram-import
-                            [ReadOnly]="EffectiveReadOnly"
-                            [ExternalError]="ImportError"
-                            (ImportConfirmed)="OnImportConfirmed($event)"
-                            (Cancelled)="ShowImportPanel = false; ImportError = null"
-                        />
-                    </div>
-                }
-
-                <mj-diagram-studio
-                    [Document]="doc"
-                    [ReadOnly]="EffectiveReadOnly"
-                    [CanSuggest]="CanProposeSuggestions"
-                    [ViewMode]="StudioViewMode"
-                    [Appearance]="Appearance"
-                    [BrandTheme]="BrandTheme"
-                    [Collaborators]="Collaborators"
-                    [Suggestions]="Suggestions"
-                    [CardDisplays]="CardDisplays"
-                    [ActivePageID]="ActivePageID"
-                    [CanUndo]="CanUndo"
-                    [CanRedo]="CanRedo"
-                    [ShowShareAction]="EffectiveShowShareAction"
-                    [LayoutWorkerFactory]="WorkerFactory"
-                    (OperationsRequested)="OnOperationsRequested($event)"
-                    (NavigationRequested)="OnStudioNavigation($event)"
-                    (CommentRequested)="OnCommentRequested($event)"
-                    (ReviewRequested)="OnStudioReview($event)"
-                    (ExportRequested)="OnStudioExport($event)"
-                    (ImportRequested)="OnOpenImport()"
-                    (ShareRequested)="OnShareRequested()"
-                    (UndoRequested)="OnUndo()"
-                    (RedoRequested)="OnRedo()"
-                    (ActivePageChanged)="OnActivePageChanged($event)"
-                    (AppearanceChanged)="OnAppearanceChanged($event)"
-                    (ViewModeChanged)="StudioViewMode = $event"
-                    (PresenceActivity)="OnStudioPresenceActivity($event)"
-                    (ViewportChanged)="OnStudioViewportChanged($event)"
-                >
-                    <div studioReviewRail>
-                        <mj-diagram-review
-                            [Suggestions]="Suggestions"
-                            [Threads]="Threads"
-                            [KnownElementIDs]="KnownElementIDs"
-                            [ThreadAnchorMetadata]="ThreadAnchorMetadata"
-                            [ErrorMessage]="ReviewError"
-                            [ReadOnly]="EffectiveReadOnly"
-                            [CanComment]="!IsHistoricalVersion"
-                            [CanResolveThreads]="!EffectiveReadOnly"
-                            [ActiveAnchorKey]="ActiveAnchorKey"
-                            [ActiveAnchorMetadata]="ActiveAnchorMetadata"
-                            [ActiveAnchorLabel]="ActiveAnchorLabel"
-                            [CurrentTargetHash]="CurrentRevisionHash"
-                            (ReviewAction)="OnReviewAction($event)"
-                            (CommentSubmitted)="OnCommentSubmitted($event)"
-                            (ThreadResolveToggled)="OnThreadResolveToggled($event)"
-                        />
-                    </div>
-                </mj-diagram-studio>
-            }
-        </div>
-    `,
-    styles: [`
-        :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 400px; }
-        .mj-dav { display: flex; flex-direction: column; flex: 1; height: 100%; min-height: 0; position: relative; background: var(--mj-bg-page); color: var(--mj-text-primary); }
-        .mj-dav > mj-diagram-studio { flex: 1 1 0%; min-height: 0; }
-        .mj-dav__banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--mj-status-info-bg); color: var(--mj-status-info-text); border-bottom: 1px solid var(--mj-status-info-border); font-size: 12px; font-weight: 600; }
-        .mj-dav__banner--warning { background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); border-bottom-color: var(--mj-status-warning-border); }
-        .mj-dav__banner--error { background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border-bottom-color: var(--mj-status-error-border); }
-        .mj-dav__banner-text { flex: 1; }
-        .mj-dav__diag-list { flex: 1; margin: 0; padding-left: 18px; font-weight: 500; }
-        .mj-dav__banner-dismiss { background: transparent; border: none; color: inherit; cursor: pointer; padding: 2px 6px; font-size: 12px; }
-        .mj-dav__error { display: flex; align-items: center; gap: 8px; margin: 16px; padding: 12px; border-radius: 8px; background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border: 1px solid var(--mj-status-error-border); font-size: 13px; }
-        .mj-dav__import-overlay { position: absolute; top: 12px; left: 12px; right: 12px; z-index: var(--mj-z-drawer); max-width: 560px; margin: 0 auto; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); }
-    `],
 })
 export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly collabService = inject(DocumentCollaborationService, { optional: true });
-    private readonly diagramCardService = inject(DiagramCardService);
+    private readonly diagramCardService = inject(DiagramCardService, { optional: true });
 
     @Input()
     public override get artifactVersion(): MJArtifactVersionEntity {
@@ -309,9 +252,12 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     @Output() public readonly ShareRequested = new EventEmitter<string>();
     public override navigationRequest = new EventEmitter<NavigationRequest>();
     public override OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
+    public override openEntityRecord = this.OpenEntityRecord;
 
     public ActiveDocument: DiagramDocument | null = null;
+    private _renderDocument: DiagramDocument | null = null;
     public LoadError: string | null = null;
+    public StatusError: string | null = null;
     public ReviewError: string | null = null;
     public ImportError: string | null = null;
     public ExportError: string | null = null;
@@ -335,6 +281,68 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     public LiveSyncUnavailable = false;
     public AccessRevoked = false;
     public readonly WorkerFactory = GetRegisteredDiagramLayoutWorkerFactory();
+
+    // Editable Custom ERD & Live Data-Bound Diagram state (#8457)
+    public AuthorizedSchemas: DiagramStudioSchemaGroup[] = [];
+    public LiveMetadataSnapshot: ErdMetadataSnapshot | null = null;
+    public SchemaDrift: ErdPageDrift | null = null;
+    public BaseRevision = 'v1';
+    public FlsGuardActive = false;
+    public FrozenMode = false;
+    public FrozenSnapshotVerified = false;
+    public LiveRecordCount = 0;
+    public LastSyncedLabel = '';
+    public InspectedRecord: DiagramStudioLiveRecordPreview | null = null;
+    public ParkedDecorationIDs: string[] = [];
+    public ViewerLabel = '';
+
+    private hostRevisionCounter = 1;
+    private lastHostCommittedContent: string | null = null;
+    private hostUndoStack: HostRevisionSnapshot[] = [];
+    private hostRedoStack: HostRevisionSnapshot[] = [];
+    private driftDismissedSignature: string | null = null;
+    private latestGroupMembersByScopeKey = new Map<string, { PageID: string; OwnerID: string; Members: readonly ProjectedMember[] }>();
+    private latestSingleMembersByNodeId = new Map<string, ProjectedMember>();
+    private latestProjectedIdentityByRenderNodeId = new Map<string, ProjectedLiveNodeIdentity>();
+    private previousFramesByScopeKey = new Map<string, LiveFrame>();
+    private layerVisibility: LiveProjectionVisibilityOptions = {
+        ShowZones: true,
+        ShowManualLinks: true,
+        ShowAnnotations: true,
+    };
+
+    public get ParseError(): string | null { return this.LoadError; }
+    public set ParseError(value: string | null) { this.LoadError = value; }
+    public get PersistedDocument(): DiagramDocument {
+        return this.ActiveDocument ?? CreateEmptyErdLiveDiagramDocument(this.getDisplayName());
+    }
+    public set PersistedDocument(value: DiagramDocument) {
+        this.ActiveDocument = value;
+    }
+    public get RenderDocument(): DiagramDocument {
+        return this._renderDocument ?? this.ActiveDocument ?? CreateEmptyErdLiveDiagramDocument(this.getDisplayName());
+    }
+    public set RenderDocument(value: DiagramDocument) {
+        this._renderDocument = value;
+    }
+    public get StudioDocument(): DiagramDocument | null {
+        return this._renderDocument ?? this.ActiveDocument;
+    }
+    public get HasLiveBindings(): boolean {
+        return CollectDocumentLiveBindings(this.ActiveDocument).length > 0;
+    }
+    public get CanHostUndo(): boolean {
+        return !this.EffectiveReadOnly && this.hostUndoStack.length > 0;
+    }
+    public get CanHostRedo(): boolean {
+        return !this.EffectiveReadOnly && this.hostRedoStack.length > 0;
+    }
+    public get HasDisplayContent(): boolean {
+        return !this.LoadError && Boolean(this.artifactVersion?.Content);
+    }
+    public get hasContent(): boolean {
+        return Boolean(this.artifactVersion?.Content);
+    }
 
     private session: DocumentCollaborationSession | null = null;
     private sessionController: DiagramSessionController | null = null;
@@ -394,7 +402,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     public get EffectiveReadOnly(): boolean {
-        if (this.IsHistoricalVersion || this.readonly || this.AccessRevoked || this.LiveSyncUnavailable) {
+        if (this.IsHistoricalVersion || this.readonly || this.isGuestSnapshotMode || this.FrozenMode || this.AccessRevoked || this.LiveSyncUnavailable) {
             return true;
         }
         if (this.session && this.session.Transport !== 'local-only') {
@@ -429,7 +437,8 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public override async RunExport(key: string): Promise<void> {
         if (!this.ActiveDocument) throw new Error('No diagram document loaded for export.');
-        const exported = await this.ExportToFormat(key as DiagramStudioExportEvent['Format']);
+        const effectiveFormat = (key === FILE_EXPORT_KEY ? 'json' : key) as DiagramStudioExportEvent['Format'];
+        const exported = await this.ExportToFormat(effectiveFormat);
         this.downloadExportBytes(exported.Bytes, exported.FileName, exported.MimeType);
     }
 
@@ -440,6 +449,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public ngOnInit(): void {
         this.isInitialized = true;
+        this.ViewerLabel = this.ProviderToUse?.CurrentUser?.Name ?? '';
         if (this.artifactVersion) void this.loadFromVersion(this.artifactVersion);
     }
 
@@ -450,7 +460,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         this.clearAgentCompletionCleanups();
         this.clearPresenceTimer();
         this.teardownSession();
-        this.diagramCardService.ClearCacheForProvider(this.ProviderToUse);
+        this.diagramCardService?.ClearCacheForProvider(this.ProviderToUse);
     }
 
     protected override onArtifactVersionChanged(_prev: MJArtifactVersionEntity | undefined, current: MJArtifactVersionEntity): void {
@@ -523,6 +533,12 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.recordExportDiagnostics([], []);
             return { Bytes: pdf.Bytes, FileName: `${safeStem}.pdf`, MimeType: 'application/pdf', Warnings: [], Losses: [] };
         }
+        if (format === 'mermaid' && doc.Preset === 'erd') {
+            const mmd = ExportErdDiagramToMermaid(this.RenderDocument);
+            const bytes = new TextEncoder().encode(mmd);
+            this.recordExportDiagnostics([], []);
+            return { Bytes: bytes, FileName: `${safeStem}.mmd`, MimeType: 'text/plain', Warnings: [], Losses: [] };
+        }
         const archive = CreateDiagramArchiveAdapter();
         const result = ExportDiagram(doc, {
             Format: format as DiagramFormatId,
@@ -572,6 +588,10 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public OnOperationsRequested(event: DiagramStudioOperationsEvent): boolean {
         if (!this.ActiveDocument) return false;
+        if (event.Operation) {
+            this.OnStudioOperationRequested(event as unknown as DiagramStudioOperationEventArgs);
+            return true;
+        }
         const effectiveMode = event.ViewMode ?? this.StudioViewMode;
         if (effectiveMode === 'clean-preview' || effectiveMode === 'diff') return false;
         if (effectiveMode === 'suggest') {
@@ -603,6 +623,10 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public OnUndo(): void {
         if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
+        if (this.CanHostUndo) {
+            this.OnHostUndoRequested();
+            return;
+        }
         if (this.session && this.session.Transport !== 'local-only') {
             if (!this.canMutateLiveSession()) return;
             if (this.sessionController!.Undo()) {
@@ -643,6 +667,10 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public OnRedo(): void {
         if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
+        if (this.CanHostRedo) {
+            this.OnHostRedoRequested();
+            return;
+        }
         if (this.session && this.session.Transport !== 'local-only') {
             if (!this.canMutateLiveSession()) return;
             if (this.sessionController!.Redo()) {
@@ -1296,14 +1324,12 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     private async loadFromVersion(version: MJArtifactVersionEntity): Promise<void> {
         const seq = ++this.loadSequence;
         this.LoadError = null;
+        this.StatusError = null;
         this.ReviewError = null;
         this.ImportError = null;
 
         try {
             const raw = this.getContent().trim();
-            const parsed = raw ? ImportDiagramFromJson(raw) : this.createBlankDiagram(version);
-            if (seq !== this.loadSequence || this.isDestroyed) return;
-
             const incomingArtifactId = version.ArtifactID?.trim() || null;
             const isSameArtifact = Boolean(
                 incomingArtifactId &&
@@ -1312,6 +1338,66 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             );
             const incomingVerNum = typeof version.VersionNumber === 'number' ? version.VersionNumber : 0;
 
+            // H6: Preserve host undo/redo history when parent assigns back our own committed version
+            if (isSameArtifact && this.lastHostCommittedContent !== null && raw === this.lastHostCommittedContent.trim()) {
+                this.BaseRevision = `v${version.VersionNumber ?? this.hostRevisionCounter}`;
+                this.lastSavedVersionNumber = Math.max(this.lastSavedVersionNumber, incomingVerNum);
+                this.lastHostCommittedContent = null;
+                this.cdr.markForCheck();
+                return;
+            }
+
+            // H14b: Hydrate structural frozen DiagramScene envelopes via dedicated frozen renderer synchronously
+            if (raw.startsWith('{')) {
+                try {
+                    const candidateJson: unknown = JSON.parse(raw);
+                    if (IsFrozenDiagramSceneEnvelope(candidateJson)) {
+                        const frozenDoc = BuildDiagramDocumentFromFrozenScene(candidateJson.Scene, this.getDisplayName());
+                        this.cancelPendingLocalCommit();
+                        this.teardownSession();
+                        this.loadedArtifactID = incomingArtifactId;
+                        this.lastSavedVersionNumber = incomingVerNum;
+                        this.hostUndoStack = [];
+                        this.hostRedoStack = [];
+                        this.lastHostCommittedContent = null;
+                        this.ActiveDocument = frozenDoc;
+                        this._renderDocument = frozenDoc;
+                        this.ActivePageID = frozenDoc.Pages?.[0]?.ID ?? null;
+                        this.FrozenMode = true;
+                        this.FrozenSnapshotVerified = true;
+                        this.BaseRevision = `v${version.VersionNumber ?? 1}`;
+                        this.cdr.markForCheck();
+                        return;
+                    }
+                } catch {
+                    // Fall through to ImportDiagramFromJson error handling below
+                }
+            }
+
+            let parsed: DiagramDocument;
+            if (raw) {
+                try {
+                    parsed = ImportDiagramFromJson(raw);
+                } catch (importErr) {
+                    const legacyCandidate: unknown = JSON.parse(raw);
+                    if (
+                        legacyCandidate &&
+                        typeof legacyCandidate === 'object' &&
+                        !Array.isArray(legacyCandidate) &&
+                        ((legacyCandidate as { SchemaVersion?: number }).SchemaVersion === 1 ||
+                            (legacyCandidate as { Preset?: string }).Preset === 'erd')
+                    ) {
+                        parsed = UpgradeLegacyDiagramDocument(legacyCandidate as DiagramDocument);
+                    } else {
+                        throw importErr;
+                    }
+                }
+            } else {
+                parsed = this.createBlankDiagram(version);
+            }
+            parsed = StripEphemeralLiveNodes(parsed);
+            if (seq !== this.loadSequence || this.isDestroyed) return;
+
             if (!isSameArtifact || this.IsHistoricalVersion) {
                 this.cancelPendingLocalCommit();
                 this.ShowImportPanel = false;
@@ -1319,14 +1405,27 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 this.ExportError = null;
                 this.localUndoStack = [];
                 this.localRedoStack = [];
+                this.hostUndoStack = [];
+                this.hostRedoStack = [];
+                this.lastHostCommittedContent = null;
                 this.localEditSequence = 0;
                 this.lastEmittedCommitSequence = 0;
                 this.appearanceUserSelected = false;
                 this.AccessRevoked = false;
                 this.LiveSyncUnavailable = false;
+                this.FrozenMode = false;
+                this.FrozenSnapshotVerified = false;
+                this.InspectedRecord = null;
+                this.SchemaDrift = null;
+                this.latestGroupMembersByScopeKey.clear();
+                this.latestSingleMembersByNodeId.clear();
+                this.latestProjectedIdentityByRenderNodeId.clear();
+                this.previousFramesByScopeKey.clear();
                 this.loadedArtifactID = incomingArtifactId;
                 this.lastSavedVersionNumber = incomingVerNum;
+                this.BaseRevision = `v${version.VersionNumber ?? 1}`;
                 this.ActiveDocument = parsed;
+                this._renderDocument = null;
                 this.ActivePageID = parsed.Pages?.[0]?.ID ?? null;
                 this.Appearance = parsed.Theme?.Appearance ?? 'system';
             } else {
@@ -1342,6 +1441,8 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                     this.pendingLocalCommitContent !== null || this.localEditSequence > this.lastEmittedCommitSequence;
                 if (!hasActiveLiveRoom && !hasNewerLocalEdits) {
                     this.ActiveDocument = parsed;
+                    this._renderDocument = null;
+                    this.BaseRevision = `v${version.VersionNumber ?? this.hostRevisionCounter}`;
                 }
                 const effectiveDoc = this.ActiveDocument ?? parsed;
                 if (
@@ -1362,13 +1463,21 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             }
 
             this.hydrateSuggestionsFromSources(version);
+            this.rebuildRenderProjection();
 
             const docForAsync = this.ActiveDocument ?? parsed;
-            await Promise.all([
+            const asyncTasks: Array<Promise<void>> = [
                 this.loadBrandKitTheme(docForAsync, seq),
                 this.resolveDiagramCards(docForAsync),
                 this.hydrateAnchoredThreads(version.ArtifactID, seq),
-            ]);
+            ];
+            if (docForAsync.Preset === 'erd' || docForAsync.Nodes.some((n) => Boolean(n.ErdBinding))) {
+                asyncTasks.push(this.loadAuthorizedErdMetadata());
+            }
+            if (CollectDocumentLiveBindings(docForAsync).length > 0) {
+                asyncTasks.push(this.RefreshLiveBindings());
+            }
+            await Promise.all(asyncTasks);
             if (seq === this.loadSequence && !this.isDestroyed) {
                 this.cdr.markForCheck();
             }
@@ -1377,6 +1486,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.cancelPendingLocalCommit();
             this.teardownSession();
             this.ActiveDocument = null;
+            this._renderDocument = null;
             this.LoadError = err instanceof Error ? err.message : 'Unable to parse Diagram artifact content.';
             this.cdr.markForCheck();
         }
@@ -1434,6 +1544,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                     ) {
                         this.ActivePageID = nextDoc.Pages?.[0]?.ID ?? null;
                     }
+                    this.rebuildRenderProjection();
                     this.CanUndo = session.CanUndo;
                     this.CanRedo = session.CanRedo;
                     this.refreshSuggestionsOverlay();
@@ -1477,7 +1588,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                         this.ShowImportPanel = false;
                         this.cardResolveSequence++;
                         this.CardDisplays = {};
-                        this.diagramCardService.ClearCacheForProvider(this.ProviderToUse);
+                        this.diagramCardService?.ClearCacheForProvider(this.ProviderToUse);
                         if (this.StudioViewMode === 'edit' || this.StudioViewMode === 'suggest') {
                             this.StudioViewMode = 'clean-preview';
                         }
@@ -1833,7 +1944,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         const cards: Array<{ OwnerID: string; Card: NonNullable<DiagramDocument['Nodes'][number]['Card']> }> = [];
         for (const node of doc.Nodes) if (node.Card) cards.push({ OwnerID: node.ID, Card: node.Card });
         for (const note of doc.Annotations ?? []) if (note.Card) cards.push({ OwnerID: note.ID, Card: note.Card });
-        if (cards.length === 0 || !this.ProviderToUse) {
+        if (cards.length === 0 || !this.ProviderToUse || !this.diagramCardService) {
             this.CardDisplays = {};
             this.cdr.markForCheck();
             return;
@@ -1886,6 +1997,721 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         anchor.download = fileName;
         anchor.click();
         setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    }
+
+    // -------------------------------------------------------------------------
+    // Editable Custom ERD & Live Data-Bound Diagram Host Operations (#8457)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Adds selected authorized ERD entities strictly onto an unlocked layer of the active page,
+     * scoping deduplication and FK wiring strictly to that page and validating before commit (H2).
+     */
+    public OnAfterAddSchemaEntities(args: AfterAddSchemaEntitiesEventArgs): void {
+        if (this.EffectiveReadOnly || !this.LiveMetadataSnapshot) return;
+        this.StatusError = null;
+
+        const activePageId = args.PageID || this.getEffectivePageId();
+        const unlockedLayerId = this.resolveUnlockedLayerId(activePageId);
+        if (!unlockedLayerId) {
+            this.StatusError = 'Cannot add entities: all layers on this page are locked.';
+            this.cdr.markForCheck();
+            return;
+        }
+
+        const pageNodes = this.PersistedDocument.Nodes.filter(
+            (n) => Boolean(n.ErdBinding) && IsErdNodeOnPage(n.PageID, activePageId),
+        );
+        const existingPageEntityIds = new UUIDSet(pageNodes.map((n) => n.ErdBinding!.EntityID));
+
+        const additions: Array<{ Binding: ErdEntityBinding; Size: { Width: number; Height: number } }> = [];
+        const nowIso = new Date().toISOString();
+
+        const liveEntitiesById = IndexByUUID(this.LiveMetadataSnapshot.Entities, (e) => e.EntityID);
+        for (const reqId of args.EntityIDs) {
+            if (existingPageEntityIds.Has(reqId)) continue;
+            const liveEntity = liveEntitiesById.Get(reqId);
+            if (!liveEntity) continue;
+            const visibleFields = liveEntity.Fields.slice(0, 10).map((f) => f.Name);
+            const binding: ErdEntityBinding = {
+                EntityID: liveEntity.EntityID,
+                EntityName: liveEntity.EntityName,
+                SchemaName: liveEntity.SchemaName,
+                CapturedAt: nowIso,
+                FieldSignatureHash: liveEntity.FieldSignatureHash,
+                FieldSelection: 'all',
+                VisibleFieldNames: visibleFields,
+                FieldOverrides: {},
+                Fields: [...liveEntity.Fields],
+            };
+            const height = Math.max(DEFAULT_ERD_CARD_HEIGHT_PX, 58 + Math.min(liveEntity.Fields.length, 10) * 20);
+            additions.push({ Binding: binding, Size: { Width: DEFAULT_ERD_CARD_WIDTH_PX, Height: height } });
+        }
+
+        if (additions.length === 0) return;
+
+        const layoutResult = ComputeIncrementalErdLayout(
+            this.PersistedDocument,
+            { PageID: activePageId, LayerID: unlockedLayerId },
+            additions,
+            this.LiveMetadataSnapshot.ForeignKeys,
+            INCREMENTAL_ERD_CLEARANCE_PX,
+            INCREMENTAL_ERD_MAX_RINGS,
+        );
+        if (layoutResult.Kind !== 'placed') {
+            this.StatusError = `Not enough canvas space to place entity "${layoutResult.EntityID}".`;
+            this.cdr.markForCheck();
+            return;
+        }
+
+        const placementByEntityId = new Map(layoutResult.Cards.map((c) => [NormalizeUUID(c.EntityID), c]));
+        const updatedGroups: DiagramGroup[] = [...this.PersistedDocument.Groups];
+        const existingGroupIds = new Set(updatedGroups.map((g) => g.ID));
+        for (const newZone of layoutResult.NewZones) {
+            if (existingGroupIds.has(newZone.ID)) continue;
+            existingGroupIds.add(newZone.ID);
+            updatedGroups.push({
+                ID: newZone.ID,
+                Kind: 'group',
+                Label: newZone.SchemaName,
+                Subtitle: newZone.SchemaName,
+                SchemaName: newZone.SchemaName,
+                PageID: activePageId,
+                LayerID: unlockedLayerId,
+                Position: newZone.Position,
+                Size: newZone.Size,
+            });
+        }
+
+        const pageNodeByEntity = new Map<string, DiagramNode>();
+        for (const node of pageNodes) {
+            if (node.ErdBinding?.EntityID) {
+                pageNodeByEntity.set(NormalizeUUID(node.ErdBinding.EntityID), node);
+            }
+        }
+
+        const addedNodes: DiagramNode[] = [];
+        for (const item of additions) {
+            const normId = NormalizeUUID(item.Binding.EntityID);
+            const placement = placementByEntityId.get(normId);
+            const pos = placement?.Position ?? { X: 80, Y: 80 };
+            const node: DiagramNode = {
+                ID: CreateDiagramId('erd_node'),
+                Kind: 'table',
+                Label: item.Binding.EntityName,
+                Subtitle: item.Binding.SchemaName,
+                PageID: activePageId,
+                LayerID: unlockedLayerId,
+                GroupID: placement?.GroupID,
+                Position: pos,
+                Size: item.Size,
+                Ports: BuildErdNodePorts(item.Binding, item.Size.Height),
+                ErdBinding: item.Binding,
+            };
+            pageNodeByEntity.set(normId, node);
+            addedNodes.push(node);
+        }
+
+        const existingEdgeIds = new Set(this.PersistedDocument.Edges.map((e) => e.ID));
+        const addedEdges: DiagramEdge[] = [];
+        for (const fk of this.LiveMetadataSnapshot.ForeignKeys) {
+            const childNode = pageNodeByEntity.get(NormalizeUUID(fk.ChildEntityID));
+            const parentNode = pageNodeByEntity.get(NormalizeUUID(fk.ParentEntityID));
+            if (!childNode || !parentNode) continue;
+            const edge = BuildSchemaEdgeFromForeignKey(fk, parentNode, childNode, activePageId, unlockedLayerId);
+            if (!existingEdgeIds.has(edge.ID)) {
+                existingEdgeIds.add(edge.ID);
+                addedEdges.push(edge);
+            }
+        }
+
+        const nextDoc: DiagramDocument = {
+            ...this.PersistedDocument,
+            Groups: updatedGroups,
+            Nodes: [...this.PersistedDocument.Nodes, ...addedNodes],
+            Edges: [...this.PersistedDocument.Edges, ...addedEdges],
+        };
+
+        const validationErrors = ValidateDiagramDocument(nextDoc).filter((i) => i.Severity === 'error');
+        if (validationErrors.length > 0) {
+            this.StatusError = validationErrors.map((e) => e.Message).join('; ');
+            this.cdr.markForCheck();
+            return;
+        }
+
+        this.commitHostDocumentChange(nextDoc, true);
+        this.recomputeSchemaDrift();
+    }
+
+    /** Executes schema refresh against BaseRevision and registers inverse as an atomic host undo transaction (H4, H6). */
+    public OnAfterApplySchemaRefresh(args: AfterApplySchemaRefreshEventArgs): void {
+        if (this.EffectiveReadOnly || !this.LiveMetadataSnapshot) return;
+        this.StatusError = null;
+
+        const outcome = ApplyErdSchemaRefreshToDocument(
+            this.PersistedDocument,
+            args.Operation,
+            this.LiveMetadataSnapshot,
+            { CurrentRevision: this.BaseRevision },
+        );
+        if (!outcome.Success) {
+            this.StatusError = outcome.ErrorMessage ?? 'Schema refresh was rejected. Re-preview drift and retry.';
+            this.cdr.markForCheck();
+            return;
+        }
+        if (!outcome.Changed) return;
+
+        this.driftDismissedSignature = null;
+        this.pushHostUndoSnapshot(outcome.InverseDocument, this.BaseRevision);
+        this.commitHostDocumentChange(outcome.Document, false);
+        this.recomputeSchemaDrift();
+    }
+
+    /** Handles controlled live-binding insertion operations from `<mj-diagram-studio>` (H12). */
+    public OnStudioOperationRequested(args: DiagramStudioOperationEventArgs): void {
+        if (this.EffectiveReadOnly) return;
+        this.StatusError = null;
+        const op = args.Operation;
+
+        if (op.Kind === 'InsertLiveEntityRecord') {
+            const unlockedLayerId = this.resolveUnlockedLayerId(op.PageID);
+            if (!unlockedLayerId) {
+                this.StatusError = 'Cannot add live card: all layers on this page are locked.';
+                this.cdr.markForCheck();
+                return;
+            }
+            const nextDoc: DiagramDocument = {
+                ...this.PersistedDocument,
+                Nodes: [
+                    ...this.PersistedDocument.Nodes,
+                    {
+                        ID: op.NodeID,
+                        Kind: 'card',
+                        Type: 'LiveEntity',
+                        Label: op.Label,
+                        Subtitle: op.Subtitle,
+                        PageID: op.PageID,
+                        LayerID: unlockedLayerId,
+                        Position: { X: op.Position.X, Y: op.Position.Y },
+                        Size: op.Size ? { Width: op.Size.Width, Height: op.Size.Height } : { Width: 252, Height: 158 },
+                        Ports: [
+                            { ID: 'top', Direction: 'both', Side: 'top', OffsetRatio: 0.5 },
+                            { ID: 'right', Direction: 'both', Side: 'right', OffsetRatio: 0.5 },
+                            { ID: 'bottom', Direction: 'both', Side: 'bottom', OffsetRatio: 0.5 },
+                            { ID: 'left', Direction: 'both', Side: 'left', OffsetRatio: 0.5 },
+                        ],
+                        LayoutPin: 'user',
+                        Card: op.Binding,
+                    },
+                ],
+            };
+            const errs = ValidateDiagramDocument(nextDoc).filter((i) => i.Severity === 'error');
+            if (errs.length > 0) {
+                this.StatusError = errs.map((e) => e.Message).join('; ');
+                this.cdr.markForCheck();
+                return;
+            }
+            this.commitHostDocumentChange(nextDoc, true);
+            void this.RefreshLiveBindings();
+            return;
+        }
+
+        if (op.Kind === 'InsertDynamicDataGroup') {
+            const unlockedLayerId = this.resolveUnlockedLayerId(op.PageID);
+            if (!unlockedLayerId) {
+                this.StatusError = 'Cannot add live group: all layers on this page are locked.';
+                this.cdr.markForCheck();
+                return;
+            }
+            const nextDoc: DiagramDocument = {
+                ...this.PersistedDocument,
+                Groups: [
+                    ...this.PersistedDocument.Groups,
+                    {
+                        ID: op.GroupID,
+                        Kind: 'group',
+                        Label: op.Label,
+                        Subtitle: op.Subtitle,
+                        PageID: op.PageID,
+                        LayerID: unlockedLayerId,
+                        Position: { X: op.Position.X, Y: op.Position.Y },
+                        Size: { Width: op.Size.Width, Height: op.Size.Height },
+                        Binding: op.Binding,
+                    },
+                ],
+            };
+            const errs = ValidateDiagramDocument(nextDoc).filter((i) => i.Severity === 'error');
+            if (errs.length > 0) {
+                this.StatusError = errs.map((e) => e.Message).join('; ');
+                this.cdr.markForCheck();
+                return;
+            }
+            this.commitHostDocumentChange(nextDoc, true);
+            void this.RefreshLiveBindings();
+        }
+    }
+
+    public OnAfterExportDiagram(args: AfterExportDiagramEventArgs): void {
+        this.OnStudioExport({ Format: args.Format, PageID: this.ActivePageID ?? undefined });
+    }
+
+    /** Merges ordinary canvas edits onto PersistedDocument without destroying hidden layers or parked annotations (H8). */
+    public OnStudioDocumentChanged(editedRenderDoc: DiagramDocument): void {
+        if (this.EffectiveReadOnly) return;
+        const merged = ApplyRenderCanvasDeltaToPersistedDocument(
+            this.PersistedDocument,
+            editedRenderDoc,
+            this.latestProjectedIdentityByRenderNodeId,
+            this.layerVisibility,
+        );
+        this.commitHostDocumentChange(merged, true);
+    }
+
+    public OnVisibilityChanged(visibility: DiagramStudioVisibilityState): void {
+        this.layerVisibility = {
+            ShowZones: visibility.ShowZones,
+            ShowManualLinks: visibility.ShowManualLinks,
+            ShowAnnotations: visibility.ShowAnnotations,
+        };
+        this.rebuildRenderProjection();
+    }
+
+    public OnHostUndoRequested(): void {
+        if (!this.CanHostUndo) return;
+        const prev = this.hostUndoStack.pop()!;
+        this.hostRedoStack.push({ Document: CloneDiagramValue(this.PersistedDocument), Revision: this.BaseRevision });
+        this.ActiveDocument = prev.Document;
+        this.BaseRevision = prev.Revision;
+        this.rebuildRenderProjection();
+        const serialized = JSON.stringify(this.PersistedDocument, null, 2);
+        this.lastHostCommittedContent = serialized;
+        this.ContentCommitted.emit(serialized);
+        this.recomputeSchemaDrift();
+        this.cdr.markForCheck();
+    }
+
+    public OnHostRedoRequested(): void {
+        if (!this.CanHostRedo) return;
+        const nextSnap = this.hostRedoStack.pop()!;
+        this.hostUndoStack.push({ Document: CloneDiagramValue(this.PersistedDocument), Revision: this.BaseRevision });
+        this.ActiveDocument = nextSnap.Document;
+        this.BaseRevision = nextSnap.Revision;
+        this.rebuildRenderProjection();
+        const serialized = JSON.stringify(this.PersistedDocument, null, 2);
+        this.lastHostCommittedContent = serialized;
+        this.ContentCommitted.emit(serialized);
+        this.recomputeSchemaDrift();
+        this.cdr.markForCheck();
+    }
+
+    /** Maps activated render node via scoped `(PageID, OwnerID, BindingKey)` identity (H9). */
+    public OnElementActivated(evt: { Kind: 'node' | 'edge' | 'group'; ElementID: string }): void {
+        if (evt.Kind !== 'node') return;
+        const clicked = this.RenderDocument.Nodes.find((n) => UUIDsEqual(n.ID, evt.ElementID));
+        if (!clicked) return;
+
+        const scopedIdentity = this.latestProjectedIdentityByRenderNodeId.get(evt.ElementID);
+        const bindingKey = scopedIdentity?.BindingKey ?? ExtractBindingKeyFromNode(clicked);
+        if (!bindingKey) {
+            this.InspectedRecord = null;
+            this.cdr.markForCheck();
+            return;
+        }
+
+        const parsed = ParseBindingKey(bindingKey);
+        if (!parsed) return;
+        const pageId = scopedIdentity?.PageID ?? clicked.PageID ?? this.getEffectivePageId();
+        const ownerId = scopedIdentity?.OwnerID ?? clicked.GroupID ?? clicked.ID;
+
+        const handle = this.PersistedDocument.Nodes.find(
+            (n) =>
+                n.BoundRecordHandle &&
+                DiagramIdsEqual(n.BoundRecordHandle.PageID, pageId) &&
+                DiagramIdsEqual(n.BoundRecordHandle.OwnerID, ownerId) &&
+                n.BoundRecordHandle.BindingKey === bindingKey,
+        );
+        const zone = clicked.GroupID
+            ? this.RenderDocument.Groups.find((g) => UUIDsEqual(g.ID, clicked.GroupID))?.Label
+            : undefined;
+        const manualLinks = this.RenderDocument.Edges
+            .filter(
+                (e) =>
+                    (UUIDsEqual(e.SourceNodeID, clicked.ID) || UUIDsEqual(e.TargetNodeID, clicked.ID)) &&
+                    (e.LineStyle === 'dashed' || e.LineStyle === 'dotted'),
+            )
+            .map((e) => e.Label || 'Informal link');
+
+        this.InspectedRecord = {
+            PageID: pageId,
+            OwnerID: ownerId,
+            EntityName: parsed.EntityName,
+            RecordID: parsed.RecordID,
+            BindingKey: bindingKey,
+            Title: clicked.Label || parsed.EntityName,
+            Subtitle: clicked.Subtitle,
+            Cells: scopedIdentity?.Member.Cells ?? {},
+            Pinned: handle?.LayoutPin === 'user' || clicked.LayoutPin === 'user',
+            ZoneName: zone,
+            ManualLinks: manualLinks,
+        };
+        this.cdr.markForCheck();
+    }
+
+    public OnRecordNavigationRequested(args: DiagramStudioRecordNavigationEventArgs): void {
+        const entityInfo = this.ProviderToUse?.EntityByName(args.EntityName);
+        const key = entityInfo
+            ? CompositeKey.FromURLSegment(entityInfo, args.RecordID)
+            : CompositeKey.FromID(args.RecordID); // first-pk-ok: BindingKey RecordID is single-column by design
+        this.OpenEntityRecord.emit({ entityName: args.EntityName, compositeKey: key });
+    }
+
+    public OnFrozenModeChanged(frozen: boolean): void {
+        if (this.FrozenSnapshotVerified && !frozen) return;
+        this.FrozenMode = frozen;
+        if (frozen) {
+            this.FrozenSnapshotVerified = false;
+            this.renderFrozenScenePreview();
+        } else {
+            this.rebuildRenderProjection();
+            void this.RefreshLiveBindings();
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnDismissDrift(): void {
+        if (this.SchemaDrift) {
+            this.driftDismissedSignature = `${this.SchemaDrift.PageID}:${CountErdPageDriftItems(this.SchemaDrift)}`;
+        }
+        this.SchemaDrift = null;
+        this.cdr.markForCheck();
+    }
+
+    public OnClosePreview(): void {
+        this.InspectedRecord = null;
+        this.cdr.markForCheck();
+    }
+
+    /** Pins/unpins strictly the targeted `(PageID, OwnerID, BindingKey)` occurrence and rebuilds live projection (H9). */
+    public OnTogglePin(target: DiagramStudioScopedRecordTarget): void {
+        if (this.EffectiveReadOnly) return;
+        const { PageID: pageId, OwnerID: ownerId, BindingKey: bindingKey } = target;
+        const activeLayerId = this.resolveUnlockedLayerId(pageId) ?? this.getEffectiveLayerId();
+
+        let renderedNode: DiagramNode | undefined;
+        for (const [renderId, ident] of this.latestProjectedIdentityByRenderNodeId.entries()) {
+            if (
+                DiagramIdsEqual(ident.PageID, pageId) &&
+                DiagramIdsEqual(ident.OwnerID, ownerId) &&
+                ident.BindingKey === bindingKey
+            ) {
+                renderedNode = this.RenderDocument.Nodes.find((n) => DiagramIdsEqual(n.ID, renderId));
+                break;
+            }
+        }
+
+        const existingIdx = this.PersistedDocument.Nodes.findIndex(
+            (n) =>
+                n.BoundRecordHandle &&
+                DiagramIdsEqual(n.BoundRecordHandle.PageID, pageId) &&
+                DiagramIdsEqual(n.BoundRecordHandle.OwnerID, ownerId) &&
+                n.BoundRecordHandle.BindingKey === bindingKey,
+        );
+
+        const nextNodes = [...this.PersistedDocument.Nodes];
+        let nowPinned = true;
+        if (existingIdx >= 0) {
+            const existing = nextNodes[existingIdx]!;
+            nowPinned = existing.LayoutPin !== 'user';
+            nextNodes[existingIdx] = {
+                ...existing,
+                Position: renderedNode ? { ...renderedNode.Position } : existing.Position,
+                LayoutPin: nowPinned ? 'user' : 'auto',
+            };
+        } else if (renderedNode) {
+            nextNodes.push({
+                ID: CreateBoundRecordHandleId(pageId, ownerId, bindingKey),
+                Kind: 'card',
+                Label: renderedNode.Label,
+                PageID: renderedNode.PageID ?? pageId,
+                LayerID: renderedNode.LayerID ?? activeLayerId,
+                Position: { ...renderedNode.Position },
+                Size: { ...renderedNode.Size },
+                Ports: [],
+                LayoutPin: 'user',
+                BoundRecordHandle: {
+                    PageID: pageId,
+                    OwnerID: ownerId,
+                    BindingKey: bindingKey,
+                },
+            });
+        }
+
+        this.commitHostDocumentChange({ ...this.PersistedDocument, Nodes: nextNodes }, true);
+
+        if (
+            this.InspectedRecord &&
+            DiagramIdsEqual(this.InspectedRecord.PageID, pageId) &&
+            DiagramIdsEqual(this.InspectedRecord.OwnerID, ownerId) &&
+            this.InspectedRecord.BindingKey === bindingKey
+        ) {
+            this.InspectedRecord = { ...this.InspectedRecord, Pinned: nowPinned };
+        }
+        this.cdr.markForCheck();
+    }
+
+    /** Releases pin strictly for `(PageID, OwnerID, BindingKey)` and rebuilds live projection (H9). */
+    public OnSnapToParent(target: DiagramStudioScopedRecordTarget): void {
+        if (this.EffectiveReadOnly) return;
+        const result = SnapBoundRecordToAutoLayout(
+            this.PersistedDocument,
+            target.PageID,
+            target.OwnerID,
+            target.BindingKey,
+        );
+        if (result.Changed) {
+            this.commitHostDocumentChange(result.Document, true);
+            if (
+                this.InspectedRecord &&
+                DiagramIdsEqual(this.InspectedRecord.PageID, target.PageID) &&
+                DiagramIdsEqual(this.InspectedRecord.OwnerID, target.OwnerID) &&
+                this.InspectedRecord.BindingKey === target.BindingKey
+            ) {
+                this.InspectedRecord = { ...this.InspectedRecord, Pinned: false };
+            }
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Re-resolves every live binding through MJServer GraphQL under the current viewer's RLS + FLS. */
+    public async RefreshLiveBindings(): Promise<void> {
+        if (this.FrozenMode) return;
+        const bindings = CollectDocumentLiveBindings(this.ActiveDocument);
+        if (bindings.length === 0) return;
+
+        const seq = this.loadSequence;
+        const artifactId = this.artifactVersion?.ArtifactID ?? undefined;
+        const defaultPageId = this.getEffectivePageId();
+        let anyFlsGuard = false;
+
+        const groupMap = new Map<string, { PageID: string; OwnerID: string; Members: readonly ProjectedMember[] }>();
+        const singleMap = new Map<string, ProjectedMember>();
+
+        for (const entry of bindings) {
+            const dto = await this.fetchLiveBindingFromServer(entry.Binding, artifactId);
+            if (this.isDestroyed || seq !== this.loadSequence) return;
+            if (!dto) continue;
+
+            if (dto.FlsGuardActive) anyFlsGuard = true;
+            if (entry.Kind === 'group' && entry.Group) {
+                const pageId = entry.Group.PageID ?? defaultPageId;
+                const scopeKey = BuildLiveScopeKey(pageId, entry.OwnerID);
+                groupMap.set(scopeKey, { PageID: pageId, OwnerID: entry.OwnerID, Members: dto.Members });
+            } else if (entry.Kind === 'node' && entry.Node && dto.Members[0]) {
+                singleMap.set(entry.Node.ID, dto.Members[0]);
+            }
+        }
+
+        this.latestGroupMembersByScopeKey = groupMap;
+        this.latestSingleMembersByNodeId = singleMap;
+        this.FlsGuardActive = anyFlsGuard;
+        this.LastSyncedLabel = FormatLiveSyncTimeShort(new Date());
+        this.rebuildRenderProjection();
+    }
+
+    public PersistViewportZoom(zoom: number): void {
+        const artifactId = this.artifactVersion?.ArtifactID;
+        if (!artifactId) return;
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(
+                `mj.diagram.viewport.${NormalizeUUID(artifactId)}`,
+                JSON.stringify({ Zoom: zoom }),
+            );
+        } catch {
+            // Best-effort preference persistence
+        }
+    }
+
+    private rebuildRenderProjection(): void {
+        if (!this.ActiveDocument) {
+            this._renderDocument = null;
+            return;
+        }
+        if (this.FrozenMode) {
+            if (!this.FrozenSnapshotVerified) {
+                this.renderFrozenScenePreview();
+            }
+            return;
+        }
+        const hasLiveOrVisibility =
+            this.latestGroupMembersByScopeKey.size > 0 ||
+            this.latestSingleMembersByNodeId.size > 0 ||
+            CollectDocumentLiveBindings(this.ActiveDocument).length > 0 ||
+            !this.layerVisibility.ShowZones ||
+            !this.layerVisibility.ShowManualLinks ||
+            !this.layerVisibility.ShowAnnotations;
+        if (!hasLiveOrVisibility) {
+            this._renderDocument = this.ActiveDocument;
+            this.ParkedDecorationIDs = [];
+            this.LiveRecordCount = 0;
+            this.cdr.markForCheck();
+            return;
+        }
+
+        const groupScopes: LiveProjectionScopeInput[] = [];
+        for (const [scopeKey, entry] of this.latestGroupMembersByScopeKey.entries()) {
+            groupScopes.push({
+                PageID: entry.PageID,
+                OwnerID: entry.OwnerID,
+                Members: entry.Members,
+                PreviousFrame: this.previousFramesByScopeKey.get(scopeKey),
+            });
+        }
+
+        const proj = BuildProjectedLiveDiagramDocument(this.ActiveDocument, {
+            GroupScopes: groupScopes,
+            SingleRecordMembersByNodeId: this.latestSingleMembersByNodeId,
+            Visibility: this.layerVisibility,
+        });
+
+        for (const [scopeKey, rec] of proj.ReconciliationsByScopeKey.entries()) {
+            this.previousFramesByScopeKey.set(scopeKey, rec.Frame);
+        }
+
+        this._renderDocument = proj.RenderDocument;
+        this.ParkedDecorationIDs = [...proj.ParkedDecorationIDs];
+        this.latestProjectedIdentityByRenderNodeId = new Map(proj.ProjectedNodeIdentityByRenderNodeId);
+        this.LiveRecordCount = proj.LiveRecordCount;
+        this.cdr.markForCheck();
+    }
+
+    private renderFrozenScenePreview(): void {
+        if (!this.ActiveDocument) return;
+        const pageId = this.getEffectivePageId();
+        const scene = BuildDiagramScene(this.ActiveDocument, pageId, ResolveDiagramExportTheme('light'), {
+            MaskLiveCards: true,
+            AnonymizeIds: true,
+        });
+        this._renderDocument = BuildDiagramDocumentFromFrozenScene(
+            scene,
+            this.ActiveDocument.Title || this.getDisplayName(),
+        );
+        this.InspectedRecord = null;
+        this.cdr.markForCheck();
+    }
+
+    private async loadAuthorizedErdMetadata(): Promise<void> {
+        const snapshot = await this.fetchErdMetadataSnapshot();
+        if (this.isDestroyed || !snapshot) return;
+
+        this.LiveMetadataSnapshot = snapshot;
+        this.AuthorizedSchemas = GroupErdEntitiesBySchema(snapshot.Entities);
+        this.recomputeSchemaDrift();
+        this.cdr.markForCheck();
+    }
+
+    private recomputeSchemaDrift(): void {
+        if (!this.LiveMetadataSnapshot || !this.ActiveDocument) {
+            this.SchemaDrift = null;
+            return;
+        }
+        const pageId = this.getEffectivePageId();
+        const pageDrifts = DiffErdSchemaDrift(this.ActiveDocument, this.LiveMetadataSnapshot);
+        const matching = pageDrifts.find((d) => d.PageID === pageId) ?? pageDrifts[0] ?? null;
+        const totalChanges = CountErdPageDriftItems(matching);
+        const sig = matching ? `${matching.PageID}:${totalChanges}` : null;
+        this.SchemaDrift = matching && totalChanges > 0 && sig !== this.driftDismissedSignature ? matching : null;
+        this.cdr.markForCheck();
+    }
+
+    private async fetchErdMetadataSnapshot(): Promise<ErdMetadataSnapshot | null> {
+        const provider = this.ProviderToUse;
+        const gqlProvider = AsGraphQLProvider(provider);
+        if (gqlProvider) {
+            try {
+                const res = (await gqlProvider.ExecuteGQL(RESOLVE_ERD_METADATA_GQL, {})) as ResolveErdMetadataGqlResponse;
+                const payload = res?.ResolveDiagramErdMetadata;
+                if (payload?.Success && payload.SnapshotJson) {
+                    return JSON.parse(payload.SnapshotJson) as ErdMetadataSnapshot;
+                }
+            } catch (err) {
+                LogError(`DiagramArtifactViewer: ResolveDiagramErdMetadata GraphQL query failed: ${String(err)}`);
+            }
+        }
+        if (provider) {
+            return BuildAuthorizedErdSnapshotFromProvider(provider, provider.CurrentUser);
+        }
+        return null;
+    }
+
+    private async fetchLiveBindingFromServer(
+        binding: LiveDiagramBinding,
+        artifactId: string | undefined,
+    ): Promise<ServerLiveResolutionDto | null> {
+        const gqlProvider = AsGraphQLProvider(this.ProviderToUse);
+        if (!gqlProvider) return null;
+        try {
+            const res = (await gqlProvider.ExecuteGQL(RESOLVE_LIVE_BINDING_GQL, {
+                bindingJson: JSON.stringify(binding),
+                artifactId: artifactId ?? null,
+            })) as ResolveLiveBindingGqlResponse;
+            const payload = res?.ResolveDiagramLiveBinding;
+            if (payload?.FrameJson) {
+                return JSON.parse(payload.FrameJson) as ServerLiveResolutionDto;
+            }
+        } catch (err) {
+            LogError(`DiagramArtifactViewer: ResolveDiagramLiveBinding failed: ${String(err)}`);
+        }
+        return null;
+    }
+
+    private pushHostUndoSnapshot(doc: DiagramDocument, revision: string): void {
+        this.hostUndoStack.push({ Document: CloneDiagramValue(doc), Revision: revision });
+        if (this.hostUndoStack.length > MAX_HOST_UNDO_HISTORY) {
+            this.hostUndoStack.shift();
+        }
+        this.hostRedoStack = [];
+    }
+
+    private commitHostDocumentChange(nextDoc: DiagramDocument, recordUndo: boolean): void {
+        if (recordUndo && this.ActiveDocument) {
+            this.pushHostUndoSnapshot(this.ActiveDocument, this.BaseRevision);
+        }
+        const prevDoc = this.ActiveDocument;
+        this.ActiveDocument = nextDoc;
+        this.BaseRevision = `rev-${++this.hostRevisionCounter}`;
+        this.rebuildRenderProjection();
+        const serialized = JSON.stringify(nextDoc, null, 2);
+        this.lastHostCommittedContent = serialized;
+        if (this.sessionController && this.session && this.session.Transport !== 'local-only' && this.session.CanMutateDocument) {
+            const baseline = this.sessionController.ReadMaterialized()?.Document ?? prevDoc;
+            if (baseline) {
+                this.sessionController.CommitGesture(nextDoc, baseline);
+            }
+        }
+        this.ContentCommitted.emit(serialized);
+        this.cdr.markForCheck();
+    }
+
+    private getEffectivePageId(): string {
+        return this.ActivePageID ?? this.ActiveDocument?.Pages?.[0]?.ID ?? 'page_1';
+    }
+
+    private getEffectiveLayerId(): string {
+        const pageId = this.getEffectivePageId();
+        return (
+            this.ActiveDocument?.Layers?.find((l) => DiagramIdsEqual(l.PageID, pageId))?.ID ??
+            this.ActiveDocument?.Layers?.[0]?.ID ??
+            'layer_main'
+        );
+    }
+
+    private resolveUnlockedLayerId(pageId: string): string | null {
+        const pageLayers = (this.ActiveDocument?.Layers ?? []).filter((l) => DiagramIdsEqual(l.PageID, pageId));
+        if (pageLayers.length === 0) {
+            return this.ActiveDocument?.Layers?.find((l) => !l.Locked)?.ID ?? 'layer_main';
+        }
+        const unlocked = pageLayers.find((l) => !l.Locked);
+        return unlocked ? unlocked.ID : null;
     }
 }
 

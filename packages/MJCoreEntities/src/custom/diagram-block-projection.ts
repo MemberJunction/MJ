@@ -18,6 +18,8 @@ import {
     NormalizeProtectedDiagramLeafType,
     ProjectDiagramForFreeze,
     ResolveFrozenSnapshotSigningSecret,
+    ValidateFrozenBlockSnapshot,
+    ValidateFrozenDiagramScenePayload,
     VerifyProtectedDiagramFrozenBlock,
     WORKFLOW_CANONICAL_PAGE_ID,
     type DocumentBlockSpec,
@@ -251,27 +253,59 @@ export function VerifyAndProjectProtectedDiagramSnapshot(
         FrozenSnapshot: snap,
     };
     const verification = VerifyProtectedDiagramFrozenBlock(blockSpec, hostArtifactId, signingSecret);
-    if (!verification.Valid || !verification.SnapshotVerified || !verification.Scene) {
+    if (verification.Valid && verification.SnapshotVerified && verification.Scene) {
         return {
-            Allowed: false,
-            Snapshot: BuildRedactedDeniedSnapshot(snap),
+            Allowed: true,
+            Snapshot: {
+                ...snap,
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContentSnapshot: JSON.stringify(verification.Scene),
+                ArtifactTypeSnapshot: verification.Scene.SourceType,
+            },
             Columns: [],
             Rows: [],
-            ErrorMessage: verification.ErrorMessage ?? 'Frozen Diagram/Workflow snapshot verification failed.',
         };
     }
+
+    // Also support structured FrozenDiagramScenePayload snapshots (from #8457 ERD/live-diagram freeze)
+    // under the exact same fail-closed host binding, HMAC signature, and selector verification rules.
+    const normalizedHostId = typeof hostArtifactId === 'string' ? hostArtifactId.trim() : '';
+    const isDiagramType = (snap.ArtifactTypeSnapshot ?? spec.ArtifactType ?? '').trim().toLowerCase() === 'diagram';
+    if (isDiagramType && normalizedHostId && blockSpec.BlockID && blockSpec.ArtifactID) {
+        const expectedBinding = BuildBlockIdentityBinding(blockSpec, normalizedHostId);
+        const sigCheck = ValidateFrozenBlockSnapshot(snap, signingSecret, expectedBinding);
+        if (sigCheck.Valid && sigCheck.SnapshotVerified) {
+            const payloadCheck = ValidateFrozenDiagramScenePayload(snap.ArtifactContentSnapshot, {
+                SourceType: 'Diagram',
+                SourceArtifactID: blockSpec.ArtifactID,
+                SourceVersionID: blockSpec.VersionID ?? undefined,
+                PageID: blockSpec.PageID ?? undefined,
+            });
+            if (payloadCheck.Valid) {
+                return {
+                    Allowed: true,
+                    Snapshot: {
+                        ...snap,
+                        Columns: [],
+                        Rows: [],
+                        TotalRowCount: 0,
+                        ArtifactTypeSnapshot: 'Diagram',
+                    },
+                    Columns: [],
+                    Rows: [],
+                };
+            }
+        }
+    }
+
     return {
-        Allowed: true,
-        Snapshot: {
-            ...snap,
-            Columns: [],
-            Rows: [],
-            TotalRowCount: 0,
-            ArtifactContentSnapshot: JSON.stringify(verification.Scene),
-            ArtifactTypeSnapshot: verification.Scene.SourceType,
-        },
+        Allowed: false,
+        Snapshot: BuildRedactedDeniedSnapshot(snap),
         Columns: [],
         Rows: [],
+        ErrorMessage: verification.ErrorMessage ?? 'Frozen Diagram/Workflow snapshot verification failed.',
     };
 }
 

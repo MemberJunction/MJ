@@ -20,7 +20,7 @@ import { BaseFormsModule } from '@memberjunction/ng-base-forms';
 // Generic media player — embedded by the audio/video artifact viewer plugins (standalone component).
 import { MJMediaPlayerComponent, MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
 import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
-import { DiagramStudioComponent } from '@memberjunction/ng-diagram-studio/component';
+import { DiagramStudioComponent } from '@memberjunction/ng-diagram-studio';
 
 // Import plugin components (note: base component is abstract and NOT declared)
 import { JsonArtifactViewerComponent } from './components/plugins/json-artifact-viewer.component';
@@ -36,6 +36,7 @@ import { DiagramCardHostComponent } from './components/diagram/diagram-card-host
 import { DiagramDiffComponent } from './components/diagram/diagram-diff.component';
 import { HtmlArtifactViewerComponent } from './components/plugins/html-artifact-viewer.component';
 import { SvgArtifactViewerComponent } from './components/plugins/svg-artifact-viewer.component';
+import { EChartsArtifactViewerComponent } from './components/plugins/echarts-artifact-viewer.component';
 import { ComponentArtifactViewerComponent } from './components/plugins/component-artifact-viewer.component';
 import { DataArtifactViewerComponent } from './components/plugins/data-artifact-viewer.component';
 import { MLExperimentResultsViewerComponent } from './components/plugins/ml-experiment-results-viewer.component';
@@ -55,6 +56,12 @@ import { ImageArtifactViewerComponent } from './components/plugins/image-artifac
 import { VideoArtifactViewerComponent } from './components/plugins/video-artifact-viewer.component';
 import { AudioArtifactViewerComponent } from './components/plugins/audio-artifact-viewer.component';
 import { VideoProductionViewerComponent } from './components/plugins/video-production/video-production-viewer.component';
+import { MediaStudioComponent } from './components/plugins/media-studio/media-studio.component';
+import { MediaStudioViewerComponent } from './components/plugins/media-studio/media-studio-viewer-plugin.component';
+import { MediaTTSSettingsComponent } from './components/plugins/media-studio/media-tts-settings.component';
+import { MediaBrandKitPickerModalComponent } from './components/plugins/media-studio/media-brand-kit-picker-modal.component';
+import { PublishArtifactToPageDialogComponent } from './components/publish-artifact-to-page/publish-artifact-to-page-dialog.component';
+import { MediaPublishModalComponent } from './components/plugins/media-studio/media-publish-modal.component';
 import { VideoProductionStoryboardTabComponent } from './components/plugins/video-production/video-production-storyboard-tab.component';
 import { VideoProductionReviewTabComponent } from './components/plugins/video-production/video-production-review-tab.component';
 import { MJVideoBadgeComponent } from './components/plugins/video-production/video-badge.component';
@@ -66,6 +73,7 @@ import { ImageArtifactPreviewComponent } from './components/previews/image-artif
 import { VideoArtifactPreviewComponent } from './components/previews/video-artifact-preview.component';
 import { AudioArtifactPreviewComponent } from './components/previews/audio-artifact-preview.component';
 import { VideoProductionArtifactPreviewComponent } from './components/previews/video-production-artifact-preview.component';
+import { MediaProductionArtifactPreviewComponent } from './components/previews/media-production-artifact-preview.component';
 import { MJGlobal } from '@memberjunction/global';
 import { RegisterClientArtifactFileBytesLoader } from './services/artifact-file.service';
 import { BaseArtifactViewerPluginComponent } from './components/base-artifact-viewer.component';
@@ -130,11 +138,14 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     DiagramArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
     SaveQueryPanelComponent,
     VideoProductionViewerComponent,
+    MediaStudioComponent,
+    MediaStudioViewerComponent,
 
     // Custom tab components (used by plugins via dynamic component tabs)
     DataRequirementsViewerComponent,
@@ -157,6 +168,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     VideoArtifactPreviewComponent,
     AudioArtifactPreviewComponent,
     VideoProductionArtifactPreviewComponent,
+    MediaProductionArtifactPreviewComponent,
   ],
   imports: [
     ArtifactRelatedPanelComponent,
@@ -174,6 +186,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     EntityViewerModule,
     SharedGenericModule,
     NgTreesModule,
+    DiagramStudioComponent,
     BaseFormsModule,
     ComponentFeedbackPanelComponent,
     SaveAsListDialogComponent,
@@ -189,6 +202,10 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MJVideoBadgeComponent,
     MJVideoFormatGlyphComponent,
     MJVideoBeatStripComponent,
+    MediaTTSSettingsComponent,
+    MediaBrandKitPickerModalComponent,
+    MediaPublishModalComponent,
+    PublishArtifactToPageDialogComponent,
     ArtifactVersionCompareComponent,
     GitDiffLinesViewComponent,
     DocsVersionDiffComponent,
@@ -200,7 +217,6 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactAgentPresenceBarComponent,
     ArtifactAgentRegionIndicatorComponent,
     ArtifactCommandPaletteComponent,
-    DiagramStudioComponent,
     DiagramReviewComponent,
     DiagramImportComponent,
     DiagramCardHostComponent,
@@ -247,15 +263,22 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     DiagramDiffComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
     VideoProductionViewerComponent,
+    MediaStudioComponent,
+    MediaStudioViewerComponent,
     VideoProductionStoryboardTabComponent,
     VideoProductionReviewTabComponent,
     MJVideoBadgeComponent,
     MJVideoFormatGlyphComponent,
     MJVideoBeatStripComponent,
+    MediaTTSSettingsComponent,
+    MediaBrandKitPickerModalComponent,
+    MediaPublishModalComponent,
+    PublishArtifactToPageDialogComponent,
 
     // File viewer toolbar and plugins
     FileArtifactToolbarComponent,
@@ -273,6 +296,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     VideoArtifactPreviewComponent,
     AudioArtifactPreviewComponent,
     VideoProductionArtifactPreviewComponent,
+    MediaProductionArtifactPreviewComponent,
   ],
   providers: [
     // Plugins are registered via @RegisterClass decorator on component classes, no providers needed
@@ -301,6 +325,7 @@ export class ArtifactsModule {
       VideoArtifactViewerComponent,
       AudioArtifactViewerComponent,
       VideoProductionViewerComponent,
+      MediaStudioViewerComponent,
       VideoProductionStoryboardTabComponent,
       VideoProductionReviewTabComponent,
       // Preview components are referenced via plugins' previewComponentType — list them here too
@@ -309,6 +334,7 @@ export class ArtifactsModule {
       VideoArtifactPreviewComponent,
       AudioArtifactPreviewComponent,
       VideoProductionArtifactPreviewComponent,
+      MediaProductionArtifactPreviewComponent,
     ];
 
     // Ensure the client-side file-bytes loader is wired before live blocks inspect File-backed embeds

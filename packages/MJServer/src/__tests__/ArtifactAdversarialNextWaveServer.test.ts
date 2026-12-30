@@ -471,6 +471,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
 
         const provider: IMetadataProvider & IRunViewProvider = {
             Entities: [],
+            EntityByName: () => undefined,
             RunView: vi.fn(async (req: RunViewParams) => {
                 if (req.EntityName === 'MJ: Artifacts') {
                     return {
@@ -624,7 +625,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
             provider,
             '198.51.100.11',
         );
-        expect(okResult.Valid).toBe(true);
+        expect(okResult.Valid, okResult.ErrorMessage).toBe(true);
         expect(okResult.Success).toBe(true);
         expect(okResult.FrozenProvenance).toEqual([
             expect.objectContaining({
@@ -2085,6 +2086,11 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
             } as UserInfo;
             const consumedProvider = {
                 Entities: [],
+                EntityByName: () => undefined,
+                RunView: vi.fn(async (params: RunViewParams) => ({
+                    Success: true,
+                    Results: params.EntityName === 'MJ: Artifact Versions' ? [{ ID: guestVerId, ArtifactID: guestArtId }] : []
+                })),
                 RunViews: vi.fn(async (batch: RunViewParams[]) => {
                     if (batch[0]?.EntityName === 'MJ: Artifact Versions') {
                         return [

@@ -188,9 +188,16 @@ import { EvalTrialsParetoCalibrationChecks } from '../checks/eval-trials-pareto-
 import { EvalArchitectChecks } from '../checks/eval-architect.checks';
 import { HarborSubstrateDriverChecks } from '../checks/harbor-substrate-driver.checks';
 import { WorkflowArtifactStudioChecks } from '../checks/workflow-artifact-studio.checks';
+import { MediaArtifactSuiteChecks } from '../checks/media-artifact-suite.checks';
+import { EditableErdLiveDiagramsChecks } from '../checks/editable-erd-live-diagrams.checks';
 import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.checks';
 import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
+import { MJCoreWorkflowsDogfoodChecks } from '../checks/mj-core-workflows-dogfood.checks';
+import { InboxManagementSkillChecks } from '../checks/inbox-management-skill.checks';
+import { InboxSemanticMentionChecks } from '../checks/inbox-semantic-mentions.checks.js';
+import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mentions-live.checks.js';
+import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -342,11 +349,11 @@ describe('migrated bundles (coverage-loss guard)', () => {
         // so it triggers the same run-half `defer` verdict through an unreadable run instead. Every
         // move of this count has been deliberate, which is what the guard is for.
         ['task-graph-execution', TaskGraphExecutionChecks, 30],
-        ['task-graph-waiting-steps', TaskGraphWaitingStepChecks, 7], // WS1-WS7 External / Wait / provider-Human steps on the live dispatcher (IT180)
+        ['task-graph-waiting-steps', TaskGraphWaitingStepChecks, 8], // WS1-WS8 External / Enqueue / Wait / provider-Human steps on the live dispatcher (IT180)
         ['task-graph-durable-retry', TaskGraphDurableRetryChecks, 3], // DR1-DR3 durable step retry across dispatcher instances (IT181)
         ['entity-actions', EntityActionChecks, 8], // EA1-EA8 the entity-action substrate end to end (IT75)
         ['fls-enforcement', FlsEnforcementChecks, 27], // FLS1-FLS27 field-level security against a live DB (IT90); FLS22/FLS23 cover the Record Changes payload projection, FLS24 record names, FLS25-FLS27 related rows, constraint errors and re-enable, FLS21 measures metadata-refresh cost
-        ['fls-lifecycle', FlsLifecycleChecks, 9], // LC1-LC9 FLS lifecycle + system-user guards, mutation tier (IT91)
+        ['fls-lifecycle', FlsLifecycleChecks, 10], // LC1-LC10 FLS lifecycle + system-user guards, mutation tier (IT91)
         ['fls-enforcement-client', FlsClientChecks, 6], // FC1-FC6 FLS over the wire via per-user API keys (IT92)
         ['fls-closeout', FlsCloseoutChecks, 20], // CO1-CO20 FLS close-out, server tier: object width, the clause gate, datasets, Record Changes by ViewID and full-width snapshots of restricted saves, config guards (CO14-CO16 mutation-gated), agent data sources, search projection, anchored record comments (IT133)
         ['fls-closeout-client', FlsCloseoutClientChecks, 9], // CW1-CW9 FLS close-out over the wire: client-input rejection (GraphQL, transaction groups, REST), transport projection, wire filter gate (IT134)
@@ -360,7 +367,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['calendar-event-links', CalendarEventLinksChecks, 2], // CL1 UI role over GraphQL reads but cannot create; CL2 links, sync with a moved time and an RSVP, resync on a refused token, cancel (IT127)
         ['conversation-authorship-client', ConversationAuthorshipClientChecks, 13], // CA1-CA12 who a conversation message is from, owner + Edit grantee over the wire via per-user API keys; CA7-CA10 are the bypasses: forged OldValues___, transaction variables, role casing, moving a message; CA11-CA12 only the server writes agent replies; CA13 the owner cannot hand the conversation to someone else (IT115)
         ['conversation-delete-client', ConversationDeleteClientChecks, 3], // CD1-CD3 who may delete a conversation for everyone, over the wire via per-user API keys: View and Edit grantees refused, the owner deletes (IT174)
-        ['metadata-sync-push', MetadataSyncPushChecks, 12], // MSP1-MSP12 sync push atomicity, in-transaction metadata reload, one row-level security filter, and declared folder overrides, mutation tier (IT94)
+        ['metadata-sync-push', MetadataSyncPushChecks, 13], // MSP1-MSP13 sync push atomicity, in-transaction metadata reload, one row-level security filter, declared folder overrides, and an unchanged second push, mutation tier (IT94)
         ['record-cloning', RecordCloningChecks, 13], // RC1-RC9 plan §13.2 + RC10-RC13 real-database dry runs, client transport (IT96)
         ['binary-fields', BinaryFieldsChecks, 6], // BF1-BF6 binary fields end to end + binary vector columns, client transport (IT101)
         ['performance-benchmark', PerformanceBenchmarkChecks, 23], // PB1-PB23 MJ primitives microbenchmarks + Sage/Query Builder/Research Agent deterministic and live runs + SaveReturnMode datestamps_only & Phase 2/Wave 4/Wave 5.2/Wave 5.4/Wave 6A/Wave 6B/Wave 6C regression guards + longitudinal baseline gate (IT128)
@@ -394,7 +401,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['graph-runtime', GraphRuntimeChecks, 9], // GR1-GR9 MJ Canon traversal, per-caller query visibility, edge & concept approval gates on a real Save, Get Graph Context, JoinEntity and QueryEdgeProvider fixtures, FindPath + Find Graph Path, Propose Canon Domains dry run, and live concept gate lifecycle (IT167)
         ['task-graph-security', TaskGraphSecurityChecks, 10], // TGS1-TGS10 envelope on every row and immutable, one compensation per step, A2A store row boundary, dispatcher taint gate & compensation, the real action runner's taint gate, a person's review clears taint, a server-answered request clears nothing, an early settle clears nothing, only the service makes workflows, REST edits ordinary tasks (IT168)
         ['docs-slides-sheets-library', DocsSlidesSheetsLibraryChecks, 13], // DSL1-DSL13 Collaborative Docs, Slides, Sheets, Yjs working states, delegated OLE permissions, NW-2/NW-5 ACL & synthesis, engine security guards, Comment Mention notifications, collaborator resolve auth, and Office/ODF round-trip + Library transfer (IT170)
-        ['docs-slides-sheets-library-client', DocsSlidesSheetsLibraryClientChecks, 15], // DSLC1-DSLC15 Client-transport GraphQL, Remote Ops, Pre-auth Guest Share, Collaboration Resolver, WS meta/lock rejection, API-key scope, ClientClauseScreen, Collection ACL, Realtime IDOR, B4 default-off guest share refusal, R1/R2 count_only + stored queries, and InvokeAgentInCommentThread + A19 gate (IT171)
+        ['docs-slides-sheets-library-client', DocsSlidesSheetsLibraryClientChecks, 16], // DSLC1-DSLC16 Client-transport GraphQL, Remote Ops, Pre-auth Guest Share, Collaboration Resolver, WS meta/lock rejection, API-key scope, ClientClauseScreen, Collection ACL, Realtime IDOR, B4 default-off guest share refusal, R1/R2 count_only + stored queries, InvokeAgentInCommentThread + A19 gate, and guest media grants (IT171)
         ['docs-semantic-graph', DocsSemanticGraphChecks, 6], // DSG1-DSG6 MJ Docs in the semantic graph: seeded source and graph, artifact indexing, durable record links, artifact-ACL agreement, shared concepts and redaction, evidence retraction (IT185)
         ['runview-features', RunViewFeatureChecks, 12], // RVF1-RVF12 RunView cross-feature edges and RunViewParams.Parameters wire binding (IT32)
         ['work-bus-core', WorkBusCoreChecks, 10], // WBC1-WBC10 Conversation Types, Comments IS-A Conversation, Comment Types, Field Suggestions IS-A Comment, SubtypeSelector AutoEnsureOnSave/Refuse, PostSaveHook superseding, and Workstream wakes (IT164)
@@ -442,9 +449,16 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 3], // WAS1-WAS3 draft tools, preview isolation and publication guards (IT250)
+        ['media-artifact-suite', MediaArtifactSuiteChecks, 5],
+        ['editable-erd-live-diagrams', EditableErdLiveDiagramsChecks, 2], // ELD1-ELD2 Editable ERD & Live Data-Bound Diagrams (IT261)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
-        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 4], // FS1-FS4 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
+        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
+        ['mj-core-workflows-dogfood', MJCoreWorkflowsDogfoodChecks, 6], // WF1-WF6 MJ Core Workflows Dogfood (C1 Inbox Triage + C2 Agent Learning Canon Cycle, Memory Manager coordination, Smart-ON $0 no-op guards, security, LogValue:false redaction & live Inbox Flow contract) (IT251)
+        ['inbox-management-skill', InboxManagementSkillChecks, 8], // IMS1-IMS8 Governed Unified Inbox Management Skill & all 12 actions end-to-end, cross-user RLS isolation, and fail-closed OAuth AGENT_NOT_BOUND gate (IT252)
+        ['inbox-semantic-mentions', InboxSemanticMentionChecks, 2],
+        ['inbox-semantic-mentions-live', InboxSemanticMentionLiveChecks, 1],
+        ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -596,10 +610,11 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
         'conversation-read-hardening': 13,
+        'cos-inbox-skill-live': 3,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 13,
-        'docs-slides-sheets-library-client': 15,
+        'docs-slides-sheets-library-client': 16,
         'docs-semantic-graph': 6,
         'encrypted-read-client': 4,
         'entity-actions': 8,
@@ -623,7 +638,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fls-closeout': 20,
         'fls-enforcement': 27,
         'fls-enforcement-client': 6,
-        'fls-lifecycle': 9,
+        'fls-lifecycle': 10,
         'form-contributions': 17,
         'fp-gate-c2-1': 6,
         'fp-gate-c2-2': 3,
@@ -632,12 +647,15 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fp-live-jobtitle': 1,
         'gemini-decisions': 9,
         'graph-runtime': 9,
-        'graphql-fls-sqli-xss-pen-it': 4,
+        'graphql-fls-sqli-xss-pen-it': 5,
         'graphql-resolver-pen-it': 4,
         'graphql-wire-auth-ws-pen-it': 4,
         'guided-tours': 6,
         'ai-canary-scoring': 4,
         'harbor-substrate-driver': 6,
+        'inbox-semantic-mentions': 2,
+        'inbox-semantic-mentions-live': 1,
+        'inbox-management-skill': 8,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
@@ -658,8 +676,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
-        'metadata-sync-push': 12,
+        'metadata-sync-push': 13,
         'metadata-sync-queries': 11,
+        'mj-core-workflows-dogfood': 6,
         'native-rls-proof-slice': 11,
         'native-tool-calling-live': 4,
         'native-tool-loop': 14,
@@ -841,7 +860,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'task-graph-execution': 30,
         'task-graph-orchestration': 18,
         'task-graph-security': 10,
-        'task-graph-waiting-steps': 7,
+        'task-graph-waiting-steps': 8,
         'task-graph-durable-retry': 3,
         'templates': 8,
         'trailing-runtime-state': 6,
@@ -863,6 +882,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'widget-guest-isolation': 6,
         'work-bus-core': 10,
         'work-queue-runtime': 24,
+        'media-artifact-suite': 5,
+        'editable-erd-live-diagrams': 2,
         'workflow-artifact-studio': 3,
         'workflow-demo-agents': 5,
     };
@@ -888,7 +909,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(365);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(372);
     });
 });
 
@@ -1044,6 +1065,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'docs-semantic-graph.DSG4',
         'docs-semantic-graph.DSG5',
         'docs-semantic-graph.DSG6',
+        'docs-slides-sheets-library-client.DSLC16',
         'docs-slides-sheets-library.DSL11',
         'docs-slides-sheets-library.DSL12',
         'docs-slides-sheets-library.DSL3',
@@ -1128,6 +1150,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'fls-closeout.CO15',
         'fls-closeout.CO16',
         'fls-lifecycle.LC1',
+        'fls-lifecycle.LC10',
         'fls-lifecycle.LC2',
         'fls-lifecycle.LC3',
         'fls-lifecycle.LC4',
@@ -1186,6 +1209,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'metadata-sync-push.MSP10',
         'metadata-sync-push.MSP11',
         'metadata-sync-push.MSP12',
+        'metadata-sync-push.MSP13',
         'metadata-sync-push.MSP2',
         'metadata-sync-push.MSP3',
         'metadata-sync-push.MSP4',
@@ -1513,6 +1537,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'task-graph-waiting-steps.WS5',
         'task-graph-waiting-steps.WS6',
         'task-graph-waiting-steps.WS7',
+        'task-graph-waiting-steps.WS8',
         'transaction-group-concurrency-client.TGC1',
         'transaction-group-concurrency-client.TGC2',
         'transaction-group-concurrency-client.TGC3',
@@ -1614,8 +1639,12 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'chief-of-staff-live.COSL3',
         'chief-of-staff-live.COSL4',
         'content-pipeline.CP26',
+        'cos-inbox-skill-live.COSIB1',
+        'cos-inbox-skill-live.COSIB2',
+        'cos-inbox-skill-live.COSIB3',
         'document-structure.DS8',
         'fp-live-jobtitle.L1',
+        'inbox-semantic-mentions-live.SML1',
         'native-tool-calling-live.NTC1',
         'native-tool-calling-live.NTC2',
         'native-tool-calling-live.NTC3',

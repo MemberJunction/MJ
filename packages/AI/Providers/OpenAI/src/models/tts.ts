@@ -37,6 +37,17 @@ function supportsDiarizedJson(model: string): boolean {
     return model.toLowerCase().includes("diarize");
 }
 
+/**
+ * Only OpenAI's GPT-4o TTS family (e.g. `gpt-4o-mini-tts`) accepts `instructions`.
+ * Sending `instructions` to `tts-1` or `tts-1-hd` is ignored or rejected, and forcing a
+ * hardcoded cheerful tone overrides editorial/executive delivery when the caller leaves
+ * instructions unset.
+ */
+function supportsTtsInstructions(model: string): boolean {
+    const lower = model.toLowerCase();
+    return lower.includes("gpt-4o") || lower.includes("mini-tts");
+}
+
 interface RawOpenAIWord {
     word?: string;
     start?: number;
@@ -135,11 +146,20 @@ export class OpenAIAudioGenerator extends BaseAudioGenerator {
     public async CreateSpeech(params: TextToSpeechParams): Promise<SpeechResult> {
         const speechResult = new SpeechResult();
         try {
+            const resolvedModel = params.model_id || (await this.GetModels())[0].id;
+            const resolvedVoice = params.voice || (await this.GetVoices())[0].id;
+            const requestedSpeed = params.voice_settings?.speed;
+            const trimmedInstructions = typeof params.instructions === "string" ? params.instructions.trim() : "";
             const audio = await this._openAI.audio.speech.create({
-                model: params.model_id || (await this.GetModels())[0].id,
-                voice: params.voice || (await this.GetVoices())[0].id,
+                model: resolvedModel,
+                voice: resolvedVoice,
                 input: params.text,
-                instructions: params.instructions || "Speak in a cheerful and positive tone"
+                ...(typeof requestedSpeed === 'number' && Number.isFinite(requestedSpeed) && requestedSpeed > 0
+                    ? { speed: requestedSpeed }
+                    : {}),
+                ...(trimmedInstructions.length > 0 && supportsTtsInstructions(resolvedModel)
+                    ? { instructions: trimmedInstructions }
+                    : {}),
             }, { signal: params.CancellationToken });
 
             const arrayBuffer = await audio.arrayBuffer();
@@ -270,12 +290,19 @@ export class OpenAIAudioGenerator extends BaseAudioGenerator {
 
     public async GetVoices(): Promise<VoiceInfo[]> {
         return [
-            { id: "alloy", name: "Alloy" },
-            { id: "echo", name: "Echo" },
-            { id: "fable", name: "Fable" },
-            { id: "onyx", name: "Onyx" },
-            { id: "nova", name: "Nova" },
-            { id: "shimmer", name: "Shimmer" }
+            { id: "alloy", name: "Alloy", description: "Balanced, clear neutral narrator" },
+            { id: "ash", name: "Ash", description: "Crisp, grounded analytical delivery" },
+            { id: "ballad", name: "Ballad", description: "Warm, expressive storytelling cadence" },
+            { id: "coral", name: "Coral", description: "Engaging, articulate broadcast host" },
+            { id: "echo", name: "Echo", description: "Smooth, resonant baritone narrator" },
+            { id: "fable", name: "Fable", description: "Storyteller voice with subtle British inflection" },
+            { id: "nova", name: "Nova", description: "Bright, energetic modern presenter" },
+            { id: "onyx", name: "Onyx", description: "Deep, authoritative executive anchor" },
+            { id: "sage", name: "Sage", description: "Calm, measured explainer and strategist" },
+            { id: "shimmer", name: "Shimmer", description: "Light, welcoming conversational tone" },
+            { id: "verse", name: "Verse", description: "Dynamic, expressive editorial host" },
+            { id: "marin", name: "Marin", description: "Natural, refined studio narration" },
+            { id: "cedar", name: "Cedar", description: "Warm, steady documentary voice" }
         ];
     }
 
@@ -284,6 +311,24 @@ export class OpenAIAudioGenerator extends BaseAudioGenerator {
             { 
                 id: "gpt-4o-mini-tts", 
                 name: "GPT-4o Mini TTS",
+                supportsTextToSpeech: true,
+                supportsVoiceConversion: false,
+                supportsStyle: true,
+                supportsSpeakerBoost: false,
+                supportsFineTuning: false
+            },
+            {
+                id: "tts-1-hd",
+                name: "TTS-1 HD",
+                supportsTextToSpeech: true,
+                supportsVoiceConversion: false,
+                supportsStyle: false,
+                supportsSpeakerBoost: false,
+                supportsFineTuning: false
+            },
+            {
+                id: "tts-1",
+                name: "TTS-1",
                 supportsTextToSpeech: true,
                 supportsVoiceConversion: false,
                 supportsStyle: false,

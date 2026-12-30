@@ -1,7 +1,7 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { Metadata, RunView, RunViewParams } from "@memberjunction/core";
+import { Metadata, ProjectEntityValueRowsForUser, RunView, RunViewParams } from "@memberjunction/core";
 import { AgentDataPolicyGuard } from "./agent-data-policy-guard";
 
 /**
@@ -160,13 +160,15 @@ export class GetRecordsAction extends BaseAction {
             }
 
             const rawRecords = result.Results || [];
-            const records = AgentDataPolicyGuard.FilterAndMaskRows({
+            const permittedRows = AgentDataPolicyGuard.FilterAndMaskRows({
                 rows: rawRecords,
                 evalState: policyState.Allowed,
                 entityInfo,
                 contextUser: params.ContextUser,
                 provider: params.Provider,
             });
+            // In-process reads carry decrypted values, so the rows get the API's encrypted-field rule here.
+            const records = ProjectEntityValueRowsForUser(md, entityInfo, permittedRows, params.ContextUser) ?? permittedRows;
             const wasConditionFiltered =
                 policyState.Allowed.Active &&
                 policyState.Allowed.HasRecordConditionRules &&

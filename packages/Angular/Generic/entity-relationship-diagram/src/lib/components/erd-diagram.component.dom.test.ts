@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, StubEmptyStateComponent } from '@memberjunction/ng-test-utils';
 import { ERDDiagramComponent } from './erd-diagram.component';
 import type { ERDNode } from '../interfaces/erd-types';
@@ -16,7 +17,7 @@ const node = (id: string, name: string, schemaName = 'dbo'): ERDNode =>
 
 const render = (inputs: Record<string, unknown> = {}) =>
   renderComponentFixture(ERDDiagramComponent, {
-    imports: [StubEmptyStateComponent],
+    imports: [MJButtonDirective, StubEmptyStateComponent],
     declarations: [ERDDiagramComponent],
     inputs: { nodes: [node('e1', 'Accounts')], ...inputs },
   });

@@ -40,6 +40,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { Metadata, type UserInfo } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AgentMemoryContextBuilder } from '../../agent-memory-context-builder';
+import { AssertSameDatabaseForAgentExecution } from '../../learning/CanonProviderCatalogCache';
 import { AgentRunner } from '../../AgentRunner';
 import { ReadConversationArtifacts, ReadHostTools, ReadTrimmedString } from '../../realtime/bridge-host-params';
 import {
@@ -431,6 +432,8 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
     }
 
     private async assembleRealtimeContext(ctx: AgentRunContext, params: ExecuteAgentParams): Promise<string> {
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        AssertSameDatabaseForAgentExecution(effectiveProvider, 'AgentRealtimeHelper.assembleRealtimeContext');
         const lastUserMessage = params.conversationMessages.filter(m => m.role === 'user').pop() as
             | AgentChatMessage
             | undefined;
@@ -453,7 +456,8 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
             null,
             undefined,
             (message, verboseOnly) => ctx.Hooks.LogStatus(message, verboseOnly ?? false, params),
-            ctx.Hooks.RunAudienceAddsReader(params)
+            ctx.Hooks.RunAudienceAddsReader(params),
+            effectiveProvider
         );
 
         return scratch

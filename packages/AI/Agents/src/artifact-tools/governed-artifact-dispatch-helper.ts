@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID } from '@memberjunction/global';
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import type { ActionOutputTrustLevel } from '@memberjunction/actions-base';
 import {
     ArtifactMetadataEngine,
     type MJArtifactTypeEntity,
@@ -47,6 +48,11 @@ import { DiagramToolLibrary } from './DiagramToolLibrary';
 import { DocumentToolLibrary } from './DocumentToolLibrary';
 import { DocxToolLibrary } from './DocxToolLibrary';
 import { JSONToolLibrary } from './JSONToolLibrary';
+import { MediaToolLibrary } from './MediaToolLibrary';
+import {
+    ResolveMediaArtifactToolLibraryFallback,
+    ResolveMediaCanonicalArtifactTypeName,
+} from './media-tool-helpers';
 import { PDFToolLibrary } from './PDFToolLibrary';
 import { SearchResultSetToolLibrary } from './SearchResultSetToolLibrary';
 import { SlideDeckToolLibrary } from './SlideDeckToolLibrary';
@@ -75,6 +81,7 @@ export function IsMutatingArtifactToolByDefinition(
         new SlideDeckToolLibrary(),
         new DiagramToolLibrary(),
         new WorkflowToolLibrary(),
+        new MediaToolLibrary(),
         new WhiteboardToolLibrary(),
         new JSONToolLibrary(),
         new DataSnapshotToolLibrary(),
@@ -106,6 +113,8 @@ export function ResolveLeafArtifactToolLibrary(
         );
         if (instance) return instance;
     }
+    const mediaFallback = ResolveMediaArtifactToolLibraryFallback(typeName, () => new MediaToolLibrary());
+    if (mediaFallback) return mediaFallback;
     const lower = (typeName ?? '').toLowerCase();
     if (lower.includes('search')) return new SearchResultSetToolLibrary();
     if (lower.includes('csv')) return new CSVToolLibrary();
@@ -479,4 +488,114 @@ export async function RollbackAppliedCommentOps(
             );
         }
     }
+}
+
+/**
+ * Maps user/agent aliases (`'spreadsheet'`, `'sheets'`, `'document'`, `'markdown'`, `'slides'`,
+ * `'presentation'`, `'diagram'`, `'workflow'`, media types, etc.) onto canonical `MJ: Artifact Types` names.
+ */
+export function NormalizeCanonicalArtifactTypeName(rawType: string | undefined): string {
+    const cleaned = (rawType ?? '').trim();
+    const lower = cleaned.toLowerCase();
+    if (
+        lower === 'spreadsheet' ||
+        lower === 'sheet' ||
+        lower === 'sheets' ||
+        lower === 'excel' ||
+        lower === 'xlsx' ||
+        lower === 'excel spreadsheet'
+    ) {
+        return 'Excel Spreadsheet';
+    }
+    if (
+        lower === 'document' ||
+        lower === 'doc' ||
+        lower === 'docs' ||
+        lower === 'markdown' ||
+        lower === 'md' ||
+        lower === 'markdown document'
+    ) {
+        return 'Markdown Document';
+    }
+    const mediaCanonical = ResolveMediaCanonicalArtifactTypeName(lower);
+    if (mediaCanonical) return mediaCanonical;
+    if (
+        lower === 'presentation' ||
+        lower === 'slides' ||
+        lower === 'slide' ||
+        lower === 'deck' ||
+        lower === 'slide deck'
+    ) {
+        return 'Presentation';
+    }
+    if (
+        lower === 'diagram' ||
+        lower === 'diagrams' ||
+        lower === 'mj diagram' ||
+        lower === 'mj diagrams' ||
+        lower === 'flowchart'
+    ) {
+        return 'Diagram';
+    }
+    if (lower === 'workflow' || lower === 'workflows') {
+        return 'Workflow';
+    }
+    return cleaned || 'Markdown Document';
+}
+
+interface TrustTaggedArtifactLike {
+    trustLevel?: ActionOutputTrustLevel;
+    sourceName?: string;
+    name?: string;
+}
+
+interface ResolvedArtifactTrust {
+    trustLevel?: ActionOutputTrustLevel;
+    sourceName?: string;
+}
+
+/** Resolves highest-severity trust boundary across source artifacts so cross-artifact tools preserve taint. */
+export function MergeArtifactEntriesTrust(entries: Iterable<TrustTaggedArtifactLike>): ResolvedArtifactTrust {
+    let highest: ActionOutputTrustLevel | undefined;
+    let sourceName: string | undefined;
+    for (const entry of entries) {
+        if (entry.trustLevel === 'Untrusted') {
+            return {
+                trustLevel: 'Untrusted',
+                ...(entry.sourceName
+                    ? { sourceName: entry.sourceName }
+                    : entry.name
+                      ? { sourceName: `artifact:${entry.name}` }
+                      : {}),
+            };
+        }
+        if (entry.trustLevel === 'SemiTrusted' && highest == null) {
+            highest = 'SemiTrusted';
+            sourceName = entry.sourceName ?? (entry.name ? `artifact:${entry.name}` : undefined);
+        }
+    }
+    if (!highest) {
+        return {};
+    }
+    return {
+        trustLevel: highest,
+        ...(sourceName ? { sourceName } : {}),
+    };
+}
+
+/** Combines source-artifact trust with active run taint for newly created artifacts. */
+export function ResolveArtifactCreationTrust(
+    sourceEntries: Iterable<TrustTaggedArtifactLike> | undefined,
+    runTaint: { TrustLevel: ActionOutputTrustLevel; SourceName?: string } | undefined,
+): ResolvedArtifactTrust {
+    const fromEntries = sourceEntries ? MergeArtifactEntriesTrust(sourceEntries) : {};
+    if (!runTaint || fromEntries.trustLevel === 'Untrusted') {
+        return fromEntries;
+    }
+    if (runTaint.TrustLevel === 'Untrusted') {
+        return { trustLevel: 'Untrusted', sourceName: runTaint.SourceName };
+    }
+    return fromEntries.trustLevel === 'SemiTrusted'
+        ? fromEntries
+        : { trustLevel: 'SemiTrusted', sourceName: runTaint.SourceName };
 }

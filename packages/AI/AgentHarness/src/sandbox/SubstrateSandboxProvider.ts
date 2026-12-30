@@ -58,6 +58,7 @@ export interface SubstrateActorBinding {
     LastColdStartMs?: number;
     LastResumeMs?: number;
     LastCheckpointTag?: string;
+    LastStepCheckpointTag?: string;
     LastCheckpointRevision?: number;
     LastCheckpointGeneration?: number;
     LastCheckpointError?: string;
@@ -352,6 +353,7 @@ export class SubstrateActorRegistry {
                 | 'ActorUid'
                 | 'ActorVersion'
                 | 'LastCheckpointTag'
+                | 'LastStepCheckpointTag'
                 | 'LastCheckpointRevision'
                 | 'LastCheckpointGeneration'
                 | 'LastCheckpointError'
@@ -785,7 +787,7 @@ function sanitizeSlug(raw: string, maxLen: number): string {
         .toLowerCase()
         .replace(/[^a-z0-9-]/g, '-')
         .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '');
+        .replace(/^-|-$/g, '');
     const sliced = cleaned.slice(0, maxLen).replace(/-+$/g, '');
     return sliced.length > 0 ? sliced : 'id';
 }
@@ -795,7 +797,7 @@ function normalizeSegment(raw: string, maxLen: number): string {
     const cleaned = lowered
         .replace(/[^a-z0-9-]/g, '-')
         .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '');
+        .replace(/^-|-$/g, '');
     const needsDisambiguation = cleaned !== lowered || cleaned.length > maxLen;
     if (!needsDisambiguation) {
         return cleaned.length > 0 ? cleaned : `default-${shortStableHash(raw)}`;
@@ -1806,8 +1808,9 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
     /**
      * Releases workspace lease ownership without deleting a suspended remote actor.
+     * Waits for any distributed coordinator lease release before freeing the local registry lease.
      */
-    public ReleaseLease(handle: SandboxHandle): void {
+    public ReleaseLease(handle: SandboxHandle): Promise<void> {
         const meta = this.parseCleanupToken(handle);
         this.pendingSupersededTags.delete(`${meta.atespace}/${meta.actorName}#${meta.leaseId ?? ''}`);
         if (meta.leaseId) {
@@ -1815,15 +1818,19 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         }
         this.actorRegistry.CancelIdleTimer(meta.atespace, meta.actorName);
         if (meta.coordinatorLeaseToken && this.workspaceCoordinator) {
-            void this.workspaceCoordinator
+            return this.workspaceCoordinator
                 .Release(meta.atespace, meta.actorName, meta.coordinatorLeaseToken)
                 .catch((err) => {
                     LogError(
                         `Failed to release distributed coordinator lease for ${meta.atespace}/${meta.actorName}: ${err instanceof Error ? err.message : String(err)}`,
                     );
+                })
+                .finally(() => {
+                    this.actorRegistry.ReleaseLease(meta.atespace, meta.actorName, meta.leaseId);
                 });
         }
         this.actorRegistry.ReleaseLease(meta.atespace, meta.actorName, meta.leaseId);
+        return Promise.resolve();
     }
 
     /** @inheritdoc */
@@ -1840,7 +1847,10 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         }
         this.pendingSupersededTags.delete(handleKey);
         const currentBinding = this.actorRegistry.Lookup(meta.atespace, meta.actorName);
-        if (currentBinding?.LastCheckpointTag === superseded.tagName) {
+        if (
+            currentBinding?.LastCheckpointTag === superseded.tagName ||
+            currentBinding?.LastStepCheckpointTag === superseded.tagName
+        ) {
             return false;
         }
         try {
@@ -2059,7 +2069,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
         // Idempotent retry: if this exact step tag was already confirmed for this workspace, ensure
         // desired running/suspended state without triggering a duplicate CreateTag collision.
-        if (existingBinding?.LastCheckpointTag === tagName && !existingBinding.LastCheckpointError) {
+        if (existingBinding?.LastStepCheckpointTag === tagName && !existingBinding.LastCheckpointError) {
             if (shouldResume && existingBinding.Status === 'Suspended') {
                 const resumeOpts = buildResumeActorOptions(ownedUid, currentVersion);
                 const resumed = await (resumeOpts
@@ -2068,7 +2078,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 syncOwnedVersion(resumed);
                 this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Running', {
                     ActorVersion: currentVersion,
-                    LastCheckpointTag: tagName,
+                    LastStepCheckpointTag: tagName,
                     LastCheckpointError: undefined,
                 });
             }
@@ -2122,7 +2132,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
             this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Suspended', {
                 ActorVersion: currentVersion,
-                LastCheckpointTag: tagName,
+                LastStepCheckpointTag: tagName,
                 LastCheckpointError: undefined,
             });
 
@@ -2134,7 +2144,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 syncOwnedVersion(resumed);
                 this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Running', {
                     ActorVersion: currentVersion,
-                    LastCheckpointTag: tagName,
+                    LastStepCheckpointTag: tagName,
                     LastCheckpointError: undefined,
                 });
             }

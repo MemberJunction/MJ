@@ -1,5 +1,7 @@
+import { ReadEmbeddingInstanceOptions, type EmbeddingInstanceOptions } from '../common/embed-policy.js';
+import { StripTransientMediaUrlsFromExport } from '../media/prepared-media-playback.js';
 import { ExpandSlidesForOverflowSafeOutput } from './slide-overflow.js';
-import { IsUniqueSlideBlock, GetSlideRegionBlocks, IndexSlideBlockOccurrences, IsSlideResultDenied, MapSlideRegionBlocks, SlideBlockOccurrenceKey, SlideBlockResult } from './slide-block-occurrences.js';
+import { IsUniqueSlideBlock, ResolveSlideBlockOptions, GetSlideRegionBlocks, IndexSlideBlockOccurrences, IsSlideResultDenied, MapSlideRegionBlocks, SlideBlockOccurrenceKey, SlideBlockResult } from './slide-block-occurrences.js';
 import { SelectReadableInk } from './slide-visual-tokens.js';
 import { BuildPrintableSlideDeckHtml } from '../export/slide-deck-export.util.js';
 import { BuildSlideRenderPlan, BuildSlideSceneStyles, RenderSlideSceneHtml } from './slide-scene-renderer.js';
@@ -366,7 +368,7 @@ export interface StandaloneHtmlDeckResult {
  * a quote, an image, or a live/frozen MJ Block (`EntityView`, `SavedQuery`, `DashboardPart`,
  * `InteractiveComponent`, or inline OLE `Artifact` / `Whiteboard` per `§ 3.4.1`).
  */
-export interface SlideRegionSpec {
+export interface SlideRegionSpec extends EmbeddingInstanceOptions {
     Visual?: SlideRegionVisualSpec;
     /** Stable identifier for this region within the slide (e.g., `'main'`, `'left'`, `'right'`, `'data'`, `'narrative'`). */
     RegionID: string;
@@ -1019,7 +1021,7 @@ export class SlideDeckEngine {
     ): StandaloneHtmlDeckResult {
         const strictOffline = options?.StrictOffline !== false;
         const sceneOptions = { ...options, StrictOffline: strictOffline, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter() };
-        deck = ExpandSlidesForOverflowSafeOutput(deck, sceneOptions);
+        deck = ExpandSlidesForOverflowSafeOutput(StripTransientMediaUrlsFromExport(deck), sceneOptions);
         const includeHidden = options?.IncludeHiddenSlides === true;
         const includeSpeakerNotes = options?.IncludeSpeakerNotes !== false;
         const slides = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
@@ -1621,7 +1623,7 @@ export class SlideDeckEngine {
      */
     public SerializeDeckSpec(deck: SlideDeckSpec): string {
         const normalized = this.normalizeDeckSpec(deck, deck.Title, deck.DeckID);
-        return JSON.stringify(normalized, null, 2);
+        return JSON.stringify(StripTransientMediaUrlsFromExport(normalized), null, 2);
     }
 
     /**
@@ -2210,6 +2212,7 @@ export class SlideDeckEngine {
                 updatedRegion = merged;
             } else {
                 const created: SlideRegionSpec = {
+                    ...ReadEmbeddingInstanceOptions(regionPatch),
                     Visual: NormalizeSlideRegionVisual(regionPatch.Visual),
                     RegionID: regionPatch.RegionID,
                     Label: regionPatch.Label || regionPatch.RegionID,
@@ -2606,11 +2609,11 @@ export class SlideDeckEngine {
             }))
         }));
 
-        return {
+        return StripTransientMediaUrlsFromExport({
             ...deck,
             Slides: nextSlides,
             UpdatedAt: frozenAt
-        };
+        });
     }
 
     /**
@@ -2618,15 +2621,16 @@ export class SlideDeckEngine {
      * stripped XML control chars, hidden-slide filtering, and `4:3` / `16:9` aspect ratio support.
      */
     public ExportDeckToPptxBytes(deck: SlideDeckSpec, options?: SlideDeckPptxExportOptions): Uint8Array {
+        const sanitizedDeck = StripTransientMediaUrlsFromExport(deck);
         const effectiveOptions: SlideDeckPptxExportOptions = {
             ...options,
             HostAdapter: options?.HostAdapter ?? this.GetHostAdapter(),
             SanitizeImageUrl: (raw) => this.SanitizeImageUrl(raw, MAX_STANDALONE_HTML_DATA_URI_CHARS)
         };
-        const baseBytes = ExportDeckToPptxBytesInternal(deck, effectiveOptions);
+        const baseBytes = ExportDeckToPptxBytesInternal(sanitizedDeck, effectiveOptions);
         return AugmentPptxBytesWithVerifiedDiagramVectorsL0(
             baseBytes,
-            deck,
+            sanitizedDeck,
             effectiveOptions,
             (slide, region, block, opts) => VerifyAndProjectFrozenBlockForExport(slide, region, block, opts),
         );
@@ -2697,10 +2701,8 @@ export class SlideDeckEngine {
      * Extracts the {@link DocumentBlockSpec} from a {@link SlideRegionSpec} if the region hosts an MJ block.
      */
     public ExtractRegionBlockSpec(region: SlideRegionSpec): DocumentBlockSpec | null {
-        if (region.BlockSpec) {
-            return region.BlockSpec;
-        }
-        return this.parseFirstBlockFromMarkdown(region.MarkdownContent ?? '');
+        const block = region.BlockSpec ?? this.parseFirstBlockFromMarkdown(region.MarkdownContent ?? '');
+        return block ? ResolveSlideBlockOptions(region, block) : null;
     }
 
     private parseFirstBlockFromMarkdown(markdown: string): DocumentBlockSpec | null {
@@ -2843,6 +2845,7 @@ export class SlideDeckEngine {
                       const blockSpec = typeof r.BlockSpec?.BlockID === 'string' && typeof r.BlockSpec.Kind === 'string'
                           ? r.BlockSpec : (this.parseFirstBlockFromMarkdown(content ?? '') || undefined);
                       return {
+                          ...ReadEmbeddingInstanceOptions(r),
                           Visual: NormalizeSlideRegionVisual(r.Visual),
                           RegionID: sanitizeOptionalString(r.RegionID) || `region-${rIdx + 1}`,
                           Label: scalarText(r.Label) ?? `Region ${rIdx + 1}`,

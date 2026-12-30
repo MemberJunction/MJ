@@ -141,6 +141,12 @@ function normalizeAnchor(anchor: DiagramAnchor): DiagramAnchor | null {
         if (!elementId) return null;
         return { Kind: anchor.Kind, PageID: pageId, ElementID: elementId };
     }
+    if (anchor.Kind === 'bound-record') {
+        const ownerId = typeof anchor.OwnerID === 'string' ? anchor.OwnerID.trim() : '';
+        const bindingKey = typeof anchor.BindingKey === 'string' ? anchor.BindingKey.trim() : '';
+        if (!ownerId || !bindingKey || !bindingKey.includes('::')) return null;
+        return { Kind: 'bound-record', PageID: pageId, OwnerID: ownerId, BindingKey: bindingKey as `${string}::${string}` };
+    }
     return null;
 }
 
@@ -160,7 +166,9 @@ export function EncodeDiagramCommentAnchor(
     const elementToken =
         normalized.Kind === 'canvas'
             ? `${normalized.Point.X},${normalized.Point.Y}`
-            : normalized.ElementID;
+            : normalized.Kind === 'bound-record'
+              ? `${normalized.OwnerID}:${normalized.BindingKey}`
+              : normalized.ElementID;
     const canonical = [
         lengthPrefix(domain),
         lengthPrefix(normalized.PageID),
@@ -450,12 +458,19 @@ export function BuildCanonicalDiagramSuggestionRecord(
                   elementKind: 'canvas',
                   point: { X: r2(item.Anchor.Point.X), Y: r2(item.Anchor.Point.Y) },
               }
-            : {
-                  domain: item.Domain,
-                  pageId: item.Anchor.PageID,
-                  elementKind: item.Anchor.Kind,
-                  elementId: item.Anchor.ElementID,
-              };
+            : item.Anchor.Kind === 'bound-record'
+              ? {
+                    domain: item.Domain,
+                    pageId: item.Anchor.PageID,
+                    elementKind: 'bound-record',
+                    elementId: `${item.Anchor.OwnerID}:${item.Anchor.BindingKey}`,
+                }
+              : {
+                    domain: item.Domain,
+                    pageId: item.Anchor.PageID,
+                    elementKind: item.Anchor.Kind,
+                    elementId: item.Anchor.ElementID,
+                };
 
     return {
         SuggestionID: item.SuggestionID,

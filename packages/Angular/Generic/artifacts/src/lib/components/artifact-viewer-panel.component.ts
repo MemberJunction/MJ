@@ -1,7 +1,8 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ViewChild, ChangeDetectorRef, HostListener, inject, Type } from '@angular/core';
+import type { ArtifactPageSource } from './publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
-import { UserInfo, RunView, RunViewParams, RunViewResult, IRunViewProvider, LogError, CompositeKey, DataSnapshot } from '@memberjunction/core';
+import { UserInfo, RunView, RunViewParams, RunViewResult, IRunViewProvider, IMetadataProvider, LogError, CompositeKey, DataSnapshot } from '@memberjunction/core';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { PrintHtmlInSandboxedIframe } from '../utils/html-sandbox.util';
 import { EscapeSQLString, ParseJSONRecursive, ParseJSONOptions, UUIDsEqual } from '@memberjunction/global';
@@ -59,6 +60,11 @@ import {
   DocumentCollaborationService,
   type LivingReportScheduleSummary,
 } from '../services/document-collaboration.service';
+import {
+  type MediaStudioGenerationRequestEvent,
+  type MediaStudioPublishResult,
+} from './plugins/media-studio/media-studio.types';
+import { IsMediaArtifactTypeName } from '@memberjunction/artifacts-core';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 
 /** Emitted after any plugin save, server collaboration save, or version restore produces a persisted version. */
@@ -455,6 +461,10 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   @Output() SelectionChanged = new EventEmitter<ArtifactSelectionAnchor>();
   /** CamelCase alias for {@link SelectionChanged}. */
   @Output() selectionChanged = this.SelectionChanged;
+  /** Bubbled up from Media Studio viewer plugins when a rendition is published. */
+  @Output() Published = new EventEmitter<MediaStudioPublishResult>();
+  /** Bubbled up from Media Studio viewer plugins when image generation is requested. */
+  @Output() GenerationRequested = new EventEmitter<MediaStudioGenerationRequestEvent>();
   /** The Library should prompt for a drive destination for the displayed version. */
   @Output() ExportToDriveRequested = new EventEmitter<number>();
   @Output() ConnectedDriveSyncRequested = new EventEmitter<{
@@ -1008,6 +1018,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   private clearLoadedArtifactState(): void {
     this.versionSelectionToken++;
+    this.PageSource = null;
     this.Artifact = null;
     this.artifactVersion = null;
     this.AllVersions = [];
@@ -1215,6 +1226,17 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     return this.versionLabels.get(versionNumber) ?? `v${versionNumber}`;
   }
 
+  public VersionConflictMessage: string | null = null;
+  public VersionConflictLatestVersionNumber: number | null = null;
+
+  public async ReloadAfterVersionConflict(): Promise<void> {
+    const targetVersion = this.VersionConflictLatestVersionNumber ?? undefined;
+    this.VersionConflictMessage = null;
+    this.VersionConflictLatestVersionNumber = null;
+    this.cdr.detectChanges();
+    await this.loadArtifact(targetVersion);
+  }
+
   private async loadArtifact(targetVersionNumber?: number): Promise<void> {
     const artifactId = this.artifactId;
     const loadToken = ++this.artifactLoadToken;
@@ -1223,6 +1245,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     try {
       this.isLoading = true;
       this.error = null;
+      this.VersionConflictMessage = null;
+      this.VersionConflictLatestVersionNumber = null;
       this.clearLoadedArtifactState();
 
       const md = this.ProviderToUse;
@@ -1764,98 +1788,126 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     });
   }
 
-  private isCommittingPluginContent = false;
-  private pendingPluginCommits: Array<{
-    Content: string;
+  private isSavingPluginContent = false;
+  private pendingPluginContentSaves: Array<{
+    ArtifactID: string;
     Artifact: MJArtifactEntity;
-    User: UserInfo;
+    CurrentUser: UserInfo;
+    Provider: IMetadataProvider;
     ArtifactVersion: MJArtifactVersionEntity | null;
     AllVersions: MJArtifactVersionEntity[];
     Scope: ConversationScope | null;
+    VersionName: string;
+    Configuration: string | null;
+    SerializedContent: string;
   }> = [];
+  private pluginContentSavePromise: Promise<void> | null = null;
 
   /**
    * Synchronizes the panel's version list or persists a new `MJArtifactVersionEntity` when an
    * inline-editable viewer plugin emits `ContentCommitted`. Captures the outgoing artifact
-   * context synchronously so rapid switches/unmounts commit against the outgoing artifact, and
-   * serializes overlapping calls so concurrent gestures never collide on `MAX(VersionNumber) + 1` (F-2, F-4).
+   * context synchronously so rapid switches/unmounts commit against the outgoing artifact,
+   * serializes overlapping commits with per-artifact latest-wins semantics, preserves
+   * `Configuration` across versions, and detects Media version conflicts cleanly.
    */
   public async OnPluginContentCommitted(serializedContent: string): Promise<void> {
     if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
       return;
     }
-    const commitSnapshot = {
-      Content: serializedContent,
+
+    const commitItem = {
+      ArtifactID: this.Artifact.ID,
       Artifact: this.Artifact,
-      User: this.CurrentUser,
+      CurrentUser: this.CurrentUser,
+      Provider: this.ProviderToUse,
       ArtifactVersion: this.artifactVersion,
       AllVersions: [...this.AllVersions],
       Scope: this.activeScope,
+      VersionName: this.artifactVersion?.Name || this.Artifact.Name,
+      Configuration: this.artifactVersion?.Configuration ?? null,
+      SerializedContent: serializedContent,
     };
-    if (this.isCommittingPluginContent) {
-      const existingIdx = this.pendingPluginCommits.findIndex((item) =>
-        UUIDsEqual(item.Artifact.ID, commitSnapshot.Artifact.ID),
-      );
-      if (existingIdx >= 0) {
-        this.pendingPluginCommits[existingIdx] = commitSnapshot;
-      } else {
-        this.pendingPluginCommits.push(commitSnapshot);
-      }
-      return;
+
+    if (!this.pendingPluginContentSaves) {
+      this.pendingPluginContentSaves = [];
     }
-    this.isCommittingPluginContent = true;
+    const existingIdx = this.pendingPluginContentSaves.findIndex((entry) =>
+      UUIDsEqual(entry.ArtifactID, commitItem.ArtifactID),
+    );
+    if (existingIdx >= 0) {
+      this.pendingPluginContentSaves[existingIdx] = commitItem;
+    } else {
+      this.pendingPluginContentSaves.push(commitItem);
+    }
+
+    if (this.isSavingPluginContent && this.pluginContentSavePromise) {
+      return this.pluginContentSavePromise;
+    }
+
+    this.isSavingPluginContent = true;
+    this.pluginContentSavePromise = this.drainPluginContentSaveQueue();
+    return this.pluginContentSavePromise;
+  }
+
+  private async drainPluginContentSaveQueue(): Promise<void> {
     try {
-      await this.commitSinglePluginContent(commitSnapshot);
-      while (this.pendingPluginCommits.length > 0) {
-        const next = this.pendingPluginCommits.shift()!;
-        await this.commitSinglePluginContent(next);
+      while (this.pendingPluginContentSaves.length > 0) {
+        const nextItem = this.pendingPluginContentSaves.shift()!;
+        await this.executeSerializedPluginContentSave(nextItem);
       }
     } finally {
-      this.isCommittingPluginContent = false;
+      this.isSavingPluginContent = false;
+      this.pluginContentSavePromise = null;
     }
   }
 
-  private async commitSinglePluginContent(commit: {
-    Content: string;
+  private async executeSerializedPluginContentSave(item: {
+    ArtifactID: string;
     Artifact: MJArtifactEntity;
-    User: UserInfo;
+    CurrentUser: UserInfo;
+    Provider: IMetadataProvider;
     ArtifactVersion: MJArtifactVersionEntity | null;
     AllVersions: MJArtifactVersionEntity[];
     Scope: ConversationScope | null;
+    VersionName: string;
+    Configuration: string | null;
+    SerializedContent: string;
   }): Promise<void> {
-    const serializedContent = commit.Content;
-    const targetArtifact = commit.Artifact;
-    const targetUser = commit.User;
-    const isStillActiveArtifact = (): boolean =>
-      Boolean(this.Artifact && UUIDsEqual(this.Artifact.ID, targetArtifact.ID));
     try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const activeVersions = isStillActiveArtifact() ? this.AllVersions : commit.AllVersions;
+      const rv = RunView.FromMetadataProvider(item.Provider);
+      const isSameArtifact = (): boolean =>
+        Boolean(this.Artifact?.ID && UUIDsEqual(this.Artifact.ID, item.ArtifactID));
+      const activeVersions = isSameArtifact() ? this.AllVersions : item.AllVersions;
       const currentMaxVersion = activeVersions.reduce((max, v) => Math.max(max, v.VersionNumber || 0), 0);
-      const scope = commit.Scope;
 
       // Check whether the plugin itself already saved the new version row in the database, plus
       // the unscoped MAX(VersionNumber) so nextVersionNum never collides with another branch's version.
       const [{ allVersions, visibleVersions }, unscopedMaxCheck] = await Promise.all([
-        this.loadScopedVersionSnapshot(targetArtifact.ID, scope),
+        this.loadScopedVersionSnapshot(item.ArtifactID, item.Scope),
         rv.RunView<{ ID: string; VersionNumber: number }>(
           {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ArtifactID='${EscapeSQLString(targetArtifact.ID)}'`,
+            ExtraFilter: `ArtifactID='${EscapeSQLString(item.ArtifactID)}'`,
             OrderBy: 'VersionNumber DESC',
             Fields: ['ID', 'VersionNumber'],
             MaxRows: 1,
             ResultType: 'simple',
           },
-          targetUser,
+          item.CurrentUser,
         ),
       ]);
 
+      if (!unscopedMaxCheck.Success) {
+        const errMsg =
+          unscopedMaxCheck.ErrorMessage || 'Failed to query latest artifact version number.';
+        LogError(errMsg);
+        this.notificationService.CreateSimpleNotification(errMsg, 'error', 4000);
+        return;
+      }
+
       const dbMaxVersion = Math.max(
         currentMaxVersion,
-        unscopedMaxCheck.Success && unscopedMaxCheck.Results?.[0]?.VersionNumber
-          ? unscopedMaxCheck.Results[0].VersionNumber
-          : 0,
+        unscopedMaxCheck.Results?.[0]?.VersionNumber ?? 0,
       );
 
       if (visibleVersions.length > 0) {
@@ -1863,52 +1915,80 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         if ((newestInDb.VersionNumber || 0) > currentMaxVersion) {
           const fullNewest = newestInDb.ID ? await this.loadVersionContent(newestInDb.ID) : null;
           const activeVer = fullNewest ?? newestInDb;
-          if (!activeVer.Content && serializedContent) {
-            activeVer.Content = serializedContent;
+          const persistedContent =
+            typeof activeVer.Content === 'string' ? activeVer.Content : null;
+
+          // Non-Media plugins (Docs, Sheets, Slides, Diagrams) persist their own version rows via Yjs /
+          // plugin save paths (often stamping updated metadata like UpdatedAt) and emit
+          // ContentCommitted as a post-save sync signal. Only Media plugins rely on the panel as
+          // their sole writer and therefore enforce strict content-equality conflict detection.
+          const isMediaArtifact = IsMediaArtifactTypeName(item.Artifact.Type);
+          if (!isMediaArtifact || (persistedContent !== null && persistedContent === item.SerializedContent)) {
+            if (activeVer.ID) {
+              this.fullVersionCache.set(String(activeVer.ID).toLowerCase(), activeVer);
+            }
+            if (isSameArtifact()) {
+              this.AllVersions = visibleVersions;
+              this.artifactVersionIds = versionIdsOf(allVersions);
+              this.applyVersionScope(this.activeScope);
+              this.VersionConflictMessage = null;
+              this.VersionConflictLatestVersionNumber = null;
+              this.artifactVersion = activeVer;
+              this.SelectedVersionNumber = activeVer.VersionNumber || dbMaxVersion;
+              this.JsonContent = this.formatJSON(activeVer.Content || item.SerializedContent);
+              await this.loadVersionAttributes();
+              this.cdr.detectChanges();
+            }
+            this.emitVersionSavedEvent(
+              activeVer.ID,
+              activeVer.VersionNumber || dbMaxVersion,
+              activeVer.Content || item.SerializedContent,
+              activeVer.Configuration,
+              item.Artifact,
+            );
+            return;
           }
-          if (activeVer.ID) {
-            this.fullVersionCache.set(String(activeVer.ID).toLowerCase(), activeVer);
-          }
-          if (isStillActiveArtifact()) {
-            this.AllVersions = visibleVersions;
-            this.artifactVersionIds = versionIdsOf(allVersions);
-            this.applyVersionScope(this.activeScope);
-            this.artifactVersion = activeVer;
-            this.SelectedVersionNumber = activeVer.VersionNumber || dbMaxVersion;
-            this.JsonContent = this.formatJSON(activeVer.Content || serializedContent);
-            await this.loadVersionAttributes();
+
+          // Another collaborator or agent created a newer visible version whose content differs
+          // from this edit. Never silently adopt it and discard the user's unsaved edit.
+          const latestNum = activeVer.VersionNumber || newestInDb.VersionNumber || dbMaxVersion;
+          const conflictMsg = `A newer version (v${latestNum}) was created while you were editing. Your edit was not saved so v${latestNum} isn't overwritten. Reload the latest version to review changes before re-applying.`;
+          if (isSameArtifact()) {
+            this.VersionConflictMessage = conflictMsg;
+            this.VersionConflictLatestVersionNumber = latestNum;
+            this.pendingPluginContentSaves = this.pendingPluginContentSaves.filter(
+              (entry) => !UUIDsEqual(entry.ArtifactID, item.ArtifactID),
+            );
             this.cdr.detectChanges();
           }
-          this.emitVersionSavedEvent(
-            activeVer.ID,
-            activeVer.VersionNumber || dbMaxVersion,
-            activeVer.Content || serializedContent,
-            activeVer.Configuration,
-            targetArtifact,
-          );
+          this.notificationService.CreateSimpleNotification(conflictMsg, 'warning', 6000);
           return;
         }
       }
 
-      const md = this.ProviderToUse;
       const nextVersionNum = dbMaxVersion + 1;
-      const newVer = await md.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', targetUser);
+      const newVer = await item.Provider.GetEntityObject<MJArtifactVersionEntity>(
+        'MJ: Artifact Versions',
+        item.CurrentUser,
+      );
       newVer.NewRecord();
-      newVer.ArtifactID = targetArtifact.ID;
-      newVer.UserID = targetUser.ID;
+      newVer.ArtifactID = item.ArtifactID;
+      newVer.UserID = item.CurrentUser.ID;
       newVer.VersionNumber = nextVersionNum;
-      newVer.Name = commit.ArtifactVersion?.Name || targetArtifact.Name;
-      newVer.Content = serializedContent;
-      const { TypeEntity, AllTypes, Policy } = this.resolveCurrentThumbnailPolicy(targetArtifact);
+      newVer.Name = item.VersionName;
+      newVer.Content = item.SerializedContent;
+      const { TypeEntity, AllTypes, Policy } = this.resolveCurrentThumbnailPolicy(item.Artifact);
       const capturedThumb =
-        Policy.Enabled && Policy.Mode === 'Rendered' && isStillActiveArtifact()
+        isSameArtifact() && Policy.Enabled && Policy.Mode === 'Rendered'
           ? await (this.PluginViewer?.PluginInstance?.CaptureRenderedThumbnail({
               maskLiveDataBlocks: Policy.MaskLiveDataBlocks,
             }) ?? Promise.resolve(null))
           : null;
+      const effectiveSourceConfig =
+        item.Configuration ?? (isSameArtifact() ? (this.artifactVersion?.Configuration ?? null) : null);
       const mergedConfig = BuildArtifactVersionConfigurationWithPreview(
-        commit.ArtifactVersion?.Configuration,
-        serializedContent,
+        effectiveSourceConfig,
+        item.SerializedContent,
         TypeEntity?.DriverClass ?? null,
         newVer.Name,
         {
@@ -1920,37 +2000,46 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       );
       if (mergedConfig !== null) {
         newVer.Configuration = mergedConfig;
+      } else if (effectiveSourceConfig !== null) {
+        newVer.Configuration = effectiveSourceConfig;
       }
       const saved = await newVer.Save();
       if (saved) {
         if (newVer.ID) {
           this.fullVersionCache.set(String(newVer.ID).toLowerCase(), newVer);
         }
-        if (isStillActiveArtifact()) {
+        if (isSameArtifact()) {
+          this.VersionConflictMessage = null;
+          this.VersionConflictLatestVersionNumber = null;
           this.artifactVersion = newVer;
           this.SelectedVersionNumber = nextVersionNum;
           this.AllVersions = [newVer, ...this.AllVersions];
           this.artifactVersionIds.unshift(newVer.ID);
-          this.JsonContent = this.formatJSON(serializedContent);
+          this.JsonContent = this.formatJSON(item.SerializedContent);
           this.cdr.detectChanges();
         }
         this.emitVersionSavedEvent(
           newVer.ID,
           nextVersionNum,
-          serializedContent,
+          item.SerializedContent,
           newVer.Configuration,
-          targetArtifact,
+          item.Artifact,
         );
       } else {
-        LogError(newVer.LatestResult?.Message || 'Failed to save new artifact version.');
-        this.notificationService.CreateSimpleNotification(
-          'Failed to save new artifact version.',
-          'error',
-          4000,
-        );
+        const errMsg =
+          newVer.LatestResult?.CompleteMessage ||
+          newVer.LatestResult?.Message ||
+          'Failed to save new artifact version.';
+        LogError(errMsg);
+        this.notificationService.CreateSimpleNotification(errMsg, 'error', 4000);
       }
     } catch (err) {
       LogError(err);
+      this.notificationService.CreateSimpleNotification(
+        err instanceof Error ? err.message : 'Failed to save new artifact version.',
+        'error',
+        4000,
+      );
     }
   }
 
@@ -3362,6 +3451,28 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    */
   public GetCurrentStateSnapshot(): DataSnapshot | null {
     return this.PluginViewer?.pluginInstance?.GetCurrentStateSnapshot() ?? null;
+  }
+
+  public PageSource: ArtifactPageSource | null = null;
+
+  public get CanPublishToPage(): boolean {
+    const user = this.CurrentUser;
+    return !!(this.canShare && this.CanEdit && user?.ID && user.IsActive && user.Type === 'User' &&
+      !user.IsMagicLinkAnonymous && !user.MagicLinkScope && !user.WidgetGuestContext && !user.ReturningVisitorContext &&
+      !this.PreVerifiedFrozenSnapshots && !this.DriverClass && !this.isLoading && !this.error &&
+      this.artifactVersion?.ID && this.Artifact?.ID && UUIDsEqual(this.Artifact.ID, this.artifactVersion.ArtifactID) &&
+      ['Document', 'Markdown', 'Markdown Document', 'Sheet', 'Excel Spreadsheet', 'Spreadsheet', 'Slides',
+        'Presentation', 'Diagram', 'SVG', 'Whiteboard', 'Image', 'Video', 'Audio'].includes(this.ArtifactTypeName));
+  }
+
+  /** Pin the selected version at the time the dialog opens, including historical selections. */
+  public OpenPagePublisher(): void {
+    if (!this.CanPublishToPage || !this.Artifact || !this.artifactVersion) return;
+    this.PageSource = {
+      ArtifactID: this.Artifact.ID, VersionID: this.artifactVersion.ID, VersionNumber: this.artifactVersion.VersionNumber,
+      Name: this.displayName, Type: this.ArtifactTypeName,
+    };
+    this.cdr.markForCheck();
   }
 
   public ShowGuestShareModal = false;

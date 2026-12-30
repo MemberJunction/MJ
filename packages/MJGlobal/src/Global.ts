@@ -106,10 +106,35 @@ export class MJGlobal extends BaseSingleton<MJGlobal> {
             if (subscriber.closed) {
                 return undefined;
             }
-            const liveSub = liveSubject.subscribe(subscriber);
-            for (let i = 0; i < buffered.length && !subscriber.closed; i++) {
-                subscriber.next(buffered[i]);
+
+            // Queue live events arriving while draining the replay buffer so they emit in FIFO order after buffered events.
+            let draining = true;
+            const pendingLive: MJ.MJEvent[] = [];
+            const liveSub = liveSubject.subscribe({
+                next: (event) => {
+                    if (draining) {
+                        pendingLive.push(event);
+                    } else {
+                        subscriber.next(event);
+                    }
+                },
+                error: (err) => subscriber.error(err),
+                complete: () => subscriber.complete(),
+            });
+            subscriber.add(liveSub);
+
+            try {
+                for (let i = 0; i < buffered.length && !subscriber.closed; i++) {
+                    subscriber.next(buffered[i]);
+                }
+                for (let i = 0; i < pendingLive.length && !subscriber.closed; i++) {
+                    subscriber.next(pendingLive[i]);
+                }
+            } finally {
+                draining = false;
+                pendingLive.length = 0;
             }
+
             return liveSub;
         });
     }
@@ -119,10 +144,10 @@ export class MJGlobal extends BaseSingleton<MJGlobal> {
      * @param event
      */
     public RaiseEvent(event: MJ.MJEvent) {
-        this._eventsSubject.next(event);
         if (!event.eventCode || !MJGlobal.NonReplayableEventCodes.has(event.eventCode)) {
             this._eventsReplaySubject.next(event);
         }
+        this._eventsSubject.next(event);
     }
 
     /**

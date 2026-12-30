@@ -497,6 +497,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
                 ArtifactVersionID: 'ver-9',
                 Name: 'Q4 Workbook',
                 ArtifactTypeName: 'Excel Spreadsheet',
+                DriverClass: 'SpreadsheetArtifactViewerPlugin',
             },
         ]);
         expect(ExtractDirectActionArtifacts('Refresh and Snapshot Artifact', true, params)).toHaveLength(1);

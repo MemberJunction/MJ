@@ -87,6 +87,7 @@ describe('GenericDatabaseProvider — Blocker 1 saved-query targetWithinActor & 
             Entities: [entity],
             GetProtectedRLSBaseTables: () => new Set<string>(),
             resolveQueryExecutionUser: (u: UserInfo) => u,
+            requireQueryExecutionUser: (u: UserInfo) => u,
             logQueryRunRefusal: () => undefined,
             queryRunRefusalMessage: (label: string) => `Refused: ${label}`,
             findSystemOnlyEntitiesInQuery: () => [],

@@ -3,12 +3,12 @@
     type="button"
     class="vs-copilot-strip"
     data-testid="productions-copilot-strip"
-    title="Open Video Studio"
-    aria-label="Open Video Studio"
+    title="Open Media Studio"
+    aria-label="Open Media Studio"
     (click)="Reopen()"
   >
     <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-    <span class="vs-copilot-strip__label">Video Studio</span>
+    <span class="vs-copilot-strip__label">Media Studio</span>
   </button>
 }
 
@@ -17,7 +17,7 @@
     class="vs-copilot-slidein"
     data-testid="productions-copilot-slidein"
     role="complementary"
-    aria-label="Video Studio"
+    aria-label="Media Studio"
   >
     <div class="vs-copilot-slidein__body">
       <vs-copilot-panel
@@ -27,6 +27,8 @@
         [EnvironmentId]="EnvironmentId"
         [ApplicationId]="ApplicationId"
         [ConversationId]="ConversationId"
+        [PendingMessage]="PendingGenerationMessage"
+        [ComposerDraft]="PendingGenerationDraft"
         [PendingArtifactId]="PendingArtifactId"
         [PendingArtifactVersionNumber]="PendingArtifactVersionNumber"
         [AppContext]="EffectiveAppContext"
@@ -42,6 +44,8 @@
         [BriefNarrationEnabled]="SlideInState.NarrationEnabled"
         [BriefCaptionsMode]="SlideInState.CaptionsMode"
         (ConversationCreated)="OnConversationCreated($event)"
+        (PendingMessageConsumed)="OnPendingGenerationPromptConsumed()"
+        (ComposerDraftConsumed)="OnPendingGenerationPromptConsumed()"
         (PendingArtifactConsumed)="OnPendingArtifactConsumed()"
         (BriefStateChange)="OnBriefStateChange($event)"
         (BriefStartRequested)="OnBriefStartRequested($event)"

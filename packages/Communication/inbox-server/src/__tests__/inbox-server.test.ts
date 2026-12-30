@@ -4591,6 +4591,16 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
     expect(internGetJson).not.toContain(SECRET_SNIPPET);
     expect(internGetJson).not.toContain(SECRET_SENDER);
 
+    // 3b. R5-H4: Shared-mailbox PreviewAudience MUST enforce the exact same FLS gate and
+    // NEVER disclose denied SenderAddress or RecipientsJSON to a restricted caller!
+    const internPreview = await svc.PreviewAudience(provider, internUser, {
+      ThreadID: sharedThreadId,
+      MessageKind: 'Reply',
+      Recipients: [],
+    });
+    expect(internPreview.Success).toBe(false);
+    expect(JSON.stringify(internPreview)).not.toContain(SECRET_SENDER);
+
     // 4. Remote Operations and both Actions also withhold denied fields!
     const listOp = new InboxListThreadsServerOperation();
     const listOpOut = (await listOp.ExecuteServer({}, { provider, user: internUser })).Output!;
@@ -8933,7 +8943,8 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
     const run2 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
     expect(run1.Success).toBe(false);
     expect(run2.Success).toBe(false);
-    expect(commits).toBe(1);
+    // 1 sync tx commit for msg 1 + 2 transactional triage core/metadata commits for msg 1 (Astra R12-H13)
+    expect(commits).toBe(3);
     expect(rollbacks).toBe(2);
 
     const thread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-c17-f3')!;
@@ -8949,7 +8960,8 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
     expect(thread.MessageCount).toBe(2);
     expect(thread.UnreadCount).toBe(2);
     expect(thread.Snippet).toBe('Failing reply body');
-    expect(commits).toBe(2);
+    // +1 sync tx commit for msg 2 + 2 transactional triage core/metadata commits for msg 2 (Astra R12-H13)
+    expect(commits).toBe(6);
   });
 
   it('F-4: OutlookGraph and SharedMailbox exclude Drafts/Deleted Items/Junk Email and skip SourceData items with isDraft=true', async () => {
@@ -15488,6 +15500,200 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     const op = new InboxGetAttachmentContentServerOperation();
     expect(op.OperationKey).toBe('Inbox.GetAttachmentContent');
   });
+
+  it('resolves inline cid: attachments from persisted ContentID or lazy provider fallback while rejecting unreferenced cid: probes', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const alice = makeUser();
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@cheese-federation.org' });
+    const acctId = '50000000-0000-4000-8000-00000000c1d1';
+    const thrId = '70000000-0000-4000-8000-00000000c1d1';
+    const msgStoredCidId = '80000000-0000-4000-8000-00000000c1d1';
+    const msgLegacyCidId = '80000000-0000-4000-8000-00000000c1d2';
+
+    const attTables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Accounts': [
+        {
+          ID: acctId,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Claire Outlook',
+          AddressOrHandle: 'claire@cheese-federation.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        { ID: thrId, AccountID: acctId, OwnerUserID: USER_ALICE_ID, Subject: 'ICF Inline Logo', DeletionState: 'Active', Save: async () => true },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: msgStoredCidId,
+          AccountID: acctId,
+          ThreadID: thrId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'graph-msg-stored-cid',
+          BodyHTML: '<p>Welcome</p><img src="cid:logo_icf@cheese-federation.org">',
+          AttachmentsJSON: JSON.stringify([
+            {
+              ID: 'att-inline-1',
+              FileName: 'icf-logo.png',
+              ContentType: 'image/png',
+              SizeBytes: 64,
+              IsInline: true,
+              ContentID: 'logo_icf@cheese-federation.org',
+            },
+          ]),
+          Save: async () => true,
+        },
+        {
+          ID: msgLegacyCidId,
+          AccountID: acctId,
+          ThreadID: thrId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'graph-msg-legacy-cid',
+          BodyHTML: '<p>Legacy email</p><img src="cid:sig_badge@partner-dairy.test">',
+          AttachmentsJSON: '[]',
+          Save: async () => true,
+        },
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables: attTables,
+      enforceOwnerThreadReadRls: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const getContentSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      Name: 'icf-logo.png',
+      ContentType: 'image/png',
+      Base64Content: 'iVBORw0KGgo=',
+      SizeBytes: 8,
+    });
+    const resolveInlineSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      Name: 'sig-badge.png',
+      ContentType: 'image/png',
+      Base64Content: 'iVBORw0KGgo=',
+      SizeBytes: 8,
+    });
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
+      GetAttachmentContent: getContentSpy,
+      ResolveInlineAttachmentByContentID: resolveInlineSpy,
+    } as never);
+
+    // 1. Persisted ContentID matches cid:<contentId> lookup directly via GetAttachmentContent
+    const storedRes = await svc.GetAttachmentContent(
+      provider,
+      alice,
+      msgStoredCidId,
+      'cid:LOGO_ICF@cheese-federation.org',
+    );
+    expect(storedRes.Success).toBe(true);
+    expect(getContentSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ProviderMessageID: 'graph-msg-stored-cid',
+        AttachmentID: 'att-inline-1',
+      }),
+    );
+
+    // 2. Legacy message lacking persisted ContentID resolves lazily when BodyHTML references that cid:
+    const legacyRes = await svc.GetAttachmentContent(
+      provider,
+      alice,
+      msgLegacyCidId,
+      'cid:sig_badge@partner-dairy.test',
+    );
+    expect(legacyRes.Success).toBe(true);
+    expect(resolveInlineSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      { ProviderMessageID: 'graph-msg-legacy-cid', ContentID: 'sig_badge@partner-dairy.test' },
+    );
+
+    // 3. Unreferenced cid: probe MUST be rejected without invoking provider driver
+    resolveInlineSpy.mockClear();
+    const probeRes = await svc.GetAttachmentContent(
+      provider,
+      alice,
+      msgLegacyCidId,
+      'cid:unreferenced@evil.test',
+    );
+    expect(probeRes.Success).toBe(false);
+    expect(resolveInlineSpy).not.toHaveBeenCalled();
+
+    // 4. Non-owner Bob is still denied
+    const bobRes = await svc.GetAttachmentContent(
+      provider,
+      bob,
+      msgLegacyCidId,
+      'cid:sig_badge@partner-dairy.test',
+    );
+    expect(bobRes.Success).toBe(false);
+
+    // 5. Security hardening: SVG/HTML inline MIME rejected, <iframe src="cid:..."> rejected, and ReDoS payload stays linear
+    const msgAdversarialId = '80000000-0000-4000-8000-00000000c1d3';
+    attTables['MJ: Inbox Messages'].push({
+      ID: msgAdversarialId,
+      ThreadID: thrId,
+      AccountID: acctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: 'graph-msg-adv-cid',
+      Subject: 'Adversarial CID tests',
+      BodyHTML:
+        '<iframe src="cid:evil_frame@bad.test"></iframe>' +
+        '<img src="cid:evil_svg@bad.test">' +
+        `<div style="background:url(cid:redos_probe${' '.repeat(120_000)}"></div>`,
+      AttachmentsJSON: '[]',
+      Save: async () => true,
+    });
+    resolveInlineSpy.mockReset();
+    resolveInlineSpy.mockResolvedValue({
+      Success: true,
+      Name: 'evil.svg',
+      ContentType: 'image/svg+xml',
+      Base64Content: Buffer.from('<svg onload="alert(1)"/>').toString('base64'),
+      SizeBytes: 24,
+    });
+
+    // <iframe src="cid:..."> MUST NOT trigger inline image lookup
+    const iframeRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:evil_frame@bad.test');
+    expect(iframeRes.Success).toBe(false);
+    expect(resolveInlineSpy).not.toHaveBeenCalled();
+
+    // Non-raster MIME (image/svg+xml) returned by provider MUST be rejected
+    const svgRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:evil_svg@bad.test');
+    expect(svgRes.Success).toBe(false);
+    expect(svgRes.ErrorMessage).toContain('safe raster image');
+
+    // ReDoS probe with 120k spaces, repeated cid:cid:..., and repeated src=cid:a finishes cleanly in strict O(n) linear time
+    const msgQuadraticId = '80000000-0000-4000-8000-00000000c1d4';
+    attTables['MJ: Inbox Messages'].push({
+      ID: msgQuadraticId,
+      ThreadID: thrId,
+      AccountID: acctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: 'graph-msg-quad-cid',
+      Subject: 'Quadratic CID DoS guard',
+      BodyHTML: 'cid:'.repeat(150_000) + ' ' + 'src=cid:target_a '.repeat(40_000),
+      AttachmentsJSON: '[]',
+      Save: async () => true,
+    });
+    const cpuStart = process.cpuUsage();
+    const redosRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:does-not-exist');
+    const quadRes = await svc.GetAttachmentContent(provider, alice, msgQuadraticId, 'cid:target_a');
+    expect(redosRes.Success).toBe(false);
+    expect(quadRes.Success).toBe(false);
+    // CPU time, because a busy CI runner inflates wall time. The linear scan takes about 0.1 s; each
+    // quadratic version this guards against takes 5 s or more on the same input.
+    const cpuUsed = process.cpuUsage(cpuStart);
+    expect((cpuUsed.user + cpuUsed.system) / 1000).toBeLessThan(2000);
+  });
 });
 
 describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avatar cache isolation, account domain, personal triage steering)', () => {
@@ -16257,7 +16463,10 @@ describe('Source Tagging, Correlation Write-Back & Prompt-Injection Hardening', 
       UserTriagePreferences: 'Tag funny emails as Funny Message',
     });
 
-    expect(String(seenData['senderName'])).toBe('Attacker');
+    expect(String(seenData['senderName'])).toContain('Attacker');
+    expect(String(seenData['senderName'])).not.toContain('</untrusted_message>');
+    expect(String(seenData['senderName'])).not.toContain('<');
+    expect(String(seenData['senderName'])).not.toContain('>');
     expect(String(seenData['senderAddress'])).toBe('evil@bad.test');
     expect(String(seenData['subject'])).not.toContain('<user_triage_preferences>');
     expect(String(seenData['bodyText'])).not.toContain('</untrusted_message>');

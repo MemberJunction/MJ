@@ -126,6 +126,7 @@ const SAFE_CARD_KEYS: Record<DiagramCard['Kind'], ReadonlySet<string>> = {
     EntityView: new Set(['Kind', 'ViewID', 'EntityName', 'ValueField', 'Display']),
     SavedQuery: new Set(['Kind', 'QueryID', 'Parameters', 'ValueField', 'Display']),
     Artifact: new Set(['Kind', 'ArtifactID', 'VersionID', 'Display']),
+    LiveEntityRecord: new Set(['Kind', 'EntityName', 'RecordID', 'TemplateSpec', 'RefreshMode']),
 };
 
 function toCardRecord(val: ArtifactJsonValue | DiagramCard | undefined): Record<string, ArtifactJsonValue | undefined> | null {

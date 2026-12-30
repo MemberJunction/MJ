@@ -3,19 +3,40 @@
  * and Mermaid flowchart export for `@memberjunction/diagram-core`.
  */
 import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
+import { DEFAULT_ERD_HEADER_HEIGHT_PX, DEFAULT_ERD_ROW_HEIGHT_PX, ResolveVisibleErdFields } from './erd-layout.js';
 import { EstimateDiagramEdgeLabelSize } from './layout.js';
+import { RESTRICTED_CARD_PLACEHOLDER_LABEL } from './scene.js';
+import { ExportErdDiagramToMermaid, ValidateDiagramV2Extensions } from './v2-validation.js';
 import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
 import { DIAGRAM_SCHEMA_VERSION } from './types.js';
 import type {
     DiagramCardinality, DiagramDocument, DiagramEdge, DiagramEdgeRouting, DiagramGroup,
-    DiagramLayoutDirection, DiagramMarkerKind, DiagramNode, DiagramShapeKind,
+    DiagramLayoutDirection, DiagramMarkerKind, DiagramNode, DiagramShapeKind, DiagramValidationIssue,
 } from './types.js';
-import { CheckDiagramColor, DiagramPaintComparator, NormalizeDiagramDocument, ParseDiagramJson, SerializeDiagramJson } from './model-validation.js';
-export { ValidateDiagramDocument } from './model-validation.js';
+import {
+    CheckDiagramColor,
+    DiagramPaintComparator,
+    NormalizeDiagramDocument,
+    ParseDiagramJson,
+    SerializeDiagramJson,
+    ValidateDiagramDocument as validateCoreDiagramDocument,
+} from './model-validation.js';
 import { ComputeDocumentBounds, ComputeFitViewport, type DiagramFitViewportOptions } from './viewport.js';
 
 /** Default outer padding (px) around exported SVG vector diagrams. */
 const DEFAULT_SVG_EXPORT_PADDING_PX = 36;
+
+/**
+ * Validates structural invariants of a `DiagramDocument`, combining the strict
+ * canonical v2 model validator with ERD & Live-Data extension checks.
+ */
+export function ValidateDiagramDocument(doc: DiagramDocument, maxTokens?: number): DiagramValidationIssue[] {
+    const coreIssues = validateCoreDiagramDocument(doc, maxTokens);
+    const v2Issues = ValidateDiagramV2Extensions(doc).filter(
+        (v) => v.Code !== 'invalid-schema-version' && v.Code !== 'future-schema-version',
+    );
+    return [...coreIssues, ...v2Issues];
+}
 /** Visual palette for standalone SVG export (can use CSS custom properties or concrete theme values). */
 export interface DiagramSvgExportTheme {
     Background: string;
@@ -42,6 +63,8 @@ export interface DiagramSvgExportOptions {
     DefaultRouting?: DiagramEdgeRouting;
     /** Optional effective flow direction overriding `doc.Direction`. */
     DefaultDirection?: DiagramLayoutDirection;
+    /** When true, masks all live data cards as "Restricted card" for detached export. */
+    MaskLiveCards?: boolean;
 }
 
 const DEFAULT_SVG_TOKEN_THEME: DiagramSvgExportTheme = {
@@ -142,14 +165,38 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
         `<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${escapeXml(theme.Background)}" />`,
     ];
 
+    const maskLive = options?.MaskLiveCards ?? false;
     const items = [
-        ...doc.Groups.map(item => ({ item, rank: 0, render: () => renderSvgGroup(item, theme) })),
-        ...doc.Edges.map(item => ({ item, rank: 1, render: () => {
-            const route = routes.Get(item.ID);
-            return route ? renderSvgEdge(item, route, theme) : '';
-        } })),
-        ...doc.Nodes.map(item => ({ item, rank: 2, render: () => renderSvgNode(item, theme) })),
-        ...notes.map(item => ({ item, rank: 3, render: () => renderSvgNode(item, theme, true) })),
+        ...doc.Groups.map(item => ({
+            item,
+            rank: 0,
+            render: () => {
+                const safeGroup = maskLive && item.Binding ? { ...item, Label: RESTRICTED_CARD_PLACEHOLDER_LABEL, Subtitle: undefined } : item;
+                return renderSvgGroup(safeGroup, theme);
+            },
+        })),
+        ...doc.Edges.filter(item => !item.Hidden).map(item => ({
+            item,
+            rank: 1,
+            render: () => {
+                const route = routes.Get(item.ID);
+                return route ? renderSvgEdge(item, route, theme) : '';
+            },
+        })),
+        ...doc.Nodes.filter(item => !item.BoundRecordHandle).map(item => ({
+            item,
+            rank: 2,
+            render: () => renderSvgNode(item, theme, false, maskLive),
+        })),
+        ...notes.map(item => ({
+            item,
+            rank: 3,
+            render: () => {
+                const origAnn = (doc.Annotations ?? []).find(a => DiagramIdsEqual(a.ID, item.ID));
+                const safeNote = maskLive && origAnn?.Card ? { ...item, Label: RESTRICTED_CARD_PLACEHOLDER_LABEL } : item;
+                return renderSvgNode(safeNote, theme, true, maskLive);
+            },
+        })),
     ];
     // Equal-z paint order is group, edge, node, annotation. IDs only order peers.
     items.sort(DiagramPaintComparator(doc.Layers!));
@@ -169,6 +216,9 @@ function buildSvgDefs(theme: DiagramSvgExportTheme): string {
         `<marker id="mj-exp-circle" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><circle cx="5" cy="5" r="3.5" fill="${stroke}"/></marker>`,
         ...Object.entries(markerPaths).map(([kind, path]) =>
             `<marker id="mj-exp-${kind}" viewBox="0 0 16 10" refX="16" refY="5" markerWidth="12" markerHeight="8" orient="auto-start-reverse"><path d="${path}" stroke="${stroke}" fill="${kind === 'triangle' ? stroke : 'none'}"/></marker>`),
+        `<marker id="mj-exp-zero-one" viewBox="0 0 18 12" refX="16" refY="6" markerWidth="14" markerHeight="10" orient="auto-start-reverse"><circle cx="5" cy="6" r="3" fill="${escapeXml(theme.Background)}" stroke="${stroke}" stroke-width="1.5"/><path d="M 12 1 L 12 11" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round"/></marker>`,
+        `<marker id="mj-exp-one-many" viewBox="0 0 16 12" refX="14" refY="6" markerWidth="14" markerHeight="10" orient="auto-start-reverse"><path d="M 4 1 L 4 11 M 6 6 L 14 1 M 6 6 L 14 6 M 6 6 L 14 11" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round"/></marker>`,
+        `<marker id="mj-exp-zero-many" viewBox="0 0 18 12" refX="16" refY="6" markerWidth="15" markerHeight="10" orient="auto-start-reverse"><circle cx="4" cy="6" r="2.8" fill="${escapeXml(theme.Background)}" stroke="${stroke}" stroke-width="1.5"/><path d="M 8 6 L 16 1 M 8 6 L 16 6 M 8 6 L 16 11" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round"/></marker>`,
         '</defs>',
     ].join('');
 }
@@ -217,7 +267,7 @@ function renderSvgEdge(edge: DiagramEdge, route: DiagramRouteResult, theme: Diag
     return elements.join('');
 }
 
-function renderSvgNode(node: DiagramNode, theme: DiagramSvgExportTheme, annotation = false): string {
+function renderSvgNode(node: DiagramNode, theme: DiagramSvgExportTheme, annotation = false, maskLive = false): string {
     const { X, Y } = node.Position;
     const { Width, Height } = node.Size;
     const cx = X + Width / 2;
@@ -225,18 +275,55 @@ function renderSvgNode(node: DiagramNode, theme: DiagramSvgExportTheme, annotati
     const accent = escapeXml(node.AccentColor ?? theme.Accent);
     const fill = escapeXml(theme.Surface);
     const border = escapeXml(theme.BorderStrong);
-    const shapeMarkup = annotation && node.Kind === 'custom' ? '' : buildSvgStencilShape(node.Kind, X, Y, Width, Height, fill, border, accent);
+    const masked = maskLive && Boolean(node.Card);
+    const labelText = masked ? RESTRICTED_CARD_PLACEHOLDER_LABEL : node.Label;
+    const subtitleText = masked ? undefined : node.Subtitle;
 
-    const subtitleY = node.Subtitle ? cy - 4 : cy + 4;
+    if (!annotation && !masked && node.Kind === 'table' && node.ErdBinding) {
+        return renderSvgErdTableNode(node, theme, accent, fill, border);
+    }
+
+    const shapeMarkup = annotation && node.Kind === 'custom' ? '' : buildSvgStencilShape(node.Kind, X, Y, Width, Height, fill, border, accent);
+    const subtitleY = subtitleText ? cy - 4 : cy + 4;
     const textParts: string[] = [
-        `<text x="${cx}" y="${subtitleY}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="${escapeXml(theme.TextPrimary)}">${escapeXml(node.Label)}</text>`,
+        `<text x="${cx}" y="${subtitleY}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="${escapeXml(theme.TextPrimary)}">${escapeXml(labelText)}</text>`,
     ];
-    if (node.Subtitle) {
+    if (subtitleText) {
         textParts.push(
-            `<text x="${cx}" y="${cy + 14}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="${escapeXml(theme.TextSecondary)}">${escapeXml(node.Subtitle)}</text>`,
+            `<text x="${cx}" y="${cy + 14}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="${escapeXml(theme.TextSecondary)}">${escapeXml(subtitleText)}</text>`,
         );
     }
     return `<g data-${annotation ? 'annotation' : 'node'}-id="${escapeXml(node.ID)}">${shapeMarkup}${textParts.join('')}</g>`;
+}
+
+function renderSvgErdTableNode(
+    node: DiagramNode,
+    theme: DiagramSvgExportTheme,
+    accent: string,
+    fill: string,
+    border: string,
+): string {
+    const { X, Y } = node.Position;
+    const { Width, Height } = node.Size;
+    const fields = node.Collapsed || !node.ErdBinding ? [] : ResolveVisibleErdFields(node.ErdBinding);
+    const parts: string[] = [
+        `<g data-node-id="${escapeXml(node.ID)}" data-erd-entity="${escapeXml(node.ErdBinding?.EntityName ?? node.Label)}">`,
+        `<rect x="${X}" y="${Y}" width="${Width}" height="${Height}" rx="10" fill="${fill}" stroke="${border}" stroke-width="1.4"/>`,
+        `<rect x="${X}" y="${Y}" width="${Width}" height="4" rx="2" fill="${accent}"/>`,
+        `<text x="${X + 12}" y="${Y + 24}" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="${escapeXml(theme.TextPrimary)}">${escapeXml(node.Label)}</text>`,
+        `<text x="${X + 12}" y="${Y + 42}" font-family="system-ui, sans-serif" font-size="10.5" fill="${escapeXml(theme.TextSecondary)}">${escapeXml(node.ErdBinding?.SchemaName ?? node.Subtitle ?? '')}</text>`,
+        `<line x1="${X}" y1="${Y + DEFAULT_ERD_HEADER_HEIGHT_PX - 4}" x2="${X + Width}" y2="${Y + DEFAULT_ERD_HEADER_HEIGHT_PX - 4}" stroke="${escapeXml(theme.Border)}" stroke-width="1"/>`,
+    ];
+    fields.forEach((f, idx) => {
+        const rowY = Y + DEFAULT_ERD_HEADER_HEIGHT_PX + idx * DEFAULT_ERD_ROW_HEIGHT_PX + 14;
+        const prefix = f.PrimaryKey ? 'PK ' : '';
+        parts.push(
+            `<text x="${X + 12}" y="${rowY}" font-family="system-ui, sans-serif" font-size="11.5" font-weight="${f.PrimaryKey ? '600' : '400'}" fill="${escapeXml(theme.TextPrimary)}">${escapeXml(prefix + f.Name)}</text>`,
+            `<text x="${X + Width - 10}" y="${rowY}" text-anchor="end" font-family="ui-monospace, monospace" font-size="10.5" fill="${escapeXml(theme.TextSecondary)}">${escapeXml(f.Type)}</text>`,
+        );
+    });
+    parts.push('</g>');
+    return parts.join('');
 }
 
 function buildSvgStencilShape(
@@ -332,8 +419,8 @@ function escapeMermaidText(text: string): string {
     return text.replace(/<(?=[!/?a-z])/gi, '&lt;').replace(/"/g, '&quot;').replace(/\r\n?|\n/g, '<br/>').replace(/\|/g, '/');
 }
 
-function formatMermaidNode(id: string, node: DiagramNode): string {
-    const label = escapeMermaidText(node.Label);
+function formatMermaidNode(id: string, node: DiagramNode, maskLive = false): string {
+    const label = escapeMermaidText(maskLive && node.Card ? RESTRICTED_CARD_PLACEHOLDER_LABEL : node.Label);
     switch (node.Kind) {
         case 'decision': return `${id}{"${label}"}`;
         case 'start-end': return `${id}(["${label}"])`;
@@ -349,8 +436,19 @@ function formatMermaidNode(id: string, node: DiagramNode): string {
  * for groups/swimlanes, and labeled edges. Only visible layers on the selected
  * page (defaulting to the first in page order) are shared.
  */
-export function ExportDiagramToMermaid(doc: DiagramDocument, pageID?: string, maxTokens?: number): string {
+export function ExportDiagramToMermaid(
+    doc: DiagramDocument,
+    pageIdOrOptions?: string | { PageID?: string; MaxTokens?: number; MaskLiveCards?: boolean },
+    maxTokensArg?: number,
+): string {
+    const pageID = typeof pageIdOrOptions === 'string' ? pageIdOrOptions : pageIdOrOptions?.PageID;
+    const maxTokens =
+        typeof pageIdOrOptions === 'object' && pageIdOrOptions !== null ? pageIdOrOptions.MaxTokens : maxTokensArg;
+    const maskLive = typeof pageIdOrOptions === 'object' && pageIdOrOptions !== null ? (pageIdOrOptions.MaskLiveCards ?? false) : false;
     doc = visiblePage(NormalizeDiagramDocument(doc, { wire: true, maxTokens }), pageID);
+    if (doc.Preset === 'erd' && doc.Nodes.some((n) => Boolean(n.ErdBinding))) {
+        return ExportErdDiagramToMermaid(doc);
+    }
     const dir = doc.Direction === 'vertical' ? 'TD' : 'LR';
     const lines: string[] = [`flowchart ${dir}`];
     const usedIds = new Set<string>();
@@ -359,16 +457,18 @@ export function ExportDiagramToMermaid(doc: DiagramDocument, pageID?: string, ma
     const ungrouped: string[] = [];
     for (const group of doc.Groups) members.Set(group.ID, []);
     for (const [idx, node] of doc.Nodes.entries()) {
+        if (node.BoundRecordHandle) continue;
         const id = allocateMermaidId(node.ID, 'n', idx, usedIds);
         idMap.Set(node.ID, id);
         const bucket = members.Get(node.GroupID) ?? ungrouped;
-        bucket.push(formatMermaidNode(id, node));
+        bucket.push(formatMermaidNode(id, node, maskLive));
     }
     for (const [idx, group] of doc.Groups.entries()) {
         const id = allocateMermaidId(group.ID, 'g', idx, usedIds);
         const nodes = members.Get(group.ID)!;
         if (!nodes.length) continue;
-        lines.push(`    subgraph ${id}["${escapeMermaidText(group.Label)}"]`);
+        const groupLabel = maskLive && group.Binding ? RESTRICTED_CARD_PLACEHOLDER_LABEL : group.Label;
+        lines.push(`    subgraph ${id}["${escapeMermaidText(groupLabel)}"]`);
         for (const line of nodes) lines.push('        ' + line);
         lines.push('    end');
     }

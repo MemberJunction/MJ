@@ -23,6 +23,19 @@
       SQL
     </button>
     <div class="preview-tabs-spacer"></div>
+    @if (ActiveTab === 'diagram' && ShowSaveAsEditableDiagram && ErdNodes.length > 0) {
+      <button
+        type="button"
+        mjButton
+        variant="primary"
+        size="sm"
+        class="preview-save-editable-btn"
+        (click)="OnSaveAsEditableDiagramClick()"
+        title="Save this schema preview as an independent Editable Diagram in Library">
+        <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+        Save as Editable Diagram
+      </button>
+    }
     <span class="preview-tabs-hint">Updates as you edit</span>
   </div>
 

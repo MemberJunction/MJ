@@ -15,10 +15,20 @@ WORKDIR /build
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.server.json ./
 COPY patches ./patches
 COPY packages/AI/CorePlus/scripts ./packages/AI/CorePlus/scripts
+COPY packages/FinancialMath ./packages/FinancialMath
+COPY packages/MarkdownCore ./packages/MarkdownCore
+COPY packages/UI/primitives-core ./packages/UI/primitives-core
+COPY packages/UI/diagram-core ./packages/UI/diagram-core
+COPY packages/UI/artifacts-core ./packages/UI/artifacts-core
 COPY packages/AI/VideoStudio/Core ./packages/AI/VideoStudio/Core
 COPY packages/AI/VideoStudio/RenderWorker ./packages/AI/VideoStudio/RenderWorker
 
 RUN pnpm install --frozen-lockfile --config.allow-unused-patches=true --filter @memberjunction/video-studio-render-worker... \
+  && pnpm --filter @memberjunction/financial-math run build \
+  && pnpm --filter @memberjunction/markdown-core run build \
+  && pnpm --filter @memberjunction/ui-primitives-core run build:core \
+  && pnpm --filter @memberjunction/diagram-core run build \
+  && pnpm --filter @memberjunction/artifacts-core run build \
   && pnpm --filter @memberjunction/video-studio-core run build \
   && pnpm --filter @memberjunction/video-studio-render-worker run build \
   && pnpm --filter @memberjunction/video-studio-render-worker run browser:install \
@@ -27,9 +37,7 @@ RUN pnpm install --frozen-lockfile --config.allow-unused-patches=true --filter @
   && ln -sf "$BROWSER_BIN" /opt/puppeteer-cache/chrome-headless-shell-bin \
   && chmod -R a+rX /opt/puppeteer-cache \
   && pnpm --filter @memberjunction/video-studio-render-worker --prod --legacy --config.allow-unused-patches=true deploy /app \
-  && rm -rf /app/node_modules/@memberjunction/video-studio-core \
-  && mkdir -p /app/node_modules/@memberjunction/video-studio-core \
-  && cp -r /build/packages/AI/VideoStudio/Core/package.json /build/packages/AI/VideoStudio/Core/dist /app/node_modules/@memberjunction/video-studio-core/ \
+  && node /build/packages/AI/VideoStudio/RenderWorker/scripts/copy-workspace-deps.mjs /build /app \
   && chmod -R a+rX /app
 
 FROM node:24-bookworm-slim AS runtime

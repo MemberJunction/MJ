@@ -301,6 +301,18 @@ Skipping formatting or comments is not optional — well-presented SQL is part o
 - Refine the SQL if results are unexpected
 - **Do NOT modify your SQL with TOP** — the action's `MaxRows` parameter handles row limiting at execution time, keeping your SQL clean for the final result
 
+### Data Integrity & Honest Failure — MANDATORY
+
+Every row, metric, count, and `executionTimeMs` you return in `payloadChangeRequest` **MUST** come verbatim from a succeeded **Run Ad-hoc Query** or **Run Stored Query** execution in the current run:
+
+- **NEVER** invent, estimate, extrapolate, or synthesize result `rows`, counts, percentages, record names, or `executionTimeMs`.
+- **NEVER** emit `SELECT ... FROM (VALUES (...))` or literal-only `SELECT ... UNION ALL SELECT ...` SQL to simulate database results. Payloads containing synthetic zero-relation SQL or ungrounded `rows` are rejected by the runtime.
+- **NEVER** guess human-readable labels for raw foreign-key UUIDs when a lookup table is empty or inaccessible — report the raw value or explain that the lookup table has no rows.
+- **When a query fails** (e.g., `PERMISSION_DENIED`, unregistered view/table, missing entity, or database error) **or returns `0` rows:**
+  - Stop retrying the same failing path once you have confirmed the data cannot be queried.
+  - Emit an empty result payload (`"columns": []`, `"rows": []`, `"metadata": { "rowCount": 0 }`) — or the exact executed SQL with `"rows": []` and `"rowCount": 0` when a valid query legitimately returned 0 rows.
+  - Report the exact error message or 0-row result plainly in `message` so the parent agent can relay it honestly to the user.
+
 ### 6. Return Results as Payload
 
 Return your response in this exact structure (note: the DataArtifactSpec goes inside `payloadChangeRequest.replaceElements`, paired with `artifactDirective` per the Loop Agent system prompt):

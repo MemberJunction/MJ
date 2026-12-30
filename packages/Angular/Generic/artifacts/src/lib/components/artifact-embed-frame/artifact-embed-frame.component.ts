@@ -19,10 +19,16 @@ import {
   RenderProjectedFrozenSceneToSvg,
   ValidateProjectedFrozenDiagramScene,
   WORKFLOW_CANONICAL_PAGE_ID,
+  type EmbedChrome,
+  type PreparedMediaPlayback,
   type ProjectedFrozenDiagramScene,
   type ProtectedDiagramLeafType,
 } from '@memberjunction/artifacts-core';
-import { SanitizeSvgForSandboxedFrame } from '@memberjunction/artifacts-core/dom';
+import {
+  EnsureMediaPlaybackControls,
+  PauseAndDetachMediaElements,
+  SanitizeSvgForSandboxedFrame,
+} from '@memberjunction/artifacts-core/dom';
 import { PivotAggregatorEngine as DisplayPivotAggregator } from '@memberjunction/display-core';
 import { MJChartController, MJPivotController } from '@memberjunction/display-core/dom';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -314,6 +320,36 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
 
   @Input() public ShowSnapshotBar = true;
+  @Input() public EmbedChrome: EmbedChrome | null = null;
+  @Input() public DefaultEmbedChrome: EmbedChrome = 'full';
+  @Input() public PreparedMedia: PreparedMediaPlayback | null = null;
+  @Output() public EmbedChromeChanged = new EventEmitter<EmbedChrome>();
+
+  public get EffectiveEmbedChrome(): EmbedChrome {
+    return this.EmbedChrome ?? this.Spec?.EmbedChrome ?? (this.IsSlideSlot ? 'content-only' : this.DefaultEmbedChrome);
+  }
+
+  /** A prepared source is ephemeral and can never turn a data block into a media block. */
+  public get PresentationMedia(): PreparedMediaPlayback | null {
+    const media = this.PreparedMedia;
+    if (!this.PresentationMode || !this.IsArtifactSource || !media || !UUIDsEqual(this.Spec?.TargetId, media.ArtifactID) ||
+        (this.Spec?.VersionId && !UUIDsEqual(this.Spec.VersionId, media.ArtifactVersionID)) ||
+        this.SnapshotProjectionError || (this.FrozenSnapshot && this.SnapshotVerified !== true)) return null;
+    return media;
+  }
+
+  public readonly EnsureControls = EnsureMediaPlaybackControls;
+  private player?: HTMLMediaElement;
+  @ViewChild('preparedPlayer')
+  private set preparedPlayer(value: ElementRef<HTMLMediaElement> | undefined) {
+    if (this.player && this.player !== value?.nativeElement) PauseAndDetachMediaElements(this.player);
+    this.player = value?.nativeElement;
+  }
+
+  public OnPlaybackError(): void {
+    this.ErrorMessage = 'Media unavailable or access denied.';
+  }
+
   public EmbeddedViewTypeConfigs: NormalizedViewTypeConfigEntry[] | null = null;
 
   public IsLoading = false;
@@ -589,6 +625,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
 
   ngOnDestroy(): void {
+    if (this.player) PauseAndDetachMediaElements(this.player);
     this.frozenWidget?.Destroy();
     this.destroyed = true;
     this.loadGeneration++;
@@ -741,6 +778,13 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const artType = (this.ResolvedArtifactTypeName || this._artifactTypeName || '').toLowerCase();
     if (artType === 'diagram') return 'fa-solid fa-shapes';
     if (artType === 'workflow') return 'fa-solid fa-diagram-project';
+    if (artType === 'image production') return 'fa-solid fa-wand-magic-sparkles';
+    if (artType === 'video production') return 'fa-solid fa-clapperboard';
+    if (artType === 'audio production') return 'fa-solid fa-microphone-lines';
+    if (artType === 'media') return 'fa-solid fa-photo-film';
+    if (artType === 'image') return 'fa-solid fa-image';
+    if (artType === 'video') return 'fa-solid fa-video';
+    if (artType === 'audio') return 'fa-solid fa-volume-high';
     if (artType.includes('sheet') || artType.includes('excel')) return 'fa-solid fa-file-excel';
     if (artType.includes('slide') || artType.includes('present')) return 'fa-solid fa-display';
     if (artType.includes('whiteboard')) return 'fa-solid fa-chalkboard';

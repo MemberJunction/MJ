@@ -158,7 +158,7 @@ Every built-in connector ships with **`IsEnabledForOrg: false`** until an admini
 
 | Name (`Code`) | Category | `AuthFlow` | Multiple Per User | Shipped Deterministic ID | Primary Integrations |
 |---|---|---|---|---|---|
-| **Microsoft 365** (`microsoft365`) | `Productivity` | `OAuth2 PKCE` | `false` | `48AB30EF-A276-4296-A6CB-2FDE7DADFA85` | Outlook Mail, Outlook Calendar, Teams Meetings, Teams Transcripts, Teams Channels Work Surface |
+| **Microsoft 365** (`microsoft365`) | `Productivity` | `OAuth2 PKCE` | `false` | `48AB30EF-A276-4296-A6CB-2FDE7DADFA85` | Outlook Mail, Outlook Calendar, OneDrive/SharePoint Inline Previews (`Files.Read.All`), Teams Chats/Meetings/Transcripts, Teams Channels Work Surface |
 | **Google** (`google`) | `Productivity` | `OAuth2 PKCE` | `false` | `152F51CD-B915-4F9A-8294-38B677A2BCBD` | Gmail (Read & Compose Drafts), Google Calendar, Google Meet Transcripts |
 | **Slack** (`slack`) | `Communication` | `OAuth2 PKCE` | `false` | `5BD74A9F-AE6B-4B41-91C6-CEB34763F983` | Slack Channel Work Surface & Workspace Directory |
 | **Zoom** (`zoom`) | `Meetings` | `OAuth2 PKCE` | `false` | `9AEDAB74-7EAD-4151-9057-54B126A7CE7D` | Zoom Meeting Creation, Cloud Recordings & Transcripts |
@@ -356,6 +356,8 @@ To add an internal or third-party connector (such as Salesforce, Notion, Jira, o
 
 ## Companion Guides
 
+- **[MemberJunction Unified Inbox Guide](UNIFIED_INBOX_GUIDE.md)** — Multi-channel inbox workspace, deterministic Front Door context, Personal Context Graph, pre-filtered semantic search, `BaseInboxMessageAction`, and the unbypassable entity-layer Agent Binding Guard.
+- **[Extensible Inbox Triage & Automation Guide](INBOX_EXTENSIBLE_TRIAGE_GUIDE.md)** — Org safety ceilings, declarative provider actions, compiled `MJ: Inbox Rules`, and Conversational Coach.
 - **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — Executive overview, `My Agents`, inbound channels, Field Suggestions, Work Surfaces, and rollout playbook.
 - **[Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md)** — How meeting providers and transcript sources consume per-user connected accounts before `OrgCredentialID`.
 - **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — SQL Server and PostgreSQL native RLS across `MJ: User Connected Accounts`, `Tokens`, and `Bindings`.

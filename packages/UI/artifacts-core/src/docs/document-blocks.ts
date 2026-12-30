@@ -6,6 +6,7 @@
  * Zero framework, zero DOM, zero MemberJunction runtime dependencies.
  */
 
+import type { EmbeddingInstanceOptions } from '../common/embed-policy.js';
 import { TokenizeDocument } from './document-tokenizer.js';
 import { GetArtifactsGlobalStore } from '../common/global-store.js';
 import { IsValidUuid, NormalizeUuid, UuidsEqual } from '../common/uuid.js';
@@ -236,7 +237,7 @@ export interface FrozenBlockSnapshot {
  * Serializable specification for an embedded MJ block inside a Document (`:::mj-block`),
  * Slide region, or Sheet workbook.
  */
-export interface DocumentBlockSpec {
+export interface DocumentBlockSpec extends EmbeddingInstanceOptions {
     /** Stable unique identifier for this block instance within the host artifact. */
     BlockID: string;
     /** Block type discriminator. */
@@ -314,7 +315,7 @@ export interface DocumentBlockSpec {
     /** Optional pinned `MJ: Artifact Versions` ID (`null`/`undefined` tracks latest version). */
     VersionID?: string | null;
     /** Optional selected/pinned page ID for `Diagram` embeds (or `'flow'` for `Workflow`, §2.7.1). */
-    PageID?: string;
+    PageID?: string | null;
     /** `'Link'` (standalone artifact) or `'Inline'` (delegated child artifact). */
     EmbedMode?: ArtifactEmbedMode;
     /** Optional height in pixels for inline canvas/viewer rendering. */
@@ -451,6 +452,7 @@ export interface DocumentBlockExecutionResult {
     ArtifactName?: string;
     /** Resolved artifact version number when `Kind === 'Artifact'`. */
     ArtifactVersionNumber?: number;
+    ArtifactVersionID?: string;
     /** Whether the current viewer may edit the embedded artifact inline (`Kind === 'Artifact'`). */
     CanEditArtifact?: boolean;
     /** Metadata about the frozen snapshot when `Mode === 'Frozen'`. */

@@ -29,6 +29,7 @@ export class AgentStateService implements OnDestroy {
   private pollScope: ConversationScope | null = null;
   private pollInterval: number = 30000; // Poll every 30 seconds (reduced from 3s to minimize DB load)
   private pollCycleCount = 0;
+  private pollGeneration = 0;
   /** Minimum poll cycles before allowing auto-stop. Prevents premature shutdown
    *  when fire-and-forget ACK returns before the server creates the agent run record. */
   private readonly minimumPollCycles = 3;
@@ -91,6 +92,7 @@ export class AgentStateService implements OnDestroy {
    * Stops polling for active agents
    */
   StopPolling(): void {
+    this.pollGeneration++;
     if (this.pollSubscription) {
       this.pollSubscription.unsubscribe();
       this.pollSubscription = undefined;
@@ -158,6 +160,7 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
+    const generation = ++this.pollGeneration;
     this.pollCycleCount++;
     const timestamp = new Date().toISOString();
     LogStatusEx({message: `[${timestamp}] 🤖 AgentStateService.loadActiveAgents - Polling for active agents (conversation: ${conversationId || 'ALL'}, cycle: ${this.pollCycleCount})`, verboseOnly: true});
@@ -188,6 +191,10 @@ export class AgentStateService implements OnDestroy {
         this.currentUser
       );
 
+      if (generation !== this.pollGeneration) {
+        return;
+      }
+
       if (result.Success) {
         let runs = result.Results || [];
         if (conversationId && runs.length > 0) {
@@ -202,6 +209,9 @@ export class AgentStateService implements OnDestroy {
               this.currentUser,
               candidateDetailIds
             );
+            if (generation !== this.pollGeneration) {
+              return;
+            }
             runs = scopedDetailIds === null
               ? runs.filter(r => !r.ConversationDetailID)
               : runs.filter(r => !r.ConversationDetailID || scopedDetailIds.has(r.ConversationDetailID.trim().toLowerCase()));
@@ -331,7 +341,7 @@ export class AgentStateService implements OnDestroy {
         return false;
       }
 
-      await this.Refresh();
+      await this.Refresh(this.pollConversationId, this.pollScope);
       return true;
     } catch (error) {
       console.error('Failed to cancel agent:', error);

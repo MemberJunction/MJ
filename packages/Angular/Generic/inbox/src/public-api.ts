@@ -10,5 +10,6 @@ export {
   MJInboxComposeModalComponent,
   MJInboxAttachModalComponent,
   MJInboxChannelRegistryModalComponent,
+  MJInboxAttachmentPreviewModalComponent,
   MJInboxRulesModalComponent,
 } from './lib/mj-inbox-widgets.components';

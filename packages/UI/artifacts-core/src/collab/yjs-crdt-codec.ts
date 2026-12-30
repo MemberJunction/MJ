@@ -8,6 +8,10 @@
  */
 
 import * as Y from 'yjs';
+import {
+  HasStructuredDiagram,
+  ReconstructDiagramJsonFromCrdt as ReconstructErdLiveDiagramJsonFromCrdt,
+} from '../diagram/diagram-crdt-codec.js';
 import { SlideIdentityErrors } from '../slides/slide-json-input.js';
 import { NormalizeUuid } from '../common/uuid.js';
 import * as syncProtocol from 'y-protocols/sync';
@@ -35,6 +39,11 @@ import {
   PopulateDiagramCrdt,
   ReconstructDiagramJsonFromCrdt,
 } from './diagram-crdt-codec.js';
+import {
+  HasStructuredMediaProject,
+  SerializeMediaProjectFromYDoc,
+  WriteMediaProjectToYDoc,
+} from './media-yjs-codec.js';
 import type {
   CollaborationMergeConflictEvent,
   CollaborationRoomKind,
@@ -42,6 +51,8 @@ import type {
   CollaboratorDiagramPreview,
   CollaboratorPresence,
 } from './collab-types.js';
+
+export * from './media-yjs-codec.js';
 
 /** Yjs binary sync protocol frame discriminator (`y-protocols/sync`). */
 export const COLLAB_MSG_SYNC = 0; // Wire protocol message tag for Yjs sync frames
@@ -159,12 +170,14 @@ export function EncodeControlSaveVersionFrame(thumbnailDataUrl?: string | null):
   return encoding.toUint8Array(encoder);
 }
 
-/** Returns `true` when `doc` carries text, workflow, diagram, slide-deck, or spreadsheet CRDT content. */
+/** Returns `true` when `doc` carries text, workflow, diagram, media, slide-deck, or spreadsheet CRDT content. */
 export function HasYDocStructuredContent(doc: Y.Doc): boolean {
   return (
     HasDiagramCrdtContent(doc) ||
     doc.getText('content').length > 0 ||
     doc.getMap('workflowDraft').size > 0 ||
+    HasStructuredDiagram(doc) ||
+    HasStructuredMediaProject(doc) ||
     HasStructuredSlideDeck(doc) ||
     doc.getArray<string>('slideOrder').length > 0 ||
     doc.getMap<string>('worksheetsById').size > 0
@@ -280,6 +293,9 @@ export function DeriveActiveBlockIdFromAgentLocation(
   }
   if (loc.Domain === 'document') {
     return loc.BlockID || loc.SectionHeading || undefined;
+  }
+  if (loc.Domain === 'media') {
+    return loc.VariantID || loc.IterationID || loc.LineID || loc.BeatID || undefined;
   }
   return loc.ElementID || loc.BlockID || undefined;
 }
@@ -1128,7 +1144,7 @@ export function UpdateWorkbookMetadataInYDoc(
   }, 'local');
 }
 
-/** Reads the current effective document string from `doc` (reconstructing Diagram/Slides/Sheets CRDTs when present). */
+/** Reads the current effective document string from `doc` (reconstructing Diagram/Media/Slides/Sheets CRDTs when present). */
 export function ReadEffectiveContentFromYDoc(
   doc: Y.Doc,
   seededInDoc: boolean,
@@ -1141,6 +1157,14 @@ export function ReadEffectiveContentFromYDoc(
       return reconstructedDiagram;
     }
   }
+  if (HasStructuredDiagram(doc)) {
+    const reconstructedErdLiveDiagram = ReconstructErdLiveDiagramJsonFromCrdt(doc);
+    if (reconstructedErdLiveDiagram) {
+      return reconstructedErdLiveDiagram;
+    }
+  }
+  const media = SerializeMediaProjectFromYDoc(doc);
+  if (media) return media;
   const deck = ReconstructSlideDeckJsonFromCrdt(doc);
   if (deck) return deck;
   const worksheetsById = doc.getMap<string>('worksheetsById');
@@ -1197,6 +1221,9 @@ export function HydrateYDocFromRoomResetPayload(
       PopulateDiagramCrdt(doc, payload, { Origin: 'remote' });
     } else {
       doc.transact(() => {
+        if (WriteMediaProjectToYDoc(doc, payload, { Transact: false })) {
+          return;
+        }
         PopulateSlideDeckCrdt(doc, payload);
         doc.getText('content').insert(0, payload);
         PopulateSpreadsheetCrdt(doc, payload);

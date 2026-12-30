@@ -12,14 +12,14 @@ A major branch split into two domains:
 
 | Area | Documentation | Scope |
 |---|---|---|
-| **Canon & Semantic Graph** | [Canon & Semantic Graph Guide](./docs/canon-and-semantic-graph.md) | All 12 Canon & graph actions, the 2 document outline actions and the `Document Structure` graph, graph scoping rules (D52), gap alerts, dreaming/refiner/scorecard/trigger services |
+| **Canon & Semantic Graph** | [Canon & Semantic Graph Guide](./docs/canon-and-semantic-graph.md) | All 19 Canon, graph & Agent Learning Cycle Workflow actions, the 2 document outline actions and the `Document Structure` graph, graph scoping rules (D52), gap alerts, dreaming/refiner/scorecard/trigger services |
 | **Querying & Data Transforms** | [Querying & Data Transforms Guide](./docs/querying-and-transforms.md) | Schema exploration, `Run Stored Query`, `Run Ad-hoc Query` (`adhoc-sql-gate`), `Search Entity`, `Run Record Process`, CSV/XML/JSON/Aggregate/DataMapper (`mapping-template-guard`) |
 
 ---
 
 ## Action Catalog
 
-### Canon & Semantic Graph (12 actions)
+### Canon & Semantic Graph (19 actions)
 
 | Action Name | Class Name | Purpose |
 |---|---|---|
@@ -29,12 +29,19 @@ A major branch split into two domains:
 | `Propose Canon Retrospectives` | `ProposeCanonRetrospectivesAction` | Propose Canon knowledge updates from retrospective analysis |
 | `Review Canon Proposals` | `ReviewCanonProposalsAction` | Run independent Canon Proposal AI Reviewer over open `Awaiting Approval` proposals |
 | `Evaluate Canon Metric Triggers` | `EvaluateCanonMetricTriggersAction` | Evaluate metric threshold triggers and dispatch configured actions (`canon-metric-trigger.service.ts`) |
-| `Run Canon Dreaming Cycle` | `RunCanonDreamingCycleAction` | Execute autonomous Canon dreaming cycle with cost/config safety checks |
+| `Run Canon Dreaming Cycle` | `RunCanonDreamingCycleAction` | Execute autonomous Canon dreaming cycle with smart-ON `$0` guards, cost/config safety checks, and allowlisted `LogValue: false` `ResultJSON` |
 | `Run Canon Harness Refiner` | `RunCanonHarnessRefinerAction` | Run Canon harness refinement pass with cost/config guards |
 | `Run Canon Scorecard` | `RunCanonScorecardAction` | Compute Canon coverage & quality scorecard (`canon-scorecard.service.ts`) |
 | `Run Canon Workflow Health` | `RunCanonWorkflowHealthAction` | Assess Canon workflow health metrics (`canon-workflow-health.service.ts`) |
 | `Import Canon Taxonomy` | `ImportCanonTaxonomyAction` | Import taxonomy definitions into a Canon graph with format & payload-size validation |
 | `Export Canon Bundle` | `ExportCanonBundleAction` | Export a governed Canon graph bundle |
+| `Run Agent Learning Cycle` | `RunAgentLearningCycleAction` | Top-level orchestrator resolving `AgentLearning.CycleWorkflow` (default `'Agent Learning: Canon Cycle Workflow'`) and executing the 6-step Flow via `DefaultCanonLearningCycleWorkflowRunner` |
+| `Agent Learning: Sync Agent Memory` | `AgentLearningSyncMemoryAction` | Step 0 of the learning workflow: Owner/System-User idempotent `MemoryManagerAgent` sync with in-process coalescing, bounded in-flight wait, and cooldown |
+| `Agent Learning: Run Dreaming Stage` | `AgentLearningRunDreamingStageAction` | Step 1 of the learning workflow: fair least-recently-dreamed agent discovery, smart-ON `$0` guards, shared USD budget cap, and D33 separation |
+| `Agent Learning: Verify and Review Proposals` | `AgentLearningVerifyAndReviewProposalsAction` | Step 2 of the learning workflow: Canon-graph-scoped AI review, atomic pre-reset replay validation, D34 replay, and governed auto-promotion |
+| `Agent Learning: Process Provisional Expiry` | `AgentLearningProcessProvisionalExpiryAction` | Step 3 of the learning workflow: deterministic `$0` D28 expired Provisional ratification sweep |
+| `Agent Learning: Finalize Learning Cycle` | `AgentLearningFinalizeCycleAction` | Step 4 of the learning workflow: privacy-safe stage aggregation (`LogValue: false` on `CycleSummary`) and steward review routing |
+| `Agent Learning: Notify Steward Queue` | `AgentLearningNotifyStewardQueueAction` | Step 5 of the learning workflow: conditional non-fatal extensible steward notification hook with output sanitization |
 
 ### Document Outlines (2 actions)
 

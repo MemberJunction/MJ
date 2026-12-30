@@ -5,6 +5,7 @@ import { ActionParam } from '@memberjunction/actions-base';
 import { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { DelegatedRunArtifact } from './realtime-tool-broker';
+import { ResolveArtifactWorkspaceDefaultDriverClass } from './artifact-workspace-channel-server';
 
 /**
  * Normalized action names whose successful execution can create or mutate a visible governed artifact
@@ -32,7 +33,11 @@ function resolveDriverClass(typeName?: string, explicitDriverClass?: string): st
     if (fromMetadata) {
         return fromMetadata;
     }
-    return IsProtectedDiagramLeafType(typeName) ? (ResolveLeafFallbackDriverClass(typeName) ?? undefined) : undefined;
+    if (IsProtectedDiagramLeafType(typeName)) {
+        const leafFallback = ResolveLeafFallbackDriverClass(typeName);
+        if (leafFallback) return leafFallback;
+    }
+    return ResolveArtifactWorkspaceDefaultDriverClass(typeName) ?? undefined;
 }
 
 /**

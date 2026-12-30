@@ -6,6 +6,8 @@
  */
 
 export * from './common/uuid.js';
+export * from './common/embed-policy.js';
+export * from './media/prepared-media-playback.js';
 export * from './common/chart-number.js';
 export * from './common/global-store.js';
 export * from './diff/line-diff.js';
@@ -63,6 +65,34 @@ export * from './diff/artifact-version-diff.engine.js';
 export * from './export/document-export.util.js';
 export * from './export/slide-deck-export.util.js';
 export * from './export/slide-export-preparation.js';
-export { SlideBlockOccurrenceKey, MapSlideRegionBlocks, IndexSlideBlockOccurrences, GetSlideRegionBlocks, SlideBlockResult } from './slides/slide-block-occurrences.js';
+export { SlideBlockOccurrenceKey, ResolveSlideBlockOptions, MapSlideRegionBlocks, IndexSlideBlockOccurrences, GetSlideRegionBlocks, SlideBlockResult } from './slides/slide-block-occurrences.js';
 export * from './slides/slide-overflow.js';
 export * from './slides/slide-json-input.js';
+export * from './media/media-order-key.js';
+export * from './media/media-project-spec.js';
+export * from './media/media-timeline.js';
+export * from './media/media-validator.js';
+export * from './media/media-anchors.js';
+export * from './media/brand-kit-policy.js';
+export * from './media/tts-catalog.js';
+export {
+  DIAGRAM_HANDLE_PINS_MAP,
+  DIAGRAM_HANDLE_BADGES_MAP,
+  HasStructuredDiagram,
+  PopulateDiagramCrdt as PopulateErdLiveDiagramCrdt,
+  ReadDiagramFromCrdt as ReadErdLiveDiagramFromCrdt,
+  ReconstructDiagramJsonFromCrdt as ReconstructErdLiveDiagramJsonFromCrdt,
+  ValidateDiagramCrdt as ValidateErdLiveDiagramCrdt,
+  ApplyDiagramOperationsToCrdt as ApplyErdLiveDiagramOperationsToCrdt,
+  ComputeDiagramContentChanges as ComputeErdLiveDiagramContentChanges,
+} from './diagram/diagram-crdt-codec.js';
+export {
+  MAX_FROZEN_DIAGRAM_CHARS,
+  MAX_FROZEN_DIAGRAM_UTF8_BYTES,
+  FROZEN_DIAGRAM_RESTRICTED_CARD_LABEL,
+  type FrozenDiagramIdentity,
+  type FrozenDiagramScenePayload,
+  ProjectDiagramForFreeze as ProjectDiagramSceneForFreeze,
+  ValidateFrozenDiagramScenePayload,
+  ProjectDiagramJsonForFreeze,
+} from './diagram/diagram-freeze-projection.js';

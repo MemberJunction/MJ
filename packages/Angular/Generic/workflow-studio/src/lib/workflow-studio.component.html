@@ -24,7 +24,11 @@
       <header class="ws-header">
         <div class="ws-row">
           <input class="ws-title" aria-label="Workflow name" [value]="draft.Agent.Name" [readOnly]="!CanWrite" (change)="Rename($event.target.value)" />
-          <span class="ws-chip" [class.ws-good]="!Dirty && Version?.Published">{{ Dirty ? 'Unsaved' : Version?.Published ? 'Published' : 'Draft' }} @if (Version) { v{{ Version.Number }} }</span>
+          @if (ReadOnly) {
+            <span class="ws-chip">Read-only</span>
+          } @else {
+            <span class="ws-chip" [class.ws-good]="!Dirty && Version?.Published">{{ Dirty ? 'Unsaved' : Version?.Published ? 'Published' : 'Draft' }} @if (Version) { v{{ Version.Number }} }</span>
+          }
           @for (trigger of Values(draft.TriggersByID); track $index) {
             <span class="ws-chip"><i class="fa-solid fa-bolt"></i> {{ TriggerLabel(trigger) }}</span>
           } @empty { <span class="ws-chip">On Demand</span> }
@@ -47,8 +51,8 @@
             <button mjButton variant="secondary" size="sm" title="Test Run" [disabled]="!CanWrite" (click)="Preview()"><i class="fa-solid fa-flask"></i> Preview</button>
             <button mjButton variant="flat" size="sm" [disabled]="!CanWrite" (click)="Preview({StepThrough:true,ThroughStep:1})">Step through</button>
             @if (StepID) { <button mjButton variant="flat" size="sm" [disabled]="!CanWrite" (click)="Preview({TestStepID:StepID})">Test this step</button> }
-            @if (CanRun) {
-              <button mjButton variant="outline" size="sm" [disabled]="!!Busy" title="Run the published version" (click)="RunLiveRequested.emit(Version!.AgentID!)">Run live</button>
+            @if (CanRun && RunTargetAgentID) {
+              <button mjButton variant="outline" size="sm" [disabled]="!!Busy" title="Run the published version" (click)="RunLiveRequested.emit(RunTargetAgentID)">Run live</button>
             }
             @if (ShowAgentManagerToggle) {
               <button mjButton variant="flat" size="sm" [disabled]="!CanWrite" [attr.aria-expanded]="AgentManagerOpen" (click)="Ask()"><i class="fa-solid fa-wand-magic-sparkles"></i> Ask Agent Manager</button>
@@ -95,6 +99,24 @@
             <button mjButton variant="icon" aria-label="Refresh draft" [disabled]="!!Busy" (click)="Refresh()"><i class="fa-solid fa-rotate"></i></button>
             <button mjButton variant="outline" size="sm" [disabled]="!Dirty || !CanWrite" (click)="Save()">Save draft</button>
             <button mjButton variant="primary" size="sm" [disabled]="!CanWrite" (click)="Prepare()">Publish</button>
+          </div>
+        } @else if (CanPreview || CanCloneReadOnly || CanRun || ReadOnlyReason) {
+          <div class="ws-row">
+            @if (CanPreview) {
+              <button mjButton variant="secondary" size="sm" title="Safe Preview (read-only)" [disabled]="!CanPreview" (click)="Preview()"><i class="fa-solid fa-flask"></i> Preview</button>
+              <button mjButton variant="flat" size="sm" [disabled]="!CanPreview" (click)="Preview({StepThrough:true,ThroughStep:1})">Step through</button>
+              @if (StepID) { <button mjButton variant="flat" size="sm" [disabled]="!CanPreview" (click)="Preview({TestStepID:StepID})">Test this step</button> }
+            }
+            @if (CanRun && RunTargetAgentID) {
+              <button mjButton variant="outline" size="sm" [disabled]="!!Busy" title="Run the published version" (click)="RunLiveRequested.emit(RunTargetAgentID)">Run live</button>
+            }
+            @if (ReadOnlyReason) {
+              <span class="ws-notice" role="status"><i class="fa-solid fa-lock" aria-hidden="true"></i> {{ ReadOnlyReason }}</span>
+            }
+            <span class="ws-spacer"></span>
+            @if (CanCloneReadOnly) {
+              <button mjButton variant="primary" size="sm" [disabled]="!!Busy" (click)="CloneToEdit()"><i class="fa-solid fa-clone" aria-hidden="true"></i> Clone to Edit</button>
+            }
           </div>
         }
         @if (HasEventTrigger || (TriggerEditor && !ReadOnly)) {
@@ -220,14 +242,16 @@
                     @if (PreviewResult; as result) {
                       @if (result.Status === 'NeedsAIConsent') {
                         <section class="ws-consent">
-                          @if (result.EstimatedCostUSD == null) {
+                          @if (ReadOnly) {
+                            <p>AI steps require sample fixtures in read-only preview mode.</p>
+                          } @else if (result.EstimatedCostUSD == null) {
                             <p>Unknown price — cannot auto-estimate. Use sample fixtures to continue.</p>
                           } @else {
                             <p>{{ result.UnpinnedAIStepIDs.length }} AI steps have no sample. Estimated cost ${{ result.EstimatedCostUSD.toFixed(4) }} using a conservative token count and the maximum output.</p>
                             @if (result.BudgetCeilingUSD != null) { <p>Server limit per preview ${{ result.BudgetCeilingUSD }}.</p> }
                           }
                           <div class="ws-row">
-                            @if (result.EstimatedCostUSD != null) {
+                            @if (!ReadOnly && result.EstimatedCostUSD != null) {
                               <label>Budget (USD) <input type="number" min="0" [attr.max]="result.BudgetCeilingUSD" step="0.01" [(ngModel)]="Budget" /></label>
                               <button mjButton variant="primary" size="sm" [disabled]="!(Budget > 0) || (result.BudgetCeilingUSD != null && Budget > result.BudgetCeilingUSD)" (click)="Consent()">Run with AI Budget</button>
                             }

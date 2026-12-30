@@ -374,5 +374,117 @@
       "lastModified": "2026-12-17T18:26:50.134Z",
       "checksum": "00cd88020e6d5ea8e86aa6cbde1227a36e5a335096d363dbe256592e1714bf2b"
     }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "SimilarIssue",
+      "Description": "Connects a source thread, meeting, or personal context node outbound to a similar support case, complaint, incident, or operational issue visible to the caller.",
+      "IsDirected": true,
+      "InverseName": "SimilarIssueOf",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "F63DC894-5398-405A-8FEA-B7FD185A49B6"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "ReferencedDocument",
+      "Description": "Connects a source record or personal context node outbound to a related MJ Artifact, tracked MJ File, or referenced knowledge document.",
+      "IsDirected": true,
+      "InverseName": "DocumentReferencedBy",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "1DDBD991-D051-45A2-956B-5ADE5376D9A3"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "GoverningPolicy",
+      "Description": "Connects a source record, thread, meeting, or personal context node outbound to a Governed Canon policy, SOP, or shared graph concept that governs how it should be handled.",
+      "IsDirected": true,
+      "InverseName": "PolicyGoverns",
+      "DefaultWeight": 0.95,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "95D27CA6-8EF3-49C9-95DB-BA2C39F61E72"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "PriorCommitment",
+      "Description": "Connects a source record or personal context node outbound to a prior commitment, promise, follow-up, or action item captured across Inbox, Notetaker, or personal memory.",
+      "IsDirected": true,
+      "InverseName": "CommitmentFrom",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "D7874A2E-7A23-4D9D-B522-EB535547A7D3"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "ExternalDocument",
+      "Description": "Connects a source record or user-scoped graph node outbound to an external cloud storage pointer concept (SharePoint, Google Drive, Box, Dropbox) live-checked via StorageAccessEvaluator.",
+      "IsDirected": true,
+      "InverseName": "ExternalDocumentOf",
+      "DefaultWeight": 0.85,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "967A805A-A751-4CF9-8D80-4B78D7D69D84"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "SameCustomer",
+      "Description": "Connects a source thread, meeting, or record outbound to another record, account, order, or issue associated with the same customer or organization.",
+      "IsDirected": true,
+      "InverseName": "CustomerMatchedBy",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "A15EFB51-4DBE-42A0-B09F-1140DE7B2C23"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "CandidateRelated",
+      "Description": "Directed federation candidate edge materialized when a user dismisses (Status=Rejected) or defers a related-context suggestion inside a user-scoped graph.",
+      "IsDirected": true,
+      "InverseName": "CandidateRelatedOf",
+      "DefaultWeight": 0.55,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "AD5B7EDD-44FF-4C95-B73B-FBA96995EF99"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "ConfirmedRelated",
+      "Description": "Directed user-confirmed general association from a source context node outbound to a verified target record, document, or shared graph concept.",
+      "IsDirected": true,
+      "InverseName": "ConfirmedRelatedOf",
+      "DefaultWeight": 1,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "1D320EB9-58C9-449D-B0D1-61797FE44C05"
+    }
   }
 ]

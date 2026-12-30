@@ -6,6 +6,7 @@ import {
     CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS,
     FORM_SUBMIT_ACK_TIMEOUT_MS,
     GenerateCspNonce,
+    type IPageSpec,
     IsValidCspNonce,
     ListVariantKeys,
     NormalizeCspOrigins,
@@ -15,6 +16,7 @@ import {
     RenderIslandMarkup,
     RenderPageDocument,
     SanitizePageSpec,
+    Sha256Base64,
 } from '../index.js';
 import { BuildAllBlocksSpec } from './fixtures.js';
 
@@ -39,7 +41,7 @@ describe('ApplyVariantOverrides', () => {
         expect(ApplyVariantOverrides(spec, 'C').Spec.Blocks.map((b) => b.ID)).toEqual(['c-hero']);
         const control = ApplyVariantOverrides(spec, 'Z');
         expect(control.AppliedVariantKey).toBeNull();
-        expect(control.Spec.Blocks).toHaveLength(12);
+        expect(control.Spec.Blocks).toHaveLength(13);
     });
 });
 
@@ -180,7 +182,7 @@ describe('H4: split-test control arm attribution', () => {
 
 describe('M2: ReplaceBlocks precedence at render time', () => {
     it('applies BlockPropOverrides and HiddenBlockIDs to the replacement tree', () => {
-        const spec = {
+        const spec: IPageSpec = {
             SchemaVersion: 1,
             Blocks: [{ ID: 'hero', Type: 'hero', Props: { Headline: 'Control' } }],
             VariantOverrides: {
@@ -270,5 +272,65 @@ describe('H5: island hydration bootstrapper', () => {
         const html = RenderPageDocument({ Spec: spec, Title: 'T', Nonce: NONCE }).Html;
         expect(html).toContain('data-island-action="/api/forms/submit"');
         expect(html).toContain('data-island-config=');
+    });
+});
+
+describe('hash CSP delivery', () => {
+    const Spec = { SchemaVersion: 1, StructuredData: [{ '@type': 'Event', name: '</script>' }], Blocks: [{
+        ID: 'asset', Type: 'Artifact', Props: { Audience: 'Public', ArtifactID: 'f675e77a-d375-4177-a95a-f26cf55b94a1',
+            VersionID: 'cd664452-cda4-4cfa-bf8c-0f5fad2f6f98' }
+    }] };
+    const input = { Spec, Title: 'Page', CspMode: 'hash' as const };
+    const media = { Kind: 'Video', ContentType: 'video/mp4', Url: '/pages/_media/version/block' } as const;
+    const asset = { Verified: true, Audience: 'Public', Kind: 'Video', Media: media } as const;
+    it('hashes the exact stylesheet bytes and emits deterministic nonce-free HTML', () => {
+        const doc = RenderPageDocument(input);
+        expect(doc).toEqual(RenderPageDocument(input));
+        expect(doc.Html).not.toContain('nonce=');
+        expect(doc.Html).toContain('<style>' + doc.InlineStyleTexts[0] + '</style>');
+        expect(doc.InlineScriptTexts).toEqual([]);
+        expect(doc.ContentSecurityPolicy).toContain("style-src 'sha256-" + Sha256Base64(doc.InlineStyleTexts[0]) + "'");
+        expect(doc.ContentSecurityPolicy).toContain("script-src 'none'");
+        expect(doc.ContentSecurityPolicy).not.toMatch(/unsafe-inline|media-src|nonce-/);
+    });
+
+    it.each(['hash', 'nonce'] as const)('adds media-src only for visible media in %s mode', CspMode => {
+        const doc = RenderPageDocument({ ...input, CspMode, ArtifactModels: { asset } });
+        expect(doc.HasMediaArtifactEmbeds).toBe(true);
+        expect(doc.HasSlideArtifactEmbeds).toBe(false);
+        expect(doc.ContentSecurityPolicy).toContain("media-src 'self'");
+        expect(doc.ContentSecurityPolicy).not.toContain('style-src-attr');
+        const hidden = RenderPageDocument({ ...input, ArtifactModels: { asset },
+            Spec: { ...Spec, Blocks: [{ ...Spec.Blocks[0], Hidden: true }] } });
+        expect(hidden.HasArtifactEmbeds).toBe(false);
+        expect(hidden.ContentSecurityPolicy).not.toContain('media-src');
+    });
+
+    it('permits style attributes only for rendered slide geometry', () => {
+        const doc = RenderPageDocument({ ...input, ArtifactModels: {
+            asset: { Verified: true, Audience: 'Public', Kind: 'Slides', Slides: [{ Items: [
+                { Kind: 'Media', Media: media, X: 0, Y: 0, Width: 100, Height: 100 }
+            ] }] }
+        } });
+        expect(doc.HasSlideArtifactEmbeds).toBe(true);
+        expect(doc.ContentSecurityPolicy).toContain("style-src-attr 'unsafe-inline'");
+        expect(doc.ContentSecurityPolicy).toContain("media-src 'self'");
+        expect(doc.ContentSecurityPolicy).toContain("script-src 'none'");
+    });
+
+    it('only switches to the nonce profile when the beacon can actually run', () => {
+        const Beacon = { Enabled: true, Consented: false, Endpoint: '/beacon', PageID: 'page' };
+        expect(RenderPageDocument({ ...input, Beacon }).CspMode).toBe('hash');
+        const active = RenderPageDocument({ ...input, Beacon: { ...Beacon, Consented: true } });
+        expect(active.CspMode).toBe('nonce');
+        expect(active.Html).toContain('nonce="' + active.Nonce + '"');
+    });
+
+    it('falls back to nonce protection for dynamic islands', () => {
+        const doc = RenderPageDocument({ ...input, Spec: BuildAllBlocksSpec() });
+        expect(doc.CspMode).toBe('nonce');
+        expect(IsValidCspNonce(doc.Nonce)).toBe(true);
+        expect(doc.InlineScriptTexts).toEqual([PAGE_ISLAND_BOOTSTRAP_SCRIPT]);
+        expect(doc.ContentSecurityPolicy).toContain("'nonce-" + doc.Nonce + "'");
     });
 });

@@ -1,5 +1,6 @@
 export { MountDiagramStudioCanvas, type DiagramStudioOptions } from './lib/studio-contract.js';
 export { DiagramInspectorComponent } from './lib/diagram-inspector.component.js';
+export * from './lib/diagram-studio.events.js';
 export {
     DiagramStudioComponent,
     type DiagramStudioBreakpoint,

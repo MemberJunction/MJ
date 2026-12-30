@@ -1,4 +1,4 @@
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
   MJArtifactTypeEntity,
   MJArtifactTypeEntity_ArtifactTypeThumbnailMode,
@@ -322,9 +322,23 @@ export interface GuestShareLinkRecord {
 export interface ArtifactVersionConfiguration {
   previewSnapshot?: ArtifactPreviewSnapshot;
   thumbnailDataUrl?: string;
+  posterFileId?: string;
+  managedVideoFileIds?: string[];
   connectedDriveLink?: ConnectedDriveLinkMetadata;
   guestShareLinks?: GuestShareLinkRecord[];
   [key: string]: PreviewJsonValue;
+}
+
+/**
+ * Extracts a validated `MJ: Files` poster UUID from `MJArtifactVersionEntity.Configuration` JSON,
+ * returning `null` when absent or not a valid UUID (e.g. ephemeral `inline:` identifiers).
+ */
+export function GetPosterFileIdFromConfig(
+  rawConfig: string | null | undefined,
+): string | null {
+  const parsed = ParseArtifactVersionConfiguration(rawConfig);
+  const candidate = typeof parsed?.posterFileId === 'string' ? parsed.posterFileId.trim() : '';
+  return IsValidUUID(candidate) ? candidate : null;
 }
 
 /**

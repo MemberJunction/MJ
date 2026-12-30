@@ -204,6 +204,11 @@
   background: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface));
 }
 
+.starter-glyph.tone-media {
+  color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+}
+
 .starter-glyph.tone-upload {
   color: var(--mj-brand-tertiary);
   background: color-mix(in srgb, var(--mj-brand-tertiary) 13%, var(--mj-bg-surface));

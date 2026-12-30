@@ -13074,6 +13074,177 @@ export const MJArtifactPermissionSchema = /* @__PURE__ */ deferredEntitySchema((
 export type MJArtifactPermissionEntityType = z.infer<typeof MJArtifactPermissionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Artifact Renditions
+ */
+export const MJArtifactRenditionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SourceArtifactVersionID: z.string().describe(`
+        * * Field Name: SourceArtifactVersionID
+        * * Display Name: Source Artifact Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+        * * Description: Foreign key to the source ArtifactVersion from which this rendition was produced.`),
+    RecipeKey: z.string().describe(`
+        * * Field Name: RecipeKey
+        * * Display Name: Recipe Key
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Stable rendition recipe identifier describing the output preset or target (for example image-16x9-png, video-16x9-final, or audio-mp3-briefing).`),
+    InputDigest: z.string().describe(`
+        * * Field Name: InputDigest
+        * * Display Name: Input Digest
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hex digest of the resolved rendition inputs (spec, brand kit version, frozen data snapshot digest, speech stems, and renderer or model version) used for idempotent caching and deduplication.`),
+    FileID: z.string().nullable().describe(`
+        * * Field Name: FileID
+        * * Display Name: File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional foreign key to MJ: Files pointing directly to the rendered binary asset stored in MJ Storage. Sidecar files (poster PNG, captions VTT, waveform peaks JSON, masks) attach via MJ: File Entity Record Links.`),
+    OutputArtifactVersionID: z.string().nullable().describe(`
+        * * Field Name: OutputArtifactVersionID
+        * * Display Name: Output Artifact Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+        * * Description: Optional foreign key to the published child ArtifactVersion (ContentMode = File) created when this rendition is promoted to a first-class Image, Video, Audio, or Document artifact.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Failed'), z.literal('Preparing'), z.literal('Published'), z.literal('Queued'), z.literal('Ready'), z.literal('Rendering'), z.literal('Reviewing'), z.literal('Superseded')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(32)
+        * * Default Value: Queued
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Failed
+    *   * Preparing
+    *   * Published
+    *   * Queued
+    *   * Ready
+    *   * Rendering
+    *   * Reviewing
+    *   * Superseded
+        * * Description: Lifecycle status of the rendition job: Queued, Preparing, Rendering, Reviewing, Ready, Published, Failed, Cancelled, or Superseded.`),
+    MediaKind: z.union([z.literal('Audio'), z.literal('Document'), z.literal('Image'), z.literal('Other'), z.literal('Video')]).describe(`
+        * * Field Name: MediaKind
+        * * Display Name: Media Kind
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Other
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Audio
+    *   * Document
+    *   * Image
+    *   * Other
+    *   * Video
+        * * Description: High-level media category of the rendered output: Image, Video, Audio, Document, or Other.`),
+    Format: z.string().nullable().describe(`
+        * * Field Name: Format
+        * * Display Name: Format
+        * * SQL Data Type: nvarchar(32)
+        * * Description: File format or container extension of the rendered output (for example png, webp, svg, mp4, webm, mp3, or wav).`),
+    Width: z.number().nullable().describe(`
+        * * Field Name: Width
+        * * Display Name: Width
+        * * SQL Data Type: int
+        * * Description: Output frame or image width in pixels, when applicable.`),
+    Height: z.number().nullable().describe(`
+        * * Field Name: Height
+        * * Display Name: Height
+        * * SQL Data Type: int
+        * * Description: Output frame or image height in pixels, when applicable.`),
+    DurationSeconds: z.number().nullable().describe(`
+        * * Field Name: DurationSeconds
+        * * Display Name: Duration Seconds
+        * * SQL Data Type: decimal(10, 3)
+        * * Description: Playback duration in seconds (millisecond precision) for video or audio renditions.`),
+    SizeBytes: z.number().nullable().describe(`
+        * * Field Name: SizeBytes
+        * * Display Name: Size Bytes
+        * * SQL Data Type: bigint
+        * * Description: Rendered binary file size in bytes.`),
+    RequestedByUserID: z.string().describe(`
+        * * Field Name: RequestedByUserID
+        * * Display Name: Requested By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Foreign key to MJ: Users identifying the user who requested this rendition.`),
+    EstimatedCost: z.number().nullable().describe(`
+        * * Field Name: EstimatedCost
+        * * Display Name: Estimated Cost
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Estimated monetary cost in USD calculated prior to rendering or generation.`),
+    ActualCost: z.number().nullable().describe(`
+        * * Field Name: ActualCost
+        * * Display Name: Actual Cost
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Actual accrued monetary cost in USD recorded upon completion of rendering or generation.`),
+    ContainsRestrictedData: z.boolean().describe(`
+        * * Field Name: ContainsRestrictedData
+        * * Display Name: Contains Restricted Data
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Indicates whether the rendered output incorporates restricted FLS or RLS protected data. When 1, widening sharing grants on the owning or published artifact requires entitlement verification under DataPolicyJSON.`),
+    DataPolicyJSON: z.string().nullable().describe(`
+        * * Field Name: DataPolicyJSON
+        * * Display Name: Data Policy JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON payload capturing restricted-data entitlement metadata, source entities/fields, allowed publisher or role policies, and audience governance rules for this rendition.`),
+    EvidenceJSON: z.string().nullable().describe(`
+        * * Field Name: EvidenceJSON
+        * * Display Name: Evidence JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON payload storing render provenance, prompt run IDs, model/codec metadata, quality review scores, and sidecar manifests.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Diagnostic error message recorded when the rendition fails or is aborted.`),
+    StartedAt: z.date().nullable().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when rendition execution began.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when rendition execution reached a terminal state (Ready, Published, Failed, Cancelled, or Superseded).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SourceArtifactVersion: z.string().nullable().describe(`
+        * * Field Name: SourceArtifactVersion
+        * * Display Name: Source Artifact Version
+        * * SQL Data Type: nvarchar(255)`),
+    File: z.string().nullable().describe(`
+        * * Field Name: File
+        * * Display Name: File
+        * * SQL Data Type: nvarchar(500)`),
+    OutputArtifactVersion: z.string().nullable().describe(`
+        * * Field Name: OutputArtifactVersion
+        * * Display Name: Output Artifact Version
+        * * SQL Data Type: nvarchar(255)`),
+    RequestedByUser: z.string().nullable().describe(`
+        * * Field Name: RequestedByUser
+        * * Display Name: Requested By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJArtifactRenditionEntityType = z.infer<typeof MJArtifactRenditionSchema>;
+
+/**
  * zod schema definition for the entity MJ: Artifact Types
  */
 export const MJArtifactTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -22457,7 +22628,7 @@ export const MJConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
         * * Description: Conversation-altitude returning-visitor chain (R2). Self-foreign-key to the visitor's immediately prior Conversation (found by VisitorKey or the resolved LinkedEntityID/LinkedRecordID pair at mint time). History and memory are conversation-scoped, so the chain lives here — NOT on AIAgentSession.LastSessionID, which owns reconnect/resume semantics and is walked by the replay viewer. Named to mirror AIAgentSession.LastSessionID. NULL for a brand-new visitor's first conversation.`),
-    AnchorType: z.union([z.literal('Contribution'), z.literal('DocBlock'), z.literal('Field'), z.literal('Group'), z.literal('Record'), z.literal('Section'), z.literal('SheetRange'), z.literal('SlideRegion')]).nullable().describe(`
+    AnchorType: z.union([z.literal('Contribution'), z.literal('DocBlock'), z.literal('Field'), z.literal('Group'), z.literal('ImageRegion'), z.literal('Record'), z.literal('Section'), z.literal('SheetRange'), z.literal('SlideRegion'), z.literal('TimelineRange')]).nullable().describe(`
         * * Field Name: AnchorType
         * * Display Name: Anchor Type
         * * SQL Data Type: nvarchar(30)
@@ -22467,16 +22638,18 @@ export const MJConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     *   * DocBlock
     *   * Field
     *   * Group
+    *   * ImageRegion
     *   * Record
     *   * Section
     *   * SheetRange
     *   * SlideRegion
-        * * Description: Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets). Requires LinkedEntityID and LinkedRecordID when non-null.`),
+    *   * TimelineRange
+        * * Description: Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets), ImageRegion (anchored to a normalized region or pin on an Image Production variant), TimelineRange (anchored to a timecode interval on a Video or Audio Production). Requires LinkedEntityID and LinkedRecordID when non-null.`),
     AnchorKey: z.string().nullable().describe(`
         * * Field Name: AnchorKey
         * * Display Name: Anchor Key
         * * SQL Data Type: nvarchar(255)
-        * * Description: Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', or 'SheetRange', stores the block ID, slide/region key, or A1 cell range. NULL when AnchorType is NULL or 'Record'.`),
+        * * Description: Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', 'SheetRange', 'ImageRegion', or 'TimelineRange', stores the block ID, slide/region key, A1 cell range, normalized image region key, or timeline range key. NULL when AnchorType is NULL or 'Record'.`),
     AnchorMetadata: z.any().nullable().describe(`
         * * Field Name: AnchorMetadata
         * * Display Name: Anchor Metadata

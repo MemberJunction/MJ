@@ -116,6 +116,10 @@
                               title="External Guest Share Links (Frozen Snapshot Only)"
                               (Triggered)="OpenGuestShareModal()">Guest Share Links</mj-menu-item>
               }
+              @if (CanPublishToPage) {
+                <mj-menu-item Icon="fa-solid fa-cloud-arrow-up" data-testid="publish-to-page"
+                              (Triggered)="OpenPagePublisher()">Publish to Page</mj-menu-item>
+              }
               @if (ShowLivingReportControls) {
                 <mj-menu-item class="living-report-btn" data-testid="living-report-refresh-btn" [Disabled]="LivingReportRefreshing"
                               [Icon]="LivingReportRefreshing ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate'"
@@ -194,6 +198,21 @@
       </div>
     }
 
+    @if (!isLoading && !error && artifact && VersionConflictMessage) {
+      <div class="version-conflict-banner" data-testid="panel-version-conflict-banner" role="alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span class="version-conflict-text">{{ VersionConflictMessage }}</span>
+        <button
+          type="button"
+          class="version-conflict-reload-btn"
+          data-testid="panel-version-conflict-reload-btn"
+          (click)="ReloadAfterVersionConflict()"
+        >
+          Reload Latest
+        </button>
+      </div>
+    }
+
     @if (!isLoading && !error && artifact) {
       <div class="artifact-content-wrapper" [class.no-tabs]="!showTabs || IsCompareMode">
         <!-- Tab Navigation (Dynamic) - Hidden when showTabs is false or in Version Compare mode -->
@@ -247,6 +266,7 @@
                 [NavigationAnchor]="NavigationAnchor"
                 [contentType]="contentType"
                 [readonly]="!canEdit"
+                [ShowToolbar]="showTabs"
                 [VisibleVersionNumbers]="PluginVisibleVersionNumbers"
                 (openEntityRecord)="onOpenEntityRecord($event)"
                 (navigationRequest)="onNavigationRequest($event)"
@@ -254,7 +274,10 @@
                 (tabsChanged)="onTabsChanged()"
                 (applyFormRequested)="applyFormRequested.emit($event)"
                 (ContentCommitted)="OnPluginContentCommitted($event)"
-                (SelectionChanged)="SelectionChanged.emit($event)">
+                (SelectionChanged)="SelectionChanged.emit($event)"
+                [CanRunGeneration]="GenerationRequested.observed"
+                (GenerationRequested)="GenerationRequested.emit($event)"
+                (Published)="Published.emit($event)">
               </mj-artifact-type-plugin-viewer>
             </div>
           }
@@ -486,6 +509,10 @@
     }
   </div>
 
+  @if (PageSource && CanPublishToPage) {
+    <mj-publish-artifact-to-page-dialog [Provider]="ProviderToUse" [User]="CurrentUser" [Source]="PageSource"
+      (Closed)="PageSource = null" />
+  }
   @if (ShowGuestShareModal) {
     <div class="guest-share-backdrop" (click)="CloseGuestShareModal()">
       <div

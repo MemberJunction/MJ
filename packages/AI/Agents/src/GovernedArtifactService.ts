@@ -52,6 +52,7 @@ import {
   BuildInitialDiagramArtifactContent,
   IsMutatingArtifactToolByDefinition,
   PrevalidateGovernedToolInvocation,
+  NormalizeCanonicalArtifactTypeName,
   ResolveGovernedArtifactLibrary,
   ResolveTrustedWorkflowAgentId,
   RestoreStoredArtifactSuggestions,
@@ -72,6 +73,7 @@ import {
   GetArtifactLiveMutationHook,
   ResolvePresenceDomain,
 } from './artifact-presence-locator';
+import { BuildInitialMediaContent, CollectStepResultWarnings } from './artifact-tools/media-tool-helpers';
 
 const GOVERNED_ARTIFACT_LOCKS_STORE_KEY = '___MJ_GOVERNED_ARTIFACT_LOCKS___';
 
@@ -260,6 +262,7 @@ export interface InspectGovernedArtifactParams {
   agentRunId?: string;
   agentId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface InspectGovernedArtifactOutcome {
@@ -291,6 +294,7 @@ export interface MutateGovernedArtifactParams {
   agentRunId?: string;
   agentId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface MutateGovernedArtifactOutcome {
@@ -470,50 +474,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
    * `'presentation'`, `'diagram'`, `'workflow'`, etc.) onto canonical `MJ: Artifact Types` names.
    */
   public NormalizeArtifactTypeName(rawType: string | undefined): string {
-    const cleaned = (rawType ?? '').trim();
-    const lower = cleaned.toLowerCase();
-    if (
-      lower === 'spreadsheet' ||
-      lower === 'sheet' ||
-      lower === 'sheets' ||
-      lower === 'excel' ||
-      lower === 'xlsx' ||
-      lower === 'excel spreadsheet'
-    ) {
-      return 'Excel Spreadsheet';
-    }
-    if (
-      lower === 'document' ||
-      lower === 'doc' ||
-      lower === 'docs' ||
-      lower === 'markdown' ||
-      lower === 'md' ||
-      lower === 'markdown document'
-    ) {
-      return 'Markdown Document';
-    }
-    if (
-      lower === 'presentation' ||
-      lower === 'slides' ||
-      lower === 'slide' ||
-      lower === 'deck' ||
-      lower === 'slide deck'
-    ) {
-      return 'Presentation';
-    }
-    if (
-      lower === 'diagram' ||
-      lower === 'diagrams' ||
-      lower === 'mj diagram' ||
-      lower === 'mj diagrams' ||
-      lower === 'flowchart'
-    ) {
-      return 'Diagram';
-    }
-    if (lower === 'workflow' || lower === 'workflows') {
-      return 'Workflow';
-    }
-    return cleaned || 'Markdown Document';
+    return NormalizeCanonicalArtifactTypeName(rawType);
   }
 
   /**
@@ -958,6 +919,8 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       const deck = SlideDeckEngine.Instance.CreateDefaultDeck(title);
       return { content: JSON.stringify(deck, null, 2), mimeType: PRESENTATION_MIME_TYPE };
     }
+    const mediaBuilt = BuildInitialMediaContent(normalizedTypeName, title, providedContent);
+    if (mediaBuilt) return mediaBuilt;
 
     if (normalizedTypeName === 'Diagram') {
       return BuildInitialDiagramArtifactContent(title, providedContent);
@@ -1271,6 +1234,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       agentRunId: params.agentRunId,
       agentId: resolvedAgentId,
       agentName: params.agentName,
+      cancellationToken: params.cancellationToken,
     };
 
     const toolInput = this.sanitizeToolInput(params.input);
@@ -1636,6 +1600,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       agentRunId: params.agentRunId,
       agentId: resolvedAgentId,
       agentName: params.agentName,
+      cancellationToken: params.cancellationToken,
     };
 
     const resolvedDefinitions: ArtifactToolDefinition[] = [];
@@ -1659,7 +1624,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
     const previousContentStr = Buffer.isBuffer(state.content) ? undefined : String(state.content ?? '');
     let workingXlsxBytes = state.originalXlsxBytes;
-    const warnings: string[] = [];
     let workingEmitted = false;
     const suggestionSnapshot = SnapshotStoredArtifactSuggestionsForArtifact(state.artifactId);
     let suggestionCommitted = false;
@@ -1695,6 +1659,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         appliedComments,
       } = execOutcome;
       let latestXlsxBase64 = execXlsxBase64;
+      const warnings = CollectStepResultWarnings(stepResults);
 
       const isUntouchedBinaryBuffer = Buffer.isBuffer(workingContent) && workingContent === state.content;
       let finalContentStr = Buffer.isBuffer(workingContent) ? '' : String(workingContent ?? '');

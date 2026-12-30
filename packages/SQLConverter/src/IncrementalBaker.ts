@@ -15,7 +15,7 @@
  * `BakerWorkingDB`, so SQLConverter stays free of a `@memberjunction/codegen-lib`
  * dependency — mirroring how `convertMigration` takes an injected transpiler.
  */
-import { ConvertMigration } from './MigrationConverter.js';
+import { ConvertMigration, QuotePgSchemaIdent, ReplaceSchemaPlaceholderContextAware } from './MigrationConverter.js';
 import type { TSQLToPGTranspiler, ConversionStatus, UnhandledStatement } from './MigrationConverter.js';
 import { BuildPgExtensionStatements } from './rules/DialectHeaderBuilder.js';
 
@@ -123,13 +123,14 @@ export function DiffFieldDefaults(
  */
 export function FieldDefaultUpdatesSQL(changes: ReadonlyArray<FieldDefaultChange>, coreSchema: string): string {
   if (changes.length === 0) return '';
+  const quotedCore = QuotePgSchemaIdent(coreSchema);
   const literal = (v: string | null) => (v === null ? 'NULL' : `'${v.replace(/'/g, "''")}'`);
   return [
     '-- EntityField DefaultValue changes from the PostgreSQL field sync (a fresh install does not run it)',
     ...changes.map(
       (c) =>
         `-- ${c.EntityName}.${c.FieldName}\n` +
-        `UPDATE ${coreSchema}."EntityField" SET "DefaultValue" = ${literal(c.DefaultValue)} WHERE "ID" = '${c.ID}';`,
+        `UPDATE ${quotedCore}."EntityField" SET "DefaultValue" = ${literal(c.DefaultValue)} WHERE "ID" = '${c.ID}';`,
     ),
   ].join('\n');
 }
@@ -522,14 +523,20 @@ export class IncrementalBaker {
       parts.push(captured.join('\n\n'));
     }
     // Belt-and-suspenders: convertMigration already substitutes both schemas; native capture
-    // emits literal `__mj`. Replace any stray macro so the baked file is fully literal.
-    return parts
-      .join('\n\n')
-      // Replacement functions, not strings — see MigrationConverter.assemblePgSQL (issue #3171).
-      .replaceAll('${flyway:defaultSchema}', () => this.schema)
-      .replaceAll('__mj_flyway_default_schema__', () => this.schema)
-      .replaceAll('${mjSchema}', () => this.coreSchema)
-      .replaceAll('__mj_flyway_mjschema__', () => this.coreSchema) + '\n';
+    // emits literal `__mj`. Replace any stray macro context-aware so quoted/hyphenated/reserved
+    // schemas are never emitted unquoted (M26).
+    let assembled = parts.join('\n\n');
+    assembled = ReplaceSchemaPlaceholderContextAware(
+      assembled,
+      ['${flyway:defaultSchema}', '__mj_flyway_default_schema__'],
+      this.schema,
+    );
+    assembled = ReplaceSchemaPlaceholderContextAware(
+      assembled,
+      ['${mjSchema}', '__mj_flyway_mjschema__'],
+      this.coreSchema,
+    );
+    return assembled + '\n';
   }
 
   /** A committed hand region followed by any missing-entity gap comments and freshly captured CodeGen. */
@@ -550,6 +557,7 @@ export class IncrementalBaker {
   }
 
   private bakedHeader(fileName: string, body: string): string {
+    const pgSchema = QuotePgSchemaIdent(this.schema);
     return [
       '-- ============================================================================',
       `-- MemberJunction PostgreSQL Migration — ${fileName}`,
@@ -559,15 +567,16 @@ export class IncrementalBaker {
       '-- ============================================================================',
       '',
       BuildPgExtensionStatements(body),
-      `CREATE SCHEMA IF NOT EXISTS ${this.schema};`,
-      `SET search_path TO ${this.schema}, public;`,
+      `CREATE SCHEMA IF NOT EXISTS ${pgSchema};`,
+      `SET search_path TO ${pgSchema}, public;`,
       'SET standard_conforming_strings = on;',
     ].join('\n');
   }
 
   /** Prepend a search_path set so any unqualified identifiers in the hand body resolve. */
   private withSearchPath(sql: string): string {
-    return `SET search_path TO ${this.schema}, public;\n${sql}`;
+    const pgSchema = QuotePgSchemaIdent(this.schema);
+    return `SET search_path TO ${pgSchema}, public;\n${sql}`;
   }
 }
 

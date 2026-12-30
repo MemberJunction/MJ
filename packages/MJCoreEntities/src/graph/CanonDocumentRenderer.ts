@@ -378,7 +378,7 @@ async function resolveStoredEdgesForPrincipals(
     const engine = GraphEngine.Instance;
     const edgeEntity = provider.EntityByName(ENTITY_GRAPH_EDGES);
     const canReadEdgeDesc = !edgeEntity || IsFieldReadableByAll(edgeEntity, 'Description', principals);
-    const edgeTypesByID = new UUIDMap(engine.EdgeTypes.map((et) => [et.ID, et]));
+    const edgeTypesByID = new UUIDMap(engine.GetGraphMetadataForProvider(provider).EdgeTypes.map((et) => [et.ID, et]));
     const refs: GraphNodeRef[] = [];
     const seenKeys = new Set<string>();
 

@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
+import type { InboxAccountLite, InboxChannelTypeLite } from '@memberjunction/connected-accounts-core';
 import {
     CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
@@ -7,6 +8,10 @@ import {
     MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+    ConnectedAccountsClientService,
+    type ConnectDialogPostConnectSaveEvent,
+} from '@memberjunction/ng-connected-accounts';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import type { FilterFieldConfig, TabConfig } from '@memberjunction/ng-ui-components';
@@ -93,6 +98,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     private static readonly ERROR_TOAST_DURATION_MS = 6000; // Auto-hide duration for Explorer shell action error toasts
 
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly connectedAccountsClient = inject(ConnectedAccountsClientService);
     private cleanupOAuthPopup: (() => void) | null = null;
     private loadSequence = 0;
 
@@ -110,6 +116,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public AccountBindings: MJUserConnectedAccountBindingEntity[] = [];
     public WorkSurfaceTypes: MJWorkSurfaceTypeEntity[] = [];
     public WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[] = [];
+    public InboxChannelTypes: InboxChannelTypeLite[] = [];
+    public InboxAccounts: InboxAccountLite[] = [];
     public MyAccountsResult: MyConnectedAccountsResult = {
         Items: [],
         AllCount: 0,
@@ -276,6 +284,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.ApplicationTargets = loaded.ApplicationTargets;
             this.WorkSurfaceTypes = loaded.WorkSurfaceTypes;
             this.WorkSurfacePreferences = loaded.WorkSurfacePreferences;
+            this.InboxChannelTypes = loaded.InboxChannelTypes;
+            this.InboxAccounts = loaded.InboxAccounts;
             if (loaded.ProviderCatalogError) {
                 this.ErrorMessage = loaded.ProviderCatalogError;
             }
@@ -459,6 +469,48 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             const cleared = new Set(this.WizardBusyBindingRecordIds);
             cleared.delete(event.Target.RecordID);
             this.WizardBusyBindingRecordIds = cleared;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public async OnWizardSavePostConnectBindings(event: ConnectDialogPostConnectSaveEvent): Promise<void> {
+        if (this.WizardIsBusy) {
+            return;
+        }
+        this.WizardIsBusy = true;
+        this.WizardErrorMessage = null;
+        this.cdr.markForCheck();
+
+        try {
+            const result = await this.connectedAccountsClient.SavePostConnectBindings(
+                this.ProviderToUse,
+                event.Account,
+                event.Submission,
+                this.AccountBindings
+            );
+            if (!result.Success) {
+                this.WizardErrorMessage = result.ErrorMessage || 'Failed to save access settings.';
+                this.WizardIsBusy = false;
+                this.cdr.markForCheck();
+                return;
+            }
+            const summaryParts: string[] = [];
+            if (result.EnabledChannelNames.length > 0) {
+                summaryParts.push(`enabled ${result.EnabledChannelNames.join(' & ')} in Unified Inbox`);
+            }
+            if (result.UpdatedAppBindingCount > 0 || result.UpdatedAgentBindingCount > 0) {
+                summaryParts.push('saved access bindings');
+            }
+            this.notifySuccess(
+                summaryParts.length > 0
+                    ? `Connected account ready — ${summaryParts.join(' and ')}.`
+                    : 'Connected account settings saved.'
+            );
+            this.CloseConnectWizard();
+            await this.LoadData(true);
+        } catch (error) {
+            this.WizardErrorMessage = error instanceof Error ? error.message : String(error);
+            this.WizardIsBusy = false;
             this.cdr.markForCheck();
         }
     }

@@ -360,6 +360,7 @@ export const DEFAULT_SPEECH_ROOM_OPTIONS: RoomOptions = {
 export class LiveKitRoomController implements ILiveKitRoomController {
   private room: ILiveKitRoomSdk | null = null;
   private connectingRoom: ILiveKitRoomSdk | null = null;
+  private disconnectingRoom: ILiveKitRoomSdk | null = null;
   private readonly roomFactory: LiveKitRoomFactory;
   private readonly roleResolver: LiveKitRoleResolver;
   private noiseFilterEnabled = false;
@@ -555,33 +556,53 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
     try {
       await this.enableE2EEIfRequested(room, before.Options);
+      if (this.room !== room) {
+        return;
+      }
       await room.connect(serverUrl, token, { autoSubscribe: true });
       if (this.connectingRoom === room) {
         this.connectingRoom = null;
       }
+      if (this.room !== room) {
+        await room.disconnect().catch(() => undefined);
+        return;
+      }
       if (before.Options.DisplayName) {
         await room.localParticipant.setName(before.Options.DisplayName);
+        if (this.room !== room) {
+          return;
+        }
       }
     } catch (err) {
+      const isCurrent = this.room === room;
       if (this.connectingRoom === room) {
         this.connectingRoom = null;
       }
-      if (this.room === room) {
+      if (isCurrent) {
         this.room = null;
+        this.emitError('connect', 'Failed to connect to the room.', toErrorCause(err));
+        this.patchState({ Status: 'error' });
       }
-      this.emitError('connect', 'Failed to connect to the room.', toErrorCause(err));
-      this.patchState({ Status: 'error' });
       throw err;
     }
     await this.applyInitialMedia(room, before.Options);
     if (this.room !== room) {
-      return; // left while the devices were starting
+      return;
     }
     if (before.Options.SpeakerDeviceId) {
       await this.SwitchDevice('audiooutput', before.Options.SpeakerDeviceId);
+      if (this.room !== room) {
+        return;
+      }
     }
     await this.applyInitialEffects(before.Options);
-    await this.startDeviceHotSwapMonitor();
+    if (this.room !== room) {
+      return;
+    }
+    await this.startDeviceHotSwapMonitor(room);
+    if (this.room !== room) {
+      return;
+    }
     this.syncMutedSpeechMonitor();
     this.rebuildState();
     this.Telemetry.RecordConnected();
@@ -603,26 +624,44 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       }
     }
     const room = this.room;
+    const wasConnecting = this.connectingRoom === room;
     this.connectingRoom = null;
     this.room = null;
+    if (room) {
+      this.disconnectingRoom = wasConnecting && !userInitiated ? null : room;
+    }
     this.stopDeviceHotSwapMonitor();
     this.mutedSpeechDetector.Dispose();
     this.lastStatsCursor = undefined;
     this.resetEffectState();
-    // Leaving drops every publication; the share's capture is ours to release (and a picker still open, to cancel).
     await this.screenShare.Stop(null);
     if (room) {
       try {
         await room.disconnect();
       } catch (err) {
         this.emitError('disconnect', 'Error while disconnecting.', toErrorCause(err));
+      } finally {
+        this.finishDisconnecting(room, userInitiated);
       }
     }
-    this.patchState({ ...this.initialState(), Status: 'disconnected' });
+    if (this.room === null) {
+      this.patchState({ ...this.initialState(), Status: 'disconnected' });
+    }
     return true;
   }
 
-  /** Resets the cloud-effect / E2EE tracking fields to defaults (on disconnect). */
+  /** Ends the wait for `room`'s own disconnect event, and raises `disconnected` for a user's leave it did not report. */
+  private finishDisconnecting(room: ILiveKitRoomSdk, userInitiated: boolean): void {
+    if (this.disconnectingRoom !== room) {
+      return;
+    }
+    if (userInitiated && this.room === null) {
+      this.handleDisconnected(DisconnectReason.CLIENT_INITIATED, room);
+    }
+    this.disconnectingRoom = null;
+  }
+
+  /** Resets per-room effect, moderation, and E2EE tracking fields to defaults. */
   private resetEffectState(): void {
     this.noiseFilterEnabled = false;
     this.noiseFilterBackend = 'none';
@@ -632,6 +671,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     this.connectedServerUrl = undefined;
     this.hasKrispLicenseOverride = undefined;
     this.hostSpotlightIdentity = null;
+    this.sharePolicy = 'Everyone';
+    this.allowAnnotations = true;
     this.raisedHands = [];
     this.lastSpokeAtByIdentity.clear();
   }
@@ -723,11 +764,13 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   }
 
   /**
-   * Sets the room's screen-share policy (`'Everyone'` or `'HostOnly'`) and broadcasts over `mj.roomState`.
+   * Sets the room's screen-share policy (`'Everyone'`, `'HostOnly'`, or `'Disabled'`), revokes any
+   * disallowed local share, and broadcasts over `mj.roomState`.
    */
   public async SetSharePolicy(policy: LiveKitSharePolicy): Promise<boolean> {
     this.sharePolicy = policy;
     this.patchState({ SharePolicy: policy });
+    await this.revokeDisallowedScreenShare();
     return this.broadcastRoomState();
   }
 
@@ -1250,13 +1293,21 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
   // ── internals: event wiring ───────────────────────────────────────────────────────
 
-  /** Wires the room's event stream to state rebuilds + transient streams. */
+  /** Wires the room's event stream to state rebuilds + transient streams, guarded by room ownership. */
   private wireRoomEvents(room: ILiveKitRoomSdk): void {
-    const rebuild = (): void => this.rebuildState();
+    const ifCurrent =
+      <Args extends unknown[]>(fn: (...args: Args) => void) =>
+      (...args: Args): void => {
+        if (this.room !== room) {
+          return;
+        }
+        fn(...args);
+      };
+    const rebuild = ifCurrent(() => this.rebuildState());
     room
       .on(RoomEvent.Connected, rebuild)
-      .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => this.handleParticipantJoined(p))
-      .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => this.handleParticipantLeft(p))
+      .on(RoomEvent.ParticipantConnected, ifCurrent((p: RemoteParticipant) => this.handleParticipantJoined(p)))
+      .on(RoomEvent.ParticipantDisconnected, ifCurrent((p: RemoteParticipant) => this.handleParticipantLeft(p)))
       .on(RoomEvent.TrackSubscribed, rebuild)
       .on(RoomEvent.TrackUnsubscribed, rebuild)
       .on(RoomEvent.LocalTrackPublished, rebuild)
@@ -1265,26 +1316,38 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       .on(RoomEvent.TrackUnmuted, rebuild)
       .on(RoomEvent.ConnectionQualityChanged, rebuild)
       .on(RoomEvent.ParticipantAttributesChanged, rebuild)
-      .on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => this.handleActiveSpeakers(speakers))
-      .on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => this.handleConnectionState(state))
-      .on(RoomEvent.Reconnecting, () => {
-        this.Telemetry.RecordReconnecting();
-        this.patchState({ Status: 'reconnecting' });
-        this.Events.Emit('reconnecting', {});
-      })
-      .on(RoomEvent.Reconnected, () => {
-        this.Telemetry.RecordConnected();
-        this.rebuildState();
-        this.Events.Emit('reconnected', { State: this.stateSubject.value });
-      })
-      .on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: RemoteParticipant, _kind?: DataPacket_Kind, topic?: string) =>
-        this.handleData(payload, participant, topic),
+      .on(RoomEvent.ActiveSpeakersChanged, ifCurrent((speakers: Participant[]) => this.handleActiveSpeakers(speakers)))
+      .on(RoomEvent.ConnectionStateChanged, ifCurrent((state: ConnectionState) => this.handleConnectionState(state)))
+      .on(
+        RoomEvent.Reconnecting,
+        ifCurrent(() => {
+          this.Telemetry.RecordReconnecting();
+          this.patchState({ Status: 'reconnecting' });
+          this.Events.Emit('reconnecting', {});
+        }),
       )
-      .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => this.handleDisconnected(reason))
-      .on(RoomEvent.MediaDevicesError, (err: Error, kind?: LiveKitDevice['Kind']) =>
-        this.emitError('device', err.message, err, kind ? { Media: ToMediaDeviceKind(kind) } : undefined),
+      .on(
+        RoomEvent.Reconnected,
+        ifCurrent(() => {
+          this.Telemetry.RecordConnected();
+          this.rebuildState();
+          this.Events.Emit('reconnected', { State: this.stateSubject.value });
+        }),
       )
-      .on(RoomEvent.AudioPlaybackStatusChanged, () => this.handleAudioPlayback());
+      .on(
+        RoomEvent.DataReceived,
+        ifCurrent((payload: Uint8Array, participant?: RemoteParticipant, _kind?: DataPacket_Kind, topic?: string) =>
+          this.handleData(payload, participant, topic),
+        ),
+      )
+      .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => this.handleDisconnected(reason, room))
+      .on(
+        RoomEvent.MediaDevicesError,
+        ifCurrent((err: Error, kind?: LiveKitDevice['Kind']) =>
+          this.emitError('device', err.message, err, kind ? { Media: ToMediaDeviceKind(kind) } : undefined),
+        ),
+      )
+      .on(RoomEvent.AudioPlaybackStatusChanged, ifCurrent(() => this.handleAudioPlayback()));
 
     for (const topic of this.registeredTextTopics) {
       this.bindTextStreamTopic(room, topic);
@@ -1529,12 +1592,22 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   }
 
   /** Handles a room disconnect — records the reason and resets to disconnected state. */
-  private handleDisconnected(reason: DisconnectReason | undefined): void {
-    if (this.connectingRoom && (this.room === this.connectingRoom || this.room === null)) {
+  private handleDisconnected(reason: DisconnectReason | undefined, room: ILiveKitRoomSdk): void {
+    if (this.connectingRoom === room) {
       return;
     }
+    const isCurrentRoom = this.room === room;
+    const isActiveDisconnect = this.room === null && this.disconnectingRoom === room;
+    if (!isCurrentRoom && !isActiveDisconnect) {
+      return;
+    }
+    if (this.disconnectingRoom === room) {
+      this.disconnectingRoom = null;
+    }
     this.Telemetry.RecordDisconnected();
-    this.room = null;
+    if (isCurrentRoom) {
+      this.room = null;
+    }
     this.stopDeviceHotSwapMonitor();
     this.mutedSpeechDetector.Dispose();
     this.lastStatsCursor = undefined;
@@ -1760,7 +1833,11 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
     const isHost = this.roleResolver(lp) === 'host';
     if (!CanParticipantShareScreen(this.sharePolicy, isHost)) {
-      throw new Error('Only the host can share their screen in this room.');
+      throw new Error(
+        this.sharePolicy === 'Disabled'
+          ? 'Screen sharing is disabled in this room.'
+          : 'Only the host can share their screen in this room.',
+      );
     }
     const outcome = await this.screenShare.Start(lp, request);
     if (outcome.Status === 'failed') {
@@ -1768,7 +1845,19 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
   }
 
-  /** Applies parsed `mj.roomState` updates and revokes non-host local share if HostOnly activates. */
+  /** Revokes an active or in-flight local screen share when the current policy forbids sharing. */
+  private async revokeDisallowedScreenShare(): Promise<void> {
+    const lp = this.room?.localParticipant;
+    if (!lp) {
+      return;
+    }
+    const isHost = this.roleResolver(lp) === 'host';
+    if (!CanParticipantShareScreen(this.sharePolicy, isHost) && this.screenShare.IsActiveOrStarting) {
+      await this.SetScreenShareEnabled(false);
+    }
+  }
+
+  /** Applies parsed `mj.roomState` updates and revokes disallowed active or in-flight local shares. */
   private applyInboundRoomState(parsed: ReturnType<typeof ParseRoomStateMessage>): void {
     if (!parsed) {
       return;
@@ -1785,10 +1874,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       SharePolicy: this.sharePolicy,
       AllowAnnotations: this.allowAnnotations,
     });
-    const lp = this.room?.localParticipant;
-    if (lp && this.sharePolicy === 'HostOnly' && this.roleResolver(lp) !== 'host' && this.screenShare.Capture) {
-      void this.SetScreenShareEnabled(false);
-    }
+    void this.revokeDisallowedScreenShare();
   }
 
   /** The browser ended the local share ("Stop sharing", or the shared surface closed): the room stops showing it. */
@@ -1802,12 +1888,12 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
   /**
    * Turns on the requested initial media (mic on by default, camera off — voice-first), honoring device ids. Each
-   * device is turned on by itself: one that fails is left off and reported, and the other still starts. The camera is
-   * not started once the user has left.
+   * device is turned on by itself: one that fails is left off and reported, and the other still starts. Neither device
+   * starts once the room is no longer active.
    */
   private async applyInitialMedia(room: ILiveKitRoomSdk, options: LiveKitRoomConnectOptions): Promise<void> {
     const lp = room.localParticipant;
-    if (options.EnableMicrophone ?? true) {
+    if ((options.EnableMicrophone ?? true) && this.room === room) {
       const device = options.MicrophoneDeviceId ? { deviceId: options.MicrophoneDeviceId } : undefined;
       await this.startInitialDevice('microphone', () => lp.setMicrophoneEnabled(true, device));
     }
@@ -1972,9 +2058,12 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     };
   }
 
-  private async startDeviceHotSwapMonitor(): Promise<void> {
+  private async startDeviceHotSwapMonitor(room: ILiveKitRoomSdk): Promise<void> {
     this.stopDeviceHotSwapMonitor();
-    this.hotSwapMonitor = new LiveKitDeviceHotSwapMonitor({
+    if (this.room !== room) {
+      return;
+    }
+    const monitor = new LiveKitDeviceHotSwapMonitor({
       MediaDevices: this.mediaDevicesOverride,
       GetActiveDeviceId: (kind) => this.GetActiveDeviceId(kind),
       ListDevices: (kind) => this.ListDevices(kind),
@@ -1986,7 +2075,14 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         this.emitError('device', message, cause);
       },
     });
-    await this.hotSwapMonitor.Start();
+    this.hotSwapMonitor = monitor;
+    await monitor.Start();
+    if (this.room !== room || this.hotSwapMonitor !== monitor) {
+      monitor.Dispose();
+      if (this.hotSwapMonitor === monitor) {
+        this.hotSwapMonitor = null;
+      }
+    }
   }
 
   private stopDeviceHotSwapMonitor(): void {

@@ -347,7 +347,7 @@ describe('GmailOAuthInboxProvider — Pure MIME, Base64url, RFC 5322 & Folder Po
     ]);
   });
 
-  it('extracts nested multipart text/plain, text/html, and attachments while ignoring pure inline CID images', () => {
+  it('extracts nested multipart text/plain, text/html, downloadable attachments, and inline CID image metadata', () => {
     const plain = EncodeBufferToGmailBase64Url(Buffer.from('Hello plain body', 'utf8'));
     const html = EncodeBufferToGmailBase64Url(Buffer.from('<p>Hello <b>HTML</b> body</p>', 'utf8'));
     const extracted = ExtractGmailMimeContent({
@@ -381,6 +381,14 @@ describe('GmailOAuthInboxProvider — Pure MIME, Base64url, RFC 5322 & Folder Po
     expect(extracted.PlainText).toBe('Hello plain body');
     expect(extracted.HtmlBody).toBe('<p>Hello <b>HTML</b> body</p>');
     expect(extracted.Attachments).toEqual([
+      {
+        ID: 'att-inline',
+        FileName: 'logo.png',
+        ContentType: 'image/png',
+        SizeBytes: 1200,
+        IsInline: true,
+        ContentID: 'logo@cid',
+      },
       {
         ID: 'att-pdf-1',
         FileName: 'Q2-Board-Pack.pdf',
@@ -497,16 +505,18 @@ describe('GmailOAuthInboxProvider — SyncAccount (INBOX Default, MIME, Labels, 
       }
       if (url.startsWith(`${GMAIL_API_BASE_URL}/messages?`)) {
         expect(url).toContain('labelIds=INBOX');
+        expect(url).toContain('q=after%3A');
         return jsonResponse({
           messages: [{ id: 'gmail-msg-1', threadId: 'gmail-thread-1' }],
         });
       }
       if (url === `${GMAIL_API_BASE_URL}/messages/gmail-msg-1?format=full`) {
+        const recentInternalMs = Date.now() - 2 * 86_400_000;
         return jsonResponse({
           id: 'gmail-msg-1',
           threadId: 'gmail-thread-1',
           historyId: '900150',
-          internalDate: '1766750400000',
+          internalDate: String(recentInternalMs),
           labelIds: ['INBOX', 'UNREAD', 'Label_Board'],
           payload: {
             mimeType: 'multipart/mixed',
@@ -783,6 +793,24 @@ describe('GmailOAuthInboxProvider — DispatchMessage, Attachments, Folders, Tag
     expect(decodedRaw).toContain('X-MJ-Thread-ID: mj-thread-777\r\n');
     expect(decodedRaw).toContain('X-MJ-Message-ID: mj-msg-888\r\n');
     expect(decodedRaw).toContain('filename="approval.txt"');
+
+    // R3-H8: BCC-only recipients MUST stay in Bcc: header and NEVER be promoted into visible To:!
+    capturedBody = null;
+    await driver.DispatchMessage(ctx, {
+      MessageKind: 'Original',
+      Recipients: [
+        { Address: 'first@example.org', Role: 'BCC', IsExternal: true },
+        { Address: 'second@example.org', Role: 'BCC', IsExternal: true },
+      ],
+      Subject: 'Confidential BCC Notice',
+      BodyPlainText: 'Hidden recipient distribution.',
+    });
+    expect(capturedBody).not.toBeNull();
+    const decodedBccOnly = DecodeGmailBase64UrlToUtf8(capturedBody!.raw!);
+    expect(decodedBccOnly).not.toMatch(/^To:.*first@example\.org/im);
+    expect(decodedBccOnly).not.toMatch(/^To:.*second@example\.org/im);
+    expect(decodedBccOnly).toMatch(/^Bcc:.*first@example\.org/im);
+    expect(decodedBccOnly).toMatch(/^Bcc:.*second@example\.org/im);
 
     // Empty recipients rejected pre-send as Definite
     await expect(

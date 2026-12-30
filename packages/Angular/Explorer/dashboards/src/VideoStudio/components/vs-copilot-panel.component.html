@@ -11,9 +11,9 @@
           mjButton
           Variant="icon"
           Size="sm"
-          [AriaLabel]="'Close Video Studio'"
+          [AriaLabel]="'Close Media Studio'"
           data-testid="vs-copilot-close-button"
-          title="Close Video Studio"
+          title="Close Media Studio"
           (click)="OnCloseClick()"
         >
           <i class="fa-solid fa-xmark" aria-hidden="true"></i>
@@ -25,7 +25,7 @@
   <div class="vs-copilot-panel__body">
     @if (IsResolvingAgent) {
       <div class="vs-copilot-panel__loading" data-testid="vs-copilot-loading">
-        <mj-loading Text="Connecting to Video Studio..." Size="small"></mj-loading>
+        <mj-loading Text="Connecting to Media Studio..." Size="small"></mj-loading>
       </div>
     } @else if (AgentMissing || !VideoStudioAgentId) {
       <div
@@ -101,9 +101,9 @@
               Variant="icon"
               Size="sm"
               class="vs-copilot-panel__icon-btn vs-copilot-panel__close-btn"
-              [AriaLabel]="'Close Video Studio'"
+              [AriaLabel]="'Close Media Studio'"
               data-testid="vs-copilot-close-button"
-              title="Close Video Studio"
+              title="Close Media Studio"
               (click)="OnCloseClick()"
             >
               <i class="fa-solid fa-xmark" aria-hidden="true"></i>

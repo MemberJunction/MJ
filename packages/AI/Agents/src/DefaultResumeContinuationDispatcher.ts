@@ -19,6 +19,7 @@ import {
     type ResumeContinuationDispatchResult,
 } from './ActiveRunGovernanceRegistry';
 import { CreateAgentInstance } from './agent-instance';
+import { RunawayCheckpointManager } from './RunawayCheckpointManager';
 import type { BaseAgent } from './base-agent';
 
 async function loadAgentForContinuation(
@@ -43,6 +44,30 @@ async function loadAgentForContinuation(
     return res.Results[0];
 }
 
+/** Makes the run resumable again when its worker stopped before the resume claim was marked `Started`. */
+async function releaseUnstartedContinuation(input: ResumeContinuationDispatchInput): Promise<void> {
+    const claim = input.RestoredContext.Checkpoint.HumanApproval.ResumeClaim;
+    if (!claim) {
+        return;
+    }
+    try {
+        const released = await new RunawayCheckpointManager().ReleaseUnstartedResume({
+            AgentRunID: input.AgentRunID,
+            ClaimID: claim.ClaimID,
+            Provider: input.Provider,
+            ContextUser: input.ContextUser,
+        });
+        if (released) {
+            ActiveRunGovernanceRegistry.Instance.ReleaseDispatchedContinuation(input);
+        }
+    } catch (error) {
+        ActiveRunGovernanceRegistry.Instance.ReleaseDispatchedContinuation(input);
+        LogError(
+            `DefaultResumeContinuationDispatcher: could not release run ${input.AgentRunID}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+    }
+}
+
 async function runFreshWorkerContinuation(
     worker: BaseAgent,
     agentEntity: MJAIAgentEntityExtended,
@@ -55,8 +80,12 @@ async function runFreshWorkerContinuation(
             userId: input.UserID ?? input.ContextUser.ID,
             provider: input.Provider,
             resumeCheckpointRunId: input.AgentRunID,
+            humanResumeApproval: input.RestoredContext.Checkpoint.HumanApproval,
             conversationMessages: [],
         });
+        if (!result.success) {
+            await releaseUnstartedContinuation(input);
+        }
         const terminalStatus = result.agentRun?.Status ?? (result.success ? 'Completed' : 'Failed');
         return {
             Dispatched: true,
@@ -72,6 +101,7 @@ async function runFreshWorkerContinuation(
         LogError(
             `DefaultResumeContinuationDispatcher: fresh worker continuation failed for run ${input.AgentRunID}: ${message}`,
         );
+        await releaseUnstartedContinuation(input);
         return {
             Dispatched: true,
             Claimed: true,

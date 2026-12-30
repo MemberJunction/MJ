@@ -16,6 +16,133 @@ export const ARTIFACT_LIVE_MUTATION_HOOK_KEY = '___MJ_ARTIFACT_LIVE_MUTATION_HOO
 /** MJGlobal component event code broadcast after an agent mutates a collaborative artifact. */
 export const ARTIFACT_LIVE_MUTATION_EVENT_CODE = 'ArtifactCollaboration.LiveContentMutation';
 
+/** Canonical set of mutating tool names across governed artifact tool libraries. */
+export const MUTATING_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
+    // DocumentToolLibrary
+    'insert_block_after',
+    'replace_block',
+    'delete_block',
+    'move_block',
+    'duplicate_block',
+    'upsert_table',
+    'mutate_markdown_table',
+    'upsert_frontmatter',
+    'set_design_preset',
+    'batch',
+    'insert_live_block',
+    'embed_artifact_block',
+    // SpreadsheetToolLibrary
+    'write_cells',
+    'clear_range',
+    'format_range',
+    'insert_rows',
+    'delete_rows',
+    'insert_columns',
+    'delete_columns',
+    'add_sheet',
+    'rename_sheet',
+    'delete_sheet',
+    'duplicate_sheet',
+    'reorder_sheets',
+    'set_sheet_layout',
+    'upsert_live_table',
+    'refresh_live_tables',
+    'delete_live_table',
+    'upsert_chart',
+    'delete_chart',
+    'embed_artifact',
+    'delete_embedded_artifact',
+    'sort_and_filter',
+    'merge_cells',
+    'unmerge_cells',
+    'upsert_conditional_format',
+    'delete_conditional_format',
+    'upsert_validation_rule',
+    'delete_validation_rule',
+    'upsert_named_range',
+    'delete_named_range',
+    // SlideDeckToolLibrary
+    'add_slide',
+    'update_slide',
+    'delete_slide',
+    'duplicate_slide',
+    'reorder_slides',
+    'upsert_slide_element',
+    'update_slide_region',
+    'delete_slide_element',
+    'duplicate_region',
+    'align_distribute_regions',
+    'update_speaker_notes',
+    'upsert_speaker_notes',
+    'batch_mutate_slides',
+    'apply_theme',
+    'update_deck_metadata',
+    'generate_deck_from_markdown',
+    // Cross-domain locking & NW-3 suggestions
+    'set_lock',
+    'release_lock',
+    'propose_suggestion',
+    'review_suggestion',
+    // DiagramToolLibrary & Workflow visual tools
+    'add_node',
+    'update_node',
+    'delete_node',
+    'add_edge',
+    'update_edge',
+    'delete_edge',
+    'add_group',
+    'update_group',
+    'delete_group',
+    'add_annotation',
+    'update_annotation',
+    'delete_annotation',
+    'upsert_card',
+    'remove_card',
+    'add_page',
+    'update_page',
+    'delete_page',
+    'upsert_layer',
+    'delete_layer',
+    'align_nodes',
+    'distribute_nodes',
+    'apply_brand_kit',
+    'import_diagram',
+    'set_visual_geometry',
+    'set_visual_edge',
+    'upsert_visual_group',
+    'remove_visual_group',
+    'upsert_visual_annotation',
+    'remove_visual_annotation',
+    'layout_workflow',
+    'apply_workflow_theme',
+    'import_flowchart',
+    // WorkflowToolLibrary
+    'add_step', 'update_step', 'remove_step', 'connect_steps', 'update_path', 'remove_path',
+    'set_trigger', 'remove_trigger', 'set_mapping', 'set_fixture', 'set_agent_fields',
+    // MediaToolLibrary
+    'set_brief',
+    'upsert_beat',
+    'update_beat_slots',
+    'set_narration_line',
+    'set_speaker',
+    'set_narration_settings',
+    'propose_image_iteration',
+    'select_image_variant',
+    'set_brand_kit',
+    'add_region_annotation',
+    'request_rendition',
+    // WhiteboardToolLibrary
+    'upsert_nodes',
+    'UpsertNodes',
+    'connect_nodes',
+    'ConnectNodes',
+    'add_sticky_notes',
+    'AddStickyNotes',
+    'delete_elements',
+    'DeleteElements',
+    'auto_layout',
+    'AutoLayout',
+]);
 /** Payload emitted whenever an agent artifact mutation tool updates an artifact's content. */
 export interface ArtifactLiveMutationEvent {
     artifactId: string;
@@ -87,7 +214,7 @@ export type ArtifactAgentPresencePhase = 'enter' | 'working' | 'settled' | 'exit
  */
 export interface ArtifactAgentTargetLocation {
     /** Viewer domain for deterministic coordinate mapping. */
-    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'diagram' | 'generic';
+    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'diagram' | 'media' | 'generic';
     StepID?: string;
     PathID?: string;
     Field?: string;
@@ -99,6 +226,14 @@ export interface ArtifactAgentTargetLocation {
     ElementKind?: string;
     /** Optional diagram-space coordinate for canvas-level operations. */
     Point?: { X: number; Y: number };
+    /** Media target beat/chapter ID (`MediaBeatSpec.BeatID`). */
+    BeatID?: string;
+    /** Media target narration line ID (`MediaNarrationLineMeta.LineID`). */
+    LineID?: string;
+    /** Media target Image Production variant ID (`ImageVariantSpec.VariantID`). */
+    VariantID?: string;
+    /** Media target Image Production iteration ID (`ImageIterationSpec.IterationID`). */
+    IterationID?: string;
     /** Spreadsheet target worksheet ID. */
     SheetID?: string;
     /** Spreadsheet target worksheet display name. */
@@ -212,6 +347,14 @@ export function ResolvePresenceDomain(artifactTypeName: string | undefined): Art
     if (normalized === 'diagram' || normalized === 'diagrams' || normalized === 'mj diagram' || normalized === 'flowchart') {
         return 'diagram';
     }
+    if (
+        normalized === 'media' ||
+        normalized === 'image production' ||
+        normalized === 'video production' ||
+        normalized === 'audio production'
+    ) {
+        return 'media';
+    }
     if (normalized === 'whiteboard' || normalized === 'whiteboard diagram') {
         return 'whiteboard';
     }
@@ -260,6 +403,16 @@ export function ExtractAgentTargetLocation(
         }
         case 'diagram':
             return extractDiagramLocation(toolName, input, toolData);
+        case 'media': {
+            const text = (v: ArtifactJsonValue | undefined) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+            return {
+                Domain: 'media',
+                BeatID: text(input.beatId ?? input.BeatID ?? toolData?.beatId),
+                LineID: text(input.lineId ?? input.LineID ?? toolData?.lineId),
+                VariantID: text(input.variantId ?? input.VariantID ?? toolData?.selectedVariantId),
+                IterationID: text(input.iterationId ?? input.IterationID),
+            };
+        }
         case 'whiteboard':
             return { Domain: 'whiteboard' };
         default:
@@ -355,6 +508,19 @@ export function FormatAgentActionSummary(
         layout_workflow: 'Laying out workflow',
         apply_workflow_theme: 'Applying workflow theme',
         import_flowchart: 'Importing flowchart',
+        get_media_project: 'Inspecting media project',
+        set_brief: 'Updating media brief',
+        upsert_beat: 'Updating timeline beat',
+        update_beat_slots: 'Updating beat slots',
+        set_narration_line: 'Updating narration line',
+        set_speaker: 'Configuring media speaker',
+        set_narration_settings: 'Updating narration TTS settings',
+        propose_image_iteration: 'Proposing image iteration',
+        select_image_variant: 'Selecting image variant',
+        set_brand_kit: 'Setting Brand Kit',
+        add_region_annotation: 'Pinning image region annotation',
+        request_rendition: 'Requesting media rendition',
+        validate_media_project: 'Validating media project',
     };
 
     const baseVerb = verbMap[tool] ?? tool.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
@@ -389,6 +555,12 @@ function formatLocationSuffix(loc?: ArtifactAgentTargetLocation): string {
         if (loc.ElementKind && loc.ElementID) parts.push(`${loc.ElementKind}:${loc.ElementID}`);
         else if (loc.ElementID) parts.push(loc.ElementID);
         if (parts.length > 0) return parts.join(' / ');
+    }
+    if (loc.Domain === 'media') {
+        if (loc.BeatID) return `Beat ${loc.BeatID}`;
+        if (loc.VariantID) return `Variant ${loc.VariantID}`;
+        if (loc.IterationID) return `Iteration ${loc.IterationID}`;
+        if (loc.LineID) return `Line ${loc.LineID}`;
     }
     return '';
 }

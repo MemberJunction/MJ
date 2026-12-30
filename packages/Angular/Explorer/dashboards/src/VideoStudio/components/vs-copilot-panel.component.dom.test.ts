@@ -445,7 +445,7 @@ describe('VSCopilotPanelComponent DOM tests', () => {
     expect(chatStub.ConversationId).toBeNull();
   });
 
-  it('renders "Video Studio isn\'t installed or you can\'t run it" and logs error when agent is missing', async () => {
+  it('renders "Media Studio isn\'t installed or you can\'t run it" and logs error when agent is missing', async () => {
     mockAgentsState.agents = [{ ID: 'agent-other', Name: 'Sage' }];
 
     fixture.detectChanges();
@@ -461,11 +461,11 @@ describe('VSCopilotPanelComponent DOM tests', () => {
     const rootEl = fixture.nativeElement as HTMLElement;
     const missingEl = rootEl.querySelector('[data-testid="vs-copilot-agent-missing"]');
     expect(missingEl).not.toBeNull();
-    expect(missingEl?.textContent).toContain("Video Studio isn't installed or you can't run it");
+    expect(missingEl?.textContent).toContain("Media Studio isn't installed or you can't run it");
     expect(rootEl.querySelector('[data-testid="vs-copilot-chat-area"]')).toBeNull();
   });
 
-  it('projects Video Studio title, Setup OK icon button, and Close button into mjChatSlot="headerActions" without a duplicate .vs-copilot-panel__header bar', async () => {
+  it('projects Media Studio title, Setup OK icon button, and Close button into mjChatSlot="headerActions" without a duplicate .vs-copilot-panel__header bar', async () => {
     component.ConversationId = null;
     component.ShowCloseButton = true;
     fixture.detectChanges();
@@ -477,11 +477,11 @@ describe('VSCopilotPanelComponent DOM tests', () => {
 
     const headerActionsSlot = rootEl.querySelector('[data-testid="stub-header-actions-slot"]');
     expect(headerActionsSlot).not.toBeNull();
-    expect(headerActionsSlot?.textContent).toContain('Video Studio');
+    expect(headerActionsSlot?.textContent).toContain('Media Studio');
 
     const closeBtn = rootEl.querySelector('[data-testid="vs-copilot-close-button"]') as HTMLButtonElement | null;
     expect(closeBtn).not.toBeNull();
-    expect(closeBtn?.getAttribute('aria-label')).toBe('Close Video Studio');
+    expect(closeBtn?.getAttribute('aria-label')).toBe('Close Media Studio');
 
     let closeCount = 0;
     component.CloseRequested.subscribe(() => {

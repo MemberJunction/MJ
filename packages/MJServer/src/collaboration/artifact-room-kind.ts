@@ -68,6 +68,7 @@ const ARTIFACT_TYPE_NAME_TO_ROOM_KIND: ReadonlyMap<string, ArtifactRoomKind> = n
     ['python', 'text'], ['css', 'text'], ['xml', 'text'], ['c#', 'text'], ['java', 'text'],
     ['sql', 'text'], ['typescript', 'text'], ['javascript', 'text'],
     ['ml experiment results', 'text'], ['video production', 'text'],
+    ['media', 'text'], ['image production', 'text'], ['audio production', 'text'], ['chart', 'text'],
 ]);
 
 const TEXT_BACKED_APPLICATION_MIMES: ReadonlySet<string> = new Set<string>([

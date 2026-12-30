@@ -1,5 +1,7 @@
 # Extensible Inbox Triage, Declarative Provider Actions & Compiled Workflow Engine
 
+> **Companion guides:** See the **[Unified Inbox Guide](UNIFIED_INBOX_GUIDE.md)** for core workspace architecture, Front Door context, `MJ: User Views`, `BaseInboxMessageAction`, Personal Context Graph, and semantic search; see the **[User Connected Accounts Guide](USER_CONNECTED_ACCOUNTS_GUIDE.md)** for OAuth PKCE custody and agent bindings.
+
 > **Zero database migrations.** Every capability in this architecture layers cleanly onto existing Unified Inbox v3 tables and JSON columns (`InboxGovernancePolicy.ConfigJSON`, `InboxRule.ConditionsJSON`/`ActionsJSON`, `InboxMessage.MetadataJSON`, `InboxChannelType.CapabilitiesJSON`, `MJ: User Settings`, `MJ: Actions`, `MJ: AI Prompts`).
 
 ---
@@ -10,30 +12,38 @@ MemberJunction's Inbox triage and workflow architecture separates **non-negotiab
 
 1. **Part 1 — Hard Org Safety Ceilings (`InboxGovernancePolicyEngine`):** Monotonic `Organization → Department → Role → User` ceilings stored in `MJ: Inbox Governance Policies.ConfigJSON`. Lower tiers can only tighten (never loosen) capabilities, allowlists, or confirmation gates.
 2. **Part 2 — Declarative Provider-Specific Action Plugins (`BaseInboxChannelProvider`):** Channel drivers declare strongly typed capabilities (`ProviderActionDescriptor`) with cross-provider semantic aliases (`MoveBucket`, `FlagForFollowUp`, `SyncCategory`, `React`, etc.), risk classifications (`ReadOnly`, `LocalMutation`, `ExternalBroadcast`), and optional `UndoToken` receipts.
-3. **Part 3 — Rich Decision Envelope, Compiled Workflows & Smart-Model Final Override:**
-   - **$0 Deterministic Rules (`MJ: Inbox Rules`)** run first and can apply tags/categories/priorities, `Collapse`, set `SkipAITriage: true`, invoke declarative `ProviderActions`, trigger `MJ: Actions` (`TriggerActionID`) or Flow Agents (`TriggerAgentID`), or escalate to a Smart-Model Override.
-   - **Fast Default AI Triage (`AIPromptRunner`)** runs once with safe T0 resolved entity display names (`EntityName: DisplayName`) and emits an optional rich Decision Envelope (disposition, follow-up commitment, draft proposal, recommended actions, reasoning, confidence).
-   - **Smart-Model Final Override (`RunSmartOverride`)** optionally performs a high-precision second pass on low-confidence (`< 0.7`), VIP, or rule/user-configured threads while strictly honoring Org Lock rules and governance ceilings.
-   - **Conversational Coach Lifecycle (`SimulateTriagePlan` → `ApplyTriagePlan` → `RollbackTriagePlan` → `ExplainThreadTriage`)** lets users and AI agents preview plan changes read-only against real threads, apply them atomically with rollback snapshots, and explain any thread's classification at `$0`.
+3. **Part 3 — Smart 3-Tier Intelligence Stack, Compiled Workflows & Conversational Coach:**
+   - **Tier 1 — Explicit Hard User/Org Policies (`MJ: Inbox Rules`):** Runs first for explicit deterministic user/org policies (such as auto-archiving `noreply@` receipts, applying Org Locks, invoking declarative `ProviderActions`, or triggering `MJ: Actions` / Flow Agents). An explicit `SkipAITriage: true` policy rule (or disabled ingestion governance `EnableAITriage: false`) always short-circuits both AI tiers on ingestion, taking precedence over any smart override settings.
+   - **Tier 2 — Fast Smart Decision Model (`Inbox: Fast Decision Triage` via `AIDecisionRunner`):** Calls MJ's native Decision Engine (`'Default Decision'` prompt: Gemini Decision 2 → Jev → LLM Decision) with sanitized, opaque-ID (`cat_0`, `cat_1`, ...) live `MJ: Inbox Categories` (`Choice` options) alongside `priority`, `needsReply`, `disposition` (`Keep` / `Archive` / `Snooze`), and `isComplexOrAmbiguous` in milliseconds (bounded by a 20-second timeout covering the Decision call and its failover chain) — resolving high-confidence routine threads cleanly without invoking a heavier general LLM. Controlled monotonically via `EffectivePolicy.FastDecisionMode` (`'Active'` default | `'Shadow'` observe-only telemetry | `'Off'` direct to Tier 3) or priority-2 subclass override `GetFastDecisionMode()`. Note: threads settled directly by Tier 2 persist category, priority, `NeedsReply`, and confident executable disposition without generating a prose `TriageSummary`, suggested tags, follow-up, or draft proposal; threads with an existing `TriageSummary` or a custom org `DefaultTriagePromptID` automatically escalate to Tier 3 so summaries stay fresh and custom prompts are never bypassed.
+   - **Tier 3 — Smart General LLM Escalation (`Inbox: AI Classify Thread` + `RunSmartOverride`):** Automatically escalates from Tier 2 to the smart general LLM (`AIPromptRunner` with `<untrusted_message>` single-pass linear `<`/`>` escaping, safe T0 resolved entity display names `EntityName: DisplayName`, and optional rich Decision Envelope / Smart-Model Final Override) whenever unrounded Decision confidence across `priority`, `category`, or `disposition` is below threshold (`< 0.75`), effective priority (including deterministic rule priority) is `Urgent`/`High`, the thread or rule outcome is `VIP`, `isComplexOrAmbiguous >= 0.5`, `disposition === 'Snooze'` (requires `SnoozeUntilIso`), personal user steering or rule/user smart overrides apply, a custom `DefaultTriagePromptID` is configured, an existing thread `TriageSummary` needs refresh, `ManualReTriage` is requested (bypassing Tier 2 directly), the category catalog exceeds 20 options (`TooManyCategories`), `FastDecisionMode` is `'Shadow'`/`'Off'`, or the Decision model times out/is unavailable (graceful fail-over — never silently dropping intelligence!). If Tier 3 subsequently fails or its prompt is unavailable during ingestion, Step 5 preserves Tier 2's category/priority/`NeedsReply` with `Disposition` stripped so failed-escalation fallbacks never auto-archive.
+   - **Conversational Coach Lifecycle (`SimulateTriagePlan` → `ApplyTriagePlan` → `RollbackTriagePlan` → `ExplainThreadTriage`):** Lets users and AI agents preview plan changes read-only against real threads, apply them atomically with rollback snapshots, and explain any thread's classification instantaneously.
 
-### End-to-End Ingestion & Triage Pipeline
+### End-to-End Ingestion & Triage Pipeline (First-Class 6-Step MJ Flow Workflow)
+
+`InboxService` (`runIngestionPipeline`, `TriageThread`, and `ReTriageThread`) executes triage through the org-pluggable 6-step MJ Flow workflow **`Inbox: Message Triage Workflow`** (`metadata/agents/.inbox-message-triage-workflow.json`), resolved via `ResolveConfiguredWorkflow` (`MJ: Application Settings` key `Inbox.TriageWorkflow` — supporting UUID or Name overrides, app-scoped overrides, explicit `'disabled'` opt-out, and fail-closed misconfiguration reporting). Every stage is an overrideable `@RegisterClass(BaseAction, ..., 2)` subclass (`InboxLoadTriageContextAction`, `InboxEvaluateDeterministicRulesAction`, `InboxFastDecisionTriageAction`, `InboxAIClassifyThreadAction`, `InboxApplyTriageOutcomesAction`, `InboxHandleUrgentEscalationAction`) with `LogValue: false` redaction on object parameters and full enforcement of the `#8324` Entity-Layer Agent Inbox Binding Guard so unbound chat agents cannot read or mutate user mailboxes.
+
+> **Why Tier 2 uses an `@RegisterClass(BaseAction)` step calling `AIDecisionRunner` instead of a raw `StepType: 'Decision'` Flow node:**
+> 1. **Zero-Content Workflow Execution Logs (`#8324` / H1):** Raw `StepType: 'Decision'` steps read `state` from the Flow's persisted `payload` (`MJ: AI Agent Runs.FinalPayload` / `MJ: AI Agent Run Steps`). `InboxFastDecisionTriageAction` reads email subject/sender/body strictly from in-memory server-only `AsyncLocalStorage` `ScopeState`, keeping raw message text completely out of `MJ: AI Agent Runs`, `MJ: AI Agent Run Steps`, and `MJ: Action Execution Logs` (likewise, `DefaultInboxWorkflowExecutor` forwards ONLY opaque record IDs — `ThreadID`, `MessageID`, `AccountID` — to rule-triggered `MJ: Actions` and `Execute Agent`, never raw `Subject` or `SenderAddress`). *(Note: both Tier 2 `AIDecisionRunner` and Tier 3 `AIPromptRunner` still write their sanitized prompt/decision messages to `MJ: AI Prompt Runs.Messages` under standard MJ prompt audit retention — configure prompt-run retention/access separately if your compliance policy restricts `MJ: AI Prompt Runs`.)*
+> 2. **Live Dynamic Sanitized Categories:** Org/user `MJ: Inbox Categories` are dynamic DB rows sorted deterministically (Personal over Organization), sanitized, and injected at runtime via `BuildInboxDecisionQuestions(categories)` using opaque option IDs (`cat_0`, `cat_1`, ...) mapped back server-side rather than static JSON baked into `AIAgentStep.Configuration`.
+> 3. **Graceful Escalation & Overridability:** Rather than failing a Flow run when confidence falls below `minConfidence` or when a Decision vendor is unconfigured, `InboxFastDecisionTriageAction` emits privacy-safe `NeedsDeepLLM` + allowlisted `EscalationReasons` so the Flow escalates cleanly to Tier 3 (`AI Classify and Triage`), and exposes overridable `EvaluateDecision`, `EvaluateEscalation`, `GetFastDecisionMode`, and `GetDecisionConfidenceThreshold` hooks for priority-2 subclass customization.
 
 ```mermaid
 flowchart TD
-    A["Inbound Message Synced"] --> B{"AuthoredBy == 'Agent Auto Send'?"}
+    A["Inbound Message Synced / ManualReTriage"] --> B{"AuthoredBy == 'Agent Auto Send'?"}
     B -- "Yes (Loop Guard)" --> C["Persist Only (Skip Workflows)"]
-    B -- "No" --> D["Load Org -> Dept -> Role -> User Ceilings & Inbox/UserSettings"]
-    D --> E["Stage 1: $0 Deterministic Rules (MJ: Inbox Rules)"]
-    E --> F["Stage 2: T0 Entity Resolution (Safe EntityName: DisplayName)"]
-    F --> G{"SkipAITriage && No SmartOverride?"}
-    G -- "Yes ($0 Fast Path)" --> J["Stage 5: Compiled Workflows (Idempotent)"]
-    G -- "No" --> H["Stage 3: Fast AI Triage (Fenced untrusted_message)"]
-    H --> I{"Smart Override Triggered & Allowed?"}
-    I -- "Yes" --> I2["Stage 4: Smart-Model Final Override"]
-    I -- "No" --> J
-    I2 --> J
-    J --> K["Sanitize & Persist triageProvenance + executedAutomationKeys"]
-    K --> L["Optional Source Sync (Tags & Correlation ID)"]
+    B -- "No" --> D["Step 1: Load Context (Org Ceilings, UserSettings, Categories, T0 Entity Links)"]
+    D --> E["Step 2 (Tier 1): Evaluate Hard User/Org Policies (MJ: Inbox Rules)"]
+    E --> G{"Explicit SkipAITriage Policy or Ingestion AI Disabled?"}
+    G -- "Yes (Hard Policy Bypass)" --> J["Step 5: Apply Outcomes, Provenance & Compiled Workflows"]
+    G -- "No" --> F["Step 3 (Tier 2): Fast Smart Decision Model (AIDecisionRunner / Default Decision)"]
+    F --> H{"NeedsDeepLLM? (LowConf / Urgent-High / VIP / Complex / Steering / Manual / Unavailable)"}
+    H -- "No (Confident Routine Thread)" --> J
+    H -- "Yes (Auto-Escalate)" --> I["Step 4 (Tier 3): Smart General LLM Triage (+ Optional Smart Override)"]
+    I --> J
+    J --> K{"Priority == Urgent or IsVIP?"}
+    K -- "Yes" --> L["Step 6: Conditional Urgent / VIP Hook (Extensible Priority-2 Action)"]
+    K -- "No" --> M["Done (triageProvenance + Source Sync)"]
+    L --> M
 ```
 
 ### Conversational Coach Lifecycle
@@ -70,7 +80,7 @@ sequenceDiagram
 
 ## 2. Decision Envelope & Prompt-Injection Defense Model
 
-The single fast triage prompt (`metadata/prompts/templates/inbox/inbox-categorize-prioritize.template.md`) emits a 100% backward-compatible JSON payload:
+The Tier 3 smart general LLM triage prompt (`Inbox: Categorize & Prioritize Message`, `metadata/prompts/templates/inbox/inbox-categorize-prioritize.template.md`) emits a 100% backward-compatible JSON Decision Envelope payload:
 
 ```json
 {
@@ -119,13 +129,17 @@ After triage completes, `InboxService` writes a compact `InboxTriageProvenance` 
 | `FollowUp` | `InboxTriageFollowUp \| null` | Extracted due date, owner (`Me` / `Them` / `Team`), and commitment text. |
 | `DraftProposal` | `InboxTriageDraftProposal \| null` | Advisory reply draft intent/tone/kind (never auto-sends). |
 | `RecommendedActions` | `InboxRecommendedAction[]` | Server-sanitized action chips surfaced in the Provenance Popover. |
+| `TriageTier` | `'HardPolicy' \| 'FastDecision' \| 'GeneralLLM'` | Which tier of the 3-Tier Intelligence Stack produced the final triage classification (Smart-Model Final Override sets `SmartOverrideApplied: true` on `GeneralLLM`). |
+| `DecisionPromptRunID` | `string \| null` | Audit link to the Tier 2 Decision Engine `MJ: AI Prompt Runs` record (when Tier 2 ran). |
+| `DecisionModelName` | `string \| null` | Executed Tier 2 Decision model name (e.g. `'Gemini Decision 2'`, `'Jev'`). |
+| `EscalationReasons` | `InboxDecisionEscalationReason[]` | Allowlisted reasons that triggered escalation from Tier 2 to Tier 3 (`DecisionModelUnavailable`, `FastDecisionDisabled`, `ShadowMode`, `LowConfidence`, `HighOrUrgentPriority`, `VIPThread`, `ComplexOrAmbiguous`, `DispositionRequiresDetails`, `UserSteeringConfigured`, `RuleSmartOverride`, `UserSmartOverride`, `CustomPromptConfigured`, `ExistingSummaryRefresh`, `ManualReTriage`, `TooManyCategories`). |
 | `SmartOverrideApplied` | `boolean` | `true` when the second-pass Smart-Model Override refined the result. |
 | `PromptRunID` | `string \| null` | Audit link to `MJ: AI Prompt Runs`. |
 | `ExecutedActions` | `InboxExecutedAutomationSummary[]` | Audit trail of compiled workflow steps executed on this message. |
 
 ### Prompt-Injection Defenses (Defense-in-Depth)
 
-1. **Tag Fencing:** All untrusted sender, subject, and body fields are stripped of closing fence breakout tags (`</untrusted_message>`, `</user_preferences>`, `</smart_override>`) via `SanitizeUntrustedMessageField` before prompt rendering.
+1. **Tag Fencing (Prompt-Only Linear Escaping):** All untrusted sender, subject, body, baseline override snapshot, and category display fields undergo bounded single-pass O(n) linear escaping (`<` → `&lt;`, `>` → `&gt;`, stripping ASCII control chars) in `SanitizeUntrustedMessageField` and `SanitizeUserTriageSteering` strictly when constructing LLM prompt blocks (with sender addresses formatted in parentheses `Name (address)` so no raw `<...>` delimiters wrap untrusted fields). Stored and outgoing fields (user steering at rest, triage reasoning, follow-ups, draft proposals, and recommended action labels/params such as `Clients > Acme`) use `NormalizePlainTextField` so legitimate `<`/`>` characters are never HTML-entity-corrupted at rest or on mail providers. Tier 2 category choices additionally use opaque option IDs (`cat_0`, `cat_1`, ...) mapped back server-side.
 2. **Safe T0 Entity Context:** Only `EntityName: DisplayName` strings from non-dismissed, principal-readable `MJ: Inbox Entity Links` are passed — never raw sensitive entity field values.
 3. **Server-Side Action Sanitization (`SanitizeRecommendedActions`):**
    - Drops any action key matching destructive or outbound-send patterns (`send`, `reply`, `forward`, `broadcast`, `delete`, `purge`, `erase`).
@@ -236,7 +250,7 @@ export class ZendeskTicketsInboxProvider extends BaseInboxChannelProvider {
 
 ### Extended `ActionsJSON`
 
-- `SkipAITriage?: boolean` — bypasses AI triage completely (`$0` cost) when this deterministic rule matches.
+- `SkipAITriage?: boolean` — explicit hard-policy bypass skipping Tier 2 Fast Decision and Tier 3 General LLM when this deterministic policy rule matches (e.g., auto-archiving `noreply@` system receipts).
 - `Collapse?: boolean` — collapses noisy threads by incrementing `CollapsedCount`.
 - `ProviderActions?: Array<{ ActionKey?: string; SemanticAlias?: ProviderActionSemanticAlias; Params?: Record<string, string | number | boolean> }>` — executes declarative provider actions (resolved portably by `SemanticAlias` or explicitly by `ActionKey`).
 - `TriggerActionID?: string` — invokes an `MJ: Actions` record via `ActionEngineServer` under `principal.ContextUser`.
@@ -246,7 +260,7 @@ export class ZendeskTicketsInboxProvider extends BaseInboxChannelProvider {
 ### Loop Prevention & Idempotency Guarantees
 
 1. **Agent Auto-Send Loop Guard:** Messages with `AuthoredBy === 'Agent Auto Send'` NEVER trigger compiled workflow actions (`ProviderActions`, `TriggerActionID`, `TriggerAgentID`).
-2. **Per-Message Idempotency Key:** Every executed workflow step records `${accountId}:${messageId}:${ruleId}:${actionKey}` in `InboxMessage.MetadataJSON.executedAutomationKeys`. Re-syncing or re-running ingestion on the same message NEVER executes the same automation twice.
+2. **Per-Message Fenced Idempotency Key:** Every executed workflow step atomically reserves `${accountId}:${messageId}:${ruleId}:${actionKey}` in `InboxMessage.MetadataJSON.executedAutomationKeys` alongside a unique per-reservation fencing token in `executedAutomationTokens` BEFORE external dispatch. Confirmed pre-effect failures release only the matching token (or enqueue `pendingReleaseAutomationKeys`/`pendingReleaseAutomationTokens`), so re-syncing, concurrent retries, or delayed retry markers NEVER duplicate an automation or erase a newer worker's successful reservation.
 
 ---
 
@@ -297,7 +311,7 @@ All 5 Coach & Provider Action primitives are exposed identically as **RO-3 Remot
 
 | Remote Operation Key | `MJ: Action` Name | Purpose |
 |---|---|---|
-| `Inbox.SimulateTriagePlan` | `Simulate Inbox Triage Plan` | 100% read-only dry-run replay over the caller's last `1..50` threads (`0` DB writes, `0` provider calls). |
+| `Inbox.SimulateTriagePlan` | `Simulate Inbox Triage Plan` | Read-only dry-run replay over the caller's last `1..50` threads (`0` domain DB writes, `0` channel-provider calls; deterministic rules only by default, or optional Tier 2/3 AI preview when `IncludeAITriage: true` and effective account policy allows `EnableAITriage`, which records standard `MJ: AI Prompt Runs` audit entries). |
 | `Inbox.ApplyTriagePlan` | `Apply Inbox Triage Plan` | Saves a rollback snapshot (`Inbox/TriagePlanSnapshots`, max 10) and applies proposed user rules + steering. |
 | `Inbox.RollbackTriagePlan` | `Rollback Inbox Triage Plan` | 1-click restores exact prior rules + steering and deactivates rules created by that revision. |
 | `Inbox.ExplainThreadTriage` | `Explain Inbox Thread Triage` | `$0` instant lookup returning `InboxTriageProvenance`, `LockedByTier`, and governance-filtered `AvailableProviderActions`. |

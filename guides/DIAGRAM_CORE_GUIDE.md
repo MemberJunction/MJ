@@ -120,3 +120,31 @@ controller.Destroy();
 ```
 
 `<mj-flow-editor>`, `<mj-flow-agent-editor>`, Workflow Studio, Task Graph Editor, and the Workflows Dashboard retain Foblex card rendering for backward compatibility while delegating obstacle-avoiding orthogonal routing (`ObstacleAvoidingOrthogonalConnectionBuilder` + `ComputeDiagramRoutes`), label-aware Dagre layout (`FlowLayoutService` / `ComputeLabelAwareFlowLayout`), directional port normalization (`NormalizeNodePortsForDirection`), viewport fit and click-placement math (`ComputeCappedFitViewport` / `ComputeCanvasClickPlacement`), and deep-cloning undo/redo history (`FlowStateService`) directly to `@memberjunction/diagram-core`.
+
+---
+
+## 5. Live Showcase Gallery (`@2x`)
+
+All four screenshots below are captured live from `@memberjunction/diagram-core/dom` (`MJDiagramCanvasController`) and `@memberjunction/ng-flow-editor` (`<mj-flow-editor>`) using MemberJunction semantic `--mj-*` design tokens.
+
+### Light Mode — Obstacle-Avoiding Orthogonal Routing, Swimlanes & Stencils
+
+![Diagram Core light mode canvas with swimlanes, decision diamond, database cylinders, rounded orthogonal elbows, palette, and minimap](images/diagram-core/01-diagram-core-light-orthogonal.png)
+
+### Dark Mode — Semantic `--mj-*` Token Fidelity
+
+![Diagram Core dark mode canvas with semantic dark tokens, obstacle-avoiding orthogonal connectors, and collision-free labels](images/diagram-core/02-diagram-core-dark-orthogonal.png)
+
+### Vertical Top-to-Bottom (`TB`) Hierarchical Auto-Layout
+
+![Diagram Core vertical TB hierarchical auto-layout with Dagre label-aware rank gutters and database cylinder](images/diagram-core/03-diagram-core-vertical-tb-layout.png)
+
+### Angular Integration — `<mj-flow-editor>` Inside Workflow Studio
+
+![Angular mj-flow-editor inside Workflow Studio powered by diagram-core obstacle-avoiding orthogonal routing](images/diagram-core/04-angular-flow-editor-integration.png)
+
+---
+
+## 7. Editable Custom ERDs & Live Data-Bound Diagrams (v2)
+
+For Feature A (**Editable Custom ERDs** with `+ Add from Schema / Entities`, crow's-foot FKs, `ComputeIncrementalErdLayout`, and non-blocking `DiffErdSchemaDrift` / `ApplyErdSchemaRefresh`), Feature B (**Live Data-Bound Entity & Org-Chart Diagrams** with viewer-scoped RLS+FLS, `ReconcileLiveDataBinding`, and signed frozen snapshots), **React 19** (`@memberjunction/diagram-react`) parity, and live **International Cheese Federation (`more-cheese`)** showcases, see the dedicated **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md)**.

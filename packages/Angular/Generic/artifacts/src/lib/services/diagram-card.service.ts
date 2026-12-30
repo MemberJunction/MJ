@@ -90,8 +90,17 @@ export class DiagramCardService {
             resolved = await this.resolveEntityViewCard(ownerId, card, options.Provider, user);
         } else if (card.Kind === 'SavedQuery') {
             resolved = this.resolveSavedQueryCard(ownerId, card, options);
-        } else {
+        } else if (card.Kind === 'Artifact') {
             resolved = await this.resolveArtifactCard(ownerId, card, options);
+        } else {
+            resolved = {
+                OwnerID: ownerId,
+                Title: card.EntityName,
+                Subtitle: card.RecordID,
+                Status: 'ready',
+                TargetEntityName: card.EntityName,
+                TargetRecordID: card.RecordID,
+            };
         }
 
         providerCache.set(cacheKey, resolved);

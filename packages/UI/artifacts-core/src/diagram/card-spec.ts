@@ -51,7 +51,7 @@ export interface DiagramCardArtifactPreview {
 export interface DiagramCardDisplayResult {
     OwnerID: string;
     CardKind: DiagramCard['Kind'];
-    Display: DiagramCard['Display'];
+    Display: 'kpi' | 'summary' | 'table' | 'link' | 'preview' | 'live-record';
     Status: 'ok' | 'masked' | 'denied' | 'loading' | 'error';
     Title: string;
     PlaceholderText?: typeof RESTRICTED_CARD_PLACEHOLDER_LABEL;
@@ -190,13 +190,13 @@ export function ValidateDiagramCardSpec(card: DiagramCard | null | undefined): D
  */
 export function BuildMaskedDiagramCardResult(
     ownerId: string,
-    card: Pick<DiagramCard, 'Kind' | 'Display'>,
+    card: { Kind: DiagramCard['Kind']; Display?: DiagramCardDisplayResult['Display'] },
     reason: DiagramCardMaskReason,
 ): DiagramCardDisplayResult {
     return {
         OwnerID: ownerId,
         CardKind: card.Kind,
-        Display: card.Display,
+        Display: card.Display ?? 'live-record',
         Status: reason === 'access-denied' ? 'denied' : 'masked',
         Title: RESTRICTED_CARD_PLACEHOLDER_LABEL,
         PlaceholderText: RESTRICTED_CARD_PLACEHOLDER_LABEL,

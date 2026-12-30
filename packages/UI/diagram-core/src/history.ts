@@ -362,7 +362,7 @@ export class DiagramDocumentStore {
         const editable = EditableDiagramLayers(this.document);
         const retained = new DiagramIdSet();
         for (const { LayerID, Anchor } of this.document.Annotations ?? []) {
-            if (!editable.Has(LayerID) && Anchor && Anchor.Kind !== 'canvas') retained.Add(Anchor.ElementID);
+            if (!editable.Has(LayerID) && Anchor && Anchor.Kind !== 'canvas' && Anchor.Kind !== 'bound-record') retained.Add(Anchor.ElementID);
         }
         for (const edge of this.document.Edges) {
             if (!editable.Has(edge.LayerID) || retained.Has(edge.ID)) retained.Add(edge.SourceNodeID).Add(edge.TargetNodeID);
@@ -383,7 +383,7 @@ export class DiagramDocumentStore {
                 ...doc,
                 SemanticModel: FilterDiagramSemanticModel(doc.SemanticModel, id => !removed.Has(id), 'delete'),
                 Annotations: doc.Annotations?.filter(a => !removedNotes.Has(a.ID)).map(a =>
-                    a.Anchor && a.Anchor.Kind !== 'canvas' && removed.Has(a.Anchor.ElementID) ? { ...a, Anchor: undefined } : a),
+                    a.Anchor && a.Anchor.Kind !== 'canvas' && a.Anchor.Kind !== 'bound-record' && removed.Has(a.Anchor.ElementID) ? { ...a, Anchor: undefined } : a),
                 Nodes: doc.Nodes
                     .filter((n) => !removedNodes.Has(n.ID))
                     .map((n) => (n.GroupID && removedGroups.Has(n.GroupID) ? { ...n, GroupID: null } : n)),
@@ -491,6 +491,7 @@ export class DiagramDocumentStore {
         for (const note of notes) {
             const anchor = note.Anchor;
             if (anchor?.Kind === 'canvas') anchor.Point = translate(anchor.Point, offset);
+            else if (anchor?.Kind === 'bound-record') { /* Keep bound-record anchor intact */ }
             else if (anchor && remap.Has(anchor.ElementID)) anchor.ElementID = remap.Get(anchor.ElementID)!;
             else delete note.Anchor;
         }

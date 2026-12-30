@@ -6,11 +6,11 @@
           <i class="fa-solid fa-shapes"></i><span>Shapes</span>
         </button>
       }
-      <button type="button" mjButton variant="icon" size="sm" title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="studio-undo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanUndo" (click)="UndoRequested.emit()">
+      <button type="button" mjButton variant="icon" size="sm" title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="studio-undo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || (!CanUndo && !CanHostUndo)" (click)="Undo()">
         <i class="fa-solid fa-rotate-left"></i>
       </button>
       @if (!IsDrawerOrCompact) {
-        <button type="button" mjButton variant="icon" size="sm" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="studio-redo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanRedo" (click)="RedoRequested.emit()">
+        <button type="button" mjButton variant="icon" size="sm" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="studio-redo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || (!CanRedo && !CanHostRedo)" (click)="Redo()">
           <i class="fa-solid fa-rotate-right"></i>
         </button>
         <button type="button" mjButton variant="icon" size="sm" title="Duplicate selection (Ctrl+D)" aria-label="Duplicate selection" data-testid="studio-duplicate-btn" [disabled]="IsMutationBlocked || !HasSelection" (click)="OnDuplicateSelected()">
@@ -30,6 +30,11 @@
         <button type="button" mjButton variant="outline" size="sm" data-testid="studio-import-btn" [disabled]="ReadOnly || IsMutationBlocked" (click)="OnImportClick()">
           <i class="fa-solid fa-file-import"></i><span>Import</span>
         </button>
+        @if (!ReadOnly && !FrozenMode && !IsMutationBlocked) {
+          <button type="button" mjButton variant="outline" size="sm" data-testid="studio-add-live-data-btn" (click)="OpenLiveBindingPicker()">
+            <i class="fa-solid fa-bolt"></i><span>+ Add Live Data</span>
+          </button>
+        }
       }
     </div>
 
@@ -65,6 +70,159 @@
     </div>
   </header>
 
+  <!-- Editable Custom ERD & Live Data-Bound Diagram Context Bar (#8457) -->
+  @if (IsErdMode || IsLiveDataMode) {
+    <div class="mj-ds-header" data-testid="diagram-erd-live-header">
+      <div class="mj-ds-title-group">
+        @if (IsErdMode) {
+          <span class="mj-ds-origin-chip">
+            <i class="fa-regular fa-copy"></i>
+            {{ SourceOriginLabel }}
+          </span>
+        }
+        @if (IsLiveDataMode) {
+          <span class="mj-ds-live-pill" [class.mj-ds-live-pill--frozen]="FrozenMode">
+            <span class="mj-ds-live-dot" [class.mj-ds-live-dot--frozen]="FrozenMode"></span>
+            {{ FrozenMode ? (FrozenSnapshotVerified ? 'Signed Snapshot · RLS Active' : 'Frozen Scene Preview') : 'Live Data · RLS Active' }}
+          </span>
+          @if (FlsGuardActive) {
+            <span class="mj-ds-fls-pill" title="Field-Level Security masks restricted columns for this viewer">
+              <i class="fa-solid fa-shield-halved"></i>
+              FLS Guard Active
+            </span>
+          }
+        }
+      </div>
+
+      <div class="mj-ds-header-actions">
+        @if (IsErdMode && DriftChangeCount > 0) {
+          <button
+            mjButton
+            variant="warning"
+            size="sm"
+            type="button"
+            class="mj-ds-drift-btn"
+            (click)="DriftPreviewOpen = !DriftPreviewOpen"
+          >
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            {{ DriftSummaryLabel }}
+          </button>
+        }
+
+        @if (IsLiveDataMode) {
+          <div class="mj-ds-mode-segment" role="group" aria-label="Data mode">
+            <button
+              type="button"
+              class="mj-ds-seg-btn"
+              [class.mj-ds-seg-btn--active]="!FrozenMode"
+              (click)="FrozenModeChangeRequested.emit(false)"
+            >
+              Live (RunView)
+            </button>
+            <button
+              type="button"
+              class="mj-ds-seg-btn"
+              [class.mj-ds-seg-btn--active]="FrozenMode"
+              (click)="FrozenModeChangeRequested.emit(true)"
+            >
+              Frozen Snapshot
+            </button>
+          </div>
+
+          <button
+            mjButton
+            variant="primary"
+            size="sm"
+            type="button"
+            [disabled]="FrozenMode"
+            (click)="RefreshLiveRequested.emit()"
+          >
+            <i class="fa-solid fa-arrows-rotate"></i>
+            Refresh Now
+          </button>
+        }
+
+        <div class="mj-ds-export-wrap">
+          <button
+            mjButton
+            variant="outline"
+            size="sm"
+            type="button"
+            (click)="ExportMenuOpen = !ExportMenuOpen"
+          >
+            <i class="fa-solid fa-file-export"></i>
+            Formats
+            <i class="fa-solid fa-chevron-down"></i>
+          </button>
+          @if (ExportMenuOpen) {
+            <div class="mj-ds-export-menu" role="menu">
+              <button type="button" role="menuitem" (click)="RequestExport('vsdx')">
+                <i class="fa-regular fa-file"></i> Export VSDX (.vsdx)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('drawio')">
+                <i class="fa-solid fa-diagram-project"></i> Export Draw.io (.drawio)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('mermaid')">
+                <i class="fa-solid fa-code"></i> Export Mermaid ({{ IsErdMode ? 'erDiagram' : 'flowchart' }})
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('svg')">
+                <i class="fa-solid fa-vector-square"></i> Export SVG (.svg)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('png')">
+                <i class="fa-regular fa-image"></i> Export PNG (@2x)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('json')">
+                <i class="fa-solid fa-brackets-curly"></i> Export Native JSON (v2)
+              </button>
+            </div>
+          }
+        </div>
+      </div>
+    </div>
+  }
+
+  @if (StatusError) {
+    <div class="mj-ds-status-error" role="alert">
+      <i class="fa-solid fa-circle-exclamation"></i>
+      <span>{{ StatusError }}</span>
+    </div>
+  }
+
+  @if (DriftPreviewOpen && SchemaDrift && DriftChangeCount > 0) {
+    <div class="mj-ds-drift-panel" role="region" aria-label="Schema Drift Preview">
+      <div class="mj-ds-drift-panel-head">
+        <strong><i class="fa-solid fa-triangle-exclamation"></i> Schema Drift Detected ({{ DriftChangeCount }})</strong>
+        <span class="mj-ds-muted">Applying refreshes descriptors &amp; row ports while preserving zones, notes, and user pins.</span>
+      </div>
+      <ul class="mj-ds-drift-list">
+        @for (col of SchemaDrift.Columns; track $index) {
+          <li>
+            <span class="mj-ds-drift-kind">{{ col.Delta.Kind }}</span>
+            <code>{{ col.Delta.Kind === 'added' ? col.Delta.After.Name : col.Delta.Before.Name }}</code>
+          </li>
+        }
+        @for (fkDelta of SchemaDrift.ForeignKeys; track $index) {
+          <li>
+            <span class="mj-ds-drift-kind">{{ fkDelta.Kind }} FK</span>
+            <code>{{ fkDelta.Kind === 'added' ? (fkDelta.After.Name || fkDelta.After.RelationshipID) : (fkDelta.Before.Name || fkDelta.Before.RelationshipID) }}</code>
+          </li>
+        }
+      </ul>
+      <div class="mj-ds-drift-panel-actions">
+        <button mjButton variant="primary" size="sm" type="button" (click)="TriggerSchemaRefresh()">
+          <i class="fa-solid fa-arrows-rotate"></i>
+          Refresh Schema
+        </button>
+        <button mjButton variant="outline" size="sm" type="button" (click)="DriftPreviewOpen = false">
+          Cancel
+        </button>
+        <button mjButton variant="flat" size="sm" type="button" (click)="DismissDriftRequested.emit(); DriftPreviewOpen = false">
+          Dismiss
+        </button>
+      </div>
+    </div>
+  }
+
   @if (ActivePageCollaborators.length > 0) {
     <div class="mj-ds__presence-bar" data-testid="studio-presence-bar" aria-live="polite">
       @for (collab of ActivePageCollaborators; track collab.ClientID) {
@@ -78,7 +236,136 @@
   }
 
   <div class="mj-ds__workspace">
-    @if (ShowDockedPalette || ActiveOverlay === 'palette') {
+    @if ((IsErdMode && Schemas.length > 0) || IsLiveDataMode) {
+      <aside class="mj-ds-sidebar" data-testid="diagram-erd-live-sidebar">
+        @if (IsErdMode && Schemas.length > 0) {
+          <div class="mj-ds-drawer-head">
+            <h3><i class="fa-solid fa-plus"></i> Add from Schema / Entities</h3>
+            <p class="mj-ds-muted">Auto-wires FKs · Preserves manual layout</p>
+            <div class="mj-ds-search">
+              <i class="fa-solid fa-magnifying-glass"></i>
+              <input
+                type="search"
+                [(ngModel)]="SearchQuery"
+                placeholder="Search entities or schemas..."
+                aria-label="Search entities or schemas"
+              />
+            </div>
+          </div>
+
+          <div class="mj-ds-schema-list">
+            @for (group of FilteredSchemas; track group.SchemaName) {
+              <section class="mj-ds-schema-group">
+                <div class="mj-ds-schema-group-head" (click)="TogglePickerSchema(group)">
+                  <i class="fa-solid fa-layer-group"></i>
+                  <span class="mj-ds-schema-name">{{ group.SchemaName }}</span>
+                  <span class="mj-ds-count-pill">{{ group.Entities.length }}</span>
+                </div>
+                @for (entity of group.Entities; track entity.EntityID) {
+                  <label class="mj-ds-entity-row" [class.mj-ds-entity-row--on-page]="IsEntityOnPage(entity.EntityID)">
+                    <input
+                      type="checkbox"
+                      [checked]="IsEntityOnPage(entity.EntityID) || IsEntitySelectedInPicker(entity.EntityID)"
+                      [disabled]="IsEntityOnPage(entity.EntityID)"
+                      (change)="TogglePickerEntity(entity.EntityID)"
+                    />
+                    <span class="mj-ds-entity-info">
+                      <strong>{{ entity.EntityName }}</strong>
+                      @if (entity.RowCountLabel) {
+                        <small>{{ entity.RowCountLabel }}</small>
+                      }
+                    </span>
+                    @if (IsEntityOnPage(entity.EntityID)) {
+                      <span class="mj-ds-on-page-tag">Already on page</span>
+                    } @else {
+                      <span class="mj-ds-add-tag">+ Add</span>
+                    }
+                  </label>
+                }
+              </section>
+            }
+          </div>
+
+          <div class="mj-ds-picker-footer">
+            <button
+              mjButton
+              variant="primary"
+              size="sm"
+              type="button"
+              [disabled]="PendingAdditionCount === 0"
+              (click)="ConfirmAddSelectedEntities()"
+            >
+              <i class="fa-solid fa-plus"></i>
+              Add {{ PendingAdditionCount > 0 ? PendingAdditionCount + ' ' : '' }}Selected
+            </button>
+          </div>
+
+          <div class="mj-ds-protect-box">
+            <i class="fa-solid fa-shield-halved"></i>
+            <div>
+              <strong>Incremental Layout Protection</strong>
+              <p class="mj-ds-muted">User-pinned cards, zones &amp; notes stay locked when adding entities.</p>
+            </div>
+          </div>
+        } @else if (IsLiveDataMode) {
+          <div class="mj-ds-drawer-head">
+            <h3>Two-Layer Binding &amp; Decorations</h3>
+          </div>
+
+          <section class="mj-ds-layer-card">
+            <div class="mj-ds-layer-title">
+              <i class="fa-solid fa-database"></i>
+              Layer 1 · Live Data Layer
+            </div>
+            @if (PrimaryDynamicBinding) {
+              <div class="mj-ds-mini-cap">Bound Source</div>
+              <div class="mj-ds-layer-value">
+                {{ PrimaryDynamicBinding.Source.Kind === 'RunView' ? PrimaryDynamicBinding.Source.EntityName : 'Saved Query' }}
+              </div>
+              <div class="mj-ds-code">{{ PrimaryDynamicBinding.RelationRule.Field }} → ID</div>
+            }
+            <div class="mj-ds-security-box">
+              <i class="fa-solid fa-shield-halved"></i>
+              <span>Viewer RLS + FLS Enforced{{ ViewerLabel ? ' (' + ViewerLabel + ')' : '' }}</span>
+            </div>
+            <div class="mj-ds-sync-row">
+              <span>{{ LiveRecordCount }} {{ FrozenMode ? 'frozen' : 'live' }} records</span>
+              <span class="mj-ds-muted">{{ LastSyncedLabel }}</span>
+            </div>
+          </section>
+
+          <section class="mj-ds-layer-card">
+            <div class="mj-ds-layer-title">
+              <i class="fa-solid fa-layer-group"></i>
+              Layer 2 · User Decoration Layer
+            </div>
+            <div class="mj-ds-code">Keyed by EntityName::RecordID</div>
+            <label class="mj-ds-toggle-row">
+              <input type="checkbox" [(ngModel)]="ShowZonesLayer" (ngModelChange)="RefreshLayerVisibility()" />
+              <span><strong>Shaded Zones ({{ Document?.Groups?.length || 0 }})</strong></span>
+            </label>
+            <label class="mj-ds-toggle-row">
+              <input type="checkbox" [(ngModel)]="ShowManualLinksLayer" (ngModelChange)="RefreshLayerVisibility()" />
+              <span><strong>Dotted-Line Relationships</strong></span>
+            </label>
+            <label class="mj-ds-toggle-row">
+              <input type="checkbox" [(ngModel)]="ShowAnnotationsLayer" (ngModelChange)="RefreshLayerVisibility()" />
+              <span><strong>Callouts &amp; Sticky Notes ({{ AnnotationCount }})</strong></span>
+            </label>
+          </section>
+
+          @if (ParkedDecorationIDs.length > 0) {
+            <section class="mj-ds-layer-card mj-ds-orphan-card">
+              <div class="mj-ds-layer-title">
+                <i class="fa-solid fa-box-archive"></i>
+                Orphaned Decorations ({{ ParkedDecorationIDs.length }})
+              </div>
+              <p class="mj-ds-muted">Attached to records currently filtered or unavailable; automatically reattach when visible again.</p>
+            </section>
+          }
+        }
+      </aside>
+    } @else if (ShowDockedPalette || ActiveOverlay === 'palette') {
       <aside class="mj-ds__palette" [class.mj-ds__palette--overlay]="IsDrawerOrCompact" data-testid="diagram-stencil-palette" aria-label="Diagram stencil palette">
         <div class="mj-ds__panel-header">
           <span>Stencils</span>
@@ -197,6 +484,63 @@
         </div>
       }
 
+      @if (InspectedRecord) {
+        <aside class="mj-ds-preview-drawer" aria-label="Live record preview">
+          <div class="mj-ds-preview-head">
+            <span class="mj-ds-entity-badge">{{ InspectedRecord.EntityName }}</span>
+            <button type="button" class="mj-ds-icon-close" aria-label="Close preview" (click)="ClosePreviewRequested.emit()">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+
+          <h3 class="mj-ds-preview-title">{{ InspectedRecord.Title }}</h3>
+          @if (InspectedRecord.Subtitle) {
+            <p class="mj-ds-muted">{{ InspectedRecord.Subtitle }}</p>
+          }
+          <div class="mj-ds-mini-cap">BindingKey</div>
+          <div class="mj-ds-code">{{ InspectedRecord.BindingKey }}</div>
+          <div class="mj-ds-security-box">
+            <i class="fa-solid fa-shield-halved"></i>
+            <span>{{ FrozenMode ? (FrozenSnapshotVerified ? 'Signed snapshot' : 'Frozen scene preview') : 'Live via RunView' }} · RLS/FLS Verified</span>
+          </div>
+
+          <div class="mj-ds-field-list">
+            @for (entry of InspectedCellEntries; track entry.Slot) {
+              <div class="mj-ds-field-row">
+                <span>{{ entry.Slot }}</span>
+                @if (entry.Restricted) {
+                  <strong class="mj-ds-restricted-value">[Restricted by FLS]</strong>
+                } @else {
+                  <strong>{{ entry.Text }}</strong>
+                }
+              </div>
+            }
+          </div>
+
+          <div class="mj-ds-preview-decorations">
+            <div>Pinned Position: <strong>{{ InspectedRecord.Pinned ? 'Yes' : 'No' }}</strong></div>
+            <div>Zone Membership: <strong>{{ InspectedRecord.ZoneName || 'None' }}</strong></div>
+            <div>Manual Dotted Links: <strong>{{ InspectedRecord.ManualLinks?.length ? InspectedRecord.ManualLinks!.join(', ') : 'None' }}</strong></div>
+          </div>
+
+          <div class="mj-ds-preview-actions">
+            <button mjButton variant="primary" size="sm" type="button" (click)="RequestOpenInspectedRecord()">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i>
+              Open Record in MJ Explorer
+            </button>
+            <button mjButton variant="outline" size="sm" type="button" (click)="RequestTogglePin()">
+              <i class="fa-solid fa-thumbtack"></i>
+              {{ InspectedRecord.Pinned ? 'Unpin Position' : 'Pin Position' }}
+            </button>
+            @if (InspectedRecord.Pinned) {
+              <button mjButton variant="outline" size="sm" type="button" (click)="RequestSnapToParent()">
+                Snap to new manager
+              </button>
+            }
+          </div>
+        </aside>
+      }
+
       @if (IsDrawerOrCompact && ActiveOverlay === 'overflow') {
         <div class="mj-ds__overflow-menu" data-testid="studio-overflow-menu" role="menu">
           <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanRedo" (click)="RedoRequested.emit(); CloseOverlay()"><i class="fa-solid fa-rotate-right"></i> Redo</button>
@@ -288,4 +632,70 @@
     </div>
     <span class="mj-ds__status-summary">{{ Document?.Nodes?.length ?? 0 }} nodes · {{ Document?.Edges?.length ?? 0 }} edges</span>
   </footer>
+
+  @if (LiveBindingPickerOpen) {
+    <div class="mj-ds-modal-backdrop" role="dialog" aria-modal="true" aria-label="Add Live Data Binding" (click)="CloseLiveBindingPicker()">
+      <div class="mj-ds-modal" (click)="$event.stopPropagation()">
+        <header class="mj-ds-modal-header">
+          <strong><i class="fa-solid fa-bolt"></i> Add Live Data Binding</strong>
+          <button type="button" class="mj-ds-icon-close" aria-label="Close" (click)="CloseLiveBindingPicker()">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </header>
+        <div class="mj-ds-modal-body">
+          <div class="mj-ds-mode-segment" role="tablist">
+            <button type="button" role="tab" class="mj-ds-seg-btn" [class.mj-ds-seg-btn--active]="LivePickerMode === 'group'" (click)="LivePickerMode = 'group'">Dynamic Hierarchy Group</button>
+            <button type="button" role="tab" class="mj-ds-seg-btn" [class.mj-ds-seg-btn--active]="LivePickerMode === 'record'" (click)="LivePickerMode = 'record'">Single Live Record Card</button>
+          </div>
+          <label class="mj-ds-field">
+            <span>Label</span>
+            <input type="text" [(ngModel)]="LivePickerLabel" />
+          </label>
+          <label class="mj-ds-field">
+            <span>Entity Name</span>
+            <input type="text" [(ngModel)]="LivePickerEntityName" />
+          </label>
+          @if (LivePickerMode === 'record') {
+            <label class="mj-ds-field">
+              <span>Record ID</span>
+              <input type="text" [(ngModel)]="LivePickerRecordID" placeholder="UUID of record" />
+            </label>
+          } @else {
+            <label class="mj-ds-field">
+              <span>Parent FK Field</span>
+              <input type="text" [(ngModel)]="LivePickerRelationField" />
+            </label>
+            <label class="mj-ds-field">
+              <span>Layout Mode</span>
+              <select [(ngModel)]="LivePickerLayoutMode">
+                <option value="org-tree">Org Chart Tree</option>
+                <option value="account-map">Account Map</option>
+                <option value="deal-tree">Deal Tree</option>
+                <option value="grid">Grid</option>
+              </select>
+            </label>
+          }
+          <label class="mj-ds-field">
+            <span>Title Field</span>
+            <input type="text" [(ngModel)]="LivePickerTitleField" />
+          </label>
+          <label class="mj-ds-field">
+            <span>Subtitle Field</span>
+            <input type="text" [(ngModel)]="LivePickerSubtitleField" />
+          </label>
+          @if (LivePickerError) {
+            <div class="mj-ds-status-error" role="alert">{{ LivePickerError }}</div>
+          }
+        </div>
+        <footer class="mj-ds-modal-footer">
+          <button mjButton variant="primary" size="sm" type="button" (click)="ConfirmInsertLiveBinding()">
+            {{ LivePickerMode === 'group' ? 'Add Live Group' : 'Add Live Card' }}
+          </button>
+          <button mjButton variant="outline" size="sm" type="button" (click)="CloseLiveBindingPicker()">
+            Cancel
+          </button>
+        </footer>
+      </div>
+    </div>
+  }
 </div>

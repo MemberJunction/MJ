@@ -108,6 +108,7 @@ import {
     MintedUserKeyIds,
 } from './fls-client.checks';
 import { CloseWireSession } from './wire-sessions';
+import { AssertGuestMediaDenied, CheckGuestMediaOverGraphQL } from './guest-media-client';
 
 // Ensure side-effect @RegisterClass registrations are active when this bundle is imported
 LoadArtifactPermissionDelegates();
@@ -3435,6 +3436,9 @@ async function checkDslc6PublicGuestSharePreAuthAndFrozenGate(ctx: IntegrationCh
         );
         Assert(!(resolved?.Configuration ?? '').includes('GuestShareLinks'), 'Guest share metadata must scrub GuestShareLinks from Configuration');
 
+        // A valid document-only guest session must reach the resolver but receive no file grant.
+        await AssertGuestMediaDenied(clientCfg.Url, guestJwt);
+
         // Forged Magic Link token must reject fail-closed on POST /magic-link/redeem
         const invalidResp = await fetch(`${redeemEndpoint}?format=json`, {
             method: 'POST',
@@ -5049,6 +5053,12 @@ export const DocsSlidesSheetsLibraryClientChecks: NamedCheck[] = [
         Id: 'docs-slides-sheets-library-client.DSLC15',
         Name: 'DSLC15: InvokeAgentInCommentThread GraphQL auth/validation contract and A19 MarkServerAuthoredReply gate on MJ: Conversation Details',
         Fn: checkDslc15InvokeAgentInCommentThreadAndA19,
+    },
+    {
+        Id: 'docs-slides-sheets-library-client.DSLC16',
+        Name: 'DSLC16: MintGuestMediaAccessToken grants one published file and stops on invite revocation',
+        RequiresMutation: true,
+        Fn: CheckGuestMediaOverGraphQL,
     },
 ];
 

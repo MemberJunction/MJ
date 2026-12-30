@@ -315,7 +315,7 @@ function collectSingleOpTargets(
             addElement('annotation', op.Annotation.ID);
             addElement('page', op.Annotation.PageID);
             addElement('layer', op.Annotation.LayerID);
-            if (op.Annotation.Anchor && op.Annotation.Anchor.Kind !== 'canvas') {
+            if (op.Annotation.Anchor && op.Annotation.Anchor.Kind !== 'canvas' && op.Annotation.Anchor.Kind !== 'bound-record') {
                 addElement(op.Annotation.Anchor.Kind, op.Annotation.Anchor.ElementID);
             }
             break;

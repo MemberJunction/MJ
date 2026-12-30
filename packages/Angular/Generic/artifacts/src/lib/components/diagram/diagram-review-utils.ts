@@ -892,8 +892,15 @@ export function AppendImportedDiagramPages(baseDoc: DiagramDocument, importedDoc
         let anchor = cloned.Anchor;
         if (anchor) {
             const mappedPage = lookup(pageMap, anchor.PageID) ?? anchor.PageID;
-            if (anchor.Kind === 'canvas') anchor = { ...anchor, PageID: mappedPage };
-            else {
+            if (anchor.Kind === 'canvas') {
+                anchor = { ...anchor, PageID: mappedPage };
+            } else if (anchor.Kind === 'bound-record') {
+                anchor = {
+                    ...anchor,
+                    PageID: mappedPage,
+                    OwnerID: lookup(groupMap, anchor.OwnerID) ?? lookup(nodeMap, anchor.OwnerID) ?? anchor.OwnerID,
+                };
+            } else {
                 const targetMap = anchor.Kind === 'node' ? nodeMap : anchor.Kind === 'edge' ? edgeMap : anchor.Kind === 'group' ? groupMap : annMap;
                 anchor = { ...anchor, PageID: mappedPage, ElementID: lookup(targetMap, anchor.ElementID)! };
             }

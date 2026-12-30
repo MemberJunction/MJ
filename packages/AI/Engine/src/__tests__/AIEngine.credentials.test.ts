@@ -96,9 +96,35 @@ describe('AIEngine — MJ: Credentials resolution & OpenAICompatibleLLM wiring',
         expect(createSpy).toHaveBeenCalledWith(
             BaseLLM,
             'OpenAICompatibleLLM',
-            JSON.stringify({ apiKey: 'mj-cred-subq-key' }),
+            'mj-cred-subq-key',
             expect.objectContaining({ BaseURL: 'https://api.subq.ai/v1', APIKeyEnvSuffix: 'SubQ', FixedTemperature: 1 })
         );
+    });
+
+    it('preserves multi-field JSON credentials and falls through when a credential resolves empty', async () => {
+        process.env.AI_VENDOR_API_KEY__SUBQ = 'env-subq-fallback';
+        vi.spyOn(AIEngine.Instance, 'GetCredentialBindingsForTarget').mockImplementation((targetType: string) =>
+            targetType === 'Vendor'
+                ? [{ CredentialID: 'cred-multi', Priority: 1 } as never]
+                : []
+        );
+        credentialEngineMock.Instance.getCredentialById.mockReturnValue({
+            ID: 'cred-multi',
+            Name: 'SubQ Endpoint Key',
+            IsActive: true,
+        });
+        credentialEngineMock.Instance.getCredential.mockResolvedValue({
+            values: { apiKey: 'mj-cred-key', endpoint: 'https://custom.subq.ai/v1' },
+        });
+
+        const multiResult = await AIEngine.Instance.ResolveModelAPIKey(subqModel, contextUser, undefined, 'SubQ');
+        expect(multiResult).toBe(JSON.stringify({ apiKey: 'mj-cred-key', endpoint: 'https://custom.subq.ai/v1' }));
+
+        credentialEngineMock.Instance.getCredential.mockResolvedValue({
+            values: { apiKey: '   ' },
+        });
+        const fallbackResult = await AIEngine.Instance.ResolveModelAPIKey(subqModel, contextUser, undefined, 'SubQ');
+        expect(fallbackResult).toBe('env-subq-fallback');
     });
 
     it('falls back to AI_VENDOR_API_KEY__<APIKeyEnvSuffix> when no MJ Credential is bound and never leaks OpenAILLM key', async () => {

@@ -11,6 +11,7 @@ import { ArtifactFileService } from '../services/artifact-file.service';
 import { ArtifactIconService } from '../services/artifact-icon.service';
 import { renderComponentFixture, query, queryAll, text, capture, StubEmptyStateComponent, overlayQuery, overlayQueryAll, clearOverlayContainers } from '@memberjunction/ng-test-utils';
 import { MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { PublishArtifactToPageDialogComponent } from './publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { ArtifactViewerPanelComponent } from './artifact-viewer-panel.component';
 import type { ArtifactExportOption, ArtifactNavigationAnchor, ArtifactSelectionAnchor, ArtifactViewerTab, ArtifactViewerViewMode, NavigationRequest, PreVerifiedFrozenSnapshotEntry } from './base-artifact-viewer.component';
 import type { InteractiveFormApplyResult } from '../services/interactive-form-apply.service';
@@ -35,10 +36,12 @@ class PluginViewerStub {
   @Input() IsHistoricalVersion = false;
   @Input() contentType = '';
   @Input() readonly = false;
+  @Input() ShowToolbar = true;
   @Input() VisibleVersionNumbers: ReadonlyArray<number> | null = null;
   @Input() PreVerifiedFrozenSnapshots: Record<string, PreVerifiedFrozenSnapshotEntry> | null = null;
   @Input('ViewMode') SyncViewMode: ArtifactViewerViewMode | null = null;
   @Input() NavigationAnchor: ArtifactNavigationAnchor | null = null;
+  @Input() CanRunGeneration: boolean | null = null;
   @Output() applyFormRequested = new EventEmitter<InteractiveFormApplyResult>();
   @Output() navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() openEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
@@ -46,6 +49,8 @@ class PluginViewerStub {
   @Output() tabsChanged = new EventEmitter<ArtifactViewerTab[]>();
   @Output() ContentCommitted = new EventEmitter<string>();
   @Output() SelectionChanged = new EventEmitter<ArtifactSelectionAnchor>();
+  @Output() GenerationRequested = new EventEmitter<unknown>();
+  @Output() Published = new EventEmitter<unknown>();
 }
 @Component({ standalone: true, selector: 'mj-code-editor', template: '' })
 class CodeEditorStub { @Input() language = ''; @Input() lineWrapping = false; @Input() readonly = false; @Input() value = ''; }
@@ -56,7 +61,7 @@ function stubEntity<T extends object>(fields: Partial<T>): T {
   return Object.assign(Object.create(null) as T, fields);
 }
 
-const CHILDREN = [FormsModule, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, ArtifactTransferDialogComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
+const CHILDREN = [FormsModule, PublishArtifactToPageDialogComponent, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, ArtifactTransferDialogComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
 const ARTIFACT = stubEntity<MJArtifactEntity>({ Name: 'Q3 Report', Description: 'Quarterly numbers' });
 const VERSION = stubEntity<MJArtifactVersionEntity>({ ID: 'v1', VersionNumber: 2 });
 
@@ -852,6 +857,224 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
     expect(f.componentInstance.SelectedVersionNumber).toBe(6);
   });
 
+  it('serializes overlapping OnPluginContentCommitted calls with latest-wins semantics and unique ascending VersionNumbers while preserving Configuration', async () => {
+    let highestDbVersion = 5;
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    const savedRecords: Array<{ VersionNumber: number; Content: string; Configuration: string | null }> = [];
+    let saveCallIndex = 0;
+
+    const mockProvider = stubEntity<IMetadataProvider & IRunViewProvider & IEntityDataProvider>({
+      CurrentUser: stubEntity<IMetadataProvider['CurrentUser']>({ ID: 'u-1' }),
+      Entities: [],
+      Roles: [],
+      EntityByName: () => undefined,
+      RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        if (params.EntityName === 'MJ: Artifact Versions' && params.MaxRows === 1) {
+          return stubEntity<RunViewResult<T>>({
+            Success: true,
+            Results: [
+              Object.assign(Object.create(null), {
+                ID: `ver-db-${highestDbVersion}`,
+                VersionNumber: highestDbVersion,
+              }),
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+          });
+        }
+        return stubEntity<RunViewResult<T>>({
+          Success: true,
+          Results: [Object.assign(Object.create(null), { ID: 'v1', VersionNumber: 2 })],
+          RowCount: 1,
+          TotalRowCount: 1,
+        });
+      },
+      GetEntityObject: async () => {
+        const callNum = ++saveCallIndex;
+        const rec: {
+          ID: string;
+          ArtifactID: string;
+          UserID: string;
+          VersionNumber: number;
+          Name: string;
+          Content: string;
+          Configuration: string | null;
+          NewRecord: () => void;
+          Save: () => Promise<boolean>;
+        } = {
+          ID: `ver-saved-${callNum}`,
+          ArtifactID: '',
+          UserID: '',
+          VersionNumber: 0,
+          Name: '',
+          Content: '',
+          Configuration: null,
+          NewRecord: () => undefined,
+          Save: async () => {
+            if (callNum === 1) {
+              await firstSaveGate;
+            }
+            highestDbVersion = Math.max(highestDbVersion, rec.VersionNumber);
+            savedRecords.push({
+              VersionNumber: rec.VersionNumber,
+              Content: rec.Content,
+              Configuration: rec.Configuration,
+            });
+            return true;
+          },
+        };
+        return rec;
+      },
+    });
+
+    const notification = { CreateSimpleNotification: vi.fn() };
+    const initialConfig = JSON.stringify({
+      suggestions: [{ SuggestionID: 'sug-keep', Status: 'Rejected' }],
+    });
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    const f = renderComponentFixture(ArtifactViewerPanelComponent, {
+      imports: CHILDREN,
+      declarations: [ArtifactViewerPanelComponent],
+      providers: [
+        { provide: MJNotificationService, useValue: notification },
+        { provide: ArtifactFileService, useValue: fileServiceStub },
+      ],
+      inputs: { artifactId: 'a1', canEdit: true, Provider: mockProvider },
+      setup: (c) => {
+        c.isLoading = false;
+        c.error = null;
+        c.artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Q3 Report' });
+        c.allVersions = [VERSION];
+        c.selectedVersionNumber = 2;
+        c.artifactVersion = stubEntity<MJArtifactVersionEntity>({
+          ID: 'v1',
+          VersionNumber: 2,
+          Name: 'Q3 Report',
+          Configuration: initialConfig,
+        });
+        c.CurrentUser = stubEntity<NonNullable<ArtifactViewerPanelComponent['CurrentUser']>>({ ID: 'u-1' });
+      },
+    });
+
+    // Trigger three overlapping commits while the first save is paused mid-flight
+    const p1 = f.componentInstance.OnPluginContentCommitted('# Edit 1');
+    const p2 = f.componentInstance.OnPluginContentCommitted('# Edit 2 (superseded)');
+    const p3 = f.componentInstance.OnPluginContentCommitted('# Edit 3 (latest)');
+
+    releaseFirstSave();
+    await Promise.all([p1, p2, p3]);
+
+    // First save writes v6 (# Edit 1), then latest-wins drains v7 (# Edit 3) — zero duplicate VersionNumbers!
+    expect(savedRecords.map((r) => r.VersionNumber)).toEqual([6, 7]);
+    expect(savedRecords.map((r) => r.Content)).toEqual(['# Edit 1', '# Edit 3 (latest)']);
+    expect(savedRecords[0].Configuration).toContain('sug-keep');
+    expect(savedRecords[1].Configuration).toContain('sug-keep');
+    expect(f.componentInstance.SelectedVersionNumber).toBe(7);
+  });
+
+  it('F-7: reports a version conflict instead of silently discarding a user edit when a newer visible version has different content, and adopts it only on exact content match', async () => {
+    let newestDbContent = '{"agentUpdate":"v3-from-agent"}';
+    const saveSpy = vi.fn().mockResolvedValue(true);
+
+    const mockProvider = stubEntity<IMetadataProvider & IRunViewProvider & IEntityDataProvider>({
+      CurrentUser: stubEntity<IMetadataProvider['CurrentUser']>({ ID: 'u-1' }),
+      Entities: [],
+      Roles: [],
+      EntityByName: () => undefined,
+      RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        if (params.EntityName === 'MJ: Artifact Versions' && params.MaxRows === 1) {
+          return stubEntity<RunViewResult<T>>({
+            Success: true,
+            Results: [Object.assign(Object.create(null), { ID: 'v3-agent', VersionNumber: 3 })],
+            RowCount: 1,
+            TotalRowCount: 1,
+          });
+        }
+        return stubEntity<RunViewResult<T>>({
+          Success: true,
+          Results: [
+            Object.assign(Object.create(null), { ID: 'v3-agent', VersionNumber: 3 }),
+            Object.assign(Object.create(null), { ID: 'v1', VersionNumber: 2 }),
+          ],
+          RowCount: 2,
+          TotalRowCount: 2,
+        });
+      },
+      GetEntityObject: async () => ({
+        ID: 'v3-agent',
+        VersionNumber: 3,
+        Content: newestDbContent,
+        Configuration: null,
+        NewRecord: () => undefined,
+        Load: async (id: string) => {
+          return id === 'v3-agent';
+        },
+        Save: saveSpy,
+      }),
+    });
+
+    const notification = { CreateSimpleNotification: vi.fn() };
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    const f = renderComponentFixture(ArtifactViewerPanelComponent, {
+      imports: CHILDREN,
+      declarations: [ArtifactViewerPanelComponent],
+      providers: [
+        { provide: MJNotificationService, useValue: notification },
+        { provide: ArtifactFileService, useValue: fileServiceStub },
+      ],
+      inputs: { artifactId: 'a1', canEdit: true, Provider: mockProvider },
+      setup: (c) => {
+        c.isLoading = false;
+        c.error = null;
+        c.artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Media Spec', Type: 'Video Production' });
+        c.allVersions = [VERSION];
+        c.selectedVersionNumber = 2;
+        c.artifactVersion = stubEntity<MJArtifactVersionEntity>({
+          ID: 'v1',
+          VersionNumber: 2,
+          Name: 'Media Spec',
+          Content: '{"initial":"v2"}',
+        });
+        c.CurrentUser = stubEntity<NonNullable<ArtifactViewerPanelComponent['CurrentUser']>>({ ID: 'u-1' });
+      },
+    });
+
+    const savedEvents = capture(f.componentInstance.VersionSaved);
+
+    // 1. User commits edit that differs from agent-created v3 -> conflict reported, NOT silently adopted
+    await f.componentInstance.OnPluginContentCommitted('{"userEdit":"local-change"}');
+    f.detectChanges();
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(savedEvents).toHaveLength(0);
+    expect(f.componentInstance.SelectedVersionNumber).toBe(2);
+    expect(f.componentInstance.VersionConflictMessage).toContain('v3');
+    expect(query(f, '[data-testid="panel-version-conflict-banner"]')).not.toBeNull();
+    expect(query(f, '[data-testid="panel-version-conflict-reload-btn"]')).not.toBeNull();
+    expect(notification.CreateSimpleNotification).toHaveBeenCalledWith(
+      expect.stringContaining('v3'),
+      'warning',
+      6000,
+    );
+
+    // 2. Self-saving plugin already saved exact matching content -> adopts v3 cleanly without conflict
+    newestDbContent = '{"selfSavedPluginContent":true}';
+    // Clear internal cache entry from step 1 so loadVersionContent reloads the matching content
+    (f.componentInstance as unknown as { fullVersionCache: Map<string, MJArtifactVersionEntity> })
+      .fullVersionCache.clear();
+    await f.componentInstance.OnPluginContentCommitted('{"selfSavedPluginContent":true}');
+    f.detectChanges();
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(f.componentInstance.VersionConflictMessage).toBeNull();
+    expect(f.componentInstance.SelectedVersionNumber).toBe(3);
+    expect(savedEvents).toHaveLength(1);
+    expect(savedEvents[0].VersionNumber).toBe(3);
+  });
+
   it('P0-19: OnPrintDisplayContent isolates DisplayMarkdown in sandbox="allow-modals allow-scripts" iframe with CSP nonce and without document.write or window.open', () => {
     const windowOpenSpy = vi.spyOn(window, 'open');
     const f = render({
@@ -1105,5 +1328,31 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
       }),
     );
     expect(comp.LivingReportRefreshing).toBe(false);
+  });
+});
+
+describe('Page publication eligibility', () => {
+  it('pins the selected version and hides the command in guest or read-only contexts', () => {
+    const user = { ID: 'user', IsActive: true, Type: 'User' };
+    const artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Report', Type: 'Markdown Document' });
+    const version = stubEntity<MJArtifactVersionEntity>({ ID: 'selected', ArtifactID: 'a1', VersionNumber: 2 });
+    const f = render({ artifact, artifactVersion: version }, { CurrentUser: user, canEdit: true, canShare: true });
+    const panel = f.componentInstance;
+    expect(panel.CanPublishToPage).toBe(true);
+    panel.OpenPagePublisher();
+    panel.artifactVersion = stubEntity<MJArtifactVersionEntity>({ ID: 'other', ArtifactID: 'a1', VersionNumber: 3 });
+    expect(panel.PageSource?.VersionID).toBe('selected');
+    panel.canShare = false;
+    expect(panel.CanPublishToPage).toBe(false);
+    panel.canShare = true;
+    panel.CanEdit = false;
+    expect(panel.CanPublishToPage).toBe(false);
+    panel.CanEdit = true;
+    panel.PreVerifiedFrozenSnapshots = {};
+    expect(panel.CanPublishToPage).toBe(false);
+    panel.PreVerifiedFrozenSnapshots = null;
+    Object.assign(user, { IsMagicLinkAnonymous: true });
+    expect(panel.CanPublishToPage).toBe(false);
+    f.destroy();
   });
 });

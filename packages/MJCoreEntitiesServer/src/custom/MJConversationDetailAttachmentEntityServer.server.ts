@@ -1,5 +1,5 @@
 import { BaseEntity, CompositeKey, EntitySaveOptions, IMetadataProvider, LogError, LogStatus, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     ArtifactMetadataEngine,
     MJArtifactEntity,
@@ -7,8 +7,11 @@ import {
     MJConversationDetailArtifactEntity,
     MJConversationDetailAttachmentEntity,
     BuildUnregisteredMimeError,
+    CheckRestrictedFileIdReuseForEntityRecordLink,
     DecideInlineStorage,
+    RecordRestrictedEntitlementDenial,
 } from '@memberjunction/core-entities';
+import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 
 /**
@@ -66,6 +69,44 @@ export class MJConversationDetailAttachmentEntityServer extends MJConversationDe
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const isNewSave = !this.IsSaved;
+        const action: 'create' | 'update' = isNewSave ? 'create' : 'update';
+        const actor = this.ContextCurrentUser;
+        const provider = ResolveMetadataProvider(this.ProviderToUse, actor);
+
+        if (provider?.ProviderType === 'Database' && !IsServerSystemUser(actor)) {
+            const rawFileId = typeof this.FileID === 'string' ? this.FileID.trim() : '';
+            if (rawFileId.length > 0) {
+                const fileIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('FileID') : null;
+                const oldVal = fileIdField?.OldValue;
+                const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
+                const fileIdChanged =
+                    isNewSave ||
+                    !fileIdField ||
+                    fileIdField.OldValue === undefined ||
+                    oldStr === null ||
+                    !(IsValidUUID(oldStr) && IsValidUUID(rawFileId) && UUIDsEqual(oldStr, rawFileId));
+
+                if (fileIdChanged) {
+                    const reuseGuard = await CheckRestrictedFileIdReuseForEntityRecordLink(provider, {
+                        FileID: rawFileId,
+                        TargetEntityName: 'MJ: Conversation Detail Attachments',
+                        TargetRecordID: this.ConversationDetailID ?? this.ID ?? '',
+                        Actor: actor,
+                    });
+                    if (!reuseGuard.Allowed) {
+                        return RecordRestrictedEntitlementDenial(
+                            this,
+                            'MJConversationDetailAttachmentEntityServer',
+                            actor,
+                            reuseGuard.Reason ??
+                                'Cannot attach a restricted rendition FileID to a conversation.',
+                            action,
+                        );
+                    }
+                }
+            }
+        }
+
         const saved = await super.Save(options);
         if (!saved) return false;
 

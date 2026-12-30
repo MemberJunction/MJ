@@ -12,7 +12,7 @@
   "Steps": [
     {
       "Instruction": "We are already on Video Studio Productions, but a 'Welcome to MemberJunction' tour modal is covering the page. I will click 'Not now' to dismiss it and verify the Productions page is loaded cleanly.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Productions",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -33,14 +33,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Productions"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/video-studio/Productions",
+      "UrlPattern": "http://localhost:4200/app/media-studio/Productions",
       "Description": "final URL of the passing run"
     }
   ]

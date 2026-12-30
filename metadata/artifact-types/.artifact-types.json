@@ -96,30 +96,6 @@
   },
   {
     "fields": {
-      "Name": "Diagram",
-      "Description": "Collaborative diagrams with pages, shapes, connectors, data cards and visual review.",
-      "ParentID": "@lookup:MJ: Artifact Types.Name=JSON",
-      "ContentType": "application/vnd.mj.diagram+json",
-      "ContentCategory": "Text",
-      "DriverClass": "DiagramArtifactViewerPlugin",
-      "ToolLibraryClass": "DiagramToolLibrary",
-      "Icon": "fa-solid fa-shapes",
-      "IsEnabled": true,
-      "ExtractRules": "@file:extract-rules/diagram-artifact.json",
-      "Configuration": {
-        "Thumbnail": {
-          "Enabled": true,
-          "Mode": "Structural",
-          "MaskLiveDataBlocks": true
-        }
-      }
-    },
-    "primaryKey": {
-      "ID": "09FC9968-3B68-4266-98C8-D55E79A62885"
-    }
-  },
-  {
-    "fields": {
       "Name": "Report",
       "Description": "Interactive Report",
       "ParentID": null,
@@ -568,6 +544,30 @@
     "sync": {
       "lastModified": "2026-11-18T00:23:28.537Z",
       "checksum": "621a9836c12aa4d7b287ab295d37ebc4428c38e1804c79c795ab5cd9edb80b44"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Diagram",
+      "Description": "Collaborative diagrams with pages, shapes, connectors, data cards, editable custom ERDs, live data-bound diagrams, and visual review.",
+      "ParentID": "@lookup:MJ: Artifact Types.Name=JSON",
+      "ContentType": "application/vnd.mj.diagram+json",
+      "ContentCategory": "Text",
+      "DriverClass": "DiagramArtifactViewerPlugin",
+      "ToolLibraryClass": "DiagramToolLibrary",
+      "IsEnabled": true,
+      "Icon": "fa-solid fa-shapes",
+      "ExtractRules": "@file:extract-rules/diagram-artifact.json",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": true,
+          "Mode": "Rendered",
+          "MaskLiveDataBlocks": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "681F7BE2-4684-481D-A638-6767B66D33D1"
     }
   },
   {

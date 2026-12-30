@@ -5,18 +5,25 @@
  * invoking PNG export outside a browser canvas environment fails closed with
  * `DiagramPngBrowserOnlyError` (`PNG_BROWSER_ONLY`).
  */
-import type {
-    DiagramScene,
-    DiagramSceneAnnotation,
-    DiagramSceneBadge,
-    DiagramSceneCardSlot,
-    DiagramSceneEdge,
-    DiagramSceneGroup,
-    DiagramSceneNode,
+import {
+    BuildDiagramScene,
+    type DiagramScene,
+    type DiagramSceneAnnotation,
+    type DiagramSceneBadge,
+    type DiagramSceneCardSlot,
+    type DiagramSceneEdge,
+    type DiagramSceneGroup,
+    type DiagramSceneNode,
 } from '../scene.js';
 import { BuildRoundedRectPath, type DiagramScenePath, type DiagramSceneTextRun } from '../scene-geometry.js';
-import { AssertConcreteCssColor, ValidateDiagramFontStack, ValidateResolvedDiagramTheme } from '../theme.js';
-import type { DiagramEdgeLineStyle } from '../types.js';
+import {
+    AssertConcreteCssColor,
+    ResolveDiagramExportTheme,
+    ValidateDiagramFontStack,
+    ValidateResolvedDiagramTheme,
+    type DiagramResolvedTheme,
+} from '../theme.js';
+import type { DiagramDocument, DiagramEdgeLineStyle, DiagramThemeTokens } from '../types.js';
 
 /** Default Retina 2x backing scale for crisp PNG output (§3.3). */
 export const DEFAULT_PNG_EXPORT_SCALE = 2; // 2x CSS pixel ratio matching @2x browser evidence.
@@ -79,6 +86,14 @@ export interface DiagramPngExportOptions {
     Scale?: number;
     /** Omit the opaque page background fill for transparent PNG output (default `false`). */
     TransparentBackground?: boolean;
+    /** Optional explicit background fill override when exporting a `DiagramDocument`. */
+    BackgroundColor?: string;
+    /** Optional target page ID when exporting a `DiagramDocument` directly. */
+    PageID?: string;
+    /** Optional theme override when exporting a `DiagramDocument` directly. */
+    Theme?: DiagramResolvedTheme | Partial<DiagramThemeTokens>;
+    /** When true (default for document exports), masks live data cards as "Restricted card". */
+    MaskLiveCards?: boolean;
     /** Optional lower pixel cap (cannot exceed `MAX_PNG_EXPORT_PIXELS`). */
     MaxPixels?: number;
     /** Optional injectable canvas factory (defaults to `document.createElement('canvas')`). */
@@ -93,6 +108,8 @@ export interface DiagramPngExportResult {
     Bytes: Uint8Array;
     Width: number;
     Height: number;
+    WidthPx: number;
+    HeightPx: number;
     Scale: number;
     MimeType: 'image/png';
 }
@@ -337,17 +354,37 @@ async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
     return new Uint8Array(await new Response(blob).arrayBuffer());
 }
 
+function isDiagramSceneInput(input: DiagramScene | DiagramDocument): input is DiagramScene {
+    return 'PaintOrder' in input && 'ViewBox' in input && 'Theme' in input && Boolean(input.Theme && 'CssTokens' in input.Theme);
+}
+
 /**
- * Renders an immutable `DiagramScene` into a browser Canvas 2D PNG Blob and byte buffer.
- * Awaits fonts, enforces the 32 MP pixel ceiling before allocating, replays exact scene
- * geometry and text runs at 2× scale by default, and releases backing buffers on exit.
+ * Renders an immutable `DiagramScene` (or a `DiagramDocument` projected through `BuildDiagramScene`)
+ * into a browser Canvas 2D PNG Blob and byte buffer. Awaits fonts, enforces the 32 MP pixel ceiling
+ * before allocating, replays exact scene geometry and text runs at 2× scale by default, and releases
+ * backing buffers on exit.
  */
 export async function ExportDiagramPng(
-    scene: DiagramScene,
+    sceneOrDoc: DiagramScene | DiagramDocument,
     options?: DiagramPngExportOptions,
 ): Promise<DiagramPngExportResult> {
+    const scene: DiagramScene = isDiagramSceneInput(sceneOrDoc)
+        ? sceneOrDoc
+        : (() => {
+              const rawTheme = options?.Theme;
+              const resolvedTheme =
+                  rawTheme && 'CssTokens' in rawTheme
+                      ? rawTheme
+                      : ResolveDiagramExportTheme({
+                            ThemeBinding: sceneOrDoc.Theme,
+                            TokenOverrides: rawTheme as Partial<DiagramThemeTokens> | undefined,
+                        });
+              return BuildDiagramScene(sceneOrDoc, options?.PageID, resolvedTheme, {
+                  MaskLiveCards: options?.MaskLiveCards ?? true,
+              });
+          })();
     ValidateResolvedDiagramTheme(scene.Theme);
-    const background = AssertConcreteCssColor(scene.Background, 'Scene.Background');
+    const background = AssertConcreteCssColor(options?.BackgroundColor ?? scene.Background, 'Scene.Background');
 
     const scale = options?.Scale ?? DEFAULT_PNG_EXPORT_SCALE;
     if (!Number.isFinite(scale) || scale <= 0 || scale > MAX_PNG_SCALE_FACTOR) {
@@ -434,6 +471,8 @@ export async function ExportDiagramPng(
             Bytes: bytes,
             Width: width,
             Height: height,
+            WidthPx: width,
+            HeightPx: height,
             Scale: scale,
             MimeType: 'image/png',
         };

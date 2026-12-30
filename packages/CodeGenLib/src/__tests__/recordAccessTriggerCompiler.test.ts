@@ -166,6 +166,9 @@ describe('recordAccessTriggerCompiler', () => {
         const taskPg = CompileHierarchyClosureTriggerDDL(taskHier, 'postgresql');
         expect(taskPg.DDL).toContain('SECURITY DEFINER');
         expect(taskPg.DDL).toContain('OWNER TO "mj_rls_bypass"');
+        expect(taskPg.DDL).toContain('has_schema_privilege(');
+        expect(taskPg.DDL).toContain('GRANT CREATE ON SCHEMA');
+        expect(taskPg.DDL).toContain('REVOKE CREATE ON SCHEMA');
         expect(taskPg.DDL).toContain('(n."Visibility" <> \'Private\')');
         expect(taskPg.DDL).toContain('WITH RECURSIVE phys_anc AS');
         // B2: pg_advisory_xact_lock must execute BEFORE phys_anc and BEFORE IS DISTINCT FROM short-circuit
@@ -284,6 +287,9 @@ describe('recordAccessTriggerCompiler', () => {
         const dealPg = CompileEntityAccessPolicyTriggerDDL(validatedDealPolicies, 'postgresql');
         expect(dealPg.DDL).toContain('BOOL_OR(u."CanRead")');
         expect(dealPg.DDL).toContain('NULL::uuid AS "PrincipalID"');
+        expect(dealPg.DDL).toContain('has_schema_privilege(');
+        expect(dealPg.DDL).toContain('GRANT CREATE ON SCHEMA');
+        expect(dealPg.DDL).toContain('REVOKE CREATE ON SCHEMA');
 
         // Composite PK TeamJoin source
         const teamJoinValidated = ValidateEntityAccessPolicyMetadata(

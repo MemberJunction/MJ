@@ -7,6 +7,7 @@
 import type {
   InboxAttachmentModel,
   InboxEntityLinkModel,
+  InboxMeetingInviteModel,
   InboxMessageModel,
   InboxMessageReactionModel,
   InboxParticipantModel,
@@ -16,6 +17,7 @@ import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from './connec
 import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+  ResolveThreadAttachmentCount,
 } from './stream-state.engine.js';
 
 const FNV_OFFSET_SEED_A = 0x811c9dc5; // FNV-1a 32-bit standard offset basis
@@ -55,7 +57,7 @@ function projectParticipants(
 
 function projectEntityLinks(
   links: ReadonlyArray<InboxEntityLinkModel> | undefined,
-): ReadonlyArray<readonly [string, string, string, string, string, string, string, string, number | null, number | null, string, number | null, string]> {
+) {
   if (!links || links.length === 0) return [];
   return links.map((l) => [
     normalizeIdKey(l.ID),
@@ -70,13 +72,16 @@ function projectEntityLinks(
     l.EndOffset ?? null,
     l.State,
     l.Confidence ?? null,
+    l.SourceOrigin, l.VisualCategory, l.TargetKind, l.RelationType, l.Rationale,
+    l.IsConfirmed, l.IsAIMatched, l.TargetTypeLabel, l.TargetIcon,
+    l.StorageAccountID, l.StorageObjectID, l.StoragePath,
     l.Preview ? hashTextPayload(JSON.stringify(l.Preview)) : '',
   ]);
 }
 
 function projectAttachments(
   attachments: ReadonlyArray<InboxAttachmentModel> | undefined,
-): ReadonlyArray<readonly [string, string, string, number, boolean, string, string, number]> {
+): ReadonlyArray<readonly [string, string, string, number, boolean, string, string, string, number, string, string, string, string]> {
   if (!attachments || attachments.length === 0) return [];
   return attachments.map((a) => [
     normalizeIdKey(a.ID),
@@ -84,9 +89,14 @@ function projectAttachments(
     a.ContentType ?? '',
     a.SizeBytes,
     Boolean(a.IsInline),
+    normalizeIdKey(a.ContentID),
     a.ScanStatus ?? '',
     normalizeIdKey(a.StoredOnDraftMessageID),
     a.ContentBase64 ? a.ContentBase64.length : 0,
+    a.ExternalUrl ?? '',
+    a.ThumbnailUrl ?? '',
+    a.AttachmentKind ?? '',
+    a.SourceLabel ?? '',
   ]);
 }
 
@@ -101,6 +111,35 @@ function projectReactions(
     Boolean(r.ReactedByMe),
     (r.Users ?? []).map((u) => [normalizeIdKey(u.ID), u.Name ?? '']),
   ]);
+}
+
+function projectMeetingInvite(
+  invite: InboxMeetingInviteModel | null | undefined,
+): unknown {
+  if (!invite) return null;
+  return [
+    invite.EventID ?? '',
+    invite.UID ?? '',
+    invite.Title,
+    invite.StartISO,
+    invite.EndISO,
+    invite.TimeZone ?? '',
+    Boolean(invite.IsAllDay),
+    invite.RecurrenceSummary ?? '',
+    invite.Location ?? '',
+    invite.JoinUrl ?? '',
+    invite.JoinProvider ?? '',
+    invite.Organizer ? [invite.Organizer.Name ?? '', invite.Organizer.Email] : null,
+    (invite.Attendees ?? []).map((a) => [
+      a.Name ?? '',
+      a.Email,
+      a.Type ?? '',
+      a.ResponseStatus ?? '',
+    ]),
+    invite.MyResponseStatus,
+    invite.MeetingMessageType,
+    Boolean(invite.CanRespond),
+  ];
 }
 
 /**
@@ -126,9 +165,14 @@ export function ComputeInboxThreadRowFingerprint(
     normalizeIdKey(thread.AccountID),
     thread.SenderName,
     thread.SenderAddress,
+    thread.LastMessageDirection ?? '',
+    thread.LastMessageSenderName ?? '',
+    thread.LastMessageSenderAddress ?? '',
+    thread.LastMessageIsCurrentUser ?? '',
     avatarLookupParticipants,
     thread.IsRead,
     thread.UnreadCount ?? 0,
+    ResolveThreadAttachmentCount(thread),
     thread.LastActivityAt,
     thread.Subject,
     thread.Snippet,
@@ -142,7 +186,20 @@ export function ComputeInboxThreadRowFingerprint(
     surface.ShouldCollapse,
     surface.HiddenCount,
     cleanTags,
+    projectMeetingInvite(resolveThreadMeetingInviteForFingerprint(thread)),
   ]);
+}
+
+function resolveThreadMeetingInviteForFingerprint(
+  thread: InboxThreadModel,
+): InboxMeetingInviteModel | null {
+  if (thread.MeetingInvite) return thread.MeetingInvite;
+  for (let i = (thread.Messages?.length ?? 0) - 1; i >= 0; i--) {
+    if (thread.Messages[i]?.MeetingInvite) {
+      return thread.Messages[i]!.MeetingInvite ?? null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -164,6 +221,14 @@ export function ComputeInboxMessageFingerprint(message: InboxMessageModel): stri
     hashTextPayload(message.BodyPlainText),
     hashTextPayload(message.BodyHTML),
     hashTextPayload(message.QuotedText),
+    message.ReplyTo
+      ? [
+          message.ReplyTo.MessageID ?? '',
+          message.ReplyTo.SenderName ?? '',
+          message.ReplyTo.Timestamp ?? '',
+          hashTextPayload(message.ReplyTo.PreviewText),
+        ]
+      : null,
     message.SentOrReceivedAt,
     message.IsExternalAudience,
     message.OutboxState ?? '',
@@ -172,6 +237,7 @@ export function ComputeInboxMessageFingerprint(message: InboxMessageModel): stri
     Boolean(message.IsDraft),
     projectAttachments(message.Attachments),
     projectReactions(message.Reactions),
+    projectMeetingInvite(message.MeetingInvite),
     projectEntityLinks(message.EntityLinks),
     projectEntityLinks(message.RecordLinks),
     projectEntityLinks(message.EntityReferences),
@@ -196,19 +262,26 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.Snippet,
     thread.SenderName,
     thread.SenderAddress,
+    thread.LastMessageDirection ?? '',
+    thread.LastMessageSenderName ?? '',
+    thread.LastMessageSenderAddress ?? '',
+    thread.LastMessageIsCurrentUser ?? '',
     projectParticipants(thread.Participants),
     thread.LastActivityAt,
     thread.Status,
     thread.IsRead,
+    thread.UnreadCount ?? 0,
     thread.IsStarred,
     thread.NeedsReply,
     thread.IsExternalAudience,
     thread.HasSentMessage,
+    ResolveThreadAttachmentCount(thread),
     thread.MessageCount,
     thread.MessagesPerHour,
     thread.MentionsCurrentUser,
     thread.SnoozedUntil ?? '',
     thread.AudienceHash ?? '',
+    projectParticipants(thread.AudienceRecipients ?? []),
     thread.Tags ?? [],
     thread.TriagePriority ?? '',
     thread.TriageCategoryName ?? '',
@@ -216,10 +289,19 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     normalizeIdKey(thread.TriagePromptRunID),
     thread.TriageProvenance ? hashTextPayload(JSON.stringify(thread.TriageProvenance)) : '',
     Boolean(thread.SupportsReactions),
+    thread.ReactionCapabilities
+      ? [
+          thread.ReactionCapabilities.Supported,
+          thread.ReactionCapabilities.AllowedEmojis ?? null,
+          thread.ReactionCapabilities.SupportsRemove ?? true,
+          thread.ReactionCapabilities.MaxPerMessagePerUser ?? null,
+        ]
+      : null,
     thread.PromotionState ?? 'None',
     Boolean(thread.IsHydrated),
     thread.HydrationError ?? '',
     thread.FrontDoorContext ? hashTextPayload(JSON.stringify(thread.FrontDoorContext)) : '',
+    projectMeetingInvite(thread.MeetingInvite),
     projectEntityLinks(thread.EntityLinks),
     projectEntityLinks(thread.RecordLinks),
     projectEntityLinks(thread.EntityReferences),
