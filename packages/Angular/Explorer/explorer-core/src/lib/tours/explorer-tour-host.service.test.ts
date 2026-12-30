@@ -988,8 +988,10 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
 
     await host.StopActiveTour('done');
 
-    // Dismissing an offer clears it and suppresses repeat offers in the same session
+    // Dismissing an offer clears it without showing a toast and suppresses repeat offers in the same session
+    mocks.createSimpleNotification.mockClear();
     host.DismissPendingOffer('home.welcome');
+    expect(mocks.createSimpleNotification).not.toHaveBeenCalled();
     await host.EvaluateProactiveTriggers();
     expect(seenOffers[seenOffers.length - 1]).toBeNull();
 
@@ -1266,7 +1268,7 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     host.ngOnDestroy();
   });
 
-  it('defers proactive triggers until mj-tour-host attaches and shows a profile-menu hint toast on user dismiss', async () => {
+  it('defers proactive triggers until mj-tour-host attaches and closes cleanly without a toast on user dismiss', async () => {
     mocks.createSimpleNotification.mockClear();
     const welcomeTour: TourDefinition = {
       ID: 'tour-welcome',
@@ -1321,13 +1323,9 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
       expect(hostStart).toHaveBeenCalledTimes(1);
     });
 
-    // User dismissing the tour shows a helpful profile-menu hint toast
+    // User dismissing the tour closes cleanly without showing a sticky hint toast
     await host.StopActiveTour('user');
-    expect(mocks.createSimpleNotification).toHaveBeenCalledWith(
-      'You can restart guided tours anytime from your profile menu.',
-      'info',
-      4500,
-    );
+    expect(mocks.createSimpleNotification).not.toHaveBeenCalled();
 
     host.ngOnDestroy();
   });

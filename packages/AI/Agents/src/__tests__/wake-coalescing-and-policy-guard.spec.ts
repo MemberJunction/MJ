@@ -569,7 +569,8 @@ describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and
                     }),
                 ],
                 users: [aliceUser],
-                systemContextUser: systemUser,
+                senderAuthVerified: true,
+            systemContextUser: systemUser,
                 metadataProvider: provider,
                 now: FIXED_NOW,
             });

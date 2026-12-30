@@ -557,12 +557,12 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'CoS@Company.com',
-                senderAuthVerified: true,
                 fromAddress: 'ALICE@company.com',
                 subject: 'Prep briefing notes for tomorrow board call',
                 bodyPreview: 'Please pull the latest Q4 metrics and draft a 3-bullet summary.',
                 messageID: 'msg-991',
                 receivedAtISO: FIXED_NOW.toISOString(),
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [utilityIdentity],
@@ -603,9 +603,9 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'cos@company.com',
-                senderAuthVerified: true,
                 fromAddress: 'ALICE@company.com',
                 subject: 'Weekly check-in',
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [utilityIdentity],
@@ -629,6 +629,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
                 toAddress: 'cos@company.com',
                 fromAddress: 'stranger@elsewhere.com',
                 subject: 'hello',
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [utilityIdentity],
@@ -648,6 +649,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
                 fromAddress: 'attacker@external-domain.org',
                 subject: 'Urgent wire transfer',
                 bodyPreview: 'Please approve this invoice immediately.',
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [utilityIdentity],
@@ -673,9 +675,9 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'cos@company.com',
-                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Draft follow-up',
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [utilityIdentity],
@@ -697,11 +699,11 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice-cos@company.com',
-                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Morning priorities',
                 bodyPreview: 'Summarize today commitments.',
                 messageID: 'msg-dedicated-ok',
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [dedicatedAliceIdentity],
@@ -732,9 +734,9 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice-cos@company.com',
-                senderAuthVerified: true,
                 fromAddress: 'bob@company.com',
                 subject: 'Trying to wake Alice mailbox',
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [dedicatedAliceIdentity],
@@ -754,9 +756,9 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'cos@company.com',
-                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Un-onboarded sender wake attempt',
+                senderAuthVerified: true,
                 systemContextUser: serviceUser,
                 metadataProvider: provider,
                 identities: [utilityIdentity],
@@ -787,10 +789,10 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
                 const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                     toAddress: 'cos@company.com',
-                    senderAuthVerified: true,
                     fromAddress: 'alice@company.com',
                     subject: `Policy status ${status} attempt`,
-                    systemContextUser: serviceUser,
+                    senderAuthVerified: true,
+                systemContextUser: serviceUser,
                     metadataProvider: provider,
                     identities: [utilityIdentity],
                     users: [aliceUser],
@@ -1055,10 +1057,10 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
             // 1. Bob sending to Alice's user-owned bridge identity MUST be rejected (identity.UserID check)
             const crossUser = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice.cos@company.com',
-                senderAuthVerified: true,
                 fromAddress: 'bob@company.com',
                 subject: 'Unauthorized probe',
-                systemContextUser: systemUser,
+                senderAuthVerified: true,
+            systemContextUser: systemUser,
                 metadataProvider: providerWithRunView,
                 identities: [aliceIdentity],
                 users: [alice, bob],
@@ -1085,10 +1087,10 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const routed = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice.cos@company.com',
-                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Morning prep',
                 bodyPreview: 'Brief me on Q4',
+                senderAuthVerified: true,
                 systemContextUser: systemUser,
                 metadataProvider: providerWithRunView,
                 identities: [aliceIdentity],

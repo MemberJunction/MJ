@@ -272,11 +272,13 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
 
         const bodyText = typeof msg.Body === 'string' ? msg.Body.trim() : '';
         const receivedAt = msg.ReceivedAt ?? msg.CreatedAt ?? undefined;
+        const senderAuthentication = EvaluateInboundEmailSenderAuth(fromAddress, undefined, msg.Headers ?? undefined);
         return {
             messageID: (msg.ExternalSystemRecordID ?? '').trim(),
             toAddress: mailboxAddress.trim(),
             fromAddress,
-            senderAuthentication: EvaluateInboundEmailSenderAuth(fromAddress, undefined, msg.Headers ?? undefined),
+            senderAuthentication,
+            senderAuthVerified: senderAuthentication.Verified,
             subject: (msg.Subject ?? '').trim(),
             bodyPreview: bodyText.slice(0, 1000),
             ...(receivedAt ? { receivedAtISO: receivedAt.toISOString() } : {}),

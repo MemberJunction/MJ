@@ -2466,6 +2466,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
   // Notification delivery providers from mj.config.cjs (env vars and defaults apply when unset)
   NotificationEngine.EmailProviderName = configInfo.notifications?.emailProvider;
+  NotificationEngine.EmailSenderID = configInfo.notifications?.emailSenderId;
   NotificationEngine.SMSProviderName = configInfo.notifications?.smsProvider;
   NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
 
@@ -3477,12 +3478,15 @@ export {
 } from './services/WorkflowEnrollmentLifecycle.js';
 export type { WorkflowEnrollmentLifecycle, WorkflowEnrollmentLifecycleOptions } from './services/WorkflowEnrollmentLifecycle.js';
 export {
+    AGENT_WAKE_IMMEDIATE_HANDLER_KEY,
+    AgentWakeImmediateWorkHandler,
     CommsActivityWorkHandler,
     CommsDispatchWorkHandler,
     CommsInboundWorkHandler,
     CommsRenderWorkHandler,
     COMMS_INBOUND_HANDLER_KEY,
 } from './services/CommsWorkQueueHandlers.js';
+export type { AgentWakeImmediateWorkPayload } from './services/CommsWorkQueueHandlers.js';
 export { CommsTrackingEventBuffer } from './rest/CommsTrackingEventBuffer.js';
 export type { CommsTrackingEventBufferOptions } from './rest/CommsTrackingEventBuffer.js';
 

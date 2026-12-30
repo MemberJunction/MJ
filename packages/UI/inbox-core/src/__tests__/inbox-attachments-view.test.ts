@@ -332,9 +332,10 @@ describe('Inbox Thread List Attachment Badge + Built-In Attachments View (L0 + L
       ...makeWorkspaceData([withAtt, withoutAtt]),
       ViewCounts: {
         Inbox: 25,
+        InboxUnread: 3,
         NeedsReply: 4,
         Starred: 3,
-        Snoozed: 1,
+        Snoozed: 0,
         Archive: 14,
         Sent: 8,
         Attachments: 6,
@@ -355,10 +356,15 @@ describe('Inbox Thread List Attachment Badge + Built-In Attachments View (L0 + L
     ctrl.Mount(host);
 
     try {
-      // Left rail displays Attachments view with authoritative count 6
+      // Left rail omits noisy badges on Archive/Sent/Attachments and hides 0-count badges (Snoozed)
       const attNavBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-attachments"]');
       expect(attNavBtn).not.toBeNull();
-      expect(attNavBtn?.querySelector('.mj-inbox-rail-count')?.textContent).toBe('6');
+      expect(attNavBtn?.querySelector('.mj-inbox-rail-count')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-view-archive"] .mj-inbox-rail-count')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-view-sent"] .mj-inbox-rail-count')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-view-snoozed"] .mj-inbox-rail-count')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-view-needsReply"] .mj-inbox-rail-count')?.textContent).toBe('4');
+      expect(host.querySelector('[data-testid="inbox-view-starred"] .mj-inbox-rail-count')?.textContent).toBe('3');
 
       // Quick filter on Inbox narrows rows and emits HasAttachmentsOnly: true
       const quickBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-attachments-toggle"]');
@@ -368,12 +374,17 @@ describe('Inbox Thread List Attachment Badge + Built-In Attachments View (L0 + L
       expect(host.querySelector('[data-testid="inbox-thread-row-thr-w-plain"]')).toBeNull();
       expect(viewStateEvents[viewStateEvents.length - 1]).toEqual({ View: 'inbox', HasAttachmentsOnly: true });
 
-      // Clicking Attachments view switches cleanly, clears HasAttachmentsOnly quick filter, and preserves Inbox count (25)
+      // Clicking Attachments view switches cleanly, keeps count in center list header, and preserves Inbox unread badge (3) + tooltip
       attNavBtn!.click();
       expect(
         host.querySelector('[data-testid="inbox-view-attachments"]')?.getAttribute('aria-current'),
       ).toBe('page');
-      expect(host.querySelector('[data-testid="inbox-view-inbox"] .mj-inbox-rail-count')?.textContent).toBe('25');
+      const inboxNavBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-inbox"]');
+      expect(inboxNavBtn?.title).toBe('3 unread · 25 total');
+      const inboxBadgeEl = inboxNavBtn?.querySelector<HTMLElement>('.mj-inbox-rail-count');
+      expect(inboxBadgeEl?.textContent).toBe('3');
+      expect(inboxBadgeEl?.dataset['emphasis']).toBe('unread');
+      expect(host.querySelector('.mj-inbox-stream-count')?.textContent).toBe('1');
       expect(host.querySelector('[data-testid="inbox-thread-row-thr-w-att"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="inbox-thread-row-thr-w-plain"]')).toBeNull();
       expect(viewStateEvents[viewStateEvents.length - 1]).toEqual({ View: 'attachments', HasAttachmentsOnly: false });

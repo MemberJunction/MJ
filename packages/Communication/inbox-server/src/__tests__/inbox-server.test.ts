@@ -259,6 +259,39 @@ function createStrictInMemoryProvider(opts: {
   onDelete?: (entityName: string, rec: FakeRecord, actor?: UserInfo) => boolean | string | void;
   onRunView?: (params: { EntityName: string; ExtraFilter?: string }, actor?: UserInfo) => void;
 }): IMetadataProvider {
+  if (!opts.tables['MJ: Inbox Channel Types'] && opts.tables['MJ: Inbox Accounts']) {
+    const seenCt = new Set<string>();
+    const defaults: FakeRecord[] = [];
+    for (const acct of opts.tables['MJ: Inbox Accounts']) {
+      const ctId = typeof acct['ChannelTypeID'] === 'string' && acct['ChannelTypeID'].trim()
+        ? acct['ChannelTypeID'].trim()
+        : CH_LOCAL;
+      if (!acct['ChannelTypeID']) {
+        acct['ChannelTypeID'] = ctId;
+      }
+      if (!seenCt.has(ctId.toLowerCase())) {
+        seenCt.add(ctId.toLowerCase());
+        const driverClass = ctId.toLowerCase() === CH_COLLAB.toLowerCase()
+          ? 'MJCollaboration'
+          : ctId.toLowerCase() === CH_OUTLOOK.toLowerCase()
+            ? 'OutlookGraph'
+            : 'OutlookGraph';
+        defaults.push({
+          ID: ctId,
+          Name: driverClass,
+          DisplayName: driverClass,
+          DriverClass: driverClass,
+          Category: 'First Party',
+          IsActive: true,
+          CapabilitiesJSON: '{}',
+          Save: async () => true,
+        });
+      }
+    }
+    if (defaults.length > 0) {
+      opts.tables['MJ: Inbox Channel Types'] = defaults;
+    }
+  }
   const entities: FakeEntityDef[] = opts.entities ?? [
     {
       ID: ENTITY_MEMBERS_ID,
@@ -284,6 +317,15 @@ function createStrictInMemoryProvider(opts: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }, { Name: 'DepartmentKey' }],
+      CheckPermissions: () => true,
+    } as FakeEntityDef,
+    {
+      ID: 'e0000000-0000-4000-8000-00000000c001',
+      Name: 'MJ: Conversations',
+      FirstPrimaryKey: { Name: 'ID' },
+      PrimaryKeys: [{ Name: 'ID' }],
+      FieldLevelSecurityApplies: false,
+      Fields: [{ Name: 'ID' }, { Name: 'UserID' }, { Name: 'ApplicationScope' }, { Name: 'ApplicationID' }],
       CheckPermissions: () => true,
     } as FakeEntityDef,
   ];
@@ -1929,6 +1971,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     // Search + SubmitLinkFeedback + SaveGovernancePolicy loaded-row auth + hovercard fail-closed
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ ID: ORG_POLICY_ID, ScopeLevel: 'Organization' }) as unknown as FakeRecord],
+      'MJ: Inbox Accounts': [{ ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Local', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true }],
       'MJ: Inbox Threads': [{ ID: 'thr-search', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Weekly Sync', Snippet: 'No', Status: 'Open', DeletionState: 'Active', Save: async () => true, GetAll: () => ({ ID: 'thr-search' }) }],
       'MJ: Inbox Messages': [{ ID: 'msg-search', ThreadID: 'thr-search', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, SenderName: 'Bob', SenderAddress: 'bob@example.org', Subject: 'Weekly Sync', BodyPlainText: 'Codeword PINEAPPLE', RecipientsJSON: '[]', Save: async () => true }],
       'MJ: Inbox Entity Links': [{ ID: 'lnk-1', ThreadID: 'thr-search', ResolvedForUserID: USER_ALICE_ID, TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-ok', LinkKind: 'Inline T0', State: 'Active', Save: async () => true }],
@@ -2485,18 +2528,18 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
         { ID: USER_BOB_ID, Name: 'Bob Example', Email: 'bob@example.org', IsActive: true, Save: async () => true },
       ],
       'MJ: Conversations': [
-        { ID: 'conv-shared', UserID: USER_ALICE_ID, Name: 'Team Discussion', IsArchived: false, __mj_UpdatedAt: newTime, Save: async () => true },
-        { ID: 'conv-solo-ai', UserID: USER_ALICE_ID, Name: 'Solo AI Chat', IsArchived: false, __mj_UpdatedAt: newTime, Save: async () => true },
+        { ID: 'c011ab00-0000-4000-8000-000000002501', UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Team Discussion', IsArchived: false, __mj_UpdatedAt: newTime, Save: async () => true },
+        { ID: 'c011ab00-0000-4000-8000-000000002502', UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Solo AI Chat', IsArchived: false, __mj_UpdatedAt: newTime, Save: async () => true },
       ],
       'MJ: Resource Permissions': [
-        { ID: 'rp-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: 'conv-shared', Type: 'User', UserID: USER_BOB_ID, Status: 'Approved', Save: async () => true },
+        { ID: 'rp-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: 'c011ab00-0000-4000-8000-000000002501', Type: 'User', UserID: USER_BOB_ID, Status: 'Approved', Save: async () => true },
       ],
       'MJ: Conversation Details': [
-        { ID: 'cd-user-alice', ConversationID: 'conv-shared', UserID: USER_ALICE_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Alice message', __mj_CreatedAt: newTime, Save: async () => true },
-        { ID: 'cd-ai', ConversationID: 'conv-shared', UserID: null, Role: 'AI', Status: 'Complete', HiddenToUser: false, Message: 'AI summary reply', __mj_CreatedAt: newTime, Save: async () => true },
-        { ID: 'cd-inprog', ConversationID: 'conv-shared', UserID: null, Role: 'AI', Status: 'In-Progress', HiddenToUser: false, Message: '⏳ Starting...', __mj_CreatedAt: newTime, Save: async () => true },
-        { ID: 'cd-solo', ConversationID: 'conv-solo-ai', UserID: USER_ALICE_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Private solo prompt', __mj_CreatedAt: newTime, Save: async () => true },
-        { ID: 'cd-old', ConversationID: 'conv-shared', UserID: USER_BOB_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Old message before cursor', __mj_CreatedAt: oldTime, Save: async () => true },
+        { ID: 'cd-user-alice', ConversationID: 'c011ab00-0000-4000-8000-000000002501', UserID: USER_ALICE_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Alice message', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-ai', ConversationID: 'c011ab00-0000-4000-8000-000000002501', UserID: null, Role: 'AI', Status: 'Complete', HiddenToUser: false, Message: 'AI summary reply', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-inprog', ConversationID: 'c011ab00-0000-4000-8000-000000002501', UserID: null, Role: 'AI', Status: 'In-Progress', HiddenToUser: false, Message: '⏳ Starting...', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-solo', ConversationID: 'c011ab00-0000-4000-8000-000000002502', UserID: USER_ALICE_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Private solo prompt', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-old', ConversationID: 'c011ab00-0000-4000-8000-000000002501', UserID: USER_BOB_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Old message before cursor', __mj_CreatedAt: oldTime, Save: async () => true },
       ],
       'MJ: Inbox Threads': [],
       'MJ: Inbox Messages': [],
@@ -2508,7 +2551,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
     const alice = makeUser(USER_ALICE_ID);
     tables['MJ: Inbox Threads'] = [
-      { ID: 'thr-shared', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderThreadID: 'conv-shared', Subject: 'Team Discussion', Save: async () => true },
+      { ID: 'thr-shared', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderThreadID: 'c011ab00-0000-4000-8000-000000002501', Subject: 'Team Discussion', Save: async () => true },
     ];
     tables['MJ: Inbox Accounts'][0].SyncCursorJSON = JSON.stringify({ syncedAt: '2026-12-20T00:00:00.000Z' });
 
@@ -2971,9 +3014,9 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       ],
       'MJ: Conversations': [
         // Parent __mj_UpdatedAt is OLDER than cursor!
-        { ID: convActive, UserID: USER_ALICE_ID, Name: 'Ongoing Collab', IsArchived: false, __mj_UpdatedAt: t0, Save: async () => true },
+        { ID: convActive, UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Ongoing Collab', IsArchived: false, __mj_UpdatedAt: t0, Save: async () => true },
         // Old conversation newly shared with Alice (no InboxThread row yet)
-        { ID: convNewlyShared, UserID: USER_BOB_ID, Name: 'Old Shared Room', IsArchived: false, __mj_UpdatedAt: tOld, Save: async () => true },
+        { ID: convNewlyShared, UserID: USER_BOB_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Old Shared Room', IsArchived: false, __mj_UpdatedAt: tOld, Save: async () => true },
       ],
       'MJ: Resource Permissions': [
         { ID: 'p-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: convActive, UserID: USER_BOB_ID, Type: 'User', Status: 'Approved', Save: async () => true },
@@ -3345,6 +3388,8 @@ describe('Unified Inbox v3 — Cycle 6 Review Fixes (F-1, F-2, F-3)', () => {
         {
           ID: convId,
           UserID: USER_ALICE_ID,
+          ApplicationScope: 'Global',
+          ApplicationID: null,
           Name: 'Renewal Chat',
           IsArchived: false,
           __mj_UpdatedAt: '2026-12-24T12:00:00.000Z',
@@ -3458,7 +3503,7 @@ describe('Unified Inbox v3 — Cycle 6 Review Fixes (F-1, F-2, F-3)', () => {
         },
       ],
       'MJ: Conversations': [
-        { ID: convId, UserID: USER_ALICE_ID, Name: 'Escalation Chat', IsArchived: false, Save: async () => true },
+        { ID: convId, UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Escalation Chat', IsArchived: false, Save: async () => true },
       ],
       'MJ: Conversation Details': [
         {
@@ -8766,9 +8811,9 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
         { ID: USER_BOB_ID, Name: 'Bob External', Email: 'bob@external.test', IsActive: true, Save: async () => true },
       ],
       'MJ: Conversations': [
-        { ID: conv1Id, UserID: USER_ALICE_ID, Name: 'Collab 1', IsArchived: false, Save: async () => true },
-        { ID: conv2Id, UserID: USER_ALICE_ID, Name: 'Collab 2', IsArchived: false, Save: async () => true },
-        { ID: conv3Id, UserID: USER_ALICE_ID, Name: 'Collab 3', IsArchived: false, Save: async () => true },
+        { ID: conv1Id, UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Collab 1', IsArchived: false, Save: async () => true },
+        { ID: conv2Id, UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Collab 2', IsArchived: false, Save: async () => true },
+        { ID: conv3Id, UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Collab 3', IsArchived: false, Save: async () => true },
       ],
       'MJ: Resource Permissions': [
         { ID: 'rp-c17-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: conv1Id, Type: 'User', UserID: USER_BOB_ID, Status: 'Approved', Save: async () => true },
@@ -9150,7 +9195,7 @@ describe('Cycle 18 MasterReviewer Fixes — Older-Failure Retry Cursor, Graph Im
         { ID: USER_BOB_ID, Name: 'Bob External', Email: 'bob@external.test', IsActive: true, Save: async () => true },
       ],
       'MJ: Conversations': [
-        { ID: sharedConvId, UserID: USER_BOB_ID, Name: 'Newly Shared History', IsArchived: false, Save: async () => true },
+        { ID: sharedConvId, UserID: USER_BOB_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Newly Shared History', IsArchived: false, Save: async () => true },
       ],
       'MJ: Resource Permissions': [
         {
@@ -9962,6 +10007,8 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
         {
           ID: convUpper,
           UserID: USER_ALICE_ID,
+          ApplicationScope: 'Global',
+          ApplicationID: null,
           Name: 'Budget Review',
           IsArchived: false,
           __mj_UpdatedAt: new Date('2026-12-25T09:00:00Z'),

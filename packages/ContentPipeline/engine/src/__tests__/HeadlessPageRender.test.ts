@@ -18,6 +18,11 @@ let answers: Record<string, { status: number; location?: string }> = {};
 let landOn: string | null = null;
 const fetched: string[] = [];
 let socketHandler: ((socket: { close: (o: unknown) => void }) => void) | null = null;
+const screenshotCalls: Array<{ type?: string; fullPage?: boolean; timeout?: number }> = [];
+let screenshotError: Error | null = null;
+let onScreenshot: (() => void) | null = null;
+let contextClosed = 0;
+const FAKE_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
 function apiResponse(url: string) {
     const a = answers[url] ?? { status: 200 };
@@ -33,6 +38,14 @@ vi.mock('playwright', () => {
             mainFrame: () => mainFrame,
             url: () => current,
             content: async () => '<html><body>page</body></html>',
+            screenshot: async (opts?: { type?: string; fullPage?: boolean; timeout?: number }) => {
+                screenshotCalls.push(opts ?? {});
+                onScreenshot?.();
+                if (screenshotError) {
+                    throw screenshotError;
+                }
+                return FAKE_PNG;
+            },
             goto: async (url: string) => {
                 let fulfilled: { status?: number } | undefined;
                 let aborted = false;
@@ -74,7 +87,9 @@ vi.mock('playwright', () => {
                 socketHandler = h;
             },
             newPage: async () => page,
-            close: async () => undefined,
+            close: async () => {
+                contextClosed++;
+            },
         };
     };
     const browser = { newContext: async () => makeContext(), isConnected: () => true, close: async () => undefined, once: () => undefined };
@@ -91,12 +106,17 @@ class TestRenderer extends HeadlessPageRenderer {
     }
 }
 
-const render = (url: string) => new TestRenderer().Render({ URL: url, AccessOrigins: [], Signal: new AbortController().signal });
+const render = (url: string, options?: { CaptureScreenshot?: boolean; ScreenshotFullPage?: boolean }) =>
+    new TestRenderer().Render({ URL: url, AccessOrigins: [], Options: options, Signal: new AbortController().signal });
 
 afterEach(async () => {
     answers = {};
     landOn = null;
     fetched.length = 0;
+    screenshotCalls.length = 0;
+    screenshotError = null;
+    onScreenshot = null;
+    contextClosed = 0;
     socketHandler = null;
     await HeadlessPageRenderer.Shutdown();
 });
@@ -126,5 +146,42 @@ describe('Render', () => {
     it('refuses a page whose address is refused once it has loaded', async () => {
         landOn = `${INTERNAL}/landed`;
         await expect(render('https://site.test/page')).rejects.toThrow(`refused ${INTERNAL}/landed`);
+    });
+
+    it('captures a PNG screenshot only when Options.CaptureScreenshot is enabled', async () => {
+        const plain = await render('https://site.test/page');
+        expect(plain.Screenshot).toBeUndefined();
+        expect(plain.ScreenshotMimeType).toBeUndefined();
+        expect(screenshotCalls).toHaveLength(0);
+
+        const withShot = await render('https://site.test/page', { CaptureScreenshot: true, ScreenshotFullPage: true });
+        expect(withShot.Screenshot).toBeInstanceOf(Uint8Array);
+        expect(Buffer.from(withShot.Screenshot!)).toEqual(FAKE_PNG);
+        expect(withShot.ScreenshotMimeType).toBe('image/png');
+        expect(screenshotCalls).toHaveLength(1);
+        expect(screenshotCalls[0]).toMatchObject({ type: 'png', fullPage: true });
+    });
+
+    it('preserves rendered HTML and closes the browser context when optional screenshot capture throws', async () => {
+        screenshotError = new Error('screenshot timeout');
+        const result = await render('https://site.test/page', { CaptureScreenshot: true });
+        expect(result.Html).toBe('<html><body>page</body></html>');
+        expect(result.Status).toBe(200);
+        expect(result.Screenshot).toBeUndefined();
+        expect(contextClosed).toBe(1);
+    });
+
+    it('rejects and closes the browser context if the signal aborts while screenshot capture is resolving', async () => {
+        const controller = new AbortController();
+        onScreenshot = () => controller.abort();
+        await expect(
+            new TestRenderer().Render({
+                URL: 'https://site.test/page',
+                AccessOrigins: [],
+                Options: { CaptureScreenshot: true },
+                Signal: controller.signal,
+            }),
+        ).rejects.toThrow(/aborted/i);
+        expect(contextClosed).toBeGreaterThanOrEqual(1);
     });
 });

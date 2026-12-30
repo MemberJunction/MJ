@@ -1,4 +1,5 @@
 import {
+  AfterViewInit,
   ChangeDetectorRef,
   Component,
   EventEmitter,
@@ -12,6 +13,10 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { CompositeKey, EntityInfo, KeyValuePair, RunView } from '@memberjunction/core';
+import {
+  AreHierarchyGroupDescriptorsEqual,
+  type HierarchyGroupDescriptor,
+} from '@memberjunction/display-core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { FormNavigationEvent, RecordNavigationEvent } from '@memberjunction/ng-base-forms';
@@ -28,6 +33,7 @@ import {
   HierarchyNodeInteractionEventArgs,
   HierarchyOrientationChangeEventArgs,
   type HierarchyCanvasNode,
+  type HierarchyCanvasPngExportResult,
 } from '@memberjunction/ng-hierarchy-canvas';
 import {
   HierarchyNodeData,
@@ -41,6 +47,8 @@ import {
   NodeActionEvent,
   ReparentEvent,
 } from '../events/hierarchy-tree.events';
+
+const ZOOM_PERSIST_EPSILON = 0.0051; // Absorbs 2-decimal toFixed(2) persistence rounding without stalling fine wheel zoom
 
 /**
  * Thin L2A MemberJunction wrapper over pure L1A `<mj-hierarchy-canvas>` (`@memberjunction/ng-hierarchy-canvas`).
@@ -62,7 +70,7 @@ import {
   templateUrl: './hierarchy-tree.component.html',
   styleUrls: ['./hierarchy-tree.component.css'],
 })
-export class HierarchyTreeComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
+export class HierarchyTreeComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnChanges, OnDestroy {
   constructor(private readonly cdr?: ChangeDetectorRef) {
     super();
   }
@@ -76,6 +84,24 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
   @Input() FocusRecordID?: string;
   @Input() AllowNodeActions: boolean = true;
   @Input() ZoomLevel?: number;
+
+  private groups: HierarchyGroupDescriptor[] = [];
+
+  /** Optional explicit Department/Division group descriptors forwarded to `<mj-hierarchy-canvas>`. */
+  @Input()
+  public get Groups(): HierarchyGroupDescriptor[] {
+    return this.groups;
+  }
+  public set Groups(value: HierarchyGroupDescriptor[] | undefined) {
+    const next = Array.isArray(value) ? [...value] : [];
+    if (AreHierarchyGroupDescriptorsEqual(this.groups, next)) {
+      return;
+    }
+    this.groups = next;
+    if (this.Canvas) {
+      this.Canvas.Groups = this.groups;
+    }
+  }
 
   @Output() NodeClick = new EventEmitter<HierarchyNodeEvent>();
   @Output() NodeDoubleClick = new EventEmitter<HierarchyNodeEvent>();
@@ -132,6 +158,12 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     this.LoadData();
   }
 
+  public ngAfterViewInit(): void {
+    if (this.Canvas && this.groups.length > 0) {
+      this.Canvas.Groups = this.groups;
+    }
+  }
+
   public ngOnChanges(changes: SimpleChanges): void {
     if (this.isDestroyed) return;
     const configChanged = Boolean(changes['Config'] && !changes['Config'].isFirstChange());
@@ -149,7 +181,9 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     } else if (changes['FocusRecordID'] && !changes['FocusRecordID'].isFirstChange()) {
       this.SetFocusRoot(this.FocusRecordID);
     } else if (changes['ZoomLevel'] && !changes['ZoomLevel'].isFirstChange() && this.ZoomLevel !== undefined) {
-      this.Canvas?.SetZoomLevel(this.ZoomLevel, false);
+      if (this.Canvas && Math.abs(this.ZoomLevel - this.Canvas.ZoomLevel) > ZOOM_PERSIST_EPSILON) {
+        this.Canvas.SetZoomLevel(this.ZoomLevel, false);
+      }
     }
   }
 
@@ -340,6 +374,13 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
 
   public ExportAsSVG(): string {
     return this.Canvas?.ExportAsSVG() ?? '';
+  }
+
+  public async ExportAsPNG(options?: {
+    Scale?: number;
+    TransparentBackground?: boolean;
+  }): Promise<HierarchyCanvasPngExportResult | null> {
+    return this.Canvas ? this.Canvas.ExportAsPNG(options) : null;
   }
 
   public GetRecordAttributes(nodeId: string): { key: string; label: string; value: string }[] {

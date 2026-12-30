@@ -2684,10 +2684,11 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (59 classes)
+// @memberjunction/server (60 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
+    AgentWakeImmediateWorkHandler,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     ArtifactExportDocumentServerOperation,
@@ -4931,6 +4932,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueValidateBindingsServerOperation,
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
+    AgentWakeImmediateWorkHandler,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     ArtifactExportDocumentServerOperation,
@@ -5025,7 +5027,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2180;
+export const CLASS_REGISTRATIONS_COUNT = 2181;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
