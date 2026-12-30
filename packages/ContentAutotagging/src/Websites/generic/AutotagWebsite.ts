@@ -30,6 +30,9 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import { CrawlFetchers, CrawlFound, CrawlOptions, DecodeCrawlState, WebsiteCrawl } from './WebsiteCrawl';
 import { CrawlScopeOptions } from './CrawlScope';
+import { ExternalDestinationOptions } from './ExternalDestinationPolicy';
+import { ShallowCrawlOptions } from './PageSelectionStrategy';
+import { RobotsPolicyOptions } from './RobotsPolicy';
 import { WebsiteCrawlFetchers } from './WebsiteCrawlFetchers';
 import { URL } from 'url';
 import dotenv from 'dotenv';
@@ -470,8 +473,39 @@ export class AutotagWebsite extends AutotagBase {
         });
     }
 
+    /**
+     * Robots.txt enforcement settings for `Discover`. Defaults to `{ RespectRobotsTxt: false }` in
+     * `AutotagWebsite` to preserve backwards-compatibility for authenticated Knowledge Hub crawls;
+     * subclasses crawling public web properties can override this to enable RFC 9309 enforcement.
+     */
+    protected ResolveRobotsPolicy(
+        _request: DiscoverRequest,
+        _website: WebsiteSettings,
+    ): { RespectRobotsTxt: boolean; RobotsPolicy?: RobotsPolicyOptions } {
+        return { RespectRobotsTxt: false };
+    }
+
+    /** Optional bounded external destination policy for `Discover`. Default: undefined (same-origin only). */
+    protected ResolveExternalDestination(
+        _request: DiscoverRequest,
+        _website: WebsiteSettings,
+    ): ExternalDestinationOptions | undefined {
+        return undefined;
+    }
+
+    /** Optional shallow-crawl + decision-guided page selection hook for `Discover`. Default: undefined. */
+    protected ResolvePageSelection(
+        _request: DiscoverRequest,
+        _website: WebsiteSettings,
+    ): ShallowCrawlOptions | undefined {
+        return undefined;
+    }
+
     /** The crawl's options: this driver's crawl settings (after `configureCrawl`) and the walk's. */
     private crawlOptions(request: DiscoverRequest, website: WebsiteSettings): CrawlOptions {
+        const robots = this.ResolveRobotsPolicy(request, website);
+        const externalDestination = this.ResolveExternalDestination(request, website);
+        const pageSelection = this.ResolvePageSelection(request, website);
         return {
             ...this.scopeOptions(website),
             Concurrency: website.Concurrency,
@@ -490,6 +524,10 @@ export class AutotagWebsite extends AutotagBase {
             Since: request.Since ?? null,
             Deadline: request.Deadline ?? null,
             Signal: request.Signal,
+            RespectRobotsTxt: robots.RespectRobotsTxt,
+            ...(robots.RobotsPolicy ? { RobotsPolicy: robots.RobotsPolicy } : {}),
+            ...(externalDestination ? { ExternalDestination: externalDestination } : {}),
+            ...(pageSelection ? { PageSelection: pageSelection } : {}),
         };
     }
 

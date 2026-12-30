@@ -9,6 +9,16 @@ import { ApolloAuthError, ApolloRateLimitError } from './http/ApolloHttp';
 import { ApolloRESTClient } from './lists/ApolloRESTClient';
 import { ResolveApolloAPIKey } from './lists/credentials';
 import { ApolloPeopleClient, ApolloPersonMatch, DomainOf } from './people/ApolloPeopleClient';
+import { ApolloPersonSyncEngine } from './sync/ApolloPersonSyncEngine.js';
+import { ContactMappingFromLegacy, EducationMappingFromLegacy, FlatFKContactStoreAdapter } from './sync/FlatFKContactStoreAdapter.js';
+import {
+    MergeFieldValue,
+    ValidateAmbiguousMatchPolicy,
+    ValidateCrossOrgMovePolicy,
+    ValidateFieldMergePolicy,
+    ValidateMultipleActiveEmployerPolicy,
+} from './sync/apollo-identity.js';
+import type { CrossOrgMovePolicy, DiscoveryCandidate, IApolloPersonStoreAdapter } from './sync/apollo-sync.types.js';
 
 /**
  * Configuration parameters for account enrichment action
@@ -97,6 +107,27 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
         return { People: new ApolloPeopleClient(key.apiKey), Search: new ApolloRESTClient(key.apiKey) };
     }
 
+    /**
+     * Creates the storage adapter used by {@link ApolloPersonSyncEngine} for account and contact sync.
+     * Defaults to {@link FlatFKContactStoreAdapter}; subclasses may override to plug in
+     * {@link JunctionRelationshipStoreAdapter} or any custom {@link IApolloPersonStoreAdapter}.
+     */
+    protected CreatePersonStoreAdapter(ctx: AccountRunContext, params: ProcessSingleDomainParams): IApolloPersonStoreAdapter {
+        return new FlatFKContactStoreAdapter({
+            Md: ctx.Md,
+            User: ctx.User,
+            Contact: params.ContactEntity ? ContactMappingFromLegacy(params.ContactEntity) : null,
+            Account: params.AccountEntity,
+            EmailHistory: params.ContactEntity?.PreviousEmailEntity ?? null,
+            EducationHistory: EducationMappingFromLegacy(params.ContactEducationHistoryEntity),
+        });
+    }
+
+    /** Creates the mover-safe {@link ApolloPersonSyncEngine} wrapping the active store adapter. */
+    protected CreateSyncEngine(adapter: IApolloPersonStoreAdapter): ApolloPersonSyncEngine {
+        return new ApolloPersonSyncEngine(adapter);
+    }
+
     // ─── Parameters ──────────────────────────────────────────────────────────
 
     private extractAndValidateParameters(params: RunActionParams): { success: true; data: AccountEnrichmentParams } | { success: false; error: ActionResultSimple } {
@@ -111,6 +142,29 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
         } catch {
             return { success: false, error: Failure('VALIDATION_ERROR', 'Invalid AccountEntityFieldMappings parameter: must be valid JSON or object') };
         }
+        const contactEntityFields = this.parseOptionalJSONParam<ContactEntityFields>(params, 'ContactEntityFieldMappings');
+        try {
+            if (accountEntityFields.FieldMergePolicy !== undefined) {
+                ValidateFieldMergePolicy(accountEntityFields.FieldMergePolicy, 'AccountEntityFieldMappings.FieldMergePolicy');
+            }
+            if (contactEntityFields?.FieldMergePolicy !== undefined) {
+                ValidateFieldMergePolicy(contactEntityFields.FieldMergePolicy, 'ContactEntityFieldMappings.FieldMergePolicy');
+            }
+            if (contactEntityFields?.AmbiguousNamePolicy !== undefined) {
+                ValidateAmbiguousMatchPolicy(contactEntityFields.AmbiguousNamePolicy, 'ContactEntityFieldMappings.AmbiguousNamePolicy');
+            }
+            if (contactEntityFields?.CrossOrgPolicy !== undefined) {
+                ValidateCrossOrgMovePolicy(contactEntityFields.CrossOrgPolicy, 'ContactEntityFieldMappings.CrossOrgPolicy');
+            }
+            if (contactEntityFields?.MultipleActiveEmployerPolicy !== undefined) {
+                ValidateMultipleActiveEmployerPolicy(
+                    contactEntityFields.MultipleActiveEmployerPolicy,
+                    'ContactEntityFieldMappings.MultipleActiveEmployerPolicy',
+                );
+            }
+        } catch (error) {
+            return { success: false, error: Failure('VALIDATION_ERROR', MessageOf(error)) };
+        }
         const companyRaw = params.Params.find((p) => p.Name.trim().toLowerCase() === 'companyid')?.Value;
         return {
             success: true,
@@ -118,7 +172,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
                 accountEntityFields,
                 accountTechnologyEntityFields: this.parseOptionalJSONParam<AccountTechnologyEntityFields>(params, 'AccountTechnologyEntityFieldMappings'),
                 technologyCategoryEntityFields: this.parseOptionalJSONParam<TechnologyCategoryEntityFields>(params, 'TechnologyCategoryEntityFieldMappings'),
-                contactEntityFields: this.parseOptionalJSONParam<ContactEntityFields>(params, 'ContactEntityFieldMappings'),
+                contactEntityFields,
                 contactEducationHistoryEntityFields: this.parseOptionalJSONParam<ContactEducationHistoryEntityFields>(params, 'ContactEducationHistoryEntityFieldMappings'),
                 companyID: typeof companyRaw === 'string' && companyRaw.trim().length > 0 && companyRaw !== 'null' ? companyRaw.trim() : null,
             },
@@ -191,41 +245,85 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
             LogStatus('  > Account has no domain; stamping it without a lookup');
             return this.updateAccountEnrichedTimestamp(params, record, ctx.Md, ctx.User);
         }
-        const accountID = record[p.accountEntityFields.AccountIDField] as string | number;
-        const enriched = await this.enrichOrganization(ctx, params, domain);
-        const people = await this.createAndEnrichPeople(ctx, params, accountID, domain);
+        const adapter = this.CreatePersonStoreAdapter(ctx, params);
+        const syncEngine = this.CreateSyncEngine(adapter);
+        const accountInfo = EntityOf(ctx.Md, p.accountEntityFields.EntityName);
+        const hasSingleAccountPK = accountInfo.PrimaryKeys.length === 1;
+        const accountID = record[p.accountEntityFields.AccountIDField] as string | number | undefined;
+        const singleKeyAccountID = hasSingleAccountPK && accountID !== undefined && accountID !== null ? accountID : undefined;
+        const enriched = await this.enrichOrganization(ctx, params, syncEngine, singleKeyAccountID, domain);
+        const people = accountID !== undefined && accountID !== null
+            ? await this.createAndEnrichPeople(ctx, params, syncEngine, accountID, domain)
+            : true;
         return enriched && people;
     }
 
     /** `organizations/enrich` for the account's domain; a miss still stamps the account. */
-    private async enrichOrganization(ctx: AccountRunContext, params: ProcessSingleDomainParams, domain: string): Promise<boolean> {
+    private async enrichOrganization(
+        ctx: AccountRunContext,
+        params: ProcessSingleDomainParams,
+        syncEngine: ApolloPersonSyncEngine,
+        accountID: string | number | undefined,
+        domain: string,
+    ): Promise<boolean> {
         const organization = await ctx.Clients.People.EnrichOrganization(domain);
         if (!organization) {
             LogStatus(`  > No matches found for this domain: ${domain}`);
+            if (accountID !== undefined && accountID !== null) {
+                const res = await syncEngine.SyncOrganization(accountID, null, { StampEnrichedAtOnNoOp: true });
+                return res.Action !== 'Failed';
+            }
             return this.updateAccountEnrichedTimestamp(params, params.Record, ctx.Md, ctx.User);
         }
-        const saved = await this.updateAccountWithOrganizationData(organization, params, params.Record, ctx.Md, ctx.User);
-        if (!saved || !params.AccountTechnologyEntity) return saved;
-        const accountID = params.Record[params.AccountEntity.AccountIDField] as string | number;
+        const saved = accountID !== undefined && accountID !== null
+            ? await this.syncAccountOrganization(syncEngine, accountID, organization, params)
+            : await this.updateAccountWithOrganizationData(organization, params, params.Record, ctx.Md, ctx.User);
+        if (!saved || !params.AccountTechnologyEntity || accountID === undefined || accountID === null) return saved;
         return this.CreateAccountTechnologyRecords(params, accountID, organization.current_technologies, ctx.Md, ctx.User);
     }
 
-    /** Maps Apollo organization fields to the configured account entity fields and stamps the account. */
+    /** Routes organization field updates through {@link ApolloPersonSyncEngine.SyncOrganization}. */
+    private async syncAccountOrganization(
+        syncEngine: ApolloPersonSyncEngine,
+        accountID: string | number,
+        organization: OrganizationEnrichmentOrganization,
+        params: ProcessSingleDomainParams,
+    ): Promise<boolean> {
+        const res = await syncEngine.SyncOrganization(accountID, organization, {
+            FieldMergePolicy: params.AccountEntity.FieldMergePolicy ?? 'OverwriteNonEmpty',
+            StampEnrichedAtOnNoOp: true,
+        });
+        if (res.Action === 'Failed') {
+            LogError(`Error updating account record with enriched data: ${res.Error ?? 'no details'}`);
+            return false;
+        }
+        return true;
+    }
+
+    /** Fallback for composite-key account entities without a single AccountIDField value. */
     private async updateAccountWithOrganizationData(organization: OrganizationEnrichmentOrganization, params: ProcessSingleDomainParams, record: Record<string, unknown>, md: IMetadataProvider, currentUser: UserInfo): Promise<boolean> {
         try {
             const a = params.AccountEntity;
+            const policy = a.FieldMergePolicy ?? 'OverwriteNonEmpty';
             const accountEntity = await md.GetEntityObject<BaseEntity>(a.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, a.EntityName), record), currentUser);
-            this.setFieldIfExists(accountEntity, a.AddressField, organization.street_address);
-            this.setFieldIfExists(accountEntity, a.CityField, organization.city);
-            this.setFieldIfExists(accountEntity, a.StateProvinceField, organization.state);
-            this.setFieldIfExists(accountEntity, a.PostalCodeField, organization.postal_code);
-            this.setFieldIfExists(accountEntity, a.DescriptionField, organization.short_description);
-            this.setFieldIfExists(accountEntity, a.PhoneNumberField, organization.phone);
-            this.setFieldIfExists(accountEntity, a.CountryField, organization.country);
-            this.setFieldIfExists(accountEntity, a.LinkedInField, organization.linkedin_url);
-            this.setFieldIfExists(accountEntity, a.LogoURLField, organization.logo_url);
-            this.setFieldIfExists(accountEntity, a.FacebookField, organization.facebook_url);
-            this.setFieldIfExists(accountEntity, a.TwitterField, organization.twitter_url);
+            const pairs: [string | undefined, unknown][] = [
+                [a.AddressField, organization.street_address],
+                [a.CityField, organization.city],
+                [a.StateProvinceField, organization.state],
+                [a.PostalCodeField, organization.postal_code],
+                [a.DescriptionField, organization.short_description],
+                [a.PhoneNumberField, organization.phone],
+                [a.CountryField, organization.country],
+                [a.LinkedInField, organization.linkedin_url],
+                [a.LogoURLField, organization.logo_url],
+                [a.FacebookField, organization.facebook_url],
+                [a.TwitterField, organization.twitter_url],
+            ];
+            for (const [fieldName, incoming] of pairs) {
+                if (!fieldName) continue;
+                const decision = MergeFieldValue(accountEntity.Get(fieldName), incoming, policy);
+                if (decision.Changed) accountEntity.Set(fieldName, decision.NextValue);
+            }
             accountEntity.Set(a.EnrichedAtField, new Date());
             const saveResult = await accountEntity.Save();
             if (!saveResult) LogError(`Error updating account record with enriched data: ${accountEntity.LatestResult?.CompleteMessage ?? 'no details'}`);
@@ -368,15 +466,31 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
 
     /**
      * Discovers the people Apollo lists at the domain (free search, ids only), then matches them
-     * ten at a time by id (one credit per match) and creates or updates a contact for each.
+     * ten at a time by id (one credit per match) and syncs each person through
+     * {@link ApolloPersonSyncEngine}.
      */
-    private async createAndEnrichPeople(ctx: AccountRunContext, params: ProcessSingleDomainParams, accountID: string | number, domain: string): Promise<boolean> {
+    private async createAndEnrichPeople(
+        ctx: AccountRunContext,
+        params: ProcessSingleDomainParams,
+        syncEngine: ApolloPersonSyncEngine,
+        accountID: string | number,
+        domain: string,
+    ): Promise<boolean> {
         if (!params.ContactEntity) return true;
-        const ids = await this.discoverPeopleIDs(ctx, domain);
-        if (ids.length === 0) {
+        const discovered = await this.discoverPeopleCandidates(ctx, domain, accountID);
+        if (discovered.length === 0) {
             LogStatus(`No people found for this domain: ${domain}`);
             return true;
         }
+        const refreshDays = params.ContactEntity.RefreshMatchedDays ?? 0;
+        const candidates = refreshDays > 0
+            ? await syncEngine.FilterDiscoveryCandidates(discovered, { RefreshMatchedDays: refreshDays })
+            : discovered;
+        if (candidates.length === 0) {
+            LogStatus(`All discovered people for domain ${domain} were recently enriched; skipping bulk_match`);
+            return true;
+        }
+        const ids = candidates.map((c) => c.ApolloPersonID);
         let bSuccess = true;
         let sequence = 0;
         for (let i = 0; i < ids.length; i += ApolloPeopleClient.MaxBatchSize) {
@@ -384,33 +498,45 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
             const result = await ctx.Clients.People.BulkMatch(group.map((id) => ({ Key: id, ApolloPersonID: id })), { RevealPersonalEmails: true });
             for (const match of result.Matches) {
                 sequence++;
-                if (this.shouldSkipPerson(match, domain)) continue;
-                const ok = await this.createAndEnrichContact(ctx, params, accountID, match, sequence, ids.length);
+                if (this.shouldSkipPerson(match, domain, params.ContactEntity)) continue;
+                const ok = await this.createAndEnrichContact(params, syncEngine, accountID, domain, match, sequence, ids.length);
                 bSuccess = bSuccess && ok;
             }
         }
         return bSuccess;
     }
 
-    /** Apollo ids of the people at the domain, from `api_search`, up to `MaxPeopleToEnrichPerOrg`. */
-    private async discoverPeopleIDs(ctx: AccountRunContext, domain: string): Promise<string[]> {
-        const ids: string[] = [];
+    /** Apollo search candidates at the domain, from `api_search`, up to `MaxPeopleToEnrichPerOrg`. */
+    private async discoverPeopleCandidates(
+        ctx: AccountRunContext,
+        domain: string,
+        accountID: string | number,
+    ): Promise<DiscoveryCandidate[]> {
+        const candidates: DiscoveryCandidate[] = [];
         const maxPages = Math.max(1, Math.ceil(Config.MaxPeopleToEnrichPerOrg / SEARCH_PAGE_SIZE));
         for (let page = 1; page <= maxPages; page++) {
             const result = await ctx.Clients.Search.searchPeople({ organizationDomains: [domain] }, { page, perPage: SEARCH_PAGE_SIZE });
             for (const person of result.people) {
-                if (person.id && ids.length < Config.MaxPeopleToEnrichPerOrg) ids.push(person.id);
+                if (person.id && candidates.length < Config.MaxPeopleToEnrichPerOrg) {
+                    candidates.push({ ApolloPersonID: person.id, Title: person.title || null, OrganizationID: accountID });
+                }
             }
-            if (result.people.length < SEARCH_PAGE_SIZE || page >= result.pagination.totalPages || ids.length >= Config.MaxPeopleToEnrichPerOrg) break;
+            if (result.people.length < SEARCH_PAGE_SIZE || page >= result.pagination.totalPages || candidates.length >= Config.MaxPeopleToEnrichPerOrg) break;
         }
-        return ids;
+        return candidates;
     }
 
-    /** Skips a miss, a person with no last name or email, an email outside the domain, and an excluded title. */
-    private shouldSkipPerson(match: ApolloPersonMatch, domain: string): boolean {
-        if (!match.Matched || !match.LastName || !match.Email || DomainOf(match.Email.split('@')[1]) !== domain.toLowerCase()) {
-            LogStatus(`Skipping person: ${match.FirstName ?? ''} ${match.LastName ?? ''} because email is missing or does not match domain`);
+    /** Skips a miss, a person with no last name, an excluded title, and (unless opted in) out-of-domain emails. */
+    private shouldSkipPerson(match: ApolloPersonMatch, domain: string, contactFields: ContactEntityFields): boolean {
+        if (!match.Matched || !match.LastName) {
+            LogStatus(`Skipping person: ${match.FirstName ?? ''} ${match.LastName ?? ''} because match is incomplete`);
             return true;
+        }
+        if (!contactFields.AllowCrossDomainEmails) {
+            if (!match.Email || DomainOf(match.Email.split('@')[1]) !== domain.toLowerCase()) {
+                LogStatus(`Skipping person: ${match.FirstName ?? ''} ${match.LastName ?? ''} because email is missing or does not match domain`);
+                return true;
+            }
         }
         if (this.IsExcludedTitle(match.Title ?? '')) {
             LogStatus(`Skipping person: ${match.FirstName} ${match.LastName} because title is excluded`);
@@ -419,124 +545,52 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
         return false;
     }
 
-    /** Creates or updates one contact and, when configured, its education history. */
-    private async createAndEnrichContact(ctx: AccountRunContext, params: ProcessSingleDomainParams, accountID: string | number, match: ApolloPersonMatch, sequence: number, total: number): Promise<boolean> {
+    /** Synchronizes one discovered person through {@link ApolloPersonSyncEngine}. */
+    private async createAndEnrichContact(
+        params: ProcessSingleDomainParams,
+        syncEngine: ApolloPersonSyncEngine,
+        accountID: string | number,
+        domain: string,
+        match: ApolloPersonMatch,
+        sequence: number,
+        total: number,
+    ): Promise<boolean> {
         const CEntity = params.ContactEntity;
         if (!CEntity) return false;
         try {
             LogStatus(`Enriching contact for person: ${match.FirstName} ${match.LastName}, accountID: ${accountID} (${sequence} of ${total})`);
-            const contact = await this.getOrCreateContact(ctx, params, accountID, match);
-            if (!contact) return false;
-            this.updateContactFields(contact, match, CEntity);
-            const saved = await contact.Save();
-            if (!saved) {
-                LogError(`Error updating contact record with enriched data: ${contact.LatestResult?.CompleteMessage ?? 'no details'}`);
+            const result = await syncEngine.SyncPerson(
+                {
+                    Match: match,
+                    TargetOrganizationID: accountID,
+                    TargetOrganizationName: match.Organization?.Name ?? null,
+                    TargetOrganizationDomain: domain,
+                },
+                {
+                    PersonFieldMergePolicy: CEntity.FieldMergePolicy ?? 'OverwriteNonEmpty',
+                    AmbiguousNamePolicy: CEntity.AmbiguousNamePolicy ?? 'HoldForReview',
+                    CrossOrgPolicy: resolveAccountCrossOrgPolicy(CEntity),
+                    MultipleActiveEmployerPolicy: CEntity.MultipleActiveEmployerPolicy,
+                    StampEnrichedAtOnNoOp: true,
+                    SyncEducationHistory: !!params.ContactEducationHistoryEntity,
+                    SyncEmploymentHistory: false,
+                },
+            );
+            if (result.Errors.length > 0) {
+                LogError(`Error syncing contact for ${match.FirstName} ${match.LastName}: ${result.Errors.join('; ')}`);
                 return false;
             }
-            if (!params.ContactEducationHistoryEntity) return true;
-            return this.createUpdateContactEducationHistory(ctx, params, contact, match);
+            if (result.MatchOutcome === 'NeedsReview') {
+                LogStatus(
+                    `   > Held contact ${match.FirstName} ${match.LastName} for review (${result.ReviewReason ?? 'ambiguous match'}; candidates: ${result.ReviewCandidatePersonIDs.join(', ')})`,
+                );
+            }
+            return true;
         } catch (error) {
             if (error instanceof ApolloRateLimitError || error instanceof ApolloAuthError) throw error;
             LogError('Error creating and enriching contact', undefined, error);
             return false;
         }
-    }
-
-    private updateContactFields(contact: BaseEntity, match: ApolloPersonMatch, CEntity: ContactEntityFields): void {
-        contact.Set(CEntity.FirstNameField, match.FirstName);
-        contact.Set(CEntity.LastNameField, match.LastName);
-        contact.Set(CEntity.TitleField, match.Title);
-        if (match.Email) contact.Set(CEntity.EmailField, match.Email);
-        this.setFieldIfExists(contact, CEntity.FacebookField, match.FacebookURL);
-        this.setFieldIfExists(contact, CEntity.LinkedInField, match.LinkedInURL);
-        this.setFieldIfExists(contact, CEntity.TwitterField, match.TwitterURL);
-        this.setFieldIfExists(contact, CEntity.ProfilePictureURLField, match.PhotoURL);
-        contact.Set(CEntity.EnrichedAtField, new Date());
-    }
-
-    /**
-     * The existing contact for this account (by email, or by first and last name), or a new one.
-     * Null when the person is already a contact of a different account, or on a lookup error.
-     */
-    private async getOrCreateContact(ctx: AccountRunContext, params: ProcessSingleDomainParams, accountID: string | number, match: ApolloPersonMatch): Promise<BaseEntity | null> {
-        const CEntity = params.ContactEntity;
-        if (!CEntity) return null;
-        const md = ctx.Md;
-        const rv = RunView.FromMetadataProvider(md);
-        const email = `[${CEntity.EmailField}] = '${EscapeSQLString(match.Email ?? '')}'`;
-        const conflict = await rv.RunView<Record<string, unknown>>({ EntityName: CEntity.EntityName, ExtraFilter: `${email} AND ${FieldPredicate(md, CEntity.EntityName, CEntity.AccountIDField, accountID, '<>')}` }, ctx.User);
-        if (!conflict.Success) {
-            LogError(`Error querying for existing Contacts: ${conflict.ErrorMessage}`);
-            return null;
-        }
-        if (conflict.Results.length > 0) {
-            LogError(`*** SKIPPING new contact record for ${match.FirstName} ${match.LastName} because they are already associated with another account (${CEntity.AccountIDField}: ${String(conflict.Results[0][CEntity.AccountIDField])})`);
-            return null;
-        }
-        const byName = `([${CEntity.FirstNameField}] = '${EscapeSQLString(match.FirstName ?? '')}' AND [${CEntity.LastNameField}] = '${EscapeSQLString(match.LastName ?? '')}')`;
-        const existing = await rv.RunView<Record<string, unknown>>({ EntityName: CEntity.EntityName, ExtraFilter: `(${email} OR ${byName}) AND ${FieldPredicate(md, CEntity.EntityName, CEntity.AccountIDField, accountID)}` }, ctx.User);
-        if (!existing.Success) {
-            LogError(`Error querying for existing Contacts: ${existing.ErrorMessage}`);
-            return null;
-        }
-        if (existing.Results.length > 0) {
-            return md.GetEntityObject<BaseEntity>(CEntity.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, CEntity.EntityName), existing.Results[0]), ctx.User);
-        }
-        LogStatus(`   > Creating new contact record for ${match.FirstName} ${match.LastName}`);
-        const contactEntity = await md.GetEntityObject<BaseEntity>(CEntity.EntityName, ctx.User);
-        contactEntity.NewRecord();
-        contactEntity.Set(CEntity.AccountIDField, accountID);
-        contactEntity.Set(CEntity.ActivityCountField, 0);
-        contactEntity.Set(CEntity.EmailSourceField, Config.EmailSourceName);
-        return contactEntity;
-    }
-
-    /** Writes the match's education entries to the configured education history entity. */
-    private async createUpdateContactEducationHistory(ctx: AccountRunContext, params: ProcessSingleDomainParams, contact: BaseEntity, match: ApolloPersonMatch): Promise<boolean> {
-        const CEntity = params.ContactEducationHistoryEntity;
-        if (!CEntity || match.Education.length === 0) return true;
-        if (contact.PrimaryKeys.length !== 1) {
-            LogError(`Unable to write education history: entity '${contact.EntityInfo.Name}' has a composite primary key, which a single foreign key column cannot reference`);
-            return false;
-        }
-        const contactID = contact.FirstPrimaryKey.Value; // first-pk-ok: FK target — the education entity's contact FK column references the contact's single-column key (guarded above)
-        const md = ctx.Md;
-        const rv = RunView.FromMetadataProvider(md);
-        let bSuccess = true;
-        for (const history of match.Education) {
-            const filter = `${FieldPredicate(md, CEntity.EntityName, CEntity.ContactIDField, contactID)} AND [${CEntity.InstitutionField}] = '${EscapeSQLString(history.InstitutionName)}' AND [${CEntity.DegreeField}] = '${EscapeSQLString(history.Degree ?? '')}'`;
-            const existing = await rv.RunView<Record<string, unknown>>({ EntityName: CEntity.EntityName, ExtraFilter: filter }, ctx.User);
-            if (!existing.Success) {
-                LogError(`Error querying for existing Education History: ${existing.ErrorMessage}`);
-                bSuccess = false;
-                continue;
-            }
-            const saved = await this.saveEducationRow(ctx, CEntity, contactID, history, existing.Results[0]);
-            bSuccess = bSuccess && saved;
-        }
-        return bSuccess;
-    }
-
-    private async saveEducationRow(ctx: AccountRunContext, CEntity: ContactEducationHistoryEntityFields, contactID: unknown, history: ApolloPersonMatch['Education'][number], existingRow: Record<string, unknown> | undefined): Promise<boolean> {
-        const md = ctx.Md;
-        let row: BaseEntity;
-        if (existingRow) {
-            row = await md.GetEntityObject<BaseEntity>(CEntity.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, CEntity.EntityName), existingRow), ctx.User);
-        } else {
-            row = await md.GetEntityObject<BaseEntity>(CEntity.EntityName, ctx.User);
-            row.NewRecord();
-            row.Set(CEntity.ContactIDField, contactID);
-        }
-        row.Set(CEntity.InstitutionField, history.InstitutionName);
-        row.Set(CEntity.DegreeField, history.Degree);
-        const grade = history.GradeLevel !== null && !Number.isNaN(Number(history.GradeLevel)) ? Number.parseInt(history.GradeLevel, 10) : 0;
-        this.setFieldIfExists(row, CEntity.GradeLevelField, grade);
-        if (this.IsValidDate(history.StartDate ?? '')) this.setFieldIfExists(row, CEntity.StartDateField, new Date(history.StartDate as string));
-        if (this.IsValidDate(history.EndDate ?? '')) this.setFieldIfExists(row, CEntity.EndDateField, new Date(history.EndDate as string));
-        this.setFieldIfExists(row, CEntity.IsCurrentField, history.EndDate === null);
-        const saved = await row.Save();
-        if (!saved) LogError(`Error saving Education History record: ${row.LatestResult?.CompleteMessage ?? 'no details'}`);
-        return saved;
     }
 
     // ─── Small helpers ───────────────────────────────────────────────────────
@@ -579,6 +633,16 @@ function EntityOf(md: IMetadataProvider, entityName: string): EntityInfo {
     const info = md.EntityByName(entityName);
     if (!info) throw new Error(`Entity '${entityName}' was not found`);
     return info;
+}
+
+function resolveAccountCrossOrgPolicy(contactFields: ContactEntityFields | null | undefined): CrossOrgMovePolicy {
+    if (!contactFields) return 'Skip';
+    if (contactFields.CrossOrgPolicy) return contactFields.CrossOrgPolicy;
+    // Enable mover-safe cross-org migration when mover-capable fields are opted in; preserve legacy skip default otherwise.
+    if (contactFields.ApolloPersonIDField || contactFields.PreviousEmailEntity || contactFields.AllowCrossDomainEmails) {
+        return 'Move';
+    }
+    return 'Skip';
 }
 
 /**

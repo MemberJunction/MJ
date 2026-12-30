@@ -43,6 +43,9 @@ export class MJInboxCalendarEventModalController {
   private readonly listeners = new InboxDomListenerBag();
   private isOpen = false;
   private isSubmitting = false;
+  private shouldFocusSubject = false;
+  private writableSourceCount = 0;
+  private pendingFocusRafId: number | null = null;
   private errorMessage: string | null = null;
   private sources: CalendarSourceSummary[] = [];
   private existingEvents: CalendarEventModel[] = [];
@@ -88,6 +91,7 @@ export class MJInboxCalendarEventModalController {
     const writableSources = params.Sources.filter(
       (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
     );
+    this.writableSourceCount = writableSources.length;
     this.sources = writableSources.length > 0 ? writableSources : [...params.Sources];
     this.existingEvents = [...params.ExistingEvents];
     this.editingEvent = params.EventToEdit ?? null;
@@ -147,6 +151,7 @@ export class MJInboxCalendarEventModalController {
     }
 
     this.isOpen = true;
+    this.shouldFocusSubject = true;
     this.render();
   }
 
@@ -154,7 +159,18 @@ export class MJInboxCalendarEventModalController {
     this.callbacks = { ...this.callbacks, ...callbacks };
   }
 
+  private cancelPendingFocusRaf(): void {
+    if (this.pendingFocusRafId !== null) {
+      const win = this.container?.ownerDocument?.defaultView;
+      if (win && typeof win.cancelAnimationFrame === 'function') {
+        win.cancelAnimationFrame(this.pendingFocusRafId);
+      }
+      this.pendingFocusRafId = null;
+    }
+  }
+
   public Close(): void {
+    this.cancelPendingFocusRaf();
     this.modalSessionGen++;
     this.attendeeSearchGen++;
     this.isSubmitting = false;
@@ -165,6 +181,7 @@ export class MJInboxCalendarEventModalController {
   }
 
   public Destroy(): void {
+    this.cancelPendingFocusRaf();
     this.isModalDestroyed = true;
     this.modalSessionGen++;
     this.attendeeSearchGen++;
@@ -196,6 +213,7 @@ export class MJInboxCalendarEventModalController {
 
   private render(): void {
     if (!this.container || !this.isOpen) return;
+    this.cancelPendingFocusRaf();
     this.listeners.Clear();
     ClearEl(this.container);
 
@@ -207,13 +225,16 @@ export class MJInboxCalendarEventModalController {
     const backdrop = CreateEl(doc, 'div', 'mj-cal-modal-backdrop');
     backdrop.dataset['testid'] = 'calendar-event-modal-backdrop';
     this.listeners.Add(backdrop, 'click', (e) => {
-      if (e.target === backdrop) this.Close();
+      if (e.target === backdrop && !this.isSubmitting) this.Close();
     });
 
     const dialog = CreateEl(doc, 'div', 'mj-cal-modal');
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-label', this.editingEvent ? 'Edit Calendar Event' : 'New Calendar Event');
+    if (this.isSubmitting) {
+      dialog.setAttribute('aria-busy', 'true');
+    }
     dialog.dataset['testid'] = 'calendar-event-modal';
 
     // Header
@@ -226,35 +247,43 @@ export class MJInboxCalendarEventModalController {
     );
     const closeBtn = CreateBtn(doc, 'mj-cal-icon-btn', '×', 'calendar-modal-close-btn');
     closeBtn.setAttribute('aria-label', 'Close modal');
-    this.listeners.Add(closeBtn, 'click', () => this.Close());
+    closeBtn.disabled = this.isSubmitting;
+    this.listeners.Add(closeBtn, 'click', () => {
+      if (!this.isSubmitting) this.Close();
+    });
     head.append(titleEl, closeBtn);
     dialog.appendChild(head);
 
-    // Body
+    // Body — wrap editable fields in a fieldset disabled atomically while submitting (M9)
     const bodyEl = CreateEl(doc, 'div', 'mj-cal-modal-body');
+    const fieldsSet = doc.createElement('fieldset');
+    fieldsSet.className = 'mj-cal-modal-fieldset';
+    fieldsSet.disabled = this.isSubmitting;
 
-    // Source / Calendar selector
-    const srcField = CreateEl(doc, 'div', 'mj-cal-field');
-    srcField.appendChild(CreateEl(doc, 'label', 'mj-cal-label', 'Calendar'));
-    const select = doc.createElement('select');
-    select.className = 'mj-cal-select';
-    select.dataset['testid'] = 'calendar-modal-source-select';
-    select.disabled = Boolean(this.editingEvent);
-    for (const src of this.sources) {
-      const opt = doc.createElement('option');
-      opt.value = src.SourceID;
-      opt.textContent = `${src.DisplayName} (${src.AccountEmail})`;
-      if (src.SourceID === this.selectedSourceId) opt.selected = true;
-      select.appendChild(opt);
+    // Source / Calendar selector — shown only when user has multiple writable calendars (L1)
+    if (this.writableSourceCount > 1) {
+      const srcField = CreateEl(doc, 'div', 'mj-cal-field');
+      srcField.appendChild(CreateEl(doc, 'label', 'mj-cal-label', 'Calendar'));
+      const select = doc.createElement('select');
+      select.className = 'mj-cal-select';
+      select.dataset['testid'] = 'calendar-modal-source-select';
+      select.disabled = Boolean(this.editingEvent) || this.isSubmitting;
+      for (const src of this.sources) {
+        const opt = doc.createElement('option');
+        opt.value = src.SourceID;
+        opt.textContent = `${src.DisplayName} (${src.AccountEmail})`;
+        if (src.SourceID === this.selectedSourceId) opt.selected = true;
+        select.appendChild(opt);
+      }
+      this.listeners.Add(select, 'change', () => {
+        this.selectedSourceId = select.value;
+        const nextSrc = this.getSelectedSource();
+        this.isOnlineMeeting = Boolean(nextSrc?.Capabilities.SupportsOnlineMeetingCreation);
+        this.render();
+      });
+      srcField.appendChild(select);
+      fieldsSet.appendChild(srcField);
     }
-    this.listeners.Add(select, 'change', () => {
-      this.selectedSourceId = select.value;
-      const nextSrc = this.getSelectedSource();
-      this.isOnlineMeeting = Boolean(nextSrc?.Capabilities.SupportsOnlineMeetingCreation);
-      this.render();
-    });
-    srcField.appendChild(select);
-    bodyEl.appendChild(srcField);
 
     // Subject
     const subjField = CreateEl(doc, 'div', 'mj-cal-field');
@@ -264,12 +293,13 @@ export class MJInboxCalendarEventModalController {
     subjInput.className = 'mj-cal-input';
     subjInput.placeholder = 'e.g., Lyon Pavilion Final Sign-Off';
     subjInput.value = this.subject;
+    subjInput.disabled = this.isSubmitting;
     subjInput.dataset['testid'] = 'calendar-modal-subject-input';
     this.listeners.Add(subjInput, 'input', () => {
       this.subject = subjInput.value;
     });
     subjField.appendChild(subjInput);
-    bodyEl.appendChild(subjField);
+    fieldsSet.appendChild(subjField);
 
     // Date & Time row
     const timeRow = CreateEl(doc, 'div', 'mj-cal-field-row');
@@ -316,7 +346,7 @@ export class MJInboxCalendarEventModalController {
     allDayLabel.append(allDayCheck, doc.createTextNode('All-day event'));
     allDayField.appendChild(allDayLabel);
     timeRow.append(dateField, allDayField);
-    bodyEl.appendChild(timeRow);
+    fieldsSet.appendChild(timeRow);
 
     if (!this.isAllDay) {
       const hmRow = CreateEl(doc, 'div', 'mj-cal-field-row');
@@ -346,7 +376,7 @@ export class MJInboxCalendarEventModalController {
       });
       eField.appendChild(eInput);
       hmRow.append(sField, eField);
-      bodyEl.appendChild(hmRow);
+      fieldsSet.appendChild(hmRow);
     }
 
     // Live conflict warning & 1-click free slot suggestions
@@ -407,7 +437,7 @@ export class MJInboxCalendarEventModalController {
           }
           alertBox.appendChild(pills);
         }
-        bodyEl.appendChild(alertBox);
+        fieldsSet.appendChild(alertBox);
       }
     }
 
@@ -498,7 +528,7 @@ export class MJInboxCalendarEventModalController {
     });
     renderSuggestions();
     attField.append(attInput, suggestionsHost);
-    bodyEl.appendChild(attField);
+    fieldsSet.appendChild(attField);
 
     // Capability-gated Online Meeting toggle (only rendered if provider supports online meeting creation!)
     if (vis.ShowOnlineMeetingToggle) {
@@ -513,7 +543,7 @@ export class MJInboxCalendarEventModalController {
         this.onlineMeetingDirty = true;
       });
       onlineRow.append(onlineCheck, CreateEl(doc, 'span', 'mj-cal-label', vis.OnlineMeetingToggleLabel));
-      bodyEl.appendChild(onlineRow);
+      fieldsSet.appendChild(onlineRow);
     }
 
     // Location / Room field (room hint gated by provider capability!)
@@ -531,7 +561,7 @@ export class MJInboxCalendarEventModalController {
       this.location = locInput.value;
     });
     locField.appendChild(locInput);
-    bodyEl.appendChild(locField);
+    fieldsSet.appendChild(locField);
 
     // Agenda / Notes
     const notesField = CreateEl(doc, 'div', 'mj-cal-field');
@@ -547,7 +577,9 @@ export class MJInboxCalendarEventModalController {
       this.bodyDirty = true;
     });
     notesField.appendChild(notesArea);
-    bodyEl.appendChild(notesField);
+    fieldsSet.appendChild(notesField);
+
+    bodyEl.appendChild(fieldsSet);
 
     if (this.errorMessage) {
       const errBox = CreateEl(doc, 'div', 'mj-cal-conflict-alert', this.errorMessage);
@@ -562,22 +594,65 @@ export class MJInboxCalendarEventModalController {
     const submitBtn = CreateBtn(
       doc,
       'mj-cal-btn mj-cal-btn-primary',
-      this.isSubmitting ? 'Saving...' : this.editingEvent ? 'Save Changes' : 'Create Event',
+      this.isSubmitting ? '' : this.editingEvent ? 'Save Changes' : 'Create Event',
       'calendar-modal-submit-btn',
     );
+    if (this.isSubmitting) {
+      submitBtn.setAttribute('aria-busy', 'true');
+      const spinner = CreateEl(doc, 'span', 'mj-cal-spinner mj-cal-spinner--sm mj-cal-spinner--on-primary');
+      spinner.dataset['testid'] = 'calendar-modal-saving-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      submitBtn.append(spinner, CreateEl(doc, 'span', '', 'Saving event...'));
+    }
     submitBtn.disabled = this.isSubmitting || !source || !vis.CanCreateEvent;
     this.listeners.Add(submitBtn, 'click', () => {
       void this.handleSubmit();
     });
 
     const cancelBtn = CreateBtn(doc, 'mj-cal-btn', 'Cancel', 'calendar-modal-cancel-btn');
-    this.listeners.Add(cancelBtn, 'click', () => this.Close());
+    cancelBtn.disabled = this.isSubmitting;
+    this.listeners.Add(cancelBtn, 'click', () => {
+      if (!this.isSubmitting) this.Close();
+    });
 
     footer.append(submitBtn, cancelBtn);
+    if (this.isSubmitting) {
+      const savingNote = CreateEl(doc, 'span', 'mj-cal-sr-only', 'Saving event...');
+      savingNote.dataset['testid'] = 'calendar-modal-saving-status';
+      savingNote.setAttribute('role', 'status');
+      savingNote.setAttribute('aria-live', 'polite');
+      footer.appendChild(savingNote);
+    }
     dialog.appendChild(footer);
 
     backdrop.appendChild(dialog);
     this.container.appendChild(backdrop);
+
+    if (this.shouldFocusSubject) {
+      this.shouldFocusSubject = false;
+      subjInput.focus();
+      const focusGen = this.modalSessionGen;
+      const win = doc.defaultView;
+      if (doc.activeElement !== subjInput && win && typeof win.requestAnimationFrame === 'function') {
+        this.pendingFocusRafId = win.requestAnimationFrame(() => {
+          this.pendingFocusRafId = null;
+          if (
+            this.isModalDestroyed ||
+            !this.isOpen ||
+            focusGen !== this.modalSessionGen ||
+            !subjInput.isConnected
+          ) {
+            return;
+          }
+          // Only retry autofocus if focus has not already moved to another interactive control inside the dialog (L2).
+          const active = doc.activeElement;
+          const userFocusedAnotherControl = Boolean(active && dialog.contains(active) && active !== dialog);
+          if (!userFocusedAnotherControl) {
+            subjInput.focus();
+          }
+        });
+      }
+    }
   }
 
   private addAttendee(email: string, displayName?: string): void {
@@ -589,6 +664,7 @@ export class MJInboxCalendarEventModalController {
   }
 
   private async handleSubmit(): Promise<void> {
+    if (this.isSubmitting) return;
     const source = this.getSelectedSource();
     if (!source) return;
     if (!this.subject.trim()) {
@@ -635,6 +711,8 @@ export class MJInboxCalendarEventModalController {
     }
 
     const submitSessionGen = this.modalSessionGen;
+    this.attendeeSearchGen++;
+    this.attendeeSuggestions = [];
     this.isSubmitting = true;
     this.errorMessage = null;
     this.render();
@@ -642,6 +720,7 @@ export class MJInboxCalendarEventModalController {
       const res = await this.callbacks.OnSubmit(draft);
       if (this.isModalDestroyed || submitSessionGen !== this.modalSessionGen) return;
       if (res.Success) {
+        this.isSubmitting = false;
         this.Close();
       } else {
         this.isSubmitting = false;

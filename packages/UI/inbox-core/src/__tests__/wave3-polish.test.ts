@@ -773,9 +773,21 @@ describe('Inbox Wave 3 Pre-Build Polish & Architecture (L0 + L1)', () => {
     expect(css).toContain(
       '.mj-inbox-turns > :last-child:not(.mj-inbox-msg-card-pending):not(.mj-inbox-msg-card-not-sent):not(.mj-inbox-msg-card-draft):not(.mj-inbox-msg-card-approval)',
     );
-    expect(css).toContain('top: -26px;');
-    expect(css).toContain('right: 12px;');
-    expect(css).toContain('.mj-inbox-chat-hover-pill .mj-inbox-quick-react-picker');
+    // Smoke Fix #3 + Astra M11/L3: scope assertions to the exact chat hover pill rules
+    const chatHoverPillBlock = css.match(/\.mj-inbox-chat-hover-pill\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(chatHoverPillBlock).toContain('top: -26px;');
+    expect(chatHoverPillBlock).toContain('left: 4px;');
+    const selfChatHoverPillBlock =
+      css.match(/\.mj-inbox-chat-row\[data-self='true'\]\s+\.mj-inbox-chat-hover-pill\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(selfChatHoverPillBlock).toContain('right: 4px;');
+    const reactGroupBlock = css.match(/\.mj-inbox-chat-hover-react-group\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(reactGroupBlock).toContain('pointer-events: inherit;');
+    const pickerBlock =
+      css.match(/\.mj-inbox-chat-hover-pill\s+\.mj-inbox-quick-react-picker\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(pickerBlock).toContain('pointer-events: inherit;');
+    expect(css).toContain('.mj-inbox-chat-bubble:hover ~ .mj-inbox-chat-hover-pill');
+    expect(css).toContain('.mj-inbox-chat-hover-pill:hover');
+    expect(css).not.toContain('.mj-inbox-chat-row:hover .mj-inbox-chat-hover-pill');
     expect(css).toContain('.mj-inbox-header-popover--align-left');
     expect(css).toContain(".mj-inbox-reader-pane[data-reading-width='focused'] .mj-inbox-reader-inner");
     expect(css).toContain('max-width: 860px;');
