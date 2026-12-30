@@ -20410,6 +20410,32 @@ if this limit is exceeded.
     }
 
     /**
+    * * Field Name: EmailAddress
+    * * Display Name: Email Address
+    * * SQL Data Type: nvarchar(320)
+    * * Description: Canonical lowercase email address assigned to this AI Agent (globally unique across all statuses, including retired/disabled agents).
+    */
+    get EmailAddress(): string | null {
+        return this.Get('EmailAddress');
+    }
+    set EmailAddress(value: string | null) {
+        this.Set('EmailAddress', value);
+    }
+
+    /**
+    * * Field Name: PhoneNumber
+    * * Display Name: Phone Number
+    * * SQL Data Type: nvarchar(40)
+    * * Description: Canonical E.164 phone number assigned to this AI Agent (globally unique across all statuses, including retired/disabled agents).
+    */
+    get PhoneNumber(): string | null {
+        return this.Get('PhoneNumber');
+    }
+    set PhoneNumber(value: string | null) {
+        this.Set('PhoneNumber', value);
+    }
+
+    /**
     * * Field Name: Parent
     * * Display Name: Parent
     * * SQL Data Type: nvarchar(255)
@@ -98220,6 +98246,20 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     }
 
     /**
+    * * Field Name: AgentID
+    * * Display Name: Agent
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).
+    */
+    get AgentID(): string | null {
+        return this.Get('AgentID');
+    }
+    set AgentID(value: string | null) {
+        this.Set('AgentID', value);
+    }
+
+    /**
     * * Field Name: ChannelType
     * * Display Name: Channel Type
     * * SQL Data Type: nvarchar(100)
@@ -98244,6 +98284,15 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     */
     get Credential(): string | null {
         return this.Get('Credential');
+    }
+
+    /**
+    * * Field Name: Agent
+    * * Display Name: Agent Name
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Agent(): string | null {
+        return this.Get('Agent');
     }
 }
 
@@ -98750,6 +98799,7 @@ export class MJInboxChannelTypeEntity extends BaseEntity<MJInboxChannelTypeEntit
     * * Default Value: OAuth Delegated
     * * Value List Type: List
     * * Possible Values 
+    *   * API Key
     *   * Custom
     *   * Local Fixture
     *   * Native MJ Auth
@@ -98758,10 +98808,10 @@ export class MJInboxChannelTypeEntity extends BaseEntity<MJInboxChannelTypeEntit
     *   * Socket App Token
     * * Description: Authentication model required by this channel: OAuth Delegated, OAuth Org Scoped, Native MJ Auth, Socket App Token, Local Fixture, or Custom.
     */
-    get AuthMode(): 'Custom' | 'Local Fixture' | 'Native MJ Auth' | 'OAuth Delegated' | 'OAuth Org Scoped' | 'Socket App Token' {
+    get AuthMode(): 'API Key' | 'Custom' | 'Local Fixture' | 'Native MJ Auth' | 'OAuth Delegated' | 'OAuth Org Scoped' | 'Socket App Token' {
         return this.Get('AuthMode');
     }
-    set AuthMode(value: 'Custom' | 'Local Fixture' | 'Native MJ Auth' | 'OAuth Delegated' | 'OAuth Org Scoped' | 'Socket App Token') {
+    set AuthMode(value: 'API Key' | 'Custom' | 'Local Fixture' | 'Native MJ Auth' | 'OAuth Delegated' | 'OAuth Org Scoped' | 'Socket App Token') {
         this.Set('AuthMode', value);
     }
 
@@ -99646,10 +99696,10 @@ export class MJInboxGovernancePolicyEntity extends BaseEntity<MJInboxGovernanceP
     * * Default Value: 90
     * * Description: Maximum encrypted body cache retention days (monotonic MIN across tiers; defaults to 90 days).
     */
-    get BodyRetentionDays(): number {
+    get BodyRetentionDays(): number | null {
         return this.Get('BodyRetentionDays');
     }
-    set BodyRetentionDays(value: number) {
+    set BodyRetentionDays(value: number | null) {
         this.Set('BodyRetentionDays', value);
     }
 
@@ -100341,6 +100391,97 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
     }
 
     /**
+    * * Field Name: TrustState
+    * * Display Name: Trust State
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Trusted
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Quarantined
+    *   * Trusted
+    *   * Untrusted
+    * * Description: Server-controlled trust classification of this message for agent context isolation (Trusted, Untrusted, Quarantined).
+    */
+    get TrustState(): 'Quarantined' | 'Trusted' | 'Untrusted' {
+        return this.Get('TrustState');
+    }
+    set TrustState(value: 'Quarantined' | 'Trusted' | 'Untrusted') {
+        this.Set('TrustState', value);
+    }
+
+    /**
+    * * Field Name: SanitizerStatus
+    * * Display Name: Sanitizer Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Clean
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Clean
+    *   * Flagged
+    *   * Held
+    *   * Sanitized
+    * * Description: Deterministic sanitizer outcome applied to inbound message content (Clean, Sanitized, Flagged, Held).
+    */
+    get SanitizerStatus(): 'Clean' | 'Flagged' | 'Held' | 'Sanitized' {
+        return this.Get('SanitizerStatus');
+    }
+    set SanitizerStatus(value: 'Clean' | 'Flagged' | 'Held' | 'Sanitized') {
+        this.Set('SanitizerStatus', value);
+    }
+
+    /**
+    * * Field Name: SanitizerSummaryJSON
+    * * Display Name: Sanitizer Summary
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON summary of stripped hidden markup, Unicode control characters, or suspicious markers detected during sanitization.
+    */
+    get SanitizerSummaryJSON(): string | null {
+        return this.Get('SanitizerSummaryJSON');
+    }
+    set SanitizerSummaryJSON(value: string | null) {
+        this.Set('SanitizerSummaryJSON', value);
+    }
+
+    /**
+    * * Field Name: AgentHandledAt
+    * * Display Name: Agent Handled At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when an AI Agent processed this message, kept strictly separate from human IsRead state.
+    */
+    get AgentHandledAt(): Date | null {
+        return this.Get('AgentHandledAt');
+    }
+    set AgentHandledAt(value: Date | null) {
+        this.Set('AgentHandledAt', value);
+    }
+
+    /**
+    * * Field Name: AgentHandledByRunID
+    * * Display Name: Agent Handled By Run
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+    */
+    get AgentHandledByRunID(): string | null {
+        return this.Get('AgentHandledByRunID');
+    }
+    set AgentHandledByRunID(value: string | null) {
+        this.Set('AgentHandledByRunID', value);
+    }
+
+    /**
+    * * Field Name: RuleEvaluationJSON
+    * * Display Name: Rule Evaluation
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling.
+    */
+    get RuleEvaluationJSON(): string | null {
+        return this.Get('RuleEvaluationJSON');
+    }
+    set RuleEvaluationJSON(value: string | null) {
+        this.Set('RuleEvaluationJSON', value);
+    }
+
+    /**
     * * Field Name: OwnerUser
     * * Display Name: Owner User
     * * SQL Data Type: nvarchar(100)
@@ -100374,6 +100515,15 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
     */
     get SendAuthorizedByUser(): string | null {
         return this.Get('SendAuthorizedByUser');
+    }
+
+    /**
+    * * Field Name: AgentHandledByRun
+    * * Display Name: Agent Handled By Run Details
+    * * SQL Data Type: nvarchar(255)
+    */
+    get AgentHandledByRun(): string | null {
+        return this.Get('AgentHandledByRun');
     }
 }
 

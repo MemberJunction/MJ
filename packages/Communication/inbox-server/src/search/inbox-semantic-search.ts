@@ -2925,6 +2925,8 @@ export class InboxSemanticVectorService {
       BodyPlainText?: string | null;
       ReceivedAt?: Date | string | null;
       SentAt?: Date | string | null;
+      /** Server-enforced TrustState; Untrusted and Quarantined messages are NEVER embedded/indexed. */
+      TrustState?: string | null;
     },
     options?: { RedactionModeID?: string | null; Profile?: PIIPolicyProfile },
   ): Promise<{
@@ -2941,6 +2943,12 @@ export class InboxSemanticVectorService {
     // Snapshot backing-store driver + identity at operation entry BEFORE the first await so mid-flight
     // Configure() swaps can NEVER redirect or mix store identities for an in-flight indexing call!
     const snapVectorDb = this.vectorDb;
+    // Security invariant: NEVER embed or vector-index Untrusted or Quarantined messages until
+    // explicitly released/trusted by the human owner (eliminates vector-search prose side door).
+    const trustLower = message.TrustState?.trim().toLowerCase() ?? '';
+    if (trustLower === 'untrusted' || trustLower === 'quarantined') {
+      return { Indexed: false, RedactionModeID: 'Off', RedactionCount: 0 };
+    }
     const snapEmbedder = this.embedder;
     const snapVdbId = this.vectorDatabaseId;
     const snapVdbClassKey = this.vectorDatabaseClassKey;

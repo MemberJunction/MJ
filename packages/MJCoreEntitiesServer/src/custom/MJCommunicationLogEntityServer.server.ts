@@ -1,5 +1,14 @@
 import {
+    AgentExecutionContext,
+    AttachServerSecurityPredicate,
     BaseEntity,
+    CompositeKey,
+    GetDataHooks,
+    RegisterDataHook,
+    RegisterEntitySingleRecordReadChecker,
+    RegisterPostRunViewProtectedEntity,
+    type PostRunViewHook,
+    type PreRunViewHook,
     BaseEntityResult,
     EntityDeleteOptions,
     EntitySaveOptions,
@@ -44,8 +53,114 @@ function asMetadataProvider(
  * `RunWithTrustedCommsErasure`), and only when the save does nothing but null personal-data
  * columns of an existing row.
  */
+
+/** Error code returned when an active AI agent attempts to read an inbound MJ: Communication Logs row directly. */
+export const AGENT_INBOUND_COMMLOG_READ_BLOCKED = 'AGENT_INBOUND_COMMLOG_READ_BLOCKED';
+
+function isReceivingDirectionValue(value: unknown): boolean {
+    return typeof value === 'string' && value.trim().toLowerCase() === 'receiving';
+}
+
+function extractDirectionFromRow(row: unknown): unknown {
+    if (!row || typeof row !== 'object') return undefined;
+    const rec = row as Record<string, unknown>;
+    if ('Direction' in rec) return rec['Direction'];
+    if (typeof (row as { Get?: (k: string) => unknown }).Get === 'function') {
+        return (row as { Get: (k: string) => unknown }).Get('Direction');
+    }
+    return undefined;
+}
+
+const CommLogAgentReadPreRunViewHook: PreRunViewHook = async (params, contextUser, provider) => {
+    const frame = AgentExecutionContext.Instance.GetCurrent();
+    if (!frame) return params;
+    if (WellKnownUserSource.Instance.IsSystemUser(contextUser ?? frame.ContextUser ?? null)) {
+        return params;
+    }
+    const entityName = (params.EntityName ?? '').trim().toLowerCase();
+    if (entityName !== 'mj: communication logs') {
+        return params;
+    }
+    // Block agents from querying raw inbound CommunicationLog rows (protects untrusted email/SMS prose)
+    return AttachServerSecurityPredicate(params, "(Direction IS NULL OR Direction <> 'Receiving')");
+};
+
+const CommLogAgentReadPostRunViewHook: PostRunViewHook = async (params, results, contextUser) => {
+    const frame = AgentExecutionContext.Instance.GetCurrent();
+    if (!frame) return results;
+    if (WellKnownUserSource.Instance.IsSystemUser(contextUser ?? frame.ContextUser ?? null)) {
+        return results;
+    }
+    const entityName = (params.EntityName ?? '').trim().toLowerCase();
+    if (entityName !== 'mj: communication logs') {
+        return results;
+    }
+    if (!results?.Success || !Array.isArray(results.Results) || results.Results.length === 0) {
+        return results;
+    }
+    const filtered = results.Results.filter((row) => !isReceivingDirectionValue(extractDirectionFromRow(row)));
+    if (filtered.length === results.Results.length) {
+        return results;
+    }
+    return {
+        ...results,
+        Results: filtered,
+        RowCount: filtered.length,
+        TotalRowCount: Math.min(results.TotalRowCount ?? filtered.length, filtered.length),
+    };
+};
+
+/**
+ * Registers the entity-layer agent read guard on `MJ: Communication Logs` so active AI agents
+ * cannot read raw inbound (`Direction = 'Receiving'`) communication log bodies via `Run View`,
+ * `Get Record`, or direct `Load`. Safe to call repeatedly (idempotent).
+ */
+export function RegisterCommunicationLogAgentReadGuard(): void {
+    RegisterPostRunViewProtectedEntity('MJ: Communication Logs');
+    RegisterEntitySingleRecordReadChecker(
+        'MJ: Communication Logs',
+        async (_provider, contextUser, _entityName, record) => {
+            const frame = AgentExecutionContext.Instance.GetCurrent();
+            if (!frame) return true;
+            if (WellKnownUserSource.Instance.IsSystemUser(contextUser ?? frame.ContextUser ?? null)) {
+                return true;
+            }
+            return !isReceivingDirectionValue(extractDirectionFromRow(record));
+        }
+    );
+    const preHooks = GetDataHooks<PreRunViewHook>('PreRunView');
+    if (!preHooks.includes(CommLogAgentReadPreRunViewHook)) {
+        RegisterDataHook('PreRunView', CommLogAgentReadPreRunViewHook);
+    }
+    const postHooks = GetDataHooks<PostRunViewHook>('PostRunView');
+    if (!postHooks.includes(CommLogAgentReadPostRunViewHook)) {
+        RegisterDataHook('PostRunView', CommLogAgentReadPostRunViewHook);
+    }
+}
+
+RegisterCommunicationLogAgentReadGuard();
+
 @RegisterClass(BaseEntity, 'MJ: Communication Logs')
 export class MJCommunicationLogEntityServer extends MJCommunicationLogEntity {
+    public override async InnerLoad(CompositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const loaded = await super.InnerLoad(CompositeKey, EntityRelationshipsToLoad);
+        if (!loaded) return false;
+        const frame = AgentExecutionContext.Instance.GetCurrent();
+        if (
+            frame &&
+            !WellKnownUserSource.Instance.IsSystemUser(this.ContextCurrentUser ?? frame.ContextUser ?? null) &&
+            this.isReceivingDirection(this.Direction)
+        ) {
+            for (const f of this.Fields) {
+                f.Value = null;
+            }
+            throw new Error(
+                `[${AGENT_INBOUND_COMMLOG_READ_BLOCKED}] AI agents cannot directly load inbound MJ: Communication Logs rows (Direction='Receiving').`
+            );
+        }
+        return true;
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (!options?.ReplayOnly) {
             const refusal = this.evaluateInboundWriteRefusal();

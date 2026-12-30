@@ -136,7 +136,9 @@ import {
   LoadAndResolveOrgInboxPolicy,
   MICROSOFT_PERSONAL_ACCOUNT_TENANT_ID,
   MergeExplicitUserGovernanceOverrides,
+  IsMessageBodyExpiredByRetention,
   NormalizeAndValidateInternalDomains,
+  ResolveAccountEffectiveBodyRetentionDays,
   type ExplicitUserGovernanceField,
   type ResolvedInboxPolicyResult,
 } from '../governance/governance-policy-engine.js';
@@ -14584,6 +14586,31 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
    * and `UserID` so non-admins can never modify Organization / Department / Role policies
    * or escalate scope.
    */
+  /**
+   * Resolves the effective body retention window (in days, or `null` for unlimited/permanent retention)
+   * for a specific `MJ: Inbox Accounts` record, honoring permanent retention on Agent-owned accounts
+   * without clamping to the 90-day human default.
+   */
+  public ResolveAccountRetentionDays(
+    effectivePolicy: { BodyRetentionDays: number | null },
+    account: Pick<MJInboxAccountEntity, 'AgentID' | 'SyncPolicyJSON'> | null | undefined,
+  ): number | null {
+    return ResolveAccountEffectiveBodyRetentionDays(effectivePolicy, account);
+  }
+
+  /**
+   * Evaluates whether a message body is past its account-effective retention cutoff.
+   * Agent-owned accounts with unlimited (`null`) retention always return `false`.
+   */
+  public IsMessageBodyExpired(
+    messageReceivedAt: Date | string | null | undefined,
+    effectivePolicy: { BodyRetentionDays: number | null },
+    account: Pick<MJInboxAccountEntity, 'AgentID' | 'SyncPolicyJSON'> | null | undefined,
+    now: Date = new Date(),
+  ): boolean {
+    return IsMessageBodyExpiredByRetention(messageReceivedAt, effectivePolicy, account, now);
+  }
+
   public async SaveGovernancePolicy(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -14603,7 +14630,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       UndoWindowSeconds?: number;
       ReadDwellMs?: number;
       BusyChatCollapseThreshold?: number;
-      BodyRetentionDays?: number;
+      BodyRetentionDays?: number | null;
       AllowedChannelTypeIDsJSON?: string;
       EnableAITriage?: boolean;
       DefaultTriagePromptID?: string | null;
@@ -17152,6 +17179,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             OwnerUserID: isOrgShared ? '' : msg.OwnerUserID,
             Subject: msg.Subject,
             BodyPlainText: msg.BodyPlainText,
+            TrustState: msg.TrustState,
             ReceivedAt: msg.ReceivedAt,
             SentAt: msg.SentAt,
           });
@@ -23374,7 +23402,7 @@ function hasGovernancePolicyChanges(input: {
   UndoWindowSeconds?: number;
   ReadDwellMs?: number;
   BusyChatCollapseThreshold?: number;
-  BodyRetentionDays?: number;
+  BodyRetentionDays?: number | null;
   AllowedChannelTypeIDsJSON?: string;
   EnableAITriage?: boolean;
   DefaultTriagePromptID?: string | null;
