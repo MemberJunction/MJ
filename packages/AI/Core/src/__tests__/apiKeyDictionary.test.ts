@@ -298,3 +298,47 @@ describe('FormatCredentialValuesForAIDriver', () => {
         expect(FormatCredentialValuesForAIDriver(malformedBrace)).toBe(JSON.stringify(malformedBrace));
     });
 });
+
+describe('OpenAIAudioGenerator API key fallback to OpenAILLM (Smoke Fix #5)', () => {
+    let originalEnv: NodeJS.ProcessEnv;
+
+    beforeEach(() => {
+        originalEnv = { ...process.env };
+        (AIAPIKeys as Record<string, Record<string, string>>)['_cachedAPIKeys'] = {};
+        delete process.env['AI_VENDOR_API_KEY__OPENAIAUDIOGENERATOR'];
+        delete process.env['AI_VENDOR_API_KEY__OPENAILLM'];
+    });
+
+    afterEach(() => {
+        process.env = originalEnv;
+        (AIAPIKeys as Record<string, Record<string, string>>)['_cachedAPIKeys'] = {};
+        vi.restoreAllMocks();
+    });
+
+    it('falls back to AI_VENDOR_API_KEY__OPENAILLM when AI_VENDOR_API_KEY__OPENAIAUDIOGENERATOR is unset', () => {
+        process.env['AI_VENDOR_API_KEY__OPENAILLM'] = 'sk-openai-shared-key';
+        const keys = new AIAPIKeys();
+
+        expect(keys.GetAPIKey('OpenAIAudioGenerator')).toBe('sk-openai-shared-key');
+        expect(keys.GetAPIKey('SyntheticUnrelatedTTSDriver')).toBeUndefined();
+    });
+
+    it('prefers explicit AI_VENDOR_API_KEY__OPENAIAUDIOGENERATOR over AI_VENDOR_API_KEY__OPENAILLM', () => {
+        process.env['AI_VENDOR_API_KEY__OPENAILLM'] = 'sk-openai-llm-key';
+        process.env['AI_VENDOR_API_KEY__OPENAIAUDIOGENERATOR'] = 'sk-openai-audio-dedicated';
+        const keys = new AIAPIKeys();
+
+        expect(keys.GetAPIKey('OpenAIAudioGenerator')).toBe('sk-openai-audio-dedicated');
+    });
+
+    it('resolves runtime OpenAILLM apiKeys entry for OpenAIAudioGenerator even under RuntimeOnly scope, with case-insensitive dedicated precedence (Astra M12)', () => {
+        const runKeys = [{ driverClass: 'OpenAILLM', apiKey: 'sk-customer-openai' }];
+        expect(GetAIAPIKey('OpenAIAudioGenerator', runKeys, false, 'RuntimeOnly')).toBe('sk-customer-openai');
+
+        const mixedCaseDedicated = [
+            { driverClass: 'OPENAIAUDIOGENERATOR', apiKey: 'sk-customer-audio-dedicated' },
+            { driverClass: 'OpenAILLM', apiKey: 'sk-customer-openai-shared' },
+        ];
+        expect(GetAIAPIKey('OpenAIAudioGenerator', mixedCaseDedicated, false, 'RuntimeOnly')).toBe('sk-customer-audio-dedicated');
+    });
+});
