@@ -5,9 +5,11 @@ import type { SQLLexToken } from './sqlLexer.js';
 const HEX_4_REGEX = /^[0-9a-fA-F]{4}$/;
 const HEX_6_REGEX = /^[0-9a-fA-F]{6}$/;
 const HEX_8_REGEX = /^[0-9a-fA-F]{8}$/;
-const DOLLAR_STRING_REGEX = /^\$([A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)?\$([\s\S]*)\$\1\$$/;
-const PG_FORBIDDEN_UESCAPE_CHAR_REGEX = /^[0-9a-fA-F+'"\s]$/;
+const DOLLAR_STRING_REGEX = /^\$([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$([\s\S]*)\$\1\$$/;
 const MAX_UNICODE_CODE_POINT = 0x10ffff; // Unicode maximum scalar code point (RFC 3629)
+// Stands in for a `U&"..."` identifier whose `UESCAPE` literal is not one character. PostgreSQL rejects
+// such an identifier, so both screens refuse it rather than guess its name.
+const UNREADABLE_UESCAPE_IDENTIFIER = '<u&"..." identifier with an unreadable uescape>';
 
 /**
  * The functions `sql` calls that the dialect forbids in caller-supplied SQL
@@ -24,7 +26,7 @@ export function FindForbiddenFunctionCalls(sql: string, dialect: SQLParserDialec
         const candidates = extractCallNameCandidates(sql, tokens, i);
         for (const candidate of candidates) {
             const name = candidate.toLowerCase();
-            if (!found.has(name) && patterns.some(pattern => matches(name, pattern))) {
+            if (!found.has(name) && (name === UNREADABLE_UESCAPE_IDENTIFIER || patterns.some(pattern => matches(name, pattern)))) {
                 found.add(name);
             }
         }
@@ -47,12 +49,7 @@ function extractCallNameCandidates(sql: string, tokens: readonly SQLLexToken[], 
         if (tokens[uescape.NextIndex]?.Kind !== 'open') {
             return [];
         }
-        if (uescape.EscapeChar !== null) {
-            return [decodeUnicodeEscapes(raw, uescape.EscapeChar)];
-        }
-        // Fail-closed backstop: if a UESCAPE literal form could not be reduced to 1 char, test
-        // every valid PG UESCAPE character present in `raw` so no forbidden function can slip past.
-        return decodeWithAllCandidateEscapes(raw);
+        return [uescape.EscapeChar === null ? UNREADABLE_UESCAPE_IDENTIFIER : decodeUnicodeEscapes(raw, uescape.EscapeChar)];
     }
     if (next?.Kind !== 'open') {
         return [];
@@ -198,18 +195,6 @@ function decodeEscapeString(raw: string): string {
     return out;
 }
 
-function decodeWithAllCandidateEscapes(raw: string): string[] {
-    const tried = new Set<string>(['\\']);
-    const results = [decodeUnicodeEscapes(raw, '\\')];
-    for (const ch of raw) {
-        if (!tried.has(ch) && !PG_FORBIDDEN_UESCAPE_CHAR_REGEX.test(ch)) {
-            tried.add(ch);
-            results.push(decodeUnicodeEscapes(raw, ch));
-        }
-    }
-    return results;
-}
-
 /** Decodes PostgreSQL `U&"..."` Unicode escape sequences (`\XXXX`, `\+XXXXXX`, and doubled escape). */
 function decodeUnicodeEscapes(raw: string, escapeChar: string): string {
     let out = '';
@@ -341,11 +326,11 @@ export function FindForbiddenRLSObjectReferences(
             if (isPostgreSQLUnicodeIdentifierPrefix(tokens, index)) {
                 const raw = unquote(token.Text);
                 const uescape = readOptionalUescapeClause(sql, tokens, index + 1);
-                const names = (uescape.EscapeChar !== null
-                    ? [decodeUnicodeEscapes(raw, uescape.EscapeChar)]
-                    : decodeWithAllCandidateEscapes(raw)
-                ).map(n => n.trimEnd());
-                return { Names: names, NextIndex: uescape.NextIndex };
+                if (uescape.EscapeChar === null) {
+                    found.add(UNREADABLE_UESCAPE_IDENTIFIER);
+                    return { Names: [UNREADABLE_UESCAPE_IDENTIFIER], NextIndex: uescape.NextIndex };
+                }
+                return { Names: [decodeUnicodeEscapes(raw, uescape.EscapeChar).trimEnd()], NextIndex: uescape.NextIndex };
             }
             // Trim trailing spaces on delimited identifiers: SQL Server ignores trailing blanks
             // in bracket/quoted names (e.g. `[Conversation ]` resolves to `[Conversation]`).
