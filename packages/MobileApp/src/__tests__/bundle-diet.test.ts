@@ -188,10 +188,10 @@ describe('ADR-3 Hermes Bundle Diet', () => {
             ),
         ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
         expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/artifacts-core', null)).toBe(
-            bundleDiet.EMPTY_MODULE_STUB,
+            bundleDiet.ARTIFACTS_CORE_STUB,
         );
         expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/artifacts-core/dom', null)).toBe(
-            bundleDiet.EMPTY_MODULE_STUB,
+            bundleDiet.ARTIFACTS_CORE_STUB,
         );
         expect(
             bundleDiet.ResolveMobileBundleDietStub(
