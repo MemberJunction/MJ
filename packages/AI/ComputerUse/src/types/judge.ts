@@ -173,6 +173,12 @@ export class StepRecord {
      * failure classification. App-agnostic — derived from pixels only.
      */
     public ScreenshotHash: string = '';
+    /**
+     * Perceptual (dHash) fingerprint captured before this step's actions executed.
+     * Retained when post-action observation overwrites {@link ScreenshotHash} so
+     * trace recording can tell whether a step produced any visible change.
+     */
+    public PreActionScreenshotHash?: string;
     /** The controller's reasoning for this step */
     public ControllerReasoning: string = '';
     /** Browser actions the controller requested */

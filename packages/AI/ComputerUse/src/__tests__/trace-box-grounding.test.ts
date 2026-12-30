@@ -15,6 +15,7 @@ import {
     TypeAction,
     ClickElementAction,
     NavigateAction,
+    WaitAction,
     InteractiveElement,
 } from '../types/browser.js';
 
@@ -450,5 +451,136 @@ describe('live element-at-point & point-in-box grounding for coordinate clicks',
 
         expect(ResolveElementAtPoint(80, 650, [nav])).toBeUndefined();
         expect(IsRecordableRun(completedResult([completedStep(click, [nav])])).recordable).toBe(false);
+    });
+});
+
+describe('no-op ungrounded coordinate clicks (skip when nothing changed)', () => {
+    const notNow = element(12, 'button', 'Not now', 'xpath=/html/body[1]/dialog[1]/button[2]', box(570, 644, 660, 680));
+    const openData = element(17, 'button', 'Open Data Explorer', 'xpath=/html/body[1]/main[1]/button[1]', box(32, 479, 266, 566));
+
+    function noOpCoordStep(stepNumber: number, extraActions: BrowserAction[] = []): StepRecord {
+        const s = new StepRecord();
+        s.StepNumber = stepNumber;
+        s.UrlBefore = 'http://localhost:4200/app/data-explorer/Data';
+        s.Url = s.UrlBefore;
+        s.UrlAfter = s.UrlBefore;
+        s.InteractiveElements = [notNow, openData];
+        s.PostActionInteractiveElements = [notNow, openData];
+        s.PreActionScreenshotHash = '0123456789abcdef';
+        s.ScreenshotHash = '0123456789abcdef';
+        const miss = coordinateClick(box(1500, 150, 1560, 180));
+        s.ActionResults = [ok(miss), ...extraActions.map(ok)];
+        return s;
+    }
+
+    function recoveryClickStep(stepNumber: number): StepRecord {
+        const s = new StepRecord();
+        s.StepNumber = stepNumber;
+        s.UrlBefore = 'http://localhost:4200/app/data-explorer/Data';
+        s.Url = s.UrlBefore;
+        s.UrlAfter = 'http://localhost:4200/app/data-explorer/Data?open=1';
+        s.InteractiveElements = [notNow, openData];
+        s.PostActionInteractiveElements = [openData];
+        const click = new ClickElementAction();
+        click.Index = 12;
+        s.ActionResults = [ok(click)];
+        return s;
+    }
+
+    it('accepts a run and omits an ungrounded coordinate click step when URL, DOM, and screenshot are unchanged', () => {
+        const missStep = noOpCoordStep(8);
+        const nextStep = recoveryClickStep(9);
+        const run = completedResult([missStep, nextStep]);
+
+        expect(IsRecordableRun(run)).toEqual({ recordable: true });
+        const trace = RecordTrace({ result: run, testId: 'T167', goal: 'Dismiss modal', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action.Target?.Name).toBe('Not now');
+    });
+
+    it('skips a multi-action no-op step when all non-dropped actions are ungrounded clicks and nothing changed', () => {
+        const missStep = noOpCoordStep(4, [new WaitAction(), coordinateClick(box(900, 10, 960, 40))]);
+        const nextStep = recoveryClickStep(5);
+        const run = completedResult([missStep, nextStep]);
+
+        expect(IsRecordableRun(run)).toEqual({ recordable: true });
+        const trace = RecordTrace({ result: run, testId: 'T156', goal: 'Dismiss modal', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action.Target?.Name).toBe('Not now');
+    });
+
+    it('preserves checkpoints confirmed on a skipped no-op click step', () => {
+        const missStep = noOpCoordStep(3);
+        missStep.CheckpointsConfirmed = ['grid-loaded'];
+        const nextStep = recoveryClickStep(4);
+        const run = completedResult([missStep, nextStep]);
+
+        expect(IsRecordableRun(run)).toEqual({ recordable: true });
+        const trace = RecordTrace({ result: run, testId: 'T078', goal: 'Tour', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].CheckpointsSeen).toEqual(['grid-loaded']);
+    });
+
+    it('still refuses an ungrounded coordinate click when URL, DOM, or screenshot changed', () => {
+        const urlChanged = noOpCoordStep(8);
+        urlChanged.UrlAfter = 'http://localhost:4200/app/data-explorer/Views';
+        expect(IsRecordableRun(completedResult([urlChanged, recoveryClickStep(9)])).recordable).toBe(false);
+
+        const domChanged = noOpCoordStep(8);
+        domChanged.PostActionInteractiveElements = [openData];
+        expect(IsRecordableRun(completedResult([domChanged, recoveryClickStep(9)])).recordable).toBe(false);
+
+        const visualChanged = noOpCoordStep(8);
+        visualChanged.ScreenshotHash = 'ffffffffffffffff';
+        expect(IsRecordableRun(completedResult([visualChanged, recoveryClickStep(9)])).recordable).toBe(false);
+    });
+
+    it('still refuses when a step mixes an ungrounded coordinate click with another recordable action', () => {
+        const clickEl = new ClickElementAction();
+        clickEl.Index = 12;
+        const mixed = noOpCoordStep(8, [clickEl]);
+        expect(IsRecordableRun(completedResult([mixed])).recordable).toBe(false);
+    });
+
+    it('clears focusKnown after skipping a no-op click so a following ungrounded Type is still refused', () => {
+        const focusStep = new StepRecord();
+        focusStep.StepNumber = 1;
+        const input = element(1, 'textbox', 'Filter', '#filter', box(10, 10, 200, 40));
+        focusStep.InteractiveElements = [input];
+        const focusClick = new ClickElementAction();
+        focusClick.Index = 1;
+        focusStep.ActionResults = [ok(focusClick)];
+
+        const missStep = noOpCoordStep(2);
+
+        const typeStep = new StepRecord();
+        typeStep.StepNumber = 3;
+        typeStep.InteractiveElements = [input];
+        const ungroundedType = new TypeAction();
+        ungroundedType.Text = 'Castillo';
+        typeStep.ActionResults = [ok(ungroundedType)];
+
+        expect(IsRecordableRun(completedResult([focusStep, missStep, typeStep])).recordable).toBe(false);
+    });
+
+    it('preserves PreActionScreenshotHash in capturePostActionObservation before overwriting ScreenshotHash', async () => {
+        const adapter = new PlaywrightBrowserAdapter();
+        vi.spyOn(adapter, 'ExtractInteractiveElements').mockResolvedValue([notNow]);
+        vi.spyOn(adapter, 'CaptureScreenshot').mockResolvedValue('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+        const engine = new ComputerUseEngine();
+        engine.SetBrowserAdapter(adapter);
+        const params = new RunComputerUseParams();
+        params.ElementGrounding = true;
+        const context = new RunContext(params);
+
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.ScreenshotHash = '1111222233334444';
+        step.InteractiveElements = [notNow];
+
+        await engine['capturePostActionObservation'](context, step, 1);
+
+        expect(step.PreActionScreenshotHash).toBe('1111222233334444');
+        expect(step.ScreenshotHash).not.toBe('1111222233334444');
     });
 });

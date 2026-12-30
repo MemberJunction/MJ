@@ -5005,6 +5005,9 @@ export class ComputerUseEngine {
             try {
                 const postScreenshot = await this.captureScreenshot(context);
                 this.pixelFramesCaptured += 1;
+                if (step.ScreenshotHash && !step.PreActionScreenshotHash) {
+                    step.PreActionScreenshotHash = step.ScreenshotHash;
+                }
                 step.Screenshot = postScreenshot;
                 step.ScreenshotHash = ComputePerceptualHash(postScreenshot);
                 // captureScreenshot already pushed postScreenshot into context.AddScreenshot
