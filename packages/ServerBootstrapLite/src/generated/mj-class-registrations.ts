@@ -1627,7 +1627,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (185 classes)
+// @memberjunction/core-entities-server (186 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1758,6 +1758,7 @@ import {
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -3784,6 +3785,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -3978,11 +3980,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubCommitFilesToBranchAction,
     GitHubCreateOrUpdateIssueAction,
     GitHubCreatePullRequestAction,
-    GitHubGetPullRequestContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubGetPullRequestContextAction,
     GitHubGetRepositoryContextAction,
     GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
@@ -4182,11 +4184,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
-    InboxListMessageActionsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsByUserViewServerOperation,
@@ -4354,7 +4356,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1947;
+export const CLASS_REGISTRATIONS_COUNT = 1948;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

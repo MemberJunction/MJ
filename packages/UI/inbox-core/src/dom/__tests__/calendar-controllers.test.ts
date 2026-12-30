@@ -1029,7 +1029,7 @@ describe('L1 Calendar DOM Controllers', () => {
     expect(ws.GetStreamState().SelectedThreadID).toBeNull();
     expect(calModeBtn.getAttribute('aria-current')).toBe('page');
     expect(inboxModeBtn.getAttribute('aria-current')).toBeNull();
-    const calContainer = host.querySelector<HTMLElement>('.mj-cal-host')?.parentElement;
+    const calContainer = host.querySelector<HTMLElement>('[data-testid="inbox-calendar-workspace"]')?.parentElement;
     expect(calContainer?.style.display).toBe('flex');
     const inboxWorkspaceEl = host.querySelector<HTMLElement>('.mj-inbox-workspace');
     expect(inboxWorkspaceEl?.style.display).toBe('none');

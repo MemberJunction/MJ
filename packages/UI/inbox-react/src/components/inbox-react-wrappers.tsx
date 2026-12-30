@@ -69,6 +69,7 @@ export interface MJInboxWorkspaceProps extends CommonInboxReactProps {
   Data: InboxWorkspaceData;
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
+  CurrentUserID?: string | null;
   EnableGlobalShortcuts?: boolean;
   LayoutPrefs?: Partial<InboxWorkspaceLayoutPrefs> | null;
   /** Direct controlled-layout callback. Takes precedence over Callbacks.OnLayoutChange. */
@@ -81,6 +82,7 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
   function MJInboxWorkspace(props, ref) {
     const hostRef = useRef<HTMLDivElement | null>(null);
     const ctrlRef = useRef<MJInboxWorkspaceController | null>(null);
+    const isInitialSyncRef = useRef(true);
     const callbacks = useMemo(() => ({
       ...props.Callbacks,
       OnLayoutChange: props.OnLayoutChange ?? props.Callbacks?.OnLayoutChange,
@@ -93,12 +95,14 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
         Data: props.Data,
         Callbacks: callbacks,
         CurrentUserAddress: props.CurrentUserAddress,
+        CurrentUserID: props.CurrentUserID,
         EnableGlobalShortcuts: props.EnableGlobalShortcuts,
         LayoutPrefs: props.LayoutPrefs,
         OutboxSettlementRetryDelayMs: props.OutboxSettlementRetryDelayMs,
       });
       ctrl.Mount(host);
       ctrlRef.current = ctrl;
+      isInitialSyncRef.current = true;
       return () => {
         ctrl.Destroy();
         ctrlRef.current = null;
@@ -107,17 +111,20 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    // Synchronize callbacks and identity BEFORE data atomically so replacement calendar/inbox loads
+    // triggered by account or user changes always invoke the latest callbacks and scope.
     useEffect(() => {
-      ctrlRef.current?.UpdateData(props.Data);
-    }, [props.Data]);
-
-    useEffect(() => {
-      ctrlRef.current?.UpdateCallbacks(callbacks);
-    }, [callbacks]);
-
-    useEffect(() => {
-      ctrlRef.current?.UpdateCurrentUserAddress(props.CurrentUserAddress ?? null);
-    }, [props.CurrentUserAddress]);
+      const ctrl = ctrlRef.current;
+      if (!ctrl) return;
+      if (isInitialSyncRef.current) {
+        isInitialSyncRef.current = false;
+        return;
+      }
+      ctrl.UpdateCallbacks(callbacks);
+      ctrl.UpdateCurrentUserID(props.CurrentUserID ?? null);
+      ctrl.UpdateCurrentUserAddress(props.CurrentUserAddress ?? null);
+      ctrl.UpdateData(props.Data);
+    }, [callbacks, props.CurrentUserID, props.CurrentUserAddress, props.Data]);
 
     useEffect(() => {
       if (props.LayoutPrefs) {

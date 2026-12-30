@@ -279,7 +279,8 @@ describe('PagesResourceComponent (DOM)', () => {
         expect(component.SelectedPageID).toBe(OTHER_PAGE_ID);
 
         const panel = tools(nav).find((t) => t.Name === 'SwitchPagesPanel');
-        expect(((await panel?.Handler({ panel: 'settings' })) as { Success: boolean }).Success).toBe(false);
+        expect(((await panel?.Handler({ panel: 'unknown' })) as { Success: boolean }).Success).toBe(false);
+        expect(((await panel?.Handler({ panel: 'settings' })) as { Success: boolean }).Success).toBe(true);
         expect(((await panel?.Handler({ panel: 'Versions' })) as { Success: boolean }).Success).toBe(true);
     });
 
