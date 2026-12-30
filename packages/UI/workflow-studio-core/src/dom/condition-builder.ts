@@ -90,6 +90,7 @@ export class MJWorkflowConditionBuilderController {
     private raw = false;
     private source: string;
     private visualLabel: string;
+    private labelInput: HTMLInputElement | null = null;
     private model: ReturnType<typeof parse>;
 
     public constructor(private readonly host: HTMLElement, private readonly options: WorkflowConditionOptions) {
@@ -99,13 +100,25 @@ export class MJWorkflowConditionBuilderController {
         this.render();
     }
 
-    public Destroy(): void { this.host.replaceChildren(); }
+    public Destroy(): void {
+        this.labelInput = null;
+        this.host.replaceChildren();
+    }
+
+    /** Updates the displayed connector label input in place without tearing down DOM or losing editor state. */
+    public SetVisualLabel(label: string | undefined): void {
+        this.visualLabel = label ?? '';
+        if (this.labelInput) {
+            this.labelInput.value = this.visualLabel;
+        }
+    }
 
     private render(): void {
         const panel = Element('fieldset', '', 'mj-workflow-widget');
         panel.disabled = !!this.options.ReadOnly;
         this.host.replaceChildren(panel);
         panel.append(Element('legend', 'Follow this path when'));
+        this.labelInput = null;
         if (this.options.OnVisualLabelChange || this.options.VisualLabel !== undefined) {
             const labelInput = Input(this.visualLabel, (value) => {
                 const trimmed = value.trim().slice(0, MAX_CONNECTOR_PILL_LABEL_CHARS);
@@ -118,6 +131,7 @@ export class MJWorkflowConditionBuilderController {
             labelInput.maxLength = MAX_CONNECTOR_PILL_LABEL_CHARS;
             labelInput.placeholder = 'Auto from condition (max 32 chars)';
             labelInput.setAttribute('data-ws-path-label', '');
+            this.labelInput = labelInput;
             panel.append(
                 Field(
                     'Connector label',

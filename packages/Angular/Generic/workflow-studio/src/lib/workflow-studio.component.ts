@@ -1273,8 +1273,9 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
                     if (!this.CanWrite) return;
                     const previousLabel = this.readPathVisualLabel(PathID);
                     this.apply({ Type: 'update_path', PathID, Changes });
-                    if (this.readPathVisualLabel(PathID) !== previousLabel) {
-                        this.mount();
+                    const nextLabel = this.readPathVisualLabel(PathID);
+                    if (nextLabel !== previousLabel) {
+                        this.builder?.SetVisualLabel(nextLabel);
                     }
                 },
                 OnVisualLabelChange: Label => {
