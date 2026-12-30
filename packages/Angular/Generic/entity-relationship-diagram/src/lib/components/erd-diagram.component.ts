@@ -1247,10 +1247,10 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         const swapPortSide = (portId: string | undefined, side: 'left' | 'right'): string | undefined => {
             if (!portId) return portId;
             if (portId.endsWith(':left') || portId.endsWith(':right')) {
-                return portId.replace(/:(left|right)$/, `:${side}`);
+                return portId.replace(/:(left|right)$/, () => `:${side}`);
             }
             if (portId.endsWith(':hdr-left') || portId.endsWith(':hdr-right')) {
-                return portId.replace(/:hdr-(left|right)$/, `:hdr-${side}`);
+                return portId.replace(/:hdr-(left|right)$/, () => `:hdr-${side}`);
             }
             return portId;
         };
