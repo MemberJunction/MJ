@@ -21,6 +21,8 @@ export interface DeclaredColumnRunInputs {
     File: SchemaInfoConfig | null;
     Platform: ColumnPlatform;
     RetractRemovedFileColumns: boolean;
+    /** Only what CodeGen's records say is applied: nothing newly declared, changed or removed. */
+    AppliedOnly?: boolean;
 }
 
 /** Everything declared for one entity. */
@@ -113,7 +115,7 @@ export class DeclaredColumnRun {
     }
 
     private resolveEntity(entity: EntityInfo): void {
-        const info = entity.ConfigurationObject?.AdditionalSchemaInfo;
+        const info = this.inputs.AppliedOnly ? undefined : entity.ConfigurationObject?.AdditionalSchemaInfo;
         const file = FileColumnDeclarations(this.inputs.File, entity.SchemaName, entity.BaseTable);
         const metadataColumns = this.newColumnsOf(entity.Name, info?.NewColumns);
         const metadataFields = this.fieldSettingsOf(entity.Name, info?.Fields);

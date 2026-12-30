@@ -138,6 +138,13 @@ describe('DeclaredColumnRun: resolving', () => {
         expect(read.run.For('Cats')!.Removed).toEqual(['Mine']);
     });
 
+    it('AppliedOnly takes the columns from the records alone: nothing new, changed, removed or invalid', () => {
+        const Info = { NewColumns: [col('Label', 'Age'), col('Fresh'), { Name: 'Broken' }], Fields: [{ Name: 'Nope', Field: {} }] };
+        const { run: r } = run([cats(Info, { Fields: [{ Name: 'Name' }, applied('Label'), applied('Dropped')] })], { AppliedOnly: true });
+        expect(messages(r)).toEqual([]);
+        expect(r.For('Cats')).toMatchObject({ Removed: [], Fields: [], Columns: [{ Column: col('Label') }, { Column: col('Dropped') }] });
+    });
+
     it('collects the errors of every entry, and is not empty when every entry is bad', () => {
         const { run: r } = run([cats({ NewColumns: [{ Name: 'A' }, { Name: 'B' }] })]);
         expect(r.Errors).toHaveLength(2);

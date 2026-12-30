@@ -5087,6 +5087,40 @@ export class SQLCodeGenBase {
     }
 
     /**
+     * Has {@link GenerateAppliedBaseView} write the declared columns this database already has, as
+     * CodeGen's records state them. Declarations are left out: they are not validated yet when a run
+     * recompiles its views, and a column must have its record before a view shows it.
+     */
+    public UseAppliedDeclaredColumns(excludeSchemas: readonly string[]): void {
+        const run = new DeclaredColumnRun({
+            Entities: new Metadata().Entities, // global-provider-ok: codegen runs offline against a single provider
+            ExcludeSchemas: excludeSchemas,
+            File: null,
+            Platform: this._dbProvider.PlatformKey,
+            RetractRemovedFileColumns: false,
+            AppliedOnly: true,
+        });
+        this.declaredColumns = run.IsEmpty ? null : run;
+        this.computedMoves = new ComputedMoves();
+        this.selfLinkSelects = new Map();
+    }
+
+    /**
+     * {@link GenerateBaseView} with the applied declared columns. Throws when one of them cannot be
+     * written, so the caller keeps the view as it is instead of losing the column.
+     */
+    public async GenerateAppliedBaseView(pool: CodeGenConnection, entity: EntityInfo, extraBaseTableColumns?: readonly string[]): Promise<string> {
+        const unreadable = entity.Fields.filter(f => f.DeclaredColumnRecord.Kind === 'Invalid').map(f => f.Name);
+        if (unreadable.length > 0) {
+            throw new Error(`CodeGen's declared-column record cannot be read on ${unreadable.join(', ')}, so the view is left as it is.`);
+        }
+        const viewSQL = await this.GenerateBaseView(pool, entity, extraBaseTableColumns);
+        const problems = this.declaredColumns?.Errors.filter(e => e.EntityName === entity.Name) ?? [];
+        if (problems.length > 0) throw new Error(problems.map(e => e.message).join('\n'));
+        return viewSQL;
+    }
+
+    /**
      * The schemas a capture leaves alone: those a run would, except the captured entity's own, whose
      * view the capture does write. `includeSchemas` is resolved here because no run has done it, and
      * without touching the configuration, which the caller reads too.
