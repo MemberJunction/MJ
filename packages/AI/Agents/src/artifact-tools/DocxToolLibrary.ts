@@ -53,12 +53,12 @@ export class DocxToolLibrary extends BaseArtifactToolLibrary {
       {
         name: 'get_text',
         description: 'Extracts raw text from the DOCX and returns it with character and word counts.',
-        inputSchema: { type: 'object', properties: {}, required: [] },
+        inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
       },
       {
         name: 'get_html',
         description: 'Converts the DOCX to HTML, useful for understanding document structure.',
-        inputSchema: { type: 'object', properties: {}, required: [] },
+        inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
       },
       {
         name: 'search_text',
@@ -70,7 +70,7 @@ export class DocxToolLibrary extends BaseArtifactToolLibrary {
             flags: { type: 'string', description: 'Regex flags (default: "g")' },
           },
           required: ['pattern'],
-        },
+        }, Mutates: false, Permission: 'read',
       },
       {
         name: 'get_lines',
@@ -82,12 +82,12 @@ export class DocxToolLibrary extends BaseArtifactToolLibrary {
             count: { type: 'number', description: 'Number of lines to return' },
           },
           required: ['start', 'count'],
-        },
+        }, Mutates: false, Permission: 'read',
       },
       {
         name: 'get_sections',
         description: 'Splits text by double newlines into logical sections, each with a 200-char preview.',
-        inputSchema: { type: 'object', properties: {}, required: [] },
+        inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
       },
     ];
   }

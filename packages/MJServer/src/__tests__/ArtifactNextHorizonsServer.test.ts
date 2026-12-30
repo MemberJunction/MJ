@@ -708,6 +708,18 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         const engine = SlideDeckEngine.Instance;
         const deck = engine.CreateDefaultDeck('Concurrent Slides');
         const content = engine.SerializeDeckSpec(deck);
+        const deckTypeId = '33333333-3333-4333-8333-333333333333';
+        const mockDeckType = Object.defineProperties(
+            Object.create(MJArtifactTypeEntity.prototype) as MJArtifactTypeEntity,
+            {
+                ID: { value: deckTypeId, enumerable: true },
+                Name: { value: 'Presentation', enumerable: true },
+                DriverClass: { value: 'SlideDeckArtifactViewerPlugin', enumerable: true },
+            },
+        );
+        const existingTypes = ArtifactMetadataEngine.Instance.ArtifactTypes;
+        artTypesSpy.mockReturnValue([...existingTypes, mockDeckType]);
+        currentArtifactTypeId = deckTypeId;
         versionsById.set(VERSION_ID, { ID: VERSION_ID, ArtifactID: ARTIFACT_ID, VersionNumber: 1, Content: content });
         const room = await server.GetOrCreateRoom(ARTIFACT_ID, OWNER_USER, currentProvider);
         const mirror = room!.Doc.getText('content');
@@ -1521,5 +1533,282 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         expect(await relaySelf.HasRoomPeers('room-1')).toBe(false);
         zsetMembers.set('node-peer-live', Date.now() + 30_000);
         expect(await relaySelf.HasRoomPeers('room-1')).toBe(true);
+    });
+
+    it('PR1-S22 (§2.7.4): enforces host-bound frozen Diagram/Workflow projection, blanks denied snapshots, and rejects tampered scenes on export', async () => {
+        const testSecret = 'icf-mjserver-frozen-hmac-secret-at-least-32-utf8-bytes-2026!';
+        DocumentLiveBlockEngine.Instance.SetSigningSecret(testSecret);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'Owner',
+        });
+
+        const wfId = '66666666-6666-4666-8666-666666666666';
+        const wfVerId = '77777777-7777-4777-8777-777777777777';
+        const wfDraftJson = JSON.stringify({
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Board Motion Review', Description: 'SENTINEL_SERVER_DESC' },
+            Base: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            TriggersByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+            StepsByID: {
+                's-1': {
+                    Name: 'Motion Intake',
+                    StepType: 'Human',
+                    StartingStep: true,
+                    Sequence: 1,
+                    PositionX: 80,
+                    PositionY: 60,
+                    Width: 220,
+                    Height: 80,
+                    PromptText: 'SENTINEL_SERVER_PROMPT',
+                    ActionInputMapping: { secret: 'SENTINEL_SERVER_INPUT' },
+                    ActionOutputMapping: { out: 'SENTINEL_SERVER_OUTPUT' },
+                },
+                's-2': {
+                    Name: 'Record Outcome',
+                    StepType: 'Human',
+                    StartingStep: false,
+                    Sequence: 2,
+                    PositionX: 80,
+                    PositionY: 220,
+                    Width: 220,
+                    Height: 80,
+                },
+            },
+            PathsByID: {
+                'p-1': {
+                    OriginStepID: 's-1',
+                    DestinationStepID: 's-2',
+                    Priority: 1,
+                    Sequence: 1,
+                    Condition: 'SENTINEL_SERVER_CONDITION',
+                },
+            },
+        });
+
+        const serverProvider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return { Success: true, Results: [{ ID: wfId, Name: 'ICF Board Motion Review', Type: 'Workflow', UserID: OWNER_ID }] };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: wfVerId, ArtifactID: wfId, VersionNumber: 1, ContentMode: 'Text', Content: wfDraftJson, Configuration: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            RunViews: vi.fn(async (batch: Array<{ EntityName: string }>) =>
+                Promise.all(batch.map((p) => (serverProvider.RunView as (x: { EntityName: string }) => Promise<unknown>)(p))),
+            ),
+            EntityByName: () => undefined,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(serverProvider as unknown as RunView);
+
+        const freeze = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            {
+                BlockID: 'srv-wf-blk',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                EmbedMode: 'Link',
+            },
+            OWNER_USER,
+            true,
+            serverProvider,
+            testSecret,
+            ARTIFACT_ID,
+        );
+        expect(freeze.Success).toBe(true);
+        const frozenSpec = freeze.UpdatedSpec!;
+        expect(JSON.stringify(frozenSpec)).not.toContain('SENTINEL_SERVER_');
+        expect(JSON.stringify(frozenSpec)).toContain('Motion Intake');
+
+        // Export projection succeeds with matching hostArtifactId, and blocks with mismatched hostArtifactId
+        const md = `# ICF Briefing\n\n${DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenSpec)}`;
+        const exportedOk = DocumentLiveBlockEngine.Instance.ProjectMarkdownForExport(md, EDITOR_USER, serverProvider, ARTIFACT_ID);
+        expect(exportedOk).toContain('Motion Intake');
+        expect(exportedOk).not.toContain('Unverified frozen snapshot');
+
+        const exportedWrongHost = DocumentLiveBlockEngine.Instance.ProjectMarkdownForExport(
+            md,
+            EDITOR_USER,
+            serverProvider,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(exportedWrongHost).toContain('Unverified frozen snapshot');
+        expect(exportedWrongHost).not.toContain('Motion Intake');
+
+        // Missing hostArtifactId fails closed on direct ProjectFrozenSnapshotForViewer
+        const deniedNoHost = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(frozenSpec, EDITOR_USER, serverProvider);
+        expect(deniedNoHost.Allowed).toBe(false);
+        expect(deniedNoHost.Snapshot?.ArtifactContentSnapshot).toBe('');
+
+        // Direct DocumentLiveBlockEngine.ExecuteBlock enforces trusted hostArtifactId (correct / wrong / missing)
+        const execOk = await DocumentLiveBlockEngine.Instance.ExecuteBlock(frozenSpec, EDITOR_USER, serverProvider, undefined, ARTIFACT_ID);
+        expect(execOk.Success).toBe(true);
+        expect(execOk.AccessDenied).toBeFalsy();
+        expect(execOk.ArtifactContent).toContain('Motion Intake');
+        expect(execOk.ArtifactContent).not.toContain('SENTINEL_SERVER_');
+
+        const execWrongHost = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            frozenSpec,
+            EDITOR_USER,
+            serverProvider,
+            undefined,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(execWrongHost.Success).toBe(false);
+        expect(execWrongHost.AccessDenied).toBe(true);
+
+        const execNoHost = await DocumentLiveBlockEngine.Instance.ExecuteBlock(frozenSpec, EDITOR_USER, serverProvider);
+        expect(execNoHost.Success).toBe(false);
+        expect(execNoHost.AccessDenied).toBe(true);
+
+        // Real DocumentCollaborationResolver: FreezeDocumentLiveBlock, VerifyFrozenBlockSnapshot,
+        // live ExecuteDocumentLiveBlock (projected scene, zero sentinels), and wrong/no-host denial!
+        const collabResolver = new DocumentCollaborationResolver();
+        vi.spyOn(collabResolver as unknown as { GetUserFromPayload: () => UserInfo }, 'GetUserFromPayload').mockReturnValue(OWNER_USER);
+        vi.spyOn(
+            collabResolver as unknown as { CheckAPIKeyScopeAuthorization: () => Promise<void> },
+            'CheckAPIKeyScopeAuthorization',
+        ).mockResolvedValue(undefined);
+        vi.spyOn(
+            collabResolver as unknown as { resolveProvider: () => IMetadataProvider },
+            'resolveProvider',
+        ).mockReturnValue(serverProvider);
+
+        const mockCtx = { userPayload: { email: OWNER_USER.Email } } as unknown as AppContext;
+
+        // 1. FreezeDocumentLiveBlock produces a scene passing VerifyProtectedFrozenBlockSpec (aligned root allowlist!)
+        const resolverFreeze = await collabResolver.FreezeDocumentLiveBlock(
+            JSON.stringify({
+                BlockID: 'resolver-wf-blk',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                EmbedMode: 'Link',
+            }),
+            true,
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(resolverFreeze.Success).toBe(true);
+        expect(resolverFreeze.UpdatedSpecJSON).toBeTruthy();
+        expect(resolverFreeze.UpdatedSpecJSON!).toContain('Motion Intake');
+        expect(resolverFreeze.UpdatedSpecJSON!).not.toContain('SENTINEL_SERVER_');
+
+        // 2. VerifyFrozenBlockSnapshot succeeds with matching host, fails with wrong host / missing host / tampered PageID
+        const verifyOk = await collabResolver.VerifyFrozenBlockSnapshot(resolverFreeze.UpdatedSpecJSON!, ARTIFACT_ID, mockCtx);
+        expect(verifyOk.Valid).toBe(true);
+        expect(verifyOk.SnapshotVerified).toBe(true);
+
+        const verifyWrongHost = await collabResolver.VerifyFrozenBlockSnapshot(
+            resolverFreeze.UpdatedSpecJSON!,
+            '99999999-9999-4999-8999-999999999999',
+            mockCtx,
+        );
+        expect(verifyWrongHost.Valid).toBe(false);
+        expect(verifyWrongHost.SnapshotVerified).toBe(false);
+
+        const verifyNoHost = await collabResolver.VerifyFrozenBlockSnapshot(resolverFreeze.UpdatedSpecJSON!, '', mockCtx);
+        expect(verifyNoHost.Valid).toBe(false);
+
+        // 3. ExecuteDocumentLiveBlock for LIVE Workflow returns projected closed scene with ZERO sentinels (F-5)
+        const liveExec = await collabResolver.ExecuteDocumentLiveBlock(
+            JSON.stringify({
+                BlockID: 'resolver-live-wf',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                PageID: 'flow',
+                EmbedMode: 'Link',
+            }),
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(liveExec.Success).toBe(true);
+        expect(liveExec.ResultJSON).toContain('Motion Intake');
+        expect(liveExec.ResultJSON).not.toContain('SENTINEL_SERVER_');
+
+        // 3b. ExecuteDocumentLiveBlock for frozen block with the CORRECT host succeeds (PR1-M06 F-1)
+        const frozenCorrectHostExec = await collabResolver.ExecuteDocumentLiveBlock(
+            resolverFreeze.UpdatedSpecJSON!,
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(frozenCorrectHostExec.Success).toBe(true);
+        expect(frozenCorrectHostExec.AccessDenied).not.toBe(true);
+        expect(frozenCorrectHostExec.ResultJSON).toContain("Motion Intake");
+        expect(frozenCorrectHostExec.ResultJSON).not.toContain("SENTINEL_SERVER_");
+
+        // 4. ExecuteDocumentLiveBlock for frozen block with wrong host or no host fails closed
+        const frozenWrongHostExec = await collabResolver.ExecuteDocumentLiveBlock(
+            resolverFreeze.UpdatedSpecJSON!,
+            mockCtx,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(frozenWrongHostExec.Success).toBe(false);
+        expect(frozenWrongHostExec.AccessDenied).toBe(true);
+
+        const frozenNoHostExec = await collabResolver.ExecuteDocumentLiveBlock(resolverFreeze.UpdatedSpecJSON!, mockCtx, '');
+        expect(frozenNoHostExec.Success).toBe(false);
+        expect(frozenNoHostExec.AccessDenied).toBe(true);
+
+        // 5. Sheet EmbeddedArtifacts with Kind:'EmbeddedArtifact' validation passes against Artifact-signed snapshot (F-2)
+        const frozenSpecObj = JSON.parse(resolverFreeze.UpdatedSpecJSON!) as {
+            BlockID: string;
+            ArtifactID: string;
+            VersionID: string;
+            PageID: string;
+            FrozenSnapshot: FrozenBlockSnapshot;
+        };
+        const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ICF Guest Share Sheet');
+        wb.Worksheets[0].EmbeddedArtifacts.push({
+            EmbedID: frozenSpecObj.BlockID,
+            Title: 'ICF Board Motion Review',
+            ArtifactID: frozenSpecObj.ArtifactID,
+            ArtifactVersionID: frozenSpecObj.VersionID,
+            VersionID: frozenSpecObj.VersionID,
+            Mode: 'Frozen',
+            ArtifactTypeName: 'Workflow',
+            AnchorCell: 'F2',
+            WidthPx: 480,
+            HeightPx: 300,
+            AllowInlineEdit: false,
+            PageID: frozenSpecObj.PageID,
+            EmbedMode: 'Link',
+            DisplayMode: 'snapshot',
+            FrozenSnapshot: frozenSpecObj.FrozenSnapshot,
+        });
+        const guestInspect = InspectFrozenGuestShareContent(
+            SpreadsheetEngine.Instance.SerializeWorkbook(wb),
+            null,
+            null,
+            ARTIFACT_ID,
+        );
+        expect(guestInspect.UnfrozenReason).toBeNull();
+        expect(
+            guestInspect.FrozenProvenance.some(
+                (p) =>
+                    p.TargetType === 'EmbeddedArtifact' &&
+                    p.TargetID === frozenSpecObj.BlockID &&
+                    p.SnapshotVerified === true,
+            ),
+        ).toBe(true);
     });
 });

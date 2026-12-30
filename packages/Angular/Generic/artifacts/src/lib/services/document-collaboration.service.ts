@@ -4,12 +4,25 @@ import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import {
+  ExportDiagramToJson,
+  ImportDiagramFromJson,
+  type DiagramDocument,
+} from '@memberjunction/diagram-core';
+import {
+  DIAGRAM_COMMENTS_SIGNAL_ROOT,
+  type BrowserCollaborationCapabilities,
+  type BrowserCollaborationRoomKind,
+  type CommentThreadInvalidationSignal,
+} from './diagram-session';
+import {
   ApplyMinimalTextDiffToYText,
+  AttachDiagramUndoRowGuard,
   BatchUpdateSpreadsheetCellsInYDoc,
   COLLAB_SECRET_UNCONFIGURED_CODE as CoreCollabSecretUnconfiguredCode,
   ComputeDocumentLineDiff,
   ComputeDocumentWordDiff,
   ComputeDocumentWordStats,
+  DIAGRAM_CONTENT_ROOT_NAMES,
   DecodeCollaborationBinaryFrame,
   DeleteSharedSuggestionFromYDoc,
   DeleteSlideFromYDoc,
@@ -22,17 +35,23 @@ import {
   ExtractCollaboratorsFromAwareness,
   ExtractDocumentOutline,
   FilterDocumentSlashCommands,
+  HasDiagramCrdtContent,
   HasStructuredSlideDeck,
   HasYDocStructuredContent,
   HydrateYDocFromRoomResetPayload,
+  IsDiagramJsonPayload,
   MAX_RECONNECT_ATTEMPTS as CoreMaxReconnectAttempts,
   MERGE_CONFLICT_WARNING_MESSAGE as CoreMergeConflictWarningMessage,
   ParseDocumentSegments as CoreParseDocumentSegments,
   ParseMergeConflictEvent,
+  PopulateDiagramCrdt,
   PopulateSlideDeckCrdt,
   PopulateSpreadsheetCrdt,
+  ReadDiagramFromCrdt,
   ReadEffectiveContentFromYDoc,
+  ReadRawDiagramFromCrdt,
   ReadSharedSuggestionsFromYDoc,
+  ReconstructDiagramJsonFromCrdt,
   ReorderSlidesInYDoc,
   SanitizeAwarenessColor as CoreSanitizeAwarenessColor,
   SanitizeSpreadsheetContent,
@@ -50,6 +69,7 @@ import {
   type CollaboratorAgentLocation as CoreCollaboratorAgentLocation,
   type CollaboratorPresence as CoreCollaboratorPresence,
   type CommentAgentMode as CoreCommentAgentMode,
+  type DiagramCrdtOperation,
   type DocumentAnchoredThread as CoreDocumentAnchoredThread,
   type DocumentDiffLine as CoreDocumentDiffLine,
   type DocumentDiffResult as CoreDocumentDiffResult,
@@ -108,9 +128,11 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
 
+export const COLLAB_BROWSER_PROTOCOL_VERSION = 2; // Protocol revision 2 negotiates leaf RoomKind and Workflow visual write capabilities
+
 const MINT_COLLABORATION_TICKET_MUTATION = `
-  mutation MintArtifactCollaborationTicket($artifactId: String!) {
-    MintArtifactCollaborationTicket(artifactId: $artifactId) {
+  mutation MintArtifactCollaborationTicket($artifactId: String!, $clientProtocolVersion: Int) {
+    MintArtifactCollaborationTicket(artifactId: $artifactId, clientProtocolVersion: $clientProtocolVersion) {
       Success
       Ticket
       WsPath
@@ -118,8 +140,71 @@ const MINT_COLLABORATION_TICKET_MUTATION = `
       ExpiresAt
       CanRead
       CanEdit
+      RoomKind
+      CapabilitiesJson
       ErrorCode
       ErrorMessage
+    }
+  }
+`;
+
+export const PROPOSE_ARTIFACT_SUGGESTION_MUTATION = `
+  mutation ProposeArtifactSuggestion(
+    $artifactId: String!
+    $proposedReplacement: String!
+    $suggestionId: String
+    $anchorJson: String
+    $originalSlice: String
+    $rationale: String
+    $expectedRevisionHash: String
+    $operationsJson: String
+  ) {
+    ProposeArtifactSuggestion(
+      artifactId: $artifactId
+      proposedReplacement: $proposedReplacement
+      suggestionId: $suggestionId
+      anchorJson: $anchorJson
+      originalSlice: $originalSlice
+      rationale: $rationale
+      expectedRevisionHash: $expectedRevisionHash
+      operationsJson: $operationsJson
+    ) {
+      Success
+      SuggestionID
+      ErrorCode
+      ErrorMessage
+      VersionID
+      VersionNumber
+    }
+  }
+`;
+
+export const REVIEW_ARTIFACT_SUGGESTION_MUTATION = `
+  mutation ReviewArtifactSuggestion(
+    $artifactId: String!
+    $suggestionId: String!
+    $decision: String!
+    $expectedRevisionHash: String
+    $proposedContent: String
+    $reviewComment: String
+  ) {
+    ReviewArtifactSuggestion(
+      artifactId: $artifactId
+      suggestionId: $suggestionId
+      decision: $decision
+      expectedRevisionHash: $expectedRevisionHash
+      proposedContent: $proposedContent
+      reviewComment: $reviewComment
+    ) {
+      Success
+      Status
+      ErrorCode
+      ErrorMessage
+      VersionSaved
+      VersionSaveError
+      VersionID
+      VersionNumber
+      ReviewedAt
     }
   }
 `;
@@ -170,6 +255,8 @@ const EXECUTE_ANCHORED_COMMENT_AGENT_MENTION_MUTATION = `
       UpdatedContent
       VersionID
       VersionNumber
+      SuggestionSaved
+      SuggestionError
       ErrorMessage
     }
   }
@@ -402,6 +489,8 @@ export interface CollaborationTicketPayload {
   ExpiresAt?: string | null;
   CanRead?: boolean | null;
   CanEdit?: boolean | null;
+  RoomKind?: BrowserCollaborationRoomKind | string | null;
+  CapabilitiesJson?: string | null;
   ErrorCode?: string | null;
   ErrorMessage?: string | null;
 }
@@ -444,6 +533,8 @@ export interface ServerAnchoredCommentAgentMentionPayload {
   UpdatedContent?: string | null;
   VersionID?: string | null;
   VersionNumber?: number | null;
+  SuggestionSaved?: boolean | null;
+  SuggestionError?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -710,6 +801,71 @@ export interface ServerRestoreArtifactVersionPayload {
   VersionNumber?: number | null;
 }
 
+export interface ServerProposeArtifactSuggestionPayload {
+  Success: boolean;
+  SuggestionID?: string | null;
+  ErrorCode?: string | null;
+  ErrorMessage?: string | null;
+  VersionID?: string | null;
+  VersionNumber?: number | null;
+}
+
+export interface ProposeArtifactSuggestionRequest {
+  SuggestionID?: string;
+  Anchor?: Record<string, unknown>;
+  OriginalSlice?: string;
+  ProposedReplacement: string;
+  Rationale?: string;
+  ExpectedRevisionHash?: string;
+  Operations?: readonly DiagramCrdtOperation[];
+}
+
+export interface ProposeArtifactSuggestionOptions {
+  ProviderOverride?: IMetadataProvider | null;
+}
+
+export interface ProposeArtifactSuggestionResult {
+  HandledByServer: boolean;
+  Success: boolean;
+  SuggestionID?: string;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+  VersionID?: string;
+  VersionNumber?: number;
+}
+
+export interface ServerReviewArtifactSuggestionPayload {
+  Success: boolean;
+  Status?: string | null;
+  ErrorCode?: string | null;
+  ErrorMessage?: string | null;
+  VersionSaved?: boolean | null;
+  VersionSaveError?: string | null;
+  VersionID?: string | null;
+  VersionNumber?: number | null;
+  ReviewedAt?: string | null;
+}
+
+export interface ReviewArtifactSuggestionOptions {
+  ExpectedRevisionHash?: string;
+  ProposedContent?: string;
+  ReviewComment?: string;
+  ProviderOverride?: IMetadataProvider | null;
+}
+
+export interface ReviewArtifactSuggestionResult {
+  HandledByServer: boolean;
+  Success: boolean;
+  Status?: 'Accepted' | 'Rejected';
+  ErrorCode?: string;
+  ErrorMessage?: string;
+  VersionSaved?: boolean;
+  VersionSaveError?: string;
+  VersionID?: string;
+  VersionNumber?: number;
+  ReviewedAt?: string;
+}
+
 export interface ServerRefreshLivingArtifactPayload {
   Success: boolean;
   Changed: boolean;
@@ -803,6 +959,8 @@ export interface CollaborationGraphQLResponseMap {
   ExecuteAnchoredCommentAgentMention?: ServerAnchoredCommentAgentMentionPayload | null;
   InvokeAgentInCommentThread?: ServerInvokeAgentInCommentThreadPayload | null;
   RestoreArtifactVersion?: ServerRestoreArtifactVersionPayload | null;
+  ProposeArtifactSuggestion?: ServerProposeArtifactSuggestionPayload | null;
+  ReviewArtifactSuggestion?: ServerReviewArtifactSuggestionPayload | null;
   RefreshLivingArtifact?: ServerRefreshLivingArtifactPayload | null;
   GetArtifactLivingReportSchedule?: ServerLivingReportScheduleResultPayload | null;
   UpsertArtifactLivingReportSchedule?: ServerLivingReportScheduleResultPayload | null;
@@ -832,6 +990,8 @@ export interface ResolvedCollaborationEndpoint {
   Mode: 'connect' | 'local' | 'revoked';
   WsUrl: string;
   CanEdit?: boolean;
+  RoomKind?: BrowserCollaborationRoomKind;
+  Capabilities?: BrowserCollaborationCapabilities;
   HasBackend?: boolean;
   LiveSyncUnavailable?: boolean;
   LiveSyncErrorReason?: string;
@@ -949,6 +1109,9 @@ export class DocumentCollaborationSession {
   public Doc: Y.Doc;
   /** Slide JSON is derived locally. Only plain documents and sheets use the shared text directly. */
   public get ContentText(): Y.Text {
+    if (this.trustedRoomKind === 'text') {
+      return this.Doc.getText('content');
+    }
     return SyncContentTextFromSlideCrdt(this.Doc);
   }
   public Awareness: awarenessProtocol.Awareness;
@@ -960,13 +1123,17 @@ export class DocumentCollaborationSession {
   private applyingRemote = false;
   private readonly initialSeedContent: string;
   /** Persists across Y.Doc swaps, including a deferred seed while reconnecting after an HTTP save. */
-  private isWorkflow: boolean;
+  private roomKind: BrowserCollaborationRoomKind;
+  /** Non-null once roomKind was explicitly passed or negotiated from the server ticket. */
+  private trustedRoomKind: BrowserCollaborationRoomKind | null = null;
+  private capabilities: BrowserCollaborationCapabilities | null = null;
   private overrideSeedContent: string | null = null;
   private seededInDoc = false;
   private hasCompletedInitialSync = false;
   private liveSyncUnavailable = false;
   private liveSyncErrorReason = '';
   private lastSyncedRemoteContent = '';
+  private lastValidLocalContent: string | null = null;
   private hasUnsentLocalEdits = false;
   private awaitingReconnectSync = false;
   /** syncStep2 frames still expected on this connection: the server's own one, and one per syncStep1 sent. */
@@ -981,6 +1148,10 @@ export class DocumentCollaborationSession {
     | null = null;
   private suggestionsMapRef: Y.Map<string> | null = null;
   private suggestionsObserver:
+    | ((event: Y.YMapEvent<string>, tr: Y.Transaction) => void)
+    | null = null;
+  private commentsMapRef: Y.Map<string> | null = null;
+  private commentsObserver:
     | ((event: Y.YMapEvent<string>, tr: Y.Transaction) => void)
     | null = null;
   private awarenessChangeHandler: (() => void) | null = null;
@@ -1013,10 +1184,12 @@ export class DocumentCollaborationSession {
   private readonly mergeConflict$ = new Subject<CollaborationMergeConflictEvent>();
   private readonly roomResetConflict$ = new Subject<CollaborationResetConflictDraft | null>();
   private readonly suggestionsChanged$ = new Subject<void>();
+  private readonly commentsInvalidated$ = new Subject<CommentThreadInvalidationSignal>();
   private readonly liveSyncUnavailable$ = new BehaviorSubject<boolean>(false);
   private readonly canUndo$ = new BehaviorSubject<boolean>(false);
   private readonly canRedo$ = new BehaviorSubject<boolean>(false);
   private undoManager: Y.UndoManager | null = null;
+  private disposeDiagramUndoGuard: (() => void) | null = null;
   private readonly undoStateListener = (): void => {
     this.syncUndoRedoSubjects();
   };
@@ -1111,7 +1284,12 @@ export class DocumentCollaborationSession {
     if (!draft || !this.CanMutateDocument) {
       return false;
     }
-    this.SetContent(draft.LocalDraft);
+    try {
+      this.SetContent(draft.LocalDraft);
+    } catch (err) {
+      LogError(err);
+      return false;
+    }
     this.pendingResetConflictDraft = null;
     this.roomResetConflict$.next(null);
     return true;
@@ -1121,6 +1299,57 @@ export class DocumentCollaborationSession {
     if (this.pendingResetConflictDraft !== null) {
       this.pendingResetConflictDraft = null;
       this.roomResetConflict$.next(null);
+    }
+  }
+
+  public get RoomKind(): BrowserCollaborationRoomKind {
+    return this.roomKind;
+  }
+
+  public get Capabilities(): BrowserCollaborationCapabilities | null {
+    return this.capabilities;
+  }
+
+  public get CommentsInvalidated$(): Observable<CommentThreadInvalidationSignal> {
+    return this.commentsInvalidated$.asObservable();
+  }
+
+  /**
+   * Applies server-negotiated room kind and capability metadata from a minted ticket,
+   * rebinding the selective `Y.UndoManager` when the room kind changes (§2.4.1–2.4.3).
+   */
+  public ApplyNegotiatedCapabilities(
+    roomKind?: BrowserCollaborationRoomKind,
+    capabilities?: BrowserCollaborationCapabilities | null,
+  ): void {
+    if (this.destroyed) {
+      return;
+    }
+    const previousKind = this.roomKind;
+    const previousTrusted = this.trustedRoomKind;
+    const negotiatedKind = roomKind ?? capabilities?.RoomKind;
+    if (negotiatedKind) {
+      this.roomKind = negotiatedKind;
+      this.trustedRoomKind = negotiatedKind;
+    }
+    if (capabilities !== undefined) {
+      this.capabilities = capabilities;
+    }
+    if (this.roomKind !== previousKind || this.trustedRoomKind !== previousTrusted) {
+      this.initUndoManager(this.Doc);
+    }
+    if (
+      this.roomKind === 'workflow' &&
+      this.capabilities &&
+      this.capabilities.WorkflowVisualsWritable === false &&
+      this.canEdit
+    ) {
+      this.canEdit = false;
+      this.setLiveSyncUnavailable(
+        false,
+        'Upgraded Workflow draft requires a refreshed client for visual edits; opened read-only.',
+      );
+      this.setStatus('readonly');
     }
   }
 
@@ -1136,11 +1365,17 @@ export class DocumentCollaborationSession {
     if (this.destroyed || !this.CanMutateDocument || !id) {
       return;
     }
+    if (this.roomKind === 'diagram' || this.roomKind === 'workflow') {
+      return;
+    }
     WriteSharedSuggestionToYDoc(this.Doc, id, serializedJson);
   }
 
   public DeleteSharedSuggestion(id: string): void {
     if (this.destroyed || !this.CanMutateDocument || !id) {
+      return;
+    }
+    if (this.roomKind === 'diagram' || this.roomKind === 'workflow') {
       return;
     }
     if (this.Doc.getMap<string>('suggestions').has(id)) {
@@ -1252,6 +1487,25 @@ export class DocumentCollaborationSession {
    * (or the reconstructed JSON when the room hosts a workflow, deck or workbook).
    */
   public GetContent(): string {
+    if (this.trustedRoomKind === 'text') {
+      const yText = this.Doc.getText('content').toString();
+      if (yText.length === 0 && !this.seededInDoc) {
+        return this.overrideSeedContent ?? this.initialSeedContent;
+      }
+      return yText;
+    }
+    if (HasDiagramCrdtContent(this.Doc)) {
+      const reconstructedDiagram = ReconstructDiagramJsonFromCrdt(this.Doc);
+      if (reconstructedDiagram !== null) {
+        return reconstructedDiagram;
+      }
+      if (this.lastValidLocalContent !== null) {
+        return this.lastValidLocalContent;
+      }
+      if (this.lastSyncedRemoteContent.length > 0) {
+        return this.lastSyncedRemoteContent;
+      }
+    }
     const workflow = ReadWorkflowDraftMap(this.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP));
     if (workflow !== null) return workflow;
     const seedFallback = this.overrideSeedContent ?? this.initialSeedContent;
@@ -1283,14 +1537,19 @@ export class DocumentCollaborationSession {
     ) => Promise<ResolvedCollaborationEndpoint>,
     onMergeConflict?: (event: CollaborationMergeConflictEvent) => void,
     onDestroyed?: (session: DocumentCollaborationSession) => void,
+    explicitRoomKind?: BrowserCollaborationRoomKind,
   ) {
     this.localUser = user;
     this.ArtifactID = artifactId;
     this.canEdit = canEdit;
     this.transport = deferInitialSeedForRemoteSync ? 'websocket' : 'local-only';
     this.hasCompletedInitialSync = this.transport === 'local-only';
-    this.initialSeedContent = SanitizeSpreadsheetContent(initialContent ?? '');
-    this.isWorkflow = ParseWorkflowDraftContent(this.initialSeedContent) !== null;
+    this.trustedRoomKind = explicitRoomKind ?? null;
+    this.initialSeedContent =
+      this.trustedRoomKind !== null && this.trustedRoomKind !== 'workbook'
+        ? (initialContent ?? '')
+        : SanitizeSpreadsheetContent(initialContent ?? '');
+    this.roomKind = explicitRoomKind ?? this.inferInitialLocalRoomKind(this.initialSeedContent);
     this.lastSyncedRemoteContent = this.initialSeedContent;
     this.endpointResolver = endpointResolver;
     this.onMergeConflict = onMergeConflict;
@@ -1386,8 +1645,17 @@ export class DocumentCollaborationSession {
       }
       if (HasStructuredSlideDeck(doc)) SyncContentTextFromSlideCrdt(doc);
       if (origin === 'remote') {
-        if (HasYDocStructuredContent(doc)) {
-          if (doc.getMap(WORKFLOW_DRAFT_MAP).size) this.isWorkflow = true;
+        const hasDiagram = HasDiagramCrdtContent(doc);
+        if (hasDiagram || HasYDocStructuredContent(doc)) {
+          if (this.trustedRoomKind === null) {
+            if (hasDiagram && this.roomKind !== 'diagram') {
+              this.roomKind = 'diagram';
+              this.initUndoManager(doc);
+            } else if (doc.getMap(WORKFLOW_DRAFT_MAP).size > 0 && this.roomKind !== 'workflow') {
+              this.roomKind = 'workflow';
+              this.initUndoManager(doc);
+            }
+          }
           this.seededInDoc = true;
           this.hasCompletedInitialSync = true;
           this.setLiveSyncUnavailable(false);
@@ -1398,7 +1666,13 @@ export class DocumentCollaborationSession {
           this.hasUnsentLocalEdits = true;
         }
       }
-      this.contentChanged$.next(this.GetContent());
+      const contentRead = this.tryReadContentSafe();
+      if (contentRead.Ok) {
+        if (origin !== 'remote' && origin !== 'init') {
+          this.lastValidLocalContent = contentRead.Content;
+        }
+        this.contentChanged$.next(contentRead.Content);
+      }
     };
     this.docUpdateHandler = handler;
     doc.on('update', handler);
@@ -1412,6 +1686,20 @@ export class DocumentCollaborationSession {
     this.suggestionsMapRef = suggestionsMap;
     this.suggestionsObserver = suggestionsObs;
     suggestionsMap.observe(suggestionsObs);
+
+    const commentsMap = doc.getMap<string>(DIAGRAM_COMMENTS_SIGNAL_ROOT);
+    const commentsObs = (event: Y.YMapEvent<string>): void => {
+      if (this.destroyed || doc !== this.Doc) {
+        return;
+      }
+      event.keysChanged.forEach((threadKey) => {
+        const revision = commentsMap.get(threadKey) ?? '';
+        this.commentsInvalidated$.next({ ThreadKey: threadKey, Revision: revision });
+      });
+    };
+    this.commentsMapRef = commentsMap;
+    this.commentsObserver = commentsObs;
+    commentsMap.observe(commentsObs);
   }
 
   private detachDocObservers(doc: Y.Doc): void {
@@ -1424,25 +1712,73 @@ export class DocumentCollaborationSession {
       this.suggestionsMapRef = null;
       this.suggestionsObserver = null;
     }
+    if (this.commentsMapRef && this.commentsObserver) {
+      this.commentsMapRef.unobserve(this.commentsObserver);
+      this.commentsMapRef = null;
+      this.commentsObserver = null;
+    }
+  }
+
+  private inferInitialLocalRoomKind(seedContent: string): BrowserCollaborationRoomKind {
+    if (ParseWorkflowDraftContent(seedContent) !== null) {
+      return 'workflow';
+    }
+    if (IsDiagramJsonPayload(seedContent)) {
+      return 'diagram';
+    }
+    return 'text';
+  }
+
+  private resolveUndoScopesForKind(doc: Y.Doc): ConstructorParameters<typeof Y.UndoManager>[0] {
+    switch (this.roomKind) {
+      case 'diagram':
+        return DIAGRAM_CONTENT_ROOT_NAMES.map((rootName) => doc.getMap<unknown>(rootName));
+      case 'workflow':
+        return [doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP)];
+      case 'deck':
+        return [
+          doc.getMap<string>('deckMeta'),
+          doc.getMap<string>('slidesById'),
+          doc.getArray<string>('slideOrder'),
+          doc.getText('content'),
+        ];
+      case 'workbook':
+        return [
+          doc.getMap<string>('workbookMeta'),
+          doc.getMap<string>('worksheetsById'),
+          doc.getArray<string>('sheetOrder'),
+          doc.getMap<string>('sheetCellsByCoord'),
+          doc.getText('content'),
+        ];
+      default:
+        if (this.trustedRoomKind === 'text') {
+          return [doc.getText('content')];
+        }
+        return [
+          doc.getText('content'),
+          doc.getMap<string>('slidesById'),
+          doc.getArray<string>('slideOrder'),
+          doc.getMap<string>('deckMeta'),
+          doc.getMap<string>('sheetCellsByCoord'),
+          doc.getMap<string>('worksheetsById'),
+          doc.getArray<string>('sheetOrder'),
+          doc.getMap<string>('workbookMeta'),
+        ];
+    }
   }
 
   private initUndoManager(doc: Y.Doc): void {
     this.destroyUndoManager();
-    const scopes = [
-      doc.getText('content'),
-      doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP),
-      doc.getMap<string>('slidesById'),
-      doc.getArray<string>('slideOrder'),
-      doc.getMap<string>('deckMeta'),
-      doc.getMap<string>('sheetCellsByCoord'),
-      doc.getMap<string>('worksheetsById'),
-      doc.getArray<string>('sheetOrder'),
-      doc.getMap<string>('workbookMeta'),
-    ];
+    // Explicitly scope undo to content roots for this roomKind; NEVER include
+    // `comments`, `suggestions`, `meta`, remote edits, server-repair, or Awareness (§2.4.2).
+    const scopes = this.resolveUndoScopesForKind(doc);
     this.undoManager = new Y.UndoManager(scopes, {
       trackedOrigins: new Set<string>(['local']),
       captureTimeout: 500,
     });
+    if (this.roomKind === 'diagram') {
+      this.disposeDiagramUndoGuard = AttachDiagramUndoRowGuard(doc, this.undoManager);
+    }
     this.undoManager.on('stack-item-added', this.undoStateListener);
     this.undoManager.on('stack-item-popped', this.undoStateListener);
     this.undoManager.on('stack-cleared', this.undoStateListener);
@@ -1450,6 +1786,10 @@ export class DocumentCollaborationSession {
   }
 
   private destroyUndoManager(): void {
+    if (this.disposeDiagramUndoGuard) {
+      this.disposeDiagramUndoGuard();
+      this.disposeDiagramUndoGuard = null;
+    }
     if (this.undoManager) {
       this.undoManager.off('stack-item-added', this.undoStateListener);
       this.undoManager.off('stack-item-popped', this.undoStateListener);
@@ -1481,6 +1821,85 @@ export class DocumentCollaborationSession {
     }
   }
 
+  private tryReadContentSafe(): { Ok: boolean; Content: string; ErrorMessage?: string } {
+    try {
+      if ((this.roomKind === 'diagram' || HasDiagramCrdtContent(this.Doc)) && HasDiagramCrdtContent(this.Doc)) {
+        const reconstructedDiagram = ReconstructDiagramJsonFromCrdt(this.Doc);
+        if (reconstructedDiagram === null) {
+          return {
+            Ok: false,
+            Content: '',
+            ErrorMessage: 'Diagram CRDT state could not be reconstructed into a valid document.',
+          };
+        }
+      }
+      return { Ok: true, Content: this.GetContent() };
+    } catch (err) {
+      return {
+        Ok: false,
+        Content: '',
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private serializeRawDocFallbackForConflict(): string | null {
+    try {
+      if (this.roomKind === 'diagram' || HasDiagramCrdtContent(this.Doc)) {
+        const raw = ReadRawDiagramFromCrdt(this.Doc);
+        if (raw.Found && raw.Raw) {
+          return JSON.stringify(raw.Raw);
+        }
+      }
+      const fallbackRoots: Record<string, unknown> = {};
+      for (const [rootName, shared] of this.Doc.share.entries()) {
+        if (shared instanceof Y.Map || shared instanceof Y.Array || shared instanceof Y.Text) {
+          fallbackRoots[rootName] = shared.toJSON();
+        }
+      }
+      return Object.keys(fallbackRoots).length > 0 ? JSON.stringify(fallbackRoots) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private captureUnsentLocalDraftForReset(
+    baseBeforeReset: string,
+  ): { Draft: string; FallbackReason?: string } | null {
+    const liveRead = this.tryReadContentSafe();
+    const hasUnreconciled =
+      this.hasUnsentLocalEdits ||
+      (this.awaitingReconnectSync && (!liveRead.Ok || liveRead.Content !== baseBeforeReset));
+    if (!hasUnreconciled) {
+      return null;
+    }
+    if (liveRead.Ok) {
+      return { Draft: liveRead.Content };
+    }
+    const reason =
+      liveRead.ErrorMessage || 'Local document state could not be reconstructed before room reset.';
+    if (this.lastValidLocalContent !== null && this.lastValidLocalContent !== baseBeforeReset) {
+      return {
+        Draft: this.lastValidLocalContent,
+        FallbackReason: `Recovered last valid local draft after reconstruction failed: ${reason}`,
+      };
+    }
+    const rawSnapshot = this.serializeRawDocFallbackForConflict();
+    if (rawSnapshot !== null) {
+      return {
+        Draft: rawSnapshot,
+        FallbackReason: `Recovered raw CRDT state after reconstruction failed: ${reason}`,
+      };
+    }
+    if (this.lastValidLocalContent !== null) {
+      return {
+        Draft: this.lastValidLocalContent,
+        FallbackReason: `Recovered last valid local draft after reconstruction failed: ${reason}`,
+      };
+    }
+    return null;
+  }
+
   /**
    * Replaces `YDoc` with a fresh `new Y.Doc()`, applies a server `'room-reset'` payload without
    * destroying `this.Awareness`, preserves any unsent local line edits on top of the reset baseline,
@@ -1490,23 +1909,54 @@ export class DocumentCollaborationSession {
     if (this.destroyed) {
       return;
     }
-    const currentContent = this.GetContent();
-    const unsentLocalSnapshot = this.hasUnreconciledLocalEdits(currentContent) ? currentContent : null;
     const baseBeforeReset = this.lastSyncedRemoteContent;
+    const unsentLocalDraft = this.captureUnsentLocalDraftForReset(baseBeforeReset);
 
     // Stage resets before tearing down the active editor. A malformed snapshot must never
-    // replace a valid workflow or silently switch the session back to Y.Text.
+    // replace a valid Diagram or Workflow room or silently switch the session back to Y.Text.
     const nextDoc = new Y.Doc();
-    const workflow = nextDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
-    const seeded = WriteWorkflowDraftMap(workflow, payload, () => new Y.Map<WorkflowMapValue>()) ||
-      HydrateYDocFromRoomResetPayload(nextDoc, payload);
-    if (this.isWorkflow || workflow.size) {
-      if (nextDoc.getText('content').length || !ParseWorkflowDraftContent(ReadWorkflowDraftMap(workflow) ?? '')) {
+    let seeded = false;
+    if (this.roomKind === 'diagram') {
+      const hydratedBinary = this.tryApplyBinaryUpdateToDoc(nextDoc, payload);
+      if (hydratedBinary && HasDiagramCrdtContent(nextDoc)) {
+        seeded = true;
+      } else if (PopulateDiagramCrdt(nextDoc, payload, { Origin: 'remote' })) {
+        seeded = true;
+      }
+      if (!seeded || nextDoc.getText('content').length > 0 || ReconstructDiagramJsonFromCrdt(nextDoc) === null) {
         nextDoc.destroy();
-        this.setLiveSyncUnavailable(true, 'Invalid Workflow room reset. Reconnect to resync the draft.');
+        this.setLiveSyncUnavailable(true, 'Invalid Diagram room reset. Reconnect to resync the diagram.');
         return;
       }
-      this.isWorkflow = true;
+    } else {
+      const allowWorkflowRoot = this.trustedRoomKind === null || this.trustedRoomKind === 'workflow';
+      const workflow = allowWorkflowRoot ? nextDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP) : null;
+      const binaryApplied = this.tryApplyBinaryUpdateToDoc(nextDoc, payload);
+      if (binaryApplied && this.trustedRoomKind === null && HasDiagramCrdtContent(nextDoc)) {
+        this.roomKind = 'diagram';
+        seeded = true;
+      } else if (binaryApplied && (HasYDocStructuredContent(nextDoc) || (workflow?.size ?? 0) > 0)) {
+        seeded = true;
+      } else {
+        const hydrateKind =
+          this.trustedRoomKind ?? (this.roomKind === 'text' ? undefined : this.roomKind);
+        seeded =
+          (workflow !== null &&
+            WriteWorkflowDraftMap(workflow, payload, () => new Y.Map<WorkflowMapValue>())) ||
+          HydrateYDocFromRoomResetPayload(nextDoc, payload, hydrateKind);
+      }
+      if (this.roomKind === 'workflow' || (workflow?.size ?? 0) > 0) {
+        if (
+          !workflow ||
+          nextDoc.getText('content').length ||
+          !ParseWorkflowDraftContent(ReadWorkflowDraftMap(workflow) ?? '')
+        ) {
+          nextDoc.destroy();
+          this.setLiveSyncUnavailable(true, 'Invalid Workflow room reset. Reconnect to resync the draft.');
+          return;
+        }
+        this.roomKind = 'workflow';
+      }
     }
     const previousDoc = this.Doc;
     this.destroyUndoManager();
@@ -1526,7 +1976,9 @@ export class DocumentCollaborationSession {
     }
     this.hasUnsentLocalEdits = false;
     this.awaitingReconnectSync = false;
-    const resetBaseline = this.GetContent();
+    this.lastValidLocalContent = null;
+    const resetRead = this.tryReadContentSafe();
+    const resetBaseline = resetRead.Ok ? resetRead.Content : '';
     this.lastSyncedRemoteContent = resetBaseline;
 
     this.bindDocObservers(nextDoc);
@@ -1537,23 +1989,26 @@ export class DocumentCollaborationSession {
     // Preserve diverged unsent local edits in pendingResetConflictDraft for explicit recovery
     // instead of blindly appending lines at EOF or silently discarding structured JSON drafts.
     if (
-      unsentLocalSnapshot !== null &&
-      unsentLocalSnapshot !== baseBeforeReset &&
-      unsentLocalSnapshot !== resetBaseline &&
-      this.canEdit
+      unsentLocalDraft !== null &&
+      unsentLocalDraft.Draft !== baseBeforeReset &&
+      unsentLocalDraft.Draft !== resetBaseline &&
+      (this.canEdit || unsentLocalDraft.FallbackReason !== undefined)
     ) {
       this.pendingResetConflictDraft = {
         ArtifactID: this.ArtifactID,
         BaseBeforeReset: baseBeforeReset,
-        LocalDraft: unsentLocalSnapshot,
+        LocalDraft: unsentLocalDraft.Draft,
         ResetBaseline: resetBaseline,
         CapturedAt: new Date().toISOString(),
+        ...(unsentLocalDraft.FallbackReason ? { RecoveryFallbackReason: unsentLocalDraft.FallbackReason } : {}),
       };
       this.roomResetConflict$.next(this.pendingResetConflictDraft);
     }
 
     this.statusChanged$.next(this.status);
-    this.contentChanged$.next(this.GetContent());
+    if (resetRead.Ok) {
+      this.contentChanged$.next(resetBaseline);
+    }
     this.suggestionsChanged$.next();
   }
 
@@ -1569,8 +2024,11 @@ export class DocumentCollaborationSession {
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       return;
     }
-    if (this.isWorkflow && !ParseWorkflowDraftContent(committedContent)) {
+    if (this.roomKind === 'workflow' && !ParseWorkflowDraftContent(committedContent)) {
       throw new Error('Invalid Workflow draft content.');
+    }
+    if (this.roomKind === 'diagram' && !IsDiagramJsonPayload(committedContent)) {
+      throw new Error('Invalid Diagram document content.');
     }
     const previousDoc = this.Doc;
     this.destroyUndoManager();
@@ -1580,6 +2038,7 @@ export class DocumentCollaborationSession {
     this.seededInDoc = false;
     this.overrideSeedContent = committedContent;
     this.lastSyncedRemoteContent = committedContent;
+    this.lastValidLocalContent = null;
     this.hasUnsentLocalEdits = false;
     this.awaitingReconnectSync = false;
     this.hasCompletedInitialSync = false;
@@ -1655,6 +2114,9 @@ export class DocumentCollaborationSession {
             this.scheduleReconnect();
           }
           return;
+        }
+        if (resolved.RoomKind || resolved.Capabilities) {
+          this.ApplyNegotiatedCapabilities(resolved.RoomKind, resolved.Capabilities ?? null);
         }
         if (resolved.CanEdit === false) {
           this.canEdit = false;
@@ -1796,35 +2258,174 @@ export class DocumentCollaborationSession {
     await this.Retry(wsUrl, provider);
   }
 
+  private tryApplyBinaryUpdateToDoc(targetDoc: Y.Doc, payload: string): boolean {
+    const trimmed = (payload ?? '').trim();
+    if (!trimmed || trimmed.startsWith('{') || !/^[A-Za-z0-9+/=_-]+$/.test(trimmed)) {
+      return false;
+    }
+    try {
+      const normalized = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+      let bytes: Uint8Array;
+      if (typeof atob === 'function') {
+        const bin = atob(normalized);
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+      } else {
+        bytes = new Uint8Array(Buffer.from(normalized, 'base64'));
+      }
+      if (bytes.byteLength === 0) {
+        return false;
+      }
+      Y.applyUpdate(targetDoc, bytes, 'remote');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private writeWorkflow(content: string): boolean {
+    if (this.trustedRoomKind !== null && this.trustedRoomKind !== 'workflow') {
+      return false;
+    }
     const written = WriteWorkflowDraftMap(
       this.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), content, () => new Y.Map<WorkflowMapValue>(),
     );
-    if (!written && this.isWorkflow) throw new Error('Invalid Workflow draft content.');
-    if (written) this.isWorkflow = true;
+    if (!written && this.roomKind === 'workflow') throw new Error('Invalid Workflow draft content.');
+    if (written && this.roomKind !== 'workflow') {
+      this.roomKind = 'workflow';
+      this.initUndoManager(this.Doc);
+    }
     return written;
   }
 
   private seedDocument(content: string): void {
-    const safeContent = SanitizeSpreadsheetContent(content);
+    const safeContent =
+      this.trustedRoomKind !== null && this.trustedRoomKind !== 'workbook'
+        ? content
+        : SanitizeSpreadsheetContent(content);
+    if (this.trustedRoomKind !== null) {
+      switch (this.trustedRoomKind) {
+        case 'diagram':
+          if (!PopulateDiagramCrdt(this.Doc, safeContent)) {
+            throw new Error('Invalid Diagram document content.');
+          }
+          return;
+        case 'workflow':
+          this.writeWorkflow(safeContent);
+          return;
+        case 'text':
+          this.Doc.getText('content').insert(0, safeContent);
+          return;
+        case 'deck':
+          PopulateSlideDeckCrdt(this.Doc, safeContent);
+          this.Doc.getText('content').insert(0, safeContent);
+          return;
+        case 'workbook':
+          this.Doc.getText('content').insert(0, safeContent);
+          PopulateSpreadsheetCrdt(this.Doc, safeContent);
+          return;
+      }
+    }
+    if (this.roomKind === 'diagram') {
+      if (!PopulateDiagramCrdt(this.Doc, safeContent)) {
+        throw new Error('Invalid Diagram document content.');
+      }
+      return;
+    }
     if (this.writeWorkflow(safeContent)) return;
     PopulateSlideDeckCrdt(this.Doc, safeContent);
     this.Doc.getText('content').insert(0, safeContent);
     PopulateSpreadsheetCrdt(this.Doc, safeContent);
   }
 
-  /** Workflow fields live in shared maps, so two edits never splice overlapping serialized JSON. */
+  /**
+   * Commits a validated `DiagramDocument` into the seven keyed `Y.Map` roots in ONE `'local'`
+   * Yjs transaction without touching `Y.Text('content')` (§2.4.1–2.4.2). Diffs against
+   * `baselineDoc` (or the current materialized document) so concurrent remote edits and
+   * materialization-suppressed raw rows (such as retained orphan edges) are preserved (F-3).
+   */
+  public CommitDiagramDocument(nextDoc: DiagramDocument, baselineDoc?: DiagramDocument | null): boolean {
+    if (!this.CanMutateDocument || this.applyingRemote) {
+      return false;
+    }
+    if (this.trustedRoomKind !== null && this.trustedRoomKind !== 'diagram') {
+      return false;
+    }
+    let validatedJson: string;
+    try {
+      validatedJson = ExportDiagramToJson(ImportDiagramFromJson(ExportDiagramToJson(nextDoc, false)), false);
+    } catch {
+      return false;
+    }
+    if (this.roomKind !== 'diagram') {
+      this.roomKind = 'diagram';
+      this.initUndoManager(this.Doc);
+    }
+    const effectiveBaseline =
+      baselineDoc !== undefined
+        ? baselineDoc
+        : (ReadDiagramFromCrdt(this.Doc)?.Document ?? null);
+    this.seededInDoc = true;
+    return PopulateDiagramCrdt(this.Doc, validatedJson, {
+      Origin: 'local',
+      BaselineDocument: effectiveBaseline,
+      PreserveConcurrentAdditions: effectiveBaseline !== null,
+    });
+  }
+
+  private writeStructuredSetContentForTrustedKind(newMarkdown: string): void {
+    switch (this.trustedRoomKind) {
+      case 'workflow':
+        this.writeWorkflow(newMarkdown);
+        return;
+      case 'text':
+        ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
+        return;
+      case 'deck':
+        PopulateSlideDeckCrdt(this.Doc, newMarkdown);
+        if (HasStructuredSlideDeck(this.Doc)) return;
+        ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
+        return;
+      case 'workbook':
+        ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
+        PopulateSpreadsheetCrdt(this.Doc, newMarkdown);
+        return;
+    }
+  }
+
+  /** Workflow & Diagram fields live in shared maps, so two edits never splice overlapping serialized JSON. */
   public SetContent(newMarkdown: string): void {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return;
     }
-    newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
-    if (!this.isWorkflow && this.ContentText.toString() === newMarkdown) {
+    if (this.trustedRoomKind === null || this.trustedRoomKind === 'workbook') {
+      newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
+    }
+    if (this.roomKind === 'diagram') {
+      this.seededInDoc = true;
+      const currentBaseline = ReadDiagramFromCrdt(this.Doc)?.Document ?? null;
+      const applied = PopulateDiagramCrdt(this.Doc, newMarkdown, {
+        Origin: 'local',
+        BaselineDocument: currentBaseline,
+        PreserveConcurrentAdditions: currentBaseline !== null,
+      });
+      if (!applied) {
+        throw new Error('Invalid Diagram document content.');
+      }
+      return;
+    }
+    if (this.roomKind !== 'workflow' && this.ContentText.toString() === newMarkdown) {
       return;
     }
     this.seededInDoc = true;
 
     this.Doc.transact(() => {
+      if (this.trustedRoomKind !== null) {
+        this.writeStructuredSetContentForTrustedKind(newMarkdown);
+        return;
+      }
       if (this.writeWorkflow(newMarkdown)) return;
       PopulateSlideDeckCrdt(this.Doc, newMarkdown);
       if (HasStructuredSlideDeck(this.Doc)) return;
@@ -2046,6 +2647,7 @@ export class DocumentCollaborationSession {
     this.mergeConflict$.complete();
     this.roomResetConflict$.complete();
     this.suggestionsChanged$.complete();
+    this.commentsInvalidated$.complete();
     this.liveSyncUnavailable$.complete();
     this.destroyUndoManager();
     this.canUndo$.complete();
@@ -2060,9 +2662,10 @@ export class DocumentCollaborationSession {
    * `control = 2`, or `permission-status = 3`) from the collaboration server.
    */
   public ApplyBinaryFrame(frame: Uint8Array): void {
+    const preRead = this.tryReadContentSafe();
     const hadUnreconciledLocalEdits =
       (this.hasUnsentLocalEdits || this.awaitingReconnectSync) &&
-      this.hasUnreconciledLocalEdits(this.GetContent());
+      (!preRead.Ok || this.hasUnreconciledLocalEdits(preRead.Content));
     this.applyingRemote = true;
     let decoded;
     try {
@@ -2092,24 +2695,31 @@ export class DocumentCollaborationSession {
           this.Doc.transact(() => {
             this.seedDocument(this.initialSeedContent);
           }, 'local');
-        } else if (decoded.DocHasContent) {
+        } else if (decoded.DocHasContent || HasDiagramCrdtContent(this.Doc)) {
           this.seededInDoc = true;
         }
         if (!this.awaitEditConfirmation(hadUnreconciledLocalEdits)) {
-          this.awaitingReconnectSync = false;
-          this.hasUnsentLocalEdits = false;
-          this.lastSyncedRemoteContent = this.GetContent();
+          const syncedRead = this.tryReadContentSafe();
+          if (syncedRead.Ok) {
+            this.awaitingReconnectSync = false;
+            this.hasUnsentLocalEdits = false;
+            this.lastValidLocalContent = null;
+            this.lastSyncedRemoteContent = syncedRead.Content;
+          }
         }
         this.statusChanged$.next(this.status);
       } else if (decoded.SyncMessageType === syncProtocol.messageYjsUpdate) {
         if (this.hasCompletedInitialSync) {
           this.reconnectAttempts = 0;
         }
-        if (decoded.DocHasContent) {
+        if (decoded.DocHasContent || HasDiagramCrdtContent(this.Doc)) {
           this.seededInDoc = true;
         }
         if (!hadUnreconciledLocalEdits) {
-          this.lastSyncedRemoteContent = this.GetContent();
+          const updatedRead = this.tryReadContentSafe();
+          if (updatedRead.Ok) {
+            this.lastSyncedRemoteContent = updatedRead.Content;
+          }
         }
       } else {
         if (this.hasCompletedInitialSync) {
@@ -2466,6 +3076,7 @@ export class DocumentCollaborationService implements OnDestroy {
     },
     canEdit = true,
     deferInitialSeedForRemoteSync = false,
+    roomKind?: BrowserCollaborationRoomKind,
   ): DocumentCollaborationSession {
     this.ensureBrowserRecoveryListenersBound();
     const session = new DocumentCollaborationSession(
@@ -2478,6 +3089,7 @@ export class DocumentCollaborationService implements OnDestroy {
         this.ResolveCollaborationEndpoint(artId, wsOverride, provOverride),
       (conflictEvent) => this.handleSessionMergeConflict(conflictEvent),
       (destroyedSession) => this.unregisterActiveSession(destroyedSession),
+      roomKind,
     );
     this.registerActiveSession(session);
     return session;
@@ -2594,6 +3206,7 @@ export class DocumentCollaborationService implements OnDestroy {
       try {
         const gqlRes = await provider.ExecuteGQL(MINT_COLLABORATION_TICKET_MUTATION, {
           artifactId,
+          clientProtocolVersion: COLLAB_BROWSER_PROTOCOL_VERSION,
         });
         const ticketData = gqlRes?.MintArtifactCollaborationTicket;
         if (!ticketData) {
@@ -2648,10 +3261,33 @@ export class DocumentCollaborationService implements OnDestroy {
             LiveSyncErrorReason: 'Unable to resolve collaboration WebSocket URL.',
           };
         }
+        let negotiatedRoomKind: BrowserCollaborationRoomKind | undefined;
+        const rawRoomKind = typeof ticketData.RoomKind === 'string' ? ticketData.RoomKind.trim().toLowerCase() : '';
+        if (
+          rawRoomKind === 'text' ||
+          rawRoomKind === 'deck' ||
+          rawRoomKind === 'workbook' ||
+          rawRoomKind === 'workflow' ||
+          rawRoomKind === 'diagram'
+        ) {
+          negotiatedRoomKind = rawRoomKind;
+        }
+        let negotiatedCapabilities: BrowserCollaborationCapabilities | undefined;
+        if (typeof ticketData.CapabilitiesJson === 'string' && ticketData.CapabilitiesJson.trim().length > 0) {
+          const parsedCaps = SafeJSONParse<BrowserCollaborationCapabilities>(ticketData.CapabilitiesJson);
+          if (parsedCaps && typeof parsedCaps === 'object') {
+            negotiatedCapabilities = parsedCaps;
+            if (!negotiatedRoomKind && parsedCaps.RoomKind) {
+              negotiatedRoomKind = parsedCaps.RoomKind;
+            }
+          }
+        }
         return {
           Mode: 'connect',
           WsUrl: wsUrl,
           CanEdit: typeof ticketData.CanEdit === 'boolean' ? ticketData.CanEdit : undefined,
+          RoomKind: negotiatedRoomKind,
+          Capabilities: negotiatedCapabilities,
           HasBackend: true,
         };
       } catch (err) {
@@ -3228,6 +3864,135 @@ export class DocumentCollaborationService implements OnDestroy {
   }
 
   /**
+   * Proposes a pending Diagram, Workflow, or document suggestion via the server
+   * `ProposeArtifactSuggestion` GraphQL mutation (`§2.6`, F-1), delegating to
+   * `ArtifactCollaborationServer.ApplyServerSuggestionProposal` without mutating
+   * immutable saved versions from the browser.
+   */
+  public async ProposeArtifactSuggestion(
+    artifactId: string,
+    proposal: ProposeArtifactSuggestionRequest,
+    options?: ProposeArtifactSuggestionOptions,
+  ): Promise<ProposeArtifactSuggestionResult> {
+    const provider = resolveDefaultMetadataProvider(options?.ProviderOverride);
+    if (!isGraphQLCollaborationProvider(provider)) {
+      return {
+        HandledByServer: false,
+        Success: false,
+        ErrorMessage: 'GraphQL provider is required to propose artifact suggestions.',
+      };
+    }
+    try {
+      const anchorJson =
+        proposal.Anchor && Object.keys(proposal.Anchor).length > 0
+          ? JSON.stringify(proposal.Anchor)
+          : null;
+      const operationsJson =
+        proposal.Operations && proposal.Operations.length > 0
+          ? JSON.stringify(proposal.Operations)
+          : null;
+      const gqlRes = await provider.ExecuteGQL(PROPOSE_ARTIFACT_SUGGESTION_MUTATION, {
+        artifactId,
+        proposedReplacement: proposal.ProposedReplacement,
+        suggestionId: proposal.SuggestionID ?? null,
+        anchorJson,
+        originalSlice: proposal.OriginalSlice ?? null,
+        rationale: proposal.Rationale ?? null,
+        expectedRevisionHash: proposal.ExpectedRevisionHash ?? null,
+        operationsJson,
+      });
+      const payload = gqlRes?.ProposeArtifactSuggestion;
+      if (!payload) {
+        const gqlErrorMsg = extractGraphQLErrorMessage(gqlRes);
+        return {
+          HandledByServer: true,
+          Success: false,
+          ErrorMessage: gqlErrorMsg || 'Server did not return ProposeArtifactSuggestion response.',
+        };
+      }
+      return {
+        HandledByServer: true,
+        Success: Boolean(payload.Success),
+        SuggestionID: payload.SuggestionID ?? undefined,
+        ErrorCode: payload.ErrorCode ?? undefined,
+        ErrorMessage: payload.ErrorMessage ?? undefined,
+        VersionID: payload.VersionID ?? undefined,
+        VersionNumber: typeof payload.VersionNumber === 'number' ? payload.VersionNumber : undefined,
+      };
+    } catch (err) {
+      LogError(err);
+      return {
+        HandledByServer: true,
+        Success: false,
+        ErrorMessage:
+          err instanceof Error ? err.message : 'Failed to propose artifact suggestion on server.',
+      };
+    }
+  }
+
+  /**
+   * Accepts or rejects a pending Diagram, Workflow, or document suggestion via the server
+   * `ReviewArtifactSuggestion` GraphQL mutation (`§2.6`, F-3).
+   */
+  public async ReviewArtifactSuggestion(
+    artifactId: string,
+    suggestionId: string,
+    decision: 'accept' | 'reject',
+    options?: ReviewArtifactSuggestionOptions,
+  ): Promise<ReviewArtifactSuggestionResult> {
+    const provider = resolveDefaultMetadataProvider(options?.ProviderOverride);
+    if (!isGraphQLCollaborationProvider(provider)) {
+      return {
+        HandledByServer: false,
+        Success: false,
+        ErrorMessage: 'GraphQL provider is required to review artifact suggestions.',
+      };
+    }
+    try {
+      const gqlRes = await provider.ExecuteGQL(REVIEW_ARTIFACT_SUGGESTION_MUTATION, {
+        artifactId,
+        suggestionId,
+        decision,
+        expectedRevisionHash: options?.ExpectedRevisionHash ?? null,
+        proposedContent: options?.ProposedContent ?? null,
+        reviewComment: options?.ReviewComment ?? null,
+      });
+      const payload = gqlRes?.ReviewArtifactSuggestion;
+      if (!payload) {
+        const gqlErrorMsg =
+          gqlRes?.error ||
+          (gqlRes?.errors && gqlRes.errors.length > 0 ? gqlRes.errors[0]?.message : undefined);
+        return {
+          HandledByServer: true,
+          Success: false,
+          ErrorMessage: gqlErrorMsg || 'Server did not return ReviewArtifactSuggestion response.',
+        };
+      }
+      const status =
+        payload.Status === 'Accepted' || payload.Status === 'Rejected' ? payload.Status : undefined;
+      return {
+        HandledByServer: true,
+        Success: Boolean(payload.Success),
+        Status: status,
+        ErrorCode: payload.ErrorCode ?? undefined,
+        ErrorMessage: payload.ErrorMessage ?? undefined,
+        VersionSaved: typeof payload.VersionSaved === 'boolean' ? payload.VersionSaved : undefined,
+        VersionSaveError: payload.VersionSaveError ?? undefined,
+        VersionID: payload.VersionID ?? undefined,
+        VersionNumber: typeof payload.VersionNumber === 'number' ? payload.VersionNumber : undefined,
+        ReviewedAt: payload.ReviewedAt ?? undefined,
+      };
+    } catch (err) {
+      LogError(err);
+      return {
+        HandledByServer: true,
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : 'Failed to review artifact suggestion on server.',
+      };
+    }
+  }
+
+  /**
    * Restores a historical artifact version strictly via the server `RestoreArtifactVersion` GraphQL mutation
    * so version restore uses an explicit authenticated server mutation.
    */
@@ -3313,6 +4078,8 @@ export class DocumentCollaborationService implements OnDestroy {
     UpdatedContent?: string;
     VersionID?: string;
     VersionNumber?: number;
+    SuggestionSaved?: boolean;
+    SuggestionError?: string;
     ErrorMessage?: string;
   }> {
     const provider = resolveDefaultMetadataProvider(providerOverride);
@@ -3343,6 +4110,8 @@ export class DocumentCollaborationService implements OnDestroy {
         UpdatedContent: payload.UpdatedContent ?? undefined,
         VersionID: payload.VersionID ?? undefined,
         VersionNumber: typeof payload.VersionNumber === 'number' ? payload.VersionNumber : undefined,
+        SuggestionSaved: typeof payload.SuggestionSaved === 'boolean' ? payload.SuggestionSaved : undefined,
+        SuggestionError: payload.SuggestionError ?? undefined,
         ErrorMessage: payload.ErrorMessage ?? undefined,
       };
     } catch (err) {
@@ -3375,6 +4144,8 @@ export class DocumentCollaborationService implements OnDestroy {
     UpdatedContent?: string;
     VersionID?: string;
     VersionNumber?: number;
+    SuggestionSaved?: boolean;
+    SuggestionError?: string;
     ErrorMessage?: string;
   }> {
     const res = await this.ExecuteAnchoredCommentAgentMention(

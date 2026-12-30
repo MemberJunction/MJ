@@ -13,7 +13,65 @@
       "PayloadDownstreamPaths": "*",
       "PayloadUpstreamPaths": "*",
       "EnableContextCompression": false,
-      "ModelSelectionMode": "Agent Type"
+      "ModelSelectionMode": "Agent Type",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "254a75af-2d6c-4dc0-ba42-f0b3d03f5788": {
+              "Position": {
+                "X": 140,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "deprecated-bridge",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-text-muted)"
+            }
+          },
+          "EdgesByPathID": {},
+          "GroupsByID": {
+            "deprecated-bridge": {
+              "ID": "deprecated-bridge",
+              "Kind": "group",
+              "Label": "1. Deprecated Bridge (Disabled)",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 352,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-text-muted)"
+            }
+          },
+          "AnnotationsByID": {
+            "betty-openapp-note": {
+              "ID": "betty-openapp-note",
+              "Kind": "callout",
+              "Text": "Disabled in MJ Core. Install the Betty Local Open App to run Betty as a Loop agent.",
+              "Position": {
+                "X": 512,
+                "Y": 88
+              },
+              "Size": {
+                "Width": 308,
+                "Height": 112
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "254a75af-2d6c-4dc0-ba42-f0b3d03f5788"
+              },
+              "Tone": "neutral"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Actions": [
@@ -54,8 +112,10 @@
             "SubAgentID": null,
             "Configuration": null,
             "LoopBodyType": null,
-            "PositionX": 100,
-            "PositionY": 100
+            "PositionX": 140,
+            "PositionY": 104,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "254A75AF-2D6C-4DC0-BA42-F0B3D03F5788"

@@ -39,6 +39,8 @@
         } @else {
           <app-kh-semantic-graph
             [Provider]="Provider"
+            [EnvironmentID]="EnvironmentId"
+            [CollectionID]="CollectionId"
             (OpenRecordRequested)="OnClusterOpenRecord($event)">
           </app-kh-semantic-graph>
         }

@@ -159,6 +159,71 @@
             }
             </div>
           }
+          @if (UseDiagramCanvas && diagramDocument) {
+            <div class="mj-agent-editor-diagram-stage">
+              @if (DraftDocument && isEditingActive && !CompactChrome) {
+                <div class="mj-workflow-decor-bar" role="toolbar" aria-label="Decorative annotations and layout">
+                  <span class="mj-workflow-decor-label">Annotate (0 execution impact)</span>
+                  <button type="button" class="mj-agent-editor-btn" data-decor-add="group"
+                    (click)="AddDecorativeElement('group')" title="Add shaded section/phase box">
+                    <i class="fa-regular fa-square"></i> Section Box
+                  </button>
+                  <button type="button" class="mj-agent-editor-btn" data-decor-add="swimlane"
+                    (click)="AddDecorativeElement('swimlane')" title="Add swimlane">
+                    <i class="fa-solid fa-table-columns"></i> Swimlane
+                  </button>
+                  <button type="button" class="mj-agent-editor-btn" data-decor-add="sticky"
+                    (click)="AddDecorativeElement('sticky')" title="Add sticky note">
+                    <i class="fa-regular fa-note-sticky"></i> Sticky Note
+                  </button>
+                  <button type="button" class="mj-agent-editor-btn" data-decor-add="callout"
+                    (click)="AddDecorativeElement('callout')" title="Add callout box">
+                    <i class="fa-regular fa-comment-dots"></i> Callout
+                  </button>
+                  <button type="button" class="mj-agent-editor-btn" data-decor-add="label"
+                    (click)="AddDecorativeElement('label')" title="Add floating text label">
+                    <i class="fa-solid fa-font"></i> Text Label
+                  </button>
+                  <div class="mj-agent-editor-btn-divider"></div>
+                  <button type="button" class="mj-agent-editor-btn" data-wf-direction-toggle
+                    (click)="ToggleDraftDirection(true)"
+                    [title]="EffectiveWorkflowDirection === 'TB' ? 'Switch layout to Left-to-Right (LR)' : 'Switch layout to Top-to-Bottom (TB)'">
+                    <i class="fa-solid" [class.fa-arrows-up-down]="EffectiveWorkflowDirection === 'TB'" [class.fa-arrows-left-right]="EffectiveWorkflowDirection === 'LR'"></i>
+                    {{ EffectiveWorkflowDirection }}
+                  </button>
+                  <button type="button" class="mj-agent-editor-btn" data-wf-auto-layout
+                    (click)="AutoLayoutDraft()" title="Auto-layout workflow steps">
+                    <i class="fa-solid fa-diagram-project"></i> Auto Layout
+                  </button>
+                </div>
+              }
+              <mj-diagram-canvas #diagramCanvas
+                [Document]="diagramDocument"
+                [Controlled]="true"
+                [ReadOnly]="!isEditingActive"
+                [ShowMinimap]="effectiveShowMinimap"
+                [ShowPalette]="effectiveShowPalette"
+                [ShowGrid]="prefShowGrid"
+                [ShowStatusBar]="!CompactChrome"
+                [ShowToolbar]="!CompactChrome && ToolbarVisibility !== 'hidden'"
+                [LayoutDirection]="EffectiveLayoutDirection"
+                [RoutingStyle]="effectiveRoutingStyle"
+                [Stencils]="workflowStencils"
+                [AriaLabel]="DraftDocument ? 'Workflow diagram studio canvas' : 'Published workflow diagram canvas'"
+                (AfterSelectionChange)="onDiagramSelectionChanged($event)"
+                (AfterNodeMove)="onDiagramNodeMoved($event)"
+                (AfterGroupMove)="onDiagramGroupMoved($event)"
+                (AfterNodeAdd)="onDiagramNodeAdded($event)"
+                (AfterGroupAdd)="onDiagramGroupAdded($event)"
+                (AfterEdgeCreate)="onDiagramEdgeCreated($event)"
+                (AfterDelete)="onDiagramDeleted($event)"
+                (ElementActivated)="onDiagramElementActivated($event)"
+                (AnnotationActivated)="onDiagramAnnotationActivated($event)"
+                (BeforeDocumentMutation)="onDiagramBeforeDocumentMutation($event)"
+                (OperationsRequested)="onDiagramOperationsRequested($event)">
+              </mj-diagram-canvas>
+            </div>
+          } @else {
           <mj-flow-editor #flowEditor
             [Nodes]="nodes"
             [Connections]="connections"
@@ -172,7 +237,7 @@
             [ShowStatusBar]="!CompactChrome"
             [ShowToolbar]="!CompactChrome"
             [ToolbarVisibility]="ToolbarVisibility"
-            [AutoLayoutDirection]="prefLayoutDirection"
+            [AutoLayoutDirection]="EffectiveLayoutDirection"
             [RoutingStyle]="effectiveRoutingStyle"
             (NodeSelected)="onNodeSelected($event)"
             (NodeAdded)="onNodeAdded($event)"
@@ -190,6 +255,7 @@
             (LayoutDirectionChanged)="onLayoutDirectionPrefChanged($event)"
             (RoutingStyleChanged)="onRoutingStylePrefChanged($event)">
           </mj-flow-editor>
+          }
           <!-- Properties Panel -->
           @if (!DraftDocument) {
           <div class="mj-agent-editor-properties"

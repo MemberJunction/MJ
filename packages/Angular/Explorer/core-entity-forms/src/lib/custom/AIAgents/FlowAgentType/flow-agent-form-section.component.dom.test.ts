@@ -1,8 +1,9 @@
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { IMetadataProvider } from '@memberjunction/core';
+import { NavigationService } from '@memberjunction/ng-shared';
 import { renderComponentFixture, query, attr, StubEmptyStateComponent } from '@memberjunction/ng-test-utils';
 import { FlowAgentFormSectionComponent } from './flow-agent-form-section.component';
 
@@ -113,5 +114,29 @@ describe('FlowAgentFormSectionComponent (DOM)', () => {
     expect(fixture.componentInstance.IsFullScreen).toBe(true);
     const editorInstance = fixture.debugElement.query((el) => el.name === 'mj-flow-agent-editor')?.componentInstance as StubFlowEditor;
     expect(editorInstance.FullScreen).toBe(true);
+  });
+
+  it('delegates EditDraft to Workflows via NavigationService without dirtying the read-only form', async () => {
+    const switchToApp = vi.fn().mockResolvedValue(true);
+    const navStub = {
+      AppManager: { GetAppByName: vi.fn().mockReturnValue({ ID: 'app-workflows' }) },
+      SwitchToApp: switchToApp,
+    };
+    const fixture = renderComponentFixture(FlowAgentFormSectionComponent, {
+      imports: [CommonModule, StubFlowEditor, StubEmptyStateComponent],
+      declarations: [FlowAgentFormSectionComponent],
+      providers: [{ provide: NavigationService, useValue: navStub }],
+      setup: (i) => {
+        i.record = recordWithId('11111111-1111-4111-8111-111111111111');
+        i.EditMode = true;
+      },
+    });
+    await fixture.componentInstance.EditDraft();
+    expect(switchToApp).toHaveBeenCalledWith('app-workflows', 'Workflows', {
+      workflow: '11111111-1111-4111-8111-111111111111',
+      tab: 'canvas',
+    });
+    expect(fixture.componentInstance.OpenError).toBe('');
+    expect(fixture.componentInstance.HasPendingChanges).toBe(false);
   });
 });

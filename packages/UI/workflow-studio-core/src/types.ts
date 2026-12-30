@@ -1,3 +1,5 @@
+import type { WorkflowVisualDraftRoots } from './diagram/visual-types.js';
+
 /** Portable JSON shapes. Entity choice lists are narrowed by the host adapter. */
 export type WorkflowValue = null | boolean | number | string | WorkflowValue[] | WorkflowObject;
 export interface WorkflowObject {
@@ -79,7 +81,7 @@ export interface WorkflowDraftBase {
     ArtifactVersionID?: string;
     LiveFingerprint?: string;
 }
-export interface WorkflowDraftDocument {
+export interface WorkflowDraftDocument extends WorkflowVisualDraftRoots {
     SchemaVersion: 1;
     Kind: 'Flow';
     Revision: number;

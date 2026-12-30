@@ -235,7 +235,7 @@ function defaultSeedThreads(): FakeRow[] {
       ID: THR_COLLAB_ID,
       AccountID: ACCT_COLLAB_ID,
       OwnerUserID: USER_ALICE_ID,
-      ProviderThreadID: 'mj-collab-1',
+      ProviderThreadID: 'c011ab00-0000-4000-8000-000000000001',
       Subject: 'Internal MJ Collaboration Note',
       Snippet: 'Native collaboration thread without external OAuth.',
       Status: 'Open',
@@ -393,7 +393,7 @@ function createBindingTestHarness(options: HarnessOptions = {}): BindingTestHarn
     'MJ: Inbox Channel Types': [
       { ID: CH_OUTLOOK_ID, Name: 'Outlook', DisplayName: 'Outlook Mail', DriverClass: 'OutlookGraph', IsActive: true },
       { ID: CH_TEAMS_ID, Name: 'Teams', DisplayName: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
-      { ID: CH_GMAIL_ID, Name: 'Gmail', DisplayName: 'Google Gmail', DriverClass: 'GmailGraph', IsActive: true },
+      { ID: CH_GMAIL_ID, Name: 'Gmail', DisplayName: 'Google Gmail', DriverClass: 'GmailOAuth', IsActive: true },
       { ID: CH_COLLAB_ID, Name: 'MJCollaboration', DisplayName: 'MJ Collaboration', DriverClass: 'MJCollaboration', IsActive: true },
     ],
     'MJ: User Connected Account Types': [
@@ -406,6 +406,9 @@ function createBindingTestHarness(options: HarnessOptions = {}): BindingTestHarn
       { ID: UCA_BOB_M365_ID, UserID: USER_BOB_ID, TypeID: TYPE_M365_ID, Label: 'Bob Work M365', DisplayName: 'Bob Work M365', ExternalEmail: 'bob@example.org', Status: 'Connected' },
     ],
     'MJ: User Connected Account Bindings': options.Bindings ?? [],
+    'MJ: Conversations': [
+      { ID: 'c011ab00-0000-4000-8000-000000000001', UserID: USER_ALICE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Internal MJ Collaboration Note', IsArchived: false },
+    ],
     'MJ: Inbox Accounts': options.Accounts ?? defaultSeedAccounts(),
     'MJ: Inbox Threads': options.Threads ?? defaultSeedThreads(),
     'MJ: Inbox Messages': options.Messages ?? defaultSeedMessages(),
@@ -598,6 +601,7 @@ function createBindingTestHarness(options: HarnessOptions = {}): BindingTestHarn
       const base = entityDefs[name] ?? { ID: `ent-${name}`, Name: name, FirstPrimaryKey: { Name: 'ID' } };
       return {
         ...base,
+        FieldLevelSecurityApplies: false,
         Fields: [],
         GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
         CheckPermissions: (_t: EntityPermissionType) => true,

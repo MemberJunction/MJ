@@ -69,6 +69,7 @@ export type LibraryCategoryFilter =
   | 'documents'
   | 'spreadsheets'
   | 'presentations'
+  | 'diagrams'
   | 'interactive'
   | 'queries'
   | 'files';
@@ -167,6 +168,8 @@ export interface LibraryWorkspaceState {
   ActiveArtifactId: string | null;
   ActiveArtifactName: string | null;
   ActiveVersionNumber: number | null;
+  ActivePageId?: string | null;
+  ActiveElementId?: string | null;
   IsFullCanvasOpen: boolean;
   SearchQuery: string;
   CategoryFilter: LibraryCategoryFilter;

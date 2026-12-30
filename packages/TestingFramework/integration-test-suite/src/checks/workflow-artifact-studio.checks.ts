@@ -1,7 +1,7 @@
 /** IT250 exercises the real Studio tools, interpreter and publication operations with in-memory ICF data. */
 import { CheckActionRunAuthorization } from '@memberjunction/actions-base';
 import { FLOW_AGENT_TYPE_ID, FLOW_WORKFLOW_BASE_TEMPLATE_ID } from '@memberjunction/ai-agent-manager';
-import { WorkflowToolLibrary } from '@memberjunction/ai-agents';
+import { AGENT_MANAGER_METADATA_ID, WorkflowToolLibrary } from '@memberjunction/ai-agents';
 import {
     BaseArtifactToolLibrary, ParseWorkflowDraftContent, ValidateSafeTriggerFilter,
     type AgentSpec, type AgentStep, type ArtifactToolArgs, type WorkflowPreviewOutput,
@@ -14,6 +14,7 @@ import {
 } from '@memberjunction/task-graph';
 import { Assert, AssertDeepEqual, AssertEqual, IntegrationCheckRegistry, type NamedCheck } from '@memberjunction/testing-integration';
 import { CreateWorkflowDraft, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { RunWorkflowDecorativePaletteAndEquivalenceCheck } from './diagram-collaboration';
 
 function icfEditor(): UserInfo {
     return new UserInfo(undefined, {
@@ -30,7 +31,7 @@ function icfDraft(): WorkflowDraftDocument {
 async function checkDraftTools(): Promise<void> {
     const tools = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'WorkflowToolLibrary');
     if (!(tools instanceof WorkflowToolLibrary)) throw new Error('ClassFactory did not resolve WorkflowToolLibrary');
-    const context = { contextUser: icfEditor(), agentName: 'Agent Manager', isEditor: true };
+    const context = { contextUser: icfEditor(), agentName: 'Agent Manager', agentId: AGENT_MANAGER_METADATA_ID, isEditor: true };
     let draft = icfDraft();
     const edit = async (name: string, args: ArtifactToolArgs): Promise<void> => {
         const input = { ...args, ExpectedRevision: draft.Revision };
@@ -277,10 +278,70 @@ async function checkActionAuthorization(): Promise<void> {
     AssertDeepEqual(events, ['authorize', 'authorize', 'lock', 'authorize', 'rollback'], 'Authorization must repeat inside the publish lock');
 }
 
+async function checkUnboundFlowchartImportAndVisualOverlay(): Promise<void> {
+    const tools = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'WorkflowToolLibrary');
+    if (!(tools instanceof WorkflowToolLibrary)) throw new Error('ClassFactory did not resolve WorkflowToolLibrary');
+    const context = { contextUser: icfEditor(), agentName: 'Agent Manager', agentId: AGENT_MANAGER_METADATA_ID, isEditor: true };
+
+    const draft = icfDraft();
+    const mermaid = 'flowchart TD\n  subgraph Intake\n    s1([Receive Dossier]) --> s2{Complete?}\n    s2 -->|Ready| s3[Prepare ICF Briefing]\n  end';
+    const imported = await tools.InvokeTool(
+        'import_flowchart',
+        { ExpectedRevision: draft.Revision, Format: 'mermaid', Source: mermaid },
+        JSON.stringify(draft),
+        context,
+    );
+    Assert(imported.success, imported.errorMessage ?? 'import_flowchart failed');
+    const data = imported.data as {
+        updatedContent: string;
+        UnresolvedBindings: Array<{ TempStepID: string }>;
+        ImportedGroupIDs: string[];
+        PathOperations: Array<{ Path: { Condition?: string } }>;
+    };
+    AssertEqual(data.UnresolvedBindings.length, 3, 'All three imported flowchart nodes must report explicit unresolved bindings');
+    Assert(data.ImportedGroupIDs.length >= 1, 'Subgraph must import as a visual group overlay');
+    Assert(data.PathOperations.every(op => op.Path.Condition === undefined), 'Imported connector labels must never synthesize executable conditions');
+
+    const nextDraft = ParseWorkflowDraftContent(data.updatedContent);
+    Assert(nextDraft !== null, 'import_flowchart must produce a schema-valid workflow draft');
+    AssertDeepEqual(Object.keys(nextDraft!.StepsByID), [], 'import_flowchart must not auto-bind executable steps');
+
+    // Verify no publication or live-execution tool is exposed on WorkflowToolLibrary.
+    const names = tools.GetToolList().map(t => t.name);
+    Assert(!names.includes('publish_workflow') && !names.includes('run_live'), 'WorkflowToolLibrary must not expose live execution or publication');
+}
+
+async function checkDecorativePaletteAndRestrictedReaderGuard(): Promise<void> {
+    // 1. Decorative annotation palette & concise edge pills produce zero execution drift
+    RunWorkflowDecorativePaletteAndEquivalenceCheck();
+
+    // 2. Restricted reader and non-Agent-Manager callers must be refused Workflow visual mutations
+    const tools = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'WorkflowToolLibrary');
+    if (!(tools instanceof WorkflowToolLibrary)) throw new Error('ClassFactory did not resolve WorkflowToolLibrary');
+    const draft = icfDraft();
+    const content = JSON.stringify(draft);
+
+    const readerCtx = { contextUser: icfEditor(), agentName: 'Agent Manager', agentId: AGENT_MANAGER_METADATA_ID, isEditor: false };
+    const nonManagerCtx = { contextUser: icfEditor(), agentName: 'Sage', agentId: '00000000-0000-0000-0000-000000000001', isEditor: true };
+    const groupInput = {
+        ExpectedRevision: draft.Revision,
+        GroupID: 'phase-unauthorized',
+        Group: { Kind: 'group', Label: 'Blocked', Position: { X: 40, Y: 40 }, Size: { Width: 320, Height: 200 } },
+    };
+
+    const readerBlocked = await tools.InvokeTool('upsert_visual_group', groupInput, content, readerCtx);
+    Assert(!readerBlocked.success, 'Restricted reader must be denied Workflow visual group mutation');
+
+    const nonManagerBlocked = await tools.InvokeTool('upsert_visual_group', groupInput, content, nonManagerCtx);
+    Assert(!nonManagerBlocked.success, 'Non-Agent-Manager caller must be denied Workflow visual group mutation');
+}
+
 export const WorkflowArtifactStudioChecks = [
     { Id: 'workflow-artifact-studio.WAS1', Name: 'Agent Manager edits and validates a v1 Workflow artifact', Fn: checkDraftTools },
     { Id: 'workflow-artifact-studio.WAS2', Name: 'Preview isolates adapters and gates unpinned AI steps', Fn: checkPreviewIsolation },
     { Id: 'workflow-artifact-studio.WAS3', Name: 'Trigger grammar, event policy and caller authorization guard publication', Fn: checkPublication },
+    { Id: 'workflow-artifact-studio.WAS4', Name: 'Agent Manager imports flowcharts unbound with visual overlays and no live execution', Fn: checkUnboundFlowchartImportAndVisualOverlay },
+    { Id: 'workflow-artifact-studio.WAS5', Name: 'Workflow decorative palette has zero execution drift and refuses restricted/non-Manager edits', Fn: checkDecorativePaletteAndRestrictedReaderGuard },
 ] satisfies NamedCheck[];
 
 for (const check of WorkflowArtifactStudioChecks) {

@@ -38,7 +38,7 @@ import type {
           <i class="fa-solid fa-file-lines aw-empty__icon" aria-hidden="true"></i>
           <p class="aw-empty__title">No workspace document open</p>
           <p class="aw-empty__hint">
-            {{ AgentName }} can open or build Docs, Spreadsheets, and Slide Decks here for live collaboration.
+            {{ AgentName }} can open or build Docs, Spreadsheets, Slide Decks, Diagrams, and Workflows here for live collaboration.
           </p>
         </div>
       } @else {
@@ -364,6 +364,12 @@ export class RealtimeArtifactWorkspaceSurfaceComponent
 
   public IconForType(record: ArtifactWorkspaceRecord): string {
     const t = record.ArtifactTypeName?.trim().toLowerCase() ?? '';
+    if (t === 'diagram') {
+      return 'fa-solid fa-shapes';
+    }
+    if (t === 'workflow') {
+      return 'fa-solid fa-diagram-project';
+    }
     if (t === 'image production') {
       return 'fa-solid fa-wand-magic-sparkles';
     }
@@ -415,6 +421,9 @@ export class RealtimeArtifactWorkspaceSurfaceComponent
         ...(payload.SlideNumber !== undefined ? { SlideNumber: payload.SlideNumber } : {}),
         ...(payload.SlideID !== undefined ? { SlideID: payload.SlideID } : {}),
         ...(payload.ElementID !== undefined ? { ElementID: payload.ElementID } : {}),
+        ...(payload.PageID !== undefined ? { PageID: payload.PageID } : {}),
+        ...(payload.ElementKind !== undefined ? { ElementKind: payload.ElementKind } : {}),
+        ...(payload.Point !== undefined ? { Point: payload.Point } : {}),
         ...(payload.Heading !== undefined ? { Heading: payload.Heading } : {}),
         ...(payload.BlockID !== undefined ? { BlockID: payload.BlockID } : {}),
         ...(payload.BeatID !== undefined ? { BeatID: payload.BeatID } : {}),

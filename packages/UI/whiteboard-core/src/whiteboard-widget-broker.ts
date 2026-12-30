@@ -1,3 +1,11 @@
+import type { WhiteboardArtifactType } from './whiteboard-artifact.js';
+import { IsWhiteboardArtifactType } from './whiteboard-artifact.js';
+import {
+  WhiteboardNativeWidgetTarget,
+  type WhiteboardNativeWidgetFactory,
+  type WhiteboardNativeWidgetHandler,
+  type WhiteboardNativeWidgetMountContext,
+} from './whiteboard-native-target.js';
 import type { WhiteboardToolJSONValue } from './whiteboard-tools.js';
 import {
   BuildWidgetCommandMessage, WHITEBOARD_WIDGET_AGENT_WINDOW_MS, WHITEBOARD_WIDGET_DEADLINES_MS,
@@ -125,6 +133,8 @@ export class WhiteboardWidgetBroker {
   private readonly readyWaiters = new Map<string, Set<() => void>>();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly agentWindows = new Map<string, AgentWindow>();
+  private readonly nativeFactories = new Map<WhiteboardArtifactType, WhiteboardNativeWidgetFactory>();
+  private readonly nativeTargets = new Map<string, WhiteboardNativeWidgetTarget>();
   private generationSeq = 0;
   private commandSeq = 0;
   private disposed = false;
@@ -174,6 +184,91 @@ export class WhiteboardWidgetBroker {
       return false;
     }
     return agentWindow.Active > 0 || this.now() - agentWindow.EndedAt <= this.agentWindowMs;
+  }
+
+  // ─────────────────────────────────────────────── native leaf registry (§5.7)
+
+  /**
+   * Register a native widget factory keyed by trusted artifact leaf (`'Diagram' | 'Workflow'`).
+   * Rejects any unrecognized leaf key so untrusted kinds cannot bind to the native broker path.
+   */
+  public RegisterNativeWidgetFactory(leaf: WhiteboardArtifactType, factory: WhiteboardNativeWidgetFactory): void {
+    if (!IsWhiteboardArtifactType(leaf)) {
+      throw new Error(`Unsupported native whiteboard widget leaf "${String(leaf)}".`);
+    }
+    this.nativeFactories.set(leaf, factory);
+  }
+
+  /** Remove a previously registered native widget factory for `leaf`. */
+  public UnregisterNativeWidgetFactory(leaf: WhiteboardArtifactType): void {
+    this.nativeFactories.delete(leaf);
+  }
+
+  /** Look up the registered native widget factory for `leaf`, or `null` when unregistered. */
+  public GetNativeWidgetFactory(leaf: WhiteboardArtifactType): WhiteboardNativeWidgetFactory | null {
+    return this.nativeFactories.get(leaf) ?? null;
+  }
+
+  /** True when a native widget factory is registered for trusted leaf `leaf`. */
+  public HasNativeWidgetFactory(leaf: WhiteboardArtifactType): boolean {
+    return this.nativeFactories.has(leaf);
+  }
+
+  /** Trusted leaf types currently registered on this broker (deterministic order). */
+  public ListRegisteredNativeLeaves(): WhiteboardArtifactType[] {
+    return Array.from(this.nativeFactories.keys()).sort();
+  }
+
+  /**
+   * Mount a native artifact widget using its registered trusted-leaf factory, bind a
+   * {@link WhiteboardNativeWidgetTarget} onto this broker, and signal readiness.
+   * Returns `null` when disposed or no factory is registered for `context.Item.ArtifactType`.
+   */
+  public MountNativeWidget(context: WhiteboardNativeWidgetMountContext): WhiteboardNativeWidgetTarget | null {
+    if (this.disposed || !IsWhiteboardArtifactType(context.Item.ArtifactType)) {
+      return null;
+    }
+    const factory = this.nativeFactories.get(context.Item.ArtifactType);
+    if (!factory) {
+      return null;
+    }
+    const handler = factory(context);
+    return this.MountNativeHandler(handler);
+  }
+
+  /**
+   * Mount an already-constructed native widget handler (for example from an Angular slot
+   * component) onto this broker, detaching any prior native target bound to the same item ID.
+   */
+  public MountNativeHandler(handler: WhiteboardNativeWidgetHandler): WhiteboardNativeWidgetTarget | null {
+    if (this.disposed || !IsWhiteboardArtifactType(handler.LeafType)) {
+      return null;
+    }
+    const previous = this.nativeTargets.get(handler.ItemID);
+    if (previous) {
+      previous.Detach();
+      this.nativeTargets.delete(handler.ItemID);
+    }
+    const target = new WhiteboardNativeWidgetTarget(handler, this);
+    this.nativeTargets.set(handler.ItemID, target);
+    this.OnMounted(handler.ItemID, target);
+    target.SignalReady(true);
+    return target;
+  }
+
+  /** Detach and unmount a native widget target bound to `itemId`. */
+  public UnmountNativeWidget(itemId: string): void {
+    const target = this.nativeTargets.get(itemId);
+    if (target) {
+      this.nativeTargets.delete(itemId);
+      target.Detach();
+    }
+    this.OnUnmounted(itemId);
+  }
+
+  /** Retrieve the currently mounted native target for `itemId`, or `null` when absent. */
+  public GetNativeTarget(itemId: string): WhiteboardNativeWidgetTarget | null {
+    return this.nativeTargets.get(itemId) ?? null;
   }
 
   // ─────────────────────────────────────────────── what the board observes
@@ -318,6 +413,11 @@ export class WhiteboardWidgetBroker {
     for (const itemId of Array.from(this.readyWaiters.keys())) {
       this.wakeReadyWaiters(itemId);
     }
+    for (const target of Array.from(this.nativeTargets.values())) {
+      target.Detach();
+    }
+    this.nativeTargets.clear();
+    this.nativeFactories.clear();
     this.entries.clear();
     this.mounted.clear();
     this.queues.clear();

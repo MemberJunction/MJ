@@ -39,6 +39,7 @@ import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/g
 import {
   ArtifactIconService,
   ArtifactViewerPanelComponent,
+  type ArtifactNavigationAnchor,
   type ArtifactVersionSavedEvent,
   type NavigationRequest,
 } from '@memberjunction/ng-artifacts';
@@ -56,9 +57,16 @@ import {
   CreatedLibraryArtifactResult,
   LibraryCreationService,
   LibraryStarterKind,
+  LossyConversionConfirmationError,
   RemoteDriveConflictError,
   SynthesizeArtifactFromSourcesResult,
+  type LibraryConversionDiagnostic,
 } from '../../services/library-creation.service';
+
+/** Viewer navigation anchor forwarded from Library deep links (`?pageId=...&elementId=...`). */
+export type LibraryViewerNavigationAnchor = ArtifactNavigationAnchor & {
+  PageID?: string;
+};
 import { LibraryCreateDialogTab } from './library-create-dialog.component';
 import {
   LibraryBreadcrumbSegment,
@@ -142,6 +150,8 @@ export interface LibraryExternalRouteParams {
   artifactId?: string | null;
   version?: string | number | null;
   canvas?: string | boolean | null;
+  pageId?: string | null;
+  elementId?: string | null;
   q?: string | null;
 }
 
@@ -179,6 +189,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public DriveFolderPrefix = '';
   public ActiveArtifactId: string | null = null;
   public ActiveVersionNumber: number | undefined = undefined;
+  public ActivePageId: string | null = null;
+  public ActiveElementId: string | null = null;
   public IsFullCanvasOpen = false;
   public FullCanvasOriginMode: LibrarySurfaceMode = 'hub';
 
@@ -267,6 +279,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         { text: 'Documents', value: 'documents', icon: 'fa-solid fa-file-lines' },
         { text: 'Spreadsheets', value: 'spreadsheets', icon: 'fa-solid fa-table-cells' },
         { text: 'Presentations', value: 'presentations', icon: 'fa-solid fa-person-chalkboard' },
+        { text: 'Diagrams', value: 'diagrams', icon: 'fa-solid fa-shapes' },
         { text: 'Interactive', value: 'interactive', icon: 'fa-solid fa-bolt' },
         { text: 'Queries', value: 'queries', icon: 'fa-solid fa-database' },
         { text: 'Files & Media', value: 'files', icon: 'fa-solid fa-file' },
@@ -299,7 +312,34 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private allDirectSharedArtIds: string[] = [];
   private cachedWorkspaceRecords: ScopedWorkspaceRecords | null = null;
   private reloadGeneration = 0;
+  private cachedNavigationAnchorKey = '';
+  private cachedNavigationAnchor: LibraryViewerNavigationAnchor | null = null;
   private isDestroyed = false;
+
+  /**
+   * Builds a stable `NavigationAnchor` forwarded to `<mj-artifact-viewer-panel>` whenever
+   * a `pageId` or `elementId` deep-link anchor is active on the currently open artifact.
+   */
+  public get ActiveNavigationAnchor(): LibraryViewerNavigationAnchor | null {
+    if (!this.ActiveArtifactId || (!this.ActivePageId && !this.ActiveElementId)) {
+      this.cachedNavigationAnchorKey = '';
+      this.cachedNavigationAnchor = null;
+      return null;
+    }
+    const key = `${NormalizeUUID(this.ActiveArtifactId)}|${this.ActivePageId ?? ''}|${this.ActiveElementId ?? ''}`;
+    if (key !== this.cachedNavigationAnchorKey) {
+      this.cachedNavigationAnchorKey = key;
+      const anchor: LibraryViewerNavigationAnchor = {};
+      if (this.ActivePageId) {
+        anchor.PageID = this.ActivePageId;
+      }
+      if (this.ActiveElementId) {
+        anchor.ElementID = this.ActiveElementId;
+      }
+      this.cachedNavigationAnchor = anchor;
+    }
+    return this.cachedNavigationAnchor;
+  }
 
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly iconService = inject(ArtifactIconService);
@@ -923,6 +963,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.DriveFolderPrefix = folderPrefix;
     this.SelectedCollectionId = null;
     this.ActiveArtifactId = null;
+    this.ActivePageId = null;
+    this.ActiveElementId = null;
     this.IsFullCanvasOpen = false;
     if (this.SurfaceMode === 'hub') {
       this.HubTab = 'drives';
@@ -948,10 +990,28 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public OpenArtifactStudio(
     artifactId: string,
-    options?: { fullCanvas?: boolean; versionNumber?: number; forceNavigatorSplit?: boolean },
+    options?: {
+      fullCanvas?: boolean;
+      versionNumber?: number;
+      forceNavigatorSplit?: boolean;
+      pageId?: string | null;
+      elementId?: string | null;
+    },
   ): void {
+    const isSameArtifact = UUIDsEqual(this.ActiveArtifactId, artifactId);
     this.ActiveArtifactId = artifactId;
     this.ActiveVersionNumber = options?.versionNumber;
+    if (!isSameArtifact) {
+      this.ActivePageId = options?.pageId?.trim() || null;
+      this.ActiveElementId = options?.elementId?.trim() || null;
+    } else {
+      if (options?.pageId !== undefined) {
+        this.ActivePageId = options.pageId?.trim() || null;
+      }
+      if (options?.elementId !== undefined) {
+        this.ActiveElementId = options.elementId?.trim() || null;
+      }
+    }
     this.offPageActiveItem = null;
 
     const openInFullCanvas = options?.forceNavigatorSplit
@@ -985,6 +1045,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (this.FullCanvasOriginMode === 'hub') {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.ActivePageId = null;
+      this.ActiveElementId = null;
       this.offPageActiveItem = null;
     }
     this.SurfaceMode = this.FullCanvasOriginMode;
@@ -1009,6 +1071,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public CloseSplitStudio(): void {
     this.ActiveArtifactId = null;
     this.ActiveVersionNumber = undefined;
+    this.ActivePageId = null;
+    this.ActiveElementId = null;
     this.IsFullCanvasOpen = false;
     this.SurfaceMode = 'hub';
     this.saveSettingSafe(SETTING_SURFACE_MODE, 'hub');
@@ -1053,13 +1117,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.FilterPanelValues = values;
     const rawCat = values['category'];
     const rawOwn = values['ownership'];
+    const allowedCategories = new Set(
+      (this.FilterFields.find((f) => f.key === 'category')?.chipOptions ?? []).map((opt) => String(opt.value)),
+    );
+    const allowedOwnerships = new Set(
+      (this.FilterFields.find((f) => f.key === 'ownership')?.chipOptions ?? []).map((opt) => String(opt.value)),
+    );
     const cat: LibraryCategoryFilter =
-      typeof rawCat === 'string' &&
-      ['all', 'documents', 'spreadsheets', 'presentations', 'interactive', 'queries', 'files'].includes(rawCat)
+      typeof rawCat === 'string' && allowedCategories.has(rawCat)
         ? (rawCat as LibraryCategoryFilter)
         : 'all';
     const own: LibraryOwnershipFilter =
-      typeof rawOwn === 'string' && ['all', 'owned', 'shared', 'starred'].includes(rawOwn)
+      typeof rawOwn === 'string' && allowedOwnerships.has(rawOwn)
         ? (rawOwn as LibraryOwnershipFilter)
         : 'all';
     this.CategoryFilter = cat;
@@ -1091,7 +1160,21 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   // ===========================================================================
 
   public OpenCreateBlankDialog(kind: LibraryStarterKind = 'document'): void {
+    if (kind === 'video_production' || kind === 'audio_production' || kind === 'image_production') {
+      this.OpenCreateMediaDialog(kind);
+      return;
+    }
     this.CreateDialogTab = 'blank';
+    this.CreateDialogStarter = kind;
+    this.DefaultSynthesisArtifactIds = [];
+    this.IsCreateDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public OpenCreateMediaDialog(
+    kind: 'video_production' | 'audio_production' | 'image_production' = 'video_production',
+  ): void {
+    this.CreateDialogTab = 'media';
     this.CreateDialogStarter = kind;
     this.DefaultSynthesisArtifactIds = [];
     this.IsCreateDialogOpen = true;
@@ -1541,10 +1624,15 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             Provider: provider,
             StorageClientOverride: storageOverride,
           });
+          const pushLosses = pushed.Losses ?? [];
+          const pushWarnings = pushed.Warnings ?? [];
+          const pushNote = this.formatConversionDiagnosticSummary(pushWarnings, pushLosses);
           this.notifications.CreateSimpleNotification(
-            `Pushed v${pushed.VersionNumber} to Connected Drive (${pushed.ObjectPath})`,
-            'success',
-            3500,
+            pushNote
+              ? `Pushed v${pushed.VersionNumber} to Connected Drive (${pushed.ObjectPath}) — ${pushNote}`
+              : `Pushed v${pushed.VersionNumber} to Connected Drive (${pushed.ObjectPath})`,
+            pushLosses.length > 0 ? 'warning' : 'success',
+            pushLosses.length > 0 ? 5500 : 3500,
           );
           this.RefreshViewerSubject.next({
             artifactId: pushed.ArtifactID,
@@ -1568,10 +1656,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
                 Provider: provider,
                 StorageClientOverride: storageOverride,
               });
+              const forcedNote = this.formatConversionDiagnosticSummary(forced.Warnings, forced.Losses);
               this.notifications.CreateSimpleNotification(
-                `Overwrote remote Connected Drive copy (${forced.ObjectPath})`,
-                'success',
-                3500,
+                forcedNote
+                  ? `Overwrote remote Connected Drive copy (${forced.ObjectPath}) — ${forcedNote}`
+                  : `Overwrote remote Connected Drive copy (${forced.ObjectPath})`,
+                (forced.Losses?.length ?? 0) > 0 ? 'warning' : 'success',
+                (forced.Losses?.length ?? 0) > 0 ? 5500 : 3500,
               );
               this.RefreshViewerSubject.next({
                 artifactId: forced.ArtifactID,
@@ -1585,18 +1676,50 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         return;
       }
 
-      const pulled = await this.creationService.PullLatestFromConnectedDriveAsNewVersion({
-        ArtifactID: event.artifactId,
-        VersionID: event.versionId ?? null,
-        CurrentUser: user,
-        Provider: provider,
-        StorageClientOverride: storageOverride,
-      });
+      let pulled;
+      try {
+        pulled = await this.creationService.PullLatestFromConnectedDriveAsNewVersion({
+          ArtifactID: event.artifactId,
+          VersionID: event.versionId ?? null,
+          CurrentUser: user,
+          Provider: provider,
+          StorageClientOverride: storageOverride,
+        });
+      } catch (err) {
+        if (err instanceof LossyConversionConfirmationError) {
+          const lossList = err.Losses.slice(0, 3)
+            .map((l) => `• ${l.Message}`)
+            .join('\n');
+          const confirmed = await this.confirmService.Confirm({
+            title: 'Lossy Diagram Conversion',
+            message: `${err.message}${lossList ? `\n\n${lossList}` : ''}`,
+            confirmText: 'Replace with Conversion',
+            cancelText: 'Cancel',
+            type: 'warning',
+          });
+          if (!confirmed) {
+            return;
+          }
+          pulled = await this.creationService.PullLatestFromConnectedDriveAsNewVersion({
+            ArtifactID: event.artifactId,
+            VersionID: event.versionId ?? null,
+            AcceptLosses: true,
+            CurrentUser: user,
+            Provider: provider,
+            StorageClientOverride: storageOverride,
+          });
+        } else {
+          throw err;
+        }
+      }
       this.ActiveVersionNumber = pulled.NewVersionNumber;
+      const pullNote = this.formatConversionDiagnosticSummary(pulled.Warnings, pulled.Losses);
       this.notifications.CreateSimpleNotification(
-        `Pulled Connected Drive update as v${pulled.NewVersionNumber} (comparing v${pulled.PreviousVersionNumber} vs v${pulled.NewVersionNumber})`,
-        'success',
-        4000,
+        pullNote
+          ? `Pulled Connected Drive update as v${pulled.NewVersionNumber} — ${pullNote}`
+          : `Pulled Connected Drive update as v${pulled.NewVersionNumber} (comparing v${pulled.PreviousVersionNumber} vs v${pulled.NewVersionNumber})`,
+        (pulled.Losses?.length ?? 0) > 0 ? 'warning' : 'success',
+        (pulled.Losses?.length ?? 0) > 0 ? 5500 : 4000,
       );
       await this.ReloadWorkspaceData();
       this.RefreshViewerSubject.next({
@@ -1617,6 +1740,20 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.IsDriveSyncing = false;
       this.cdr.detectChanges();
     }
+  }
+
+  private formatConversionDiagnosticSummary(
+    warnings?: readonly LibraryConversionDiagnostic[],
+    losses?: readonly LibraryConversionDiagnostic[],
+  ): string {
+    const lossCount = losses?.length ?? 0;
+    const warnCount = warnings?.length ?? 0;
+    if (lossCount === 0 && warnCount === 0) return '';
+    const parts: string[] = [];
+    if (lossCount > 0) parts.push(`${lossCount} loss(es)`);
+    if (warnCount > 0) parts.push(`${warnCount} warning(s)`);
+    const sample = (losses?.[0] ?? warnings?.[0])?.Message;
+    return sample ? `${parts.join(', ')}: ${sample}` : parts.join(', ');
   }
 
   public OnViewerNavigateToLink(event: {
@@ -2943,6 +3080,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (driverClass === 'SlideDeckArtifactViewerPlugin' || lowerName.includes('presentation')) {
       return { Category: 'presentations', Badge: 'MJ Slides' };
     }
+    if (driverClass === 'DiagramArtifactViewerPlugin' || lowerName === 'diagram') {
+      return { Category: 'diagrams', Badge: 'MJ Diagram' };
+    }
+    if (driverClass === 'WorkflowArtifactViewerPlugin' || lowerName === 'workflow') {
+      return { Category: 'diagrams', Badge: 'Workflow' };
+    }
     if (
       driverClass === 'ComponentArtifactViewerPlugin' ||
       driverClass === 'WhiteboardArtifactViewerPlugin' ||
@@ -3069,6 +3212,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         parsedVer !== undefined && Number.isFinite(parsedVer) && parsedVer > 0
           ? Math.floor(parsedVer)
           : undefined;
+      this.ActivePageId = params.pageId?.trim() || null;
+      this.ActiveElementId = params.elementId?.trim() || null;
       this.IsFullCanvasOpen =
         params.canvas === '1' || params.canvas === 'true' || params.canvas === true || this.SurfaceMode === 'hub';
       if (!this.AllItems.some((i) => UUIDsEqual(i.Id, params.artifactId!))) {
@@ -3077,6 +3222,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     } else {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.ActivePageId = null;
+      this.ActiveElementId = null;
       this.offPageActiveItem = null;
       this.IsFullCanvasOpen = false;
       const explicitHub = params.mode === 'hub';
@@ -3714,6 +3861,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       ActiveArtifactId: this.ActiveArtifactId,
       ActiveArtifactName: activeItem?.Name ?? null,
       ActiveVersionNumber: this.ActiveVersionNumber ?? activeItem?.LatestVersionNumber ?? null,
+      ActivePageId: this.ActiveArtifactId ? this.ActivePageId : null,
+      ActiveElementId: this.ActiveArtifactId ? this.ActiveElementId : null,
       IsFullCanvasOpen: this.IsFullCanvasOpen,
       SearchQuery: this.SearchQuery,
       CategoryFilter: this.CategoryFilter,

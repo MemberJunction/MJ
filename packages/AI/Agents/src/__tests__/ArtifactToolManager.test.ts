@@ -59,8 +59,9 @@ function makeArtifact(name: string, typeName: string, content: string): InputArt
 class TestParentLib extends BaseArtifactToolLibrary {
     GetToolList(): ArtifactToolDefinition[] {
         return [
-            { name: 'parent_only_tool', description: 'parent-only tool', inputSchema: { type: 'object', properties: {} } },
-            { name: 'shared_tool', description: 'from parent', inputSchema: { type: 'object', properties: {} } },
+            { name: 'get_tables', description: 'parent-only tool', inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' },
+            { name: 'filter', description: 'from parent', inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' },
+            { name: 'unlisted_parent_tool', description: 'blocked by opt-in policy', inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' },
         ];
     }
     async InvokeTool(): Promise<ArtifactToolResult> {
@@ -72,8 +73,8 @@ class TestParentLib extends BaseArtifactToolLibrary {
 class TestChildLib extends BaseArtifactToolLibrary {
     GetToolList(): ArtifactToolDefinition[] {
         return [
-            { name: 'child_only_tool', description: 'child-only tool', inputSchema: { type: 'object', properties: {} } },
-            { name: 'shared_tool', description: 'from child', inputSchema: { type: 'object', properties: {} } },
+            { name: 'child_only_tool', description: 'child-only tool', inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' },
+            { name: 'filter', description: 'from child', inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' },
         ];
     }
     async InvokeTool(): Promise<ArtifactToolResult> {
@@ -349,16 +350,16 @@ describe('ArtifactToolManager', () => {
         });
     });
 
-    describe('Parent-chain tool library inheritance', () => {
-        // Simulated ArtifactType records for a "Data Snapshot" child of "Data"
-        const dataTypeId = '11111111-1111-1111-1111-111111111111';
-        const snapshotTypeId = '22222222-2222-2222-2222-222222222222';
+    describe('Parent-chain tool library inheritance (opt-in policy §4.3)', () => {
+        const snapshotTypeId = '11111111-1111-1111-1111-111111111111';
+        const searchResultSetTypeId = '22222222-2222-2222-2222-222222222222';
+        const customChildTypeId = '33333333-3333-3333-3333-333333333333';
 
         beforeEach(() => {
-            // Pre-populate the engine with a two-level artifact type chain
             setEngineArtifactTypes([
-                { ID: dataTypeId, Name: 'Data', ParentID: null, ToolLibraryClass: 'TestParentLib' },
-                { ID: snapshotTypeId, Name: 'Data Snapshot', ParentID: dataTypeId, ToolLibraryClass: 'TestChildLib' },
+                { ID: snapshotTypeId, Name: 'Data Snapshot', ParentID: null, ToolLibraryClass: 'TestParentLib' },
+                { ID: searchResultSetTypeId, Name: 'Search Result Set', ParentID: snapshotTypeId, ToolLibraryClass: 'TestChildLib' },
+                { ID: customChildTypeId, Name: 'Unconfigured Child', ParentID: snapshotTypeId, ToolLibraryClass: 'TestChildLib' },
             ]);
         });
 
@@ -366,34 +367,52 @@ describe('ArtifactToolManager', () => {
             setEngineArtifactTypes([]);
         });
 
-        it('merges tools from child and parent libraries, child wins on name collision', async () => {
-            manager.Initialize([makeArtifact('Snapshot', 'Data Snapshot', '{}')]);
+        it('merges explicitly opted-in parent tools only, child wins on name collision, and blocks unlisted parent tools', async () => {
+            manager.Initialize([makeArtifact('Results', 'Search Result Set', '{}')]);
             const docs = manager.GetToolDocumentation();
             // child-only tool
             expect(docs).toContain('child_only_tool');
-            // parent-only tool inherited
-            expect(docs).toContain('parent_only_tool');
+            // opted-in parent tool inherited
+            expect(docs).toContain('get_tables');
+            // unlisted parent tool excluded by opt-in policy
+            expect(docs).not.toContain('unlisted_parent_tool');
             // overridden tool uses child's description
             expect(docs).toContain('from child');
             expect(docs).not.toContain('from parent');
         });
 
         it('dispatches overridden tool to child library', async () => {
-            manager.Initialize([makeArtifact('Snapshot', 'Data Snapshot', '{}')]);
+            manager.Initialize([makeArtifact('Results', 'Search Result Set', '{}')]);
             const stored = await manager.ExecuteSingleToolCall({
-                artifactId: 'A', tool: 'shared_tool', input: {},
+                artifactId: 'A', tool: 'filter', input: {},
             });
             expect(stored.result.success).toBe(true);
-            // Child library tags results with 'child'
             expect((stored.result.data as { handledBy?: string }).handledBy).toBe('child');
         });
 
-        it('dispatches inherited tool to parent library', async () => {
-            manager.Initialize([makeArtifact('Snapshot', 'Data Snapshot', '{}')]);
-            const stored = await manager.ExecuteSingleToolCall({
-                artifactId: 'A', tool: 'parent_only_tool', input: {},
+        it('dispatches opted-in inherited tool to parent library and denies unlisted parent tools', async () => {
+            manager.Initialize([makeArtifact('Results', 'Search Result Set', '{}')]);
+            const allowed = await manager.ExecuteSingleToolCall({
+                artifactId: 'A', tool: 'get_tables', input: {},
             });
-            expect((stored.result.data as { handledBy?: string }).handledBy).toBe('parent');
+            expect(allowed.result.success).toBe(true);
+            expect((allowed.result.data as { handledBy?: string }).handledBy).toBe('parent');
+
+            const blocked = await manager.ExecuteSingleToolCall({
+                artifactId: 'A', tool: 'unlisted_parent_tool', input: {},
+            });
+            expect(blocked.result.success).toBe(false);
+        });
+
+        it('inherits zero parent tools when child type has no opt-in policy', async () => {
+            manager.Initialize([makeArtifact('Custom', 'Unconfigured Child', '{}')]);
+            const docs = manager.GetToolDocumentation();
+            expect(docs).toContain('child_only_tool');
+            expect(docs).not.toContain('get_tables');
+            const blocked = await manager.ExecuteSingleToolCall({
+                artifactId: 'A', tool: 'get_tables', input: {},
+            });
+            expect(blocked.result.success).toBe(false);
         });
     });
 

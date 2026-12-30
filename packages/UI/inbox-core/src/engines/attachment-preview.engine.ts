@@ -11,6 +11,8 @@ import { StripDisallowedHtmlLinear } from './message-format.engine.js';
 /** High-level safe preview renderer category for an attachment. */
 export type InboxAttachmentPreviewKind =
   | 'image'
+  | 'video'
+  | 'audio'
   | 'pdf'
   | 'spreadsheet'
   | 'html'
@@ -28,11 +30,11 @@ export const SANDBOXED_HTML_PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;";
 
 /** Semantic badge tone key for file-type badges in attachment cards. */
-export type InboxAttachmentBadgeTone = 'pdf' | 'doc' | 'xls' | 'ppt' | 'img' | 'file';
+export type InboxAttachmentBadgeTone = 'pdf' | 'doc' | 'xls' | 'ppt' | 'img' | 'vid' | 'aud' | 'file';
 
 /** Compact file-type badge label & semantic tone displayed on Inbox attachment cards. */
 export interface InboxAttachmentFileBadge {
-  Label: 'PDF' | 'DOC' | 'XLS' | 'PPT' | 'IMG' | 'FILE';
+  Label: 'PDF' | 'DOC' | 'XLS' | 'PPT' | 'IMG' | 'VID' | 'AUD' | 'FILE';
   Tone: InboxAttachmentBadgeTone;
 }
 
@@ -81,15 +83,78 @@ const ZIP_LOC_SIGNATURE = 0x04034b50; // standard PKWARE ZIP local file header m
 /** Maximum trailing search window for ZIP EOCD record (22-byte header + 64 KiB max comment). */
 const ZIP_MAX_EOCD_SEARCH_BYTES = 65_557; // PKWARE APPNOTE maximum EOCD comment length (65535) + 22 bytes
 
-const SAFE_IMAGE_MIME_SET = new Set<string>([
+/** Safe client RAM ceiling (25 MiB) for inline playable video blobs before falling back to Preview Pane/download. */
+export const DEFAULT_MAX_INLINE_VIDEO_BYTES = 25 * 1024 * 1024; // prevents multi-hundred-MB videos from exhausting browser memory
+
+/** Safe client threshold (8 MiB) below which visible inline video tiles auto-hydrate metadata on intersection. */
+export const DEFAULT_AUTO_HYDRATE_VIDEO_BYTES = 8 * 1024 * 1024; // avoids eager bandwidth spikes for large videos while hydrating compact clips automatically
+
+/** Safe client RAM ceiling (15 MiB) for inline playable audio blobs. */
+export const DEFAULT_MAX_INLINE_AUDIO_BYTES = 15 * 1024 * 1024; // covers standard voice notes & recordings while keeping memory bounded
+
+/** Safe client ceiling (4 MiB) when falling back to full attachment fetch for raster image thumbnails. */
+export const DEFAULT_MAX_CLIENT_IMAGE_THUMBNAIL_BYTES = 4 * 1024 * 1024; // covers Retina screenshots & mobile photos while bounding memory
+
+/** Supported discrete playback speed multipliers for inline audio players. */
+export const DEFAULT_MEDIA_PLAYBACK_RATES: ReadonlyArray<number> = Object.freeze([1, 1.5, 2]);
+
+const SAFE_RASTER_IMAGE_MIME_SET = new Set<string>([
   'image/png',
   'image/jpeg',
   'image/gif',
   'image/webp',
-  'image/svg+xml',
   'image/bmp',
   'image/avif',
 ]);
+
+const SAFE_IMAGE_MIME_SET = new Set<string>([
+  ...SAFE_RASTER_IMAGE_MIME_SET,
+  'image/svg+xml',
+]);
+
+const SAFE_VIDEO_MIME_SET = new Set<string>([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/ogg',
+  'video/x-m4v',
+]);
+
+const VIDEO_EXT_TO_MIME: Readonly<Record<string, string>> = {
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  m4v: 'video/x-m4v',
+  ogv: 'video/ogg',
+};
+
+const SAFE_AUDIO_MIME_SET = new Set<string>([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/ogg',
+  'audio/opus',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+  'audio/webm',
+  'audio/flac',
+  'audio/x-flac',
+  'audio/aac',
+]);
+
+const AUDIO_EXT_TO_MIME: Readonly<Record<string, string>> = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
+  opus: 'audio/ogg',
+  weba: 'audio/webm',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+};
 
 const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
   png: 'image/png',
@@ -181,8 +246,18 @@ const EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   htm: 'text/html',
   zip: 'application/zip',
   mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  m4v: 'video/x-m4v',
+  ogv: 'video/ogg',
   mp3: 'audio/mpeg',
   wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
+  opus: 'audio/ogg',
+  weba: 'audio/webm',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
   eml: 'message/rfc822',
   msg: 'application/vnd.ms-outlook',
 };
@@ -311,8 +386,23 @@ export function ResolveAttachmentFileTypeBadge(
   ) {
     return { Label: 'PPT', Tone: 'ppt' };
   }
-  if (SAFE_IMAGE_MIME_SET.has(mime) || ext in IMAGE_EXT_TO_MIME) {
+  if (SAFE_IMAGE_MIME_SET.has(mime)) {
     return { Label: 'IMG', Tone: 'img' };
+  }
+  if (SAFE_AUDIO_MIME_SET.has(mime)) {
+    return { Label: 'AUD', Tone: 'aud' };
+  }
+  if (SAFE_VIDEO_MIME_SET.has(mime)) {
+    return { Label: 'VID', Tone: 'vid' };
+  }
+  if (ext in IMAGE_EXT_TO_MIME) {
+    return { Label: 'IMG', Tone: 'img' };
+  }
+  if (ext in AUDIO_EXT_TO_MIME) {
+    return { Label: 'AUD', Tone: 'aud' };
+  }
+  if (ext in VIDEO_EXT_TO_MIME) {
+    return { Label: 'VID', Tone: 'vid' };
   }
   return { Label: 'FILE', Tone: 'file' };
 }
@@ -350,10 +440,45 @@ export function ClassifyAttachmentForPreview(
   const ext = ExtractFileExtension(fileName);
   const rawMime = NormalizeAttachmentContentType(contentType);
 
-  if (SAFE_IMAGE_MIME_SET.has(rawMime) || ext in IMAGE_EXT_TO_MIME) {
-    const resolvedMime = SAFE_IMAGE_MIME_SET.has(rawMime)
-      ? rawMime
-      : (IMAGE_EXT_TO_MIME[ext] ?? 'image/png');
+  // Explicit recognized MIME types take precedence over extension inference (e.g. audio/webm .webm, audio/mp4 .mp4).
+  if (SAFE_IMAGE_MIME_SET.has(rawMime)) {
+    return {
+      Kind: 'image',
+      NormalizedContentType: rawMime,
+      FileExtension: ext,
+      IconClass: 'fa-regular fa-file-image',
+      KindLabel: rawMime === 'image/svg+xml' ? 'SVG Image' : 'Image',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
+  if (SAFE_AUDIO_MIME_SET.has(rawMime)) {
+    return {
+      Kind: 'audio',
+      NormalizedContentType: normalizeAudioPlaybackMime(rawMime),
+      FileExtension: ext || 'mp3',
+      IconClass: 'fa-regular fa-file-audio',
+      KindLabel: 'Audio',
+      CanPrint: false,
+      IsJson: false,
+    };
+  }
+
+  if (SAFE_VIDEO_MIME_SET.has(rawMime)) {
+    return {
+      Kind: 'video',
+      NormalizedContentType: rawMime,
+      FileExtension: ext || 'mp4',
+      IconClass: 'fa-regular fa-file-video',
+      KindLabel: 'Video',
+      CanPrint: false,
+      IsJson: false,
+    };
+  }
+
+  if (ext in IMAGE_EXT_TO_MIME) {
+    const resolvedMime = IMAGE_EXT_TO_MIME[ext] ?? 'image/png';
     return {
       Kind: 'image',
       NormalizedContentType: resolvedMime,
@@ -361,6 +486,30 @@ export function ClassifyAttachmentForPreview(
       IconClass: 'fa-regular fa-file-image',
       KindLabel: resolvedMime === 'image/svg+xml' ? 'SVG Image' : 'Image',
       CanPrint: true,
+      IsJson: false,
+    };
+  }
+
+  if (ext in AUDIO_EXT_TO_MIME) {
+    return {
+      Kind: 'audio',
+      NormalizedContentType: normalizeAudioPlaybackMime(AUDIO_EXT_TO_MIME[ext] ?? 'audio/mpeg'),
+      FileExtension: ext || 'mp3',
+      IconClass: 'fa-regular fa-file-audio',
+      KindLabel: 'Audio',
+      CanPrint: false,
+      IsJson: false,
+    };
+  }
+
+  if (ext in VIDEO_EXT_TO_MIME) {
+    return {
+      Kind: 'video',
+      NormalizedContentType: VIDEO_EXT_TO_MIME[ext] ?? 'video/mp4',
+      FileExtension: ext || 'mp4',
+      IconClass: 'fa-regular fa-file-video',
+      KindLabel: 'Video',
+      CanPrint: false,
       IsJson: false,
     };
   }
@@ -996,4 +1145,168 @@ export function CanPreviewInboxDocument(fileName: string, contentType?: string |
     (Kind === 'image' && NormalizedContentType !== 'image/svg+xml') ||
     (Kind === 'text' && (NormalizedContentType.startsWith('text/') || NormalizedContentType === 'application/json' ||
       NormalizedContentType.endsWith('+json')));
+}
+
+
+function normalizeAudioPlaybackMime(mime: string): string {
+  switch (mime) {
+    case 'audio/mp3':
+      return 'audio/mpeg';
+    case 'audio/x-wav':
+    case 'audio/wave':
+      return 'audio/wav';
+    case 'audio/x-m4a':
+    case 'audio/m4a':
+      return 'audio/mp4';
+    case 'audio/x-flac':
+      return 'audio/flac';
+    default:
+      return mime;
+  }
+}
+
+/** True ONLY for safe raster image MIME types permitted in thumbnails (explicitly excludes image/svg+xml). */
+export function IsSafeRasterImageMime(contentType?: string | null): boolean {
+  const normalized = NormalizeAttachmentContentType(contentType);
+  return SAFE_RASTER_IMAGE_MIME_SET.has(normalized);
+}
+
+/** True ONLY for explicitly allowlisted browser-playable video MIME types. */
+export function IsSafeVideoMime(contentType?: string | null): boolean {
+  const normalized = NormalizeAttachmentContentType(contentType);
+  return SAFE_VIDEO_MIME_SET.has(normalized);
+}
+
+/** True ONLY for explicitly allowlisted browser-playable audio MIME types. */
+export function IsSafeAudioMime(contentType?: string | null): boolean {
+  const normalized = NormalizeAttachmentContentType(contentType);
+  return SAFE_AUDIO_MIME_SET.has(normalized);
+}
+
+/**
+ * Inspect leading magic bytes of a decoded buffer to verify it is genuinely a safe raster image
+ * (PNG, JPEG, GIF, WebP, BMP, or AVIF). Returns the canonical raster MIME type or `null` when
+ * bytes do not match a known raster header (blocks SVG/HTML payloads spoofing `image/png`).
+ */
+export function SniffSafeRasterImageMime(bytes: Uint8Array): string | null {
+  if (!bytes || bytes.byteLength < 4) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // GIF87a / GIF89a
+  if (
+    bytes.byteLength >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  // BMP: BM
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d && bytes.byteLength >= 14) {
+    return 'image/bmp';
+  }
+  // AVIF: ....ftypavif / ....ftypavis
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70 &&
+    bytes[8] === 0x61 &&
+    bytes[9] === 0x76 &&
+    bytes[10] === 0x69 &&
+    (bytes[11] === 0x66 || bytes[11] === 0x73)
+  ) {
+    return 'image/avif';
+  }
+  return null;
+}
+
+/** Minimal attachment metadata accepted by {@link IsAttachmentThumbnailEligible}. */
+export interface InboxThumbnailEligibilityInput {
+  FileName: string;
+  ContentType?: string | null;
+  ContentBase64?: string | null;
+  AttachmentKind?: string | null;
+  ExternalUrl?: string | null;
+}
+
+/**
+ * Determine whether an attachment should lazily fetch a visual thumbnail preview from the host.
+ * Covers Teams `HostedImage`, cloud `Reference` attachments with validated `https://` URLs,
+ * and all raster `image/*` attachments (inferred from ContentType OR filename extension).
+ * Explicitly returns `false` for inline-base64 attachments (already hydrated) and `image/svg+xml`
+ * (SVGs are rendered exclusively inside sandboxed `<img src="data:image/svg+xml;base64,...">` on click/inline).
+ */
+export function IsAttachmentThumbnailEligible(att: InboxThumbnailEligibilityInput): boolean {
+  if (att.ContentBase64) {
+    return false;
+  }
+  if (att.AttachmentKind === 'Reference' && Boolean(ValidateSafeHttpsUrl(att.ExternalUrl))) {
+    return true;
+  }
+  if (att.AttachmentKind === 'HostedImage') {
+    return true;
+  }
+  const inferred = InferAttachmentMimeType(att.FileName, att.ContentType);
+  return IsSafeRasterImageMime(inferred);
+}
+
+/** Format media duration in seconds into a compact `m:ss` or `h:mm:ss` display label. */
+export function FormatMediaDuration(seconds: number | null | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+    return '--:--';
+  }
+  const totalSeconds = Math.floor(seconds);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  const paddedSecs = secs < 10 ? `0${secs}` : String(secs);
+  if (hours > 0) {
+    const paddedMins = minutes < 10 ? `0${minutes}` : String(minutes);
+    return `${hours}:${paddedMins}:${paddedSecs}`;
+  }
+  return `${minutes}:${paddedSecs}`;
+}
+
+/** Cycle inline audio/video playback speed across `1x -> 1.5x -> 2x -> 1x`. */
+export function NextMediaPlaybackRate(current: number): number {
+  const idx = DEFAULT_MEDIA_PLAYBACK_RATES.findIndex((r) => Math.abs(r - current) < 0.01);
+  if (idx === -1) {
+    return DEFAULT_MEDIA_PLAYBACK_RATES[0]!;
+  }
+  return DEFAULT_MEDIA_PLAYBACK_RATES[(idx + 1) % DEFAULT_MEDIA_PLAYBACK_RATES.length]!;
 }

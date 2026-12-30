@@ -2837,7 +2837,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: oversizedArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: oversizedArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -2883,7 +2883,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: xlsxArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: xlsxArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -2950,7 +2950,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: raceArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: raceArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -3266,7 +3266,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                 const isSync = params.ExtraFilter?.includes(syncArtId);
                 return {
                     Success: true,
-                    Results: [{ ID: isSync ? syncArtId : cfgArtId, UserID: ownerUser.ID }],
+                    Results: [{ ID: isSync ? syncArtId : cfgArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }],
                     RowCount: 1,
                     TotalRowCount: 1,
                     ExecutionTime: 1,

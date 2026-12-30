@@ -6,6 +6,7 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
+    ArtifactMetadataEngine,
     CreateGuestShareLinkOperation,
     type CreateGuestShareLinkInput,
     type CreateGuestShareLinkOutput,
@@ -474,6 +475,12 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                     </div>
 
                     @if (CanModifyPermissions) {
+                        @if (IsGuestShareDisabled) {
+                            <div class="owner-only-notice" data-testid="guest-share-disabled-notice">
+                                <i class="fa-solid fa-shield-halved"></i>
+                                <span>External guest links are disabled for Diagrams and Workflows. Share internally with MemberJunction users above.</span>
+                            </div>
+                        } @else {
                         <!-- External Guest Share Links Section (NW-1) -->
                         <div class="guest-links-section">
                             <h3 class="section-title">
@@ -608,6 +615,7 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                             }
                             }
                         </div>
+                        }
                     }
                 </div>
 
@@ -869,6 +877,23 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         }
     }
 
+    /** Diagrams and Workflows are internal-share only; external guest links are closed (§2.2, §5.1). */
+    public get IsGuestShareDisabled(): boolean {
+        if (!this.Artifact) return false;
+        const types = ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
+        const matchedType = this.Artifact.TypeID
+            ? types.find((t) => UUIDsEqual(t.ID, this.Artifact!.TypeID))
+            : undefined;
+        const typeName = (matchedType?.Name ?? this.Artifact.Type ?? '').trim().toLowerCase();
+        const driverClass = (matchedType?.DriverClass ?? '').trim();
+        return (
+            typeName === 'diagram' ||
+            typeName === 'workflow' ||
+            driverClass === 'DiagramArtifactViewerPlugin' ||
+            driverClass === 'WorkflowArtifactViewerPlugin'
+        );
+    }
+
     ngOnDestroy(): void {
         this.isDestroyed = true;
         this.modalLoadToken++;
@@ -1071,7 +1096,7 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
             return;
         }
-        if (this.CanModifyPermissions && !this.isVideoProductionArtifact(artifact)) {
+        if (this.CanModifyPermissions && !this.IsGuestShareDisabled && !this.isVideoProductionArtifact(artifact)) {
             await this.LoadGuestShareLinks(token, contextScope, provider);
         } else {
             this.GuestLinks = [];
@@ -1823,6 +1848,13 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
     public async CreateGuestShareLink(): Promise<void> {
         const artifact = this.Artifact;
         if (this.isDestroyed || !artifact || this.IsCreatingGuestLink || this.IsShareMutationDisabled || this.IsVideoProductionArtifact || !this.IsOpen) {
+            return;
+        }
+        if (this.IsGuestShareDisabled) {
+            const msg = 'External guest links are disabled for Diagrams and Workflows.';
+            this.GuestLinksError = msg;
+            MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+            this.cdr.detectChanges();
             return;
         }
         const token = this.modalLoadToken;

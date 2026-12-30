@@ -119,10 +119,18 @@ describe('ArtifactCollaborationServer — Server-Owned Yjs Agent Presence, Live 
     let wsPort: number;
     let versions: Array<{ ID: string; ArtifactID: string; VersionNumber: number; Content: string }>;
     let workingStates: Array<{ ID: string; ArtifactID: string; YjsState: Uint8Array; __mj_UpdatedAt?: Date }>;
+    let mockArtifactType = 'Markdown';
     let resolvePermissionsSpy: ReturnType<typeof vi.spyOn>;
 
     function createMockProvider(): IMetadataProvider & IRunViewProvider {
         const runViewFn = async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: artifactId, Type: mockArtifactType, UserID: editorUser.ID }],
+                    TotalRowCount: 1,
+                };
+            }
             if (params.EntityName === 'MJ: Artifact Working States') {
                 const matching = workingStates.filter((w) => UUIDsEqual(w.ArtifactID, artifactId));
                 return {
@@ -148,6 +156,7 @@ describe('ArtifactCollaborationServer — Server-Owned Yjs Agent Presence, Live 
 
     beforeEach(async () => {
         workingStates = [];
+        mockArtifactType = 'Markdown';
         versions = [
             {
                 ID: 'ver-1',
@@ -618,6 +627,7 @@ describe('ArtifactCollaborationServer — Server-Owned Yjs Agent Presence, Live 
     });
 
     it('[C-P0-3] deletes PreferredObjectsPaneHeightPx from Y.Map workbookMeta when cleared to undefined', async () => {
+        mockArtifactType = 'Excel Spreadsheet';
         const engine = SpreadsheetEngine.Instance;
         const wb1 = engine.CreateEmptyWorkbook('PaneHeightBook', ['Sheet1'], 4, 3);
         wb1.PreferredObjectsPaneHeightPx = 320;

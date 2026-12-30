@@ -108,6 +108,8 @@ describe('Wave 2B Governed Artifact Runtime Verification', () => {
                     name: 'slow_inspect',
                     description: 'inspect',
                     inputSchema: { type: 'object', properties: {} },
+                    Mutates: false,
+                    Permission: 'read' as const,
                 },
             ],
             InvokeTool: async () => {
