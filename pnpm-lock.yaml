@@ -1123,6 +1123,9 @@ importers:
 
   packages/AI/Knowledge/FeaturePipelines:
     dependencies:
+      '@memberjunction/actions-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../../Actions/Base
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCore

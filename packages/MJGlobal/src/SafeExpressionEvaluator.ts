@@ -303,6 +303,9 @@ class ExpressionScreen {
         if (this.contextKeys?.has(name)) {
             return null;
         }
+        if (this.extraCallables?.has(name)) {
+            return forbidden(`"${name}" may only be called (e.g. ${name}(x)), not used as a value or callback`);
+        }
         if (DANGEROUS_IDENTIFIERS.has(name)) {
             return forbidden(`the identifier "${name}"`);
         }
