@@ -796,4 +796,52 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         expect(mismatchedRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
         expect(sendSingleMessageMock).not.toHaveBeenCalled();
     });
+
+    it('Gate 5: refuses Email replies with USE_UNIFIED_INBOX_SEND when agent owns an active Unified Inbox account, and fails closed on lookup error', async () => {
+        setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'Email',
+            From: 'client@icf-example.org',
+            To: 'alice-cos@company.com',
+            Subject: 'Quarterly review',
+            SenderAuthVerified: true,
+        });
+        setupAuthorizedIdentity(USER_ID, { channel: 'Email', verifiedSenderUserId: USER_ID });
+        setChannelMode('Reply Autonomous');
+
+        const baseImpl = runViewMock.getMockImplementation();
+        runViewMock.mockImplementation(async (params: { EntityName: string }, user?: unknown) => {
+            if (params.EntityName === 'MJ: Inbox Accounts') {
+                return { Success: true, Results: [{ ID: 'acct-pepper-1' }] };
+            }
+            return baseImpl ? baseImpl(params, user) : { Success: true, Results: [] };
+        });
+
+        const resBlocked = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Body', Type: 'Input', Value: 'Sure, Thursday works.' },
+            ])
+        );
+        expect(resBlocked.Success).toBe(false);
+        expect(resBlocked.ResultCode).toBe('USE_UNIFIED_INBOX_SEND');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        runViewMock.mockImplementation(async (params: { EntityName: string }, user?: unknown) => {
+            if (params.EntityName === 'MJ: Inbox Accounts') {
+                return { Success: false, ErrorMessage: 'DB timeout', Results: [] };
+            }
+            return baseImpl ? baseImpl(params, user) : { Success: true, Results: [] };
+        });
+
+        const resErr = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Body', Type: 'Input', Value: 'Sure, Thursday works.' },
+            ])
+        );
+        expect(resErr.Success).toBe(false);
+        expect(resErr.ResultCode).toBe('INBOX_ACCOUNT_CHECK_FAILED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+    });
 });

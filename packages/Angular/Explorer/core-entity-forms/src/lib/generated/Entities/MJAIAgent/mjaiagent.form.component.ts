@@ -79,7 +79,8 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
             { sectionKey: 'mJWorkflowEnrollments', sectionName: 'Workflow Enrollments', isExpanded: false },
             { sectionKey: 'mJMessagingAppAgents', sectionName: 'Messaging App Agents', isExpanded: false },
             { sectionKey: 'mJInboxAgentExtensions', sectionName: 'Inbox Agent Extensions', isExpanded: false },
-            { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false }
+            { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false },
+            { sectionKey: 'mJInboxAccounts', sectionName: 'Inbox Accounts', isExpanded: false }
         ]);
     }
 }

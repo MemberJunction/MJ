@@ -814,6 +814,7 @@ function applyNarrowTriageWorkflowScopeGrant(
       UnboundConnectedAccounts: nextUnbound,
       BoundConnectedAccountCount: nextBoundCount,
       FailClosedAllConnectedUnbound: false,
+      HasRestrictedAccounts: nextAccessible.length < access.AllUserAccounts.length,
       BindingDenial: null,
     },
     AuthorizedSharedThread: null,
@@ -849,7 +850,21 @@ export async function EnforceAgentInboxDirectLoad(
     return false;
   }
 
-  if (evalResult.Access.UnboundConnectedAccounts.length === 0 || entityName === 'MJ: Inbox Rules') {
+  // Block agent direct Load of Untrusted / Quarantined messages regardless of account bindings
+  if (entityName === 'MJ: Inbox Messages' && isUntrustedOrQuarantinedMessageRow(entity)) {
+    clearEntityFieldsFailClosed(entity);
+    throw new AgentInboxBindingError({
+      AgentID: evalResult.Frame.AgentID,
+      AgentName: evalResult.Frame.AgentName,
+      EntityName: entityName,
+      Denial: buildFallbackDenial(
+        evalResult.Frame.AgentID,
+        'Agents cannot read Untrusted or Quarantined Inbox messages directly. Use Get Untrusted Inbox Summary for facts-only metadata.',
+      ),
+    });
+  }
+
+  if (!hasRestrictedInboxAccounts(evalResult.Access) || entityName === 'MJ: Inbox Rules') {
     return true;
   }
 
@@ -892,7 +907,18 @@ export async function EnforceAgentInboxDirectWrite(
   if (!evalResult.Enforced) {
     return;
   }
-  if (evalResult.Access.UnboundConnectedAccounts.length === 0 || entityName === 'MJ: Inbox Rules') {
+  if (entityName === 'MJ: Inbox Messages' && isUntrustedOrQuarantinedMessageRow(entity)) {
+    throw new AgentInboxBindingError({
+      AgentID: evalResult.Frame.AgentID,
+      AgentName: evalResult.Frame.AgentName,
+      EntityName: entityName,
+      Denial: buildFallbackDenial(
+        evalResult.Frame.AgentID,
+        'Agents cannot mutate Untrusted or Quarantined Inbox messages.',
+      ),
+    });
+  }
+  if (!hasRestrictedInboxAccounts(evalResult.Access) || entityName === 'MJ: Inbox Rules') {
     return;
   }
   if (matchesSharedThreadScope(entityName, entity, evalResult.AuthorizedSharedThread, true)) {
@@ -912,6 +938,24 @@ export async function EnforceAgentInboxDirectWrite(
       Denial: buildDenialForAccountId(evalResult.Frame, evalResult.Access, recordAccountId),
     });
   }
+}
+
+function isUntrustedOrQuarantinedMessageRow(row: unknown): boolean {
+  const trustState = extractRowStringField(row, 'TrustState');
+  if (!trustState) return false;
+  const lower = trustState.trim().toLowerCase();
+  return lower === 'untrusted' || lower === 'quarantined';
+}
+
+function buildTrustedMessageSqlPredicate(): string {
+  return "(TrustState IS NULL OR TrustState NOT IN ('Untrusted', 'Quarantined'))";
+}
+
+function hasRestrictedInboxAccounts(access: AgentAccessibleInboxAccountsResult): boolean {
+  if (typeof access.HasRestrictedAccounts === 'boolean') {
+    return access.HasRestrictedAccounts;
+  }
+  return access.UnboundConnectedAccounts.length > 0 || access.AccessibleAccounts.length < access.AllUserAccounts.length;
 }
 
 async function resolveRecordAccountId(
@@ -980,7 +1024,7 @@ export const InboxAgentBindingPreRunViewHook: PreRunViewHook = async (
   }
 
   let nextParams = params;
-  if (evalResult.Access.UnboundConnectedAccounts.length > 0) {
+  if (hasRestrictedInboxAccounts(evalResult.Access)) {
     const predicate = buildAccountScopeSqlPredicate(
       protectedEntity,
       evalResult.Provider,
@@ -988,8 +1032,11 @@ export const InboxAgentBindingPreRunViewHook: PreRunViewHook = async (
       evalResult.AuthorizedSharedThread,
     );
     if (predicate) {
-      nextParams = AttachServerSecurityPredicate(params, predicate);
+      nextParams = AttachServerSecurityPredicate(nextParams, predicate);
     }
+  }
+  if (protectedEntity === 'MJ: Inbox Messages') {
+    nextParams = AttachServerSecurityPredicate(nextParams, buildTrustedMessageSqlPredicate());
   }
 
   const decision: StoredPreRunViewDecision = {
@@ -1056,7 +1103,6 @@ export const InboxAgentBindingPostRunViewHook: PostRunViewHook = async (
   }
 
   if (
-    decision.Access.UnboundConnectedAccounts.length === 0 ||
     decision.EntityName === 'MJ: Inbox Rules' ||
     !results?.Success ||
     !Array.isArray(results.Results) ||
@@ -1065,14 +1111,25 @@ export const InboxAgentBindingPostRunViewHook: PostRunViewHook = async (
     return results;
   }
 
-  const filtered = await filterRowsByAccessibleAccounts(
-    decision.EntityName,
-    results.Results,
-    decision.Access.AccessibleAccountIDs,
-    decision.AuthorizedSharedThread,
-    decision.Provider,
-    decision.User,
-  );
+  const needsAccountFilter = hasRestrictedInboxAccounts(decision.Access);
+  const needsTrustFilter = decision.EntityName === 'MJ: Inbox Messages';
+  if (!needsAccountFilter && !needsTrustFilter) {
+    return results;
+  }
+
+  let filtered: unknown[] = needsAccountFilter
+    ? await filterRowsByAccessibleAccounts(
+        decision.EntityName,
+        results.Results,
+        decision.Access.AccessibleAccountIDs,
+        decision.AuthorizedSharedThread,
+        decision.Provider,
+        decision.User,
+      )
+    : results.Results;
+  if (needsTrustFilter) {
+    filtered = filtered.filter((row) => !isUntrustedOrQuarantinedMessageRow(row));
+  }
   if (filtered.length === results.Results.length) {
     return results;
   }
@@ -1132,7 +1189,10 @@ export function RegisterInboxAgentBindingEntityGuard(): void {
         if (!evalResult.Enforced) {
           return true;
         }
-        if (evalResult.Access.UnboundConnectedAccounts.length === 0 || entityName === 'MJ: Inbox Rules') {
+        if (entityName === 'MJ: Inbox Messages' && isUntrustedOrQuarantinedMessageRow(record)) {
+          return false;
+        }
+        if (!hasRestrictedInboxAccounts(evalResult.Access) || entityName === 'MJ: Inbox Rules') {
           return true;
         }
         if (matchesSharedThreadScope(entityName, record, evalResult.AuthorizedSharedThread, false)) {

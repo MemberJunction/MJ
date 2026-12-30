@@ -269,5 +269,47 @@
       "lastModified": "2026-12-30T14:16:59.277Z",
       "checksum": "d088cb2837b3491626288b9df12b97828fcfb21ae05c155d7128fdc5d6200f2c"
     }
+  },
+  {
+    "fields": {
+      "Name": "SendGridMail",
+      "DisplayName": "SendGrid Mail",
+      "Description": "Dedicated agent email channel powered by SendGrid Inbound Parse webhooks and SendGrid outbound API delivery with permanent retention and RFC 5322 threading.",
+      "DriverClass": "SendGridMail",
+      "Category": "First Party",
+      "AuthMode": "API Key",
+      "UserConnectedAccountTypeID": null,
+      "CapabilitiesJSON": {
+        "Shape": "Mail",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": false
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsOutboundAttachments": true,
+        "MaxAttachmentSizeBytes": 26214400,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": true,
+        "EditableMessages": false,
+        "PushTransport": "Webhook",
+        "CachePolicy": "NoCache",
+        "MaxCacheDays": 0,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": false,
+        "SupportsSnoozeFolderMirror": false
+      },
+      "Icon": "fa-solid fa-envelope-open-text",
+      "BrandToken": "--mj-inbox-channel-sendgrid",
+      "DefaultRetentionDays": 0,
+      "MaxCacheDays": 0,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "58FA89AF-1601-4648-B1DF-2F49D4C6A3BE"
+    }
   }
 ]

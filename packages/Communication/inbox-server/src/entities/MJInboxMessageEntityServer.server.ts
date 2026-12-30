@@ -69,6 +69,12 @@ const PROTECTED_UPDATE_FIELDS: ReadonlyArray<string> = [
   'SenderName',
   'SenderAddress',
   'ReceivedAt',
+  'TrustState',
+  'SanitizerStatus',
+  'SanitizerSummaryJSON',
+  'AgentHandledAt',
+  'AgentHandledByRunID',
+  'RuleEvaluationJSON',
 ];
 
 /**
