@@ -68,6 +68,7 @@ import {
   HasVisibleHtmlContent,
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
+  SniffSafeRasterImageMime,
   NormalizeOutboundInboxHtml,
   NormalizePlainTextBody,
   NormalizeReactionEmoji,
@@ -779,8 +780,8 @@ export function ResolveEffectiveSyncReceivedAfter(
   return new Date(Math.max(cursorDate.getTime(), lookbackFloorMs));
 }
 
-/** Maximum byte size fetched and cached in memory for a document/image thumbnail preview (512 KiB). */
-export const MAX_ATTACHMENT_THUMBNAIL_BYTES = 512 * 1024; // caps per-thumbnail RAM usage in bounded per-user cache
+/** Maximum byte size fetched and cached in memory for a document/image thumbnail preview (4 MiB). */
+export const MAX_ATTACHMENT_THUMBNAIL_BYTES = 4 * 1024 * 1024; // accommodates Retina Teams screenshots & phone photos while InboxAttachmentThumbnailCache enforces a strict byte budget
 const ATTACHMENT_THUMBNAIL_TIMEOUT_MS = 10_000; // fast timeout so unavailable thumbnails never stall chat/email rendering
 const SAFE_ATTACHMENT_THUMBNAIL_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/jpeg',
@@ -788,6 +789,8 @@ const SAFE_ATTACHMENT_THUMBNAIL_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',
   'image/webp',
   'image/gif',
+  'image/bmp',
+  'image/avif',
 ]);
 
 /** Returns true only for safe raster image MIME types permitted in thumbnail `<img>` previews (never SVG/HTML). */
@@ -6084,20 +6087,20 @@ async function outlookGetAttachmentThumbnail(
   if (!content.Success || !content.Base64Content) {
     return { Success: false, ErrorMessage: content.ErrorMessage || 'Failed to load image thumbnail.' };
   }
-  const actualMime = content.ContentType || resolvedMime;
-  if (!IsSafeAttachmentThumbnailMime(actualMime)) {
-    return { Success: false, ErrorMessage: 'Attachment content type is not a safe raster image.' };
-  }
-  const byteLength = Buffer.from(content.Base64Content, 'base64').byteLength;
-  if (byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+  const decodedBuf = Buffer.from(content.Base64Content, 'base64');
+  if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
     return { Success: false, ErrorMessage: 'Image attachment exceeds thumbnail size limit.' };
+  }
+  const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+  if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+    return { Success: false, ErrorMessage: 'Attachment bytes are not a valid safe raster image.' };
   }
   return {
     Success: true,
     Name: content.Name || fallbackName,
-    ContentType: actualMime,
+    ContentType: sniffedMime,
     Base64Content: content.Base64Content,
-    SizeBytes: byteLength,
+    SizeBytes: decodedBuf.byteLength,
   };
 }
 
@@ -8111,10 +8114,14 @@ export async function FetchGraphDriveShareThumbnail(
     if (!buf || buf.byteLength === 0) {
       return { Success: false, ErrorMessage: 'Document thumbnail exceeded size limit or was empty.' };
     }
+    const sniffedMime = SniffSafeRasterImageMime(buf);
+    if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+      return { Success: false, ErrorMessage: 'Thumbnail response bytes are not a valid safe raster image.' };
+    }
     return {
       Success: true,
       Name: fallbackName,
-      ContentType: mime,
+      ContentType: sniffedMime,
       Base64Content: buf.toString('base64'),
       SizeBytes: buf.byteLength,
       ExternalUrl: safeExternalUrl,
@@ -9248,13 +9255,19 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       if (!hosted.Success || !hosted.Base64Content) {
         return hosted;
       }
-      if (!IsSafeAttachmentThumbnailMime(hosted.ContentType)) {
-        return { Success: false, ErrorMessage: 'Hosted image is not a safe raster thumbnail.' };
-      }
-      if ((hosted.SizeBytes ?? 0) > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      const decodedBuf = Buffer.from(hosted.Base64Content, 'base64');
+      if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
         return { Success: false, ErrorMessage: 'Hosted image exceeds thumbnail size limit.' };
       }
-      return hosted;
+      const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+      if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+        return { Success: false, ErrorMessage: 'Hosted image is not a safe raster thumbnail.' };
+      }
+      return {
+        ...hosted,
+        ContentType: sniffedMime,
+        SizeBytes: decodedBuf.byteLength,
+      };
     }
 
     const safeExternalUrl = ValidateSafeHttpsUrl(attMeta?.ExternalUrl);
@@ -9296,7 +9309,11 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (!buf) {
       return { Success: false, ErrorMessage: 'Teams hosted image exceeds the maximum downloadable size.' };
     }
-    const responseMime = res.headers.get('content-type')?.split(';')[0]?.trim() || fallbackType;
+    const rawHeaderMime = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+    const sniffedMime = SniffSafeRasterImageMime(buf);
+    const responseMime =
+      sniffedMime ??
+      (rawHeaderMime && rawHeaderMime !== 'application/octet-stream' ? rawHeaderMime : fallbackType);
     return {
       Success: true,
       Name: fallbackName,
@@ -12532,6 +12549,69 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     return `${accountId.trim().toLowerCase()}::${providerMessageId.trim()}`;
   }
 
+  public override async GetAttachmentContent(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ProviderMessageID: string;
+      AttachmentID: string;
+      Attachment?: PersistedInboxAttachmentMetadata;
+      MetadataJSON?: string | null;
+    },
+  ): Promise<InboxAttachmentContentResult> {
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const isUuid = (val: string): boolean =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim());
+    const idsMatch = (candidate: string | null | undefined, target: string | null | undefined): boolean => {
+      const left = (candidate ?? '').trim();
+      const right = (target ?? '').trim();
+      if (!left || !right) return false;
+      return isUuid(left) && isUuid(right) ? UUIDsEqual(left, right) : left === right;
+    };
+    const msg = state.Messages.find((m) => idsMatch(m.ID, input.ProviderMessageID));
+    const matched = msg?.Attachments?.find((a) => idsMatch(a.ID, input.AttachmentID));
+    if (!matched || !matched.ContentBase64) {
+      return { Success: false, ErrorMessage: 'Attachment content not found in local mailbox fixture.' };
+    }
+    const contentType = InferAttachmentMimeType(matched.FileName, matched.ContentType);
+    const byteLength = Buffer.from(matched.ContentBase64, 'base64').byteLength;
+    return {
+      Success: true,
+      Name: matched.FileName,
+      ContentType: contentType,
+      Base64Content: matched.ContentBase64,
+      SizeBytes: byteLength,
+    };
+  }
+
+  public override async GetAttachmentThumbnail(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ProviderMessageID: string;
+      AttachmentID: string;
+      Attachment?: PersistedInboxAttachmentMetadata;
+      MetadataJSON?: string | null;
+    },
+  ): Promise<InboxAttachmentContentResult> {
+    const content = await this.GetAttachmentContent(ctx, input);
+    if (!content.Success || !content.Base64Content) {
+      return content;
+    }
+    const decodedBuf = Buffer.from(content.Base64Content, 'base64');
+    if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      return { Success: false, ErrorMessage: 'Attachment exceeds thumbnail size limit.' };
+    }
+    const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+    if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+      return { Success: false, ErrorMessage: 'Attachment bytes are not a valid safe raster image.' };
+    }
+    return {
+      ...content,
+      ContentType: sniffedMime,
+      SizeBytes: decodedBuf.byteLength,
+    };
+  }
+
   public override async GetSourceTags(
     ctx: InboxChannelProviderContext,
     input: InboxGetSourceTagsInput,
@@ -12753,6 +12833,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         Subject: item.Subject,
         BodyPlainText: item.BodyPlainText,
         BodyHTML: item.BodyHTML,
+        ...(item.Attachments && item.Attachments.length > 0 ? { Attachments: item.Attachments } : {}),
         SentAt: item.SentAt,
         ReceivedAt: item.ReceivedAt,
         IsRead: item.IsRead,
