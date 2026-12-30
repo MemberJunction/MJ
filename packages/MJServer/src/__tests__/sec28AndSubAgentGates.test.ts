@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import type { Request, Response } from 'express';
 
 vi.hoisted(() => {
@@ -148,22 +149,87 @@ describe('SEC-05 / SEC-07: RunAIAgentResolver refuses direct top-level invocatio
         vi.restoreAllMocks();
     });
 
-    it('rejects agents with InvocationMode === "Sub-Agent" in validateAgent', async () => {
-        const subAgent = {
+    it('rejects child Sub-Agent and non-Flow Sub-Agent agents in validateAgent even when allowRootWorkflowSubAgent is true', async () => {
+        const resolver = new RunAIAgentResolver();
+        const validate = (
+            resolver as unknown as {
+                validateAgent: (
+                    id: string,
+                    user: UserInfo,
+                    options?: { allowSubAgent?: boolean; allowRootWorkflowSubAgent?: boolean }
+                ) => Promise<unknown>;
+            }
+        ).validateAgent.bind(resolver);
+        const user = new UserInfo(null, { ID: 'u-1', Name: 'Alice', Email: 'a@example.com', Type: 'User' });
+
+        const loopSubAgent = {
             ID: 'agent-sub-1',
             Name: 'Internal Sub-Agent',
             Status: 'Active',
             InvocationMode: 'Sub-Agent',
+            ParentID: null,
+            Type: 'Loop',
         };
         vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
-        vi.spyOn(AIEngine.Instance, 'GetAgentByID').mockReturnValue(subAgent as never);
+        vi.spyOn(AIEngine.Instance, 'GetAgentByID').mockReturnValue(loopSubAgent as never);
+        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(true);
+
+        await expect(validate('agent-sub-1', user)).rejects.toThrow(/Sub-Agent.*cannot be invoked directly/i);
+        await expect(validate('agent-sub-1', user, { allowRootWorkflowSubAgent: true })).rejects.toThrow(/Sub-Agent.*cannot be invoked directly/i);
+
+        const childFlowSubAgent = {
+            ID: 'agent-sub-flow-child',
+            Name: 'Agent Spec Loader',
+            Status: 'Active',
+            InvocationMode: 'Sub-Agent',
+            ParentID: 'parent-agent-1',
+            Type: 'Flow',
+        };
+        vi.spyOn(AIEngine.Instance, 'GetAgentByID').mockReturnValue(childFlowSubAgent as never);
+        await expect(validate('agent-sub-flow-child', user, { allowRootWorkflowSubAgent: true })).rejects.toThrow(/Sub-Agent.*cannot be invoked directly/i);
+    });
+
+    it('allows root Flow workflow Sub-Agents via RunAIAgent (allowRootWorkflowSubAgent) and any Sub-Agent via RunAIAgentSystemUser (allowSubAgent), while still refusing them in chat', async () => {
+        const rootWorkflow = {
+            ID: 'agent-workflow-1',
+            Name: 'Inbox: Message Triage Workflow',
+            Status: 'Active',
+            InvocationMode: 'Sub-Agent',
+            ParentID: null,
+            Type: 'Flow',
+        };
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'GetAgentByID').mockReturnValue(rootWorkflow as never);
         vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(true);
 
         const resolver = new RunAIAgentResolver();
-        const validate = (resolver as unknown as { validateAgent: (id: string, user: UserInfo) => Promise<unknown> }).validateAgent.bind(resolver);
+        const validate = (
+            resolver as unknown as {
+                validateAgent: (
+                    id: string,
+                    user: UserInfo,
+                    options?: { allowSubAgent?: boolean; allowRootWorkflowSubAgent?: boolean }
+                ) => Promise<unknown>;
+            }
+        ).validateAgent.bind(resolver);
         const user = new UserInfo(null, { ID: 'u-1', Name: 'Alice', Email: 'a@example.com', Type: 'User' });
 
-        await expect(validate('agent-sub-1', user)).rejects.toThrow(/Sub-Agent.*cannot be invoked directly/i);
+        // Chat / conversation path (default flags): refused
+        await expect(validate('agent-workflow-1', user)).rejects.toThrow(/Sub-Agent.*cannot be invoked directly/i);
+        // Workflows dashboard / RunAIAgent path: allowed for root Flow workflow
+        await expect(validate('agent-workflow-1', user, { allowRootWorkflowSubAgent: true })).resolves.toBe(rootWorkflow);
+
+        // System-user path (RunAIAgentSystemUser): allowed for any active Sub-Agent
+        const childSubAgent = {
+            ID: 'agent-sub-child',
+            Name: 'Child Sub-Agent',
+            Status: 'Active',
+            InvocationMode: 'Sub-Agent',
+            ParentID: 'parent-1',
+            Type: 'Loop',
+        };
+        vi.spyOn(AIEngine.Instance, 'GetAgentByID').mockReturnValue(childSubAgent as never);
+        await expect(validate('agent-sub-child', user, { allowSubAgent: true })).resolves.toBe(childSubAgent);
     });
 
     it('allows agents with InvocationMode === "Top-Level" or "Any"', async () => {
@@ -182,6 +248,16 @@ describe('SEC-05 / SEC-07: RunAIAgentResolver refuses direct top-level invocatio
         const user = new UserInfo(null, { ID: 'u-1', Name: 'Alice', Email: 'a@example.com', Type: 'User' });
 
         await expect(validate('agent-top-1', user)).resolves.toBe(topAgent);
+    });
+});
+
+describe('MJServer startup middleware hook registration', () => {
+    it('registers PreDelete alongside PreRunView, PostRunView, and PreSave during middleware boot', () => {
+        const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+        expect(src).toContain("RegisterDataHook('PreRunView', mw.PreRunView.bind(mw))");
+        expect(src).toContain("RegisterDataHook('PostRunView', mw.PostRunView.bind(mw))");
+        expect(src).toContain("RegisterDataHook('PreSave', mw.PreSave.bind(mw))");
+        expect(src).toContain("RegisterDataHook('PreDelete', mw.PreDelete.bind(mw))");
     });
 });
 

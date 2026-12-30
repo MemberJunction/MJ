@@ -314,9 +314,28 @@ export class RunAIAgentResolver extends ResolverBase {
     }
 
     /**
+     * Returns true when `agentEntity` is a root (parentless) Flow workflow.
+     * Shipped core workflows use `InvocationMode = 'Sub-Agent'` solely to keep them out of the
+     * Chat Agent Picker and ad-hoc delegation (`AIAgentPermissionHelper.IsDirectlyDiscoverable`),
+     * while remaining directly runnable from the Workflows dashboard ("Run now") via `RunAIAgent`.
+     */
+    private isDirectlyRunnableRootWorkflow(agentEntity: MJAIAgentEntityExtended): boolean {
+        if (agentEntity.ParentID) {
+            return false;
+        }
+        const typeName = agentEntity.Type
+            ?? AIEngine.Instance.AgentTypes?.find((at) => UUIDsEqual(at.ID, agentEntity.TypeID))?.Name;
+        return typeName?.trim().toLowerCase() === 'flow';
+    }
+
+    /**
      * Validate the agent entity
      */
-    private async validateAgent(agentId: string, currentUser: any): Promise<MJAIAgentEntityExtended> {
+    private async validateAgent(
+        agentId: string,
+        currentUser: any,
+        options?: { allowSubAgent?: boolean; allowRootWorkflowSubAgent?: boolean }
+    ): Promise<MJAIAgentEntityExtended> {
         // Use AIEngine to get cached agent data
         await AIEngine.Instance.Config(false, currentUser);
         
@@ -332,9 +351,16 @@ export class RunAIAgentResolver extends ResolverBase {
             throw new Error(`AI Agent "${agentEntity.Name}" is not active (Status: ${agentEntity.Status})`);
         }
 
-        // Refuse direct top-level GraphQL invocations targeting Sub-Agent-only agents (SEC-05 / SEC-07).
+        // Refuse direct top-level GraphQL invocations targeting Sub-Agent-only agents (SEC-05 / SEC-07),
+        // while allowing RunAIAgentSystemUser (@RequireSystemUser) and root Flow workflows invoked via
+        // RunAIAgent (e.g. Workflows dashboard "Run now").
         if (agentEntity.InvocationMode === 'Sub-Agent') {
-            throw new Error(`AI Agent "${agentEntity.Name}" (${agentEntity.ID}) is configured as a Sub-Agent and cannot be invoked directly`);
+            const permittedByCallerMode =
+                Boolean(options?.allowSubAgent) ||
+                (Boolean(options?.allowRootWorkflowSubAgent) && this.isDirectlyRunnableRootWorkflow(agentEntity));
+            if (!permittedByCallerMode) {
+                throw new Error(`AI Agent "${agentEntity.Name}" (${agentEntity.ID}) is configured as a Sub-Agent and cannot be invoked directly`);
+            }
         }
 
         // Enforce agent run permissions for the calling user
@@ -423,7 +449,9 @@ export class RunAIAgentResolver extends ResolverBase {
          *  writes into this instance, so its writes carry the server-authored marker and the user it was made as. */
         replyDetail?: MJConversationDetailEntityExtended,
         /** Optional explicit handoff override; defaults to whether the caller registered `userPayload` as interactive. */
-        followHandoffs?: boolean
+        followHandoffs?: boolean,
+        /** Sub-agent direct-invocation policy flags passed through to `validateAgent`. */
+        subAgentValidationOptions?: { allowSubAgent?: boolean; allowRootWorkflowSubAgent?: boolean }
     ): Promise<AIAgentRunResult> {
         const startTime = Date.now();
         // Best-effort handle for persistInFlightAgentFailure. Populated from a
@@ -459,7 +487,7 @@ export class RunAIAgentResolver extends ResolverBase {
             }
 
             // Validate agent
-            const agentEntity = await this.validateAgent(agentId, currentUser);
+            const agentEntity = await this.validateAgent(agentId, currentUser, subAgentValidationOptions);
 
             // Server remains guard of truth: strip/sanitize any untrusted client EdgePreDiscoveryHint
             // at the GraphQL ingress boundary before passing data into AgentRunner / BaseAgent.
@@ -887,7 +915,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 data, payload, lastRunId, autoPopulateLastRunPayload, configurationId,
                 conversationDetailId, createArtifacts || false, createNotification || false,
                 sourceArtifactId, sourceArtifactVersionId, undefined /*conversationId*/, planMode, requestedSkillIDs, taskGraphDebug,
-                undefined /*conversationHistoryFrom*/, trustRunData
+                undefined /*conversationHistoryFrom*/, trustRunData,
+                undefined /*conversationBranchId*/, undefined /*replyDetail*/,
+                { allowRootWorkflowSubAgent: true }
             );
 
             LogStatus(`🔥 Fire-and-forget: Agent ${agentId} execution started in background for session ${sessionId}`);
@@ -924,7 +954,11 @@ export class RunAIAgentResolver extends ResolverBase {
             requestedSkillIDs,
             taskGraphDebug,
             undefined, // conversationHistoryFrom
-            trustRunData
+            trustRunData,
+            undefined, // conversationBranchId
+            undefined, // replyDetail
+            undefined, // followHandoffs
+            { allowRootWorkflowSubAgent: true }
         );
     }
 
@@ -997,7 +1031,11 @@ export class RunAIAgentResolver extends ResolverBase {
             requestedSkillIDs,
             undefined, // taskGraphDebug
             undefined, // conversationHistoryFrom
-            trustRunData
+            trustRunData,
+            undefined, // conversationBranchId
+            undefined, // replyDetail
+            undefined, // followHandoffs
+            { allowSubAgent: true }
         );
     }
 
@@ -1960,7 +1998,9 @@ export class RunAIAgentResolver extends ResolverBase {
         /** The conversation branch of the run — threaded through to ExecuteAgentParams.ConversationBranchID. */
         conversationBranchId?: string | null,
         /** The reply row this request created for the run — see executeAIAgent. */
-        replyDetail?: MJConversationDetailEntityExtended
+        replyDetail?: MJConversationDetailEntityExtended,
+        /** Sub-agent direct-invocation policy flags passed through to `validateAgent`. */
+        subAgentValidationOptions?: { allowSubAgent?: boolean; allowRootWorkflowSubAgent?: boolean }
     ): void {
         // Ref the liveness pulse reads to enrich heartbeats once the run is created.
         const runRef: { current: MJAIAgentRunEntityExtended | null } = { current: null };
@@ -1981,7 +2021,7 @@ export class RunAIAgentResolver extends ResolverBase {
             data, payload, undefined, lastRunId, autoPopulateLastRunPayload,
             configurationId, conversationDetailId, createArtifacts, createNotification,
             sourceArtifactId, sourceArtifactVersionId, conversationId, runRef, planMode, requestedSkillIDs, taskGraphDebug,
-            conversationHistoryFrom, trustReservedRunData, conversationBranchId, replyDetail
+            conversationHistoryFrom, trustReservedRunData, conversationBranchId, replyDetail, undefined, subAgentValidationOptions
         ).catch((error: unknown) => {
             // Only a broken executeAIAgent contract lands here. Logged rather than left as an unhandled rejection;
             // no completion is published, because executeAIAgent may already have sent one.

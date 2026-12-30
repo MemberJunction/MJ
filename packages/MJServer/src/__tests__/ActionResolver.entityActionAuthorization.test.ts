@@ -44,6 +44,8 @@ const ACTION_ID = 'A11C0000-0000-4000-8000-000000000201';
 const ENTITY_ACTION_ID = 'EA000000-0000-4000-8000-000000000201';
 const VIEW_A_ID = '55555555-5555-4555-8555-555555555551';
 const VIEW_B_ID = '55555555-5555-4555-8555-555555555552';
+const LIST_A_ID = '66666666-6666-4666-8666-666666666661';
+const LIST_B_ID = '66666666-6666-4666-8666-666666666662';
 const AUTH_ID = 'A11C0000-0000-4000-8000-0000000002A1';
 const ALLOWED_ROLE_ID = 'A11C0000-0000-4000-8000-0000000002R1';
 const DENIED_ROLE_ID = 'A11C0000-0000-4000-8000-0000000002R2';
@@ -171,6 +173,18 @@ describe('SEC-09: ActionResolver.RunEntityAction authorization & binding invaria
                     UserViewRunID: '',
                 };
             }
+            if (params.EntityName === 'MJ: Lists') {
+                const isListB = typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(LIST_B_ID);
+                return {
+                    Success: true,
+                    Results: [{ ID: isListB ? LIST_B_ID : LIST_A_ID, EntityID: isListB ? ENTITY_B_ID : ENTITY_A_ID }] as T[],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
             return {
                 Success: true,
                 Results: [] as T[],
@@ -262,6 +276,41 @@ describe('SEC-09: ActionResolver.RunEntityAction authorization & binding invaria
         expect(res.Success).toBe(false);
         expect(res.Message).toMatch(/does not belong to the target entity/i);
         expect(runEntityActionSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses when input.ListID belongs to a different entity than entityAction.EntityID and allows matching ListID', async () => {
+        entityActionsList = [
+            makeEntityAction({
+                Invocations: [
+                    { InvocationType: 'SingleRecord', Status: 'Active' },
+                    { InvocationType: 'View', Status: 'Active' },
+                    { InvocationType: 'List', Status: 'Active' },
+                ],
+            }),
+        ];
+
+        const mismatched = await new ActionResolver().RunEntityAction(
+            {
+                EntityActionID: ENTITY_ACTION_ID,
+                InvocationType: 'List',
+                ListID: LIST_B_ID,
+            },
+            makeContext(ALLOWED_USER),
+        );
+        expect(mismatched.Success).toBe(false);
+        expect(mismatched.Message).toMatch(/does not belong to the target entity/i);
+        expect(runEntityActionSpy).not.toHaveBeenCalled();
+
+        const matched = await new ActionResolver().RunEntityAction(
+            {
+                EntityActionID: ENTITY_ACTION_ID,
+                InvocationType: 'List',
+                ListID: LIST_A_ID,
+            },
+            makeContext(ALLOWED_USER),
+        );
+        expect(matched.Success).toBe(true);
+        expect(runEntityActionSpy).toHaveBeenCalledTimes(1);
     });
 
     it('allows an authorized caller with Active binding, active non-lifecycle InvocationType, and matching ViewID', async () => {

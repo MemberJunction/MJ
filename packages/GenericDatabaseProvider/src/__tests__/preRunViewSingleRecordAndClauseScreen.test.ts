@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+    AttachServerSecurityPredicate,
     AttachServerSecuritySessionScope,
     BaseEntity,
     ClearAllDataHooks,
@@ -394,5 +395,68 @@ describe('SEC-02: ClientClauseScreen & GenericDatabaseProvider.Load PreRunView e
         expect(provider.ExecutedSQL[0].sql).toContain(`[ID] = '${convId.toLowerCase()}'`);
         expect(provider.ExecutedSQL[0].sql).not.toContain('[ID] = NULL');
         expect(supportUser.SupportAccessScope).toBeUndefined();
+    });
+
+    it('GenericDatabaseProvider.Load enforces ServerSecurityPredicates attached by PreRunView hooks', async () => {
+        const entityInfo = makeContentItemEntity();
+        const provider = new StubGDP();
+        provider.RowsToReturn = [{ ID: '11111111-1111-4111-8111-111111111111', OrganizationID: 'org-a' }];
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockReturnValue(false);
+
+        RegisterDataHook('PreRunView', (params: RunViewParams) =>
+            AttachServerSecurityPredicate(params, "[OrganizationID] = 'org-a'"),
+        );
+
+        const mockEntity = { EntityInfo: entityInfo } as unknown as BaseEntity;
+        const key = CompositeKey.FromID('11111111-1111-4111-8111-111111111111');
+        const row = await provider.Load(mockEntity, key, null, REGULAR_USER);
+
+        expect(row).not.toBeNull();
+        expect(provider.ExecutedSQL).toHaveLength(1);
+        expect(provider.ExecutedSQL[0].sql).toContain("([OrganizationID] = 'org-a')");
+    });
+
+    it('GenericDatabaseProvider.Load refuses external data source loads when PreRunView attaches SQL row predicates', async () => {
+        const externalEntity = new EntityInfo({
+            ID: 'ent-external-items',
+            Name: 'External Items',
+            SchemaName: 'dbo',
+            BaseTable: 'ExternalItem',
+            BaseView: 'vwExternalItems',
+            ExternalDataSourceID: '99999999-9999-4999-8999-999999999999',
+            Fields: [
+                {
+                    ID: 'fld-ext-id',
+                    EntityID: 'ent-external-items',
+                    Sequence: 1,
+                    Name: 'ID',
+                    Entity: 'External Items',
+                    Type: 'uniqueidentifier',
+                    IsPrimaryKey: true,
+                },
+            ],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: 'ent-external-items',
+                    RoleID: ROLE_UI_ID,
+                    CanRead: true,
+                }),
+            ],
+        });
+        const provider = new StubGDP();
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockReturnValue(false);
+
+        RegisterDataHook('PreRunView', (params: RunViewParams) => ({
+            ...params,
+            ExtraFilter: "[TenantID] = 'tenant-a'",
+        }));
+
+        const mockEntity = { EntityInfo: externalEntity } as unknown as BaseEntity;
+        const key = CompositeKey.FromID('11111111-1111-4111-8111-111111111111');
+
+        await expect(provider.Load(mockEntity, key, null, REGULAR_USER)).rejects.toThrow(
+            /External Load refused.*PreRunView hooks injected SQL row predicates/i,
+        );
+        expect(provider.ExecutedSQL).toHaveLength(0);
     });
 });

@@ -396,4 +396,158 @@ describe('SEC-08: post-permission SourceCounts and streaming provider ResultCoun
         const finalEv = events.find((e): e is Extract<SearchStreamEvent, { phase: 'final' }> => e.phase === 'final');
         expect(finalEv?.results.map((r) => r.RecordID)).toEqual(['own-1']);
     });
+
+    it('preserves streamed results when caller has denied read fields (projected copies must not be dropped)', async () => {
+        const docsEntity = {
+            Name: 'Documents',
+            GetDeniedReadFields: (u: UserInfo) => (u.ID === USER.ID ? new Set(['ssn']) : new Set<string>()),
+        };
+        class CallerFieldProjectingSearchEngine extends PermissionFilteringSearchEngine {
+            protected override get ProviderToUse(): IMetadataProvider {
+                return {
+                    EntityByName: (name: string) => (name === 'Documents' ? docsEntity : null),
+                    Entities: [docsEntity],
+                } as unknown as IMetadataProvider;
+            }
+            public override async filterByPermissions(results: SearchResultItem[], user: UserInfo): Promise<SearchResultItem[]> {
+                const base = await super.filterByPermissions(results, user);
+                return (
+                    this as unknown as {
+                        projectEntityResultsForReader: (e: unknown, r: SearchResultItem[], u: UserInfo) => SearchResultItem[];
+                    }
+                ).projectEntityResultsForReader(docsEntity, base, user);
+            }
+        }
+
+        const engine = new CallerFieldProjectingSearchEngine();
+        const item1: SearchResultItem = {
+            ...makeItem('rec-1', 'vector'),
+            Snippet: 'Contact 111-11-1111',
+            RawMetadata: JSON.stringify({ Title: 'A', SSN: '111-11-1111' }),
+        };
+        const item2: SearchResultItem = {
+            ...makeItem('rec-2', 'vector'),
+            Snippet: 'Public note',
+            RawMetadata: JSON.stringify({ Title: 'B', SSN: '222-22-2222' }),
+        };
+        engine.InjectProviders([{ id: 'p-vec', label: 'Vector', provider: new StubProvider('vector', [item1, item2]) }]);
+        engine.ReadableByUser = { [USER.ID]: new Set(['rec-1', 'rec-2']) };
+
+        const events: SearchStreamEvent[] = [];
+        for await (const ev of engine.streamSearch({ Query: 'records' }, USER)) {
+            events.push(ev);
+        }
+
+        const providerEv = events.find((e): e is Extract<SearchStreamEvent, { phase: 'provider' }> => e.phase === 'provider');
+        expect(providerEv?.resultCount).toBe(2);
+
+        const finalEv = events.find((e): e is Extract<SearchStreamEvent, { phase: 'final' }> => e.phase === 'final');
+        expect(finalEv?.results.map((r) => r.RecordID)).toEqual(['rec-1', 'rec-2']);
+        for (const r of finalEv?.results ?? []) {
+            expect(typeof r.RawMetadata).toBe('string');
+            const parsed = JSON.parse(r.RawMetadata as string) as Record<string, unknown>;
+            expect(parsed.Title).toBeDefined();
+            expect('SSN' in parsed).toBe(false);
+        }
+        expect(finalEv?.results[0]?.Snippet).toBe('');
+        expect(finalEv?.results[1]?.Snippet).toBe('Public note');
+    });
+
+    it('preserves streamed results when an audience reader has denied read fields', async () => {
+        const docsEntity = {
+            Name: 'Documents',
+            GetDeniedReadFields: (u: UserInfo) => (u.ID === READER.ID ? new Set(['salary']) : new Set<string>()),
+        };
+        class AudienceFieldProjectingSearchEngine extends PermissionFilteringSearchEngine {
+            protected override get ProviderToUse(): IMetadataProvider {
+                return {
+                    EntityByName: (name: string) => (name === 'Documents' ? docsEntity : null),
+                    Entities: [docsEntity],
+                } as unknown as IMetadataProvider;
+            }
+            public override async filterByPermissions(results: SearchResultItem[], user: UserInfo): Promise<SearchResultItem[]> {
+                const base = await super.filterByPermissions(results, user);
+                return (
+                    this as unknown as {
+                        projectEntityResultsForReader: (e: unknown, r: SearchResultItem[], u: UserInfo) => SearchResultItem[];
+                    }
+                ).projectEntityResultsForReader(docsEntity, base, user);
+            }
+        }
+
+        const engine = new AudienceFieldProjectingSearchEngine();
+        const item1: SearchResultItem = {
+            ...makeItem('rec-1', 'vector'),
+            RawMetadata: JSON.stringify({ Title: 'A', Salary: 150000 }),
+        };
+        const item2: SearchResultItem = {
+            ...makeItem('rec-2', 'vector'),
+            RawMetadata: JSON.stringify({ Title: 'B', Salary: 200000 }),
+        };
+        engine.InjectProviders([{ id: 'p-vec', label: 'Vector', provider: new StubProvider('vector', [item1, item2]) }]);
+        engine.ReadableByUser = {
+            [USER.ID]: new Set(['rec-1', 'rec-2']),
+            [READER.ID]: new Set(['rec-1', 'rec-2']),
+        };
+
+        const events: SearchStreamEvent[] = [];
+        for await (const ev of engine.streamSearch({ Query: 'records', Audience: { Readers: [READER] } }, USER)) {
+            events.push(ev);
+        }
+
+        const providerEv = events.find((e): e is Extract<SearchStreamEvent, { phase: 'provider' }> => e.phase === 'provider');
+        expect(providerEv?.resultCount).toBe(2);
+
+        const finalEv = events.find((e): e is Extract<SearchStreamEvent, { phase: 'final' }> => e.phase === 'final');
+        expect(finalEv?.results.map((r) => r.RecordID)).toEqual(['rec-1', 'rec-2']);
+        for (const r of finalEv?.results ?? []) {
+            expect(typeof r.RawMetadata).toBe('string');
+            const parsed = JSON.parse(r.RawMetadata as string) as Record<string, unknown>;
+            expect(parsed.Title).toBeDefined();
+            expect('Salary' in parsed).toBe(false);
+        }
+    });
+
+    it('applies SearchContextPinningHook inside SearchEngine.Search() and isolates cache entries by pinned PrimaryScopeRecordID', async () => {
+        ClearSearchContextPinningHooks();
+        try {
+            let activePinnedTenant = TENANT_A;
+            let hookCalls = 0;
+            RegisterSearchContextPinningHook((ctx) => {
+                hookCalls += 1;
+                return { ...ctx, PrimaryScopeRecordID: activePinnedTenant };
+            });
+
+            let providerCalls = 0;
+            class CountingStubProvider extends StubProvider {
+                public override async Search(): Promise<SearchResultItem[]> {
+                    providerCalls += 1;
+                    return [makeItem(activePinnedTenant === TENANT_A ? 'doc-a' : 'doc-b', 'vector')];
+                }
+            }
+
+            const engine = new PermissionFilteringSearchEngine();
+            engine.InjectProviders([{ id: 'p-vec', label: 'Vector', provider: new CountingStubProvider('vector', []) }]);
+            engine.ReadableByUser = { [USER.ID]: new Set(['doc-a', 'doc-b']) };
+
+            // First call pinned to TENANT_A even though caller passes TENANT_B
+            const resA1 = await engine.Search({ Query: 'quarterly', SearchContext: { PrimaryScopeRecordID: TENANT_B } }, USER);
+            expect(resA1.Results.map((r) => r.RecordID)).toEqual(['doc-a']);
+            expect(hookCalls).toBe(1);
+            expect(providerCalls).toBe(1);
+
+            // Second call pinned to TENANT_A hits the cache (same pinned key)
+            const resA2 = await engine.Search({ Query: 'quarterly', SearchContext: { PrimaryScopeRecordID: TENANT_B } }, USER);
+            expect(resA2.Results.map((r) => r.RecordID)).toEqual(['doc-a']);
+            expect(providerCalls).toBe(1);
+
+            // Switch pinned tenant to TENANT_B with identical caller params: must NOT reuse TENANT_A cache entry
+            activePinnedTenant = TENANT_B;
+            const resB = await engine.Search({ Query: 'quarterly', SearchContext: { PrimaryScopeRecordID: TENANT_B } }, USER);
+            expect(resB.Results.map((r) => r.RecordID)).toEqual(['doc-b']);
+            expect(providerCalls).toBe(2);
+        } finally {
+            ClearSearchContextPinningHooks();
+        }
+    });
 });

@@ -623,14 +623,29 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                         if (safeResults.length > 0 && effectiveParams.Audience) {
                             safeResults = await this.FilterForAudience(safeResults, effectiveParams, contextUser, requestAuditCollector);
                         }
-                        const survivingSet = new Set(safeResults);
+                        const survivingByKey = new Map<string, SearchResultItem>();
+                        for (const s of safeResults) {
+                            const sKey = this.streamPermissionCacheKey(s);
+                            if (sKey) {
+                                survivingByKey.set(sKey, s);
+                            }
+                        }
                         for (const item of ev.results) {
                             const key = this.streamPermissionCacheKey(item);
                             if (!key) continue;
-                            if (survivingSet.has(item)) {
-                                streamVerifiedKeys.add(key);
-                            } else {
+                            const surviving = survivingByKey.get(key);
+                            if (!surviving) {
                                 streamDeniedKeys.add(key);
+                                streamVerifiedKeys.delete(key);
+                            } else if (surviving === item) {
+                                // Only cache as verified when returned unchanged (no field-level projection);
+                                // projected copies must re-run post-fusion so the fused result also gets projected.
+                                if (!streamDeniedKeys.has(key)) {
+                                    streamVerifiedKeys.add(key);
+                                }
+                            } else {
+                                // Survived as a projected copy: do not deny and do not skip post-fusion projection.
+                                streamVerifiedKeys.delete(key);
                             }
                         }
                     }
@@ -754,8 +769,38 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     newlyPermitted = await this.filterByPermissions(unchecked, contextUser, permissionStats, requestAuditCollector);
                     newlyPermitted = await this.FilterForAudience(newlyPermitted, effectiveParams, contextUser, requestAuditCollector);
                 }
-                const newlyPermittedSet = new Set(newlyPermitted);
-                results = results.filter((item) => alreadyVerified.has(item) || newlyPermittedSet.has(item));
+                const newlyPermittedByKey = new Map<string, SearchResultItem[]>();
+                const newlyPermittedNoKey = new Set<SearchResultItem>();
+                for (const permitted of newlyPermitted) {
+                    const key = this.streamPermissionCacheKey(permitted);
+                    if (key) {
+                        const bucket = newlyPermittedByKey.get(key);
+                        if (bucket) {
+                            bucket.push(permitted);
+                        } else {
+                            newlyPermittedByKey.set(key, [permitted]);
+                        }
+                    } else {
+                        newlyPermittedNoKey.add(permitted);
+                    }
+                }
+                const finalResults: SearchResultItem[] = [];
+                for (const item of results) {
+                    if (alreadyVerified.has(item)) {
+                        finalResults.push(item);
+                        continue;
+                    }
+                    const key = this.streamPermissionCacheKey(item);
+                    if (key) {
+                        const bucket = newlyPermittedByKey.get(key);
+                        if (bucket && bucket.length > 0) {
+                            finalResults.push(bucket.shift()!);
+                        }
+                    } else if (newlyPermittedNoKey.has(item)) {
+                        finalResults.push(item);
+                    }
+                }
+                results = finalResults;
             } else {
                 results = await this.filterByPermissions(results, contextUser, permissionStats, requestAuditCollector);
                 results = await this.FilterForAudience(results, effectiveParams, contextUser, requestAuditCollector);
