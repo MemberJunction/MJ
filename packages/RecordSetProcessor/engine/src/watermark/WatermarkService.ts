@@ -312,7 +312,8 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
         }
         const entityInfo = context.EntityID ? context.Provider?.EntityByID?.(context.EntityID) : undefined;
         if (!entityInfo || !entityInfo.PrimaryKeys || entityInfo.PrimaryKeys.length === 0) {
-            return false;
+            // Fail safe (RSP-4 / M4): without PK metadata, treat single-key/ID-only projections as key-only
+            return keys.length === 1 && (keys[0].toLowerCase() === 'id' || keys[0].toLowerCase().endsWith('id'));
         }
         const pkNames = new Set(entityInfo.PrimaryKeys.map((pk) => pk.Name.toLowerCase()));
         return keys.every((k) => pkNames.has(k.toLowerCase()));

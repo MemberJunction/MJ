@@ -179,12 +179,14 @@ export function ResolveSchedulePeriodInfo(
         }
         case 'Cron':
         default: {
+            const hh = String(referenceDate.getUTCHours()).padStart(2, '0');
+            const mm = String(referenceDate.getUTCMinutes()).padStart(2, '0');
             const periodKey = `${year}-${monthStr}-${dayStr}`;
             return {
                 PeriodKey: periodKey,
                 SlotIndex: 0,
                 SlotCount: 1,
-                OccurrenceKey: `Cron:${periodKey}`,
+                OccurrenceKey: `Cron:${periodKey}T${hh}:${mm}Z`,
                 IsLastDayOfMonth: isLastDay,
                 LocalYear: year,
                 LocalMonth: month,

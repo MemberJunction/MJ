@@ -55,6 +55,7 @@ export class MJRecordDigestWorkspaceComponent implements AfterViewInit, OnChange
     @Input() public State: RecordDigestWorkspaceState = BuildSyntheticICFWorkspaceState();
     @Input() public ActiveTab?: RecordDigestWorkspaceTab;
     @Input() public HideSubnav = false;
+    @Input() public Mode: 'live' | 'preview' = 'preview';
 
     @Output() public TabChanged = new EventEmitter<RecordDigestWorkspaceTab>();
     @Output() public RefreshDigest = new EventEmitter<string>();
@@ -92,6 +93,7 @@ export class MJRecordDigestWorkspaceComponent implements AfterViewInit, OnChange
             Container: host,
             InitialState: initialState,
             HideSubnav: this.HideSubnav,
+            Mode: this.Mode,
             Callbacks: callbacks,
         });
     }

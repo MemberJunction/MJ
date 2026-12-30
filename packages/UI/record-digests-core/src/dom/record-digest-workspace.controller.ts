@@ -18,6 +18,8 @@ export interface RecordDigestWorkspaceControllerOptions {
     Container: HTMLElement;
     InitialState?: RecordDigestWorkspaceState;
     HideSubnav?: boolean;
+    /** 'live' waits for host-confirmed persistence before mutating state; 'preview' simulates locally (Showcase). */
+    Mode?: 'live' | 'preview';
     Callbacks?: RecordDigestWorkspaceCallbacks;
 }
 
@@ -39,6 +41,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 export class RecordDigestWorkspaceController {
     private readonly container: HTMLElement;
     private readonly hideSubnav: boolean;
+    private readonly mode: 'live' | 'preview';
     private readonly callbacks: RecordDigestWorkspaceCallbacks;
     private state: RecordDigestWorkspaceState;
     private rootEl: HTMLElement | null = null;
@@ -47,6 +50,7 @@ export class RecordDigestWorkspaceController {
     public constructor(options: RecordDigestWorkspaceControllerOptions) {
         this.container = options.Container;
         this.hideSubnav = options.HideSubnav === true;
+        this.mode = options.Mode ?? 'preview';
         this.callbacks = options.Callbacks ?? {};
         this.state = options.InitialState ?? BuildSyntheticICFWorkspaceState();
         this.Render();
@@ -188,8 +192,10 @@ export class RecordDigestWorkspaceController {
                 ...this.state,
                 Dossier: {
                     ...d,
-                    RefreshProgressPct: 100,
-                    RefreshStageText: `SourceHash matched v${version.VersionNumber} (Unchanged · $0.00 synthesis cost) — Reused existing MJ Doc version`,
+                    RefreshProgressPct: this.mode === 'live' ? 25 : 100,
+                    RefreshStageText: this.mode === 'live'
+                        ? 'Requesting RecordDigest.Refresh from server…'
+                        : `SourceHash matched v${version.VersionNumber} (Unchanged · $0.00 synthesis cost) — Reused existing MJ Doc version`,
                 },
             };
             this.callbacks.OnRefreshDigest?.(d.SelectedDigestTypeKey);
@@ -534,6 +540,10 @@ export class RecordDigestWorkspaceController {
         const saveBtn = el('button', 'mj-rd-btn mj-rd-btn-primary', 'Save Type Policy');
         saveBtn.type = 'button';
         saveBtn.addEventListener('click', () => {
+            if (this.mode === 'live') {
+                this.callbacks.OnSaveTypePolicy?.(s);
+                return;
+            }
             const next = { ...s, Revision: s.Revision + 1 };
             this.state = { ...this.state, Studio: next };
             this.callbacks.OnSaveTypePolicy?.(next);
@@ -687,6 +697,10 @@ export class RecordDigestWorkspaceController {
         resumeBtn.dataset.rdQueueAction = 'resume';
         resumeBtn.addEventListener('click', () => {
             if (q.RunStatus === 'Cancelled') return; // RSP-1: terminal Cancel cannot be resumed
+            if (this.mode === 'live') {
+                this.callbacks.OnQueueControlAction?.('Resume');
+                return;
+            }
             this.state = {
                 ...this.state,
                 Queue: { ...q, RunStatus: 'Running', ControlGeneration: q.ControlGeneration + 1 },
@@ -701,6 +715,10 @@ export class RecordDigestWorkspaceController {
         pauseBtn.dataset.rdQueueAction = 'pause';
         pauseBtn.addEventListener('click', () => {
             if (q.RunStatus === 'Cancelled') return;
+            if (this.mode === 'live') {
+                this.callbacks.OnQueueControlAction?.('Pause');
+                return;
+            }
             this.state = {
                 ...this.state,
                 Queue: { ...q, RunStatus: 'Paused', ControlGeneration: q.ControlGeneration + 1 },
@@ -714,6 +732,10 @@ export class RecordDigestWorkspaceController {
         cancelBtn.type = 'button';
         cancelBtn.dataset.rdQueueAction = 'cancel';
         cancelBtn.addEventListener('click', () => {
+            if (this.mode === 'live') {
+                this.callbacks.OnQueueControlAction?.('Cancel');
+                return;
+            }
             this.state = {
                 ...this.state,
                 Queue: { ...q, RunStatus: 'Cancelled', ControlGeneration: q.ControlGeneration + 1 },

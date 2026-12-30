@@ -1,3 +1,5 @@
+import { BaseSingleton } from '@memberjunction/global';
+import { RegisterForStartup } from '@memberjunction/core';
 /**
  * @fileoverview `Build Record Digest` core Action and `RecordProcessorRegistry` registration
  * for `RecordProcess.WorkType = 'Record Digest'`.
@@ -130,4 +132,16 @@ export function RegisterRecordDigestWorkType(): void {
             MaxAgeSeconds: typeof cfg?.['MaxAgeSeconds'] === 'number' ? cfg['MaxAgeSeconds'] : undefined,
         });
     });
+}
+
+/** Auto-registers the 'Record Digest' RecordProcess WorkType on MJ server startup. */
+@RegisterForStartup()
+export class RecordDigestWorkTypeStartup extends BaseSingleton<RecordDigestWorkTypeStartup> {
+    public static get Instance(): RecordDigestWorkTypeStartup {
+        return super.getInstance<RecordDigestWorkTypeStartup>();
+    }
+
+    public async HandleStartup(): Promise<void> {
+        RegisterRecordDigestWorkType();
+    }
 }

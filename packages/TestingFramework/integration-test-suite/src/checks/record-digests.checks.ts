@@ -38,6 +38,7 @@ import {
     RecordDigestSecurityService,
 } from '@memberjunction/record-digests-engine';
 import { ArtifactGraphIndexer } from '@memberjunction/content-pipeline';
+import { ComputeBoundedLogicalItemKey, QueueProcessRunDispatcher } from '@memberjunction/record-set-processor';
 import {
     Assert,
     AssertEqual,
@@ -169,8 +170,12 @@ async function cleanupFixture(ctx: IntegrationCheckContext, fx: LiveFixtureIds):
     for (const doc of docsForType.Results) {
         if (!fx.DocumentID) fx.DocumentID = doc.ID;
         if (!fx.ArtifactID && doc.ArtifactID) fx.ArtifactID = doc.ArtifactID;
-        if (doc.LatestDigestID && !fx.DigestIDs.includes(doc.LatestDigestID)) {
-            fx.DigestIDs.push(doc.LatestDigestID);
+        const allDocDigests = await rv.RunView<MJRecordDigestEntity>(
+            { EntityName: 'MJ: Record Digests', ExtraFilter: `DocumentID='${doc.ID}'`, ResultType: 'entity_object' },
+            ctx.User,
+        );
+        for (const d of allDocDigests.Results) {
+            if (!fx.DigestIDs.includes(d.ID)) fx.DigestIDs.push(d.ID);
         }
         doc.LatestDigestID = null;
         await doc.Save();
@@ -352,7 +357,9 @@ async function checkLiveBuildSkipDisambiguationAndRevocation(ctx: IntegrationChe
             fx.DigestIDs.push(build2.RecordDigestID);
         }
         Assert(build2.ReusedExisting, 'Identical evidence SourceHash must trigger unchanged skip');
-        AssertEqual(build2.ActualCostUSD, 0, 'Unchanged skip must incur $0 synthesis cost');
+        AssertEqual(build2.RecordDigestID, build1.RecordDigestID, 'Unchanged skip must preserve canonical published RecordDigestID & citations (H10)');
+        Assert(Math.abs(build2.ActualCostUSD - 0.03) < 0.0001, 'Unchanged skip must preserve incurred collection cost ($0.03) with $0 synthesis cost (H10)');
+        Assert(build2.CitationCount >= 1, 'Unchanged skip must retain existing citation count (H10)');
         AssertEqual(build2.ArtifactVersionID, build1.ArtifactVersionID, 'Unchanged skip must reuse existing ArtifactVersionID');
 
         // ResolveDisambiguation updates pending namesake candidate
@@ -505,6 +512,40 @@ async function checkNoIndexAllowlistEntailmentAndSpreadScheduling(): Promise<voi
     );
     AssertEqual(entailment.Citations.length, 1, 'Supported claim must pass entailment');
     AssertEqual(entailment.RejectedClaims.length, 1, 'Unsupported citation must be rejected');
+
+    // 3b. H13 entailment contradiction guard: 'Rejected in 2022' MUST fail against 'Approved in 2024'
+    const contra = ValidateAndFilterClaims(
+        {
+            Title: 'ICF Dossier',
+            Summary: 'Rejected in 2022',
+            Sections: [{ Heading: 'Status', Claims: [{ Text: 'Application was rejected in 2022', EvidenceIDs: ['e-status'] }] }],
+        },
+        [
+            {
+                EvidenceID: 'e-status',
+                SourceKey: 'icf.core',
+                SourceKind: 'ForeignKey',
+                OwnerApp: 'ICF',
+                EvidenceLocator: 'ICF/status-1',
+                Title: 'Application Decision',
+                TrustTier: 'High',
+                IdentityStatus: 'Internal',
+                ConfidenceScore: 1,
+                ExcerptText: 'Application was approved in 2024 by the ICF board.',
+                ObservedAtISO: '2026-04-01T00:00:00Z',
+                AccessRuleLabel: 'ICF Staff',
+                ContentFingerprint: 'fp-status',
+            },
+        ],
+    );
+    AssertEqual(contra.Citations.length, 0, 'Contradictory claim (Rejected in 2022 vs Approved in 2024) must be rejected (H13)');
+    AssertEqual(contra.RejectedClaims.length, 1, 'Contradictory claim must be recorded in RejectedClaims (H13)');
+
+    // 3c. H3 hard run cost cap ($0.00 blocks $0.20) + H7 bounded 64-char LogicalItemKey for 300-char RecordID
+    const zeroCap = QueueProcessRunDispatcher.EvaluateCostCapAdmission(0, 0, 0.20, 0);
+    Assert(!zeroCap.Allowed, '$0.00 CostCapUSD must reject $0.20 paid item (H3)');
+    const longKey = ComputeBoundedLogicalItemKey('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'R'.repeat(300));
+    Assert(longKey.length <= 200 && longKey.length === 64, 'LogicalItemKey must be bounded 64-char SHA-256 even for 300-char RecordID (H7)');
 
     // 4. Deterministic evenly-spread & LastDay scheduling
     const dist = ComputeSpreadDistribution('icf-monthly-seed', 'ent-icf', Array.from({ length: 90 }, (_, i) => `icf-${i}`), 30);

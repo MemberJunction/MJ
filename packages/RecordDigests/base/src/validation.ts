@@ -54,6 +54,89 @@ export function SanitizeUntrustedEvidenceText(
  * - Rejects claims referencing unknown, held, or rejected evidence items.
  * - Preserves only verified claims and produces deterministic 1-based claim/citation sequences.
  */
+
+const STOP_WORDS = new Set([
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'has', 'had', 'was', 'were',
+    'are', 'been', 'being', 'will', 'would', 'could', 'should', 'into', 'onto', 'over', 'under',
+    'about', 'after', 'before', 'between', 'during', 'through', 'their', 'there', 'these', 'those',
+    'also', 'very', 'more', 'most', 'some', 'such', 'than', 'then', 'when', 'where', 'which', 'while',
+]);
+
+const CONTRADICTION_PAIRS: ReadonlyArray<[string, string]> = [
+    ['approved', 'rejected'],
+    ['confirmed', 'denied'],
+    ['active', 'cancelled'],
+    ['active', 'revoked'],
+    ['increased', 'decreased'],
+    ['renewed', 'terminated'],
+    ['passed', 'failed'],
+];
+
+function tokenizeGroundingWords(text: string): string[] {
+    return text
+        .toLowerCase()
+        .replace(/[^a-z0-9$%.-]+/g, ' ')
+        .split(/\s+/)
+        .map((t) => t.replace(/^[.-]+|[.-]+$/g, ''))
+        .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+}
+
+function extractNumericLiterals(text: string): string[] {
+    const matches = text.match(/\$?\d+(?:[.,]\d+)*%?/g) ?? [];
+    return matches.map((m) => m.replace(/,/g, '').toLowerCase());
+}
+
+/**
+ * Deterministic entailment check verifying a claim or summary is grounded in its cited evidence excerpts (H13):
+ * 1. Every numeric/year/currency literal in the claim must appear in the cited evidence.
+ * 2. Direct polarity contradictions (e.g. 'rejected' vs 'approved') are rejected when absent from evidence.
+ * 3. Meaningful lexical token overlap is required between claim assertions and cited excerpts.
+ */
+export function IsStatementGroundedInEvidence(
+    statementText: string,
+    citedItems: readonly RecordDigestEvidenceItem[],
+): { Grounded: boolean; Reason?: string } {
+    const combinedEvidence = citedItems
+        .map((it) => `${it.Title} ${it.ExcerptText}`)
+        .join(' ');
+    const evidenceLower = combinedEvidence.toLowerCase();
+    const evidenceNumbers = new Set(extractNumericLiterals(combinedEvidence));
+
+    for (const num of extractNumericLiterals(statementText)) {
+        if (!evidenceNumbers.has(num)) {
+            return { Grounded: false, Reason: `Assertion numeric literal '${num}' not found in cited evidence` };
+        }
+    }
+
+    const claimLower = statementText.toLowerCase();
+    for (const [pos, neg] of CONTRADICTION_PAIRS) {
+        const claimHasPos = new RegExp(`\\b${pos}\\b`).test(claimLower);
+        const claimHasNeg = new RegExp(`\\b${neg}\\b`).test(claimLower);
+        const evHasPos = new RegExp(`\\b${pos}\\b`).test(evidenceLower);
+        const evHasNeg = new RegExp(`\\b${neg}\\b`).test(evidenceLower);
+        if ((claimHasPos && evHasNeg && !evHasPos) || (claimHasNeg && evHasPos && !evHasNeg)) {
+            return { Grounded: false, Reason: `Assertion contradicts cited evidence polarity (${pos}/${neg})` };
+        }
+    }
+
+    const claimTokens = tokenizeGroundingWords(statementText);
+    if (claimTokens.length > 0) {
+        const evTokenSet = new Set(tokenizeGroundingWords(combinedEvidence));
+        let overlap = 0;
+        for (const tok of claimTokens) {
+            if (evTokenSet.has(tok) || evidenceLower.includes(tok)) {
+                overlap += 1;
+            }
+        }
+        const ratio = overlap / claimTokens.length;
+        if (overlap === 0 || (claimTokens.length >= 4 && ratio < 0.25)) {
+            return { Grounded: false, Reason: 'Assertion lacks sufficient lexical grounding in cited evidence' };
+        }
+    }
+
+    return { Grounded: true };
+}
+
 export function ValidateAndFilterClaims(
     draft: RecordDigestStructuredDraft,
     approvedEvidence: readonly RecordDigestEvidenceItem[],
@@ -87,6 +170,16 @@ export function ValidateAndFilterClaims(
                 rejectedClaims.push({
                     Text: trimmedText,
                     Reason: `References unapproved or held evidence IDs: ${missingOrHeld.join(', ')}`,
+                });
+                continue;
+            }
+
+            const citedItems = uniqueIds.map((id) => approvedById.get(id)!);
+            const entailment = IsStatementGroundedInEvidence(trimmedText, citedItems);
+            if (!entailment.Grounded) {
+                rejectedClaims.push({
+                    Text: trimmedText,
+                    Reason: entailment.Reason ?? 'Claim failed evidence entailment verification',
                 });
                 continue;
             }

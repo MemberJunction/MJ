@@ -147,6 +147,7 @@ export class DeterministicRecordDigestWriter implements IRecordDigestWriter {
  */
 export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
     private writer: IRecordDigestWriter = new DeterministicRecordDigestWriter();
+    private readonly inFlightBuilds = new Map<string, Promise<RecordDigestBuildOutput>>();
     private readonly foreignKeyProvider = new ForeignKeyDigestSourceProvider();
     private readonly graphProvider = new GraphDigestSourceProvider();
     private readonly semanticProvider = new SemanticDigestSourceProvider();
@@ -254,7 +255,14 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             }
         }
 
-        return this.executeBuildPipeline({
+        const flightKey = `${document.ID.toLowerCase()}`;
+        const existingFlight = this.inFlightBuilds.get(flightKey);
+        if (existingFlight) {
+            const shared = await existingFlight;
+            await this.recordRequestOutcome(input, document.ID, shared.RecordDigestID, caller, 'Completed', md, systemUser);
+            return shared;
+        }
+        const runPromise = this.executeBuildPipeline({
             input,
             caller,
             buildUser,
@@ -264,7 +272,13 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             digestType,
             document,
             profile,
+        }).finally(() => {
+            if (this.inFlightBuilds.get(flightKey) === runPromise) {
+                this.inFlightBuilds.delete(flightKey);
+            }
         });
+        this.inFlightBuilds.set(flightKey, runPromise);
+        return runPromise;
     }
 
     /** Retrieves an authorized digest body, citations, and pending disambiguations fail-closed. */
@@ -435,10 +449,18 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
 
         const rv = RunView.FromMetadataProvider(md);
         const maxVersions = Math.max(1, input.MaxVersions ?? DEFAULT_MAX_HISTORY_VERSIONS);
+        let typeFilterClause = '';
+        if (input.DigestTypeKey?.trim()) {
+            const matchedType = await this.loadDigestType(entityInfo.ID, input.DigestTypeKey, md, systemUser);
+            if (!matchedType) {
+                return { Versions: [] };
+            }
+            typeFilterClause = ` AND RecordDigestTypeID = '${EscapeSQLString(matchedType.ID)}'`;
+        }
         const res = await rv.RunView<MJRecordDigestEntity>(
             {
                 EntityName: DIGESTS_ENTITY,
-                ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}'`,
+                ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND VersionNumber >= 1${typeFilterClause}`,
                 OrderBy: 'VersionNumber DESC, Generation DESC',
                 MaxRows: maxVersions,
                 ResultType: 'entity_object',
@@ -719,10 +741,45 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 AllowedFields: allowedFields,
             });
 
-            allEvidence.push(...srcResult.Evidence);
+            const sourceThreshold = Math.max(
+                Number(source.IdentityThreshold ?? limits.IdentityMatchThreshold),
+                limits.IdentityMatchThreshold,
+            );
+            const seenCanonicalIds = new Set<string>(allEvidence.map((e) => e.EvidenceID));
+            for (const rawItem of srcResult.Evidence) {
+                const sanitizedExcerpt = SanitizeUntrustedEvidenceText(rawItem.ExcerptText);
+                // H12: Enforce identity threshold centrally on EVERY provider (including direct plugins!)
+                if (rawItem.IdentityStatus !== 'Internal' && rawItem.ConfidenceScore < sourceThreshold) {
+                    allHeld.push({
+                        CandidateID: rawItem.EvidenceID,
+                        DisplayName: rawItem.Title,
+                        SourceKey: source.SourceKey,
+                        SourceURI: rawItem.SourceURI ?? null,
+                        MatchScore: rawItem.ConfidenceScore,
+                        Threshold: sourceThreshold,
+                        Reason: `Candidate below identity threshold (${rawItem.ConfidenceScore.toFixed(2)} < ${sourceThreshold.toFixed(2)})`,
+                        ExcerptPreview: sanitizedExcerpt.slice(0, 280),
+                        Status: 'Pending',
+                    });
+                    continue;
+                }
+                // H14: Canonical cross-app EvidenceID incorporating OwnerApp + SourceKey + SourceEntityID + local ID
+                const canonicalId = `${source.OwnerApp}::${source.SourceKey}::${rawItem.SourceEntityID ?? 'ext'}::${rawItem.EvidenceID}`;
+                if (seenCanonicalIds.has(canonicalId)) {
+                    continue;
+                }
+                seenCanonicalIds.add(canonicalId);
+                allEvidence.push({
+                    ...rawItem,
+                    EvidenceID: canonicalId,
+                    SourceKey: source.SourceKey,
+                    OwnerApp: source.OwnerApp,
+                    ExcerptText: sanitizedExcerpt,
+                });
+            }
             allHeld.push(...srcResult.HeldCandidates);
             totalCostUSD += Math.max(0, srcResult.CostUSD);
-            recordsExamined += Math.max(0, srcResult.RecordsExamined);
+            recordsExamined += Math.max(0, srcResult.RecordsExamined, srcResult.Evidence.length + srcResult.HeldCandidates.length);
             revDeps.push(
                 { ScopeKind: 'App', ScopeKey: source.OwnerApp },
                 { ScopeKind: 'Source', ScopeKey: source.SourceKey },
@@ -738,6 +795,10 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 limitReason = srcResult.LimitHit;
                 break;
             }
+        }
+
+        if (limitReason === 'None' && Date.now() > deadlineEpochMs) {
+            limitReason = 'Time Limit';
         }
 
         // Include root record identity summary as baseline internal evidence if root fields exist
@@ -786,7 +847,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if ((await prev.Load(document.LatestDigestID)) && prev.SourceHash === sourceHash && prev.ArtifactVersionID) {
                 const prevEpochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(prev.EpochVectorJSON, provider, systemUser)).Authorized;
                 if (prevEpochOk && (prev.Status === 'Ready' || prev.Status === 'Limited')) {
-                    const unchangedRow = await this.recordUnchangedRun({
+                    await this.recordUnchangedRun({
                         document,
                         digestType,
                         entityId: entityInfo.ID,
@@ -798,6 +859,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                         recipeHash,
                         policyHash,
                         epochVector,
+                        collectionCostUSD: totalCostUSD,
                         recordsExamined,
                         sourceCount: sources.length,
                         startedAt,
@@ -805,14 +867,35 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                         provider,
                         systemUser,
                     });
-                    await this.recordRequestOutcome(input, document.ID, unchangedRow.ID, caller, 'Completed', provider, systemUser);
-                    return this.toBuildOutput(unchangedRow, document, true, 0);
+                    await this.recordRequestOutcome(input, document.ID, prev.ID, caller, 'Completed', provider, systemUser);
+                    const prevCitations = await this.loadCitations(prev.ID, provider, systemUser);
+                    return {
+                        RecordDigestID: prev.ID,
+                        DocumentID: document.ID,
+                        ArtifactVersionID: prev.ArtifactVersionID,
+                        ArtifactID: document.ArtifactID,
+                        VersionNumber: prev.VersionNumber,
+                        Status: 'Unchanged',
+                        LimitReason: 'None',
+                        SourceHash: prev.SourceHash,
+                        ReusedExisting: true,
+                        ActualCostUSD: totalCostUSD,
+                        CitationCount: prevCitations.length,
+                        PendingDisambiguationCount: allHeld.length,
+                        AsOfAt: prev.AsOfAt ? new Date(prev.AsOfAt).toISOString() : null,
+                    };
                 }
             }
         }
 
-        // Step 5: If limited and AllowPartialResults is false, do NOT overwrite existing valid version
-        if (limitReason !== 'None' && !digestType.AllowPartialResults && document.LatestDigestID) {
+        // Step 5a: Hard cost cap check BEFORE writer synthesis (H9)
+        const remainingForSynth = limits.MaxCostUSD - totalCostUSD;
+        if (remainingForSynth < 0 || (limits.MaxCostUSD >= 0 && totalCostUSD + DEFAULT_SYNTHESIS_ESTIMATE_USD > limits.MaxCostUSD + 1e-9 && totalCostUSD > 0)) {
+            limitReason = 'Cost Cap';
+        }
+
+        // Step 5b: Enforce AllowPartialResults = false on EVERY generation (including gen 1, H9!)
+        if (limitReason !== 'None' && !digestType.AllowPartialResults) {
             const failedLimited = await this.recordNonPublishingRun({
                 document,
                 digestType,
@@ -838,11 +921,6 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             return this.toBuildOutput(failedLimited, document, false, 0);
         }
 
-        // Check cost cap before writer synthesis
-        if (totalCostUSD + DEFAULT_SYNTHESIS_ESTIMATE_USD > limits.MaxCostUSD && limits.MaxCostUSD > 0 && totalCostUSD > 0) {
-            limitReason = 'Cost Cap';
-        }
-
         // Step 6: Synthesize structured claims + strict deterministic citation validation + Markdown render
         const synth = await this.writer.Synthesize({
             DigestType: digestType,
@@ -850,9 +928,40 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             TargetRecordID: input.RecordID,
             TargetRecordLabel: targetLabel,
             Evidence: allEvidence,
-            Limits: limits,
+            Limits: {
+                ...limits,
+                MaxCostUSD: Math.max(0, limits.MaxCostUSD - totalCostUSD),
+            },
         });
         totalCostUSD += Math.max(0, synth.CostUSD);
+        if (totalCostUSD > limits.MaxCostUSD + 1e-9) {
+            limitReason = 'Cost Cap';
+            if (!digestType.AllowPartialResults) {
+                const capExceeded = await this.recordNonPublishingRun({
+                    document,
+                    digestType,
+                    entityId: entityInfo.ID,
+                    recordId: input.RecordID,
+                    caller,
+                    buildUser,
+                    status: 'Limited',
+                    limitReason: 'Cost Cap',
+                    sourceHash,
+                    recipeHash,
+                    policyHash,
+                    epochVector,
+                    costUSD: totalCostUSD,
+                    recordsExamined,
+                    sourceCount: sources.length,
+                    startedAt,
+                    held: allHeld,
+                    provider,
+                    systemUser,
+                });
+                await this.recordRequestOutcome(input, document.ID, capExceeded.ID, caller, 'Completed', provider, systemUser);
+                return this.toBuildOutput(capExceeded, document, false, 0);
+            }
+        }
         const validation = ValidateAndFilterClaims(synth.Draft, allEvidence);
         const asOfAt = new Date();
         const markdown = RenderCitedDigestMarkdown({
@@ -1121,7 +1230,10 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             },
             systemUser,
         );
-        return res.Success && res.Results ? res.Results : [];
+        if (!res.Success) {
+            throw new Error(`Failed loading enabled RecordDigestTypeSources: ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        return res.Results ?? [];
     }
 
     private async getOrCreateDocument(
@@ -1200,6 +1312,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         recipeHash: string;
         policyHash: string;
         epochVector: RecordDigestEpochVector;
+        collectionCostUSD: number;
         recordsExamined: number;
         sourceCount: number;
         startedAt: Date;
@@ -1226,8 +1339,8 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         row.PendingDisambiguationsJSON = params.held.length > 0 ? JSON.stringify(params.held) : null;
         row.Status = 'Unchanged';
         row.LimitReason = 'None';
-        row.EstimatedCostUSD = 0;
-        row.ActualCostUSD = 0;
+        row.EstimatedCostUSD = params.collectionCostUSD;
+        row.ActualCostUSD = params.collectionCostUSD;
         row.RecordsExamined = params.recordsExamined;
         row.SourceCount = params.sourceCount;
         row.StartedAt = params.startedAt;
@@ -1271,7 +1384,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         row.VersionNumber = 0;
         row.RequestedByUserID = params.caller.ID;
         row.BuiltAsUserID = params.buildUser.ID;
-        row.ArtifactVersionID = params.document.LatestArtifactVersionID;
+        row.ArtifactVersionID = null;
         row.SourceHash = params.sourceHash;
         row.RecipeHash = params.recipeHash;
         row.PolicyHash = params.policyHash;
@@ -1354,7 +1467,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             const res = await rv.RunView<MJRecordDigestEntity>(
                 {
                     EntityName: DIGESTS_ENTITY,
-                    ExtraFilter: `ArtifactVersionID = '${EscapeSQLString(input.ArtifactVersionID)}' AND Status IN ('Ready', 'Limited')`,
+                    ExtraFilter: `ArtifactVersionID = '${EscapeSQLString(input.ArtifactVersionID)}' AND VersionNumber >= 1 AND Status IN ('Ready', 'Limited')`,
                     OrderBy: 'Generation DESC',
                     MaxRows: 1,
                     ResultType: 'entity_object',
@@ -1419,7 +1532,10 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             },
             systemUser,
         );
-        return res.Success && res.Results ? res.Results : [];
+        if (!res.Success) {
+            throw new Error(`Failed loading enabled RecordDigestTypeSources: ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        return res.Results ?? [];
     }
 
     private async resolveMarkdownArtifactType(provider: IMetadataProvider, systemUser: UserInfo): Promise<Pick<MJArtifactTypeEntity, 'ID'>> {

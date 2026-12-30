@@ -13,6 +13,9 @@ import {
     MJRecordProcessEntity,
     RecordDigestRefreshOperation,
     RecordDigestResolveDisambiguationOperation,
+    RecordProcessCancelRunOperation,
+    RecordProcessPauseRunOperation,
+    RecordProcessResumeRunOperation,
     type ResourceData,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -20,6 +23,7 @@ import {
     BuildSyntheticICFWorkspaceState,
     type RecordDigestWorkspaceState,
     type RecordDigestWorkspaceTab,
+    type StudioSurfaceData,
 } from '@memberjunction/record-digests-core';
 import type {
     RecordDigestDisambiguationEvent,
@@ -51,7 +55,7 @@ function mapProcessRunStatus(status: string): 'Running' | 'Paused' | 'Cancelled'
  * - `NotifyLoadComplete()` lifecycle signal
  * - `?tab=dossier|studio|queue` query-param round-trip (`GetQueryParams` / `UpdateQueryParams` / `OnQueryParamsChanged`)
  * - Routing `RecordOpenRequested` via `NavigationService.OpenEntityRecord(...)`
- * - Hydrating live Digest Types / Sources / Record Process Runs via `RunView.RunViews` + `RecordDigest.*` Remote Operations
+ * - Hydrating live Digest Types / Sources / Record Process Runs and executing confirmed Remote Operations
  */
 @RegisterClass(BaseResourceComponent, 'RecordDigestsResource')
 @Component({
@@ -66,9 +70,11 @@ function mapProcessRunStatus(status: string): 'Running' | 'Paused' | 'Cancelled'
         <mj-record-digest-workspace
             [State]="WorkspaceState"
             [ActiveTab]="ActiveTab"
+            [Mode]="WorkspaceMode"
             (TabChanged)="OnTabChanged($event)"
             (RefreshDigest)="OnRefreshDigest($event)"
             (DisambiguationResolved)="OnDisambiguationResolved($event)"
+            (TypePolicySaved)="OnTypePolicySaved($event)"
             (QueueControlRequested)="OnQueueControlRequested($event)"
             (RecordOpenRequested)="OnRecordOpenRequested($event)"
         />
@@ -83,6 +89,10 @@ export class RecordDigestsDashboardResourceComponent
 
     public WorkspaceState: RecordDigestWorkspaceState = BuildSyntheticICFWorkspaceState();
     public ActiveTab: RecordDigestWorkspaceTab = 'dossier';
+    public WorkspaceMode: 'live' | 'preview' = 'preview';
+
+    private activeLiveDigestTypeId: string | null = null;
+    private activeLiveProcessRunId: string | null = null;
 
     public override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
         return 'Record Digests';
@@ -116,7 +126,7 @@ export class RecordDigestsDashboardResourceComponent
 
     public async OnRefreshDigest(digestTypeKey: string): Promise<void> {
         const provider = this.ProviderToUse;
-        if (!provider) return;
+        if (!provider || this.WorkspaceMode !== 'live') return;
         try {
             const op = new RecordDigestRefreshOperation();
             const res = await op.Execute(
@@ -129,7 +139,7 @@ export class RecordDigestsDashboardResourceComponent
             );
             const stageText = res.Success && res.Output
                 ? `Live refresh ${res.Output.Status} (v${res.Output.VersionNumber}, $${res.Output.ActualCostUSD.toFixed(2)})`
-                : `Refresh note: ${res.ErrorMessage ?? 'Demo preview mode'}`;
+                : `Refresh failed: ${res.ErrorMessage ?? 'Unknown server error'}`;
             this.WorkspaceState = {
                 ...this.WorkspaceState,
                 Dossier: {
@@ -139,34 +149,66 @@ export class RecordDigestsDashboardResourceComponent
                 },
             };
             this.cdr.markForCheck();
-        } catch {
-            // Retain graceful local state on demo data
+        } catch (error) {
+            this.WorkspaceState = {
+                ...this.WorkspaceState,
+                Dossier: {
+                    ...this.WorkspaceState.Dossier,
+                    RefreshProgressPct: 100,
+                    RefreshStageText: `Refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+                },
+            };
+            this.cdr.markForCheck();
         }
     }
 
     public async OnDisambiguationResolved(event: RecordDigestDisambiguationEvent): Promise<void> {
         const provider = this.ProviderToUse;
-        if (!provider) return;
-        try {
-            const op = new RecordDigestResolveDisambiguationOperation();
-            const activeVersion = this.WorkspaceState.Dossier.Versions.find(
-                (v) => v.VersionNumber === this.WorkspaceState.Dossier.SelectedVersionNumber,
-            );
-            await op.Execute(
-                {
-                    RecordDigestID: activeVersion?.RecordDigestID ?? this.WorkspaceState.Dossier.RecordID,
-                    CandidateID: event.CandidateID,
-                    Decision: event.Decision,
-                },
-                { provider },
-            );
-        } catch {
-            // Local controller state already reflects user resolution
+        if (!provider || this.WorkspaceMode !== 'live') return;
+        const op = new RecordDigestResolveDisambiguationOperation();
+        const activeVersion = this.WorkspaceState.Dossier.Versions.find(
+            (v) => v.VersionNumber === this.WorkspaceState.Dossier.SelectedVersionNumber,
+        );
+        const res = await op.Execute(
+            {
+                RecordDigestID: activeVersion?.RecordDigestID ?? this.WorkspaceState.Dossier.RecordID,
+                CandidateID: event.CandidateID,
+                Decision: event.Decision,
+            },
+            { provider },
+        );
+        if (res.Success && res.Output?.Resolved) {
+            await this.hydrateLiveMetadata();
         }
     }
 
-    public OnQueueControlRequested(_event: RecordDigestQueueControlEvent): void {
-        // Queue control hooks into RecordProcessControlOperations when backed by live ProcessRunID
+    public async OnTypePolicySaved(_studio: StudioSurfaceData): Promise<void> {
+        const provider = this.ProviderToUse;
+        if (!provider || !this.activeLiveDigestTypeId) return;
+        const dtype = await provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types');
+        if (await dtype.Load(this.activeLiveDigestTypeId)) {
+            dtype.Revision = Number(dtype.Revision ?? 1) + 1;
+            if (await dtype.Save()) {
+                await this.hydrateLiveMetadata();
+            }
+        }
+    }
+
+    public async OnQueueControlRequested(event: RecordDigestQueueControlEvent): Promise<void> {
+        const provider = this.ProviderToUse;
+        if (!provider || !this.activeLiveProcessRunId) return;
+        const op = event.Action === 'Pause'
+            ? new RecordProcessPauseRunOperation()
+            : event.Action === 'Cancel'
+                ? new RecordProcessCancelRunOperation()
+                : new RecordProcessResumeRunOperation();
+        const res = await op.Execute(
+            { processRunID: this.activeLiveProcessRunId },
+            { provider },
+        );
+        if (res.Success) {
+            await this.hydrateLiveMetadata();
+        }
     }
 
     public OnRecordOpenRequested(event: RecordDigestOpenRecordEvent): void {
@@ -194,10 +236,6 @@ export class RecordDigestsDashboardResourceComponent
             const liveProcs = procsRes.Success ? (procsRes.Results as MJRecordProcessEntity[]) : [];
             const liveRuns = runsRes.Success ? (runsRes.Results as MJProcessRunEntity[]) : [];
 
-            if (liveTypes.length === 0 && liveProcs.length === 0) {
-                return; // Keep synthetic ICF demo state on empty DB
-            }
-
             const firstType = liveTypes.find((t) => liveSources.some((s) => UUIDsEqual(s.RecordDigestTypeID, t.ID)));
             const digestProcs = liveProcs.filter((p) => p.WorkType === 'Record Digest');
             const firstDigestProc = digestProcs[0];
@@ -206,8 +244,15 @@ export class RecordDigestsDashboardResourceComponent
                 : undefined;
 
             if (!firstType && !firstRun) {
-                return; // Keep synthetic ICF demo state when no active digest types or Record Digest runs exist
+                this.WorkspaceMode = 'preview';
+                this.activeLiveDigestTypeId = null;
+                this.activeLiveProcessRunId = null;
+                return;
             }
+
+            this.WorkspaceMode = 'live';
+            this.activeLiveDigestTypeId = firstType?.ID ?? null;
+            this.activeLiveProcessRunId = firstRun?.ID ?? null;
 
             const nextState: RecordDigestWorkspaceState = {
                 ...this.WorkspaceState,
@@ -217,6 +262,7 @@ export class RecordDigestsDashboardResourceComponent
                         TypeKey: firstType.TypeKey,
                         DisplayName: firstType.Name,
                         Status: firstType.Status,
+                        Revision: firstType.Revision,
                         Sources: liveSources
                             .filter((s) => UUIDsEqual(s.RecordDigestTypeID, firstType.ID))
                             .map((s) => ({
@@ -252,7 +298,7 @@ export class RecordDigestsDashboardResourceComponent
             this.WorkspaceState = nextState;
             this.cdr.markForCheck();
         } catch {
-            // Retain synthetic ICF state cleanly if metadata queries are unavailable
+            // Retain synthetic preview cleanly if metadata queries fail
         }
     }
 }

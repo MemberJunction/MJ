@@ -1,3 +1,6 @@
+import { ComputeBoundedLogicalItemKey, QueueProcessRunDispatcher } from '../queue/QueueProcessRunDispatcher.js';
+import { GenericProcessRunTracker } from '../trackers/GenericProcessRunTracker.js';
+import { ResolveSchedulePeriodInfo } from '@memberjunction/record-digests-base';
 import { describe, it, expect, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type {
@@ -119,5 +122,48 @@ describe('RSP-1..RSP-4 regression coverage', () => {
             { ContextUser: mockUser, Provider: provider, EntityID: 'ent-people' },
         );
         expect(hash).toBeUndefined();
+    });
+});
+
+describe('Astra H3/H6/H7/M3 regression guards (queue cost cap, bounded logical key, strict resume, sub-daily cron)', () => {
+    it('H3: blocks $0.20 spend under a $0.00 hard cost cap', () => {
+        const res = QueueProcessRunDispatcher.EvaluateCostCapAdmission(0, 0, 0.20, 0);
+        expect(res.Allowed).toBe(false);
+        expect(res.RemainingUSD).toBe(0);
+    });
+
+    it('H7: produces bounded 64-char SHA-256 LogicalItemKey even for 450-char RecordIDs', () => {
+        const key1 = ComputeBoundedLogicalItemKey('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'A'.repeat(450));
+        const key2 = ComputeBoundedLogicalItemKey('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'A'.repeat(450));
+        expect(key1).toBe(key2);
+        expect(key1.length).toBe(64);
+        expect(key1.length).toBeLessThanOrEqual(200);
+    });
+
+    it('M3: produces distinct Cron occurrence keys for distinct hourly firing instants on the same day', () => {
+        const p1 = ResolveSchedulePeriodInfo('Cron', new Date('2026-04-01T08:00:00Z'));
+        const p2 = ResolveSchedulePeriodInfo('Cron', new Date('2026-04-01T09:00:00Z'));
+        expect(p1.OccurrenceKey).not.toBe(p2.OccurrenceKey);
+    });
+
+    it('H6: GenericProcessRunTracker.BeginRun rejects resuming a Completed or mismatched ProcessRun', async () => {
+        const tracker = new GenericProcessRunTracker();
+        const mockProvider = {
+            GetEntityObject: async () => ({
+                ID: 'run-completed',
+                Status: 'Completed',
+                ControlIntent: 'None',
+                RecordProcessID: 'proc-1',
+                EntityID: 'ent-1',
+                Load: async () => true,
+            }),
+        };
+        await expect(
+            tracker.BeginRun(
+                { ResumeProcessRunID: 'run-completed', RecordProcessID: 'proc-1', EntityID: 'ent-1', TriggeredBy: 'Manual', SourceType: 'View' },
+                { ID: 'u-1' } as never,
+                mockProvider as never,
+            ),
+        ).rejects.toThrow(/only Paused runs may be resumed/i);
     });
 });

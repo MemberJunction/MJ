@@ -6,6 +6,7 @@
  */
 
 import { BaseEntitySaveQueue, IMetadataProvider, LogError, Metadata, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { MJProcessRunDetailEntity, MJProcessRunEntity } from '@memberjunction/core-entities';
 import {
     IProcessRunTracker,
@@ -44,6 +45,15 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
             if (run.Status === 'Cancelled' || run.ControlIntent === 'Cancel') {
                 throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' was terminally cancelled and cannot be resumed`);
             }
+            if (run.Status !== 'Paused') {
+                throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' has status '${run.Status}' — only Paused runs may be resumed`);
+            }
+            if (meta.RecordProcessID && run.RecordProcessID && !UUIDsEqual(run.RecordProcessID, meta.RecordProcessID)) {
+                throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' belongs to a different RecordProcess`);
+            }
+            if (meta.EntityID && run.EntityID && !UUIDsEqual(run.EntityID, meta.EntityID)) {
+                throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' belongs to a different Entity`);
+            }
             const initialCounts: RunCounts = {
                 Processed: run.ProcessedItems ?? 0,
                 Success: run.SuccessCount ?? 0,
@@ -56,7 +66,7 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
             run.ControlGeneration = (run.ControlGeneration ?? 1) + 1;
             const resumed = await run.Save();
             if (!resumed) {
-                LogError(`GenericProcessRunTracker: failed to resume Process Run '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                throw new Error(`GenericProcessRunTracker: failed to resume Process Run '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
             }
             const handle: GenericRunHandle = {
                 ProcessRunID: run.ID,

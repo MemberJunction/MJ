@@ -16,12 +16,14 @@ import {
 } from '@memberjunction/core-entities';
 import {
     BuildSyntheticICFWorkspaceState,
+    type DossierVersionViewModel,
     type RecordDigestWorkspaceState,
 } from '@memberjunction/record-digests-core';
 import type { RecordDigestOpenRecordEvent } from '@memberjunction/ng-record-digests';
 
 /**
  * Embeddable L3A Record Dossier panel for any entity form or detail drawer.
+ * Runs in strict `'live'` mode — never fakes state or leaves synthetic prose behind live loads.
  */
 @Component({
     standalone: false,
@@ -36,6 +38,7 @@ import type { RecordDigestOpenRecordEvent } from '@memberjunction/ng-record-dige
             [State]="State"
             ActiveTab="dossier"
             [HideSubnav]="true"
+            Mode="live"
             (RefreshDigest)="OnRefreshDigest($event)"
             (RecordOpenRequested)="RecordOpenRequested.emit($event)"
         />
@@ -72,6 +75,16 @@ export class MJRecordDossierPanelComponent implements OnChanges {
         );
         if (res.Success && res.Output) {
             await this.loadDigest();
+        } else {
+            this.State = {
+                ...this.State,
+                Dossier: {
+                    ...this.State.Dossier,
+                    RefreshProgressPct: 100,
+                    RefreshStageText: `Refresh failed: ${res.ErrorMessage ?? 'Unknown error'}`,
+                },
+            };
+            this.cdr.markForCheck();
         }
     }
 
@@ -89,14 +102,43 @@ export class MJRecordDossierPanelComponent implements OnChanges {
             );
             const out = res.Output;
             if (!res.Success || !out) return;
+
+            const versionNumber = out.VersionNumber ?? 1;
+            const liveVersion: DossierVersionViewModel = {
+                RecordDigestID: out.RecordDigestID ?? '',
+                ArtifactVersionID: out.ArtifactVersionID ?? '',
+                VersionNumber: versionNumber,
+                Label: `v${versionNumber} · ${out.Status ?? 'Ready'}`,
+                AsOfDate: out.AsOfAt ?? new Date().toISOString(),
+                SourceHashShort: (out.SourceHash ?? '').slice(0, 12),
+                Status: out.Status ?? (out.Authorized ? 'Ready' : 'Revoked'),
+                CostLabel: `$${(out.ActualCostUSD ?? 0).toFixed(2)} / $${(out.MaxCostUSD ?? 0.35).toFixed(2)} cap`,
+                EpochSetLabel: out.EpochVector ? `${Object.keys(out.EpochVector).length} epochs bound` : 'Revoked',
+                Title: out.DigestTypeName ?? this.DigestTypeKey,
+                SummaryText: out.Authorized ? (out.MarkdownContent ?? '') : '',
+                Priorities: [],
+                CommercialSignals: [],
+                ContactEmail: null,
+                CoverageNote: out.Authorized
+                    ? `${out.Citations.length} verified citation(s)`
+                    : (out.DenialReason ?? 'Access denied or revoked'),
+            };
+
             this.State = {
                 ...this.State,
                 Dossier: {
                     ...this.State.Dossier,
                     EntityName: this.EntityName,
                     RecordID: this.RecordID,
+                    DisplayName: `${this.EntityName} · ${this.RecordID.slice(0, 8)}`,
+                    Initials: this.EntityName.slice(0, 2).toUpperCase(),
+                    Subtitle: out.DigestTypeName ?? this.DigestTypeKey,
                     SelectedDigestTypeKey: this.DigestTypeKey,
+                    Versions: [liveVersion],
+                    SelectedVersionNumber: versionNumber,
                     ViewerAccessMode: out.Authorized ? 'full' : 'revoked',
+                    RefreshProgressPct: null,
+                    RefreshStageText: null,
                     Citations: out.Citations.map((c) => ({
                         ID: c.ID,
                         Number: c.ClaimNumber,
@@ -113,11 +155,23 @@ export class MJRecordDossierPanelComponent implements OnChanges {
                         SourceEntityName: null,
                         SourceRecordID: c.SourceRecordID ?? null,
                     })),
+                    PendingDisambiguations: out.PendingDisambiguations.map((p) => ({
+                        CandidateID: p.CandidateID,
+                        DisplayName: p.DisplayName,
+                        MatchScore: p.MatchScore,
+                        Threshold: p.Threshold,
+                        Reason: p.Reason,
+                        Status: p.Status === 'ConfirmedSame'
+                            ? 'ConfirmedSame'
+                            : p.Status === 'ConfirmedDifferent'
+                                ? 'ConfirmedDifferent'
+                                : 'Pending',
+                    })),
                 },
             };
             this.cdr.markForCheck();
         } catch {
-            // Keep existing state on transient errors
+            // Keep fail-closed state on transient errors
         }
     }
 }

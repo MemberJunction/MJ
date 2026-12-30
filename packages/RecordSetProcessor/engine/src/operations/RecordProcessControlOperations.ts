@@ -247,6 +247,9 @@ async function saveControlAction(
         run.ControlIntent = 'None';
         run.ControlGeneration = (run.ControlGeneration ?? 1) + 1;
         run.CancellationRequested = false;
+        if (run.Status === 'Paused' && run.ExecutionMode === 'Queue') {
+            run.Status = 'Running';
+        }
     }
 
     if (!(await run.Save())) {

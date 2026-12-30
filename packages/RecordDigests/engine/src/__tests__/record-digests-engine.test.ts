@@ -7,6 +7,7 @@ import {
     ComputeSpreadDistribution,
     ComputeSpreadSlot,
     RecordDigestSourceProviderRegistry,
+    IsStatementGroundedInEvidence,
     ValidateAndFilterClaims,
     type RecordDigestCollectionContext,
     type RecordDigestCollectionResult,
@@ -255,5 +256,50 @@ describe('@memberjunction/record-digests-engine security, provider, and scheduli
         expect(reg.Get(providerKey)).toBeDefined();
         reg.Unregister(providerKey);
         expect(reg.Get(providerKey)).toBeUndefined();
+    });
+});
+
+describe('Astra H13/M1 regression guards (entailment contradiction + SourceHash completeness)', () => {
+    it('H13: rejects contradictory claims (Rejected in 2022 vs Approved in 2024) during entailment verification', () => {
+        const ev = {
+            EvidenceID: 'ev-approved',
+            SourceKey: 'icf.decisions',
+            SourceKind: 'ForeignKey' as const,
+            OwnerApp: 'ICF',
+            EvidenceLocator: 'Decisions/1',
+            Title: 'Board Decision',
+            TrustTier: 'High' as const,
+            IdentityStatus: 'Internal' as const,
+            ConfidenceScore: 1,
+            ExcerptText: 'Member application was approved in 2024.',
+            ObservedAtISO: '2026-04-01T00:00:00Z',
+            AccessRuleLabel: 'ICF Staff',
+            ContentFingerprint: 'fp-dec-1',
+        };
+        expect(IsStatementGroundedInEvidence('Member application was rejected in 2022.', [ev]).Grounded).toBe(false);
+        expect(IsStatementGroundedInEvidence('Member application was approved in 2024.', [ev]).Grounded).toBe(true);
+    });
+
+    it('M1: changes CanonicalSourceHash when evidence Title or TrustTier changes', () => {
+        const baseEv = {
+            EvidenceID: 'ev-1',
+            SourceKey: 'icf.core',
+            SourceKind: 'ForeignKey' as const,
+            OwnerApp: 'ICF',
+            EvidenceLocator: 'ICF/1',
+            Title: 'Initial Title',
+            TrustTier: 'High' as const,
+            IdentityStatus: 'Internal' as const,
+            ConfidenceScore: 0.95,
+            ExcerptText: 'Same excerpt text.',
+            ObservedAtISO: '2026-04-01T00:00:00Z',
+            AccessRuleLabel: 'ICF Staff',
+            ContentFingerprint: 'fp-same',
+        };
+        const h1 = ComputeCanonicalSourceHash({ RootRecordFields: {}, Evidence: [baseEv], RecipeHash: 'r', PolicyHash: 'p' });
+        const h2 = ComputeCanonicalSourceHash({ RootRecordFields: {}, Evidence: [{ ...baseEv, Title: 'Updated Title' }], RecipeHash: 'r', PolicyHash: 'p' });
+        const h3 = ComputeCanonicalSourceHash({ RootRecordFields: {}, Evidence: [{ ...baseEv, TrustTier: 'Low' }], RecipeHash: 'r', PolicyHash: 'p' });
+        expect(h1).not.toBe(h2);
+        expect(h1).not.toBe(h3);
     });
 });

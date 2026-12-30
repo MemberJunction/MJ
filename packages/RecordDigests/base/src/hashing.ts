@@ -156,6 +156,7 @@ export function ComputeRecipeHash(recipe: {
         PathExpression?: string | null;
         FilterExpression?: string | null;
         AllowedFieldsJSON?: string | null;
+        ConfigurationJSON?: string | null;
         Sequence: number;
     }>;
 }): string {
@@ -169,6 +170,7 @@ export function ComputeRecipeHash(recipe: {
             PathExpression: s.PathExpression ?? null,
             FilterExpression: s.FilterExpression ?? null,
             AllowedFieldsJSON: s.AllowedFieldsJSON ?? null,
+            ConfigurationJSON: s.ConfigurationJSON ?? null,
             Sequence: s.Sequence,
         }))
         .sort((a, b) =>
@@ -200,6 +202,9 @@ export function ComputeCanonicalSourceHash(params: {
             sourceKey: item.SourceKey,
             ownerApp: item.OwnerApp,
             locator: item.EvidenceLocator,
+            title: item.Title,
+            trustTier: item.TrustTier,
+            confidenceScore: item.ConfidenceScore,
             fingerprint: item.ContentFingerprint,
             identityStatus: item.IdentityStatus,
             sourceDate: item.SourceDateISO ?? null,
