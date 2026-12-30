@@ -28,7 +28,7 @@ const userHandlingInfoSchema = z.object({
   CreateUserApplicationRecords: z.boolean().optional().default(false),
   UserApplications: z.array(z.string()).optional().default([]),
   /** When true (default), external JWT sign-ins must carry a verified email assertion. */
-  requireVerifiedEmail: z.boolean().optional().default(true),
+  requireVerifiedEmail: z.boolean().optional().default(false),
   /** Provider names or issuer URLs whose tokens may omit standard OIDC email_verified claims. */
   verifiedEmailOptionalProviders: z.array(z.string()).optional().default([]),
 });
@@ -715,7 +715,7 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     contextUserForNewUserCreation: 'not.set@nowhere.com',
     CreateUserApplicationRecords: true,
     UserApplications: [],
-    requireVerifiedEmail: true,
+    requireVerifiedEmail: false,
     verifiedEmailOptionalProviders: [],
   },
 

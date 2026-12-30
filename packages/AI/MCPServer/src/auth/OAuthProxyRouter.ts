@@ -862,7 +862,7 @@ async function screenUpstreamEmail(
   };
   const providerRequired =
     IssuerRequiresVerifiedEmail(configuredProvider?.issuer) || IssuerRequiresVerifiedEmail(decoded.iss);
-  const globalRequired = configInfo?.userHandling?.requireVerifiedEmail !== false;
+  const globalRequired = configInfo?.userHandling?.requireVerifiedEmail === true;
   const screened = ScreenAdmittedEmail(ScreenTokenEmailClaims, decoded, claims, globalRequired, providerRequired);
   if (!screened.Claims) {
     console.warn(`OAuth Proxy: Token refused: ${screened.Reason}`);

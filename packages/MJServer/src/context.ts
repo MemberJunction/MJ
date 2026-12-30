@@ -504,7 +504,7 @@ export const getUserPayload = async (
     const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
     const providerRequired = IssuerRequiresVerifiedEmail(issuer);
-    const globalRequired = configInfo.userHandling?.requireVerifiedEmail !== false;
+    const globalRequired = configInfo.userHandling?.requireVerifiedEmail === true;
     const allowMissingClaim = !providerRequired && IsOptionalVerifiedProvider(configInfo.userHandling, matchedProvider?.name, issuer);
     const screened = EvaluateTokenEmailPolicy(payload, userInfo, {
       Required: globalRequired || providerRequired,
