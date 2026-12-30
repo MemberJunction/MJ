@@ -29,7 +29,6 @@ class TestResolver extends IntegrationDiscoveryResolver {
     protected override async CheckAPIKeyScopeAuthorization(scope: string, name: string) {
         await this.CheckScope(scope, name);
     }
-    protected override getRowLevelSecurityWhereClause() { return ''; }
 }
 
 function rows(...Results: object[]) {
@@ -54,6 +53,7 @@ function fixture() {
     vi.spyOn(entity, 'GetUserPermisions').mockReturnValue(rights);
     vi.spyOn(provider, 'EntityByName').mockReturnValue(entity);
     vi.spyOn(provider, 'Entities', 'get').mockReturnValue([]);
+    vi.spyOn(provider, 'VerifyRecordRLS').mockResolvedValue(true);
     const view = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue(rows());
     const job = {
         ID: jobID, JobTypeID: typeID, Configuration: JSON.stringify({ CompanyIntegrationID: parentID }),
