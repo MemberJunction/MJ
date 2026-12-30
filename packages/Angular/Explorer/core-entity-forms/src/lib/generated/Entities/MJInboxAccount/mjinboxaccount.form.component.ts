@@ -18,7 +18,8 @@ export class MJInboxAccountFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJInboxThreads', sectionName: 'Inbox Threads', isExpanded: false },
-            { sectionKey: 'mJInboxMessages', sectionName: 'Inbox Messages', isExpanded: false }
+            { sectionKey: 'mJInboxMessages', sectionName: 'Inbox Messages', isExpanded: false },
+            { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false }
         ]);
     }
 }

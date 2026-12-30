@@ -200,6 +200,7 @@ import { InboxSemanticMentionChecks } from '../checks/inbox-semantic-mentions.ch
 import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mentions-live.checks.js';
 import { InboxSnoozeMirrorChecks } from '../checks/inbox-snooze-mirror.checks.js';
 import { InboxMediaPreviewTilesChecks } from '../checks/inbox-media-preview-tiles.checks.js';
+import { UnifiedSchedulingBookingChecks } from '../checks/unified-scheduling-booking.checks.js';
 import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
@@ -452,7 +453,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 5], // WAS1-WAS5 draft tools, preview isolation, publication guards, unbound flowchart import, and decorative palette / restricted reader checks (IT250)
-        ['diagram-collaboration', DiagramCollaborationChecks, 5], // DC1-DC5 MJ Diagrams pillar, multi-format codecs, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette (IT266)
+        ['diagram-collaboration', DiagramCollaborationChecks, 5], // DC1-DC5 MJ Diagrams pillar, multi-format codecs, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette (IT267)
         ['media-artifact-suite', MediaArtifactSuiteChecks, 6],
         ['editable-erd-live-diagrams', EditableErdLiveDiagramsChecks, 2], // ELD1-ELD2 Editable ERD & Live Data-Bound Diagrams (IT261)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
@@ -464,6 +465,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['inbox-semantic-mentions-live', InboxSemanticMentionLiveChecks, 1],
         ['inbox-snooze-mirror', InboxSnoozeMirrorChecks, 2],
         ['inbox-media-preview-tiles', InboxMediaPreviewTilesChecks, 2],
+        ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 4],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
@@ -666,6 +668,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-snooze-mirror': 2,
         'inbox-user-calendars': 2,
         'inbox-media-preview-tiles': 2,
+        'unified-scheduling-booking': 4,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,

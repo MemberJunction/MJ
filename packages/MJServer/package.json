@@ -192,6 +192,7 @@
     "@memberjunction/remote-browser-server": "6.3.0-edge.7",
     "@memberjunction/scheduling-actions": "6.3.0-edge.7",
     "@memberjunction/scheduling-base-types": "6.3.0-edge.7",
+    "@memberjunction/scheduling-core": "6.3.0-edge.7",
     "@memberjunction/scheduling-engine": "6.3.0-edge.7",
     "@memberjunction/scheduling-engine-base": "6.3.0-edge.7",
     "@memberjunction/schema-engine": "6.3.0-edge.7",
