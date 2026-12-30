@@ -457,6 +457,7 @@ interface ParsedCapabilities {
   ReactionCapabilitiesByChannel?: Record<string, unknown>;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
+  SupportsSnoozeFolderMirror?: boolean;
   DeclaredActions?: InboxProviderActionDescriptorModel[];
 }
 
@@ -4504,6 +4505,12 @@ export class InboxRemoteDataAdapter {
           typeof caps.SupportsSourceCorrelationMetadata === 'boolean'
             ? caps.SupportsSourceCorrelationMetadata
             : defaultSourceSyncCapable,
+        SupportsSnoozeFolderMirror:
+          typeof caps.SupportsSnoozeFolderMirror === 'boolean'
+            ? caps.SupportsSnoozeFolderMirror
+            : row.DriverClass === 'OutlookGraph' ||
+              row.DriverClass === 'GmailOAuth' ||
+              row.DriverClass === 'LocalJsonMultiSource',
       },
       ...(Array.isArray(caps.DeclaredActions) && caps.DeclaredActions.length > 0
         ? { DeclaredActions: caps.DeclaredActions }

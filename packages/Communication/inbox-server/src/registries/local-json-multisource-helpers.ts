@@ -151,6 +151,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Teams':
       return {
@@ -177,6 +178,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Calendar':
       return {
@@ -203,6 +205,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Email':
     default:
@@ -234,6 +237,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsProviderSearch: true,
         SupportsSourceTags: true,
         SupportsSourceCorrelationMetadata: true,
+        SupportsSnoozeFolderMirror: true,
       };
   }
 }
@@ -328,6 +332,7 @@ function mapEmailMessages(
       ExtraMetadata: {
         source: 'Email',
         folder: m.Folder,
+        ...(m.Folder?.trim() ? { sourceFolderId: m.Folder.trim() } : {}),
         isStarred: Boolean(m.IsStarred),
         attachments: (m.Attachments ?? []).map((a) => ({
           id: a.ID,
