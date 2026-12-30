@@ -2,7 +2,7 @@
   {
     "fields": {
       "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-      "Name": "IT266 - MJ Diagrams Pillar, Multi-Format Codecs, CRDT Relay & Workflow Decorative Palette",
+      "Name": "IT266 - MJ Diagrams Pillar, Multi-Format Codecs, CRDT Relay and Workflow Decorative Palette",
       "Description": "Deterministic integration coverage for the MJ Diagrams pillar and unified Workflow Studio overlay (DC1-DC5): DiagramToolLibrary typed CRUD/batch/export + server PNG_BROWSER_ONLY guard + restricted-reader refusal, multi-format import/export round-trips (.vsdx, .drawio, .lucid, 5 Mermaid dialects, SVG, JSON), frozen projection card masking & Workflow secret stripping, six concurrent peers across two pods over IYjsRoomRelay + deterministic MaterializeDiagram repair, and Workflow decorative annotation palette with zero execution drift.",
       "Status": "Active",
       "Configuration": {

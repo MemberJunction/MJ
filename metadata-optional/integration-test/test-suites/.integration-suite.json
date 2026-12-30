@@ -3410,7 +3410,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT266 - MJ Diagrams Pillar, Multi-Format Codecs, CRDT Relay & Workflow Decorative Palette",
+            "TestID": "@lookup:MJ: Tests.Name=IT266 - MJ Diagrams Pillar, Multi-Format Codecs, CRDT Relay and Workflow Decorative Palette",
             "Sequence": 49,
             "Status": "Active"
           },
