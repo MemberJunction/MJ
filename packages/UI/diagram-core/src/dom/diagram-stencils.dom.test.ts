@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { ExportDiagramToSvg, ImportDiagramFromJson, ExportDiagramToJson, RenderDiagramStencil, type DiagramNode } from '../../index.js';
+import { ExportDiagramToSvg, ImportDiagramFromJson, ExportDiagramToJson, RenderDiagramStencil, type DiagramNode } from '../index.js';
 
 const ns = 'http://www.w3.org/2000/svg';
 const kinds = [
