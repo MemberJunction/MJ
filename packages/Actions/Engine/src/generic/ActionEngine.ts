@@ -361,6 +361,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
          if(!params.SkipActionLog){
             result.LogEntry = await this.StartAndEndActionLog(params, result);
          }
+         return result;
       }
 
       return await this.RunActionWithTimeout(params);

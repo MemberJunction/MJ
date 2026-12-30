@@ -317,6 +317,27 @@ describe('ActionEngineServer', () => {
             expect(internalSpy).toHaveBeenCalledWith(expect.objectContaining(params));
             expect(result.Success).toBe(true);
         });
+
+        it('does not run the action when filters decline it', async () => {
+            vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(true as never);
+            vi.spyOn(engine as never, 'RunFilters' as never).mockResolvedValue(false as never);
+            const internalSpy = vi.spyOn(engine as never, 'InternalRunAction' as never);
+            const timeoutSpy = vi.spyOn(engine as never, 'RunActionWithTimeout' as never);
+
+            const params = {
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
+                ContextUser: { ID: 'user-1', Name: 'Test' },
+                Filters: [{ ID: 'f1' }],
+                Params: [],
+                SkipActionLog: true,
+            };
+
+            const result = await engine.RunAction(params as unknown as Record<string, Function>);
+
+            expect(internalSpy).not.toHaveBeenCalled();
+            expect(timeoutSpy).not.toHaveBeenCalled();
+            expect(result.Success).toBe(true);
+        });
     });
 
     describe('ValidateInputs', () => {
