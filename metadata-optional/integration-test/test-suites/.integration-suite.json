@@ -552,7 +552,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT268 - Declared Virtual Columns",
+            "TestID": "@lookup:MJ: Tests.Name=IT270 - Declared Virtual Columns",
             "Sequence": 49,
             "Status": "Active"
           },
