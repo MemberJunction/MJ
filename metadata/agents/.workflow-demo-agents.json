@@ -8,7 +8,148 @@
       "Status": "Active",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-book-open-reader"
+      "IconClass": "fa-solid fa-book-open-reader",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "3be5522d-3bc5-45b0-9e39-db3b30714ba2": {
+              "Position": {
+                "X": 160,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 272,
+                "Height": 92
+              },
+              "GroupID": "discover",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "3de62130-aa87-41a5-aabf-ed936fc450f1": {
+              "Position": {
+                "X": 156,
+                "Y": 372
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 96
+              },
+              "GroupID": "propose",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "f7ee2a1a-01a5-4592-95ed-dd4a8a974f5d": {
+              "Position": {
+                "X": 130,
+                "Y": 644
+              },
+              "Size": {
+                "Width": 332,
+                "Height": 104
+              },
+              "GroupID": "review",
+              "Shape": "manual-operation",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "0000a923-0586-4175-a8fd-3192ea66ff02": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Undocumented Fields"
+            },
+            "c546274a-30b7-427a-b765-6acb1a4d0088": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Draft Descriptions"
+            }
+          },
+          "GroupsByID": {
+            "discover": {
+              "ID": "discover",
+              "Kind": "group",
+              "Label": "1. Discover",
+              "Position": {
+                "X": 80,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 432,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "propose": {
+              "ID": "propose",
+              "Kind": "group",
+              "Label": "2. Propose Descriptions",
+              "Position": {
+                "X": 80,
+                "Y": 316
+              },
+              "Size": {
+                "Width": 432,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "review": {
+              "ID": "review",
+              "Kind": "group",
+              "Label": "3. Human Approval Gate",
+              "Position": {
+                "X": 80,
+                "Y": 588
+              },
+              "Size": {
+                "Width": 432,
+                "Height": 196
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "sweep-loop-note": {
+              "ID": "sweep-loop-note",
+              "Kind": "callout",
+              "Text": "ForEach runs a Prompt body per field using payload.fields from Get Records.",
+              "Position": {
+                "X": 576,
+                "Y": 364
+              },
+              "Size": {
+                "Width": 308,
+                "Height": 112
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "3de62130-aa87-41a5-aabf-ed936fc450f1"
+              },
+              "Tone": "info"
+            },
+            "sweep-approval-note": {
+              "ID": "sweep-approval-note",
+              "Kind": "sticky",
+              "Text": "Human gate: proposals pause for review before any metadata is updated.",
+              "Position": {
+                "X": 576,
+                "Y": 636
+              },
+              "Size": {
+                "Width": 308,
+                "Height": 112
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "f7ee2a1a-01a5-4592-95ed-dd4a8a974f5d"
+              },
+              "Tone": "success"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -33,10 +174,10 @@
               "TotalCount": "undocumentedFieldCount"
             },
             "Status": "Active",
-            "PositionX": 80,
-            "PositionY": 80,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 160,
+            "PositionY": 104,
+            "Width": 272,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "3BE5522D-3BC5-45B0-9E39-DB3B30714BA2"
@@ -87,10 +228,10 @@
               "description": "proposals[index]"
             },
             "Status": "Active",
-            "PositionX": 380,
-            "PositionY": 80,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 156,
+            "PositionY": 372,
+            "Width": 280,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "3DE62130-AA87-41A5-AABF-ED936FC450F1"
@@ -128,10 +269,10 @@
             "StartingStep": 0,
             "StepType": "Human",
             "Status": "Active",
-            "PositionX": 680,
-            "PositionY": 80,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 130,
+            "PositionY": 644,
+            "Width": 332,
+            "Height": 104
           },
           "primaryKey": {
             "ID": "F7EE2A1A-01A5-4592-95ED-DD4A8A974F5D"
@@ -160,7 +301,202 @@
       "Status": "Active",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-pen-nib"
+      "IconClass": "fa-solid fa-pen-nib",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "1e9f8f35-9523-4739-b01c-2025246703d9": {
+              "Position": {
+                "X": 260,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 260,
+                "Height": 92
+              },
+              "GroupID": "research",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "f98fd583-6cd3-4e41-bf00-c2a097478465": {
+              "Position": {
+                "X": 260,
+                "Y": 320
+              },
+              "Size": {
+                "Width": 260,
+                "Height": 92
+              },
+              "GroupID": "research",
+              "Shape": "process",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "6d5cca48-833d-46ef-a30d-4dc821f58ce1": {
+              "Position": {
+                "X": 260,
+                "Y": 588
+              },
+              "Size": {
+                "Width": 260,
+                "Height": 92
+              },
+              "GroupID": "authoring",
+              "Shape": "document",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "8b9721a0-3184-465b-b50f-2985e66bcf04": {
+              "Position": {
+                "X": 256,
+                "Y": 808
+              },
+              "Size": {
+                "Width": 268,
+                "Height": 104
+              },
+              "GroupID": "authoring",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "c6ca3d22-cf83-4c53-a2a9-9ae29140f99e": {
+              "Position": {
+                "X": 96,
+                "Y": 1096
+              },
+              "Size": {
+                "Width": 248,
+                "Height": 92
+              },
+              "GroupID": "outcomes",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            },
+            "bc28c6f7-3035-4981-8224-64c573806680": {
+              "Position": {
+                "X": 444,
+                "Y": 1096
+              },
+              "Size": {
+                "Width": 248,
+                "Height": 92
+              },
+              "GroupID": "outcomes",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-error)"
+            }
+          },
+          "EdgesByPathID": {
+            "f3f2baf1-4a77-490d-922d-8e5f4bdec8d8": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Deepen Research"
+            },
+            "30bf8477-8297-4c35-a6ee-33fc0c5e05cd": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Synthesize Draft"
+            },
+            "ee251343-a1ba-4f75-bc73-50ec1f695918": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Check Brand Rules"
+            },
+            "c024e6c9-a595-4aaa-bbf5-4864427f7751": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Brand Approved"
+            },
+            "41c2aee5-e5cf-48e3-afed-c08ac0d30393": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Max Retries Hit"
+            }
+          },
+          "GroupsByID": {
+            "research": {
+              "ID": "research",
+              "Kind": "group",
+              "Label": "1. Sequential Research",
+              "Position": {
+                "X": 52,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 400
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "authoring": {
+              "ID": "authoring",
+              "Kind": "group",
+              "Label": "2. Draft & Brand Loop",
+              "Position": {
+                "X": 52,
+                "Y": 532
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 416
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "outcomes": {
+              "ID": "outcomes",
+              "Kind": "group",
+              "Label": "3. Exclusive Closeout",
+              "Position": {
+                "X": 52,
+                "Y": 1040
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "research-chain-note": {
+              "ID": "research-chain-note",
+              "Kind": "callout",
+              "Text": "Broad and focused research run in sequence so both accumulate into payload without exclusive fan-out.",
+              "Position": {
+                "X": 800,
+                "Y": 168
+              },
+              "Size": {
+                "Width": 308,
+                "Height": 120
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "research"
+              },
+              "Tone": "info"
+            },
+            "while-cap-note": {
+              "ID": "while-cap-note",
+              "Kind": "sticky",
+              "Text": "Bounded While loop (max 3 iterations) feeds an exclusive pair: approved vs gave up.",
+              "Position": {
+                "X": 800,
+                "Y": 796
+              },
+              "Size": {
+                "Width": 308,
+                "Height": 116
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "8b9721a0-3184-465b-b50f-2985e66bcf04"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -180,10 +516,10 @@
               "Results": "broadResearch"
             },
             "Status": "Active",
-            "PositionX": 80,
-            "PositionY": 40,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 104,
+            "Width": 260,
+            "Height": 92
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -228,10 +564,10 @@
               "Results": "focusedResearch"
             },
             "Status": "Active",
-            "PositionX": 80,
-            "PositionY": 180,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 320,
+            "Width": 260,
+            "Height": 92
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -270,10 +606,10 @@
             "StepType": "Prompt",
             "PromptID": "@lookup:MJ: AI Prompts.Name=Workflow Demo: Draft Content",
             "Status": "Active",
-            "PositionX": 380,
-            "PositionY": 110,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 588,
+            "Width": 260,
+            "Height": 92
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -319,10 +655,10 @@
               "continueOnError": false
             },
             "Status": "Active",
-            "PositionX": 660,
-            "PositionY": 110,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 808,
+            "Width": 268,
+            "Height": 104
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -382,10 +718,10 @@
               }
             },
             "Status": "Active",
-            "PositionX": 960,
-            "PositionY": 40,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 96,
+            "PositionY": 1096,
+            "Width": 248,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "C6CA3D22-CF83-4C53-A2A9-9AE29140F99E"
@@ -409,10 +745,10 @@
               }
             },
             "Status": "Active",
-            "PositionX": 960,
-            "PositionY": 180,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 444,
+            "PositionY": 1096,
+            "Width": 248,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "BC28C6F7-3035-4981-8224-64C573806680"

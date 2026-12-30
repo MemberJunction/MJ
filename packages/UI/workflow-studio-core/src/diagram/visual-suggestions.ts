@@ -208,6 +208,11 @@ function parseToolCommandToVisualOp(raw: Record<string, unknown>, revision: numb
             if (typeof src['LabelPlacement'] === 'string' && LABEL_PLACEMENT_SET.has(src['LabelPlacement'])) {
                 geom.LabelPlacement = src['LabelPlacement'] as WorkflowVisualLabelPlacement;
             }
+            if (src['Label'] === null) {
+                geom.Label = null;
+            } else if (typeof src['Label'] === 'string' && src['Label'].trim()) {
+                geom.Label = src['Label'].trim();
+            }
             return { ExpectedRevision: expectedRev, Type: 'set_visual_edge', PathID: pathId, Geometry: geom };
         }
         case 'upsert_visual_group': {

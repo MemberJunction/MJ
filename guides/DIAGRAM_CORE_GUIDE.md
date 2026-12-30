@@ -1,78 +1,98 @@
-# Diagram Core (`@memberjunction/diagram-core`) — L0/L1 Diagramming Engine & Canvas Guide
+# MJ Diagrams & Diagram Core (`@memberjunction/diagram-core`) — L0–L3 Architecture Guide
 
-Framework-agnostic Lucidchart/Visio-caliber diagramming engine (`L0`) and interactive Vanilla DOM/SVG canvas controller (`L1`), with thin Angular L2 wrappers (`<mj-diagram-canvas>` mounting the L1 controller directly, and `<mj-flow-editor>` delegating all routing, layout, viewport, port normalization, and history math to L0 while retaining its Foblex interactive card shell for existing Workflows/Agent consumers).
+Framework-agnostic diagramming engine (`L0`), interactive Vanilla DOM/SVG canvas controller (`L1`), standalone Angular studio (`L2A` `@memberjunction/ng-diagram-studio`), and collaborative Library/Workflow artifact integration (`L3A` `@memberjunction/ng-artifacts`, `@memberjunction/ng-workflow-studio`).
 
 ---
 
-## 1. Layering & Entry Points
+## 1. Layering & Package Architecture
+
+Follows [`guides/UI_LAYERING_GUIDE.md`](UI_LAYERING_GUIDE.md) strictly — zero MJ runtime below `L2`, zero Angular Router below `L4`, and zero XML/ZIP parser dependencies in the root canvas bundle:
 
 | Layer | Package / Entry Point | Runtime Dependencies | Purpose |
 |---|---|---|---|
-| **L0** | `@memberjunction/diagram-core` | `@dagrejs/dagre`, `@memberjunction/ui-primitives-core/core` (zero DOM, zero framework, zero MJ runtime) | Typed graph model (`DiagramDocument`, `DiagramNode`, `DiagramEdge`, `DiagramGroup`), A* obstacle-avoiding orthogonal / curved / straight edge routing + `DiagramRouteCache`, label-aware hierarchical auto-layout, align/distribute/snap/group auto-sizing, viewport/marquee math, deep-cloning undo/redo `DiagramHistoryStack` + `DiagramDocumentStore`, versioned JSON/SVG/Mermaid export |
-| **L1** | `@memberjunction/diagram-core/dom` + `@memberjunction/diagram-core/diagram-canvas.css` | Pure DOM/SVG + semantic `--mj-*` design tokens (zero Angular/React/Svelte, zero MJ runtime) | `MJDiagramCanvasController`: interactive zoom/pan/wheel-zoom-at-cursor, scalable dot grid, built-in stencil shapes (`process`, `decision`, `start-end`, `database`, `note`, `swimlane`, `group`, `custom`), interactive port drawing, marquee selection, alignment snap guides, minimap, optional toolbar/palette/status bar, WCAG 2.1 AA keyboard shortcuts + live announcements, `Before*`/`After*` cancelable events |
-| **L2A / L3A** | `@memberjunction/ng-flow-editor` | Angular wrapper (`<mj-diagram-canvas>` standalone + exported in `FlowEditorModule`; `<mj-flow-editor>` delegating all routing/layout/viewport/history to `@memberjunction/diagram-core`) | Generic `<mj-diagram-canvas>` for any Angular screen; `<mj-flow-editor>`, `<mj-flow-agent-editor>`, Workflow Studio, Task Graph Editor, and Workflows Dashboard consume the same L0 engine |
+| **L0** | `@memberjunction/diagram-core` | `@dagrejs/dagre`, `@memberjunction/ui-primitives-core/core` (zero DOM, zero framework, zero MJ runtime) | Schema-version-2 `DiagramDocument` (`Pages`, `Layers`, `Nodes`, `Edges`, `Groups`, `Annotations`, `Card` specs, `Theme`, `SemanticModel`), typed `DiagramOperation` algebra, A* obstacle-avoiding orthogonal/curved/straight routing + `DiagramRouteCache`, label-aware hierarchical layout, shared immutable `BuildDiagramScene` + concrete palette resolver (`ResolveDiagramExportTheme`), deterministic SVG & multi-page vector PDF writers, declarative compatibility renderer, and cancellable layout job DTOs |
+| **L0** | `@memberjunction/diagram-core/formats` | `saxes` (strict streaming XML, XXE/DOCTYPE disabled), injected `DiagramArchivePort` | Isolated multi-format import/export registry (`ImportDiagram`, `ExportDiagram`) for **`.vsdx`**, **`.drawio`**, **`.lucid`** (Standard Import), **5 Mermaid dialects** (`flowchart`, `sequenceDiagram`, `erDiagram`, `classDiagram`, `stateDiagram`), reconstructed **SVG**, and native **JSON** with bounded DoS/ZIP-bomb limits |
+| **L1** | `@memberjunction/diagram-core/dom` + `@memberjunction/diagram-core/diagram-canvas.css` | Pure DOM/SVG + semantic `--mj-*` design tokens | `MJDiagramCanvasController` (full stencil library, pan/zoom, marquee/multiselect, snap guides, minimap, keyboard a11y), browser Canvas 2D `@2x` `ExportDiagramPng`, and `DiagramLayoutWorkerClient` (module Web Worker runner with revision supersession & deterministic sync fallback) |
+| **L0** | `@memberjunction/workflow-studio-core` + `./diagram` | `@memberjunction/diagram-core` | Lifted Workflow visual overlay roots (`VisualNodesByID`, `VisualEdgesByID`, `VisualGroupsByID`, `VisualAnnotationsByID`, `VisualSettings`), single geometry writer (`ApplyWorkflowNodeGeometry`), TB/LR projection (`ProjectWorkflowToDiagram`), concise capped edge pill formatting (`MAX_WORKFLOW_EDGE_PILL_CHARS`), and unbound flowchart import |
+| **L0** | `@memberjunction/artifacts-core` | `@memberjunction/diagram-core`, `@memberjunction/workflow-studio-core`, `yjs` | `CreateDiagramArchiveAdapter` (opt-in strict ZIP duplicate/OPC checking), keyed `Y.Map` Diagram CRDT codec (`PopulateDiagramCrdt`, `MaterializeDiagram`, `ApplyDiagramOperationsToCrdt`), pure frozen FLS projection (`ProjectDiagramForFreeze`), leaf capability descriptors, and Brand Kit contrast adaptation |
+| **L2A** | `@memberjunction/ng-diagram-studio` | `@memberjunction/diagram-core`, `./dom`, `@memberjunction/ng-ui-components` | Standalone `<mj-diagram-studio>` component (zero Foblex, zero Router, zero MJ provider) hosting controlled canvas editing, page strip, layers, inspector, review overlay, and card slots |
+| **L3A** | `@memberjunction/ng-artifacts` & `@memberjunction/ng-workflow-studio` | `@memberjunction/ng-diagram-studio`, `@memberjunction/artifacts-core` | `DiagramArtifactViewerPlugin` (registered on `BaseArtifactViewerPluginComponent`), Library 4-pillar integration, Yjs room + selective undo binding, and unified Workflow Studio authoring |
 
 ---
 
-## 2. L0 Headless API (`@memberjunction/diagram-core`)
+## 2. L0 Document Model, Scene & Operations (`@memberjunction/diagram-core`)
 
-### Graph Model & Canonical IDs
+### Schema Version 2 Document Contract
 
-- **`DiagramDocument`**: `{ SchemaVersion, ID, Title, Direction, DefaultRouting, GridSize, Nodes, Edges, Groups, Metadata }`.
-- **`CanonicalDiagramKey(id)` / `DiagramIdsEqual(a, b)` / `DiagramIdMap` / `DiagramIdSet`**: lowercases RFC-4122 UUIDs (and leading UUID prefixes on derived port IDs such as `<uuid>-output`) while preserving exact case for opaque non-UUID strings (`StepA` !== `stepa`).
+- **`DiagramDocument` (`SchemaVersion: 2`)**: Supports multi-page (`Pages`), ordered/lockable layers (`Layers`), typed placement (`PageID`, `LayerID`, `ZIndex`), rich stencil kinds (`start-end`, `process`, `decision`, `subprocess`, `data`, `database`, `document`, `actor`, `manual-operation`, `sticky`, `callout`, `lifeline`, `table`, `page-reference`, `card`), non-functional annotations (`DiagramAnnotation`), Brand Kit theme bindings (`DiagramThemeBinding`), and dialect semantic models (`DiagramSemanticModel`).
+- **Legacy Upgrade & Future Guard**: Legacy documents (`SchemaVersion: 1` or omitted) automatically synthesize a collision-free default page and layer on read; unknown future schema versions fail closed before field reconstruction.
+- **Canonical IDs**: `CanonicalDiagramKey(id)` / `DiagramIdsEqual(a, b)` / `DiagramIdMap` / `DiagramIdSet` lowercase RFC-4122 UUIDs and UUID-prefixed port IDs while preserving exact case on opaque identifiers.
 
-### Edge Routing Engine
+### Single Scene & Decisive Renderers
 
-- **`ComputeOrthogonalRoute(request)`**: Visio/Lucidchart Manhattan A* router powered by a binary min-heap (`RoutingMinHeap`) over a Hanan visibility grid:
-  - Prevents 180-degree port-stub reversals and shortens exit stubs against both tight facing gaps and real adjacent sibling cards so wires never penetrate sibling rectangles.
-  - Builds quadratic Bézier rounded elbows (`BuildRoundedOrthogonalPath`), supports fan-out bus routing, validates final geometry against real obstacles (`Degraded: boolean`), and places edge labels via multi-candidate scoring (`SelectDiagramLabelAnchor`) aware of both obstacle cards and `OccupiedLabelRects`.
-- **`ComputeCurvedRoute(request)`** and **`ComputeStraightRoute(request)`**: tangent-aligned smooth cubic Bézier and direct/waypoint routers.
-- **`ComputeDiagramEdgeRoute(request)`**: dispatches `'orthogonal' | 'curved' | 'straight'`.
-- **`ComputeDiagramRoutes(doc, options)`** & **`DiagramRouteCache`**: single authoritative batch pass plus spatial AABB invalidation cache so dragging a node on a dense 100+ node diagram reroutes only incident and intersected edges.
+- **`BuildDiagramScene(document, page, resolvedTheme)`**: Computes clipped paths, obstacle-avoiding routes, ports, markers, wrapped glyph runs, badges, and page bounds **once** so DOM, SVG, vector PDF, and browser PNG match identically.
+- **`ResolveDiagramExportTheme`**: Resolves sanitized Brand Kit tokens and light/dark appearance into concrete literal colors and font stacks before standalone serialization — rejecting unresolved `var(...)`, `currentColor`, or remote CSS URLs.
+- **Vector SVG & Multi-Page Vector PDF (L0)**: Deterministic Node-compatible outputs with explicit WinAnsi glyph checking (never silently emitting broken text or hidden bitmap fallbacks).
+- **Browser-Only PNG (`L1`)**: `ExportDiagramPng` renders via browser Canvas 2D at `@2x` scale. Server `export_diagram` calls requesting `format: 'png'` return `success: false` with code `PNG_BROWSER_ONLY` directing callers to browser Studio.
 
-### Layout, Alignment, Snap & Groups
+### Edge Routing, Layout & Web Worker
 
-- **`ComputeHierarchicalLayout(nodes, edges, options)`** & **`EstimateDiagramEdgeLabelSize(label)`**: Dagre LR/TB layout followed by label-aware rank-gutter expansion so condition pills sit in open whitespace.
-- **`AlignDiagramNodes(nodes, alignment)`** (`'left' | 'center-x' | 'right' | 'top' | 'center-y' | 'bottom'`) & **`DistributeDiagramNodes(nodes, axis)`** (`'horizontal' | 'vertical'`), skipping locked nodes.
-- **`SnapPointToGrid(point, gridSize)`** & **`ComputeAlignmentGuides(movingRect, siblingRects, threshold)`** for magnetic dragging guides.
-- **`ComputeGroupBoundsForChildren`**, **`AutoSizeDiagramGroups`**, and **`AutoLayoutDiagramDocument`** (cycle-safe container auto-sizing).
-
-### Viewport, History & Export
-
-- **`ComputeDocumentBounds`**, **`ComputeFitViewport`** (capped at `0.95` so small diagrams stay crisp), **`ScreenToCanvasPoint`**, **`CanvasToScreenPoint`**, **`ZoomViewportAtPoint`**, and **`ComputeMarqueeSelection`**.
-- **`DiagramHistoryStack<T>`** (deep-cloning undo/redo stack) and **`DiagramDocumentStore`** (gesture transactions via `BeginTransaction`/`CommitTransaction`, copy/paste with remapped IDs & internal edge preservation, structural invariants).
-- **`ValidateDiagramDocument`**, **`ExportDiagramToJson`** / **`ImportDiagramFromJson`** (versioned `SchemaVersion: 1`), **`ExportDiagramToSvg`** (standalone XML-escaped SVG), and **`ExportDiagramToMermaid`** (`flowchart LR`/`TD` with subgraphs and shape delimiters).
+- **`ComputeOrthogonalRoute` / `ComputeDiagramRoutes` / `DiagramRouteCache`**: Manhattan A* router over a Hanan visibility grid with obstacle verification (`Degraded` diagnostics), rounded Bézier elbows, and multi-candidate label placement avoiding obstacle cards and `OccupiedLabelRects`.
+- **`ComputeHierarchicalLayout` / `AutoLayoutDiagramDocument` / `AlignDiagramNodes` / `DistributeDiagramNodes`**: Label-aware Dagre TB/LR placement, group auto-sizing, and locked-node preservation.
+- **Browser Module Worker**: `MJExplorer` registers a statically bundled layout worker (`diagram-worker-bootstrap.ts`) via `DiagramLayoutWorkerClient` with revision supersession, cancellation, idle teardown, and bounded deterministic synchronous fallback.
 
 ---
 
-## 3. L1 Vanilla DOM / React / Svelte Usage (`@memberjunction/diagram-core/dom`)
+## 3. Isolated Multi-Format Codecs (`@memberjunction/diagram-core/formats`)
 
-Import the standalone stylesheet once in vanilla/React/Svelte hosts (`@memberjunction/diagram-core/standalone.css`, which bundles `@memberjunction/ui-primitives-core/styles/tokens.css` + `diagram-canvas.css`), or import `@memberjunction/diagram-core/diagram-canvas.css` directly in hosts that already load MemberJunction's semantic design tokens:
+All external XML/ZIP parsing is isolated under `@memberjunction/diagram-core/formats` using `SaxesParser({ xmlns: true })` (rejecting `DOCTYPE`, entity declarations, external references, and active HTML/SVG payloads) and `CreateDiagramArchiveAdapter()` (enforcing strict duplicate-name and OPC alias rejection plus compressed/inflated DoS caps):
+
+| Format | Import | Export | Fidelity & Notes |
+|---|---|---|---|
+| **`.vsdx`** | Yes | Yes | Full OPC relationships, master inheritance, local overrides, page Y inversion at 96 px/in, glued connectors |
+| **`.drawio`** | Yes | Yes | Raw `mxGraphModel` and multi-page `mxfile` (plain and compressed Base64 + bounded raw DEFLATE + URI decode) |
+| **`.lucid`** | Yes | Yes | Standard Import v1 JSON and ZIP (`document.json`) with pages, shapes, groups, layers, and safe text styles |
+| **Mermaid** | Yes | Yes | All 5 dialects (`flowchart`, `sequenceDiagram`, `erDiagram`, `classDiagram`, `stateDiagram`) with zero runtime eval |
+| **SVG** | Yes | Yes | Allowlisted geometry/text import; standalone scene-generated SVG export |
+| **JSON** | Yes | Yes | Native `SchemaVersion: 2` round-trip with reference-only data cards (zero cached live results) |
+| **PDF / PNG** | No | PDF (L0) / PNG (L1) | Multi-page vector PDF in L0; `@2x` Canvas 2D PNG in browser L1 (`PNG_BROWSER_ONLY` on server) |
+
+---
+
+## 4. Collaboration, Agent Tools & Frozen FLS Security
+
+- **Leaf Collaboration Room (`RoomKind: 'diagram'`)**: Keyed `Y.Map` roots (`diagramMeta`, `pages`, `layers`, `nodes`, `edges`, `groups`, `annotations`) in `ArtifactCollaborationServer`, server-owned `meta` and `suggestions` maps, bounded Awareness payloads (`<= 16 KiB`), pure deterministic `MaterializeDiagram` convergence (suppressing orphan edges, lifting children of deleted groups, breaking parent cycles at greatest canonical key), and scoped selective undo (`local` origin).
+- **`DiagramToolLibrary` & Opt-In Parent Inheritance**: Every `ArtifactToolDefinition` requires typed `Mutates: boolean` and `Permission`. `Diagram` (`ParentID: JSON`) inherits only `JSON`'s four read-only `json_*` inspection tools; `Workflow` (`ParentID: Diagram`) inherits only read-only visual inspection/export tools projected via `ProjectWorkflowToDiagram({ SafeLabelsOnly: true })` and restricts all draft/visual mutations to authenticated `Agent Manager` (`isEditor: true`).
+- **Frozen Embed Masking (`ProjectDiagramForFreeze`)**: Live `EntityView` / `SavedQuery` / `Artifact` cards enforce viewer-scoped RLS + FLS at render time and are **always** masked as `"Restricted card"` inside signed frozen snapshots — zero live KPI values, card source IDs, or Workflow prompts/conditions/mappings ever enter shared frozen bytes.
+
+---
+
+## 5. L1 Vanilla DOM & L2A Angular Usage
+
+### Vanilla DOM / React / Svelte (`@memberjunction/diagram-core/dom`)
 
 ```typescript
-// Standalone host (bundles MJ --mj-* semantic design tokens + diagram styles):
 import '@memberjunction/diagram-core/standalone.css';
-// Or in hosts that already import @memberjunction/ui-primitives-core/styles/tokens.css:
-// import '@memberjunction/diagram-core/diagram-canvas.css';
-import type { DiagramDocument } from '@memberjunction/diagram-core';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '@memberjunction/diagram-core';
 import { MJDiagramCanvasController } from '@memberjunction/diagram-core/dom';
 
 const documentModel: DiagramDocument = {
-    ID: 'order-architecture',
-    Title: 'Order Fulfillment Architecture',
-    Direction: 'horizontal',
+    SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+    ID: 'icf-judging-flow',
+    Title: 'ICF Artisan Cup Judging',
+    Direction: 'vertical',
     DefaultRouting: 'orthogonal',
+    Pages: [{ ID: 'page-1', Name: 'Judging', Order: 0 }],
+    Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
     Groups: [
-        { ID: 'lane-api', Kind: 'swimlane', Label: 'API Layer', Position: { X: 20, Y: 20 }, Size: { Width: 560, Height: 220 } },
+        { ID: 'phase-1', Kind: 'group', Label: '1. Flight Intake', Position: { X: 40, Y: 40 }, Size: { Width: 360, Height: 220 }, PageID: 'page-1', LayerID: 'layer-1' },
     ],
     Nodes: [
-        { ID: 'start', Kind: 'start-end', Label: 'Order Webhook', Position: { X: 60, Y: 90 }, Size: { Width: 170, Height: 64 }, GroupID: 'lane-api', Ports: [{ ID: 'start-out', Direction: 'output', Side: 'right' }] },
-        { ID: 'check', Kind: 'decision', Label: 'In Stock?', Position: { X: 340, Y: 72 }, Size: { Width: 180, Height: 104 }, GroupID: 'lane-api', Ports: [{ ID: 'check-in', Direction: 'input', Side: 'left' }, { ID: 'check-out', Direction: 'output', Side: 'right' }] },
-        { ID: 'db', Kind: 'database', Label: 'Orders DB', Subtitle: 'PostgreSQL', Position: { X: 680, Y: 72 }, Size: { Width: 184, Height: 108 }, Ports: [{ ID: 'db-in', Direction: 'input', Side: 'left' }] },
+        { ID: 'start', Kind: 'start-end', Label: 'Receive Flight', Position: { X: 100, Y: 104 }, Size: { Width: 240, Height: 84 }, GroupID: 'phase-1', PageID: 'page-1', LayerID: 'layer-1', Ports: [{ ID: 'start:out', Direction: 'output', Side: 'bottom' }] },
+        { ID: 'check', Kind: 'decision', Label: 'Complete Dossier?', Position: { X: 100, Y: 332 }, Size: { Width: 240, Height: 100 }, PageID: 'page-1', LayerID: 'layer-1', Ports: [{ ID: 'check:in', Direction: 'input', Side: 'top' }, { ID: 'check:out', Direction: 'output', Side: 'bottom' }] },
     ],
     Edges: [
-        { ID: 'e1', SourceNodeID: 'start', TargetNodeID: 'check', Label: 'Validate' },
-        { ID: 'e2', SourceNodeID: 'check', TargetNodeID: 'db', Label: 'Reserve inventory' },
+        { ID: 'e1', SourceNodeID: 'start', TargetNodeID: 'check', Label: 'Verify Entries', PageID: 'page-1', LayerID: 'layer-1' },
     ],
 };
 
@@ -83,49 +103,24 @@ const controller = new MJDiagramCanvasController(hostElement, {
     ShowMinimap: true,
     ShowGrid: true,
 });
-
-const unsubscribe = controller.On('BeforeDelete', (args) => {
-    if (args.Selection.NodeIDs.includes('db')) {
-        args.Cancel = true;
-        args.CancelReason = 'Primary database node is protected.';
-    }
-});
-
-// Clean teardown
-unsubscribe();
-controller.Destroy();
 ```
 
-### Keyboard & Accessibility Contract (WCAG 2.1 AA)
-
-- Native `<button type="button">` toolbar/palette controls, semantic `role="application"` canvas with polite `aria-live` status announcements, and `:focus-visible` rings backed by `--mj-focus-ring-color`.
-- Shortcuts (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`, `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+A`, `Delete`/`Backspace`, Arrow nudge / `Shift+Arrow`, `Space` temporary pan, `+`/`-`/`0`, `Escape`) are automatically suppressed whenever focus is inside an `<input>`, `<textarea>`, `<select>`, or `contentEditable` element.
-- Keyboard-only connection creation: focus a source node, press **`C`**, move focus to the target node, and press **`Enter`** (or **`Escape`** to cancel).
-
----
-
-## 4. Angular Usage (`<mj-diagram-canvas>` & `<mj-flow-editor>`)
-
-`MJExplorer` imports `@memberjunction/diagram-core/diagram-canvas.css` globally in `packages/MJExplorer/src/styles.scss`. Any Angular component or dashboard can embed the standalone `<mj-diagram-canvas>` component (also exported from `FlowEditorModule` in `@memberjunction/ng-flow-editor`):
+### Angular Standalone Studio (`@memberjunction/ng-diagram-studio`)
 
 ```html
-<mj-diagram-canvas
-    [Document]="architectureDiagram"
-    [RoutingStyle]="'orthogonal'"
-    [ShowPalette]="true"
-    [ShowMinimap]="true"
-    (BeforeDelete)="OnBeforeDelete($event)"
-    (DocumentChanged)="OnDiagramChanged($event)">
-</mj-diagram-canvas>
+<mj-diagram-studio
+    [Document]="diagramDocument"
+    [ReadOnly]="!canEdit"
+    [Collaborators]="activeCollaborators"
+    [Suggestions]="pendingVisualSuggestions"
+    (OperationsRequested)="OnApplyOperations($event)"
+    (ExportRequested)="OnExport($event)">
+</mj-diagram-studio>
 ```
-
-`<mj-flow-editor>`, `<mj-flow-agent-editor>`, Workflow Studio, Task Graph Editor, and the Workflows Dashboard retain Foblex card rendering for backward compatibility while delegating obstacle-avoiding orthogonal routing (`ObstacleAvoidingOrthogonalConnectionBuilder` + `ComputeDiagramRoutes`), label-aware Dagre layout (`FlowLayoutService` / `ComputeLabelAwareFlowLayout`), directional port normalization (`NormalizeNodePortsForDirection`), viewport fit and click-placement math (`ComputeCappedFitViewport` / `ComputeCanvasClickPlacement`), and deep-cloning undo/redo history (`FlowStateService`) directly to `@memberjunction/diagram-core`.
 
 ---
 
-## 5. Live Showcase Gallery (`@2x`)
-
-All four screenshots below are captured live from `@memberjunction/diagram-core/dom` (`MJDiagramCanvasController`) and `@memberjunction/ng-flow-editor` (`<mj-flow-editor>`) using MemberJunction semantic `--mj-*` design tokens.
+## 6. Live Showcase Gallery (`@2x`)
 
 ### Light Mode — Obstacle-Avoiding Orthogonal Routing, Swimlanes & Stencils
 
@@ -145,6 +140,8 @@ All four screenshots below are captured live from `@memberjunction/diagram-core/
 
 ---
 
-## 7. Editable Custom ERDs & Live Data-Bound Diagrams (v2)
+## 7. Related Guides
 
-For Feature A (**Editable Custom ERDs** with `+ Add from Schema / Entities`, crow's-foot FKs, `ComputeIncrementalErdLayout`, and non-blocking `DiffErdSchemaDrift` / `ApplyErdSchemaRefresh`), Feature B (**Live Data-Bound Entity & Org-Chart Diagrams** with viewer-scoped RLS+FLS, `ReconcileLiveDataBinding`, and signed frozen snapshots), **React 19** (`@memberjunction/diagram-react`) parity, and live **International Cheese Federation (`more-cheese`)** showcases, see the dedicated **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md)**.
+- **[Docs, Sheets, Slides, Diagrams & Library Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md)** — Full 4-pillar (+ Media) collaborative office suite, Yjs collaboration rooms, `DiagramToolLibrary`, frozen FLS embeds, and Library transfer.
+- **[Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md)** — Unified Workflow Studio authoring, decorative annotation palette, and the permanent Shipped Workflow Visual Quality SOP.
+- **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md)** — Editable custom ERDs, live data-bound entity/org-chart diagrams, React parity, and ICF examples.

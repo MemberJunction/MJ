@@ -38,6 +38,8 @@ import type {
     MJArtifactVersionEntity, MJConversationDetailArtifactEntity } from '@memberjunction/core-entities';
 import { ArtifactToolManager } from '@memberjunction/ai-agents';
 import { SlideDeckEngine, SpreadsheetEngine } from '@memberjunction/core-entities';
+import { BuildFictionalIcfDiagramDocument } from './diagram-collaboration';
+import { ExportDiagramToJson } from '@memberjunction/diagram-core';
 import { Assert, AssertEqual, IntegrationCheckRegistry, NamedCheck, IntegrationCheckContext, SkipCheck } from '@memberjunction/testing-integration';
 import type { AgentInvoker } from './_it-live-agent-harness';
 import { UserTurn } from './agent-live-shared';
@@ -716,6 +718,34 @@ export const ArtifactToolsChecks: NamedCheck[] = [
                 : '';
             Assert(extracted.includes(MANIFEST_EXPECTED.docx.sentinel), `AT14: extracted DOCX text missing sentinel ${MANIFEST_EXPECTED.docx.sentinel}`);
         }
+    },
+    {
+        Id: 'agent-artifact-tools.AT15',
+        Name: 'AT15: DiagramToolLibrary get_diagram_summary via live agent loop on fictional ICF Diagram',
+        RequiresLiveModel: true,
+        Fn: async (ctx): Promise<void> => {
+            const fx = guardOrSkip();
+            if (!fx.TypeIds['Diagram']) {
+                SkipCheck("Artifact type 'Diagram' not seeded in DB yet — run mj sync push --dir=metadata");
+            }
+            const diagramJson = ExportDiagramToJson(BuildFictionalIcfDiagramDocument());
+            const tr = await interrogate(
+                ctx,
+                fx,
+                'Diagram',
+                'application/vnd.mj.diagram+json',
+                diagramJson,
+                false,
+                'get_diagram_summary',
+                {},
+                'AT15 Diagram get_diagram_summary',
+            );
+            Assert(tr.result.success, `AT15 DiagramToolLibrary.get_diagram_summary failed: ${tr.result.errorMessage ?? ''}`);
+            const data = asRecord(tr.result.data);
+            const counts = asRecord(data.counts);
+            AssertEqual(counts.nodes, 3, 'AT15: ICF Diagram summary must report 3 nodes');
+            AssertEqual(counts.edges, 2, 'AT15: ICF Diagram summary must report 2 edges');
+        }
     }
 ];
 
@@ -743,7 +773,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-artifact-tools', {
         // Resolve the artifact type IDs the bundle attaches to.
         const typeNames = [
             'JSON', 'CSV', 'PDF', 'Markdown Document', 'XML', 'Generic Binary', 'Generic Text',
-            'Excel Spreadsheet', 'Presentation', 'Whiteboard', 'Word Document',
+            'Excel Spreadsheet', 'Presentation', 'Whiteboard', 'Word Document', 'Diagram',
         ];
         const types = await new RunView().RunView<{ ID: string; Name: string }>({
             EntityName: 'MJ: Artifact Types',
@@ -752,7 +782,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-artifact-tools', {
             ResultType: 'simple'
         }, ctx.User);
         if (types.Success) for (const t of types.Results) fixture.TypeIds[t.Name] = t.ID;
-        const missing = typeNames.filter((n) => !fixture!.TypeIds[n]);
+        const missing = typeNames.filter((n) => n !== 'Diagram' && !fixture!.TypeIds[n]);
         if (missing.length > 0) { fixture.Skip = `artifact types not found: ${missing.join(', ')}`; return; }
 
         // Resolve an environment for the Conversation/Artifact rows (EnvironmentID is non-null).

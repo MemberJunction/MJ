@@ -14,6 +14,7 @@ import {
 } from '@memberjunction/task-graph';
 import { Assert, AssertDeepEqual, AssertEqual, IntegrationCheckRegistry, type NamedCheck } from '@memberjunction/testing-integration';
 import { CreateWorkflowDraft, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { RunWorkflowDecorativePaletteAndEquivalenceCheck } from './diagram-collaboration';
 
 function icfEditor(): UserInfo {
     return new UserInfo(undefined, {
@@ -310,11 +311,37 @@ async function checkUnboundFlowchartImportAndVisualOverlay(): Promise<void> {
     Assert(!names.includes('publish_workflow') && !names.includes('run_live'), 'WorkflowToolLibrary must not expose live execution or publication');
 }
 
+async function checkDecorativePaletteAndRestrictedReaderGuard(): Promise<void> {
+    // 1. Decorative annotation palette & concise edge pills produce zero execution drift
+    RunWorkflowDecorativePaletteAndEquivalenceCheck();
+
+    // 2. Restricted reader and non-Agent-Manager callers must be refused Workflow visual mutations
+    const tools = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'WorkflowToolLibrary');
+    if (!(tools instanceof WorkflowToolLibrary)) throw new Error('ClassFactory did not resolve WorkflowToolLibrary');
+    const draft = icfDraft();
+    const content = JSON.stringify(draft);
+
+    const readerCtx = { contextUser: icfEditor(), agentName: 'Agent Manager', agentId: AGENT_MANAGER_METADATA_ID, isEditor: false };
+    const nonManagerCtx = { contextUser: icfEditor(), agentName: 'Sage', agentId: '00000000-0000-0000-0000-000000000001', isEditor: true };
+    const groupInput = {
+        ExpectedRevision: draft.Revision,
+        GroupID: 'phase-unauthorized',
+        Group: { Kind: 'group', Label: 'Blocked', Position: { X: 40, Y: 40 }, Size: { Width: 320, Height: 200 } },
+    };
+
+    const readerBlocked = await tools.InvokeTool('upsert_visual_group', groupInput, content, readerCtx);
+    Assert(!readerBlocked.success, 'Restricted reader must be denied Workflow visual group mutation');
+
+    const nonManagerBlocked = await tools.InvokeTool('upsert_visual_group', groupInput, content, nonManagerCtx);
+    Assert(!nonManagerBlocked.success, 'Non-Agent-Manager caller must be denied Workflow visual group mutation');
+}
+
 export const WorkflowArtifactStudioChecks = [
     { Id: 'workflow-artifact-studio.WAS1', Name: 'Agent Manager edits and validates a v1 Workflow artifact', Fn: checkDraftTools },
     { Id: 'workflow-artifact-studio.WAS2', Name: 'Preview isolates adapters and gates unpinned AI steps', Fn: checkPreviewIsolation },
     { Id: 'workflow-artifact-studio.WAS3', Name: 'Trigger grammar, event policy and caller authorization guard publication', Fn: checkPublication },
     { Id: 'workflow-artifact-studio.WAS4', Name: 'Agent Manager imports flowcharts unbound with visual overlays and no live execution', Fn: checkUnboundFlowchartImportAndVisualOverlay },
+    { Id: 'workflow-artifact-studio.WAS5', Name: 'Workflow decorative palette has zero execution drift and refuses restricted/non-Manager edits', Fn: checkDecorativePaletteAndRestrictedReaderGuard },
 ] satisfies NamedCheck[];
 
 for (const check of WorkflowArtifactStudioChecks) {

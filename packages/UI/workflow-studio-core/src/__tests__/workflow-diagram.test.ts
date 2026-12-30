@@ -5,7 +5,14 @@ import {
     type DiagramDocument,
     type DiagramRect,
 } from '@memberjunction/diagram-core';
-import { ApplyWorkflowEdgeGeometry, ApplyWorkflowNodeGeometry, CreateWorkflowDraft, type WorkflowDraftDocument } from '../index.js';
+import {
+    ApplyWorkflowEdgeGeometry,
+    ApplyWorkflowNodeGeometry,
+    ComputeWorkflowDraftDiff,
+    CreateWorkflowDraft,
+    MergeWorkflowDrafts,
+    type WorkflowDraftDocument,
+} from '../index.js';
 import {
     ApplyWorkflowVisualOperation,
     ApplyWorkflowVisualOperations,
@@ -96,17 +103,30 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
         expect(conditional.LabelDetail).toContain('Claire Dubois dossier enrichment');
 
         // Safe mode: strips executable conditions, prompts, descriptions, and arbitrary annotations.
-        const annotated = ApplyWorkflowVisualOperation(draft, {
-            ExpectedRevision: draft.Revision,
-            Type: 'upsert_visual_annotation',
-            AnnotationID: 'internal-note',
-            Annotation: { Kind: 'sticky', Text: 'SENSITIVE_NOTE_TEXT', Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 80 } },
-        });
+        const annotated = ApplyWorkflowVisualOperation(
+            ApplyWorkflowVisualOperation(draft, {
+                ExpectedRevision: draft.Revision,
+                Type: 'upsert_visual_annotation',
+                AnnotationID: 'internal-note',
+                Annotation: { Kind: 'sticky', Text: 'SENSITIVE_NOTE_TEXT', Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 80 } },
+            }),
+            {
+                ExpectedRevision: draft.Revision + 1,
+                Type: 'set_visual_edge',
+                PathID: 'p2',
+                Geometry: { Label: 'Urgent / VIP' },
+            },
+        );
+        const authoringDoc = ProjectWorkflowToDiagram(annotated, { SafeLabelsOnly: false, StudioMode: 'pro' });
+        expect(authoringDoc.Edges.find((e) => e.ID === 'p2')?.Label).toBe('Urgent / VIP');
+        expect(authoringDoc.Edges.find((e) => e.ID === 'p2')?.LabelDetail).toContain("decisions.route.bucket === 'member-renewal-priority-escalation'");
+
         const safeDoc = ProjectWorkflowToDiagram(annotated, { SafeLabelsOnly: true });
         const serialized = JSON.stringify(safeDoc);
         expect(serialized).not.toContain('SECRET_PROMPT_DO_NOT_LEAK');
         expect(serialized).not.toContain('member-renewal-priority-escalation');
         expect(serialized).not.toContain('SENSITIVE_NOTE_TEXT');
+        expect(serialized).not.toContain('Urgent / VIP');
         expect(safeDoc.Edges.find((e) => e.ID === 'p2')?.Label).toBe('Branch 1');
         expect(safeDoc.Annotations).toEqual([]);
     });
@@ -607,5 +627,37 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
                 },
             }),
         ).toThrow(/anchor references missing step/i);
+    });
+
+    it('diffs, merges, clears, and safe-strips VisualEdgesByID.Label cleanly without touching executable path conditions', () => {
+        const base = createIcfWorkflow();
+        const withLabel = ApplyWorkflowEdgeGeometry(base, 'p2', { Label: 'Priority Escalation' });
+        const withPlacement = ApplyWorkflowEdgeGeometry(base, 'p2', { LabelPlacement: 'start' });
+
+        // Diff detects concise visual Label separately from executable PathsByID
+        const diff = ComputeWorkflowDraftDiff(base, withLabel);
+        expect(diff).toEqual([
+            {
+                Section: 'VisualEdgesByID',
+                Key: 'p2',
+                Field: undefined,
+                Before: undefined,
+                After: { Label: 'Priority Escalation' },
+                Kind: 'Added',
+            },
+        ]);
+
+        // Disjoint concurrent edits (Label vs LabelPlacement on the same new visual edge) merge cleanly
+        const merged = MergeWorkflowDrafts(base, withLabel, withPlacement);
+        expect(merged).not.toBeNull();
+        expect(merged!.VisualEdgesByID?.p2).toEqual({
+            Label: 'Priority Escalation',
+            LabelPlacement: 'start',
+        });
+
+        // Clearing Label with null removes it cleanly while retaining LabelPlacement
+        const cleared = ApplyWorkflowEdgeGeometry(merged!, 'p2', { Label: null });
+        expect(cleared.VisualEdgesByID?.p2).toEqual({ LabelPlacement: 'start' });
+        expect(cleared.PathsByID.p2.Condition).toBe(base.PathsByID.p2.Condition);
     });
 });
