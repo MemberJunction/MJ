@@ -479,6 +479,21 @@
     flex-shrink: 0;
   }
 
+  .mj-inbox-rail-count[data-emphasis='unread'] {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mj-inbox-accent);
+    background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+    border-radius: var(--mj-radius-full);
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
   .mj-inbox-channel-badge {
     width: 22px;
     height: 22px;
