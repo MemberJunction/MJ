@@ -1180,7 +1180,8 @@ const conversationBrowserSchema = z.object({
    */
   idleMinutes: z.coerce.number().positive().optional().default(15),
   /**
-   * Private hosts a conversation browser may still reach, as `host` or `host:port` (e.g. `localhost:4200`).
+   * Private hosts a conversation or agent-session remote browser may still reach, as `host` or `host:port` (e.g. `localhost:4200`).
+   * Applies to both conversation browsers and non-conversation agent-session remote browsers.
    * Every other loopback, link-local or private-network HOSTNAME is refused (private IPv4 and IPv6 ranges,
    * `localhost`, names under `.local`, `.localdomain`, `.internal`, `.intranet`, `.lan`, `.corp`, `.home`,
    * `.home.arpa`, `.private` and `.svc`, and the Docker, Kubernetes and cloud-metadata names), including where
@@ -1522,7 +1523,7 @@ const configInfoSchema = z.object({
   /**
    * Maximum lifetime (ms) of an authenticated GraphQL WebSocket (`graphql-ws`) connection before
    * proactive close/re-authentication (SEC-56), bounding non-expiring API-key sessions.
-   * Defaults to 24 hours (86,400,000 ms).
+   * Defaults to 24 hours (86,400,000 ms) and is capped at Node.js's safe 32-bit timer ceiling (2,147,483,647 ms, ~24.8 days).
    */
   webSocketMaxLifetimeMs: z.coerce.number().int().positive().optional().default(86_400_000), // 24-hour upper bound for non-expiring API-key WebSocket sessions
 });

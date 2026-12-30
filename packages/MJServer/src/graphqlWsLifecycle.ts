@@ -19,6 +19,13 @@ import type { UserPayload } from './types.js';
 /** Default upper bound (24 hours in ms) for a GraphQL WebSocket connection lifetime. */
 export const DEFAULT_WS_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000; // 24h ceiling so non-expiring API-key WebSockets must periodically reconnect & re-authenticate
 
+/**
+ * Maximum delay (ms) that Node.js `setTimeout` can schedule without overflowing its signed 32-bit
+ * integer timer (2^31 - 1 ms, ~24.8 days). Values above this overflow to 1 ms in Node and would
+ * immediately close WebSocket connections.
+ */
+export const MAX_WS_TIMEOUT_MS = 2_147_483_647; // Node.js setTimeout signed 32-bit int ceiling (~24.8 days)
+
 /** Periodic re-validation cadence (5 minutes in ms) for already-open WebSocket subscriptions (SEC-56). */
 export const DEFAULT_WS_REVALIDATION_INTERVAL_MS = 5 * 60 * 1000; // 5-minute sweep so active subscriptions close promptly on user deactivation, role demotion, or API-key revocation
 
@@ -51,7 +58,8 @@ export function ComputeWebSocketCloseAtMs(
   nowMs: number = Date.now(),
   maxLifetimeMs: number = DEFAULT_WS_MAX_LIFETIME_MS
 ): number {
-  const effectiveMaxLifetime = maxLifetimeMs > 0 ? maxLifetimeMs : DEFAULT_WS_MAX_LIFETIME_MS;
+  const requestedLifetime = maxLifetimeMs > 0 ? maxLifetimeMs : DEFAULT_WS_MAX_LIFETIME_MS;
+  const effectiveMaxLifetime = Math.min(requestedLifetime, MAX_WS_TIMEOUT_MS);
   let closeAt = nowMs + effectiveMaxLifetime;
   if (jwtExpiresAtMs !== undefined && jwtExpiresAtMs < closeAt) {
     closeAt = jwtExpiresAtMs;
@@ -122,7 +130,10 @@ export async function ValidateWebSocketSessionActive(
     if (latestUser && !latestUser.IsActive) {
       return { Valid: false, Reason: 'User account is inactive' };
     }
-    if (latestUser && hasPrivilegesDemoted(userPayload.userRecord, latestUser)) {
+    // Anonymous magic-link and widget guest sessions synthesize their scoped roles in memory
+    // (BuildMagicLinkSessionUser) while the shared Anonymous DB user holds none; skip role
+    // demotion comparison for synthesized-role guest sessions so guests are not disconnected.
+    if (latestUser && !userPayload.userRecord.IsMagicLinkAnonymous && hasPrivilegesDemoted(userPayload.userRecord, latestUser)) {
       return { Valid: false, Reason: 'User roles changed; reconnect required' };
     }
   }

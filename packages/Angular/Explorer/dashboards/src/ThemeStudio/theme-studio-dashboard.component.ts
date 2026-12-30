@@ -834,7 +834,8 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
       el.appendChild(style);
     }
     el.setAttribute('data-ts-preview', '1');
-    // Same hoist-then-scope as the live overlay so @keyframes/@font-face work in preview too.
+    // Same hoist-then-scope as the live overlay so @keyframes rules work in preview too
+    // (@font-face, @import, and url() are stripped by ThemeEngine's CSS sanitizer).
     style.textContent = emitScopedCustomCss('[data-ts-preview="1"]', css);
   }
 

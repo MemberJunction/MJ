@@ -803,8 +803,8 @@ export class TokenManager {
         const rv = RunView.FromMetadataProvider(md);
 
         // First verify the caller actually has a visible OAuth token row before bumping
-        // revocation epochs or evicting caches (SEC-26). Only the caller's own cache slot is
-        // evicted so other users' cached tokens on the same connection are never disrupted.
+        // revocation epochs or evicting caches (SEC-26). Only once the shared DB row
+        // (UQ_OAuthToken_Connection) is actually deleted are all users' cached copies evicted.
         const existing = await rv.RunView<{ ID: string; CredentialID: string | null }>({
             EntityName: ENTITY_OAUTH_TOKENS,
             ExtraFilter: `MCPServerConnectionID='${EscapeSQLString(connectionId)}'`,
@@ -823,6 +823,7 @@ export class TokenManager {
             return;
         }
 
+        let tokenRowDeleted = false;
         this.beginRevocation(stateKey, ownKey);
         try {
             // Wait for any in-flight refresh on this connection to abort or finish before deleting records
@@ -844,14 +845,14 @@ export class TokenManager {
 
             // The token record refers to the credential, so it goes first
             await this.deleteRecord(md, ENTITY_OAUTH_TOKENS, record.ID, contextUser);
+            tokenRowDeleted = true;
             if (record.CredentialID) {
                 await this.deleteRecord(md, 'MJ: Credentials', record.CredentialID, contextUser);
             }
 
-            // Clear only the caller's cached token slot (never wipe other users' cached tokens on this connection)
-            if (ownKey) {
-                this.state.TokenCache.delete(ownKey);
-            }
+            // Now that the shared UQ_OAuthToken_Connection row is deleted from the DB, evict
+            // every user's cached copy for this connection so no caller continues using a revoked token.
+            this.forgetConnection(stateKey);
 
             LogStatus(`[OAuth] Revoked credentials for connection ${connectionId}`);
 
@@ -865,7 +866,7 @@ export class TokenManager {
             LogError(`[OAuth] Failed to revoke credentials: ${error}`);
             throw error;
         } finally {
-            this.endRevocation(stateKey, ownKey);
+            this.endRevocation(stateKey, tokenRowDeleted ? undefined : ownKey);
         }
     }
 

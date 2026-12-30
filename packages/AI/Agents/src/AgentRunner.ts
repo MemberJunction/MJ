@@ -386,7 +386,15 @@ export class AgentRunner {
 
             // A conversation-linked run must see the conversation's artifacts no matter which
             // entry point the caller used, and untrusted runs strip subclass AdditionalReservedRunDataKeys before Execute() (SEC-06).
-            const runParams = WithAgentRunDataTrustApplied(await this.hydrateConversationArtifacts(params), agentInstance.AdditionalReservedRunDataKeys).Params;
+            const hydratedParams = await this.hydrateConversationArtifacts(params);
+            const { Params: runParams, StrippedKeys } = WithAgentRunDataTrustApplied(hydratedParams, agentInstance.AdditionalReservedRunDataKeys);
+            if (StrippedKeys.length > 0) {
+                LogStatus(
+                    `🔒 Ignored reserved run-data key(s) ${StrippedKeys.join(', ')} for agent '${params.agent?.Name}' ` +
+                        `(user ${params.contextUser?.Email ?? 'unknown'}): a run's scope and agent-type parameters come from the ` +
+                        `ExecuteAgentParams fields, or from data only when the server sets TrustReservedRunData.`
+                );
+            }
             runParams.treeBudget = params.treeBudget;
 
             // Execute the agent and return the result directly, threading the isolated provider.

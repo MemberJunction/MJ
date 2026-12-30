@@ -239,11 +239,32 @@ describe('SEC-26: MCPClientManager permission checks, cached connection re-check
         const bobKey = internals.resolveConnectionKey(CONN_ID, BOB, true);
         expect(aliceKey).not.toBe(bobKey);
 
-        internals.connections.set(aliceKey, { connectionId: CONN_ID, ownerTag: 'alice-oauth' });
+        internals.connections.set(aliceKey, {
+            connectionId: CONN_ID,
+            ownerTag: 'alice-oauth',
+            serverConfig: { Name: 'Alice OAuth Server' },
+            connectionConfig: { Name: 'Shared OAuth Conn' },
+            connectedAt: new Date(),
+        } as never);
         expect(internals.getActiveConnection(CONN_ID, ALICE)?.ownerTag).toBe('alice-oauth');
         expect(internals.getActiveConnection(CONN_ID, BOB)).toBeUndefined();
         expect(manager.IsConnected(CONN_ID, ALICE.ID)).toBe(true);
         expect(manager.IsConnected(CONN_ID, BOB.ID)).toBe(false);
+        expect(manager.isConnected(CONN_ID, BOB.ID)).toBe(false);
+        expect(manager.GetConnectionInfo(CONN_ID, ALICE)?.serverName).toBe('Alice OAuth Server');
+        expect(manager.GetConnectionInfo(CONN_ID, BOB)).toBeNull();
+
+        // Once Bob establishes his own per-user OAuth2 connection, both users resolve their own connection info
+        internals.connections.set(bobKey, {
+            connectionId: CONN_ID,
+            ownerTag: 'bob-oauth',
+            serverConfig: { Name: 'Bob OAuth Server' },
+            connectionConfig: { Name: 'Shared OAuth Conn' },
+            connectedAt: new Date(),
+        } as never);
+        expect(manager.IsConnected(CONN_ID, BOB.ID)).toBe(true);
+        expect(manager.GetConnectionInfo(CONN_ID, BOB)?.serverName).toBe('Bob OAuth Server');
+        expect(manager.getConnectionInfo(CONN_ID, BOB)?.serverName).toBe('Bob OAuth Server');
     });
 
     it('TokenManager.RevokeCredentials does NOT evict Alice cached token when Bob owns 0 visible rows', async () => {
@@ -268,7 +289,7 @@ describe('SEC-26: MCPClientManager permission checks, cached connection re-check
         expect(internals.state.TokenCache.has(aliceCacheKey)).toBe(true);
     });
 
-    it('TokenManager.RevokeCredentials escapes connectionId via EscapeSQLString and evicts only caller cache key when revoking own row', async () => {
+    it('TokenManager.RevokeCredentials preserves other users cached tokens when delete fails, and evicts all users once the shared DB row is deleted', async () => {
         const tokenManager = new TokenManager();
         const escapeSpy = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValueOnce({
             Success: true,
@@ -301,10 +322,19 @@ describe('SEC-26: MCPClientManager permission checks, cached connection re-check
             TotalRowCount: 1,
             ExecutionTime: 1,
         });
+
+        // If caller lacks delete permission, Alice's cached token must remain intact
+        vi.spyOn(internals, 'deleteRecord').mockRejectedValueOnce(new Error('Delete denied'));
+        await expect(tokenManager.RevokeCredentials(CONN_ID, BOB)).rejects.toThrow('Delete denied');
+        expect(internals.state.TokenCache.has(aliceCacheKey)).toBe(true);
+
+        // Once the single shared UQ_OAuthToken_Connection row is actually deleted, EVERY user's
+        // cached copy must be evicted so Alice never continues using a revoked token.
+        internals.state.TokenCache.set(bobCacheKey, { accessToken: 'bob-secret-token' });
         vi.spyOn(internals, 'deleteRecord').mockResolvedValue(undefined);
 
         await tokenManager.RevokeCredentials(CONN_ID, BOB);
         expect(internals.state.TokenCache.has(bobCacheKey)).toBe(false);
-        expect(internals.state.TokenCache.has(aliceCacheKey)).toBe(true);
+        expect(internals.state.TokenCache.has(aliceCacheKey)).toBe(false);
     });
 });

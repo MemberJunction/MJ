@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import * as mjCore from '@memberjunction/core';
 import {
     WithAgentRunDataTrustApplied,
     WithoutHostOnlyAgentRunDataKeys,
@@ -155,6 +156,7 @@ describe('SEC-06: BaseAgent AdditionalReservedRunDataKeys hook', () => {
             Instance: subAgentInstance,
         } as never);
 
+        const logSpy = vi.spyOn(mjCore, 'LogStatus').mockImplementation(() => {});
         const runner = new AgentRunner({} as never);
         await runner.RunAgent({
             agent: {
@@ -173,5 +175,7 @@ describe('SEC-06: BaseAgent AdditionalReservedRunDataKeys hook', () => {
         });
 
         expect(subAgentInstance.CapturedData).toEqual({ safeInput: 'ok' });
+        const loggedMessages = logSpy.mock.calls.map((c) => String(c[0]));
+        expect(loggedMessages.some((m) => m.includes('Ignored reserved run-data key(s)') && m.includes('subAgentPromptOverride'))).toBe(true);
     });
 });

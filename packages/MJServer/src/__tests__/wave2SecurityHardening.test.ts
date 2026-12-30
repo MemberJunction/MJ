@@ -68,8 +68,9 @@ import {
 import { EvaluateExternalEmailVerification } from '../auth/inviteOnlyPolicy.js';
 import { MAGIC_LINK_PROVIDER_NAME, SetRegisteredMagicLinkIssuerForTesting } from '../auth/magicLink/MagicLinkRouter.js';
 import { CreateGraphQLQueryLimitValidationRules } from '../apolloServer/graphqlQueryLimits.js';
-import { CreateExposeHeadersMiddleware, GRAPHQL_CORS_EXPOSED_HEADERS } from '../globalCors.js';
-import { ComputeWebSocketCloseAtMs, ValidateWebSocketSessionActive } from '../graphqlWsLifecycle.js';
+import { CreateExposeHeadersMiddleware, CreateGlobalCorsMiddleware, GRAPHQL_CORS_EXPOSED_HEADERS } from '../globalCors.js';
+import { ComputeWebSocketCloseAtMs, MAX_WS_TIMEOUT_MS, ValidateWebSocketSessionActive } from '../graphqlWsLifecycle.js';
+import { BuildMagicLinkSessionUser } from '../context.js';
 import { MCPResolver, type MCPOAuthEventPayload } from '../resolvers/MCPResolver.js';
 import { RemoteBrowserActionResolver } from '../resolvers/RemoteBrowserActionResolver.js';
 import { FileResolver } from '../resolvers/FileResolver.js';
@@ -221,6 +222,53 @@ describe('Wave 2 MJServer Security Hardening (SEC-25, 26, 27, 29, 38, 54, 55, 56
                 },
             } as unknown as AppContext;
             await expect(resolver.RevokeMCPOAuth({ ConnectionID: CONN_ID }, impersonationCtx)).rejects.toThrow(/impersonation/i);
+        });
+
+        it('passes user.ID to MCPClientManager.IsConnected and user to GetConnectionInfo so a second OAuth2 user connects cleanly', async () => {
+            class TestMCPResolver extends MCPResolver {
+                protected override async CheckAPIKeyScopeAuthorization(): Promise<void> {}
+            }
+            const resolver = new TestMCPResolver();
+            vi.spyOn(MCPClientManager.Instance, 'initialize').mockResolvedValue(undefined);
+            const isConnectedSpy = vi.spyOn(MCPClientManager.Instance, 'IsConnected').mockReturnValue(false);
+            const connectSpy = vi.spyOn(MCPClientManager.Instance, 'connect').mockResolvedValue({} as never);
+            const getInfoSpy = vi.spyOn(MCPClientManager.Instance, 'GetConnectionInfo').mockReturnValue({
+                serverName: 'Bob OAuth Server',
+                connectionName: 'Shared Conn',
+                connectedAt: new Date(),
+            });
+            vi.spyOn(MCPClientManager.Instance, 'syncTools').mockResolvedValue({
+                success: true,
+                added: 1,
+                updated: 0,
+                deprecated: 0,
+                total: 1,
+            } as never);
+            vi.spyOn(MCPClientManager.Instance, 'callTool').mockResolvedValue({
+                success: true,
+                content: [],
+                durationMs: 1,
+            } as never);
+
+            const ctxBob = {
+                providers: [{ type: 'Read-Write', provider: {} }],
+                userPayload: { email: USER_B.Email, userRecord: USER_B, sessionId: 's-bob' },
+            } as unknown as AppContext;
+            const pubSub = { publish: vi.fn().mockResolvedValue(undefined) } as unknown as PubSubEngine;
+
+            const syncRes = await resolver.SyncMCPTools({ ConnectionID: CONN_ID }, ctxBob, pubSub);
+            expect(syncRes.Success).toBe(true);
+            expect(syncRes.ServerName).toBe('Bob OAuth Server');
+            expect(isConnectedSpy).toHaveBeenCalledWith(CONN_ID, USER_B.ID);
+            expect(connectSpy).toHaveBeenCalledWith(CONN_ID, { contextUser: USER_B });
+            expect(getInfoSpy).toHaveBeenCalledWith(CONN_ID, USER_B);
+
+            const execRes = await resolver.ExecuteMCPTool(
+                { ConnectionID: CONN_ID, ToolName: 'search', InputArgs: '{}' } as never,
+                ctxBob,
+            );
+            expect(execRes.Success).toBe(true);
+            expect(isConnectedSpy).toHaveBeenLastCalledWith(CONN_ID, USER_B.ID);
         });
     });
 
@@ -477,6 +525,8 @@ describe('Wave 2 MJServer Security Hardening (SEC-25, 26, 27, 29, 38, 54, 55, 56
             const maxLife = 3_600_000; // 1 hour test ceiling
             // Non-expiring API key (both jwt and apiKey undefined) is bounded to now + maxLife
             expect(ComputeWebSocketCloseAtMs(undefined, undefined, now, maxLife)).toBe(now + maxLife);
+            // Very large maxLifetimeMs is capped at Node's signed 32-bit setTimeout limit (2^31 - 1 ms)
+            expect(ComputeWebSocketCloseAtMs(undefined, undefined, now, 10_000_000_000)).toBe(now + MAX_WS_TIMEOUT_MS);
             // Earlier JWT exp wins over maxLife
             expect(ComputeWebSocketCloseAtMs(now + 60_000, undefined, now, maxLife)).toBe(now + 60_000);
             // Earlier API key exp wins over JWT exp
@@ -521,6 +571,60 @@ describe('Wave 2 MJServer Security Hardening (SEC-25, 26, 27, 29, 38, 54, 55, 56
                 RevalidateApiKey: async () => true,
             });
             expect(okCheck.Valid).toBe(true);
+        });
+
+        it('keeps anonymous magic-link/widget guest WebSockets open despite synthesized roles not existing on the shared Anonymous DB user', async () => {
+            const ANON_USER_ID = 'F5555555-5555-4555-8555-555555555555';
+            const GUEST_ROLE_ID = 'E6666666-6666-4666-8666-666666666666';
+            const dbAnonymousUser = new UserInfo(null, {
+                ID: ANON_USER_ID,
+                Name: 'Anonymous',
+                Email: 'anonymous@example.com',
+                Type: 'User',
+                IsActive: true,
+                UserRoles: [],
+            });
+            const mdStub = {
+                Roles: [{ ID: GUEST_ROLE_ID, Name: 'Widget Guest' }],
+            } as unknown as IMetadataProvider;
+            Metadata.Provider = mdStub;
+
+            const expectedIssuer = 'https://api.example.com';
+            SetRegisteredMagicLinkIssuerForTesting(expectedIssuer);
+            const guestSessionUser = BuildMagicLinkSessionUser(
+                dbAnonymousUser,
+                {
+                    iss: expectedIssuer,
+                    mj_magic_link: true,
+                    mj_anon: true,
+                    mj_sid: 'guest-sid-1',
+                    mj_role: 'Widget Guest',
+                    mj_scopes: [{ role: 'Widget Guest', resourceId: 'res-1' }],
+                },
+                MAGIC_LINK_PROVIDER_NAME,
+                expectedIssuer,
+            );
+            expect(guestSessionUser.IsMagicLinkAnonymous).toBe(true);
+            expect(guestSessionUser.UserRoles.length).toBe(1);
+
+            const guestPayload: UserPayload = {
+                email: guestSessionUser.Email,
+                userRecord: guestSessionUser,
+                sessionId: 'ws-guest-1',
+            };
+
+            const validGuest = await ValidateWebSocketSessionActive(guestPayload, undefined, {
+                FindCachedUser: () => dbAnonymousUser,
+            });
+            expect(validGuest.Valid).toBe(true);
+
+            // Deactivating the shared Anonymous DB user still terminates guest sockets
+            const inactiveAnon = new UserInfo(null, { ...dbAnonymousUser, IsActive: false });
+            const inactiveGuest = await ValidateWebSocketSessionActive(guestPayload, undefined, {
+                FindCachedUser: () => inactiveAnon,
+            });
+            expect(inactiveGuest.Valid).toBe(false);
+            expect(inactiveGuest.Reason).toMatch(/inactive/i);
         });
     });
 
@@ -568,6 +672,48 @@ describe('Wave 2 MJServer Security Hardening (SEC-25, 26, 27, 29, 38, 54, 55, 56
             await (handler as unknown as { getEntityFieldMetadata: (r: Request, s: Response) => Promise<void> }).getEntityFieldMetadata(req, res);
             expect(status).toHaveBeenCalledWith(500);
             expect(json).toHaveBeenCalledWith({ error: 'Internal server error' });
+        });
+    });
+
+    describe('SEC-29: CreateGlobalCorsMiddleware same-origin form POSTs with explicit allowedOrigins', () => {
+        it('permits same-origin and configured selfOrigins while rejecting foreign origins', async () => {
+            const mw = CreateGlobalCorsMiddleware(
+                { allowedOrigins: ['https://app.example.com'], allowCredentials: true },
+                [],
+                [],
+                undefined,
+                ['https://api.example.com/v1'],
+            );
+            const runCors = (origin: string, host = 'api.internal:4000', protocol = 'http'): Promise<Error | undefined> =>
+                new Promise((resolve) => {
+                    const headers = new Map<string, unknown>();
+                    const req = {
+                        method: 'POST',
+                        path: '/magic-link/redeem',
+                        originalUrl: '/magic-link/redeem',
+                        protocol,
+                        headers: { origin, host },
+                    } as unknown as Request;
+                    const res = {
+                        headersSent: false,
+                        getHeader: (k: string) => headers.get(k.toLowerCase()),
+                        setHeader: (k: string, v: unknown) => headers.set(k.toLowerCase(), v),
+                        end: vi.fn(),
+                        writeHead: vi.fn(),
+                    } as unknown as Response;
+                    mw(req, res, (err?: unknown) => resolve(err as Error | undefined));
+                });
+
+            // Same-origin matching request protocol://host
+            expect(await runCors('http://api.internal:4000')).toBeUndefined();
+            // Same-origin matching configured publicUrl origin (TLS proxy)
+            expect(await runCors('https://api.example.com')).toBeUndefined();
+            // Explicitly allowlisted SPA origin
+            expect(await runCors('https://app.example.com')).toBeUndefined();
+            // Foreign origin is rejected
+            const foreignErr = await runCors('https://evil.example.com');
+            expect(foreignErr).toBeInstanceOf(Error);
+            expect(foreignErr?.message).toMatch(/not allowed by CORS/i);
         });
     });
 });

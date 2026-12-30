@@ -73,7 +73,7 @@ export class ExecuteMCPToolAction extends BaseAction {
             const manager = MCPClientManager.Instance;
 
             // Ensure we're connected (will connect if not already)
-            if (!manager.isConnected(connectionId)) {
+            if (!manager.IsConnected(connectionId, params.ContextUser?.ID)) {
                 await manager.connect(connectionId, {
                     contextUser: params.ContextUser,
                     skipAutoSync: true // Don't auto-sync when just calling tools

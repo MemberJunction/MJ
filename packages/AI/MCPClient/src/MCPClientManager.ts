@@ -300,8 +300,8 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     }
 
     /** @deprecated Use {@link IsConnected}. */
-    public isConnected(connectionId: string): boolean {
-        return this.IsConnected(connectionId);
+    public isConnected(connectionId: string, userId?: string): boolean {
+        return this.IsConnected(connectionId, userId);
     }
 
     /**
@@ -1806,8 +1806,8 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     }
 
     /** @deprecated Use {@link GetConnectionInfo}. */
-    public getConnectionInfo(connectionId: string): { serverName: string; connectionName: string; connectedAt: Date } | null {
-        return this.GetConnectionInfo(connectionId);
+    public getConnectionInfo(connectionId: string, contextUser?: UserInfo): { serverName: string; connectionName: string; connectedAt: Date } | null {
+        return this.GetConnectionInfo(connectionId, contextUser);
     }
 
     // ========================================

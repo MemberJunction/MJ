@@ -606,7 +606,7 @@ export class MCPResolver extends ResolverBase {
             this.publishProgress(pubSub, sessionId, user.ID, ConnectionID, 'connecting', 'Connecting to MCP server...');
 
             // Connect if not already connected
-            const isConnected = manager.isConnected(ConnectionID);
+            const isConnected = manager.IsConnected(ConnectionID, user.ID);
             if (!isConnected) {
                 LogStatus(`MCPResolver: Connecting to MCP server for connection ${ConnectionID}`);
                 try {
@@ -632,7 +632,7 @@ export class MCPResolver extends ResolverBase {
             }
 
             // Get connection info for the result
-            const connectionInfo = manager.getConnectionInfo(ConnectionID);
+            const connectionInfo = manager.GetConnectionInfo(ConnectionID, user);
             const serverName = connectionInfo?.serverName || 'Unknown Server';
             const connectionName = connectionInfo?.connectionName || 'Unknown Connection';
 
@@ -740,7 +740,7 @@ export class MCPResolver extends ResolverBase {
             LogStatusEx({ message: `MCPResolver: [${ToolName}] Step 2 complete - Manager initialized (${Date.now() - startTime}ms)`, verboseOnly: true });
 
             // Connect if not already connected
-            const isConnected = manager.isConnected(ConnectionID);
+            const isConnected = manager.IsConnected(ConnectionID, user.ID);
             LogStatusEx({ message: `MCPResolver: [${ToolName}] Step 3 - Connection status: ${isConnected ? 'already connected' : 'needs connection'}`, verboseOnly: true });
             if (!isConnected) {
                 LogStatus(`MCPResolver: [${ToolName}] Connecting to MCP server for connection ${ConnectionID}...`);

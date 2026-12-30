@@ -1,5 +1,5 @@
 import cors from 'cors';
-import type { RequestHandler, Response } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import { IsPathUnderServerExtensionRoot, SkipForServerExtensionRoots } from '@memberjunction/server-extensions-core';
 import type { CorsConfig } from './config.js';
 import {
@@ -134,14 +134,57 @@ function armDesktopShellCredentialUpgrade(res: Response): void {
  * Electron shell can call `/auth/dev-login`, `/auth/dev-users`, and GraphQL. Credentials are
  * never paired with `*`.
  */
+function extractOriginFromUrl(url: string | undefined): string | undefined {
+    if (!url) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(url);
+        return parsed.origin !== 'null' ? parsed.origin.toLowerCase() : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function isRequestSelfOrigin(
+    req: Request,
+    origin: string | undefined,
+    configuredSelfOrigins: ReadonlySet<string>,
+): boolean {
+    if (!origin) {
+        return false;
+    }
+    const normalizedOrigin = origin.trim().toLowerCase();
+    if (configuredSelfOrigins.has(normalizedOrigin)) {
+        return true;
+    }
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+    if (!hostHeader) {
+        return false;
+    }
+    const protocol = (req.protocol || 'http').toLowerCase();
+    return normalizedOrigin === `${protocol}://${hostHeader.toLowerCase()}`;
+}
+
 export function CreateGlobalCorsMiddleware(
     settings: GlobalCorsSettings | undefined,
     extensionOwnedRoots: readonly string[] = [],
     additionalSkippedRoots: readonly string[] = [],
     isLocalDevAuthEnabled: LocalDevAuthEnabledResolver = defaultLocalDevAuthEnabled,
+    selfOrigins: readonly string[] = [],
 ): RequestHandler {
     const corsAllowed = settings?.allowedOrigins ?? ['*'];
     const corsWildcard = corsAllowed.includes('*');
+    const normalizedSelfOrigins = new Set<string>();
+    for (const candidate of selfOrigins) {
+        const parsed = extractOriginFromUrl(candidate);
+        if (parsed) {
+            normalizedSelfOrigins.add(parsed);
+        }
+    }
+    const allowCredentials = corsWildcard ? false : (settings?.allowCredentials ?? true);
+    const maxAge = settings?.maxAge ?? 86400;
+    const exposedHeaders = [...GRAPHQL_CORS_EXPOSED_HEADERS];
     // SECURITY: never combine credentials with a wildcard/reflect-any-origin policy. When
     // allowedOrigins is ['*'] the origin callback reflects the caller's Origin, and pairing that
     // with Access-Control-Allow-Credentials: true lets any site a signed-in user visits make
@@ -149,23 +192,36 @@ export function CreateGlobalCorsMiddleware(
     // cross-origin), so dropping credentials under the wildcard default is safe; deployments that
     // genuinely need credentialed CORS must configure an explicit allowedOrigins list.
     // The bundled desktop shell is the one exception, and only as the exact origin string.
-    const globalCors = cors<cors.CorsRequest>({
-        origin: (origin, callback) => {
-            if (isDesktopShellDevCorsOrigin(origin, isLocalDevAuthEnabled)) {
-                callback(null, BUNDLED_DESKTOP_SHELL_ORIGIN);
-                return;
-            }
-            // Allow all origins when ['*'] (default/backward-compatible),
-            // or when no Origin header (server-to-server calls).
-            if (corsWildcard || !origin || corsAllowed.includes(origin)) {
-                callback(null, true);
-            } else {
-                callback(new Error(`Origin ${origin} not allowed by CORS`));
-            }
-        },
-        credentials: corsWildcard ? false : (settings?.allowCredentials ?? true),
-        maxAge: settings?.maxAge ?? 86400,
-        exposedHeaders: [...GRAPHQL_CORS_EXPOSED_HEADERS],
+    // Same-origin requests (browsers send `Origin` on same-origin POST form submissions from
+    // MJAPI's own hosted pages such as magic-link sign-in, identity verification, and comms
+    // preference confirmation) are always permitted even with an explicit allowedOrigins list.
+    const globalCors = cors<Request>((req, callback) => {
+        const originHeader = req.headers.origin;
+        const origin = typeof originHeader === 'string' ? originHeader : undefined;
+        if (isDesktopShellDevCorsOrigin(origin, isLocalDevAuthEnabled)) {
+            callback(null, {
+                origin: BUNDLED_DESKTOP_SHELL_ORIGIN,
+                credentials: true,
+                maxAge,
+                exposedHeaders,
+            });
+            return;
+        }
+        if (
+            corsWildcard ||
+            !origin ||
+            corsAllowed.includes(origin) ||
+            isRequestSelfOrigin(req, origin, normalizedSelfOrigins)
+        ) {
+            callback(null, {
+                origin: true,
+                credentials: allowCredentials,
+                maxAge,
+                exposedHeaders,
+            });
+            return;
+        }
+        callback(new Error(`Origin ${origin} not allowed by CORS`));
     }) as RequestHandler;
     const skippedRoots = additionalSkippedRoots.length > 0
         ? [...extensionOwnedRoots, ...additionalSkippedRoots]

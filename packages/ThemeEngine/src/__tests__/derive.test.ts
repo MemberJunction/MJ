@@ -8,6 +8,7 @@ import {
   derive,
   DeriveThemeVars,
   emitOverlayCss,
+  emitScopedCustomCss,
   FAMILY_ANCHOR,
   generateBrandRamp,
   generateNeutralRamp,
@@ -534,5 +535,16 @@ describe('degenerate + override inputs', () => {
     expect(oklchToHex({ l: 0.5, c: 0.1, h: NaN })).toMatch(VALID_HEX);
     expect(oklchToHex({ l: NaN, c: NaN, h: Infinity })).toMatch(VALID_HEX);
     expect(mixHex('#112233', '#ffffff', NaN)).toBe('#112233');
+  });
+
+  it('preserves standard scroll-behavior and overscroll-behavior while still blocking legacy IE behavior and -moz-binding', () => {
+    const safeCss = 'a { scroll-behavior: smooth; overscroll-behavior: contain; }';
+    const scoped = emitScopedCustomCss('[data-theme-overlay="t1"]', safeCss);
+    expect(scoped).toContain('scroll-behavior: smooth');
+    expect(scoped).toContain('overscroll-behavior: contain');
+
+    expect(emitScopedCustomCss('[data-theme-overlay="t1"]', 'a { behavior: url(xss.htc); }')).toBe('');
+    expect(emitScopedCustomCss('[data-theme-overlay="t1"]', 'a { behavior: foo; }')).toBe('');
+    expect(emitScopedCustomCss('[data-theme-overlay="t1"]', 'a { -moz-binding: url(x.xml); }')).toBe('');
   });
 });

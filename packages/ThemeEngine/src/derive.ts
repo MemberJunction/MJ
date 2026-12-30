@@ -280,7 +280,7 @@ const SAFE_CSS_CUSTOM_PROP_KEY = /^--[A-Za-z0-9_-]+$/;
 const UNSAFE_THEME_ID_CHARS = /[^A-Za-z0-9_.:-]/g;
 
 /** Dangerous CSS constructs (checked after stripping comments and decoding CSS escapes). */
-const DANGEROUS_CSS_VALUE_PATTERN = /(?:url\s*\(|image-set\s*\(|expression\s*\(|-moz-binding\s*:|behavior\s*:|@import\b|@font-face\b|@charset\b|@namespace\b|<\/style)/i;
+const DANGEROUS_CSS_VALUE_PATTERN = /(?:url\s*\(|image-set\s*\(|expression\s*\(|(?<![a-z0-9_-])-moz-binding\s*:|(?<![a-z0-9_-])behavior\s*:|@import\b|@font-face\b|@charset\b|@namespace\b|<\/style)/i;
 
 /** Maximum valid Unicode scalar value (`U+10FFFF`) per Unicode Standard / CSS Syntax §4.3.7. */
 const MAX_UNICODE_CODE_POINT = 0x10ffff; // Upper bound for String.fromCodePoint per CSS Syntax §4.3.7

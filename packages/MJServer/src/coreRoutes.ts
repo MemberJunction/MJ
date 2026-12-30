@@ -11,6 +11,7 @@
  * ALL new custom routes, webhooks and integrations belong in Server Extensions
  * (guides/SERVER_EXTENSIONS_GUIDE.md), not here.
  */
+import cors from 'cors';
 import { default as BodyParser } from 'body-parser';
 import express, { type Application, type RequestHandler, type Router } from 'express';
 import { LogError, Metadata } from '@memberjunction/core';
@@ -110,7 +111,7 @@ export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: Event
  * ticket), so they mount BEFORE the auth middleware. Returns the routers that belong after it.
  */
 export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: RouteLog): CoreAuthenticatedRouters {
-    const publicCors = CreateGlobalCorsMiddleware(configInfo.cors);
+    const publicCors = CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]);
     const oAuthMount = mountOAuthCallback(app, publicUrl, log);
     const routers: CoreAuthenticatedRouters = {
         OAuth: oAuthMount?.AuthenticatedRouter,
@@ -153,7 +154,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     routers.MagicLinkService = magicLink?.service;
     routers.Widget = mountWidgetPublic(app, publicUrl, log);
     mountLocalDevAuthPublic(app, publicUrl, log);
-    mountRealtimeVerify(app, log);
+    mountRealtimeVerify(app, publicUrl, log);
     return routers;
 }
 
@@ -335,7 +336,7 @@ function mountMagicLinkPublic(
         const { publicRouter, authenticatedRouter, service } = CreateMagicLinkHandler(publicUrl, configInfo.magicLink);
         MagicLinkService.SetActiveInstance(service);
         RegisterMagicLinkAuthProvider(publicUrl, configInfo.magicLink);
-        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors), publicRouter);
+        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]), publicRouter);
         log.LogIf('verbose', `[MagicLink] Public routes registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/redeem and ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
         return {
             authenticatedRouter: magicLinkEnabled ? authenticatedRouter : undefined,
@@ -346,7 +347,7 @@ function mountMagicLinkPublic(
     // Public web widget and local-dev auth share the /magic-link/jwks.json endpoint without
     // exposing /magic-link/redeem or registering invite-redemption auth when magicLink & guest sharing are off.
     if (configInfo.widget?.enabled || IsLocalDevAuthEnabled()) {
-        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors), CreateMagicLinkJwksRouter());
+        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]), CreateMagicLinkJwksRouter());
         log.LogIf('verbose', `[MagicLink] Shared JWKS-only route registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
     }
 
@@ -362,7 +363,10 @@ function mountWidgetPublic(app: Application, publicUrl: string, log: RouteLog): 
         return undefined;
     }
     const { publicRouter, authenticatedRouter } = CreateWidgetHandler(publicUrl, configInfo.widget);
-    app.use(ApiRoute(WIDGET_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors), publicRouter);
+    // Widget routes enforce their own per-widget AllowedOrigins allowlist in WidgetSessionService;
+    // keep credential-less CORS here so embedded customer sites are gated by the widget's list,
+    // not blocked by the global cors.allowedOrigins list.
+    app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>({ credentials: false }), publicRouter);
     if (!configInfo.magicLink?.enabled) {
         log.LogIf('verbose', `[Widget] Reusing shared RS256 signing key at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json (magic-link flow disabled)`);
     }
@@ -374,7 +378,7 @@ function mountWidgetPublic(app: Application, publicUrl: string, log: RouteLog): 
  * Realtime identity-verification links. The emailed single-use token is the capability. Mounted only when
  * verification can send mail AND protect its codes (realtime.identityVerification config).
  */
-function mountRealtimeVerify(app: Application, log: RouteLog): void {
+function mountRealtimeVerify(app: Application, publicUrl: string, log: RouteLog): void {
     const verification = RealtimeSessionVerificationService.Instance;
     if (configInfo.realtime?.identityVerification?.enabled && !verification.IsEnabled) {
         console.warn('[RealtimeVerify] realtime.identityVerification.enabled is true but verification is unavailable: it needs a communicationProvider or smsCommunicationProvider and an hmacSecret of at least 16 characters.');
@@ -382,7 +386,7 @@ function mountRealtimeVerify(app: Application, log: RouteLog): void {
     if (!verification.IsEnabled) {
         return;
     }
-    app.use(ApiRoute(REALTIME_VERIFY_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors), CreateRealtimeVerifyRouter());
+    app.use(ApiRoute(REALTIME_VERIFY_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]), CreateRealtimeVerifyRouter());
     log.LogIf('verbose', `[RealtimeVerify] Public routes registered at ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)}/:token (GET) and ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)} (POST)`);
 }
 

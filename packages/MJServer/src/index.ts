@@ -202,7 +202,7 @@ import { ResolveConfiguredPrincipal, ResolveServerPrincipal, ValidateProvisionin
 import { IsLocalDevAuthEnabled } from './auth/initializeProviders.js';
 import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExposeHeadersMiddleware, CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware, GRAPHQL_CORS_EXPOSED_HEADERS } from './globalCors.js';
-import { ComputeWebSocketCloseAtMs, DEFAULT_WS_MAX_LIFETIME_MS, DEFAULT_WS_REVALIDATION_INTERVAL_MS, ValidateWebSocketSessionActive } from './graphqlWsLifecycle.js';
+import { ComputeWebSocketCloseAtMs, DEFAULT_WS_MAX_LIFETIME_MS, DEFAULT_WS_REVALIDATION_INTERVAL_MS, MAX_WS_TIMEOUT_MS, ValidateWebSocketSessionActive } from './graphqlWsLifecycle.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
 import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
@@ -1977,7 +1977,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
             nowMs,
             maxLifetimeMs
           );
-          const msUntilClose = effectiveCloseAtMs - nowMs;
+          const msUntilClose = Math.min(effectiveCloseAtMs - nowMs, MAX_WS_TIMEOUT_MS);
           if (msUntilClose <= 0) {
             const disposeEarly = impersonationWsDisposers.get(ctx);
             if (disposeEarly) {
@@ -2309,8 +2309,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   app.use(CreateGlobalCorsMiddleware(
     configInfo.cors,
     corsOwnedExtensionRoots,
-    [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH)],
+    [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH), ApiRoute('/widget')],
     IsLocalDevAuthEnabled,
+    [oauthPublicUrl],
   ));
 
   // ─── Pre-auth server extensions (before auth — extensions handle their own auth) ─────
