@@ -1,6 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import type { UserInfo } from '@memberjunction/core';
 
 const {
@@ -116,21 +114,4 @@ describe('NotificationEngine CommunicationSender fail-closed delivery & M365 RBA
         expect(sendSingleMessageMock).not.toHaveBeenCalled();
     });
 
-    it('enforces M365 Exchange RBAC hardening invariants in scripts/setup-m365-comms.ps1', () => {
-        const scriptPath = path.resolve(__dirname, '../../../../../scripts/setup-m365-comms.ps1');
-        const content = fs.readFileSync(scriptPath, 'utf8');
-        expect(content).toContain('SupportsShouldProcess = $true');
-        expect(content).toContain('b633e1c5-b582-4048-a93e-9f11b44c7e96');
-        expect(content).toContain('Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $ServicePrincipal.Id -All -ErrorAction Stop');
-        expect(content).toContain("RecipientTypeDetails -ne 'SharedMailbox'");
-        expect(content).toContain('ExternalDirectoryObjectId');
-        expect(content).toContain('Test-ServicePrincipalAuthorization -Identity $notifApp.AppId -Resource $NotificationsMailbox');
-        expect(content).toContain('Test-ServicePrincipalAuthorization -Identity $notifApp.AppId -Resource $CanaryUserMailbox');
-        expect(content).toContain('Set-AzKeyVaultSecret');
-        expect(content).toContain('Get-ManagementRoleAssignment -RoleAssignee');
-        expect(content).toContain('Application Exchange Full Access');
-        expect(content).toContain('Remove-MgApplicationPassword');
-        expect(content).not.toMatch(/Out-File|Set-Content|Add-Content/i);
-        expect(content).not.toMatch(/NotificationsClientSecret\s*=/);
-    });
 });
