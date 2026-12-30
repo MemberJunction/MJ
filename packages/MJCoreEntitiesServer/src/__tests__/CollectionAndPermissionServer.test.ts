@@ -211,16 +211,22 @@ describe('MJCollectionEntityServer, Permissions, Attributes & Paged TotalRowCoun
             ErrorMessage: ''
         }));
 
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions').mockImplementation(
-            async (_prov, colId, user) => ({
-                CollectionID: colId,
-                CanRead: Boolean(user && UUIDsEqual(user.ID, ownerUser.ID) && UUIDsEqual(colId, COL_ALLOWED_ID)),
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: UUIDsEqual(colId, COL_ALLOWED_ID) ? 'Owner' : 'Denied',
-                Reason: 'Test'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissionsBatch').mockImplementation(
+            async (_prov, colIds, user) =>
+                new Map(
+                    colIds.map((colId) => [
+                        colId,
+                        {
+                            CollectionID: colId,
+                            CanRead: Boolean(user && UUIDsEqual(user.ID, ownerUser.ID) && UUIDsEqual(colId, COL_ALLOWED_ID)),
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: UUIDsEqual(colId, COL_ALLOWED_ID) ? 'Owner' : 'Denied',
+                            Reason: 'Test'
+                        }
+                    ])
+                )
         );
 
         const partialParams: RunViewParams = {
@@ -508,27 +514,39 @@ describe('MJCollectionEntityServer, Permissions, Attributes & Paged TotalRowCoun
             return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
         });
 
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_prov, artId) => ({
-                ArtifactID: artId,
-                CanRead: UUIDsEqual(artId, ART_ALLOWED_ID),
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: UUIDsEqual(artId, ART_ALLOWED_ID) ? 'Owner' : 'Denied',
-                Reason: 'Test'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_prov, artIds) =>
+                new Map(
+                    artIds.map((artId) => [
+                        artId,
+                        {
+                            ArtifactID: artId,
+                            CanRead: UUIDsEqual(artId, ART_ALLOWED_ID),
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: UUIDsEqual(artId, ART_ALLOWED_ID) ? 'Owner' : 'Denied',
+                            Reason: 'Test'
+                        }
+                    ])
+                )
         );
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions').mockImplementation(
-            async (_prov, colId) => ({
-                CollectionID: colId,
-                CanRead: UUIDsEqual(colId, COL_ALLOWED_ID),
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: UUIDsEqual(colId, COL_ALLOWED_ID) ? 'Owner' : 'Denied',
-                Reason: 'Test'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissionsBatch').mockImplementation(
+            async (_prov, colIds) =>
+                new Map(
+                    colIds.map((colId) => [
+                        colId,
+                        {
+                            CollectionID: colId,
+                            CanRead: UUIDsEqual(colId, COL_ALLOWED_ID),
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: UUIDsEqual(colId, COL_ALLOWED_ID) ? 'Owner' : 'Denied',
+                            Reason: 'Test'
+                        }
+                    ])
+                )
         );
 
         const artPre = await ArtifactPermissionPreRunViewHook(

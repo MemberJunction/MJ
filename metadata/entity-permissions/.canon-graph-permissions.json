@@ -87,8 +87,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graphs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-12-02T00:03:10.823Z",
-      "checksum": "f37999e2422493ce72afef1c858e09f95ddbe25a6524900f61fe56d84117c5b6"
+      "lastModified": "2026-12-29T23:38:41.775Z",
+      "checksum": "03576d1830f9032eb4146d8c39e0aa86c50d7710d54f53d0522eee6446b94454"
     }
   },
   {
@@ -151,8 +151,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Concepts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-12-02T00:03:10.858Z",
-      "checksum": "bd57e88a465941ed6358ca8f8446e2691b900bd17cb3b631c4c5628f9af04213"
+      "lastModified": "2026-12-29T23:38:41.786Z",
+      "checksum": "c2a524e178e3b75f56503f4a7b65fbc18806b5ba9e198ea2886a5f3e3b505fc0"
     }
   },
   {
@@ -215,8 +215,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Edges&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-12-02T00:03:10.885Z",
-      "checksum": "379488a5a6ecefda6047fa012248b96a46ad265951e3ca3839c170022bc22c6b"
+      "lastModified": "2026-12-29T23:38:41.796Z",
+      "checksum": "8700b9d88f006a0569b57c3b50a3f7e3f7b0ca77d531e30ba568507608154d60"
     }
   },
   {

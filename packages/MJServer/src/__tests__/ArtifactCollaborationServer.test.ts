@@ -656,6 +656,25 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
                     Reason: entry.CanRead ? 'Allowed in test' : 'Access denied in test'
                 };
             });
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_provider, artIds, user) => {
+                const entry = permissionTable.get(user.ID) ?? { CanRead: false, CanEdit: false };
+                return new Map(
+                    artIds.map((artId) => [
+                        artId,
+                        {
+                            ArtifactID: artId,
+                            CanRead: entry.CanRead,
+                            CanEdit: entry.CanEdit,
+                            CanDelete: entry.CanEdit,
+                            CanShare: entry.CanEdit,
+                            Source: entry.CanRead ? 'DirectShare' : 'Denied',
+                            Reason: entry.CanRead ? 'Allowed in test' : 'Access denied in test'
+                        }
+                    ])
+                );
+            }
+        );
 
         aiProviderInstanceSpy = vi
             .spyOn(AIEngineBase, 'GetProviderInstance')

@@ -1,7 +1,7 @@
 /**
  * @fileoverview Option A mobile Create / Edit Calendar Event modal.
  * Consumes shared L0 conflict detection, open-slot suggestions, and capability gating from
- * `@memberjunction/inbox-core/calendar`. Enforces:
+ * `@memberjunction/calendar-core`. Enforces:
  * - Separate Start Date & End Date civil inputs (`YYYY-MM-DD`) so multi-day all-day & overnight
  *   events never shift or drop spans.
  * - Lossless edit dirty tracking (`bodyDirty`, `onlineMeetingDirty`) so untouched notes/Meet
@@ -32,7 +32,7 @@ import {
     type CalendarEventModel,
     type CalendarFreeBusyInterval,
     type CalendarSourceSummary,
-} from '@memberjunction/inbox-core/calendar';
+} from '@memberjunction/calendar-core';
 import { Icons } from '@/components/Icon';
 import { ResolveDeviceTimeZone } from '@/data/services/mobile-calendar';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';

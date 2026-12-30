@@ -1,0 +1,17 @@
+/* ============================================================================
+   @memberjunction/calendar-core — Semantic Calendar Design Tokens
+   100% --mj-* semantic tokens with Light & Dark native parity. Zero hardcoded colors.
+   ============================================================================ */
+
+:root {
+  --mj-cal-slot-brand: var(--mj-brand-primary);
+  --mj-cal-slot-success: var(--mj-status-success);
+  --mj-cal-slot-accent: var(--mj-agent-accent-violet, var(--mj-text-violet));
+  --mj-cal-slot-info: var(--mj-status-info);
+  --mj-cal-slot-warning: var(--mj-status-warning);
+  --mj-cal-surface: var(--mj-bg-surface);
+  --mj-cal-surface-card: var(--mj-bg-surface-card);
+  --mj-cal-surface-sunken: var(--mj-bg-surface-sunken);
+  --mj-cal-border: var(--mj-border-default);
+  --mj-cal-border-subtle: var(--mj-border-subtle);
+}

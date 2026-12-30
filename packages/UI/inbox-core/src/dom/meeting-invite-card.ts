@@ -20,8 +20,8 @@ import type {
   InboxMeetingRsvpAction,
   InboxMessageModel,
 } from '../types/inbox-models.js';
-import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '../types/calendar-models.js';
-import { BuildInviteConflictSummaryLabel } from '../engines/calendar-conflict.engine.js';
+import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '@memberjunction/calendar-core';
+import { BuildInviteConflictSummaryLabel } from '@memberjunction/calendar-core';
 import {
   CreateBtn,
   CreateEl,

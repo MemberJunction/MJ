@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/artifacts-react",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "React 19 L1R widget wrappers and L2R MemberJunction-connected components for Media Studio & Artifacts, mounting Vanilla DOM controllers from @memberjunction/artifacts-core/dom with zero duplicated markup.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -48,12 +48,12 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/ai-engine-base": "6.3.0-edge.7",
-    "@memberjunction/artifacts-core": "6.3.0-edge.7",
-    "@memberjunction/core": "6.3.0-edge.7",
-    "@memberjunction/core-entities": "6.3.0-edge.7",
-    "@memberjunction/global": "6.3.0-edge.7",
-    "@memberjunction/graphql-dataprovider": "6.3.0-edge.7"
+    "@memberjunction/ai-engine-base": "6.3.0-edge.8",
+    "@memberjunction/artifacts-core": "6.3.0-edge.8",
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8",
+    "@memberjunction/graphql-dataprovider": "6.3.0-edge.8"
   },
   "peerDependencies": {
     "react": "^19.1.0",

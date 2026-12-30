@@ -59,8 +59,12 @@ export class MJRecordDigestWorkspaceComponent implements AfterViewInit, OnChange
 
     @Output() public TabChanged = new EventEmitter<RecordDigestWorkspaceTab>();
     @Output() public RefreshDigest = new EventEmitter<string>();
+    @Output() public DigestTypeChanged = new EventEmitter<string>();
+    @Output() public VersionChanged = new EventEmitter<number>();
+    @Output() public DiffToggled = new EventEmitter<boolean>();
     @Output() public DisambiguationResolved = new EventEmitter<RecordDigestDisambiguationEvent>();
     @Output() public TypePolicySaved = new EventEmitter<StudioSurfaceData>();
+    @Output() public StudioStateChanged = new EventEmitter<StudioSurfaceData>();
     @Output() public QueueControlRequested = new EventEmitter<RecordDigestQueueControlEvent>();
     @Output() public RecordOpenRequested = new EventEmitter<RecordDigestOpenRecordEvent>();
 
@@ -73,10 +77,14 @@ export class MJRecordDigestWorkspaceComponent implements AfterViewInit, OnChange
         const callbacks: RecordDigestWorkspaceCallbacks = {
             OnTabChanged: (tab) => this.TabChanged.emit(tab),
             OnRefreshDigest: (key) => this.RefreshDigest.emit(key),
+            OnDigestTypeChanged: (key) => this.DigestTypeChanged.emit(key),
+            OnVersionChanged: (ver) => this.VersionChanged.emit(ver),
+            OnToggleDiff: (show) => this.DiffToggled.emit(show),
             OnResolveDisambiguation: (candidateId, decision) => {
                 this.DisambiguationResolved.emit({ CandidateID: candidateId, Decision: decision });
             },
             OnSaveTypePolicy: (studio) => this.TypePolicySaved.emit(studio),
+            OnStudioStateChanged: (studio) => this.StudioStateChanged.emit(studio),
             OnQueueControlAction: (action) => {
                 this.QueueControlRequested.emit({ Action: action });
             },

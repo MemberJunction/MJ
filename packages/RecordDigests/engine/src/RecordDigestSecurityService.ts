@@ -6,8 +6,12 @@
 
 import {
     CompositeKey,
+    type EntityInfo,
+    GetIndexRestrictedFieldNames,
     IMetadataProvider,
     LogError,
+    OmitDeniedFieldKeys,
+    ProjectEntityValuesForUser,
     RunView,
     UserInfo,
     WellKnownUserSource,
@@ -50,6 +54,107 @@ export function BuildEpochKey(scopeKind: RecordDigestEpochScopeKind, scopeKey: s
  * and delegated `MJ: Artifacts` access.
  */
 export class RecordDigestSecurityService {
+    /**
+     * Constructs a synthetic single-role principal representing the digest's `ReaderRoleID` audience
+     * so evidence collection enforces the true `BuildUser ∩ ReaderRole` entity & field-level intersection.
+     * Fails closed (returns `null`) if `ReaderRoleID` cannot be resolved in provider metadata.
+     */
+    public static BuildAudiencePrincipal(
+        readerRoleId: string,
+        provider: IMetadataProvider,
+    ): UserInfo | null {
+        const trimmed = (readerRoleId ?? '').trim();
+        if (!trimmed) {
+            return null;
+        }
+        const role = (provider.Roles ?? []).find((r) => UUIDsEqual(r.ID, trimmed));
+        if (!role) {
+            return null;
+        }
+        return new UserInfo(provider, {
+            ID: `00000000-0000-0000-0000-000000000000`,
+            Name: `Audience:${role.Name}`,
+            Email: `audience-${role.ID}@system.local`,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ UserID: `00000000-0000-0000-0000-000000000000`, RoleID: role.ID, Role: role.Name }],
+        });
+    }
+
+    /**
+     * Enforces the true `BuildUser ∩ ReaderRole` entity and field-level security intersection on
+     * an evidence row before it enters digest synthesis or persisted citations.
+     * Returns `null` (excluding the row) if either principal lacks `CanRead` on `entityInfo`.
+     */
+    public static ProjectRowForBuildAndAudience(
+        provider: IMetadataProvider,
+        entityInfo: EntityInfo,
+        row: Record<string, unknown>,
+        buildUser: UserInfo,
+        audienceUser: UserInfo | null,
+    ): Record<string, unknown> | null {
+        if (!audienceUser) {
+            return null;
+        }
+        if (!entityInfo.GetUserPermisions(buildUser).CanRead || !entityInfo.GetUserPermisions(audienceUser).CanRead) {
+            return null;
+        }
+        const buildProjected = ProjectEntityValuesForUser(provider, entityInfo, row, buildUser) ?? {};
+        const audienceProjected = ProjectEntityValuesForUser(provider, entityInfo, buildProjected, audienceUser) ?? {};
+        // Conservative multi-role Deny-wins & IS-A inheritance protection (C1): combine MJ's
+        // canonical GetIndexRestrictedFieldNames (which walks IS-A parent entities) with explicit
+        // Encrypt and case-insensitive ReadAccess='Deny' scans so a reader holding ReaderRoleID
+        // plus any Deny role cannot see denied or encrypted columns.
+        const restricted = GetIndexRestrictedFieldNames(entityInfo);
+        const restrictedLower = new Set<string>();
+        for (const name of restricted) {
+            restrictedLower.add(name.trim().toLowerCase());
+        }
+        let cursor: EntityInfo | null | undefined = entityInfo;
+        const visitedEntities = new Set<string>();
+        while (cursor) {
+            const key = (cursor.ID ?? cursor.Name ?? '').trim().toLowerCase();
+            if (key && visitedEntities.has(key)) break;
+            if (key) visitedEntities.add(key);
+            for (const field of cursor.Fields ?? []) {
+                if (field.Encrypt) {
+                    restrictedLower.add(field.Name.trim().toLowerCase());
+                    if (field.CodeName) restrictedLower.add(field.CodeName.trim().toLowerCase());
+                    continue;
+                }
+                const rules = field.FieldPermissions ?? [];
+                if (rules.some((r) => (r.ReadAccess ?? '').trim().toLowerCase() === 'deny')) {
+                    restrictedLower.add(field.Name.trim().toLowerCase());
+                    if (field.CodeName) restrictedLower.add(field.CodeName.trim().toLowerCase());
+                }
+            }
+            cursor = cursor.ParentEntityInfo;
+        }
+        const afterIndexOmit = OmitDeniedFieldKeys(audienceProjected, restricted);
+        if (restrictedLower.size === 0) {
+            return afterIndexOmit;
+        }
+        const safeOut: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(afterIndexOmit)) {
+            if (!restrictedLower.has(k.trim().toLowerCase())) {
+                safeOut[k] = v;
+            }
+        }
+        return safeOut;
+    }
+
+    /**
+     * Returns true when `entityInfo` declares any active read Row-Level Security filter
+     * (`EntityPermissionInfo.ReadRLSFilterID`) on its permissions metadata (C1).
+     */
+    public static EntityHasReadRLS(entityInfo: EntityInfo | null | undefined): boolean {
+        if (!entityInfo) {
+            return false;
+        }
+        const perms = entityInfo.Permissions ?? [];
+        return perms.some((p) => typeof p.ReadRLSFilterID === 'string' && p.ReadRLSFilterID.trim().length > 0);
+    }
+
     /** Verifies whether `user` holds the required role (or is an Owner/System principal). */
     public static UserHoldsRole(user: UserInfo, roleId: string): boolean {
         if (!user || !user.ID || user.IsActive === false) {
@@ -316,5 +421,76 @@ export class RecordDigestArtifactPermissionDelegate extends BaseArtifactPermissi
 
     public override async CanShare(_context: ArtifactDelegateContext, _user: UserInfo): Promise<DelegatePermissionDecision> {
         return false;
+    }
+
+    /**
+     * Enforces per-version digest authorization (C2) so an individually revoked historical version
+     * cannot be read or enumerated via MJ Docs even when a newer version is authorized.
+     */
+    public override async CanReadVersion(
+        context: ArtifactDelegateContext,
+        versionId: string,
+        user: UserInfo,
+    ): Promise<DelegatePermissionDecision> {
+        if (!IsValidUUID(context.DelegateRecordID) || !IsValidUUID(versionId) || !user || !user.ID) {
+            return false;
+        }
+        try {
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(context.Provider);
+            if (!systemUser) {
+                return false;
+            }
+            const doc = await context.Provider.GetEntityObject<MJRecordDigestDocumentEntity>(
+                DIGEST_DOCUMENTS_ENTITY,
+                systemUser,
+            );
+            if (!(await doc.Load(context.DelegateRecordID))) {
+                return false;
+            }
+            const rv = RunView.FromMetadataProvider(context.Provider);
+            // C2: Resolve strictly the canonical published digest row for (DocumentID, ArtifactVersionID),
+            // excluding non-publishing attempts (Unchanged / Skipped / VersionNumber < 1) that carry a
+            // pointer to the prior ArtifactVersionID, and failing closed on ambiguous identity (>1 match).
+            const digestRes = await rv.RunView<MJRecordDigestEntity>(
+                {
+                    EntityName: DIGESTS_ENTITY,
+                    ExtraFilter: `DocumentID = '${EscapeSQLString(doc.ID)}' AND ArtifactVersionID = '${EscapeSQLString(versionId)}' AND VersionNumber >= 1 AND Status <> 'Unchanged'`,
+                    MaxRows: 2,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            if (!digestRes.Success || !digestRes.Results || digestRes.Results.length !== 1) {
+                return false;
+            }
+            const digest = digestRes.Results[0];
+            if (digest.VersionNumber < 1 || digest.Status === 'Unchanged') {
+                return false;
+            }
+            const digestType = await context.Provider.GetEntityObject<MJRecordDigestTypeEntity>(
+                DIGEST_TYPES_ENTITY,
+                systemUser,
+            );
+            if (!(await digestType.Load(digest.RecordDigestTypeID))) {
+                return false;
+            }
+            const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+                digest,
+                digestType,
+                doc,
+                user,
+                context.Provider,
+                systemUser,
+            );
+            return verdict.Authorized;
+        } catch (error) {
+            LogError(
+                `RecordDigestArtifactPermissionDelegate.CanReadVersion failed closed: ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+            return false;
+        }
     }
 }

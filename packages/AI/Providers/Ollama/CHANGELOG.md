@@ -1,5 +1,39 @@
 # @memberjunction/ai-ollama
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 93c0d06: Add cross-platform UI tree grounding, deterministic replay self-healing enhancements, calibrated single-token logprob element selection with shuffled-list order-invariance checking, veto-only pre-action safety gating, and full browser regression-suite wiring.
+  - `@memberjunction/computer-use`: Added cross-platform `BaseUITreeProvider` (`RegisterUITreeProvider` / `CreateUITreeProvider` registry) and `PlaywrightDomTreeProvider`, browser-safe `@memberjunction/computer-use/safety` subpath, `LogprobElementSelector` (51 single-token IDs + `none`, `< > |` delimiter sanitization, calibrated softmax + deterministic shuffled-candidate consistency pass), `VetoOnlySafetyGate` (strict veto-only asymmetry, risky-dialog & DOM prompt-injection detection, single-token `yes`/`no` log-odds) wired opt-in via `RunComputerUseParams.VetoSafetyGate`, plus toggleable `ReresolveTarget` upgrades (UI control synonyms + `SettleTwinByRowProximity`) and task-ranked `SerializeInteractiveElements`.
+  - `@memberjunction/computer-use-engine`: Wired deterministic grounding enhancements (ON by default via `MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING`), opt-in logprob self-heal (`MJ_COMPUTER_USE_LOGPROB_HEAL`, `MJ_COMPUTER_USE_LOGPROB_MODEL`, `MJ_COMPUTER_USE_LOGPROB_ENDPOINT`, `MJ_COMPUTER_USE_LOGPROB_PROVIDER`) resolving local `llama-server` / Ollama / OpenAI / MJ `AI Models`, and opt-in `VetoOnlySafetyGate` (`MJ_COMPUTER_USE_VETO_SAFETY`) into `ComputerUseTestDriver` and `MJComputerUseEngine`.
+  - `@memberjunction/ai-ollama`: Wired `includeLogProbs` / `topLogProbs` forwarding and `ChatResultLogProbs` mapping in `OllamaLLM`.
+  - `@memberjunction/browser-extension-core`: Added `CreateVetoOnlyPreActSupervisorHook` wrapping `PreActSupervisorHook` with strict veto-only safety enforcement.
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [e778978]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [f185101]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [4af179c]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

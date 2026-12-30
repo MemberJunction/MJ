@@ -2,7 +2,7 @@
  * @fileoverview Reactive singleton store powering Mobile App User Calendars (both the
  * collapsible Today strip inside Unified Inbox and the full Agenda/Day Calendar surface).
  *
- * Consumes pure L0 engines from `@memberjunction/inbox-core/calendar` (zero duplicated
+ * Consumes pure L0 engines from `@memberjunction/calendar-core` (zero duplicated
  * calendar math or conflict logic), monotonic request-generation & session-generation guards,
  * pending-window reload on mutation invalidation, field-level optimistic RSVP with revisioned
  * rollback, and out-of-window deep-link resolution.
@@ -22,7 +22,7 @@ import {
     type CalendarResponseStatus,
     type CalendarRsvpAction,
     type CalendarSourceSummary,
-} from '@memberjunction/inbox-core/calendar';
+} from '@memberjunction/calendar-core';
 import {
     CancelMobileCalendarEventInMJ,
     CreateMobileCalendarEventInMJ,
