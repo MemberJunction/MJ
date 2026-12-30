@@ -1,25 +1,79 @@
+import { CreateDocumentTemplatePlan, ParseDocumentExpression, type DocumentExpression } from './DocumentTemplatePlan.js';
+import { createHash } from 'node:crypto';
 import { CompositeKey, IMetadataProvider, Metadata, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+
+function userScopedCacheKey(userID: string | null | undefined, key: string): string | null {
+  const normalized = NormalizeUUID(userID);
+  return normalized ? `${key}:${normalized}` : null;
+}
 import { TemplateEngineServer } from '@memberjunction/templates';
 
 /**
- * This is an abstract base class, use the EntityDocumentTemplateParser class or a sub-class thereof.
+ * Abstract base class for entity document template parsing.
+ * Use EntityDocumentTemplateParser or a subclass thereof.
  */
 export abstract class EntityDocumentTemplateParserBase {
-  public static ClearCache() {
-    EntityDocumentTemplateParserBase.__cache = {};
-  }
-  public static CreateCacheKey(EntityID: string, EntityRecordPrimaryKey: string, Content: string): string {
-    return `${EntityID}___${EntityRecordPrimaryKey}___${Content}`;
-  }
+  /**
+   * The most resolved placeholders kept at once. Every record version adds entries (the key includes a
+   * hash of the record values), so the least recently used entry is evicted once the cache is full.
+   */
+  public static readonly MaxCachedPlaceholders = 10_000;
 
+  /** @deprecated Per-parse deduplication is scoped to each Parse() call; retained for 5.x API compatibility. */
   protected static __cache: { [key: string]: string } = {};
+
+  /** @deprecated Per-parse deduplication is scoped to each Parse() call; retained for 5.x API compatibility. */
   protected static get _cache(): { [key: string]: string } {
     return EntityDocumentTemplateParserBase.__cache;
   }
 
+  /** Clears the legacy compatibility cache map. */
+  public static ClearCache(): void {
+    EntityDocumentTemplateParserBase.__cache = {};
+  }
+
+  /** The number of resolved placeholders currently cached in the legacy compatibility map. */
+  public static get CachedPlaceholderCount(): number {
+    return Object.keys(EntityDocumentTemplateParserBase.__cache).length;
+  }
+
+  /**
+   * Builds a stable cache key for a placeholder on an entity record.
+   * Preserves the 5.x 3-argument signature while accepting optional user/record-hash qualifiers.
+   */
+  public static CreateCacheKey(
+    EntityID: string,
+    EntityRecordPrimaryKey: string,
+    Content: string,
+    UserID?: string | null,
+    RecordValuesHash?: string
+  ): string {
+    const base = `${EntityID}___${EntityRecordPrimaryKey}___${Content}`;
+    if (UserID === undefined && RecordValuesHash === undefined) {
+      return base;
+    }
+    const scopedUser = UserID ? userScopedCacheKey(UserID, `${EntityID}___${EntityRecordPrimaryKey}___${RecordValuesHash ?? ''}___${Content}`) : null;
+    return scopedUser ?? `${EntityID}___${EntityRecordPrimaryKey}___${RecordValuesHash ?? ''}___${Content}`;
+  }
+
+  /**
+   * A hash of a record's values (nested objects such as `__Parent` included), independent of key order.
+   */
+  public static HashRecordValues(EntityRecord: object): string {
+    return createHash('sha256').update(stableSerialize(EntityRecord, new WeakSet<object>())).digest('hex');
+  }
+
   /** Optional provider override; falls back to Metadata.Provider when not set. */
   protected _provider?: IMetadataProvider;
+
+  /** Allows setting or reading an explicit provider override for testing or isolated execution */
+  public get ProviderOverride(): IMetadataProvider | undefined {
+    return this._provider;
+  }
+  public set ProviderOverride(value: IMetadataProvider | undefined) {
+    this._provider = value;
+  }
 
   /** Returns the active provider — explicit override if set, otherwise the global default. */
   protected get ProviderToUse(): IMetadataProvider {
@@ -27,15 +81,21 @@ export abstract class EntityDocumentTemplateParserBase {
   }
 
   /**
-   * This method will parse an entity document template and replace values within ${} placeholders with actual values from the entity record. In the case of function calls
-   * within the placeholders, the functions object must be provided to parse the function calls.
+   * Parses an entity document template and replaces values within ${} placeholders with actual values from the entity record.
+   * Only expressions from the original source are evaluated.
+   *
    * @param Template - the document template to parse
    * @param EntityID - the ID of the entity
-   * @param EntityRecord - the values for the entity record
+   * @param EntityRecord - the values for the entity record (may contain __Parent context)
    * @param ContextUser - the current user
-   * @returns the evaluated value of the template incorporating fields and function call(s), if any.
+   * @returns the evaluated value of the template incorporating fields, nested contexts, and function call(s)
    */
-  public async Parse(Template: string, EntityID: string, EntityRecord: any, ContextUser: UserInfo): Promise<string> {
+  public async Parse(
+    Template: string,
+    EntityID: string,
+    EntityRecord: object,
+    ContextUser: UserInfo
+  ): Promise<string> {
     if (!ContextUser) {
       throw new Error('ContextUser is required to parse the template');
     }
@@ -46,78 +106,88 @@ export abstract class EntityDocumentTemplateParserBase {
       throw new Error(`Entity with ID ${EntityID} not found.`);
     }
 
-    // If template uses Nunjucks {{ }} syntax, pre-render with the MJ TemplateEngine first.
-    // This handles conditionals, filters, and expressions that ${} syntax can't express.
-    let processedTemplate = Template;
-    if (/\{\{.*\}\}/.test(Template)) {
-      await TemplateEngineServer.Instance.Config(false, ContextUser);
-      const renderResult = await TemplateEngineServer.Instance.RenderTemplateSimple(Template, EntityRecord);
-      if (renderResult.Success && renderResult.Output) {
-        processedTemplate = renderResult.Output;
+    const plan = CreateDocumentTemplatePlan(Template);
+    const pending = new Map<string, Promise<string>>();
+    const resolveSlot = async (index: number): Promise<string> => {
+      const slot = plan.Slots[index];
+      if (!Number.isSafeInteger(index) || !slot) throw new Error('Invalid document slot');
+      let work = pending.get(slot.Source);
+      if (!work) {
+        work = this.evalSingleArgument(slot.Source, EntityID, EntityRecord as Record<string, unknown>, ContextUser, slot.Expression);
+        pending.set(slot.Source, work);
       }
+      return await work;
+    };
+    if (!plan.RequiresEngine) {
+      const values = await Promise.all(plan.Slots.map(slot => resolveSlot(slot.Index)));
+      return plan.Literals.map((text, index) => text + (values[index] ?? '')).join('');
     }
-
-    let compositeKey: CompositeKey = new CompositeKey();
-    compositeKey.LoadFromEntityInfoAndRecord(entityInfo, EntityRecord);
-
-    const regex = /\$\{([^{}]+)\}/g;
-    const matches = processedTemplate.matchAll(regex);
-
-    // Convert matches to an array to handle them asynchronously
-    const replacements = Array.from(matches).map(async (match) => {
-      const content = match[1]; // The captured group from regex
-      const cacheKey = EntityDocumentTemplateParserBase.CreateCacheKey(EntityID, compositeKey.ToString(), content);
-
-      // check the cache and if we don't have an entry in the cache, add it
-      if (!EntityDocumentTemplateParserBase._cache[cacheKey]) {
-        // Cache miss, evaluate and store the result
-        EntityDocumentTemplateParserBase._cache[cacheKey] = await this.evalSingleArgument(content, EntityID, EntityRecord, ContextUser);
-      }
-
-      return {
-        old: match[0], // The entire placeholder including ${}
-        new: EntityDocumentTemplateParserBase._cache[cacheKey], // The replacement value
-      };
+    const engine = TemplateEngineServer.Instance;
+    await engine.Config(false, ContextUser, md);
+    const result = await engine.RenderTemplateSimple(plan.RenderSource, EntityRecord, {
+      ContextUser, Provider: md, ResolveDocumentSlot: plan.Slots.length ? resolveSlot : undefined,
     });
-
-    // Resolve all promises
-    const resolvedReplacements = await Promise.all(replacements);
-
-    // Replace each placeholder in the template with its resolved value
-    let resolvedTemplate = processedTemplate;
-    resolvedReplacements.forEach((replacement) => {
-      resolvedTemplate = resolvedTemplate.replace(replacement.old, replacement.new);
-    });
-
-    return resolvedTemplate;
+    if (!result.Success) throw new Error(result.Message || 'Document template render failed');
+    return result.Output;
   }
 
-  protected async evalSingleArgument(argument: string, entityID: string, entityRecord: any, ContextUser: UserInfo): Promise<string> {
-    const funcMatch = argument.match(/(\w+)\(([^)]*)\)/);
-    if (funcMatch) {
-      const [, funcName, paramsString] = funcMatch;
-      const params = paramsString.split(',').map((param) => {
-        param = param.trim();
-        //if the string is wrapped in single or double quotes, remove them
-        if (param.startsWith('"') && param.endsWith('"')) {
-          return param.slice(1, -1);
-        } else if (param.startsWith("'") && param.endsWith("'")) {
-          return param.slice(1, -1);
-        } else {
-          return param;
-        }
-      });
-
-      // Check if the method exists on this instance
-      if (typeof this[funcName] === 'function') {
-        // Call the instance method dynamically using its name and spread the params
-        return this[funcName](entityID, entityRecord, ContextUser, ...params);
-      } else {
-        throw new Error(`Function ${funcName} is not defined.`);
-      }
-    } else {
-      // not a function match, attempt to return the value from the entity record
-      return entityRecord[argument] !== undefined ? entityRecord[argument] : '';
-    }
+  protected async Relationship(
+    _entityID: string, _record: Parameters<EntityDocumentTemplateParserBase['Parse']>[2],
+    _user: UserInfo, _relationshipName: string, _maxRows: number, _documentName: string
+  ): Promise<string> {
+    throw new Error('Relationship is unavailable for this parser');
   }
+
+  /**
+   * Evaluates a single placeholder argument: either a function call like Relationship(...) or a field/path reference like Name or __Parent.Title.
+   */
+  protected async evalSingleArgument(
+    argument: string,
+    entityID: string,
+    entityRecord: object,
+    ContextUser: UserInfo,
+    expression: DocumentExpression = ParseDocumentExpression(argument)
+  ): Promise<string> {
+    if (expression.Kind === 'Function') {
+      const [name, rows, document = ''] = expression.Arguments;
+      return this.Relationship(entityID, entityRecord, ContextUser, name, rows ? Number(rows) : undefined, document);
+    }
+    const record = entityRecord as Record<string, unknown>;
+    let current = record[expression.Path[0]];
+    if (!Object.prototype.hasOwnProperty.call(entityRecord, expression.Path[0])) return '';
+    for (const key of expression.Path.slice(1)) {
+      if (!current || typeof current !== 'object' || !Object.prototype.hasOwnProperty.call(current, key)) return '';
+      current = Reflect.get(current, key);
+    }
+    return current == null ? '' : String(current);
+  }
+}
+
+/**
+ * Serializes a value with object keys sorted, for {@link EntityDocumentTemplateParserBase.HashRecordValues}.
+ * Strings are JSON-quoted, so no string value can spell out the separators of another record shape.
+ * A value already being serialized higher up (a cycle) is written as a marker instead of recursing.
+ */
+function stableSerialize(value: unknown, seen: WeakSet<object>): string {
+  if (typeof value === 'string') {
+    return `string:${JSON.stringify(value)}`;
+  }
+  if (value === null || typeof value !== 'object') {
+    return typeof value === 'undefined' ? 'u' : `${typeof value}:${String(value)}`;
+  }
+  if (value instanceof Date) {
+    return `date:${Number.isNaN(value.getTime()) ? 'invalid' : value.toISOString()}`;
+  }
+  if (seen.has(value)) {
+    return 'cycle';
+  }
+  seen.add(value);
+  const body = Array.isArray(value)
+    ? `[${value.map((item) => stableSerialize(item, seen)).join(',')}]`
+    : `{${Object.keys(value)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}=${stableSerialize((value as Record<string, unknown>)[key], seen)}`)
+        .join(',')}}`;
+  seen.delete(value);
+  return body;
 }

@@ -49,13 +49,17 @@ export class ActionRecordProcessor implements IRecordProcessor {
     }
 
     public async ProcessRecord(record: RecordRef, context: RecordProcessorContext): Promise<RecordResult> {
-        await ActionEngineServer.Instance.Config(false, context.contextUser);
+        await ActionEngineServer.Instance.Config(false, context.contextUser, context.provider);
         const action = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, this.actionID));
         if (!action) {
             return { Status: 'Failed', ErrorMessage: `Action '${this.actionID}' not found` };
         }
 
+        if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: context.contextUser, Provider: context.provider })) {
+            return { Status: 'Failed', ErrorMessage: 'Action execution is not permitted.' };
+        }
         const result = await ActionEngineServer.Instance.RunAction({
+            Provider: context.provider,
             Action: action,
             ContextUser: context.contextUser,
             Params: ActionRecordProcessor.buildActionParams(this.inputMapping, record),

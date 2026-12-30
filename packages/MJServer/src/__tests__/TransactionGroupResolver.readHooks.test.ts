@@ -6,7 +6,9 @@ import 'reflect-metadata';
  * saved or deleted, and the results hold no stored value of that record. The resolver and the
  * entity object are real; the provider loads a fixed stored row and records each save and delete.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../config.js', () => ({ configInfo: { multiTenancy: { enabled: false, contextSource: 'header' } } }));
 import {
     BaseEntity,
     ClearAllDataHooks,

@@ -888,8 +888,8 @@ export class DuplicateRecordDetector extends VectorBase {
         records: BaseEntity[],
         contextUser: UserInfo
     ): Promise<string[]> {
-        await TemplateEngineServer.Instance.Config(false, contextUser);
-        const template = this.loadTemplate(entityDocument);
+        await TemplateEngineServer.Instance.Config(false, contextUser, this._provider);
+        const template = await this.resolveTemplateForProvider(entityDocument, contextUser ?? this.CurrentUser);
         const templateContent = template.Content[0] as MJTemplateContentEntity;
         TemplateEngineServer.Instance.SetupNunjucks();
         if (records.length === 0) {
@@ -914,8 +914,9 @@ export class DuplicateRecordDetector extends VectorBase {
 
             // Skip validation and suppress its warnings, as sync does: records commonly have null
             // fields, and the templates handle them with {% if %} conditionals.
+            const renderUser = contextUser ?? this.CurrentUser;
             const result = await TemplateEngineServer.Instance.RenderTemplate(
-                template, templateContent, data, true, true
+                template, templateContent, data, true, true, renderUser || this._provider ? { ContextUser: renderUser, Provider: this._provider } : undefined
             );
 
             if (result.Success) {
@@ -961,6 +962,27 @@ export class DuplicateRecordDetector extends VectorBase {
     /**
      * Load the template entity from TemplateEngineServer for the given entity document.
      */
+    private async resolveTemplateForProvider(
+        entityDocument: MJEntityDocumentEntity,
+        contextUser?: UserInfo
+    ): Promise<MJTemplateEntityExtended> {
+        if (!this._provider || !TemplateEngineServer.Instance.Loaded || TemplateEngineServer.Instance.ProviderToUse === this._provider) {
+            return this.loadTemplate(entityDocument);
+        }
+        const template = await TemplateEngineServer.Instance.ResolveTemplate(
+            { ID: entityDocument.TemplateID },
+            contextUser,
+            this._provider
+        );
+        if (!template) {
+            throw new Error(`Template not found for ID ${entityDocument.TemplateID}`);
+        }
+        if (template.Content.length === 0) {
+            throw new Error(`Template ${template.ID} has no content records`);
+        }
+        return template;
+    }
+
     protected loadTemplate(entityDocument: MJEntityDocumentEntity): MJTemplateEntityExtended {
         const template = TemplateEngineServer.Instance.Templates.find(
             (t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, entityDocument.TemplateID)

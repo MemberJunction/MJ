@@ -383,8 +383,8 @@ describe('EncryptionEngine', () => {
 
             const results = await engine.ValidateAllKeys();
             expect(results[0].IsAccessible).toBe(false);
-            expect(results[0].Error).toContain('MY_KEY');
-            expect(results[0].Error).toContain('not set');
+            expect(results[0].Error).toBe('Encryption key unavailable — contact administrator');
+            expect(results[0].Error).toBe('Encryption key unavailable — contact administrator');
         });
 
         it('should handle buildKeyConfiguration errors gracefully', async () => {
@@ -398,7 +398,7 @@ describe('EncryptionEngine', () => {
 
             const results = await engine.ValidateAllKeys();
             expect(results[0].IsAccessible).toBe(false);
-            expect(results[0].Error).toContain('bad-key');
+            expect(results[0].Error).toBe('Encryption key unavailable — contact administrator');
         });
 
         it('engine should never receive key material during validation', async () => {

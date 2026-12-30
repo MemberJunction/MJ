@@ -5,6 +5,8 @@
  * to see, during its own Save(), that a variable will set it. Backport of MJ #5997.
  */
 import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../config.js', () => ({ configInfo: { multiTenancy: { enabled: false, contextSource: 'header' } } }));
 import { EntityInfo } from '@memberjunction/core';
 import type { AppContext } from '../types.js';
 

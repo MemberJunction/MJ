@@ -1,7 +1,7 @@
 import { BaseCommunicationProvider, CommunicationEngineBase, CreateDraftResult, Message, MessageRecipient, MessageResult, MJCommunicationProviderEntityExtended, ProviderCredentialsBase } from "@memberjunction/communication-types";
 import { MJCommunicationBaseMessageTypeEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity } from "@memberjunction/core-entities";
-import { IMetadataProvider, LogError, LogStatus, UserInfo } from "@memberjunction/core";
-import { BaseSingleton, MJGlobal } from "@memberjunction/global";
+import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from "@memberjunction/core";
+import { BaseSingleton, EscapeSQLString, MJGlobal } from "@memberjunction/global";
 import { ProcessedMessageServer } from "./BaseProvider";
  
 
@@ -48,6 +48,54 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     // ── Proxied cached collections (single source of truth: CommunicationEngineBase.Instance) ──
     public get BaseMessageTypes(): MJCommunicationBaseMessageTypeEntity[] { return this.Base.BaseMessageTypes; }
     public get Providers(): MJCommunicationProviderEntityExtended[] { return this.Base.Providers; }
+
+    private async resolveProviderMetadata(
+        providerName: string,
+        contextUser?: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<MJCommunicationProviderEntityExtended | undefined> {
+        const useSingletonCache = !metadataProvider || !this.Base.Loaded || this.Base.ProviderToUse === metadataProvider;
+        if (useSingletonCache) {
+            return this.Providers.find((p) => p.Name === providerName);
+        }
+        if (typeof (metadataProvider as { RunView?: unknown }).RunView !== 'function') {
+            return this.Providers.find((p) => p.Name === providerName);
+        }
+        const rv = RunView.FromMetadataProvider(metadataProvider);
+        const res = await rv.RunView<MJCommunicationProviderEntityExtended>({
+            EntityName: 'MJ: Communication Providers',
+            ExtraFilter: `Name='${EscapeSQLString(providerName)}'`,
+            ResultType: 'entity_object',
+            MaxRows: 1,
+        }, contextUser);
+        if (!res.Success) {
+            throw new Error(`Failed to load communication provider '${providerName}': ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        return res.Results[0];
+    }
+
+    private async resolveProviderMessageType(
+        providerEntity: MJCommunicationProviderEntityExtended,
+        providerMessageTypeName: string,
+        contextUser?: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<MJCommunicationProviderMessageTypeEntity | undefined> {
+        const targetLower = providerMessageTypeName.trim().toLowerCase();
+        const useSingletonCache = !metadataProvider || !this.Base.Loaded || this.Base.ProviderToUse === metadataProvider;
+        if (useSingletonCache || typeof (metadataProvider as { RunView?: unknown }).RunView !== 'function') {
+            return providerEntity.MessageTypes.find((pmt) => pmt.Name.trim().toLowerCase() === targetLower);
+        }
+        const rv = RunView.FromMetadataProvider(metadataProvider);
+        const res = await rv.RunView<MJCommunicationProviderMessageTypeEntity>({
+            EntityName: 'MJ: Communication Provider Message Types',
+            ExtraFilter: `CommunicationProviderID='${EscapeSQLString(providerEntity.ID)}'`,
+            ResultType: 'entity_object',
+        }, contextUser);
+        if (!res.Success) {
+            throw new Error(`Failed to load communication provider message types: ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        return res.Results.find((pmt) => pmt.Name.trim().toLowerCase() === targetLower);
+    }
     public get ProviderMessageTypes(): MJCommunicationProviderMessageTypeEntity[] { return this.Base.ProviderMessageTypes; }
     public get Metadata() { return this.Base.Metadata; }
 
@@ -154,7 +202,8 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         run?: MJCommunicationRunEntity,
         previewOnly?: boolean,
         credentials?: ProviderCredentialsBase,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        metadataProvider?: IMetadataProvider
      ): Promise<MessageResult> {
         if (!this.Loaded){
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
@@ -165,14 +214,16 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             throw new Error(`Provider ${providerName} not found.`);
         }
 
-        const providerEntity = this.Providers.find((p) => p.Name === providerName);
+        const effectiveUser = contextUser ?? this.ContextUser;
+        const effectiveProvider = metadataProvider ?? this.Base.ProviderToUse;
+        const providerEntity = await this.resolveProviderMetadata(providerName, effectiveUser, metadataProvider);
         if (!providerEntity){
             throw new Error(`Provider ${providerName} not found.`);
         }
 
         if (!message.MessageType) {
             // find the message type
-            const providerMessageType = providerEntity.MessageTypes.find((pmt) => pmt.Name.trim().toLowerCase() === providerMessageTypeName.trim().toLowerCase());
+            const providerMessageType = await this.resolveProviderMessageType(providerEntity, providerMessageTypeName, effectiveUser, metadataProvider);
             if (!providerMessageType){
                 throw new Error(`Provider message type ${providerMessageTypeName} not found.`);
             }
@@ -182,13 +233,13 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
 
         // now, process the message
         const processedMessage = new ProcessedMessageServer(message);
-        const processResult = await processedMessage.Process(false, contextUser ?? this.ContextUser);
+        const processResult = await processedMessage.Process(false, effectiveUser, effectiveProvider);
         if (processResult.Success) {
             if (previewOnly) {
                 return { Success: true, Error: '', Message: processedMessage };
             }
             else {
-                const log = await this.Base.StartLog(processedMessage, run);
+                const log = await this.Base.StartLog(processedMessage, run, effectiveUser, effectiveProvider);
                 if (log) {
                     const sendResult = await provider.SendSingleMessage(processedMessage, credentials);
                     log.Status = sendResult.Success ? 'Complete' : 'Failed';
@@ -225,7 +276,8 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
          message: Message,
          providerName: string,
          contextUser?: UserInfo,
-         credentials?: ProviderCredentialsBase
+         credentials?: ProviderCredentialsBase,
+         metadataProvider?: IMetadataProvider
      ): Promise<CreateDraftResult> {
          try {
              if (!this.Loaded) {
@@ -245,7 +297,8 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
              }
 
              // Check if provider supports drafts
-             const providerEntity = this.Providers.find(p => p.Name === providerName);
+             const effectiveUser = contextUser || this.ContextUser;
+             const providerEntity = await this.resolveProviderMetadata(providerName, effectiveUser, metadataProvider);
              if (!providerEntity?.SupportsDrafts) {
                  return {
                      Success: false,
@@ -254,8 +307,9 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
              }
 
              // Process message (render templates)
+             const effectiveProvider = metadataProvider ?? this.Base.ProviderToUse;
              const processedMessage = new ProcessedMessageServer(message);
-             const processResult = await processedMessage.Process(false, contextUser || this.ContextUser);
+             const processResult = await processedMessage.Process(false, effectiveUser, effectiveProvider);
 
              if (!processResult.Success) {
                  return {

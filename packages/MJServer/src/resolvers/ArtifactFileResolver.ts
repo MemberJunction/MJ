@@ -1,5 +1,5 @@
 import { Resolver, Query, Arg, Ctx } from 'type-graphql';
-import { IMetadataProvider, LogError, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, RunView, RunViewParams, UserInfo , MarkClientSafeRefusal } from '@memberjunction/core';
 import { MJArtifactVersionEntity, MJFileEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { FileStorageEngine } from '@memberjunction/storage';
@@ -85,7 +85,7 @@ async function assertCallerCanReadArtifact(provider: IMetadataProvider, artifact
         LogError(`ArtifactFileDownloadUrl: artifact read check failed for artifact ${artifactId}: ${(e as Error).message}`);
     }
     if (!allowed) {
-        throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+        throw MarkClientSafeRefusal(new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE));
     }
 }
 
@@ -109,7 +109,7 @@ export class ArtifactFileResolver extends ResolverBase {
             throw new Error('Unauthorized');
         }
         if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
-            throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+            throw MarkClientSafeRefusal(new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE));
         }
 
         const p = GetReadWriteProvider(context.providers);
@@ -118,7 +118,7 @@ export class ArtifactFileResolver extends ResolverBase {
         const artifactVersion = await p.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', user);
         const loaded = await artifactVersion.Load(artifactVersionId);
         if (!loaded) {
-            throw new Error(`Artifact version ${artifactVersionId} not found`);
+            throw MarkClientSafeRefusal(new Error(`Artifact version ${artifactVersionId} not found`));
         }
 
         // Gate 1: the caller must be able to read the parent artifact
@@ -148,7 +148,7 @@ export class ArtifactFileResolver extends ResolverBase {
         const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', user);
         const fileLoaded = await fileEntity.Load(fileId);
         if (!fileLoaded) {
-            throw new Error(`File record ${fileId} not found`);
+            throw MarkClientSafeRefusal(new Error(`File record ${fileId} not found`));
         }
 
         // Resolve the storage account for this file's provider, gated for the caller (throws on refusal)

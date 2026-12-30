@@ -1,8 +1,12 @@
-import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
+import { AuthorizationError, Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { ResolverBase } from './ResolverBase.js';
-import { LogError, LogStatus, EntityInfo, IMetadataProvider, UserInfo, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey } from '@memberjunction/core';
-import { ClientSafeViewFailure, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
+import { IsClientSafeRefusal, MarkClientSafeRefusal, LogError, LogStatus, EntityInfo, IMetadataProvider, UserInfo, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey } from '@memberjunction/core';
+import { AssertReadBatchSize, ClientSafeViewFailure, ViewErrorMessage, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
+
+function viewResultMessage(result?: { Success?: boolean; ErrorMessage?: string }): string | undefined {
+  return result?.Success || IsClientSafeRefusal(result) ? result?.ErrorMessage : VIEW_QUERY_FAILED_MESSAGE;
+}
 import { UUIDsEqual } from '@memberjunction/global';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
 import { GetReadOnlyProvider } from '../util.js';
@@ -725,8 +729,21 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.ViewName, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const rawData = await super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
-      if (rawData === null) 
-        return null;
+      if (rawData === null)
+        return { Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Success: false, ErrorMessage: VIEW_QUERY_FAILED_MESSAGE };
+      if (!rawData.Success) {
+        return {
+          Results: [],
+          UserViewRunID: rawData.UserViewRunID,
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: rawData.ExecutionTime ?? 0,
+          Success: false,
+          ErrorMessage: viewResultMessage(rawData),
+          AggregateResults: this.processAggregateResults(rawData.AggregateResults),
+          AggregateExecutionTime: rawData.AggregateExecutionTime,
+        };
+      }
 
       const viewInfo = super.safeFirstArrayElement<MJUserViewEntityExtended>(await super.findBy<MJUserViewEntityExtended>(provider, "MJ: User Views", { Name: input.ViewName }, userPayload.userRecord));
       const entity = provider.EntityByID(viewInfo.EntityID);
@@ -738,12 +755,13 @@ export class RunViewResolver extends ResolverBase {
         TotalRowCount: rawData?.TotalRowCount,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
+        ErrorMessage: rawData?.ErrorMessage,
         AggregateResults: this.processAggregateResults(rawData?.AggregateResults),
         AggregateExecutionTime: rawData?.AggregateExecutionTime,
       };
     } catch (err) {
-      console.log(err);
-      return null;
+      LogError(err);
+      return { Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Success: false, ErrorMessage: ViewErrorMessage(err) };
     }
   }
 
@@ -757,8 +775,21 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.ViewID, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const rawData = await super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
-      if (rawData === null) 
-        return null;
+      if (rawData === null)
+        return { Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Success: false, ErrorMessage: VIEW_QUERY_FAILED_MESSAGE };
+      if (!rawData.Success) {
+        return {
+          Results: [],
+          UserViewRunID: rawData.UserViewRunID,
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: rawData.ExecutionTime ?? 0,
+          Success: false,
+          ErrorMessage: viewResultMessage(rawData),
+          AggregateResults: this.processAggregateResults(rawData.AggregateResults),
+          AggregateExecutionTime: rawData.AggregateExecutionTime,
+        };
+      }
 
       const viewInfo = super.safeFirstArrayElement<MJUserViewEntityExtended>(await super.findBy<MJUserViewEntityExtended>(provider, "MJ: User Views", { ID: input.ViewID }, userPayload.userRecord));
       const entity = provider.EntityByID(viewInfo.EntityID);
@@ -770,12 +801,13 @@ export class RunViewResolver extends ResolverBase {
         TotalRowCount: rawData?.TotalRowCount,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
+        ErrorMessage: rawData?.ErrorMessage,
         AggregateResults: this.processAggregateResults(rawData?.AggregateResults),
         AggregateExecutionTime: rawData?.AggregateExecutionTime,
       };
     } catch (err) {
-      console.log(err);
-      return null;
+      LogError(err);
+      return { Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Success: false, ErrorMessage: ViewErrorMessage(err) };
     }
   }
 
@@ -789,7 +821,20 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.EntityName, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const rawData = await super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
-      if (rawData === null) return null;
+      if (rawData === null) return { Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Success: false, ErrorMessage: VIEW_QUERY_FAILED_MESSAGE };
+      if (!rawData.Success) {
+        return {
+          Results: [],
+          UserViewRunID: rawData.UserViewRunID,
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: rawData.ExecutionTime ?? 0,
+          Success: false,
+          ErrorMessage: viewResultMessage(rawData),
+          AggregateResults: this.processAggregateResults(rawData.AggregateResults),
+          AggregateExecutionTime: rawData.AggregateExecutionTime,
+        };
+      }
 
       const entity = provider.EntityByName(input.EntityName);
       const returnData = this.processRawData(rawData.Results, entity.ID, entity);
@@ -800,12 +845,13 @@ export class RunViewResolver extends ResolverBase {
         TotalRowCount: rawData?.TotalRowCount,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
+        ErrorMessage: rawData?.ErrorMessage,
         AggregateResults: this.processAggregateResults(rawData?.AggregateResults),
         AggregateExecutionTime: rawData?.AggregateExecutionTime,
       };
     } catch (err) {
-      console.log(err);
-      return null;
+      LogError(err);
+      return { Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Success: false, ErrorMessage: ViewErrorMessage(err) };
     }
   }
 
@@ -816,6 +862,7 @@ export class RunViewResolver extends ResolverBase {
     pubSub: PubSubEngine
   ) {
     try {
+      AssertReadBatchSize(input.length);
       await this.CheckAPIKeyScopeAuthorization('view:batch', '*', userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       // Note: RunViewsGeneric returns the core RunViewResult type, not the GraphQL type
@@ -838,6 +885,7 @@ export class RunViewResolver extends ResolverBase {
           TotalRowCount: data?.TotalRowCount,
           ExecutionTime: data?.ExecutionTime,
           Success: data?.Success,
+          ErrorMessage: viewResultMessage(data),
           AggregateResults: this.processAggregateResults(data?.AggregateResults),
           AggregateExecutionTime: data?.AggregateExecutionTime,
         });
@@ -846,7 +894,15 @@ export class RunViewResolver extends ResolverBase {
       return results;
     } catch (err) {
       LogError(err);
-      return null;
+      const errorMessage = ViewErrorMessage(err);
+      return input.map(() => ({
+        Results: [],
+        Success: false,
+        ErrorMessage: errorMessage,
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 0,
+      }));
     }
   }
 
@@ -881,10 +937,10 @@ export class RunViewResolver extends ResolverBase {
         TotalRowCount: rawData?.TotalRowCount,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
-        ErrorMessage: rawData?.ErrorMessage,
+        ErrorMessage: viewResultMessage(rawData),
       };
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Unknown error occurred';
+      const errorMessage = ViewErrorMessage(err);
       LogError(err);
       return {
         Results: [],
@@ -928,10 +984,10 @@ export class RunViewResolver extends ResolverBase {
         TotalRowCount: rawData?.TotalRowCount,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
-        ErrorMessage: rawData?.ErrorMessage,
+        ErrorMessage: viewResultMessage(rawData),
       };
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Unknown error occurred';
+      const errorMessage = ViewErrorMessage(err);
       LogError(err);
       return {
         Results: [],
@@ -986,10 +1042,10 @@ export class RunViewResolver extends ResolverBase {
         TotalRowCount: rawData?.TotalRowCount,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
-        ErrorMessage: rawData?.ErrorMessage,
+        ErrorMessage: viewResultMessage(rawData),
       };
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Unknown error occurred';
+      const errorMessage = ViewErrorMessage(err);
       LogError(err);
       return {
         Results: [],
@@ -1010,6 +1066,7 @@ export class RunViewResolver extends ResolverBase {
     pubSub: PubSubEngine
   ) {
     try {
+      AssertReadBatchSize(input.length, userPayload.userRecord);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const rawData = await super.RunViewsGeneric(input, provider, userPayload);
       if (!rawData) {
@@ -1032,7 +1089,7 @@ export class RunViewResolver extends ResolverBase {
           TotalRowCount: data?.TotalRowCount,
           ExecutionTime: data?.ExecutionTime,
           Success: data?.Success,
-          ErrorMessage: data?.ErrorMessage,
+          ErrorMessage: viewResultMessage(data),
           AggregateResults: this.processAggregateResults(data?.AggregateResults),
           AggregateExecutionTime: data?.AggregateExecutionTime,
         });
@@ -1041,7 +1098,15 @@ export class RunViewResolver extends ResolverBase {
       return results;
     } catch (err) {
       LogError(err);
-      return null;
+      const errorMessage = ViewErrorMessage(err);
+      return input.map(() => ({
+        Results: [],
+        Success: false,
+        ErrorMessage: errorMessage,
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 0,
+      }));
     }
   }
 
@@ -1057,6 +1122,7 @@ export class RunViewResolver extends ResolverBase {
   ): Promise<RunViewsWithCacheCheckOutput> {
     try {
       // Same scope as RunViews: this is the transport RunViews uses for a CacheLocal batch.
+      AssertReadBatchSize(input.length);
       await this.CheckAPIKeyScopeAuthorization('view:batch', '*', userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
 
@@ -1118,7 +1184,7 @@ export class RunViewResolver extends ResolverBase {
       });
 
       const response = this.clientSafeCacheCheckResponse(
-        await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord).catch((err: unknown) => ({
+        await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord).catch((err: unknown) => MarkClientSafeRefusal({
           success: false,
           results: [],
           errorMessage: ClientSafeViewFailure(err).ErrorMessage,
@@ -1194,7 +1260,7 @@ export class RunViewResolver extends ResolverBase {
         errorMessage: response.errorMessage,
       };
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Unknown error occurred';
+      const errorMessage = err instanceof AuthorizationError ? "Access denied. This operation requires the 'view:batch' scope." : ViewErrorMessage(err);
       LogError(err);
       return {
         success: false,
@@ -1251,8 +1317,8 @@ export class RunViewResolver extends ResolverBase {
     };
     return {
       ...response,
-      errorMessage: safe(response.errorMessage),
-      results: response.results?.map((r) => (r.errorMessage ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
+      errorMessage: IsClientSafeRefusal(response) ? response.errorMessage : safe(response.errorMessage),
+      results: response.results?.map((r) => (r.errorMessage && !IsClientSafeRefusal(r) ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
     };
   }
 
@@ -1271,7 +1337,7 @@ export class RunViewResolver extends ResolverBase {
       value: result.value !== null && result.value !== undefined
         ? JSON.stringify(result.value)
         : undefined,
-      error: result.error
+      error: result.error && !IsClientSafeRefusal(result) ? VIEW_QUERY_FAILED_MESSAGE : result.error
     }));
   }
 }

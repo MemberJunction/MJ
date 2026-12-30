@@ -3,7 +3,8 @@
  * @module @memberjunction/scheduling-engine
  */
 
-import { LogError, LogStatusEx, IsVerboseLoggingEnabled, ValidationResult, UserInfo, Metadata, IMetadataProvider } from '@memberjunction/core';
+import { LogError, LogStatusEx, IsVerboseLoggingEnabled, ValidationResult, UserInfo, Metadata, IMetadataProvider, GetSystemUserLookup } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { MJScheduledJobEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
 import { ScheduledJobResult, ScheduledJobConfiguration, NotificationContent } from '@memberjunction/scheduling-base-types';
 
@@ -14,6 +15,7 @@ export interface ScheduledJobExecutionContext {
     Schedule: MJScheduledJobEntity;
     Run: MJScheduledJobRunEntity;
     ContextUser: UserInfo;
+    Provider?: IMetadataProvider;
 
     /**
      * Heartbeat the running job's lease (GH #2749). Calling this signals that
@@ -200,5 +202,66 @@ export abstract class BaseScheduledJob {
      */
     protected logError(message: string, error?: any): void {
         LogError(`[${this.constructor.name}] ${message}`, undefined, error);
+    }
+
+    /**
+     * Resolves the assigned active owner. The execution context can supply that same
+     * identity but cannot stand in for an unassigned owner.
+     */
+    protected async resolveScheduleOwnerUser(
+        schedule: { ID?: string; Name?: string; OwnerUserID?: string | null },
+        contextUser: UserInfo
+    ): Promise<UserInfo> {
+        return BaseScheduledJob.ResolveScheduleOwnerUser(schedule, contextUser);
+    }
+
+    /** Common to engine dispatch and drivers that also support direct invocation. */
+    public static async ResolveScheduleOwnerUser(
+        schedule: { ID?: string; Name?: string; OwnerUserID?: string | null },
+        contextUser: UserInfo
+    ): Promise<UserInfo> {
+        const ownerUserID = schedule.OwnerUserID?.trim();
+        if (!ownerUserID) {
+            throw new Error(`Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": a valid owner is required.`);
+        }
+        if (contextUser?.ID && UUIDsEqual(contextUser.ID, ownerUserID)) {
+            if (contextUser.IsActive === false) {
+                throw new Error(
+                    `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} is inactive.`
+                );
+            }
+            return contextUser;
+        }
+        const lookup = GetSystemUserLookup();
+        if (lookup) {
+            const systemUser = await lookup();
+            if (systemUser?.ID && UUIDsEqual(systemUser.ID, ownerUserID)) {
+                if (systemUser.IsActive === false) {
+                    throw new Error(
+                        `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} is inactive.`
+                    );
+                }
+                return systemUser;
+            }
+        }
+        const userCache = (globalThis as { ___SINGLETON__UserCache?: { readonly Users?: ReadonlyArray<UserInfo> } }).___SINGLETON__UserCache;
+        const cachedUsers = userCache?.Users;
+        if (!Array.isArray(cachedUsers)) {
+            throw new Error(
+                `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": UserCache is unavailable to resolve owner ${ownerUserID}.`
+            );
+        }
+        const ownerUser = cachedUsers.find((u) => Boolean(u?.ID) && UUIDsEqual(u.ID, ownerUserID));
+        if (!ownerUser?.ID || !UUIDsEqual(ownerUser.ID, ownerUserID)) {
+            throw new Error(
+                `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} not found in UserCache.`
+            );
+        }
+        if (ownerUser.IsActive !== true) {
+            throw new Error(
+                `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} is inactive.`
+            );
+        }
+        return ownerUser;
     }
 }

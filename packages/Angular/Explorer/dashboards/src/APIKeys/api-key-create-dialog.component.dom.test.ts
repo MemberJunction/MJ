@@ -57,9 +57,11 @@ describe('APIKeyCreateDialogComponent (DOM)', () => {
     (query(fixture, '.slideout-footer button[mjButton]') as HTMLElement).click();
     fixture.detectChanges(false);
     expect(fixture.componentInstance.Step).toBe('scopes');
-    // Step-2 panel is now rendered and the Configure label field is gone.
+    // Step-2 panel is now rendered (with its Resource Name input) and the Configure fields are gone.
     expect(query(fixture, '.scopes-step')).not.toBeNull();
-    expect(query(fixture, 'input.form-input')).toBeNull();
+    expect(query(fixture, 'textarea.form-textarea')).toBeNull();
+    expect(query(fixture, 'input.form-input:not([list="api-key-resource-entities"])')).toBeNull();
+    expect(query(fixture, 'input.form-input[list="api-key-resource-entities"]')).not.toBeNull();
   });
 
   it('emits VisibleChange(false) and Closed when the close button is clicked', () => {

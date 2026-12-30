@@ -103,6 +103,9 @@ export class ActionResultSimple {
     */
    public Message?: string;
 
+   /** True when the action was refused or aborted prior to dispatch. */
+   public PreDispatchAborted?: boolean;
+
    /**
     * Optional array of structured directives for the AI agent.
     * Unlike Message (which is informational), directives are surfaced as
@@ -140,6 +143,12 @@ export class ActionResult {
     * Optional, a message an action can include that describes the outcome of the action. This is typically used to display a message to the user.
     */
    public Message?: string;
+
+   /** Optional machine-readable refusal or outcome code. */
+   public ResultCode?: string;
+
+   /** True when the action was refused or aborted prior to dispatch. */
+   public PreDispatchAborted?: boolean;
 
    /**
     * All parameters including inputs and outputs are provided here for convenience

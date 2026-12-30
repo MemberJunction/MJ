@@ -241,3 +241,27 @@ export interface TwilioCredentialValues {
     accountSid: string;
     authToken: string;
 }
+
+
+export class CredentialValuesUnreadableError extends Error {
+    public readonly Code = 'ENCRYPTION_KEY_UNAVAILABLE';
+    public readonly CredentialName: string;
+    public readonly CredentialId: string;
+    public readonly StillEncrypted: boolean;
+
+    constructor(credentialName: string, credentialId: string, stillEncrypted: boolean) {
+        super(
+            stillEncrypted
+                ? 'Encryption key unavailable — contact administrator'
+                : `Credential '${credentialName}' (${credentialId}) has values that are not a JSON object.`
+        );
+        this.name = 'CredentialValuesUnreadableError';
+        this.CredentialName = credentialName;
+        this.CredentialId = credentialId;
+        this.StillEncrypted = stillEncrypted;
+    }
+}
+
+export interface CredentialEncryptionDiagnosticResolver {
+    ReportUnavailable(encryptedValue: string, credentialID: string): void;
+}

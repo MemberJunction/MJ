@@ -17,7 +17,7 @@ import type { RequestHandler, ErrorRequestHandler, Application } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
 import { RegisterDataHook } from '@memberjunction/core';
-import type { RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
+import type { IMetadataProvider, RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
 
 export abstract class BaseServerMiddleware {
     // --- Identity ---
@@ -120,7 +120,7 @@ export abstract class BaseServerMiddleware {
      * Hook that runs before a RunView operation. Can modify the RunViewParams
      * (e.g., injecting tenant filters) before execution.
      */
-    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined): RunViewParams | Promise<RunViewParams> {
+    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined, _provider?: IMetadataProvider): RunViewParams | Promise<RunViewParams> {
         return params;
     }
 
@@ -128,7 +128,7 @@ export abstract class BaseServerMiddleware {
      * Hook that runs after a RunView operation completes. Can modify the result
      * (e.g., filtering or augmenting data) before it is returned to the caller.
      */
-    PostRunView(params: RunViewParams, results: RunViewResult, contextUser: UserInfo | undefined): RunViewResult | Promise<RunViewResult> {
+    PostRunView(params: RunViewParams, results: RunViewResult, contextUser: UserInfo | undefined, _provider?: IMetadataProvider): RunViewResult | Promise<RunViewResult> {
         return results;
     }
 
@@ -136,7 +136,15 @@ export abstract class BaseServerMiddleware {
      * Hook that runs before a Save operation on a BaseEntity.
      * Return true to allow, false to reject silently, or a string to reject with that error message.
      */
-    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
+    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined, _provider?: IMetadataProvider): boolean | string | Promise<boolean | string> {
+        return true;
+    }
+
+    /**
+     * Hook that runs before a Delete operation on a BaseEntity.
+     * Return true to allow, false to reject with a default message, or a string to reject with that error message.
+     */
+    PreDelete(_entity: BaseEntity, _contextUser?: UserInfo, _provider?: IMetadataProvider): boolean | string | Promise<boolean | string> {
         return true;
     }
 }
@@ -152,4 +160,5 @@ export function RegisterMiddlewareDataHooks(mw: BaseServerMiddleware): void {
         RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
     }
     RegisterDataHook('PreSave', mw.PreSave.bind(mw));
+    RegisterDataHook('PreDelete', mw.PreDelete.bind(mw));
 }

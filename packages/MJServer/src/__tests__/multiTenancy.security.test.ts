@@ -14,7 +14,7 @@ import {
   attachTenantContext,
 } from '../multiTenancy/index.js';
 import type { MultiTenancyConfig } from '../config.js';
-import type { RunViewParams, UserInfo, TenantContext } from '@memberjunction/core';
+import { EntityField, EntityFieldInfo, EntityInfo, SetSystemUserLookup, type BaseEntity, type RunViewParams, type UserInfo, type TenantContext } from '@memberjunction/core';
 
 // Mock @memberjunction/core Metadata for entity schema lookup.
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -26,6 +26,22 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
       { Name: 'Orders', SchemaName: 'dbo' },
       { Name: 'Users', SchemaName: '__mj' },
     ];
+    EntityByName(name: string) {
+      const entity = this.Entities.find(e => e.Name.trim().toLowerCase() === name.trim().toLowerCase());
+      if (!entity) return undefined;
+      return {
+        ...entity,
+        Fields: [
+          { Name: 'OrganizationID', IsVirtual: false },
+          { Name: 'TenantID', IsVirtual: false },
+          { Name: 'OrganizationName', IsVirtual: true },
+        ],
+      };
+    }
+    static Provider = {
+      EntityByName: (name: string) => new MockMetadata().EntityByName(name),
+      QuoteIdentifier: (name: string) => `[${name}]`,
+    };
   }
 
   return {
@@ -64,38 +80,14 @@ function makeUser(tenantId?: string, roles: string[] = []): MockUser {
 
 describe('Multi-Tenancy Security Edge Cases', () => {
   describe('SQL injection in tenant ID', () => {
-    it('should escape quotes so an injection attempt stays INSIDE the string literal', () => {
-      const hook = createTenantPreRunViewHook(makeConfig());
-      const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      const user = makeUser("' OR 1=1 --");
-
-      const result = hook(params, user) as RunViewParams;
-
-      // The single quote is doubled at predicate construction, so the payload
-      // cannot terminate the literal and rewrite the WHERE clause. (The header
-      // boundary rejects this value outright via IsValidTenantId; this is the
-      // defense-in-depth layer for TenantContext attached from other sources.)
-      expect(result.ExtraFilter).toBe("[OrganizationID] = ''' OR 1=1 --'");
-    });
-
-    it('should escape quotes in a UNION attack payload', () => {
-      const hook = createTenantPreRunViewHook(makeConfig());
-      const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      const user = makeUser("' UNION SELECT * FROM Users --");
-
-      const result = hook(params, user) as RunViewParams;
-      // Leading quote doubled → the UNION text is inert literal content
-      expect(result.ExtraFilter).toBe("[OrganizationID] = ''' UNION SELECT * FROM Users --'");
-    });
-
-    it('should escape quotes in a stacked-statement payload', () => {
-      const hook = createTenantPreRunViewHook(makeConfig());
-      const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      const user = makeUser("abc'; DROP TABLE Customers; --");
-
-      const result = hook(params, user) as RunViewParams;
-      expect(result.ExtraFilter).toBe("[OrganizationID] = 'abc''; DROP TABLE Customers; --'");
-    });
+    it.each(["' OR 1=1 --", "' UNION SELECT * FROM Users --", "abc'; DROP TABLE Customers; --"])(
+      'rejects invalid context before constructing a filter (%s)', tenant => {
+        const hook = createTenantPreRunViewHook(makeConfig());
+        const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
+        expect(() => hook(params, makeUser(tenant))).toThrow(/tenant context/);
+        expect(params.ExtraFilter).toBe('');
+      }
+    );
   });
 
   // ─── Boundary validation: IsValidTenantId ───────────────────────────────
@@ -172,25 +164,11 @@ describe('Multi-Tenancy Security Edge Cases', () => {
   // ─── Tenant ID boundary values ──────────────────────────────────────────
 
   describe('Tenant ID boundary values', () => {
-    it('should not filter when tenant ID is empty string (falsy)', () => {
+    it.each(['', 'a'.repeat(129), 'tenant<script>alert(1)</script>'])('refuses invalid identifiers (%s)', (id) => {
       const hook = createTenantPreRunViewHook(makeConfig());
       const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      // Empty string is falsy → makeUser sets TenantContext = undefined
-      // This matches createTenantMiddleware behavior: `if (tenantId)` skips empty strings
-      const user = makeUser('');
-
-      const result = hook(params, user) as RunViewParams;
-      expect(result.ExtraFilter).toBe(''); // no filter applied
-    });
-
-    it('should handle very long tenant ID', () => {
-      const longId = 'a'.repeat(1000);
-      const hook = createTenantPreRunViewHook(makeConfig());
-      const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      const user = makeUser(longId);
-
-      const result = hook(params, user) as RunViewParams;
-      expect(result.ExtraFilter).toContain(longId);
+      expect(() => hook(params, makeUser(id))).toThrow(/tenant context/);
+      expect(params.ExtraFilter).toBe('');
     });
 
     it('should handle UUID tenant ID (standard format)', () => {
@@ -201,15 +179,6 @@ describe('Multi-Tenancy Security Edge Cases', () => {
 
       const result = hook(params, user) as RunViewParams;
       expect(result.ExtraFilter).toBe(`[OrganizationID] = '${uuid}'`);
-    });
-
-    it('should handle tenant ID with special characters', () => {
-      const hook = createTenantPreRunViewHook(makeConfig());
-      const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      const user = makeUser('tenant<script>alert(1)</script>');
-
-      const result = hook(params, user) as RunViewParams;
-      expect(result.ExtraFilter).toContain('<script>');
     });
   });
 
@@ -281,13 +250,10 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(result.ExtraFilter).toContain('OrganizationID');
     });
 
-    it('should not filter when EntityName is missing from params', () => {
+    it('fails closed when EntityName is missing from params', () => {
       const hook = createTenantPreRunViewHook(makeConfig());
       const params = { ExtraFilter: '' } as RunViewParams;
-      const user = makeUser('tenant-1');
-
-      const result = hook(params, user) as RunViewParams;
-      expect(result.ExtraFilter).toBe('');
+      expect(() => hook(params, makeUser('tenant-1'))).toThrow(/Entity name is required/);
     });
   });
 
@@ -411,21 +377,22 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(next).not.toHaveBeenCalled();
     });
 
-    it('should let an admin-role user through without a tenant header, as the hooks do not filter admins', () => {
+    it('rejects an admin-role user without a tenant header (only system user is exempt)', () => {
       const middleware = createTenantMiddleware(makeConfig({ adminRoles: ['Admin'] }));
       const userRecord = { ID: 'u1', UserRoles: [{ Role: ' admin ' }] } as Record<string, unknown>;
       const req = {
         headers: {},
         userPayload: { userRecord, email: 'admin@test.com', sessionId: 's1' },
       } as unknown as Parameters<typeof middleware>[0];
-      const status = vi.fn();
-      const res = { status } as unknown as Parameters<typeof middleware>[1];
+      const json = vi.fn();
+      const status = vi.fn().mockReturnValue({ json });
+      const res = { status, json } as unknown as Parameters<typeof middleware>[1];
       const next = vi.fn();
 
       middleware(req, res, next);
 
-      expect(next).toHaveBeenCalledTimes(1);
-      expect(status).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(400);
+      expect(next).not.toHaveBeenCalled();
       expect(userRecord['TenantContext']).toBeUndefined();
     });
 
@@ -566,46 +533,62 @@ describe('Multi-Tenancy Security Edge Cases', () => {
   // ─── PreSave security edge cases ──────────────────────────────────────
 
   describe('PreSave security', () => {
-    function makeEntity(entityName: string, tenantValue: string | null, isSaved: boolean) {
+    function makeEntity(name: string | undefined, value: string | null, isSaved: boolean, oldValue: string | null = value): BaseEntity {
+      const field = new EntityField(
+        new EntityFieldInfo({ Name: 'OrganizationID', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, IsVirtual: false }),
+        oldValue
+      );
+      field.ResetOldValue();
+      field.Value = value;
       return {
-        EntityInfo: { Name: entityName },
+        EntityInfo: name ? new EntityInfo({ Name: name, SchemaName: name === 'Users' ? '__mj' : 'dbo' }) : undefined,
         IsSaved: isSaved,
-        Get: vi.fn((col: string) => col === 'OrganizationID' ? tenantValue : null),
-        Set: vi.fn(),
-      } as unknown as Parameters<ReturnType<typeof createTenantPreSaveHook>>[0];
+        GetFieldByName: (col: string) => col === 'OrganizationID' ? field : null,
+      } as unknown as BaseEntity;
     }
 
-    it('should reject save with SQL injection in entity tenant column', () => {
-      const hook = createTenantPreSaveHook(makeConfig());
-      const entity = makeEntity('Customers', "' OR 1=1 --", true);
-      const user = makeUser('tenant-abc');
-
-      const result = hook(entity, user);
+    it('should reject save with mismatched tenant value in strict mode', () => {
+      const hook = createTenantPreSaveHook(makeConfig({ writeProtection: 'strict' }));
+      const entity = makeEntity('Customers', "' OR '1'='1", true);
+      const result = hook(entity, makeUser('tenant-abc'));
       expect(typeof result).toBe('string');
       expect(result).toContain('Save rejected');
     });
 
-    it('should auto-assign tenant for new record even when entity has no EntityInfo', () => {
-      const hook = createTenantPreSaveHook(makeConfig());
-      const entity = {
-        EntityInfo: undefined,
-        IsSaved: false,
-        Get: vi.fn(() => null),
-        Set: vi.fn(),
-      } as unknown as Parameters<ReturnType<typeof createTenantPreSaveHook>>[0];
-      const user = makeUser('tenant-abc');
-
-      // No EntityInfo → no entity name → not scoped → allow
-      const result = hook(entity, user);
-      expect(result).toBe(true);
+    it('should reject update that attempts to rewrite another tenant record to caller tenant', () => {
+      const hook = createTenantPreSaveHook(makeConfig({ writeProtection: 'strict' }));
+      const entity = makeEntity('Customers', 'tenant-abc', true, 'tenant-victim');
+      const result = hook(entity, makeUser('tenant-abc'));
+      expect(typeof result).toBe('string');
+      expect(result).toContain('Save rejected');
     });
 
-    it('should handle null contextUser gracefully', () => {
+    it('should reject save when entity has no EntityInfo', () => {
       const hook = createTenantPreSaveHook(makeConfig());
-      const entity = makeEntity('Customers', 'tenant-abc', true);
+      const entity = makeEntity(undefined, null, false);
+      const result = hook(entity, makeUser('tenant-abc'));
+      expect(typeof result).toBe('string');
+      expect(result).toContain('entity metadata is required');
+    });
 
+    it('should reject save when contextUser is missing', () => {
+      const hook = createTenantPreSaveHook(makeConfig());
+      const entity = makeEntity('Customers', 'tenant-1', true);
       const result = hook(entity, undefined);
-      expect(result).toBe(true); // no context = no validation
+      expect(typeof result).toBe('string');
+      expect(result).toContain('tenant context is required');
+    });
+
+    it('should allow system user without tenant context on save', () => {
+      const sysUser = { ID: 'sys-00000000-0000-4000-8000-000000000001', UserRoles: [] } as unknown as UserInfo;
+      SetSystemUserLookup(() => sysUser);
+      try {
+        const hook = createTenantPreSaveHook(makeConfig());
+        const entity = makeEntity('Customers', 'tenant-1', true);
+        expect(hook(entity, sysUser)).toBe(true);
+      } finally {
+        SetSystemUserLookup(null);
+      }
     });
   });
 });

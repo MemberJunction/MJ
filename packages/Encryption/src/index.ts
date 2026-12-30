@@ -77,6 +77,15 @@ export { EncryptionKeySourceBase } from './EncryptionKeySourceBase';
 
 // Core encryption engine
 export { EncryptionEngine } from './EncryptionEngine';
+export {
+    ENCRYPTION_KEY_UNAVAILABLE,
+    ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE,
+    EncryptionKeyUnavailableError,
+    IsEncryptionKeyUnavailable,
+    ReportEncryptionKeyUnavailable,
+    ResetEncryptionKeyUnavailableDiagnostic,
+    type EncryptionKeyDiagnostic
+} from './EncryptionKeyUnavailableError';
 
 // Startup validation (auto-registered via @RegisterForStartup)
 export { EncryptionStartupValidator } from './EncryptionStartupValidator';

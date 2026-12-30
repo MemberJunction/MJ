@@ -243,7 +243,7 @@ describe('GenericDatabaseProvider — counts and aggregates on an entity a read 
         const response = await provider.RunViewsWithCacheCheck([{ params: { EntityName: GUARDED, BypassCache: true } }], namedUser);
 
         expect(response.results[0].status).toBe('error');
-        expect(response.results[0].errorMessage).toBe('check failed');
+        expect(response.results[0].errorMessage).toBe('The view query failed. Details are in the server log.');
         expect(response.results[0].results).toBeUndefined();
     });
 });

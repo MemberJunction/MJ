@@ -13,7 +13,7 @@
  * @author MemberJunction.com
  */
 
-import { UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { MJAIAgentNoteEntity, MJAIAgentExampleEntity } from '@memberjunction/core-entities';
 import { ChatMessage } from '@memberjunction/ai';
@@ -200,7 +200,8 @@ export class AgentMemoryContextBuilder {
         secondaryScopes?: Record<string, SecondaryScopeValue>,
         payload?: unknown,
         logStatus?: AgentMemoryStatusLogger,
-        logError?: AgentMemoryErrorLogger
+        logError?: AgentMemoryErrorLogger,
+        provider?: IMetadataProvider
     ): Promise<AgentPreExecutionRAGResult | null> {
         try {
             if (!contextUser) return null;
@@ -215,7 +216,8 @@ export class AgentMemoryContextBuilder {
                 primaryScopeRecordId,
                 primaryScopeEntityId,
                 secondaryScopes,
-                contextUser
+                contextUser,
+                provider
             });
 
             if (!result) return null;

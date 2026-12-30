@@ -10,9 +10,14 @@
 import { RegisterClass } from '@memberjunction/global';
 import { BaseServerMiddleware } from './BaseServerMiddleware.js';
 import { configInfo } from '../config.js';
-import { createTenantMiddleware, createTenantPreRunViewHook, createTenantPreSaveHook } from '../multiTenancy/index.js';
+import {
+    CreateTenantMiddleware,
+    CreateTenantPreDeleteHook,
+    CreateTenantPreRunViewHook,
+    CreateTenantPreSaveHook,
+} from '../multiTenancy/index.js';
 import type { RequestHandler } from 'express';
-import type { RunViewParams, UserInfo, BaseEntity } from '@memberjunction/core';
+import type { BaseEntity, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 
 @RegisterClass(BaseServerMiddleware, 'mj:tenantFilter')
 export class MJTenantFilterMiddleware extends BaseServerMiddleware {
@@ -26,14 +31,18 @@ export class MJTenantFilterMiddleware extends BaseServerMiddleware {
     }
 
     GetPostAuthMiddleware(): RequestHandler[] {
-        return [createTenantMiddleware(configInfo.multiTenancy!)];
+        return [CreateTenantMiddleware(configInfo.multiTenancy!)];
     }
 
-    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined): RunViewParams | Promise<RunViewParams> {
-        return createTenantPreRunViewHook(configInfo.multiTenancy!)(params, contextUser);
+    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined, provider?: IMetadataProvider): RunViewParams | Promise<RunViewParams> {
+        return CreateTenantPreRunViewHook(configInfo.multiTenancy!)(params, contextUser, provider);
     }
 
-    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
-        return createTenantPreSaveHook(configInfo.multiTenancy!)(entity, contextUser);
+    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined, provider?: IMetadataProvider): boolean | string | Promise<boolean | string> {
+        return CreateTenantPreSaveHook(configInfo.multiTenancy!)(entity, contextUser, provider);
+    }
+
+    public async PreDelete(entity: BaseEntity, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+        return CreateTenantPreDeleteHook(configInfo.multiTenancy!)(entity, contextUser, provider);
     }
 }

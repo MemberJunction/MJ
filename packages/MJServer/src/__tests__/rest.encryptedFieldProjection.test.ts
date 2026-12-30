@@ -49,7 +49,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
-vi.mock('@memberjunction/generic-database-provider', () => ({
+vi.mock('@memberjunction/generic-database-provider', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/generic-database-provider')>(),
     ClientClauseScreen: { ScreenViewClauses: () => undefined, DialectFor: () => 'sqlserver' },
 }));
 
@@ -148,9 +149,10 @@ describe('REST endpoints and encrypted fields', () => {
         const batch = await ViewOperationsHandler.runViews([{ EntityName: ENTITY_NAME, ViewName: 'Saved' }], makeUser());
 
         expect(single.success).toBe(false);
-        expect(single.error).toContain('does not match');
+        expect(single.error).toBe('The view query failed. Details are in the server log.');
+        expect(single.error).not.toContain('Other Entity');
         expect(batch.success).toBe(false);
-        await expect(ViewOperationsHandler.listEntities({ EntityName: ENTITY_NAME, ViewName: 'Saved' }, makeUser())).rejects.toThrow('does not match');
+        await expect(ViewOperationsHandler.listEntities({ EntityName: ENTITY_NAME, ViewName: 'Saved' }, makeUser())).rejects.toThrow('The view query failed. Details are in the server log.');
     });
 
     it('a saved view of the named entity runs and is projected', async () => {

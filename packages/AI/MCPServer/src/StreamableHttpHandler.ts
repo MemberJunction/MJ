@@ -1,3 +1,4 @@
+import { ResolvePublicOperationError } from '@memberjunction/core';
 /**
  * @fileoverview The request handler for the Streamable HTTP endpoint (`/mcp`).
  *
@@ -134,7 +135,7 @@ async function forwardToSession(
     } catch (error) {
         console.error(`[StreamableHTTP] Error on session ${sessionId}:`, error);
         if (!res.headersSent) {
-            res.status(500).json({ error: 'Internal server error' });
+            res.status(500).json({ error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message });
         }
     }
 }
@@ -197,7 +198,7 @@ async function startSession(
         if (!res.headersSent) {
             res.status(500).json({
                 error: 'internal_error',
-                message: error instanceof Error ? error.message : 'Connection failed'
+                message: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
             });
         }
     }

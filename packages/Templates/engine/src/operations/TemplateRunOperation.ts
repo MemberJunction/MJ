@@ -43,7 +43,7 @@ export class TemplateRunServerOperation extends TemplateRunOperation {
         // Highest-priority content for the template.
         const contentResult = await RunView.FromMetadataProvider(provider).RunView<MJTemplateContentEntity>({
             EntityName: 'MJ: Template Contents',
-            ExtraFilter: `TemplateID = '${EscapeSQLString(templateEntity.ID)}'`,
+            ExtraFilter: `TemplateID = '${EscapeSQLString(templateEntity.ID)}' AND IsActive = 1`,
             OrderBy: 'Priority ASC',
             MaxRows: 1,
             ResultType: 'entity_object',
@@ -58,6 +58,8 @@ export class TemplateRunServerOperation extends TemplateRunOperation {
             contentResult.Results[0],
             input.data ?? {},
             true /* skip validation for execution */,
+            false,
+            { ContextUser: user, Provider: provider },
         );
         if (!result.Success) {
             throw new Error(result.Message ?? 'Template render failed');

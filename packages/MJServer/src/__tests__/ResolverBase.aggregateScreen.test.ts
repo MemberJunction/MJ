@@ -149,7 +149,9 @@ describe('ResolverBase RunView entry points — aggregate expressions', () => {
             undefined as unknown as PubSubEngine,
         );
 
-        expect(results).toBeNull();
+        expect(results).toHaveLength(1);
+        expect(results?.[0]?.Success).toBe(false);
+        expect(results?.[0]?.ErrorMessage).toContain('Invalid Aggregate');
         expect(captured.params).toBeNull();
     });
 

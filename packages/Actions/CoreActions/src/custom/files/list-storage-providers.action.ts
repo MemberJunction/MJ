@@ -35,6 +35,7 @@ import { FileStorageEngine, StorageAccessEvaluator } from "@memberjunction/stora
  */
 @RegisterClass(BaseAction, "List Storage Accounts")
 export class ListStorageAccountsAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         // Optional parameter to filter only accounts whose provider supports search

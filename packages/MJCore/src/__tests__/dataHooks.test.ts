@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { RegisterDataHook, GetDataHooks, ClearAllDataHooks, PreRunViewHook, PostRunViewHook, PreSaveHook, HookName } from '../generic/dataHooks';
+import { RegisterDataHook, GetDataHooks, ClearAllDataHooks, PreRunViewHook, PostRunViewHook, PreSaveHook,
+  PreDeleteHook, HookName } from '../generic/dataHooks';
 
 describe('Data Hooks (RegisterDataHook / GetDataHooks)', () => {
   beforeEach(() => {
@@ -108,6 +109,17 @@ describe('Data Hooks (RegisterDataHook / GetDataHooks)', () => {
       const result = await hooks[0](null as Parameters<PreSaveHook>[0], undefined);
       expect(result).toBe(true);
     });
+    it('should support PreDelete hooks that reject or allow deletes', async () => {
+      const rejectHook: PreDeleteHook = () => 'Delete tenant mismatch';
+      const allowHook: PreDeleteHook = () => true;
+      RegisterDataHook('PreDelete', rejectHook);
+      RegisterDataHook('PreDelete', allowHook);
+
+      const hooks = GetDataHooks<PreDeleteHook>('PreDelete');
+      expect(hooks).toHaveLength(2);
+      expect(await hooks[0](null as Parameters<PreDeleteHook>[0], undefined)).toBe('Delete tenant mismatch');
+      expect(await hooks[1](null as Parameters<PreDeleteHook>[0], undefined)).toBe(true);
+    });
   });
 
   describe('No priority or namespace logic', () => {
@@ -169,7 +181,7 @@ describe('Data Hooks (RegisterDataHook / GetDataHooks)', () => {
 
   describe('HookName type', () => {
     it('should accept well-known HookName values', () => {
-      const hookNames: HookName[] = ['PreRunView', 'PostRunView', 'PreSave'];
+      const hookNames: HookName[] = ['PreRunView', 'PostRunView', 'PreSave', 'PreDelete'];
       for (const name of hookNames) {
         RegisterDataHook(name, () => {});
         expect(GetDataHooks(name)).toHaveLength(1);

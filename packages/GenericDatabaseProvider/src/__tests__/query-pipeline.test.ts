@@ -687,17 +687,16 @@ SELECT * FROM Users WHERE Status = {{ status | sqlString }} AND Name = {{ name |
             expect(result.Results).toHaveLength(0);
         });
 
-        it('should return error result when ExecuteSQL throws', async () => {
+        it('redacts ExecuteSQL failures to a generic public message', async () => {
             const query = makeQueryInfo({ ID: 'q-1', SQL: 'SELECT 1' });
             provider.setMockQueries([query]);
 
-            // Override ExecuteSQL to throw
             vi.spyOn(provider, 'ExecuteSQL').mockRejectedValue(new Error('Connection failed'));
 
             const result = await provider.testInternalRunQuery({ QueryID: 'q-1' }, mockUser);
 
             expect(result.Success).toBe(false);
-            expect(result.ErrorMessage).toContain('Connection failed');
+            expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
         });
 
         it('should produce valid SQL when composition CTEs have comments with apostrophes and paging is applied', async () => {

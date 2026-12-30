@@ -36,6 +36,7 @@ import { MJAIAgentEntityExtended, MJAIPromptEntityExtended, AIPromptParams } fro
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { ActionEngineServer } from '@memberjunction/actions';
+import { GetPromptUsagePolicy } from '@memberjunction/ai-agents';
 import { ActionParam } from '@memberjunction/actions-base';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { NotificationEngine } from '@memberjunction/notifications';
@@ -118,7 +119,8 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         const maxConcurrent = config.MaxConcurrentRoutines ?? DEFAULT_MAX_CONCURRENT_ROUTINES;
         const now = new Date();
 
-        const candidates = await this.loadCandidateRoutines(context.ContextUser, now);
+        const executionProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
+        const candidates = await this.loadCandidateRoutines(context.ContextUser, now, executionProvider);
         void context.heartbeat?.();
 
         // Seed NextRunAt for never-scheduled routines (do NOT run them on this pass).
@@ -216,8 +218,8 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
      * Load Active routines that are inside their activation window and either due or in
      * need of NextRunAt seeding. The SQL prefilter narrows the sweep; JS re-verifies.
      */
-    private async loadCandidateRoutines(contextUser: UserInfo, now: Date): Promise<MJUserRoutineEntity[]> {
-        const rv = new RunView(); // global-provider-ok: the dispatcher is a server-global scheduled task, not per-request/per-tenant
+    private async loadCandidateRoutines(contextUser: UserInfo, now: Date, provider?: IMetadataProvider): Promise<MJUserRoutineEntity[]> {
+        const rv = RunView.FromMetadataProvider(provider ?? Metadata.Provider); // global-provider-ok: fallback when invoked outside engine
         const result = await rv.RunView<MJUserRoutineEntity>({
             EntityName: 'MJ: User Routines',
             ExtraFilter: BuildDueRoutineFilter(now.toISOString()),
@@ -283,12 +285,18 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         context: ScheduledJobExecutionContext
     ): Promise<RoutineExecutionSummary> {
         const contextUser = context.ContextUser;
-        const run = await this.createRunRow(routine, contextUser);
+        const executionProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
+        const run = await this.createRunRow(routine, contextUser, executionProvider);
         this.log(`Running routine "${routine.Name}" (${routine.TargetType} target)`, true);
 
+        let ownerUser: UserInfo | undefined;
         let outcome: RoutineTargetOutcome;
         try {
-            outcome = await this.executeTarget(routine, contextUser, context.heartbeat);
+            ownerUser = await BaseScheduledJob.ResolveScheduleOwnerUser(
+                { ID: routine.ID, Name: routine.Name, OwnerUserID: routine.UserID },
+                contextUser
+            );
+            outcome = await this.executeTarget(routine, ownerUser, context.heartbeat, executionProvider);
         } catch (error) {
             outcome = {
                 Success: false,
@@ -309,8 +317,8 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         await this.updateRoutineAfterRun(routine, run);
 
         let notified = false;
-        if (EvaluateNotifyCondition(routine.NotifyCondition, run.Status, resultHash, priorResultHash)) {
-            notified = await this.sendRoutineNotifications(routine, run, contextUser);
+        if (ownerUser && EvaluateNotifyCondition(routine.NotifyCondition, run.Status, resultHash, priorResultHash)) {
+            notified = await this.sendRoutineNotifications(routine, run, ownerUser, executionProvider);
             if (notified) {
                 run.NotificationSent = true;
                 const saved = await run.Save();
@@ -329,7 +337,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<MJUserRoutineRunEntity> {
-        const md = (provider ?? new Metadata()) as unknown as IMetadataProvider; // global-provider-ok: server-global scheduled task
+        const md = provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
         const run = await md.GetEntityObject<MJUserRoutineRunEntity>('MJ: User Routine Runs', contextUser);
         run.NewRecord();
         run.RoutineID = routine.ID;
@@ -393,16 +401,17 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     private async executeTarget(
         routine: MJUserRoutineEntity,
         contextUser: UserInfo,
-        heartbeat?: () => Promise<void>
+        heartbeat?: () => Promise<void>,
+        provider?: IMetadataProvider
     ): Promise<RoutineTargetOutcome> {
         const targetType: MJUserRoutineEntity['TargetType'] = routine.TargetType;
         switch (targetType) {
             case 'Agent':
-                return this.executeAgentTarget(routine, contextUser, heartbeat);
+                return this.executeAgentTarget(routine, contextUser, heartbeat, provider);
             case 'Prompt':
-                return this.executePromptTarget(routine, contextUser);
+                return this.executePromptTarget(routine, contextUser, provider);
             case 'Action':
-                return this.executeActionTarget(routine, contextUser);
+                return this.executeActionTarget(routine, contextUser, provider);
             default:
                 throw new Error(`Unsupported routine TargetType '${targetType}' — no executor registered`);
         }
@@ -422,16 +431,17 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     private async executeAgentTarget(
         routine: MJUserRoutineEntity,
         contextUser: UserInfo,
-        heartbeat?: () => Promise<void>
+        heartbeat?: () => Promise<void>,
+        provider?: IMetadataProvider
     ): Promise<RoutineTargetOutcome> {
-        const md = new Metadata() as unknown as IMetadataProvider; // global-provider-ok: server-global scheduled task
+        const md = provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
         const agent = await md.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', contextUser);
         if (!await agent.Load(routine.TargetID)) {
             throw new Error(`Agent ${routine.TargetID} not found for routine "${routine.Name}"`);
         }
 
         const userMessage = routine.InitialMessage ?? `Run routine "${routine.Name}"`;
-        const runner = new AgentRunner();
+        const runner = new AgentRunner(md);
         const baseParams = {
             agent,
             conversationMessages: [{ role: 'user' as const, content: userMessage }],
@@ -442,7 +452,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             onProgress: () => { void heartbeat?.(); },
         };
 
-        const conversationId = await this.EnsureRoutineConversation(routine, contextUser);
+        const conversationId = await this.EnsureRoutineConversation(routine, contextUser, md);
         const result = conversationId
             ? (await runner.RunAgentInConversation(baseParams, { conversationId, userMessage })).agentResult
             : await runner.RunAgent(baseParams);
@@ -471,13 +481,13 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
      * Best-effort by design: any resolution/creation failure logs and returns null so the
      * run proceeds standalone — a missing Routines app must never break a scheduled run.
      */
-    public async EnsureRoutineConversation(routine: MJUserRoutineEntity, owner: UserInfo): Promise<string | null> {
+    public async EnsureRoutineConversation(routine: MJUserRoutineEntity, owner: UserInfo, provider?: IMetadataProvider): Promise<string | null> {
         if (routine.ConversationID) {
             return routine.ConversationID;
         }
         try {
-            const md = new Metadata() as unknown as IMetadataProvider; // global-provider-ok: server-global scheduled task
-            const app = await this.findRoutinesApplication(owner);
+            const md = provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
+            const app = await this.findRoutinesApplication(owner, md);
             if (!app) {
                 this.log(`Routines application not found — running "${routine.Name}" standalone (no conversation)`);
                 return null;
@@ -515,8 +525,9 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** The "${ROUTINES_APPLICATION_NAME}" Application row whose scope hides routine conversations from the default chat list. */
-    private async findRoutinesApplication(contextUser: UserInfo): Promise<{ ID: string } | null> {
-        const result = await new RunView().RunView<{ ID: string }>({
+    private async findRoutinesApplication(contextUser: UserInfo, provider?: IMetadataProvider): Promise<{ ID: string } | null> {
+        const rv = RunView.FromMetadataProvider(provider ?? Metadata.Provider); // global-provider-ok: fallback when invoked outside engine
+        const result = await rv.RunView<{ ID: string }>({
             EntityName: 'MJ: Applications',
             ExtraFilter: `Name='${ROUTINES_APPLICATION_NAME}'`,
             Fields: ['ID'],
@@ -539,9 +550,9 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** Run a Prompt target via AIPromptRunner, passing StartingPayload as the data context. */
-    private async executePromptTarget(routine: MJUserRoutineEntity, contextUser: UserInfo): Promise<RoutineTargetOutcome> {
-        const md = new Metadata() as unknown as IMetadataProvider; // global-provider-ok: server-global scheduled task
-        const prompt = await md.GetEntityObject<MJAIPromptEntityExtended>('AI Prompts', contextUser);
+    private async executePromptTarget(routine: MJUserRoutineEntity, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RoutineTargetOutcome> {
+        const md = provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
+        const prompt = await md.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', contextUser);
         if (!await prompt.Load(routine.TargetID)) {
             throw new Error(`Prompt ${routine.TargetID} not found for routine "${routine.Name}"`);
         }
@@ -550,9 +561,29 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         params.prompt = prompt;
         params.data = routine.StartingPayload ? SafeJSONParse(routine.StartingPayload) ?? {} : {};
         params.contextUser = contextUser;
+        params.provider = md;
 
         const runner = new AIPromptRunner();
-        const result = await runner.ExecutePrompt(params);
+        runner.Provider = md;
+        const reservation = await GetPromptUsagePolicy().Reserve({
+            Kind: 'RoutinePrompt', User: contextUser, Provider: md, RoutineID: routine.ID,
+        });
+        const started = Date.now();
+        const result = await runner.ExecutePrompt(params).catch(async error => {
+            await reservation.Release();
+            throw error;
+        });
+        const cost = result.combinedCost ?? result.promptRun?.TotalCost ?? result.cost ?? result.promptRun?.Cost;
+        const tokens = result.combinedTokensUsed ?? result.tokensUsed ?? result.promptRun?.TokensUsed ??
+            ((result.combinedPromptTokens ?? result.promptTokens ?? 0) + (result.combinedCompletionTokens ?? result.completionTokens ?? 0));
+        if (result.success || tokens || cost) {
+            await reservation.Complete({
+                TokensUsed: tokens, CostUsd: cost ?? 0, DurationMs: Date.now() - started,
+                PromptRunID: result.promptRun?.ID, UnpricedUnits: cost == null ? 1 : 0,
+            });
+        } else {
+            await reservation.Release();
+        }
 
         return {
             Success: result.success,
@@ -565,14 +596,21 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** Run an Action target via ActionEngineServer; StartingPayload maps to input params by name. */
-    private async executeActionTarget(routine: MJUserRoutineEntity, contextUser: UserInfo): Promise<RoutineTargetOutcome> {
-        await ActionEngineServer.Instance.Config(false, contextUser);
+    private async executeActionTarget(routine: MJUserRoutineEntity, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RoutineTargetOutcome> {
+        const executionProvider = provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
+        if (!contextUser?.ID || !UUIDsEqual(contextUser.ID, routine.UserID)) throw new Error('Routine owner mismatch.');
+        await ActionEngineServer.Instance.Config(false, contextUser, executionProvider);
         const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, routine.TargetID));
         if (!action) {
             throw new Error(`Action ${routine.TargetID} not found for routine "${routine.Name}"`);
         }
 
+        if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: contextUser, Provider: executionProvider }) ||
+            !UUIDsEqual(action.ID, routine.TargetID) || !UUIDsEqual(contextUser.ID, routine.UserID)) {
+            throw new Error('Action execution is not permitted.');
+        }
         const actionResult = await ActionEngineServer.Instance.RunAction({
+            Provider: executionProvider,
             Action: action,
             ContextUser: contextUser,
             Filters: [],
@@ -624,19 +662,20 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     private async sendRoutineNotifications(
         routine: MJUserRoutineEntity,
         run: MJUserRoutineRunEntity,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<boolean> {
         try {
             const title = `Routine "${routine.Name}": ${run.Status === 'Success' ? 'completed' : 'failed'}`;
-            const message = await this.renderNotificationMessage(routine, run, contextUser);
-            const recipients = await this.loadRecipients(routine, contextUser);
+            const message = await this.renderNotificationMessage(routine, run, contextUser, provider);
+            const recipients = await this.loadRecipients(routine, contextUser, provider);
 
             let anySent = false;
             const deliveredUserIds = new Set<string>();
 
             // Owner first, then recipients in Sequence order.
             if (routine.NotifyViaInApp) {
-                if (await this.deliverInApp(routine.UserID, title, message, routine, run, contextUser)) {
+                if (await this.deliverInApp(routine.UserID, title, message, routine, run, contextUser, provider)) {
                     anySent = true;
                 }
                 deliveredUserIds.add(NormalizeUUID(routine.UserID));
@@ -657,7 +696,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
                     if (deliveredUserIds.has(NormalizeUUID(recipient.UserID))) {
                         continue; // already notified (e.g. the owner listed as a recipient)
                     }
-                    if (await this.deliverInApp(recipient.UserID, title, message, routine, run, contextUser)) {
+                    if (await this.deliverInApp(recipient.UserID, title, message, routine, run, contextUser, provider)) {
                         anySent = true;
                     }
                     deliveredUserIds.add(NormalizeUUID(recipient.UserID));
@@ -676,8 +715,8 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** Load the routine's recipients (ordering applied in JS via SortRecipientsBySequence). */
-    private async loadRecipients(routine: MJUserRoutineEntity, contextUser: UserInfo): Promise<MJUserRoutineRecipientEntity[]> {
-        const rv = new RunView(); // global-provider-ok: server-global scheduled task
+    private async loadRecipients(routine: MJUserRoutineEntity, contextUser: UserInfo, provider?: IMetadataProvider): Promise<MJUserRoutineRecipientEntity[]> {
+        const rv = RunView.FromMetadataProvider(provider ?? Metadata.Provider); // global-provider-ok: fallback when invoked outside engine
         const result = await rv.RunView<MJUserRoutineRecipientEntity>({
             EntityName: 'MJ: User Routine Recipients',
             ExtraFilter: `RoutineID='${routine.ID}'`,
@@ -699,12 +738,13 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     private async renderNotificationMessage(
         routine: MJUserRoutineEntity,
         run: MJUserRoutineRunEntity,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<string> {
         const fallback = this.buildPlainTextMessage(routine, run);
         try {
-            await TemplateEngineServer.Instance.Config(false, contextUser);
-            const template = this.resolveNotificationTemplate(routine);
+            await TemplateEngineServer.Instance.Config(false, contextUser, provider);
+            const template = await this.resolveNotificationTemplate(routine, contextUser, provider);
             if (!template) {
                 return fallback;
             }
@@ -721,7 +761,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
                 resultSummary: run.ResultSummary ?? '',
                 status: run.Status,
             };
-            const rendered = await TemplateEngineServer.Instance.RenderTemplate(template, content, data, true);
+            const rendered = await TemplateEngineServer.Instance.RenderTemplate(template, content, data, true, false, { ContextUser: contextUser, Provider: provider });
             if (rendered.Success && rendered.Output) {
                 return rendered.Output;
             }
@@ -733,16 +773,20 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         }
     }
 
-    /** Resolve the routine's template (by ID) or the seeded default (by name) from the template cache. */
-    private resolveNotificationTemplate(routine: MJUserRoutineEntity): MJTemplateEntityExtended | undefined {
+    /** Resolve the routine's template (by ID) or the seeded default (by name) through the execution provider. */
+    private async resolveNotificationTemplate(
+        routine: MJUserRoutineEntity,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<MJTemplateEntityExtended | undefined> {
         if (routine.NotificationTemplateID) {
-            const own = TemplateEngineServer.Instance.Templates.find(t => UUIDsEqual(t.ID, routine.NotificationTemplateID!));
+            const own = await TemplateEngineServer.Instance.ResolveTemplate({ ID: routine.NotificationTemplateID }, contextUser, provider);
             if (own) {
                 return own;
             }
-            this.logError(`Routine "${routine.Name}": NotificationTemplateID ${routine.NotificationTemplateID} not found in template cache — trying the default`);
+            this.logError(`Routine "${routine.Name}": NotificationTemplateID ${routine.NotificationTemplateID} not found — trying the default`);
         }
-        return TemplateEngineServer.Instance.FindTemplate(DEFAULT_NOTIFICATION_TEMPLATE_NAME) ?? undefined;
+        return await TemplateEngineServer.Instance.ResolveTemplate({ Name: DEFAULT_NOTIFICATION_TEMPLATE_NAME }, contextUser, provider);
     }
 
     /** Plain-text notification body used when no template is resolvable. */
@@ -770,18 +814,19 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         message: string,
         routine: MJUserRoutineEntity,
         run: MJUserRoutineRunEntity,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<boolean> {
         const resourceConfiguration = { type: 'UserRoutine', routineId: routine.ID, runId: run.ID };
         try {
-            await NotificationEngine.Instance.Config(false, contextUser);
+            await NotificationEngine.Instance.Config(false, contextUser, provider);
             const result = await NotificationEngine.Instance.SendNotification({
                 userId,
                 typeNameOrId: NOTIFICATION_TYPE_NAME,
                 title,
                 message,
                 resourceConfiguration,
-            }, contextUser);
+            }, contextUser, provider);
             if (result.success) {
                 // success + no in-app channel means the user opted out — respect it, no fallback.
                 return result.deliveryChannels.inApp;
@@ -790,7 +835,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         } catch (error) {
             this.log(`NotificationEngine unavailable (${error instanceof Error ? error.message : error}) — using raw fallback`, true);
         }
-        return this.deliverInAppRaw(userId, title, message, resourceConfiguration, contextUser);
+        return this.deliverInAppRaw(userId, title, message, resourceConfiguration, contextUser, provider);
     }
 
     /** Raw `MJ: User Notifications` insert — the minimal, always-available in-app path. */
@@ -803,7 +848,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         provider?: IMetadataProvider
     ): Promise<boolean> {
         try {
-            const md = (provider ?? new Metadata()) as unknown as IMetadataProvider; // global-provider-ok: server-global scheduled task
+            const md = provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
             const notification = await md.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', contextUser);
             notification.NewRecord();
             notification.UserID = userId;

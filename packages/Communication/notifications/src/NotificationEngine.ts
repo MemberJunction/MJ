@@ -1,5 +1,5 @@
-import { BaseEngine, IMetadataProvider, Metadata, UserInfo, LogError, LogStatus, RegisterForStartup } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { BaseEngine, IMetadataProvider, Metadata, RunView, UserInfo, LogError, LogStatus, RegisterForStartup } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { MJUserNotificationEntity, MJUserNotificationTypeEntity, MJUserNotificationPreferenceEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
@@ -52,16 +52,33 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    * @param nameOrId - The notification type name or UUID
    * @returns The notification type entity or null if not found
    */
-  private getNotificationType(nameOrId: string): MJUserNotificationTypeEntity | null {
-    const types = UserInfoEngine.Instance.NotificationTypes;
-
-    // Try by ID first
-    const byId = types.find(t => UUIDsEqual(t.ID, nameOrId));
+  private async getNotificationType(
+    nameOrId: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider
+  ): Promise<MJUserNotificationTypeEntity | null> {
+    const useSingletonCache = !provider || !UserInfoEngine.Instance.Loaded || UserInfoEngine.Instance.ProviderToUse === provider;
+    if (useSingletonCache) {
+      const types = UserInfoEngine.Instance.NotificationTypes;
+      const byId = types.find(t => UUIDsEqual(t.ID, nameOrId));
+      if (byId) return byId;
+      const lowerName = nameOrId.toLowerCase();
+      const byName = types.find(t => t.Name.toLowerCase() === lowerName) || null;
+      if (byName || !provider || UserInfoEngine.Instance.Loaded) return byName;
+    }
+    if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
+      return null;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJUserNotificationTypeEntity>({
+      EntityName: 'MJ: User Notification Types',
+      ResultType: 'entity_object',
+    }, contextUser);
+    if (!res.Success || !res.Results) return null;
+    const byId = res.Results.find(t => UUIDsEqual(t.ID, nameOrId));
     if (byId) return byId;
-
-    // Try by name (case-insensitive)
     const lowerName = nameOrId.toLowerCase();
-    return types.find(t => t.Name.toLowerCase() === lowerName) || null;
+    return res.Results.find(t => t.Name.toLowerCase() === lowerName) || null;
   }
 
   /**
@@ -77,7 +94,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    * @param contextUser - User context for database operations
    * @returns Result indicating success and delivery details
    */
-  public async SendNotification(params: SendNotificationParams, contextUser: UserInfo): Promise<NotificationResult> {
+  public async SendNotification(params: SendNotificationParams, contextUser: UserInfo, provider?: IMetadataProvider): Promise<NotificationResult> {
     this.TryThrowIfNotLoaded();
 
     const result: NotificationResult = {
@@ -87,14 +104,14 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     };
 
     try {
-      // Look up notification type from cache
-      const type = this.getNotificationType(params.typeNameOrId);
+      // Look up notification type for the effective provider
+      const type = await this.getNotificationType(params.typeNameOrId, contextUser, provider);
       if (!type) {
         throw new Error(`Notification type not found: ${params.typeNameOrId}`);
       }
 
-      // looks up user preference from cache
-      const prefs = this.getUserPreferences(params.userId, type.ID);
+      // Look up user preference for the effective provider
+      const prefs = await this.getUserPreferences(params.userId, type.ID, contextUser, provider);
 
       // Determine delivery channels
       const channels = this.resolveDeliveryChannels(params, prefs, type);
@@ -108,13 +125,13 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
       // 5. Create in-app notification if enabled (awaited - fast DB insert)
       if (channels.inApp) {
-        result.inAppNotificationId = await this.createInAppNotification(params, type, contextUser);
+        result.inAppNotificationId = await this.createInAppNotification(params, type, contextUser, provider);
       }
 
       // 6. Send email if enabled - fire and forget (don't block)
       if (channels.email) {
         result.emailSent = true; // Optimistically set - actual send is async
-        this.sendEmail(params, type, contextUser).catch((error) => {
+        this.sendEmail(params, type, contextUser, provider).catch((error) => {
           const errorMessage = error instanceof Error ? error.message : String(error);
           LogError(`Email delivery failed for notification type ${type.Name}: ${errorMessage}`);
         });
@@ -123,7 +140,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       // 7. Send SMS if enabled - fire and forget (don't block)
       if (channels.sms) {
         result.smsSent = true; // Optimistically set - actual send is async
-        this.sendSMS(params, type, contextUser).catch((error) => {
+        this.sendSMS(params, type, contextUser, provider).catch((error) => {
           const errorMessage = error instanceof Error ? error.message : String(error);
           LogError(`SMS delivery failed for notification type ${type.Name}: ${errorMessage}`);
         });
@@ -183,27 +200,58 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    * Get user preferences for a notification type from UserInfoEngine's cache.
    * Preferences are still cached in UserInfoEngine (user-specific data).
    */
-  private getUserPreferences(
+  private async getUserPreferences(
     userId: string,
-    typeId: string
-  ): MJUserNotificationPreferenceEntity | null {
-    // Use cached preferences from UserInfoEngine (user-specific)
-    const pref = UserInfoEngine.Instance.GetUserPreferenceForType(userId, typeId);
-
-    // If preference exists, return it
-    if (pref) {
-      return pref;
+    typeId: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider
+  ): Promise<MJUserNotificationPreferenceEntity | null> {
+    const useSingletonCache = !provider || !UserInfoEngine.Instance.Loaded || UserInfoEngine.Instance.ProviderToUse === provider;
+    if (useSingletonCache) {
+      const pref = UserInfoEngine.Instance.GetUserPreferenceForType(userId, typeId);
+      if (pref || !provider || UserInfoEngine.Instance.Loaded) {
+        return pref ?? null;
+      }
     }
-
-    // If no preference exists and the type doesn't allow user preferences, return null
-    const type = this.getNotificationType(typeId);
-    if (type && !type.AllowUserPreference) {
+    if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
       return null;
     }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJUserNotificationPreferenceEntity>({
+      EntityName: 'MJ: User Notification Preferences',
+      ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND NotificationTypeID='${EscapeSQLString(typeId)}'`,
+      ResultType: 'entity_object',
+      MaxRows: 1,
+    }, contextUser);
+    if (!res.Success) {
+      throw new Error(`Failed to load notification preferences: ${res.ErrorMessage ?? 'unknown error'}`);
+    }
+    return res.Results.length > 0 ? res.Results[0] : null;
+  }
 
-    // If we reach here, the user hasn't set a preference yet
-    // Return null to use type defaults
-    return null;
+  private async resolveRecipientUser(
+    userId: string,
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
+  ): Promise<{ ID: string; Email?: string | null; Phone?: string | null } | undefined> {
+    const useSingletonCache = !provider || !this.Loaded || this.ProviderToUse === provider;
+    if (useSingletonCache) {
+      const cached = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, userId)) as (UserInfo & { Phone?: string | null }) | undefined;
+      if (cached || !provider || this.Loaded) {
+        return cached;
+      }
+    }
+    if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
+      return undefined;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<{ ID: string; Email?: string | null; Phone?: string | null }>({
+      EntityName: 'MJ: Users',
+      ExtraFilter: `ID='${EscapeSQLString(userId)}'`,
+      ResultType: 'simple',
+      MaxRows: 1,
+    }, contextUser);
+    return res.Success && res.Results.length > 0 ? res.Results[0] : undefined;
   }
 
   /**
@@ -212,9 +260,10 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   private async createInAppNotification(
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
   ): Promise<string> {
-    const md = this.ProviderToUse;
+    const md = provider ?? this.ProviderToUse;
     const notification = await md.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', contextUser);
 
     notification.UserID = params.userId;
@@ -247,7 +296,8 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   private async sendEmail(
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
   ): Promise<boolean> {
     // Access EmailTemplateID
     const emailTemplateId = type.EmailTemplateID;
@@ -259,16 +309,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     // Load and configure template engine (loads all template metadata)
     const templateEngine = TemplateEngineServer.Instance;
-    await templateEngine.Config(false, contextUser);
+    await templateEngine.Config(false, contextUser, provider);
 
-    // Find the email template from the cached Templates array
-    const templateEntity = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, emailTemplateId));
+    // Resolve the email template for the effective provider
+    const templateEntity = await templateEngine.ResolveTemplate({ ID: emailTemplateId }, contextUser, provider);
     if (!templateEntity) {
       throw new Error(`Email template not found: ${emailTemplateId}`);
     }
 
-    // Get user from cache (server-side optimization - no database query)
-    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId));
+    // Resolve recipient user for the effective provider
+    const user = await this.resolveRecipientUser(params.userId, contextUser, provider);
     if (!user) {
       throw new Error('User not found for email delivery');
     }
@@ -279,7 +329,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     // Configure and send via CommunicationEngine
     const commEngine = CommunicationEngine.Instance;
-    await commEngine.Config(false, contextUser);
+    await commEngine.Config(false, contextUser, provider);
     const message = new Message();
     message.From = process.env.NOTIFICATION_FROM_EMAIL || 'notifications@memberjunction.com';
     message.To = user.Email;
@@ -293,7 +343,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       `(template=${templateEntity.Name ?? emailTemplateId})`
     );
 
-    const sendResult = await commEngine.SendSingleMessage('SendGrid', 'Email', message, undefined, false);
+    const sendResult = await commEngine.SendSingleMessage('SendGrid', 'Email', message, undefined, false, undefined, contextUser, provider);
 
     const success = sendResult?.Success === true;
 
@@ -315,7 +365,8 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   private async sendSMS(
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
   ): Promise<boolean> {
     // Access SMSTemplateID
     const smsTemplateId = type.SMSTemplateID;
@@ -327,35 +378,34 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     // Load and configure template engine (loads all template metadata)
     const templateEngine = TemplateEngineServer.Instance;
-    await templateEngine.Config(false, contextUser);
+    await templateEngine.Config(false, contextUser, provider);
 
-    // Find the SMS template from the cached Templates array
-    const templateEntity = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, smsTemplateId));
+    // Resolve the SMS template for the effective provider
+    const templateEntity = await templateEngine.ResolveTemplate({ ID: smsTemplateId }, contextUser, provider);
     if (!templateEntity) {
       throw new Error(`SMS template not found: ${smsTemplateId}`);
     }
 
-    // Get user from cache (server-side optimization - no database query)
-    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId));
+    // Resolve recipient user for the effective provider
+    const user = await this.resolveRecipientUser(params.userId, contextUser, provider);
     if (!user) {
       throw new Error('User not found for SMS delivery');
     }
 
-    // Type assertion since UserInfo doesn't have Phone property yet
-    const userWithPhone = user as UserInfo & { Phone?: string };
+    const userWithPhone = user;
     if (!userWithPhone.Phone) {
       throw new Error('User has no phone number configured');
     }
 
     // Send via CommunicationEngine - let it handle template rendering
     const commEngine = CommunicationEngine.Instance;
-    await commEngine.Config(false, contextUser);
+    await commEngine.Config(false, contextUser, provider);
     const message = new Message();
     message.To = userWithPhone.Phone;
     message.BodyTemplate = templateEntity;
     message.ContextData = params.templateData || {};
 
-    const sendResult = await commEngine.SendSingleMessage('Twilio', 'Standard SMS', message, undefined, false);
+    const sendResult = await commEngine.SendSingleMessage('Twilio', 'Standard SMS', message, undefined, false, undefined, contextUser, provider);
 
     const success = sendResult?.Success === true;
 
