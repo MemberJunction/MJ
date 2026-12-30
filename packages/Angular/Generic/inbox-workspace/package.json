@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-inbox-workspace",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "L3A MJ-bound Unified Inbox workspace and Embedded Record Timeline wired to RO-3 Remote Operations via ProviderToUse. Zero Router, zero Explorer dependencies.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
@@ -27,7 +27,7 @@
   "devDependencies": {
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.7",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.8",
     "rimraf": "^5.0.10",
     "vitest": "^4.0.18"
   },
@@ -36,15 +36,15 @@
     "@angular/core": "^21.2.22"
   },
   "dependencies": {
-    "@memberjunction/core": "6.3.0-edge.7",
-    "@memberjunction/core-entities": "6.3.0-edge.7",
-    "@memberjunction/global": "6.3.0-edge.7",
-    "@memberjunction/inbox-core": "6.3.0-edge.7",
-    "@memberjunction/ng-base-types": "6.3.0-edge.7",
-    "@memberjunction/ng-connected-accounts": "6.3.0-edge.7",
-    "@memberjunction/ng-inbox": "6.3.0-edge.7",
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8",
+    "@memberjunction/inbox-core": "6.3.0-edge.8",
+    "@memberjunction/ng-base-types": "6.3.0-edge.8",
+    "@memberjunction/ng-connected-accounts": "6.3.0-edge.8",
+    "@memberjunction/ng-inbox": "6.3.0-edge.8",
     "tslib": "^2.8.1",
-    "@memberjunction/record-preview-core": "6.3.0-edge.7"
+    "@memberjunction/record-preview-core": "6.3.0-edge.8"
   },
   "sideEffects": false,
   "repository": {

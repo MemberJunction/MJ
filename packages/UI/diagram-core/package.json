@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/diagram-core",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Framework-agnostic L0/L1 Lucidchart/Visio diagramming engine and interactive DOM/SVG canvas controller: A* obstacle-avoiding orthogonal routing, curved/straight connectors, label-aware hierarchical layout, alignment/distribution/snap guides, swimlanes/groups, undo/redo history, and SVG/Mermaid/JSON export.",
   "type": "module",
   "mjUILayer": "L0",
@@ -57,7 +57,7 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "^1.1.8",
-    "@memberjunction/ui-primitives-core": "6.3.0-edge.7"
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.8"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

@@ -1,5 +1,50 @@
 # @memberjunction/ai-provider-bundle
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [93c0d06]
+- Updated dependencies [86c367b]
+- Updated dependencies [4af179c]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [f860b76]
+- Updated dependencies [0d53669]
+  - @memberjunction/ai-gemini@6.3.0-edge.8
+  - @memberjunction/ai-ollama@6.3.0-edge.8
+  - @memberjunction/ai-anthropic@6.3.0-edge.8
+  - @memberjunction/ai-bedrock@6.3.0-edge.8
+  - @memberjunction/ai-azure@6.3.0-edge.8
+  - @memberjunction/ai-mistral@6.3.0-edge.8
+  - @memberjunction/ai-groq@6.3.0-edge.8
+  - @memberjunction/ai-openai@6.3.0-edge.8
+  - @memberjunction/ai-xai@6.3.0-edge.8
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.8
+  - @memberjunction/ai-assemblyai@6.3.0-edge.8
+  - @memberjunction/ai-fireworks@6.3.0-edge.8
+  - @memberjunction/ai-vertex@6.3.0-edge.8
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.8
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.8
+  - @memberjunction/ai-betty-bot@6.3.0-edge.8
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.8
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.8
+  - @memberjunction/ai-cerebras@6.3.0-edge.8
+  - @memberjunction/ai-cloudflare@6.3.0-edge.8
+  - @memberjunction/ai-cohere@6.3.0-edge.8
+  - @memberjunction/ai-deepinfra@6.3.0-edge.8
+  - @memberjunction/ai-heygen@6.3.0-edge.8
+  - @memberjunction/ai-inception@6.3.0-edge.8
+  - @memberjunction/ai-inworld@6.3.0-edge.8
+  - @memberjunction/ai-lmstudio@6.3.0-edge.8
+  - @memberjunction/ai-llamacpp@6.3.0-edge.8
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.8
+  - @memberjunction/ai-minimax@6.3.0-edge.8
+  - @memberjunction/ai-openrouter@6.3.0-edge.8
+  - @memberjunction/ai-siliconflow@6.3.0-edge.8
+  - @memberjunction/ai-systemone@6.3.0-edge.8
+  - @memberjunction/ai-zhipu@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

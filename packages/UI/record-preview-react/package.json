@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/record-preview-react",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "React bindings for the universal record preview popover.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -30,7 +30,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/record-preview-core": "6.3.0-edge.7"
+    "@memberjunction/record-preview-core": "6.3.0-edge.8"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",
