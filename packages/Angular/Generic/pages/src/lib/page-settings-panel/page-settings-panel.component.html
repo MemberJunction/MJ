@@ -1,0 +1,220 @@
+<div class="psp-root" data-testid="psp-root">
+  @if (Page; as page) {
+    <section class="psp-card" aria-labelledby="psp-password-heading">
+      <div class="psp-header">
+        <div class="psp-header-title">
+          <div class="psp-icon" [class.psp-icon--protected]="IsCurrentlyProtected" aria-hidden="true">
+            <i class="fa-solid" [class.fa-lock]="IsCurrentlyProtected" [class.fa-lock-open]="!IsCurrentlyProtected"></i>
+          </div>
+          <div>
+            <h3 class="psp-title" id="psp-password-heading">Password Protection</h3>
+            <p class="psp-subtitle">
+              Gate <code>/{{ page.Slug }}</code> behind a server-side passcode. Only a salted cryptographic hash is stored — existing passcodes can be rotated or removed, never viewed.
+            </p>
+          </div>
+        </div>
+        <div class="psp-header-meta">
+          <span class="psp-chip" [attr.data-protected]="IsCurrentlyProtected ? 'true' : 'false'" data-testid="psp-status-chip">
+            <i class="fa-solid" [class.fa-shield-halved]="IsCurrentlyProtected" [class.fa-globe]="!IsCurrentlyProtected" aria-hidden="true"></i>
+            {{ IsCurrentlyProtected ? 'Protected' : 'Public' }}
+          </span>
+          <button type="button" mjButton Variant="flat" Size="sm" data-testid="psp-open-record" (click)="OpenPageRecord()">
+            <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Page record
+          </button>
+        </div>
+      </div>
+
+      <label class="psp-toggle-row" for="psp-require-passcode">
+        <input
+          id="psp-require-passcode"
+          type="checkbox"
+          class="psp-checkbox"
+          #reqToggle
+          [checked]="RequirePasscode"
+          [disabled]="IsBusy"
+          data-testid="psp-require-toggle"
+          (change)="OnToggleRequirePasscode(reqToggle.checked)"
+        />
+        <span class="psp-toggle-copy">
+          <span class="psp-toggle-label">Require passcode to view</span>
+          <span class="psp-toggle-help">Visitors must enter the passcode before any page content is rendered. Protected pages are never cached by shared proxies or indexed by search engines.</span>
+        </span>
+      </label>
+
+      @if (StatusMessage) {
+        <mj-alert Variant="success" Size="sm" [Message]="StatusMessage" data-testid="psp-status-message"></mj-alert>
+      }
+      @if (ErrorMessage) {
+        <mj-alert Variant="error" Size="sm" [Message]="ErrorMessage" data-testid="psp-error-message"></mj-alert>
+      }
+      @if (ValidationError) {
+        <p class="psp-error" role="alert" data-testid="psp-validation-error">{{ ValidationError }}</p>
+      }
+
+      @if (GeneratedPassword; as generated) {
+        <div class="psp-generated-callout" role="status" data-testid="psp-generated-callout">
+          <div class="psp-generated-header">
+            <span class="psp-generated-title">
+              <i class="fa-solid fa-key" aria-hidden="true"></i>
+              One-time generated passcode
+            </span>
+            <button type="button" mjButton Variant="flat" Size="sm" AriaLabel="Dismiss generated passcode" (click)="DismissGeneratedPassword()">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="psp-generated-row">
+            <code class="psp-generated-code" data-testid="psp-generated-code">{{ generated }}</code>
+            <button type="button" mjButton Variant="secondary" Size="sm" data-testid="psp-copy-passcode" (click)="CopyGeneratedPassword()">
+              <i class="fa-solid" [class.fa-check]="Copied" [class.fa-copy]="!Copied" aria-hidden="true"></i>
+              {{ Copied ? 'Copied' : 'Copy' }}
+            </button>
+          </div>
+          <p class="psp-generated-note">
+            Copy or print this passcode now. It is shown only once and is never stored in plaintext.
+          </p>
+        </div>
+      }
+
+      @if (RequirePasscode) {
+        <div class="psp-form" data-testid="psp-passcode-form">
+          <div class="psp-field">
+            <div class="psp-label-row">
+              <label class="psp-label" for="psp-passcode-input">
+                {{ IsCurrentlyProtected ? 'New passcode (rotate)' : 'Passcode' }}
+              </label>
+              <span class="psp-counter">{{ PasscodeInput.length }} / {{ MaxPasswordLength }}</span>
+            </div>
+            <div class="psp-input-group">
+              <input
+                id="psp-passcode-input"
+                [type]="ShowPasscode ? 'text' : 'password'"
+                class="mj-input psp-passcode-input"
+                #pwInput
+                [value]="PasscodeInput"
+                [disabled]="IsBusy"
+                [attr.maxlength]="MaxPasswordLength"
+                autocomplete="new-password"
+                [placeholder]="IsCurrentlyProtected ? 'Enter a new passcode to rotate (4–100 chars)' : 'Enter a passcode (4–100 chars)'"
+                data-testid="psp-passcode-input"
+                (input)="OnPasscodeInput(pwInput.value)"
+              />
+              <button
+                type="button"
+                mjButton
+                Variant="icon"
+                Size="sm"
+                [AriaLabel]="ShowPasscode ? 'Hide passcode' : 'Show passcode'"
+                data-testid="psp-toggle-visibility"
+                (click)="ToggleShowPasscode()"
+              >
+                <i class="fa-solid" [class.fa-eye-slash]="ShowPasscode" [class.fa-eye]="!ShowPasscode" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="psp-field">
+            <label class="psp-label" for="psp-hint-input">Passcode hint (optional)</label>
+            <input
+              id="psp-hint-input"
+              type="text"
+              class="mj-input"
+              #hintInput
+              [value]="HintInput"
+              [disabled]="IsBusy"
+              [attr.maxlength]="MaxHintLength"
+              placeholder="e.g. Check your printed welcome card"
+              data-testid="psp-hint-input"
+              (input)="OnHintInput(hintInput.value)"
+            />
+            <span class="psp-field-help">Displayed on the public unlock page. Never include the passcode itself.</span>
+          </div>
+
+          <div class="psp-actions">
+            <button
+              type="button"
+              mjButton
+              Variant="primary"
+              Size="sm"
+              [disabled]="IsBusy || PasscodeInput.length === 0"
+              data-testid="psp-save-passcode"
+              (click)="SaveCustomPasscode()"
+            >
+              <i class="fa-solid fa-lock" aria-hidden="true"></i>
+              {{ IsBusy ? 'Saving…' : (IsCurrentlyProtected ? 'Rotate passcode' : 'Save passcode') }}
+            </button>
+            <button
+              type="button"
+              mjButton
+              Variant="secondary"
+              Size="sm"
+              [disabled]="IsBusy"
+              data-testid="psp-generate-passcode"
+              (click)="GeneratePasscode()"
+            >
+              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+              Generate passcode
+            </button>
+            @if (IsCurrentlyProtected) {
+              <button
+                type="button"
+                mjButton
+                Variant="danger"
+                Size="sm"
+                [disabled]="IsBusy"
+                data-testid="psp-remove-password"
+                (click)="RemovePassword()"
+              >
+                <i class="fa-solid fa-lock-open" aria-hidden="true"></i>
+                Remove password
+              </button>
+            }
+          </div>
+        </div>
+      } @else if (IsCurrentlyProtected) {
+        <div class="psp-remove-confirm" data-testid="psp-remove-confirm">
+          <p class="psp-remove-text">
+            Removing password protection will make <strong>/{{ page.Slug }}</strong> publicly accessible to anyone with the link and invalidate existing unlock sessions.
+          </p>
+          <div class="psp-actions">
+            <button
+              type="button"
+              mjButton
+              Variant="danger"
+              Size="sm"
+              [disabled]="IsBusy"
+              data-testid="psp-confirm-remove"
+              (click)="RemovePassword()"
+            >
+              <i class="fa-solid fa-lock-open" aria-hidden="true"></i>
+              {{ IsBusy ? 'Removing…' : 'Remove password' }}
+            </button>
+            <button
+              type="button"
+              mjButton
+              Variant="outline"
+              Size="sm"
+              [disabled]="IsBusy"
+              data-testid="psp-cancel-remove"
+              (click)="CancelRemoval()"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (IsCurrentlyProtected && PasswordUpdatedLabel; as updatedLabel) {
+        <div class="psp-footer" data-testid="psp-updated-at">
+          <i class="fa-regular fa-clock" aria-hidden="true"></i>
+          <span>Passcode last updated {{ updatedLabel }}. Rotating immediately invalidates all prior unlock cookies.</span>
+        </div>
+      }
+    </section>
+  } @else {
+    <mj-empty-state
+      Icon="fa-solid fa-sliders"
+      Title="Select a page"
+      Message="Pick a page on the left to configure its settings and password protection."
+    ></mj-empty-state>
+  }
+</div>

@@ -101,3 +101,21 @@ export { AzureKeyVaultKeySource } from './providers/AzureKeyVaultKeySource';
 // Actions for key management and data migration
 export { RotateEncryptionKeyAction } from './actions/RotateEncryptionKeyAction';
 export { EnableFieldEncryptionAction } from './actions/EnableFieldEncryptionAction';
+
+// Reusable salted scrypt password hashing and memorable password generation
+export {
+    PASSWORD_SCRYPT_N,
+    PASSWORD_SCRYPT_R,
+    PASSWORD_SCRYPT_P,
+    PASSWORD_SCRYPT_KEY_LEN,
+    PASSWORD_SCRYPT_SALT_BYTES,
+    DEFAULT_MIN_PASSWORD_LENGTH,
+    DEFAULT_MAX_PASSWORD_LENGTH,
+    PasswordValidationOptions,
+    PasswordValidationResult,
+    ValidatePasswordInput,
+    IsValidPasswordHash,
+    HashPassword,
+    VerifyPassword,
+    GenerateMemorablePassword
+} from './PasswordHashUtility';

@@ -1627,7 +1627,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (174 classes)
+// @memberjunction/core-entities-server (175 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1747,6 +1747,7 @@ import {
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -2090,7 +2091,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (110 classes)
+// @memberjunction/inbox-server (108 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2115,7 +2116,6 @@ import {
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
-    GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
@@ -2195,7 +2195,6 @@ import {
     ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
-    SendGridInboxChannelProvider,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
@@ -3758,16 +3757,17 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
     MJRecordArtifactEntityServer,
-    MJRecordChangeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
@@ -3967,11 +3967,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
     GovernanceFinalizeArtifactApprovalWorkflowAction,
-    GovernanceLoadPendingArtifactAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GovernanceLoadPendingArtifactAction,
     GovernanceRouteNonAuthorApprovalGateAction,
     GovernanceRunArtifactApprovalWorkflowAction,
     GovernanceRunArtifactPreReviewAction,
@@ -4126,7 +4126,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
-    GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
@@ -4210,7 +4209,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
-    SendGridInboxChannelProvider,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
@@ -4332,7 +4330,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1936;
+export const CLASS_REGISTRATIONS_COUNT = 1935;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

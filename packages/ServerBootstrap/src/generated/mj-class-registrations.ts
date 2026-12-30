@@ -1932,7 +1932,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (174 classes)
+// @memberjunction/core-entities-server (175 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2052,6 +2052,7 @@ import {
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -2543,7 +2544,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (110 classes)
+// @memberjunction/inbox-server (108 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2568,7 +2569,6 @@ import {
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
-    GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
@@ -2648,7 +2648,6 @@ import {
     ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
-    SendGridInboxChannelProvider,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
@@ -2675,7 +2674,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (60 classes)
+// @memberjunction/server (61 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2731,6 +2730,7 @@ import {
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
+    SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
@@ -4335,6 +4335,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -4403,11 +4404,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
-    DecisionEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    DecisionEvalDriver,
     HarborTaskDriver,
     PlaywrightTestDriver,
     PromptEvalDriver,
@@ -4607,11 +4608,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetListRecordsAction,
     GetMeetingTranscriptAction,
     GetMetadataAction,
-    GetMyAgentContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
     GetQueryDisplaySchemaAction,
@@ -4807,7 +4808,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
-    GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
@@ -4891,7 +4891,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
-    SendGridInboxChannelProvider,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
@@ -4966,6 +4965,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
+    SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,

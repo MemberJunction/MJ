@@ -35,10 +35,22 @@ import {
     NormalizeCspOrigin,
     ParseAndSanitizePageSpec,
     RenderPageDocument,
+    RenderPagePasswordGateDocument,
     type ArtifactRenderModel,
     type IPageConfiguration,
     type IPageSpec,
 } from '@memberjunction/public-pages-core';
+import { VerifyPassword } from '@memberjunction/encryption';
+import {
+    CreatePageUnlockCsrfToken,
+    DEFAULT_PAGE_UNLOCK_COOKIE_TTL_SECONDS,
+    PagePasswordRateLimiter,
+    PageUnlockCookieName,
+    SignPageUnlockCookie,
+    VerifyPageUnlockCookie,
+    VerifyPageUnlockCsrfToken,
+    type PagePasswordRateLimitConfig,
+} from './pagePasswordCrypto.js';
 import { SplitTestEngine } from '@memberjunction/split-tests';
 import { ResolveConfiguredPrincipal } from '../auth/principals.js';
 import { CreateIsolatedProvider } from '../isolatedProvider.js';
@@ -77,6 +89,14 @@ export { DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS };
 export const PAGES_MOUNT_PATH = '/pages';
 /** Beacon sub-path (underscore prefix can never collide with a page slug). */
 export const PAGES_BEACON_PATH = '/_beacon';
+/** Unlock POST sub-path segment (underscore prefix can never collide with a page slug). */
+export const PAGES_UNLOCK_SEGMENT = '_unlock';
+/** Max unlock POST body size. */
+const UNLOCK_BODY_LIMIT = '4kb'; // ResourceGuard: unlock POST contains only passcode + CSRF token
+/** Strict cache-control header for all password-protected responses (locked and unlocked). */
+const PASSWORD_PROTECTED_CACHE_CONTROL = 'private, no-store, no-cache, must-revalidate';
+/** Strict robots header for all password-protected responses (locked and unlocked). */
+const PASSWORD_PROTECTED_ROBOTS_HEADER = 'noindex, nofollow';
 /** Session cookie (analytics consent only). */
 export const PAGES_SESSION_COOKIE = 'mj_ps';
 /** Split-test assignment cookie (`<SplitTestID>:<VariantKey>`, functional). */
@@ -141,6 +161,14 @@ export interface PagesEdgeRouterOptions {
     GenerateNonce?: () => string;
     /** Clock override for tests. */
     Now?: () => Date;
+    /** HMAC secret for signing HttpOnly page unlock cookies and CSRF tokens (falls back to env/ephemeral key). */
+    PasswordCookieSecret?: string | null;
+    /** Lifetime of the signed unlock cookie in seconds (default 24 hours). */
+    PasswordCookieTtlSeconds?: number;
+    /** Per-IP + per-page brute-force rate limit for `POST <pagePath>/_unlock` (default 10 attempts / 15 min). */
+    PasswordRateLimit?: Partial<PagePasswordRateLimitConfig>;
+    /** Injectable brute-force rate limiter instance for tests. */
+    PasswordRateLimiter?: PagePasswordRateLimiter;
 }
 
 /** A route target extracted from the URL. */
@@ -149,11 +177,15 @@ interface PageRouteTarget {
     Segments: string[];
 }
 
-/** Everything resolved before rendering. */
-interface ResolvedPage {
+/** Published page and version pair before spec parsing (safe for password-gate checks). */
+interface PublishedPagePair {
     Domain: MJPageDomainEntity | null;
     Page: MJPageEntity;
     Version: MJPageVersionEntity;
+}
+
+/** Everything resolved before rendering. */
+interface ResolvedPage extends PublishedPagePair {
     Spec: IPageSpec;
 }
 
@@ -184,6 +216,9 @@ export class PagesEdgeRouter {
     private readonly publicPagesBaseURL: string | null;
     private readonly explorerBaseUrl: string | undefined;
     private readonly beaconURL: string;
+    private readonly passwordCookieSecret: string | null | undefined;
+    private readonly passwordCookieTtlSeconds: number;
+    private readonly passwordRateLimiter: PagePasswordRateLimiter;
     private readonly pendingWrites = new Set<Promise<void>>();
 
     constructor(private readonly options: PagesEdgeRouterOptions = {}) {
@@ -203,18 +238,48 @@ export class PagesEdgeRouter {
                 : null;
         this.explorerBaseUrl = options.ExplorerBaseUrl ?? process.env['MJ_MAGIC_LINK_EXPLORER_URL']?.trim();
         this.beaconURL = options.BeaconURL ?? `${this.apiBasePath}${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`;
+        this.passwordCookieSecret = options.PasswordCookieSecret;
+        const envTtl = Number(process.env['MJ_PAGES_PASSWORD_COOKIE_TTL_SECONDS']);
+        this.passwordCookieTtlSeconds =
+            options.PasswordCookieTtlSeconds ??
+            (Number.isFinite(envTtl) && envTtl > 0 ? Math.floor(envTtl) : DEFAULT_PAGE_UNLOCK_COOKIE_TTL_SECONDS);
+        this.passwordRateLimiter = options.PasswordRateLimiter ?? new PagePasswordRateLimiter(options.PasswordRateLimit);
     }
 
-    /** Express router: beacon, explicit-domain routes, verified-domain root, and slug paths. */
+    /** Express router: beacon, unlock endpoints, explicit-domain routes, verified-domain root, and slug paths. */
     public CreateRouter(): Router {
         const router = express.Router();
+        const unlockParsers = [
+            express.urlencoded({ extended: false, limit: UNLOCK_BODY_LIMIT }),
+            express.json({ limit: UNLOCK_BODY_LIMIT }),
+        ];
         router.get('/_media/:pageVersionID/:blockID', (req, res) => this.HandleMedia(req, res));
         router.post(PAGES_BEACON_PATH, express.text({ type: ['text/plain', 'application/json'], limit: BEACON_BODY_LIMIT }), (req, res) => this.track(this.HandleBeacon(req, res)));
+        router.post(`/domain/:hostname/${PAGES_UNLOCK_SEGMENT}`, ...unlockParsers, (req, res) =>
+            this.HandleUnlock(req, res, { ExplicitHost: readHostParam(req), Segments: [] }),
+        );
+        router.post('/domain/:hostname/*path', ...unlockParsers, (req, res) =>
+            this.handleWildcardPost(req, res, readHostParam(req), readWildcard(req)),
+        );
+        router.post(`/${PAGES_UNLOCK_SEGMENT}`, ...unlockParsers, (req, res) =>
+            this.HandleUnlock(req, res, { ExplicitHost: null, Segments: [] }),
+        );
+        router.post('/*path', ...unlockParsers, (req, res) =>
+            this.handleWildcardPost(req, res, null, readWildcard(req)),
+        );
         router.get('/domain/:hostname', (req, res) => this.HandlePage(req, res, { ExplicitHost: readHostParam(req), Segments: [] }));
         router.get('/domain/:hostname/*path', (req, res) => this.HandlePage(req, res, { ExplicitHost: readHostParam(req), Segments: readWildcard(req) }));
         router.get('/', (req, res) => this.HandlePage(req, res, { ExplicitHost: null, Segments: [] }));
         router.get('/*path', (req, res) => this.HandlePage(req, res, { ExplicitHost: null, Segments: readWildcard(req) }));
         return router;
+    }
+
+    private handleWildcardPost(req: Request, res: Response, explicitHost: string | null, segments: string[]): void {
+        if (segments.length === 0 || segments[segments.length - 1] !== PAGES_UNLOCK_SEGMENT) {
+            this.sendError(res, new PageHttpError(404, 'Page not found.'));
+            return;
+        }
+        void this.HandleUnlock(req, res, { ExplicitHost: explicitHost, Segments: segments.slice(0, -1) });
     }
 
     /** Invalidates the cached `MJ: Page Widget Types` block registry on this router and data layer. */
@@ -256,6 +321,22 @@ export class PagesEdgeRouter {
             const version = await data.LoadVersion(pageVersionID);
             const page = version && await data.LoadPage(version.PageID);
             if (!version || !page || !IsPublishedPair(page, version)) throw new Error('Unavailable.');
+            if (page.IsPasswordProtected) {
+                const pwdState = await data.LoadPagePasswordState(page.ID);
+                const cookies = ReadRequestCookies(req);
+                const unlocked = Boolean(
+                    pwdState?.PasswordHash &&
+                        pwdState.PasswordUpdatedAt &&
+                        VerifyPageUnlockCookie({
+                            Token: cookies[PageUnlockCookieName(page.ID)],
+                            ExpectedPageID: page.ID,
+                            ExpectedPasswordUpdatedAt: pwdState.PasswordUpdatedAt,
+                            Now: this.now(),
+                            Secret: this.passwordCookieSecret,
+                        }),
+                );
+                if (!unlocked) throw new Error('Unavailable.');
+            }
             const endpointRow = await data.FindPublicEndpoint(page.ID, page.PageDomainID);
             const endpoint = endpointRow ? ParsePublicEndpointRecord(endpointRow) : BuildDefaultPageEndpoint(page);
             const guard = await this.guard.EvaluateRequest(req, { Endpoint: endpoint, SkipWriteBotChecks: true, AllowedMethods: ['GET', 'HEAD'], Provider: context.Provider });
@@ -298,15 +379,331 @@ export class PagesEdgeRouter {
         if (domain && this.applyDomainRedirect(res, domain, target.Segments)) {
             return;
         }
-        const registry = await this.resolveRegistry(data);
-        const resolved = await this.resolvePublishedPage(data, domain, target.Segments, registry);
-        const endpoint = await this.resolveEndpoint(data, resolved);
+        const pair = await this.resolvePublishedPagePair(data, domain, target.Segments);
+        const endpoint = await this.resolveEndpoint(data, pair);
         const guard = await this.guard.EvaluateRequest(req, { Endpoint: endpoint, SkipWriteBotChecks: true, AllowedMethods: ['GET', 'HEAD'], Provider: context.Provider });
         if (!guard.Allowed || guard.PreflightHandled) {
             this.sendGuardDecision(res, guard);
             return;
         }
-        await this.renderAllowed(req, res, { Data: data, Context: context, Resolved: resolved, Endpoint: endpoint, Guard: guard, Hostname: hostname, Registry: registry, Path: target.Segments.join('/') });
+        let passwordProtected = false;
+        if (pair.Page.IsPasswordProtected) {
+            passwordProtected = true;
+            const pwdState = await data.LoadPagePasswordState(pair.Page.ID);
+            const cookies = ReadRequestCookies(req);
+            const unlocked = Boolean(
+                pwdState?.IsPasswordProtected &&
+                    pwdState.PasswordHash &&
+                    pwdState.PasswordUpdatedAt &&
+                    VerifyPageUnlockCookie({
+                        Token: cookies[PageUnlockCookieName(pair.Page.ID)],
+                        ExpectedPageID: pair.Page.ID,
+                        ExpectedPasswordUpdatedAt: pwdState.PasswordUpdatedAt,
+                        Now: this.now(),
+                        Secret: this.passwordCookieSecret,
+                    }),
+            );
+            if (!unlocked) {
+                await this.sendPasswordGate(req, res, {
+                    Context: context,
+                    Pair: pair,
+                    Endpoint: endpoint,
+                    Guard: guard,
+                    Target: target,
+                    PasswordHint: pwdState?.PasswordHint ?? null,
+                    ErrorMessage: null,
+                    StatusCode: 200,
+                    IsUnlockPost: false,
+                });
+                return;
+            }
+        }
+        const registry = await this.resolveRegistry(data);
+        const resolved = this.toResolvedPage(pair.Domain, pair.Page, pair.Version, registry);
+        await this.renderAllowed(req, res, {
+            Data: data,
+            Context: context,
+            Resolved: resolved,
+            Endpoint: endpoint,
+            Guard: guard,
+            Hostname: hostname,
+            Registry: registry,
+            Path: target.Segments.join('/'),
+            PasswordProtected: passwordProtected,
+        });
+    }
+
+    /** Handles `POST <pagePath>/_unlock`: CSRF check, brute-force rate limit, scrypt verification, and signed HttpOnly cookie issuance. */
+    public async HandleUnlock(req: Request, res: Response, target: PageRouteTarget): Promise<void> {
+        try {
+            const context = await this.createRequestContext();
+            if (!context) {
+                throw new PageHttpError(503, 'Pages are temporarily unavailable.');
+            }
+            const data = new PagesDataAccess(context.Provider, context.ContextUser);
+            const hostname = target.ExplicitHost ?? ResolveRequestHostname(req, this.options.TrustForwardedHost === true);
+            const domain = await this.resolveDomain(data, hostname, target.ExplicitHost !== null);
+            const pair = await this.resolvePublishedPagePair(data, domain, target.Segments);
+            const endpoint = await this.resolveEndpoint(data, pair);
+            // Browsers send an Origin header on same-origin HTML form POSTs; permit same-host Origin
+            // through PublicEdgeGuard (which defaults AllowAnyOrigin=false) while keeping our strict
+            // CSRF + Origin/Host validation below.
+            const rawOrigin = ReadRequestHeader(req, 'origin');
+            const expectedHost = this.readRequestHostHeader(req);
+            const sameHostOrigin = Boolean(rawOrigin && expectedHost && matchesRequestHost(rawOrigin, expectedHost));
+            const guard = await this.guard.EvaluateRequest(req, {
+                Endpoint: endpoint,
+                SkipWriteBotChecks: true,
+                AllowedMethods: ['POST'],
+                Provider: context.Provider,
+                AllowSameOrigin: sameHostOrigin,
+                ServerOrigin: sameHostOrigin && rawOrigin ? rawOrigin : undefined,
+            });
+            if (!guard.Allowed || guard.PreflightHandled) {
+                this.sendGuardDecision(res, guard);
+                return;
+            }
+            const redirectTarget = this.buildRelativeUnlockRedirect(target);
+            const pwdState = await data.LoadPagePasswordState(pair.Page.ID);
+            if (!pair.Page.IsPasswordProtected || !pwdState?.IsPasswordProtected) {
+                this.writePasswordProtectionHeaders(res);
+                res.redirect(303, redirectTarget);
+                return;
+            }
+            if (!this.validateUnlockCsrf(req, pair.Page.ID)) {
+                await this.sendPasswordGate(req, res, {
+                    Context: context,
+                    Pair: pair,
+                    Endpoint: endpoint,
+                    Guard: guard,
+                    Target: target,
+                    PasswordHint: pwdState.PasswordHint,
+                    ErrorMessage: 'Your unlock session expired. Please submit the passcode again.',
+                    StatusCode: 403,
+                    IsUnlockPost: true,
+                });
+                return;
+            }
+            const clientIP = guard.ClientIdentity?.ClientIp ?? req.ip ?? '0.0.0.0';
+            const now = this.now();
+            // Atomically consume one rate-limit slot BEFORE async scrypt verification so parallel
+            // bursts cannot bypass the per-window cap; valid unlocks refund only this single slot.
+            const rateCheck = this.passwordRateLimiter.TryConsume(clientIP, pair.Page.ID, now.getTime());
+            if (!rateCheck.Allowed) {
+                res.setHeader('Retry-After', String(rateCheck.RetryAfterSeconds));
+                await this.sendPasswordGate(req, res, {
+                    Context: context,
+                    Pair: pair,
+                    Endpoint: endpoint,
+                    Guard: guard,
+                    Target: target,
+                    PasswordHint: pwdState.PasswordHint,
+                    ErrorMessage: 'Too many failed attempts. Please try again later.',
+                    StatusCode: 429,
+                    IsUnlockPost: true,
+                });
+                return;
+            }
+            const candidate = readUnlockBodyField(req.body, 'passcode');
+            const valid = Boolean(
+                candidate &&
+                    pwdState.PasswordHash &&
+                    pwdState.PasswordUpdatedAt &&
+                    (await VerifyPassword(candidate, pwdState.PasswordHash)),
+            );
+            if (!valid) {
+                if (rateCheck.Remaining === 0 && rateCheck.RetryAfterSeconds > 0) {
+                    res.setHeader('Retry-After', String(rateCheck.RetryAfterSeconds));
+                }
+                await this.sendPasswordGate(req, res, {
+                    Context: context,
+                    Pair: pair,
+                    Endpoint: endpoint,
+                    Guard: guard,
+                    Target: target,
+                    PasswordHint: pwdState.PasswordHint,
+                    ErrorMessage: 'Invalid passcode. Please try again.',
+                    StatusCode: 401,
+                    IsUnlockPost: true,
+                });
+                return;
+            }
+            this.passwordRateLimiter.Refund(clientIP, pair.Page.ID, now.getTime());
+            const signedCookie = SignPageUnlockCookie({
+                PageID: pair.Page.ID,
+                PasswordUpdatedAt: pwdState.PasswordUpdatedAt!,
+                TtlSeconds: this.passwordCookieTtlSeconds,
+                Now: now,
+                Secret: this.passwordCookieSecret,
+            });
+            const secureReq = isSecureRequest(req);
+            const allowCrossSiteFrameCookie = secureReq && endpoint.AllowedFrameDomains.length > 0;
+            const cookieHeader = BuildPageCookie(PageUnlockCookieName(pair.Page.ID), signedCookie, {
+                Secure: secureReq,
+                MaxAgeSeconds: this.passwordCookieTtlSeconds,
+                // Path=/ ensures the page-unique cookie (mj_page_unlock_<12hex>) also reaches
+                // /pages/_media/* and custom-domain reverse-proxied paths.
+                Path: '/',
+                SameSite: allowCrossSiteFrameCookie ? 'None' : 'Lax',
+                Partitioned: allowCrossSiteFrameCookie,
+            });
+            for (const [name, value] of Object.entries(guard.Headers)) {
+                res.setHeader(name, value);
+            }
+            this.writePasswordProtectionHeaders(res);
+            res.setHeader('Set-Cookie', cookieHeader);
+            res.redirect(303, redirectTarget);
+            this.track(this.recordPageUnlocked(req, data, pair, guard, hostname));
+        } catch (error) {
+            this.sendError(res, error);
+        }
+    }
+
+    private async sendPasswordGate(req: Request, res: Response, input: PasswordGateRenderInput): Promise<void> {
+        const brand = await this.resolveBrand(input.Context, input.Pair);
+        const csrfToken = CreatePageUnlockCsrfToken({
+            PageID: input.Pair.Page.ID,
+            Now: this.now(),
+            Secret: this.passwordCookieSecret,
+        });
+        const gate = RenderPagePasswordGateDocument({
+            Title: input.Pair.Page.Name,
+            ActionUrl: this.buildRelativeUnlockActionPath(req, input.Target, input.IsUnlockPost),
+            CsrfToken: csrfToken,
+            Brand: { Style: brand?.Style ?? null, WebTokens: brand?.WebTokens ?? null },
+            BrandName: brand?.BrandName ?? null,
+            FaviconUrl: input.Pair.Domain?.ConfigurationObject?.FaviconURL ?? null,
+            PasswordHint: input.PasswordHint,
+            ErrorMessage: input.ErrorMessage,
+            Nonce: this.options.GenerateNonce?.(),
+            FrameAncestors: input.Endpoint.AllowedFrameDomains,
+            PageID: input.Pair.Page.ID,
+        });
+        for (const [name, value] of Object.entries(input.Guard.Headers)) {
+            res.setHeader(name, value);
+        }
+        res.setHeader('Content-Security-Policy', gate.ContentSecurityPolicy);
+        if (/frame-ancestors 'none'/.test(gate.ContentSecurityPolicy)) {
+            res.setHeader('X-Frame-Options', 'DENY');
+        } else {
+            res.removeHeader('X-Frame-Options');
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        this.writePasswordProtectionHeaders(res);
+        // fls-guard: password gate HTML contains only non-secret title, hint, and BrandKit CSS tokens
+        res.status(input.StatusCode).type('html').end(req.method === 'HEAD' ? undefined : gate.Html);
+    }
+
+    private writePasswordProtectionHeaders(res: Response): void {
+        res.setHeader('Cache-Control', PASSWORD_PROTECTED_CACHE_CONTROL);
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Vary', 'Cookie');
+        res.setHeader('X-Robots-Tag', PASSWORD_PROTECTED_ROBOTS_HEADER);
+    }
+
+    private validateUnlockCsrf(req: Request, pageID: string): boolean {
+        const fetchSite = ReadRequestHeader(req, 'sec-fetch-site')?.toLowerCase();
+        if (fetchSite === 'cross-site') {
+            return false;
+        }
+        const expectedHost = this.readRequestHostHeader(req);
+        const origin = ReadRequestHeader(req, 'origin');
+        if (origin) {
+            if (!expectedHost || !matchesRequestHost(origin, expectedHost)) {
+                return false;
+            }
+        } else {
+            const referer = ReadRequestHeader(req, 'referer');
+            if (referer && (!expectedHost || !matchesRequestHost(referer, expectedHost))) {
+                return false;
+            }
+        }
+        const csrfToken = readUnlockBodyField(req.body, '_csrf');
+        return VerifyPageUnlockCsrfToken({
+            Token: csrfToken,
+            ExpectedPageID: pageID,
+            Now: this.now(),
+            Secret: this.passwordCookieSecret,
+        });
+    }
+
+    private readRequestHostHeader(req: Request): string | null {
+        const raw =
+            (this.options.TrustForwardedHost === true ? ReadRequestHeader(req, 'x-forwarded-host') : undefined) ??
+            ReadRequestHeader(req, 'host') ??
+            req.hostname;
+        const trimmed = raw?.trim().toLowerCase() ?? '';
+        return trimmed.length > 0 ? trimmed : null;
+    }
+
+    /**
+     * Builds a relative form action URL so unlock POSTs work identically whether MJAPI is accessed
+     * directly (`/pages/<slug>`) or behind a custom-domain reverse proxy rewriting `/*` → `/pages/*`.
+     */
+    private buildRelativeUnlockActionPath(req: Request, target: PageRouteTarget, isUnlockPost: boolean): string {
+        if (isUnlockPost) {
+            return `./${PAGES_UNLOCK_SEGMENT}`;
+        }
+        const rawUrlPath = (req.originalUrl ?? req.url ?? req.path ?? '').split('?')[0];
+        if (rawUrlPath.endsWith('/')) {
+            return `./${PAGES_UNLOCK_SEGMENT}`;
+        }
+        if (target.Segments.length > 0) {
+            const lastSegment = encodeURIComponent(target.Segments[target.Segments.length - 1]);
+            return `./${lastSegment}/${PAGES_UNLOCK_SEGMENT}`;
+        }
+        if (target.ExplicitHost !== null) {
+            return `./${encodeURIComponent(target.ExplicitHost)}/${PAGES_UNLOCK_SEGMENT}`;
+        }
+        const trailing = rawUrlPath.split('/').filter((s) => s.length > 0).pop();
+        return trailing ? `./${encodeURIComponent(trailing)}/${PAGES_UNLOCK_SEGMENT}` : `./${PAGES_UNLOCK_SEGMENT}`;
+    }
+
+    /**
+     * Builds a relative `303 See Other` redirect target from `<pagePath>/_unlock` back to `<pagePath>`
+     * so custom-domain reverse proxies never receive an internal `/pages/` prefix in `Location`.
+     */
+    private buildRelativeUnlockRedirect(target: PageRouteTarget): string {
+        if (target.Segments.length > 0) {
+            const lastSegment = encodeURIComponent(target.Segments[target.Segments.length - 1]);
+            return `../${lastSegment}`;
+        }
+        return './';
+    }
+
+    private async recordPageUnlocked(
+        req: Request,
+        data: PagesDataAccess,
+        pair: PublishedPagePair,
+        guard: PublicEdgeGuardResult,
+        hostname: string | null,
+    ): Promise<void> {
+        const cookies = ReadRequestCookies(req);
+        const consent = EvaluatePageConsent({
+            Configuration: ToPageConfiguration(pair.Page.ConfigurationObject),
+            Cookies: cookies,
+            PrivacySignal: HasPrivacySignal(req),
+            CountryCode: guard.ClientIdentity?.CountryCode ?? null,
+        });
+        if (!consent.AnalyticsAllowed || LooksLikeBot(ReadRequestHeader(req, 'user-agent'))) {
+            return;
+        }
+        await data.SaveEngagementEvent({
+            ...emptyAttribution(),
+            EventType: 'Custom',
+            Channel: 'Web',
+            VisitorID: null,
+            SourceEntityID: data.EntityID('MJ: Pages'),
+            SourceRecordID: pair.Page.ID,
+            SplitTestID: pair.Page.SplitTestID,
+            SplitTestVariantID: null,
+            PageURL: BuildPageURL(req.protocol, hostname, `${this.apiBasePath}${PAGES_MOUNT_PATH}/${encodeURIComponent(pair.Page.Slug)}`),
+            SessionID: cookies[PAGES_SESSION_COOKIE] ?? null,
+            IsMachineEvent: false,
+            Properties: serializeEventProperties({ Action: 'page_unlocked', Host: hostname }),
+            OccurredAt: this.now(),
+        });
     }
 
     private async renderAllowed(req: Request, res: Response, state: RenderState): Promise<void> {
@@ -328,15 +725,17 @@ export class PagesEdgeRouter {
         const [brand, delivery] = await Promise.all([
             this.resolveBrand(state.Context, resolved), VerifiedPageModels(state.Data, resolved, this.now())
         ]);
-        const personalized = IsPersonalizedPageResponse({
-            Page: resolved.Page,
-            Cookies: cookies,
-            SetCookies: setCookies,
-            SessionID: sessionID,
-            VisitorID: visitorID,
-            HasAttribution: HasAttributionParams(ExtractPageAttribution(req)),
-        });
-        const staticCandidate = delivery.HasEmbeds && delivery.Complete && !personalized &&
+        const personalized =
+            state.PasswordProtected ||
+            IsPersonalizedPageResponse({
+                Page: resolved.Page,
+                Cookies: cookies,
+                SetCookies: setCookies,
+                SessionID: sessionID,
+                VisitorID: visitorID,
+                HasAttribution: HasAttributionParams(ExtractPageAttribution(req)),
+            });
+        const staticCandidate = !state.PasswordProtected && delivery.HasEmbeds && delivery.Complete && !personalized &&
             resolved.Page.ConfigurationObject?.EnableBeacon !== true && !ReadRequestHeader(req, 'authorization');
         const inputs: RenderInputs = { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, Brand: brand,
             ArtifactModels: delivery.Models, Static: staticCandidate };
@@ -349,10 +748,23 @@ export class PagesEdgeRouter {
             Explorer: this.explorerBaseUrl, BasePath: this.apiBasePath
         }, this.now().getTime(), render) : render();
         this.writeResponseHeaders(res, state, html.Csp, personalized, setCookies);
+        if (state.PasswordProtected) {
+            res.setHeader('Cache-Control', PASSWORD_PROTECTED_CACHE_CONTROL);
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Vary', 'Cookie, Origin');
+            res.setHeader('X-Robots-Tag', PASSWORD_PROTECTED_ROBOTS_HEADER);
+        }
         if (delivery.HasEmbeds) {
-            res.setHeader('Cache-Control', html.ETag ? StaticPageCacheControl(resolved.Version.ConfigurationObject?.CacheTTLSeconds) : 'private, no-store');
+            res.setHeader(
+                'Cache-Control',
+                state.PasswordProtected
+                    ? PASSWORD_PROTECTED_CACHE_CONTROL
+                    : html.ETag
+                        ? StaticPageCacheControl(resolved.Version.ConfigurationObject?.CacheTTLSeconds)
+                        : 'private, no-store',
+            );
             res.setHeader('Vary', html.ETag ? 'Authorization, Cookie, Origin, Accept-Encoding' : 'Authorization, Cookie, Origin');
-            if (html.ETag) {
+            if (html.ETag && !state.PasswordProtected) {
                 res.setHeader('ETag', html.ETag);
                 if (MatchesPageETag(req.headers['if-none-match'], html.ETag)) { res.status(304).end(); return; }
             }
@@ -425,7 +837,7 @@ export class PagesEdgeRouter {
         });
     }
 
-    private async resolvePublishedPage(data: PagesDataAccess, domain: MJPageDomainEntity | null, segments: string[], registry: BlockRegistry): Promise<ResolvedPage> {
+    private async resolvePublishedPagePair(data: PagesDataAccess, domain: MJPageDomainEntity | null, segments: string[]): Promise<PublishedPagePair> {
         let page = segments.length === 0 ? await this.resolveRootPage(data, domain) : await this.resolveSlugPath(data, domain, segments);
         for (let rereads = 0; ; rereads++) {
             if (!page || page.Status !== 'Published' || !page.CurrentPublishedVersionID) {
@@ -433,7 +845,7 @@ export class PagesEdgeRouter {
             }
             const version = await data.LoadVersion(page.CurrentPublishedVersionID);
             if (version && IsPublishedPair(page, version)) {
-                return this.toResolvedPage(domain, page, version, registry);
+                return { Domain: domain, Page: page, Version: version };
             }
             // The page and its version are separate reads: a publish that commits between them
             // supersedes the version we were pointed at. Re-read the page and follow its new pointer.
@@ -473,7 +885,7 @@ export class PagesEdgeRouter {
         return current;
     }
 
-    private async resolveEndpoint(data: PagesDataAccess, resolved: ResolvedPage): Promise<ResolvedPublicEndpoint> {
+    private async resolveEndpoint(data: PagesDataAccess, resolved: PublishedPagePair): Promise<ResolvedPublicEndpoint> {
         const row = await data.FindPublicEndpoint(resolved.Page.ID, resolved.Domain?.ID ?? null);
         return row ? ParsePublicEndpointRecord(row) : BuildDefaultPageEndpoint(resolved.Page);
     }
@@ -610,7 +1022,7 @@ export class PagesEdgeRouter {
         return sessionID;
     }
 
-    private async resolveBrand(context: PagesRequestContext, resolved: ResolvedPage): Promise<PageBrandResolution | null> {
+    private async resolveBrand(context: PagesRequestContext, resolved: PublishedPagePair): Promise<PageBrandResolution | null> {
         try {
             return await this.brandResolver.Resolve({ Page: resolved.Page, Version: resolved.Version, Provider: context.Provider, ContextUser: context.ContextUser });
         } catch (error) {
@@ -644,7 +1056,7 @@ export class PagesEdgeRouter {
             Brand: { Style: render.Brand?.Style ?? null, WebTokens: render.Brand?.WebTokens ?? null },
             Seo: {
                 CanonicalURL: pageURL,
-                RobotsPolicy: page.RobotsPolicy,
+                RobotsPolicy: state.PasswordProtected ? 'Noindex, Nofollow' : page.RobotsPolicy,
                 FaviconURL: domain?.ConfigurationObject?.FaviconURL ?? null,
             },
             Beacon: {
@@ -858,6 +1270,19 @@ interface RenderState {
     Guard: PublicEdgeGuardResult;
     Hostname: string | null;
     Registry: BlockRegistry;
+    PasswordProtected: boolean;
+}
+
+interface PasswordGateRenderInput {
+    Context: PagesRequestContext;
+    Pair: PublishedPagePair;
+    Endpoint: ResolvedPublicEndpoint;
+    Guard: PublicEdgeGuardResult;
+    Target: PageRouteTarget;
+    PasswordHint: string | null;
+    ErrorMessage: string | null;
+    StatusCode: number;
+    IsUnlockPost: boolean;
 }
 
 interface RenderInputs {
@@ -1079,6 +1504,32 @@ function readHostParam(req: Request): string | null {
 function readWildcard(req: Request): string[] {
     const value: string | string[] | undefined = Reflect.get(req.params, 'path');
     return SplitPageSegments(value);
+}
+
+function readUnlockBodyField(body: unknown, field: string): string | null {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return null;
+    }
+    const raw = (body as Record<string, unknown>)[field];
+    return typeof raw === 'string' && raw.length > 0 ? raw : null;
+}
+
+function matchesRequestHost(rawUrl: string, expectedHost: string): boolean {
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return false;
+        }
+        return parsed.host.toLowerCase() === expectedHost.toLowerCase();
+    } catch {
+        return false;
+    }
+}
+
+function isSecureRequest(req: Request): boolean {
+    if (req.secure) return true;
+    const proto = ReadRequestHeader(req, 'x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    return proto === 'https';
 }
 
 /** Creates the Express router for MJ Pages (mount with `app.use(ApiRoute(PAGES_MOUNT_PATH), router)`). */
