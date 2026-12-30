@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import * as RealReact from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from '@babel/standalone';
 import * as Babel from '@babel/standalone';
 import type { MJComponentLibraryEntity } from '@memberjunction/core-entities';
@@ -675,5 +677,143 @@ describe('ComponentCompiler — B6 Auto-Forwarding of Standard Runtime Props', (
 
     // Tabs compared each child element's type against its OWN components.Tab — must match both Tab children!
     expect(tabsOutput.props?.['data-tab-count']).toBe(2);
+  });
+
+  it('forwards runtime props through real React Context.Provider across separate trees, nested overrides, and preserves Tab child.type identity', async () => {
+    const compiler = new ComponentCompiler({ cache: false, sourceMaps: false });
+    compiler.SetBabelInstance(Babel);
+
+    const leafCompiled = await compiler.Compile({
+      componentName: 'LeafWidget',
+      componentCode: `
+        function LeafWidget({ label, utilities, displays }: { label: string; utilities?: { tag?: string }; displays?: { tag?: string } }) {
+          return <span data-leaf={label} data-util={utilities?.tag ?? 'missing'} data-disp={displays?.tag ?? 'missing'} />;
+        }
+      `,
+      codeLanguage: 'tsx',
+      allLibraries: NO_LIBRARIES,
+    });
+
+    const nestedParentCompiled = await compiler.Compile({
+      componentName: 'NestedParent',
+      componentCode: `
+        function NestedParent({ components }: { components: { LeafWidget: (p: { label: string }) => JSX.Element } }) {
+          return <components.LeafWidget label="nested" />;
+        }
+      `,
+      codeLanguage: 'tsx',
+      dependencies: [{ name: 'LeafWidget' }],
+      allLibraries: NO_LIBRARIES,
+    });
+
+    const tabsCompiled = await compiler.Compile({
+      componentName: 'RealTabs',
+      componentCode: `
+        function RealTabs({ children, components }: { children?: unknown; components: { RealTab: unknown } }) {
+          const list = RealReactRef.Children.toArray(children);
+          const matched = list.filter((c: { type?: unknown }) => c && c.type === components.RealTab);
+          return <section data-matched-tabs={matched.length}>{children}</section>;
+        }
+      `.replace('RealReactRef', 'React'),
+      codeLanguage: 'tsx',
+      dependencies: [{ name: 'RealTab' }],
+      allLibraries: NO_LIBRARIES,
+    });
+
+    const rootCompiled = await compiler.Compile({
+      componentName: 'RealRoot',
+      componentCode: `
+        function RealRoot({ components, utilities, displays }: {
+          components: {
+            LeafWidget: (p: { label: string }) => JSX.Element;
+            NestedParent: (p: { utilities?: { tag: string }; displays?: { tag: string } }) => JSX.Element;
+            RealTabs: (p: { children?: unknown }) => JSX.Element;
+            RealTab: (p: { title: string }) => JSX.Element;
+          };
+          utilities: { tag: string };
+          displays: { tag: string };
+        }) {
+          const { LeafWidget, NestedParent, RealTabs, RealTab } = components;
+          return (
+            <main>
+              <LeafWidget label="direct" />
+              <NestedParent utilities={{ tag: utilities.tag + ':inner' }} displays={{ tag: displays.tag + ':inner' }} />
+              <RealTabs>
+                <RealTab title="A" />
+                <RealTab title="B" />
+              </RealTabs>
+            </main>
+          );
+        }
+      `,
+      codeLanguage: 'tsx',
+      dependencies: [{ name: 'LeafWidget' }, { name: 'NestedParent' }, { name: 'RealTabs' }, { name: 'RealTab' }],
+      allLibraries: NO_LIBRARIES,
+    });
+
+    expect(leafCompiled.success).toBe(true);
+    expect(nestedParentCompiled.success).toBe(true);
+    expect(tabsCompiled.success).toBe(true);
+    expect(rootCompiled.success).toBe(true);
+
+    const realCtx: RuntimeContext = { React: RealReact, libraries: {} };
+    const leafObj = leafCompiled.component!.factory(realCtx);
+    const nestedObj = nestedParentCompiled.component!.factory(realCtx);
+    const tabsObj = tabsCompiled.component!.factory(realCtx);
+    const rootObj = rootCompiled.component!.factory(realCtx);
+    const RealTab = ({ title, utilities }: { title: string; utilities?: { tag?: string } }) =>
+      RealReact.createElement('i', { 'data-tab': title, 'data-tab-util': utilities?.tag ?? 'missing' });
+
+    const sharedComponents = {
+      LeafWidget: leafObj.component,
+      NestedParent: nestedObj.component,
+      RealTabs: tabsObj.component,
+      RealTab,
+    };
+
+    // Mount TWO separate trees side-by-side inside one render so fallbackInherited alone cannot isolate them:
+    // Tree A gets util-A/disp-A, Tree B gets util-B/disp-B. Without React Context.Provider, Tree A's children
+    // would receive Tree B's values or miss nested overrides.
+    const html = renderToStaticMarkup(
+      RealReact.createElement(
+        'div',
+        null,
+        RealReact.createElement(
+          'article',
+          { 'data-tree': 'A' },
+          RealReact.createElement(rootObj.component as RealReact.ComponentType<Record<string, unknown>>, {
+            utilities: { tag: 'util-A' },
+            displays: { tag: 'disp-A' },
+            styles: {},
+            callbacks: {},
+            primitives: {},
+            components: sharedComponents,
+          }),
+        ),
+        RealReact.createElement(
+          'article',
+          { 'data-tree': 'B' },
+          RealReact.createElement(rootObj.component as RealReact.ComponentType<Record<string, unknown>>, {
+            utilities: { tag: 'util-B' },
+            displays: { tag: 'disp-B' },
+            styles: {},
+            callbacks: {},
+            primitives: {},
+            components: sharedComponents,
+          }),
+        ),
+      ),
+    );
+
+    // Tree A direct leaf, nested override, and Tab identity
+    expect(html).toContain('data-leaf="direct" data-util="util-A" data-disp="disp-A"');
+    expect(html).toContain('data-leaf="nested" data-util="util-A:inner" data-disp="disp-A:inner"');
+    expect(html).toContain('data-tab="A" data-tab-util="util-A"');
+    // Tree B isolated with its own Context.Provider values
+    expect(html).toContain('data-leaf="direct" data-util="util-B" data-disp="disp-B"');
+    expect(html).toContain('data-leaf="nested" data-util="util-B:inner" data-disp="disp-B:inner"');
+    expect(html).toContain('data-tab="B" data-tab-util="util-B"');
+    // Both RealTabs matched both RealTab children via child.type === components.RealTab
+    expect(html.match(/data-matched-tabs="2"/g)).toHaveLength(2);
   });
 });

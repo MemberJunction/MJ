@@ -626,6 +626,12 @@ function translateTsTypeNode(
   }
 
   if (ts.isArrayTypeNode(node)) {
+    if (
+      context === 'dependency-prop' &&
+      (node.elementType.kind === ts.SyntaxKind.AnyKeyword || node.elementType.kind === ts.SyntaxKind.UnknownKeyword)
+    ) {
+      return fallbackArrayForContext(context);
+    }
     const inner = translateTsTypeNode(node.elementType, sf, typeDefNameMap, context);
     if (!inner) return null;
     const needsParens = inner.includes('|') || inner.includes('&') || inner.includes('=>');
@@ -673,71 +679,104 @@ function translateTsTypeNode(
     return 'MJComponentCallbackFn';
   }
 
-  if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
-    const name = node.typeName.text;
-    const args = node.typeArguments;
-
-    if ((name === 'Array' || name === 'ReadonlyArray') && args && args.length === 1) {
-      const inner = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
-      return inner ? `${name}<${inner}>` : null;
-    }
-
-    if (name === 'Record' && args && args.length === 2) {
-      const keyTs = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
-      if (!keyTs) return null;
-      const valArg = args[1];
-      const isAnyOrUnknown =
-        valArg.kind === ts.SyntaxKind.AnyKeyword || valArg.kind === ts.SyntaxKind.UnknownKeyword;
-      // Only widen `Record<K, any|unknown>` to `MJRunViewCellValue` on dependency props (so EntityRow_*
-      // with Date fields passes into child components); keep `MJJsonValue` on root props & events so
-      // a component's own `Record<string, any>` prop remains assignable to MJ APIs expecting MJJsonValue.
-      const valTs = isAnyOrUnknown
-        ? context === 'dependency-prop'
-          ? 'MJRunViewCellValue'
-          : 'MJJsonValue'
-        : translateTsTypeNode(valArg, sf, typeDefNameMap, context);
-      return valTs ? `Record<${keyTs}, ${valTs}>` : null;
-    }
-
-    if (
-      (name === 'Partial' || name === 'Required' || name === 'Readonly' || name === 'Promise' || name === 'Set' || name === 'ReadonlySet') &&
-      args &&
-      args.length === 1
-    ) {
-      const inner = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
-      return inner ? `${name}<${inner}>` : null;
-    }
-
-    if ((name === 'Pick' || name === 'Omit' || name === 'Map' || name === 'ReadonlyMap') && args && args.length === 2) {
-      const first = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
-      const second = translateTsTypeNode(args[1], sf, typeDefNameMap, context);
-      return first && second ? `${name}<${first}, ${second}>` : null;
-    }
-
-    const customRef = typeDefNameMap.get(name);
-    if (customRef) {
-      return customRef;
-    }
-
-    switch (name.toLowerCase()) {
-      case 'date':
-        return 'Date';
-      case 'array':
-        return fallbackArrayForContext(context);
-      case 'object':
+  if (ts.isTypeReferenceNode(node)) {
+    if (ts.isQualifiedName(node.typeName)) {
+      const qualText = node.typeName.getText(sf).replace(/\s+/g, '');
+      if (qualText === 'React.ReactNode' || qualText === 'React.ReactElement' || qualText === 'JSX.Element') {
+        return 'MJReactNode';
+      }
+      if (qualText === 'React.CSSProperties') {
         return fallbackObjectForContext(context);
-      case 'function':
-        return 'MJComponentCallbackFn';
-      case 'any':
-      case 'unknown':
-        return fallbackScalarForContext(context);
-      default:
-        // Unresolved custom identifier falls back safely
-        return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
+      }
+      return fallbackScalarForContext(context);
+    }
+
+    if (ts.isIdentifier(node.typeName)) {
+      const name = node.typeName.text;
+      const args = node.typeArguments;
+
+      if ((name === 'Array' || name === 'ReadonlyArray') && args && args.length === 1) {
+        if (
+          context === 'dependency-prop' &&
+          (args[0].kind === ts.SyntaxKind.AnyKeyword || args[0].kind === ts.SyntaxKind.UnknownKeyword)
+        ) {
+          return fallbackArrayForContext(context);
+        }
+        const inner = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+        return inner ? `${name}<${inner}>` : null;
+      }
+
+      if (name === 'Record' && args && args.length === 2) {
+        const keyTs = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+        if (!keyTs) return null;
+        const valArg = args[1];
+        const isAnyOrUnknown =
+          valArg.kind === ts.SyntaxKind.AnyKeyword || valArg.kind === ts.SyntaxKind.UnknownKeyword;
+        // Only widen `Record<K, any|unknown>` to `MJRunViewCellValue` on dependency props (so EntityRow_*
+        // with Date fields passes into child components); keep `MJJsonValue` on root props & events so
+        // a component's own `Record<string, any>` prop remains assignable to MJ APIs expecting MJJsonValue.
+        const valTs = isAnyOrUnknown
+          ? context === 'dependency-prop'
+            ? 'MJRunViewCellValue'
+            : 'MJJsonValue'
+          : translateTsTypeNode(valArg, sf, typeDefNameMap, context);
+        return valTs ? `Record<${keyTs}, ${valTs}>` : null;
+      }
+
+      if (
+        (name === 'Partial' || name === 'Required' || name === 'Readonly' || name === 'Promise' || name === 'Set' || name === 'ReadonlySet') &&
+        args &&
+        args.length === 1
+      ) {
+        const inner = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+        return inner ? `${name}<${inner}>` : null;
+      }
+
+      if ((name === 'Pick' || name === 'Omit' || name === 'Map' || name === 'ReadonlyMap') && args && args.length === 2) {
+        const first = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+        const second = translateTsTypeNode(args[1], sf, typeDefNameMap, context);
+        return first && second ? `${name}<${first}, ${second}>` : null;
+      }
+
+      const customRef = typeDefNameMap.get(name);
+      if (customRef) {
+        return customRef;
+      }
+
+      switch (name.toLowerCase()) {
+        case 'string':
+          return 'string';
+        case 'number':
+          return 'number';
+        case 'boolean':
+          return 'boolean';
+        case 'void':
+          return 'void';
+        case 'null':
+          return 'null';
+        case 'undefined':
+          return 'undefined';
+        case 'date':
+          return 'Date';
+        case 'array':
+          return fallbackArrayForContext(context);
+        case 'object':
+          return fallbackObjectForContext(context);
+        case 'function':
+          return 'MJComponentCallbackFn';
+        case 'any':
+        case 'unknown':
+          return fallbackScalarForContext(context);
+        default:
+          // Unresolved custom identifier falls back safely
+          return fallbackScalarForContext(context);
+      }
     }
   }
 
-  return null;
+  // For any other unrecognized valid TS type sub-node (e.g. indexed access, typeof, conditional type),
+  // fall back to the scalar fallback for this sub-node only so enclosing arrays/objects/unions stay intact.
+  return fallbackScalarForContext(context);
 }
 
 function translateTypeStringWithTsAst(

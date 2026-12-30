@@ -1,3 +1,4 @@
+import type { Scope } from '@babel/traverse';
 import * as t from '@babel/types';
 import { RegisterClass } from '@memberjunction/global';
 import { VIEW_TYPE_CONFIG_SCHEMAS, type BuiltInViewTypeName } from '@memberjunction/display-core';
@@ -257,15 +258,63 @@ function getMemberPropName(node: t.MemberExpression | t.OptionalMemberExpression
   return null;
 }
 
+function extractEntityNameFromCallArg(arg: t.Node | null | undefined): string | null {
+  const unwrapped = Unwrap(arg);
+  if (!unwrapped || !t.isObjectExpression(unwrapped)) return null;
+  for (const prop of unwrapped.properties) {
+    if (!t.isObjectProperty(prop)) continue;
+    const key = getPropertyKeyName(prop.key, prop.computed);
+    if (key === 'EntityName' || key === 'entityName') {
+      const lit = extractStringLiteral(prop.value);
+      return lit ? lit.value : null;
+    }
+  }
+  return null;
+}
+
 /**
- * Classifies an AST call node as returning RunView/ExecuteView (`'entity'`) or
- * RunQuery/ExecuteQuery (`'query'`) result object, or `null`.
+ * Classifies a `RunViews([...])` element at `index` as `'entity'` only when that batch entry
+ * targets a declared entity in `declaredEntityNamesLower`.
  */
-function classifyDataFetchCall(node: t.Node | null | undefined): 'entity' | 'query' | null {
+function classifyRunViewsBatchElement(
+  node: t.Node | null | undefined,
+  index: number,
+  declaredEntityNamesLower: ReadonlySet<string>,
+): 'entity' | null {
   const unwrapped = Unwrap(node);
   if (!unwrapped) return null;
   if (t.isAwaitExpression(unwrapped)) {
-    return classifyDataFetchCall(unwrapped.argument);
+    return classifyRunViewsBatchElement(unwrapped.argument, index, declaredEntityNamesLower);
+  }
+  if (!t.isCallExpression(unwrapped) && !t.isOptionalCallExpression(unwrapped)) return null;
+  const callee = Unwrap(unwrapped.callee);
+  if (!callee || (!t.isMemberExpression(callee) && !t.isOptionalMemberExpression(callee))) return null;
+  if (getMemberPropName(callee) !== 'RunViews') return null;
+  const arg0 = Unwrap(unwrapped.arguments[0]);
+  if (!arg0 || !t.isArrayExpression(arg0)) return null;
+  const entry = arg0.elements[index];
+  if (!entry || t.isSpreadElement(entry)) return null;
+  const entityName = extractEntityNameFromCallArg(entry);
+  return entityName && declaredEntityNamesLower.has(entityName.toLowerCase()) ? 'entity' : null;
+}
+
+/**
+ * Classifies an AST call node as returning RunView/ExecuteView (`'entity'`) or
+ * RunQuery/ExecuteQuery (`'query'`) result object, or `null`.
+ *
+ * View/entity calls (`RunView`, `ExecuteView`) are classified as `'entity'` ONLY when they target
+ * an entity declared in `componentSpec.dataRequirements.entities` (so `ExecuteView` calls for a
+ * view-only entity or `viewId`-only view whose columns aren't in `allowedFields` are not
+ * erroneously validated against another entity's fields).
+ */
+function classifyDataFetchCall(
+  node: t.Node | null | undefined,
+  declaredEntityNamesLower: ReadonlySet<string>,
+): 'entity' | 'query' | null {
+  const unwrapped = Unwrap(node);
+  if (!unwrapped) return null;
+  if (t.isAwaitExpression(unwrapped)) {
+    return classifyDataFetchCall(unwrapped.argument, declaredEntityNamesLower);
   }
   if (!t.isCallExpression(unwrapped) && !t.isOptionalCallExpression(unwrapped)) {
     return null;
@@ -275,12 +324,35 @@ function classifyDataFetchCall(node: t.Node | null | undefined): 'entity' | 'que
     return null;
   }
   const method = getMemberPropName(callee);
-  if (method === 'RunView' || method === 'RunViews' || method === 'ExecuteView') return 'entity';
+  if (method === 'RunView' || method === 'ExecuteView') {
+    const entityName = extractEntityNameFromCallArg(unwrapped.arguments[0]);
+    if (!entityName) return null;
+    return declaredEntityNamesLower.has(entityName.toLowerCase()) ? 'entity' : null;
+  }
+  if (method === 'RunViews') {
+    const arg0 = Unwrap(unwrapped.arguments[0]);
+    if (!arg0 || !t.isArrayExpression(arg0) || arg0.elements.length === 0) return null;
+    for (const el of arg0.elements) {
+      if (!el || t.isSpreadElement(el)) return null;
+      const entityName = extractEntityNameFromCallArg(el);
+      if (!entityName || !declaredEntityNamesLower.has(entityName.toLowerCase())) return null;
+    }
+    return 'entity';
+  }
   if (method === 'RunQuery' || method === 'ExecuteQuery') return 'query';
   return null;
 }
 
 const NON_RESHAPING_ARRAY_METHODS = new Set(['filter', 'slice', 'sort', 'toSorted', 'reverse', 'toReversed', 'concat']);
+
+function getScopedBindingId(
+  name: string,
+  scope: Scope | null | undefined,
+  shadowed?: ReadonlySet<string>,
+): t.Identifier | undefined {
+  if (!scope || shadowed?.has(name)) return undefined;
+  return scope.getBinding(name)?.identifier;
+}
 
 /**
  * Determines whether `node` evaluates directly to unmodified spec rows (not computed `.map(...)`
@@ -288,14 +360,18 @@ const NON_RESHAPING_ARRAY_METHODS = new Set(['filter', 'slice', 'sort', 'toSorte
  */
 function classifySpecRowExpression(
   node: t.Node | null | undefined,
-  rowBindings: ReadonlyMap<string, 'entity' | 'query'>,
-  resultBindings: ReadonlyMap<string, 'entity' | 'query'>,
+  scope: Scope | null | undefined,
+  rowBindings: ReadonlyMap<t.Identifier, 'entity' | 'query'>,
+  resultBindings: ReadonlyMap<t.Identifier, 'entity' | 'query'>,
+  declaredEntityNamesLower: ReadonlySet<string>,
+  shadowed?: ReadonlySet<string>,
 ): 'entity' | 'query' | null {
   const unwrapped = Unwrap(node);
   if (!unwrapped) return null;
 
   if (t.isIdentifier(unwrapped)) {
-    return rowBindings.get(unwrapped.name) ?? null;
+    const bindingId = getScopedBindingId(unwrapped.name, scope, shadowed);
+    return bindingId ? (rowBindings.get(bindingId) ?? null) : null;
   }
 
   // res.Results / ev.RunViewResult.Results / eq.RunQueryResult.Results
@@ -303,15 +379,25 @@ function classifySpecRowExpression(
     const prop = getMemberPropName(unwrapped);
     if (prop === 'Results') {
       const obj = Unwrap(unwrapped.object);
-      if (t.isIdentifier(obj) && resultBindings.has(obj.name)) {
-        return resultBindings.get(obj.name)!;
+      if (t.isIdentifier(obj)) {
+        const bindingId = getScopedBindingId(obj.name, scope, shadowed);
+        if (bindingId && resultBindings.has(bindingId)) {
+          return resultBindings.get(bindingId)!;
+        }
       }
       if (obj && (t.isMemberExpression(obj) || t.isOptionalMemberExpression(obj))) {
         const innerProp = getMemberPropName(obj);
-        if (innerProp === 'RunViewResult') return 'entity';
-        if (innerProp === 'RunQueryResult') return 'query';
+        if (innerProp === 'RunViewResult' || innerProp === 'RunQueryResult') {
+          const expectedKind = innerProp === 'RunViewResult' ? 'entity' : 'query';
+          const receiver = Unwrap(obj.object);
+          if (t.isIdentifier(receiver)) {
+            const bindingId = getScopedBindingId(receiver.name, scope, shadowed);
+            return bindingId && resultBindings.get(bindingId) === expectedKind ? expectedKind : null;
+          }
+          return classifyDataFetchCall(receiver, declaredEntityNamesLower) === expectedKind ? expectedKind : null;
+        }
       }
-      const directCall = classifyDataFetchCall(obj);
+      const directCall = classifyDataFetchCall(obj, declaredEntityNamesLower);
       if (directCall) return directCall;
     }
     return null;
@@ -319,13 +405,13 @@ function classifySpecRowExpression(
 
   // rows ?? [] / rows || []
   if (t.isLogicalExpression(unwrapped) && (unwrapped.operator === '??' || unwrapped.operator === '||')) {
-    return classifySpecRowExpression(unwrapped.left, rowBindings, resultBindings);
+    return classifySpecRowExpression(unwrapped.left, scope, rowBindings, resultBindings, declaredEntityNamesLower, shadowed);
   }
 
   // cond ? rows : []
   if (t.isConditionalExpression(unwrapped)) {
-    const a = classifySpecRowExpression(unwrapped.consequent, rowBindings, resultBindings);
-    const b = classifySpecRowExpression(unwrapped.alternate, rowBindings, resultBindings);
+    const a = classifySpecRowExpression(unwrapped.consequent, scope, rowBindings, resultBindings, declaredEntityNamesLower, shadowed);
+    const b = classifySpecRowExpression(unwrapped.alternate, scope, rowBindings, resultBindings, declaredEntityNamesLower, shadowed);
     if (a && (!b || a === b)) return a;
     if (b && !a) return b;
     return null;
@@ -336,7 +422,7 @@ function classifySpecRowExpression(
     let kind: 'entity' | 'query' | null = null;
     for (const el of unwrapped.elements) {
       if (!el || !t.isSpreadElement(el)) return null;
-      const spreadKind = classifySpecRowExpression(el.argument, rowBindings, resultBindings);
+      const spreadKind = classifySpecRowExpression(el.argument, scope, rowBindings, resultBindings, declaredEntityNamesLower, shadowed);
       if (!spreadKind) return null;
       if (kind && kind !== spreadKind) return null;
       kind = spreadKind;
@@ -350,29 +436,63 @@ function classifySpecRowExpression(
     if (callee && (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee))) {
       const method = getMemberPropName(callee);
       if (method && NON_RESHAPING_ARRAY_METHODS.has(method)) {
-        return classifySpecRowExpression(callee.object, rowBindings, resultBindings);
+        return classifySpecRowExpression(callee.object, scope, rowBindings, resultBindings, declaredEntityNamesLower, shadowed);
       }
       if (method === 'useMemo' && unwrapped.arguments[0]) {
-        return classifyMemoReturn(unwrapped.arguments[0], rowBindings, resultBindings);
+        return classifyMemoReturn(unwrapped.arguments[0], scope, rowBindings, resultBindings, declaredEntityNamesLower, shadowed);
       }
     }
     if (t.isIdentifier(callee) && callee.name === 'useMemo' && unwrapped.arguments[0]) {
-      return classifyMemoReturn(unwrapped.arguments[0], rowBindings, resultBindings);
+      return classifyMemoReturn(unwrapped.arguments[0], scope, rowBindings, resultBindings, declaredEntityNamesLower, shadowed);
     }
   }
 
   return null;
 }
 
+function collectPatternNames(pattern: t.Node | null | undefined, target: Set<string>): void {
+  if (!pattern) return;
+  if (t.isIdentifier(pattern)) {
+    target.add(pattern.name);
+  } else if (t.isAssignmentPattern(pattern)) {
+    collectPatternNames(pattern.left, target);
+  } else if (t.isRestElement(pattern)) {
+    collectPatternNames(pattern.argument, target);
+  } else if (t.isArrayPattern(pattern)) {
+    for (const el of pattern.elements) collectPatternNames(el, target);
+  } else if (t.isObjectPattern(pattern)) {
+    for (const prop of pattern.properties) {
+      if (t.isRestElement(prop)) collectPatternNames(prop.argument, target);
+      else if (t.isObjectProperty(prop)) collectPatternNames(prop.value, target);
+    }
+  }
+}
+
 function classifyMemoReturn(
   fnNode: t.Node,
-  rowBindings: ReadonlyMap<string, 'entity' | 'query'>,
-  resultBindings: ReadonlyMap<string, 'entity' | 'query'>,
+  scope: Scope | null | undefined,
+  rowBindings: ReadonlyMap<t.Identifier, 'entity' | 'query'>,
+  resultBindings: ReadonlyMap<t.Identifier, 'entity' | 'query'>,
+  declaredEntityNamesLower: ReadonlySet<string>,
+  outerShadowed?: ReadonlySet<string>,
 ): 'entity' | 'query' | null {
   const fn = Unwrap(fnNode);
   if (!fn || (!t.isArrowFunctionExpression(fn) && !t.isFunctionExpression(fn))) return null;
+  const innerShadowed = new Set<string>(outerShadowed ?? []);
+  for (const param of fn.params) {
+    collectPatternNames(param, innerShadowed);
+  }
   if (!t.isBlockStatement(fn.body)) {
-    return classifySpecRowExpression(fn.body, rowBindings, resultBindings);
+    return classifySpecRowExpression(fn.body, scope, rowBindings, resultBindings, declaredEntityNamesLower, innerShadowed);
+  }
+  for (const stmt of fn.body.body) {
+    if (t.isVariableDeclaration(stmt)) {
+      for (const decl of stmt.declarations) {
+        collectPatternNames(decl.id, innerShadowed);
+      }
+    } else if (t.isFunctionDeclaration(stmt) && stmt.id) {
+      innerShadowed.add(stmt.id.name);
+    }
   }
   const returnKinds = new Set<'entity' | 'query'>();
   let sawNonEmptyUnknownReturn = false;
@@ -380,7 +500,7 @@ function classifyMemoReturn(
     if (t.isReturnStatement(stmt) && stmt.argument) {
       const arg = Unwrap(stmt.argument);
       if (t.isArrayExpression(arg) && arg.elements.length === 0) continue;
-      const k = classifySpecRowExpression(arg, rowBindings, resultBindings);
+      const k = classifySpecRowExpression(arg, scope, rowBindings, resultBindings, declaredEntityNamesLower, innerShadowed);
       if (k) returnKinds.add(k);
       else sawNonEmptyUnknownReturn = true;
     }
@@ -390,18 +510,22 @@ function classifyMemoReturn(
 }
 
 /**
- * Collects variable bindings known to hold unmodified spec rows (`EntityRow_*` / `QueryRow_*`
- * or `RunView`/`RunQuery`/`ExecuteView`/`ExecuteQuery` `.Results`), deliberately excluding
- * `.map(...)` aggregations, computed objects, and static inline row arrays.
+ * Collects lexical binding declaration AST nodes (`t.Identifier` from `scope.getBinding(name).identifier`)
+ * known to hold unmodified spec rows (`EntityRow_*` / `QueryRow_*` or `RunView`/`RunQuery`/`ExecuteView`
+ * /`ExecuteQuery` `.Results`). Keying by declaration AST node preserves lexical scoping across separate
+ * `Traverse(ast)` passes so identically named variables in inner scopes or render helpers never collide.
  */
-function collectSpecRowBindings(ast: t.File): {
-  rowBindings: Map<string, 'entity' | 'query'>;
-  resultBindings: Map<string, 'entity' | 'query'>;
+function collectSpecRowBindings(
+  ast: t.File,
+  declaredEntityNamesLower: ReadonlySet<string>,
+): {
+  rowBindings: Map<t.Identifier, 'entity' | 'query'>;
+  resultBindings: Map<t.Identifier, 'entity' | 'query'>;
 } {
-  const rowBindings = new Map<string, 'entity' | 'query'>();
-  const resultBindings = new Map<string, 'entity' | 'query'>();
-  const setterToStateVar = new Map<string, string>();
-  const taintedStateVars = new Set<string>();
+  const rowBindings = new Map<t.Identifier, 'entity' | 'query'>();
+  const resultBindings = new Map<t.Identifier, 'entity' | 'query'>();
+  const setterToStateBinding = new Map<t.Identifier, t.Identifier>();
+  const taintedStateBindings = new Set<t.Identifier>();
 
   // Pass 1: type annotations, useState<EntityRow_*[]>, and data-fetch result variables
   Traverse(ast, {
@@ -412,31 +536,34 @@ function collectSpecRowBindings(ast: t.File): {
       // const rows: EntityRow_Deals[] = ...
       if (t.isIdentifier(id) && t.isTSTypeAnnotation(id.typeAnnotation)) {
         const kind = classifySpecRowTypeNode(id.typeAnnotation.typeAnnotation);
-        if (kind) rowBindings.set(id.name, kind);
+        const bindingId = path.scope.getBinding(id.name)?.identifier;
+        if (kind && bindingId) rowBindings.set(bindingId, kind);
       }
 
       // const res = await utilities.rv.RunView(...)
       if (t.isIdentifier(id) && init) {
-        const fetchKind = classifyDataFetchCall(init);
-        if (fetchKind) resultBindings.set(id.name, fetchKind);
+        const fetchKind = classifyDataFetchCall(init, declaredEntityNamesLower);
+        const bindingId = path.scope.getBinding(id.name)?.identifier;
+        if (fetchKind && bindingId) resultBindings.set(bindingId, fetchKind);
       }
 
-      // const [resA, resB] = await utilities.rv.RunViews(...)
+      // const [resA, resB] = await utilities.rv.RunViews([cfgA, cfgB])
       if (t.isArrayPattern(id) && init) {
-        const fetchKind = classifyDataFetchCall(init);
-        if (fetchKind) {
-          for (const el of id.elements) {
-            if (t.isIdentifier(el)) resultBindings.set(el.name, fetchKind);
-          }
+        for (let idx = 0; idx < id.elements.length; idx++) {
+          const el = id.elements[idx];
+          if (!t.isIdentifier(el)) continue;
+          const bindingId = path.scope.getBinding(el.name)?.identifier;
+          if (!bindingId) continue;
+          const elKind = classifyRunViewsBatchElement(init, idx, declaredEntityNamesLower);
+          if (elKind) resultBindings.set(bindingId, elKind);
         }
       }
 
-      // const [rows, setRows] = useState<EntityRow_Deals[]>([])
+      // const [rows, setRows] = useState<EntityRow_Deals[]>([]) (or const [rows] = useState<...>([]))
       if (
         t.isArrayPattern(id) &&
-        id.elements.length >= 2 &&
+        id.elements.length >= 1 &&
         t.isIdentifier(id.elements[0]) &&
-        t.isIdentifier(id.elements[1]) &&
         init &&
         t.isCallExpression(init)
       ) {
@@ -447,12 +574,19 @@ function collectSpecRowBindings(ast: t.File): {
             (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) &&
             getMemberPropName(callee) === 'useState');
         if (isUseState) {
-          const stateName = id.elements[0].name;
-          const setterName = id.elements[1].name;
-          setterToStateVar.set(setterName, stateName);
-          if (init.typeParameters?.params.length === 1) {
-            const kind = classifySpecRowTypeNode(init.typeParameters.params[0]);
-            if (kind) rowBindings.set(stateName, kind);
+          const stateBindingId = path.scope.getBinding(id.elements[0].name)?.identifier;
+          const setterEl = id.elements[1];
+          const setterBindingId = t.isIdentifier(setterEl)
+            ? path.scope.getBinding(setterEl.name)?.identifier
+            : undefined;
+          if (stateBindingId) {
+            if (setterBindingId) {
+              setterToStateBinding.set(setterBindingId, stateBindingId);
+            }
+            if (init.typeParameters?.params.length === 1) {
+              const kind = classifySpecRowTypeNode(init.typeParameters.params[0]);
+              if (kind) rowBindings.set(stateBindingId, kind);
+            }
           }
         }
       }
@@ -465,30 +599,44 @@ function collectSpecRowBindings(ast: t.File): {
     Traverse(ast, {
       VariableDeclarator(path: NodePath<t.VariableDeclarator>) {
         if (!t.isIdentifier(path.node.id) || !path.node.init) return;
-        const name = path.node.id.name;
-        if (rowBindings.has(name)) return;
-        const kind = classifySpecRowExpression(path.node.init, rowBindings, resultBindings);
+        const bindingId = path.scope.getBinding(path.node.id.name)?.identifier;
+        if (!bindingId || rowBindings.has(bindingId)) return;
+        const kind = classifySpecRowExpression(
+          path.node.init,
+          path.scope,
+          rowBindings,
+          resultBindings,
+          declaredEntityNamesLower,
+        );
         if (kind) {
-          rowBindings.set(name, kind);
+          rowBindings.set(bindingId, kind);
           changed = true;
         }
       },
       CallExpression(path: NodePath<t.CallExpression>) {
         const callee = Unwrap(path.node.callee);
-        if (!t.isIdentifier(callee) || !setterToStateVar.has(callee.name)) return;
-        const stateName = setterToStateVar.get(callee.name)!;
+        if (!t.isIdentifier(callee)) return;
+        const setterBindingId = path.scope.getBinding(callee.name)?.identifier;
+        if (!setterBindingId || !setterToStateBinding.has(setterBindingId)) return;
+        const stateBindingId = setterToStateBinding.get(setterBindingId)!;
         const arg = path.node.arguments[0] ? Unwrap(path.node.arguments[0]) : null;
         if (!arg || (t.isArrayExpression(arg) && arg.elements.length === 0)) return;
-        const kind = classifySpecRowExpression(arg, rowBindings, resultBindings);
+        const kind = classifySpecRowExpression(
+          arg,
+          path.scope,
+          rowBindings,
+          resultBindings,
+          declaredEntityNamesLower,
+        );
         if (kind) {
-          if (!taintedStateVars.has(stateName) && !rowBindings.has(stateName)) {
-            rowBindings.set(stateName, kind);
+          if (!taintedStateBindings.has(stateBindingId) && !rowBindings.has(stateBindingId)) {
+            rowBindings.set(stateBindingId, kind);
             changed = true;
           }
         } else {
           // State setter received computed/custom rows -> do not treat as raw spec rows
-          taintedStateVars.add(stateName);
-          if (rowBindings.delete(stateName)) {
+          taintedStateBindings.add(stateBindingId);
+          if (rowBindings.delete(stateBindingId)) {
             changed = true;
           }
         }
@@ -498,6 +646,20 @@ function collectSpecRowBindings(ast: t.File): {
   }
 
   return { rowBindings, resultBindings };
+}
+
+function collectDeclaredEntityNamesLower(spec: ComponentSpec | undefined): Set<string> {
+  const names = new Set<string>();
+  const addFromSpec = (s: ComponentSpec | undefined) => {
+    for (const entity of s?.dataRequirements?.entities ?? []) {
+      if (entity.name) names.add(entity.name.toLowerCase());
+    }
+  };
+  addFromSpec(spec);
+  for (const dep of spec?.dependencies ?? []) {
+    addFromSpec(dep);
+  }
+  return names;
 }
 
 /**
@@ -554,7 +716,8 @@ export class DisplayFieldValidationRule extends BaseLintRule {
     }
 
     const displayBindings = collectDisplayBindings(ast);
-    const { rowBindings, resultBindings } = collectSpecRowBindings(ast);
+    const declaredEntityNamesLower = collectDeclaredEntityNamesLower(componentSpec);
+    const { rowBindings, resultBindings } = collectSpecRowBindings(ast, declaredEntityNamesLower);
     const hasQueryWithoutDeclaredFields =
       Boolean(componentSpec?.dataRequirements?.queries?.some((q) => !q.fields || q.fields.length === 0)) ||
       Boolean(
@@ -633,7 +796,13 @@ export class DisplayFieldValidationRule extends BaseLintRule {
             break;
           }
         }
-        const dataKind = classifySpecRowExpression(dataAttrValue, rowBindings, resultBindings);
+        const dataKind = classifySpecRowExpression(
+          dataAttrValue,
+          path.scope,
+          rowBindings,
+          resultBindings,
+          declaredEntityNamesLower,
+        );
         if (!dataKind) {
           return;
         }

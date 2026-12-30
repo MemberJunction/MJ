@@ -876,4 +876,161 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
     expect(lint.violations.some((v) => v.rule === 'overflow-hidden-on-layout-container')).toBe(true);
     expect(lint.violations.some((v) => v.rule === 'noisy-settings-updates')).toBe(true);
   });
+
+  it('N1 (display-field-validation): uses lexical scope bindings so inner-scope loader variables and helper parameters never taint computed rows', async () => {
+    const code = `
+      function DealsBoard({ utilities, displays }: DealsBoardProps) {
+        const [deals, setDeals] = useState<EntityRow_Deals[]>([]);
+        useEffect(() => {
+          void (async () => {
+            const res = await utilities.rv.RunView({ EntityName: 'Deals' });
+            if (!res.Success) return;
+            const rows = res.Results;
+            setDeals(rows);
+          })();
+        }, []);
+
+        const rows = deals.map((d) => ({ Label: d.Name, Value: d.Amount ?? 0 }));
+        const renderHelper = (deals: Array<{ Bucket: string; Total: number }>) => (
+          <displays.ChartDisplay Data={deals} Config={{ categoryField: 'Bucket', valueField: 'Total' }} />
+        );
+
+        return (
+          <div>
+            <displays.ChartDisplay Data={rows} Config={{ categoryField: 'Label', valueField: 'Value' }} />
+            {renderHelper([{ Bucket: 'Q1', Total: 100 }])}
+          </div>
+        );
+      }
+    `;
+    const spec = makeTsxSpec(code);
+    const lint = await ComponentLinter.LintComponent(code, 'DealsBoard', spec, true);
+    expect(lint.violations.filter((v) => v.rule === 'display-field-validation')).toEqual([]);
+
+    // Sanity check: genuine unknown field on the outer `deals` state binding is still caught
+    const badCode = `
+      function DealsBoard({ displays }: DealsBoardProps) {
+        const [deals] = useState<EntityRow_Deals[]>([]);
+        return <displays.ChartDisplay Data={deals} Config={{ categoryField: 'NotADealField', valueField: 'Amount' }} />;
+      }
+    `;
+    const badLint = await ComponentLinter.LintComponent(badCode, 'DealsBoard', makeTsxSpec(badCode), true);
+    expect(
+      badLint.violations.some((v) => v.rule === 'display-field-validation' && v.message.includes('NotADealField')),
+    ).toBe(true);
+  });
+
+  it('N1 (display-field-validation): skips ExecuteView rows when entityName is not in dataRequirements.entities or only viewId is given', async () => {
+    const code = `
+      function DealsBoard({ utilities, displays }: DealsBoardProps) {
+        const [people, setPeople] = useState<Record<string, MJRunViewCellValue>[]>([]);
+        const [byIdRows, setByIdRows] = useState<Record<string, MJRunViewCellValue>[]>([]);
+        useEffect(() => {
+          void (async () => {
+            const ev1 = await utilities.views.ExecuteView({ entityName: 'Contacts', viewName: 'My Contacts' });
+            if (ev1.RunViewResult.Success) setPeople(ev1.RunViewResult.Results);
+            const ev2 = await utilities.views.ExecuteView({ viewId: 'view-123' });
+            if (ev2.RunViewResult.Success) setByIdRows(ev2.RunViewResult.Results);
+          })();
+        }, []);
+
+        return (
+          <div>
+            <displays.KanbanBoard Data={people} Config={{ groupByField: 'Department' }} />
+            <displays.DataGrid Data={byIdRows} Sort={[{ field: 'Department', direction: 'asc' }]} />
+          </div>
+        );
+      }
+    `;
+    const spec = makeTsxSpec(code, {
+      dataRequirements: {
+        mode: 'views',
+        entities: makeTsxSpec('').dataRequirements!.entities,
+        views: [
+          { entityName: 'Contacts', viewName: 'My Contacts' },
+          { viewId: 'view-123' },
+        ],
+        queries: [],
+      },
+    });
+    const lint = await ComponentLinter.LintComponent(code, 'DealsBoard', spec, true);
+    expect(lint.violations.filter((v) => v.rule === 'display-field-validation')).toEqual([]);
+
+    // ExecuteView targeting a DECLARED entity ('Deals') MUST still catch unknown fields
+    const declaredBadCode = `
+      function DealsBoard({ utilities, displays }: DealsBoardProps) {
+        const [dealRows, setDealRows] = useState<Record<string, MJRunViewCellValue>[]>([]);
+        useEffect(() => {
+          void (async () => {
+            const ev = await utilities.views.ExecuteView({ entityName: 'Deals', viewName: 'Active Deals' });
+            if (ev.RunViewResult.Success) setDealRows(ev.RunViewResult.Results);
+          })();
+        }, []);
+        return <displays.KanbanBoard Data={dealRows} Config={{ groupByField: 'NoSuchDealColumn' }} />;
+      }
+    `;
+    const declaredBadLint = await ComponentLinter.LintComponent(
+      declaredBadCode,
+      'DealsBoard',
+      makeTsxSpec(declaredBadCode),
+      true,
+    );
+    expect(
+      declaredBadLint.violations.some(
+        (v) => v.rule === 'display-field-validation' && v.message.includes('NoSuchDealColumn'),
+      ),
+    ).toBe(true);
+  });
+
+  it('type translator: preserves enclosing compound types for dotted types (React.ReactNode), capitalized primitives (String[], Number | null), and Date rows in any[] / Array<any> child props', () => {
+    const childDep: ComponentSpec = {
+      name: 'TabShell',
+      title: 'Tab Shell',
+      description: 'Shell with typed tabs and generic rows',
+      type: 'navigation',
+      language: 'tsx',
+      location: 'embedded',
+      functionalRequirements: 'Tabs and rows',
+      technicalDesign: 'Renders tabs',
+      exampleUsage: '<TabShell tabs={[]} items={[]} extraRows={[]} />',
+      properties: [
+        { name: 'tabs', type: '{ label: string; icon?: React.ReactNode; meta?: External.Meta }[]', required: true, description: 'Tabs' },
+        { name: 'items', type: 'any[]', required: true, description: 'Generic rows' },
+        { name: 'extraRows', type: 'Array<any>', required: true, description: 'Generic rows 2' },
+      ],
+      code: 'function TabShell() { return <div />; }',
+    };
+
+    const spec = makeTsxSpec(
+      `
+        function DealsBoard({ tabs, labels, score, components }: DealsBoardProps) {
+          const tabLabels = tabs.map((x) => x.label.toUpperCase());
+          const upperLabels = labels.map((s) => s.toUpperCase());
+          const safeScore = score !== null ? score + 1 : 0;
+          const dealRows: EntityRow_Deals[] = [];
+          return (
+            <div data-score={safeScore} data-count={tabLabels.length + upperLabels.length}>
+              <components.TabShell
+                tabs={[{ label: 'a' }, { label: 'b', icon: <span>★</span> }]}
+                items={dealRows}
+                extraRows={dealRows}
+              />
+            </div>
+          );
+        }
+      `,
+      {
+        properties: [
+          { name: 'tabs', type: '{ label: string; icon?: React.ReactNode }[]', required: true, description: 'Root tabs' },
+          { name: 'labels', type: 'String[]', required: true, description: 'Capitalized String[]' },
+          { name: 'score', type: 'Number | null', required: true, description: 'Capitalized Number | null' },
+        ],
+        dependencies: [childDep],
+      },
+    );
+
+    const check = TypeCheckTsxComponentSpec(spec);
+    expect(check.diagnostics).toEqual([]);
+    expect(check.passed).toBe(true);
+  });
 });
