@@ -3,7 +3,7 @@
  * Pure Node.js stdlib.
  */
 
-import { tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const VALID_MODES = new Set(['weekly-edge', 'lts-cyber-fast-track']);
@@ -25,7 +25,13 @@ const VALID_LINE_RX = /^(next|main|lts\/\d+(?:\.\d+)?)$/;
 const VALID_PARTIAL_RX = /^(\d+)\/(\d+)$/;
 
 export function defaultReceiptDir() {
-    return join(tmpdir(), 'mj-release-receipts');
+    if (process.env.MJ_RELEASE_RECEIPT_DIR) {
+        return process.env.MJ_RELEASE_RECEIPT_DIR;
+    }
+    if (process.env.RUNNER_TEMP) {
+        return join(process.env.RUNNER_TEMP, 'mj-release-receipts');
+    }
+    return join(homedir(), '.cache', 'mj-release-receipts');
 }
 
 export function parseReleaseTrainArgs(argv) {

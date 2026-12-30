@@ -59,7 +59,7 @@ export function discoverWorkspacePackageManifests(repoRoot) {
 }
 
 export function encodePackageName(pkgName) {
-    return pkgName.replace('/', '%2f');
+    return encodeURIComponent(pkgName);
 }
 
 export function inspectTrustedPublisherExpiry(

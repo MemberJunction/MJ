@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseReleaseTrainArgs } from '../lib/args.mjs';
+import { defaultReceiptDir, parseReleaseTrainArgs } from '../lib/args.mjs';
 import {
     VISIBILITY_TIERS,
     evaluateSeedVisibilityGuard,
@@ -17,10 +17,12 @@ import {
 } from '../lib/visibility-policy.mjs';
 import { checkMixedChangesets } from '../lib/mixed-changeset-guard.mjs';
 import {
+    encodePackageName,
     inspectTrustedPublisherExpiry,
     validateNpmPackages,
 } from '../../../.github/scripts/validate-npm-packages.mjs';
 import {
+    canonicalizeNpmPackageName,
     evaluateFiveDimensionalState,
     parsePublishLog,
 } from '../lib/publish-reconcile.mjs';
@@ -1740,4 +1742,36 @@ test('Astra-R9 H5: consecutive recovery dispatch replaces token A with token B a
         assert.equal(res.reconciliation.rePublishPermitted, false);
         assert.equal(res.executionProbe.strictlyCorrelated, true);
     });
+});
+
+test('CodeQL security hardening: canonicalizeNpmPackageName, full encodePackageName, and private defaultReceiptDir', () => {
+    assert.equal(canonicalizeNpmPackageName('@memberjunction/core'), '@memberjunction/core');
+    assert.equal(canonicalizeNpmPackageName('mj-cli'), 'mj-cli');
+    for (const bad of [
+        '',
+        '@memberjunction/core/../../etc/passwd',
+        '@memberjunction/core?token=leak',
+        '@memberjunction/core#frag',
+        '../secret',
+        '@MemberJunction/Core',
+        'a'.repeat(215),
+    ]) {
+        assert.throws(() => canonicalizeNpmPackageName(bad), /npm package name/i);
+    }
+
+    assert.equal(encodePackageName('@memberjunction/core'), '%40memberjunction%2Fcore');
+    assert.equal(encodePackageName('a/b/c'), 'a%2Fb%2Fc');
+
+    const prevOverride = process.env.MJ_RELEASE_RECEIPT_DIR;
+    const prevRunner = process.env.RUNNER_TEMP;
+    try {
+        delete process.env.MJ_RELEASE_RECEIPT_DIR;
+        delete process.env.RUNNER_TEMP;
+        const dir = defaultReceiptDir();
+        assert.ok(!dir.startsWith(tmpdir()), `defaultReceiptDir must not reside in shared os.tmpdir(): ${dir}`);
+        assert.ok(dir.endsWith('mj-release-receipts'));
+    } finally {
+        if (prevOverride !== undefined) process.env.MJ_RELEASE_RECEIPT_DIR = prevOverride;
+        if (prevRunner !== undefined) process.env.RUNNER_TEMP = prevRunner;
+    }
 });

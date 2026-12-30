@@ -15,7 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, ftruncateSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -138,13 +138,25 @@ export async function runRehearseBackMerge({
             rehearsalMode = 'simulated-bump';
             git(repoRoot, ['worktree', 'add', '--detach', simWorktreeDir, sourceSha]);
             const serverPkgPath = join(simWorktreeDir, 'packages', 'MJServer', 'package.json');
-            if (existsSync(serverPkgPath)) {
-                const pkg = JSON.parse(readFileSync(serverPkgPath, 'utf8'));
+            let fd = null;
+            try {
+                fd = openSync(serverPkgPath, 'r+');
+                const pkg = JSON.parse(readFileSync(fd, 'utf8'));
                 pkg.version = targetVersion ?? `${pkg.version}-rehearsal`;
-                writeFileSync(serverPkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
+                const updated = `${JSON.stringify(pkg, null, 2)}\n`;
+                ftruncateSync(fd, 0);
+                writeSync(fd, updated, 0, 'utf8');
+                closeSync(fd);
+                fd = null;
                 git(simWorktreeDir, ['add', 'packages/MJServer/package.json']);
-            } else {
-                writeFileSync(join(simWorktreeDir, '.rehearsal-bump-marker'), `${targetVersion ?? 'dry-run'}\n`, 'utf8');
+            } catch (err) {
+                if (fd !== null) {
+                    try { closeSync(fd); } catch { /* ignore */ }
+                }
+                if (err?.code !== 'ENOENT') {
+                    throw err;
+                }
+                writeFileSync(join(simWorktreeDir, '.rehearsal-bump-marker'), `${targetVersion ?? 'dry-run'}\n`, { encoding: 'utf8', mode: 0o600 });
                 git(simWorktreeDir, ['add', '.rehearsal-bump-marker']);
             }
             git(simWorktreeDir, ['commit', '-m', `chore(rehearsal): simulated bump to ${targetVersion ?? 'next'}`]);
@@ -225,7 +237,7 @@ export async function runRehearseBackMerge({
             }
             const verdict = analyzeManifestConflict({ base, ours, theirs });
             if (verdict.resolvable) {
-                writeFileSync(join(worktreeDir, filePath), verdict.content, 'utf8');
+                writeFileSync(join(worktreeDir, filePath), verdict.content, { encoding: 'utf8', mode: 0o600 });
                 autoResolvedManifests.push({ path: filePath, releaseVersion: verdict.releaseVersion });
             } else {
                 unresolvableDetails.push({ path: filePath, reason: verdict.reason });
@@ -248,7 +260,7 @@ export async function runRehearseBackMerge({
                 readDiskFile,
             });
             if (verdict.resolvable) {
-                writeFileSync(join(worktreeDir, filePath), verdict.content, 'utf8');
+                writeFileSync(join(worktreeDir, filePath), verdict.content, { encoding: 'utf8', mode: 0o600 });
                 autoResolvedMetadata.push({ path: filePath, recordsMerged: verdict.recordsMerged });
             } else {
                 unresolvableDetails.push({ path: filePath, reason: verdict.reason });

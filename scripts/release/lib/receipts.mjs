@@ -46,10 +46,11 @@ export function computeCanonicalHash(obj, hashField = 'receiptHash') {
 
 export function writeJsonAtomic(filePath, data) {
     const dir = dirname(filePath);
-    mkdirSync(dir, { recursive: true });
-    const tmp = join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const nonce = crypto.randomBytes(8).toString('hex');
+    const tmp = join(dir, `.tmp-${process.pid}-${nonce}.json`);
     try {
-        writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+        writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
     } catch (err) {
         try { unlinkSync(tmp); } catch { /* ignore */ }

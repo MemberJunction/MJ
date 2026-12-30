@@ -365,10 +365,10 @@ export async function runReleaseNotesAndComms({
     let writtenPath = null;
     if (outputDir) {
         writtenPath = join(outputDir, `v${version.replace(/^v/, '')}.md`);
-        mkdirSync(dirname(writtenPath), { recursive: true });
-        writeFileSync(writtenPath, rendered.markdown, 'utf8');
-        writeFileSync(join(outputDir, 'release-chat-summary.md'), `${rendered.releaseChatSummary}\n`, 'utf8');
-        writeFileSync(join(outputDir, 'dev-group-summary.md'), `${rendered.devGroupSummary}\n`, 'utf8');
+        mkdirSync(dirname(writtenPath), { recursive: true, mode: 0o700 });
+        writeFileSync(writtenPath, rendered.markdown, { encoding: 'utf8', mode: 0o600 });
+        writeFileSync(join(outputDir, 'release-chat-summary.md'), `${rendered.releaseChatSummary}\n`, { encoding: 'utf8', mode: 0o600 });
+        writeFileSync(join(outputDir, 'dev-group-summary.md'), `${rendered.devGroupSummary}\n`, { encoding: 'utf8', mode: 0o600 });
     }
 
     return {

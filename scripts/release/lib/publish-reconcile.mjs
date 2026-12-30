@@ -42,6 +42,42 @@ const DEFAULT_REGISTRY_URL = 'https://registry.npmjs.org';
 const PROBE_CONCURRENCY = 20;
 const PROBE_TIMEOUT_MS = 10_000;
 const SEMVER_RX = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+const VALID_NPM_PACKAGE_NAME_RX = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const NPM_NAME_MAX_LEN = 214;
+const NPM_NAME_ALPHABET = '@/-._0123456789abcdefghijklmnopqrstuvwxyz';
+
+/**
+ * Strictly validate and reconstruct an npm package identifier from the static npm
+ * package-name alphabet before building any outbound registry URL (prevents path/query
+ * injection or arbitrary file-content egress via tampered checkpoints).
+ */
+export function canonicalizeNpmPackageName(rawName) {
+    if (typeof rawName !== 'string' || rawName.length === 0 || rawName.length > NPM_NAME_MAX_LEN) {
+        throw new Error(`Invalid npm package name in checkpoint: ${JSON.stringify(rawName)}`);
+    }
+    if (!VALID_NPM_PACKAGE_NAME_RX.test(rawName)) {
+        throw new Error(`Non-canonical npm package name in checkpoint: ${JSON.stringify(rawName)}`);
+    }
+    let clean = '';
+    for (let i = 0; i < rawName.length; i++) {
+        const idx = NPM_NAME_ALPHABET.indexOf(rawName[i]);
+        if (idx < 0) {
+            throw new Error(`Unexpected character in npm package name: ${JSON.stringify(rawName)}`);
+        }
+        clean += NPM_NAME_ALPHABET[idx];
+    }
+    return clean;
+}
+
+function buildRegistryPackageUrl(registryUrl, pkgName) {
+    const parsedBase = new URL(registryUrl);
+    if (parsedBase.protocol !== 'https:' && !(parsedBase.protocol === 'http:' && (parsedBase.hostname === '127.0.0.1' || parsedBase.hostname === 'localhost'))) {
+        throw new Error(`Refusing insecure registry URL: ${registryUrl}`);
+    }
+    const canonicalName = canonicalizeNpmPackageName(pkgName);
+    const basePath = parsedBase.pathname.endsWith('/') ? parsedBase.pathname : `${parsedBase.pathname}/`;
+    return new URL(encodeURIComponent(canonicalName), `${parsedBase.origin}${basePath}`).toString();
+}
 
 function compareSemverLoose(a, b) {
     const ma = SEMVER_RX.exec(String(a ?? ''));
@@ -166,8 +202,7 @@ export async function probeRegistryQuorum(
         const lanes = Array.from({ length: Math.max(1, Math.min(concurrency, packages.length)) }, async () => {
             while (cursor < packages.length) {
                 const pkg = packages[cursor++];
-                const encoded = pkg.name.replace('/', '%2f');
-                const url = `${registryUrl.replace(/\/$/, '')}/${encoded}`;
+                const url = buildRegistryPackageUrl(registryUrl, pkg.name);
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
                 try {
