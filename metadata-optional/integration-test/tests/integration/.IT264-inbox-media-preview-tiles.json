@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT263 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
+    "Name": "IT264 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
     "Description": "Verifies authenticated raster image thumbnail proxy with magic-byte safety (rejecting SVG and spoofed SVG-as-PNG), authenticated video/audio full content proxy with MIME inference, and cross-user RLS + per-user thumbnail cache isolation across SQL Server and PostgreSQL.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

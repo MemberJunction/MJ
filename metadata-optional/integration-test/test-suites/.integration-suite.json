@@ -3377,7 +3377,18 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
+            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox User Calendars Capability Gating and Meeting Prep Dossier",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D9E41F82-3B7A-4C61-A5E8-2F9B7C1D4E60"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT264 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
             "Sequence": 49,
             "Status": "Active"
           },

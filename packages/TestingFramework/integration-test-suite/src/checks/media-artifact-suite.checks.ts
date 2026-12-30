@@ -6,6 +6,18 @@ import { BaseArtifactToolLibrary, type ArtifactToolArgs } from '@memberjunction/
 import {
     ComputeMediaMasterTimeline,
     CreateAudioMediaProjectSpec,
+    BuildMediaBeatStripItems,
+    BuildTranscriptCuesFromMediaSpec,
+    BuildTTSCatalogModelsFromRawRecords,
+    ClampTTSSettingsForCapabilities,
+    ComputeContainedImageRect,
+    CreateStarterMediaProjectSpec,
+    FormatTTSSelectionSummary,
+    ParseWaveformPeaksJson,
+    ParseWebVtt,
+    ResolveEffectiveTTSSettings,
+    ResolveMediaStudioRenderAction,
+    ResolveMediaStudioStatus,
     CreateImageMediaProjectSpec,
     CreateVideoMediaProjectSpec,
     GenerateOrderKeySequence,
@@ -631,12 +643,88 @@ async function checkPublishMediaRenditionResolver(): Promise<void> {
     }
 }
 
+async function checkCatalogTTSAndMediaStudioL0Contracts(): Promise<void> {
+    const models = BuildTTSCatalogModelsFromRawRecords([
+        {
+            ID: 'F2B9433E-F36B-1410-8DA0-00021F8B792E',
+            Name: 'OpenAI TTS',
+            Description: 'Broadcast TTS',
+            APIName: 'gpt-4o-mini-tts',
+            AIModelType: 'TTS',
+            IsActive: true,
+            PowerRank: 85,
+            ActiveInferenceVendors: [
+                {
+                    VendorID: 'v-openai',
+                    VendorName: 'OpenAI',
+                    DriverClass: 'OpenAIAudioGenerator',
+                    APIName: 'gpt-4o-mini-tts',
+                    Priority: 10,
+                    IsConfigured: true,
+                },
+            ],
+        },
+    ]);
+    AssertEqual(models.length, 1, 'MAS6: expected 1 active TTS catalog model');
+    Assert(models[0].Voices.length > 0, 'MAS6: OpenAI TTS model must hydrate curated voices');
+
+    const resolved = ResolveEffectiveTTSSettings(
+        { InheritFromBrandKit: true, Speed: 9.0 },
+        {
+            TTSModelID: models[0].ModelID,
+            TTSModelName: 'OpenAI TTS',
+            TTSVendorName: 'OpenAI',
+            VoiceID: 'coral',
+            VoiceName: 'Coral',
+            Speed: 1.15,
+        },
+        models,
+    );
+    AssertEqual(resolved.Effective.VoiceID, 'coral', 'MAS6: Brand Kit inheritance must supply default voice');
+    const clamped = ClampTTSSettingsForCapabilities({ Speed: 9.5 }, models[0].Capabilities);
+    Assert(
+        (clamped.Speed ?? 0) <= models[0].Capabilities.SpeedMax,
+        'MAS6: ClampTTSSettingsForCapabilities must enforce model SpeedMax',
+    );
+    Assert(
+        FormatTTSSelectionSummary(resolved).includes('OpenAI TTS'),
+        'MAS6: FormatTTSSelectionSummary must include resolved model name',
+    );
+
+    const starter = CreateStarterMediaProjectSpec('video', 'ICF Q4 Export Briefing', {
+        Prompt: 'Summarize ICF Q4 Alpine Reserve exports',
+        Audience: 'ICF Board',
+        VideoDurationSeconds: 45,
+        NarrationSettings: resolved.Effective,
+    });
+    AssertEqual(starter.MediaKind, 'video', 'MAS6: starter spec kind');
+    AssertEqual(ResolveMediaStudioStatus(starter, false).Label, 'Draft', 'MAS6: unrendered production must never claim Rendered');
+    AssertEqual(ResolveMediaStudioStatus(starter, true).Label, 'Rendered', 'MAS6: rendered production must report Rendered');
+    AssertEqual(ResolveMediaStudioRenderAction('video', false).Label, 'Render Video', 'MAS6: unrendered video CTA label');
+    AssertEqual(BuildMediaBeatStripItems(starter).length, 1, 'MAS6: starter video must include initial beat');
+
+    const cues = ParseWebVtt('WEBVTT\n\n00:00:00.000 --> 00:00:04.000\n<v Claire Dubois>ICF Q4 rose 18.4%.</v>\n');
+    AssertEqual(cues.length, 1, 'MAS6: ParseWebVtt must parse voice-tagged cue');
+    AssertEqual(cues[0].SpeakerLabel, 'Claire Dubois', 'MAS6: ParseWebVtt must extract speaker label');
+    const peaks = ParseWaveformPeaksJson('{"peaks":[0.2, 0.8, 0.4]}');
+    Assert(peaks !== null && peaks.length === 3 && peaks[1] === 1, 'MAS6: ParseWaveformPeaksJson must normalize peaks');
+    const rect = ComputeContainedImageRect(400, 200, 1000, 1000);
+    Assert(rect !== null && rect.Left === 100 && rect.Width === 200, 'MAS6: ComputeContainedImageRect must handle pillarbox');
+    const audioStarter = CreateStarterMediaProjectSpec('audio', 'ICF Audio Cut');
+    if (audioStarter.MediaKind === 'audio') {
+        audioStarter.Audio.NarrationLinesById['l1'] = 'Opening ICF summary.';
+        audioStarter.Audio.LineMetaById['l1'] = { LineID: 'l1', BeatID: 'beat-intro', OrderKey: 'a0' };
+    }
+    AssertEqual(BuildTranscriptCuesFromMediaSpec(audioStarter).length, 1, 'MAS6: BuildTranscriptCuesFromMediaSpec must project audio cues');
+}
+
 export const MediaArtifactSuiteChecks: NamedCheck[] = [
     { Id: 'media-artifact-suite.MAS1', Name: 'MediaToolLibrary edits, anchor ordering, and passive-read safety across Image/Video/Audio', Fn: checkMediaToolLibrary },
     { Id: 'media-artifact-suite.MAS2', Name: 'MediaProjectSpec Yjs CRDT round-trip, 900s audio cap, anchors, and Brand Kit 0/1/N/pinned policy', Fn: checkCrdtAnchorsAndBrandKit },
     { Id: 'media-artifact-suite.MAS3', Name: 'VideoGenerationSpec 1.0 lossless compat, CompileScene fast-path, and narration stem cache digest', Fn: checkVideoCompatSceneTemplatesAndStemCache },
     { Id: 'media-artifact-suite.MAS4', Name: 'ArtifactSynthesisEngine Media targets and RestrictedRenditionPolicy fail-closed check', Fn: checkSynthesisAndRestrictedRenditionGuard },
     { Id: 'media-artifact-suite.MAS5', Name: 'ArtifactFileResolver.PublishMediaRendition auth-negative and happy-path checks', Fn: checkPublishMediaRenditionResolver },
+    { Id: 'media-artifact-suite.MAS6', Name: 'Catalog TTS resolution/clamping and Media Studio L0 playback, timeline & status invariants', Fn: checkCatalogTTSAndMediaStudioL0Contracts },
 ];
 
 for (const check of MediaArtifactSuiteChecks) {

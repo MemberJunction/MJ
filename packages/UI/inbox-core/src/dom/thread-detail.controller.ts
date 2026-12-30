@@ -166,6 +166,7 @@ import {
   BuildMessageReactionsBar,
 } from './reaction-bar.js';
 import { BuildMeetingInviteCard } from './meeting-invite-card.js';
+import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '../types/calendar-models.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -266,6 +267,14 @@ export interface InboxThreadDetailControllerOptions {
   OnRespondToMeetingInvite?: (
     request: InboxRespondToMeetingInviteRequest,
   ) => Promise<InboxRespondToMeetingInviteResult>;
+  /** Live cross-calendar conflict check for an incoming meeting invite card. */
+  OnCheckInviteConflicts?: (
+    messageID: string,
+  ) => Promise<{ Result?: CalendarConflictCheckResult; CheckedSourceCount: number } | null>;
+  /** Triggered when the user clicks "Propose New Time" on a conflicting meeting invite card. */
+  OnProposeNewTime?: (message: InboxMessageModel, slots: CalendarSuggestedTimeSlot[]) => void;
+  /** Monotonically incremented when calendar data changes so cached invite conflicts re-check cleanly. */
+  CalendarDataVersion?: number;
   /** Lazily resolve a cached external user profile avatar URL for `(accountID, userIdentifier)`. */
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   /** Optional callback confirming a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
@@ -473,6 +482,12 @@ export class MJInboxThreadDetailController {
   private readonly meetingRsvpAnnouncementByMsgId = new Map<string, string>();
   /** Message IDs whose collapsible attendee list `<details>` is currently expanded. */
   private readonly expandedMeetingAttendeesMsgIds = new Set<string>();
+  private readonly inviteConflictByMsgId = new Map<
+    string,
+    { Result: CalendarConflictCheckResult; CheckedSourceCount: number }
+  >();
+  private readonly inFlightInviteConflictChecks = new Set<string>();
+  private isDetailDestroyed = false;
   private lastRenderedThreadId: string | null = null;
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
@@ -725,6 +740,7 @@ export class MJInboxThreadDetailController {
       [...this.pendingMeetingRsvpByMsgId.entries()],
       [...this.meetingRsvpErrorByMsgId.entries()],
       [...this.expandedMeetingAttendeesMsgIds.values()].sort(),
+      this.inviteConflictByMsgId.size,
       this.loadingMessageOffersId ?? '',
       this.messageOffersByMsgId.size,
       isDarkTheme,
@@ -1156,6 +1172,7 @@ export class MJInboxThreadDetailController {
   }
 
   public Destroy(): void {
+    this.isDetailDestroyed = true;
     this.isDestroyed = true;
     this.feedbackOverlay.clear();
     this.records.Destroy();
@@ -4209,6 +4226,31 @@ export class MJInboxThreadDetailController {
     invite: InboxMeetingInviteModel,
   ): HTMLElement {
     const msgKey = message.ID.toLowerCase();
+    const calVer = this.options.CalendarDataVersion ?? 0;
+    const conflictCacheKey = `${msgKey}|${calVer}|${invite.StartISO ?? ''}|${invite.EndISO ?? ''}`;
+    const activeThreadIdAtStart = this.options.Thread?.ID ?? null;
+    const cachedConflict = this.inviteConflictByMsgId.get(conflictCacheKey);
+    if (
+      !cachedConflict &&
+      this.options.OnCheckInviteConflicts &&
+      !this.inFlightInviteConflictChecks.has(conflictCacheKey) &&
+      invite.MeetingMessageType !== 'Cancellation'
+    ) {
+      this.inFlightInviteConflictChecks.add(conflictCacheKey);
+      void Promise.resolve(this.options.OnCheckInviteConflicts(message.ID))
+        .catch(() => null)
+        .then((res) => {
+          this.inFlightInviteConflictChecks.delete(conflictCacheKey);
+          if (this.isDetailDestroyed || !res?.Result) return;
+          this.inviteConflictByMsgId.set(conflictCacheKey, {
+            Result: res.Result,
+            CheckedSourceCount: res.CheckedSourceCount,
+          });
+          if (activeThreadIdAtStart && InboxIdsEqual(this.options.Thread?.ID, activeThreadIdAtStart)) {
+            this.Render();
+          }
+        });
+    }
     return BuildMeetingInviteCard({
       Document: doc,
       Listeners: this.listeners,
@@ -4218,6 +4260,11 @@ export class MJInboxThreadDetailController {
       PendingRsvpAction: this.pendingMeetingRsvpByMsgId.get(msgKey) ?? null,
       InlineErrorMessage: this.meetingRsvpErrorByMsgId.get(msgKey) ?? null,
       StatusAnnouncement: this.meetingRsvpAnnouncementByMsgId.get(msgKey) ?? null,
+      ConflictCheck: cachedConflict?.Result ?? null,
+      CheckedSourceCount: cachedConflict?.CheckedSourceCount ?? 0,
+      OnProposeNewTime: this.options.OnProposeNewTime
+        ? (slots) => this.options.OnProposeNewTime?.(message, slots)
+        : undefined,
       OnRespond: this.options.OnRespondToMeetingInvite
         ? (msg, action) => {
             void this.handleMeetingRsvp(msg, action);
