@@ -1,5 +1,33 @@
 # @memberjunction/ai-blackforestlabs
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [e778978]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [f185101]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [4af179c]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

@@ -147,7 +147,14 @@ export class HeadlessPageRenderer extends BasePageRenderer {
             if (/^https?:/i.test(finalUrl)) {
                 await this.AssertAllowed(finalUrl);
             }
-            return { Html: await page.content(), FinalURL: finalUrl, Status: response?.status() ?? 0 };
+            const html = await page.content();
+            const screenshot = await this.captureScreenshotIfRequested(page, request, deadline);
+            return {
+                Html: html,
+                FinalURL: finalUrl,
+                Status: response?.status() ?? 0,
+                ...(screenshot ? { Screenshot: screenshot, ScreenshotMimeType: 'image/png' } : {}),
+            };
         } finally {
             request.Signal.removeEventListener('abort', abort);
             await context?.close().catch(() => undefined);
@@ -214,6 +221,37 @@ export class HeadlessPageRenderer extends BasePageRenderer {
         }
         if (options?.ScrollToBottom) {
             await ScrollToBottom(page, deadline, request.Signal);
+        }
+    }
+
+    /**
+     * Captures a PNG screenshot within the render's remaining deadline when requested via `Options.CaptureScreenshot`.
+     * Screenshot failure is non-fatal (returns undefined so the rendered HTML is preserved), except when the render's
+     * cancellation signal aborted.
+     */
+    private async captureScreenshotIfRequested(page: Page, request: PageRenderRequest, deadline: number): Promise<Uint8Array | undefined> {
+        if (!request.Options?.CaptureScreenshot) {
+            return undefined;
+        }
+        if (request.Signal.aborted) {
+            throw new Error('Render aborted before capturing screenshot');
+        }
+        try {
+            const buffer = await page.screenshot({
+                type: 'png',
+                fullPage: request.Options.ScreenshotFullPage === true,
+                timeout: Math.max(1, deadline - Date.now()),
+            });
+            if (request.Signal.aborted) {
+                throw new Error('Render aborted while capturing screenshot');
+            }
+            return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        } catch (error) {
+            if (request.Signal.aborted) {
+                throw error;
+            }
+            LogError(`HeadlessPageRenderer: screenshot capture failed for '${request.URL}': ${error instanceof Error ? error.message : String(error)}`);
+            return undefined;
         }
     }
 

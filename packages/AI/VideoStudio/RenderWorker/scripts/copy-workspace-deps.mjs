@@ -15,6 +15,7 @@ const workspacePackages = [
   ['@memberjunction/markdown-core', path.join(buildRoot, 'packages/MarkdownCore')],
   ['@memberjunction/ui-primitives-core', path.join(buildRoot, 'packages/UI/primitives-core')],
   ['@memberjunction/diagram-core', path.join(buildRoot, 'packages/UI/diagram-core')],
+  ['@memberjunction/workflow-studio-core', path.join(buildRoot, 'packages/UI/workflow-studio-core')],
   ['@memberjunction/artifacts-core', path.join(buildRoot, 'packages/UI/artifacts-core')],
   ['@memberjunction/video-studio-core', path.join(buildRoot, 'packages/AI/VideoStudio/Core')],
 ];

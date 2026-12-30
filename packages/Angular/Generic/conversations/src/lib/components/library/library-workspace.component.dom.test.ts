@@ -1469,13 +1469,21 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
       `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
     );
 
-    // R5-M2: Changing Provider.CurrentUser in-place while a poster mint is in flight MUST reject the old principal's URL!
+    // R5-M2 / H3: Changing Provider.CurrentUser in-place while a poster mint is in flight MUST reject the old principal's URL
+    // and synchronously purge the previous principal's workspace before reloading for the new principal!
     const posterA3 = 'aaaaaaaa-5555-4555-8555-555555555555';
     Object.defineProperty(provider, 'CurrentUser', {
       value: new UserInfo(undefined, { ID: 'principal-1', Name: 'P1', Email: 'p1@example.com' }),
       configurable: true,
       writable: true,
     });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    // Synchronously cleared on principal transition before principal-1 reloads
+    expect(comp.AllItems).toHaveLength(0);
+    await flushAsync();
+    fixture.detectChanges();
+
     comp.OnViewerVersionSaved({
       ArtifactID: artA,
       VersionID: 'ver-a-3',
@@ -1502,6 +1510,13 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
     // Round 6 M2: Previously rendered Card B MUST also lose User 1's PosterUrl when principal changes!
     expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+
+    // Drain unresolved mock promises from principal-1/principal-2 reloads so the 6-slot semaphore has capacity.
+    for (const staleResolve of resolvers.values()) {
+      staleResolve({ CreateMediaAccessToken: { Success: false, ErrorMessage: 'stale' } });
+    }
+    resolvers.clear();
+    await flushAsync();
 
     // Round 7 M3: Near-expiry cached poster (10s away) triggers replacement mint; if denied, cache is evicted
     // and previous URL is NOT reapplied!
@@ -1540,7 +1555,8 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     fixture.detectChanges();
     expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
 
-    // Round 7 M2: Once settled with a poster, changing Provider.CurrentUser in-place + CD clears settled PosterUrl!
+    // Round 7 M2 / H3: Once settled with a poster, changing Provider.CurrentUser in-place + CD
+    // synchronously purges the previous principal's workspace and settled posters, then reloads for principal-3!
     const posterSettled = 'aaaaaaaa-7777-4777-8777-777777777777';
     comp.OnViewerVersionSaved({
       ArtifactID: artB,
@@ -1577,19 +1593,20 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     });
     fixture.changeDetectorRef.markForCheck();
     fixture.detectChanges();
-    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
-    const cardB = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`);
-    expect(cardB?.querySelector('img.card-thumb-img')).toBeNull();
+    // Synchronously purged on scope switch — previous principal's items and posters are completely gone!
+    expect(comp.AllItems).toHaveLength(0);
+    expect(fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`)).toBeNull();
 
-    // Round 8 M4: When a stale response settles after an in-place principal switch (before ngDoCheck),
-    // replacement resolution for the new principal MUST still run and populate the new principal's poster!
+    // Round 8 M4 / H3: After scope switch reload completes, principal-3's own server-returned poster
+    // is minted cleanly (never reusing principal-2's in-memory posterSettled)!
     await flushAsync();
-    const resolverForP3 = resolvers.get(posterSettled);
+    const resolverForP3 = resolvers.get(posterB);
     expect(resolverForP3).toBeDefined();
+    expect(resolvers.get(posterSettled)).toBeUndefined();
     resolverForP3!({
       CreateMediaAccessToken: {
         Success: true,
-        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=for-p3`,
+        Url: `http://localhost:4000/media/${posterB}/poster.png?token=for-p3`,
         MimeType: 'image/png',
         ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       },
@@ -1877,6 +1894,57 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
         queryParams: { production: 'art-vid-new', produce: '1' },
       },
     });
+
+    fixture.destroy();
+  });
+
+  it('renders the decluttered 7-tile Start Creating strip without Data Query and with a single Media Production tile that opens the media tab', async () => {
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.CurrentUser = TEST_USER;
+    comp.AllItems = [];
+    comp.IsLoading = false;
+    comp.SearchQuery = '';
+    comp.CategoryFilter = 'all';
+    comp.OwnershipFilter = 'all';
+    fixture.detectChanges();
+
+    const rootEl = fixture.nativeElement as HTMLElement;
+    const starterCards = Array.from(rootEl.querySelectorAll<HTMLButtonElement>('.starter-strip .starter-card'));
+    const testIds = starterCards.map((card) => card.getAttribute('data-testid'));
+
+    expect(testIds).toEqual([
+      'hub-starter-document',
+      'hub-starter-spreadsheet',
+      'hub-starter-presentation',
+      'hub-starter-diagram',
+      'hub-starter-media-production',
+      'hub-starter-upload',
+      'hub-starter-synthesize',
+    ]);
+    expect(rootEl.querySelector('[data-testid="hub-starter-query"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-image-production"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-video-production"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-audio-production"]')).toBeNull();
+
+    const mediaCard = rootEl.querySelector<HTMLButtonElement>('[data-testid="hub-starter-media-production"]');
+    expect(mediaCard).not.toBeNull();
+    expect(mediaCard!.textContent).toContain('Media Production');
+    expect(mediaCard!.textContent).toContain('Video, audio & image productions with Brand Kits');
+
+    mediaCard!.click();
+    fixture.detectChanges();
+
+    expect(comp.IsCreateDialogOpen).toBe(true);
+    expect(comp.CreateDialogTab).toBe('media');
+    expect(comp.CreateDialogStarter).toBe('video_production');
+
+    // Programmatic OpenCreateBlankDialog with a media starter kind also routes to the Media tab
+    comp.IsCreateDialogOpen = false;
+    comp.OpenCreateBlankDialog('audio_production');
+    expect(comp.IsCreateDialogOpen).toBe(true);
+    expect(comp.CreateDialogTab).toBe('media');
+    expect(comp.CreateDialogStarter).toBe('audio_production');
 
     fixture.destroy();
   });

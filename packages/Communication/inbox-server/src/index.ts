@@ -14,6 +14,7 @@ export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
 export * from './registries/snooze-mirror-helpers.js';
+export * from './registries/collaboration-scope-guard.js';
 export * from './registries/base-channel-provider.js';
 export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';

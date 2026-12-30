@@ -464,6 +464,11 @@ export type ArtifactPermissionRequestMemoProvider = (
     provider: IMetadataProvider
 ) => Map<string, ResolvedArtifactPermissions> | undefined;
 
+interface RequestCollectionMemoBucket {
+    ancestryByUserAndCol: Map<string, ResolvedCollectionPermissions>;
+    readableColIdsByUserAndMode: Map<string, Set<string>>;
+}
+
 export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEngine> {
     private readonly _delegatesByEntityKey = new Map<string, IArtifactPermissionDelegate>();
     private readonly _changeListeners = new Set<ArtifactPermissionChangeListener>();
@@ -471,6 +476,18 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
     private _inFlightPermissionMemo = new WeakMap<
         IMetadataProvider,
         Map<string, Promise<ResolvedArtifactPermissions>>
+    >();
+    private _collectionRequestMemos = new WeakMap<
+        Map<string, ResolvedArtifactPermissions>,
+        RequestCollectionMemoBucket
+    >();
+    private _inFlightCollectionAncestry = new WeakMap<
+        IMetadataProvider,
+        Map<string, Promise<ResolvedCollectionPermissions>>
+    >();
+    private _inFlightReadableColIds = new WeakMap<
+        IMetadataProvider,
+        Map<string, Promise<Set<string> | null>>
     >();
     private readonly _activeRequestMemoClearHooks = new Set<() => void>();
     private _permissionMemoGeneration = 0;
@@ -486,10 +503,29 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
     ): void {
         this._permissionMemoGeneration++;
         this._requestMemoProvider = provider;
+        this._collectionRequestMemos = new WeakMap();
+        this._inFlightCollectionAncestry = new WeakMap();
+        this._inFlightReadableColIds = new WeakMap();
         this._activeRequestMemoClearHooks.clear();
         if (clearActiveMemo) {
             this._activeRequestMemoClearHooks.add(clearActiveMemo);
         }
+    }
+
+    private getCollectionRequestMemoBucket(provider: IMetadataProvider): RequestCollectionMemoBucket | undefined {
+        const artifactMemo = this._requestMemoProvider?.(provider);
+        if (!artifactMemo) {
+            return undefined;
+        }
+        let bucket = this._collectionRequestMemos.get(artifactMemo);
+        if (!bucket) {
+            bucket = {
+                ancestryByUserAndCol: new Map<string, ResolvedCollectionPermissions>(),
+                readableColIdsByUserAndMode: new Map<string, Set<string>>(),
+            };
+            this._collectionRequestMemos.set(artifactMemo, bucket);
+        }
+        return bucket;
     }
 
     protected constructor() {
@@ -605,16 +641,17 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
     }
 
     /**
-     * Broadcasts a permission change event to all registered listeners (such as `ArtifactCollaborationServer`).
+     * Synchronously invalidates all in-process and request-scoped permission memos and in-flight
+     * coalescing tables so subsequent permission checks within the same request never observe stale grants.
+     * Call this unconditionally after any permission, ownership, parentage, or share mutation.
      */
-    public async NotifyPermissionsChanged(event: {
-        ArtifactID: string;
-        TargetUserID?: string;
-        ChangedByUserID?: string;
-    }): Promise<void> {
+    public InvalidatePermissionMemos(): void {
         // Increment generation and clear active memos synchronously so in-flight resolutions do not repopulate cleared caches.
         this._permissionMemoGeneration++;
         this._inFlightPermissionMemo = new WeakMap();
+        this._collectionRequestMemos = new WeakMap();
+        this._inFlightCollectionAncestry = new WeakMap();
+        this._inFlightReadableColIds = new WeakMap();
         for (const clearHook of this._activeRequestMemoClearHooks) {
             try {
                 clearHook();
@@ -622,6 +659,17 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 // Ignore clear hook failures
             }
         }
+    }
+
+    /**
+     * Broadcasts a permission change event to all registered listeners (such as `ArtifactCollaborationServer`).
+     */
+    public async NotifyPermissionsChanged(event: {
+        ArtifactID: string;
+        TargetUserID?: string;
+        ChangedByUserID?: string;
+    }): Promise<void> {
+        this.InvalidatePermissionMemos();
         for (const listener of this._changeListeners) {
             try {
                 await listener(event);
@@ -948,6 +996,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                             resolvedByNorm.get(item.normId) ??
                             this.buildDenied(item.id, `Artifact '${item.id}' was not found.`),
                     );
+                    // Prevent unhandledRejection when batchPromise rejects and no concurrent caller awaits itemPromise.
+                    itemPromise.catch(() => undefined);
                     targetInFlight.set(scopedKey, itemPromise);
                     registeredInFlight.push({ key: scopedKey, promise: itemPromise });
                 }
@@ -1629,7 +1679,7 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
     }
 
     private canonicalizeCompositeKey(entityInfo: EntityInfo, key: CompositeKey): string | null {
-        const parts: string[] = [];
+        const parts: Array<[string, string]> = [];
         for (const pk of entityInfo.PrimaryKeys) {
             const pair = key.KeyValuePairs.find(
                 (kvp) => (kvp.FieldName ?? '').trim().toLowerCase() === pk.Name.trim().toLowerCase()
@@ -1641,10 +1691,15 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             if (!rawStr) {
                 return null;
             }
-            const normVal = IsValidUUID(rawStr) ? NormalizeUUID(rawStr) : rawStr.toLowerCase();
-            parts.push(`${pk.Name.trim().toLowerCase()}=${normVal}`);
+            const normVal =
+                typeof pk.FormatCanonicalValue === 'function'
+                    ? pk.FormatCanonicalValue(rawStr)
+                    : pk.IsUniqueIdentifier
+                        ? NormalizeUUID(rawStr)
+                        : rawStr;
+            parts.push([pk.Name.trim().toLowerCase(), normVal]);
         }
-        return parts.join('|');
+        return JSON.stringify(parts);
     }
 
     private buildFallbackRecordQueries(
@@ -2976,84 +3031,346 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         user: UserInfo | null | undefined
     ): Promise<ResolvedCollectionPermissions> {
         const targetId = (collectionId ?? '').trim();
-        if (!provider || !targetId || !user?.ID) {
-            return this.buildDeniedCollection(targetId, 'Missing provider, collectionId, or user context.');
-        }
-        if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
-            return this.buildDeniedCollection(targetId, 'Scope-limited or anonymous magic-link principals cannot access governed collection permissions.');
-        }
-        if (!IsValidUUID(targetId) || !IsValidUUID(user.ID)) {
-            return this.buildDeniedCollection(targetId, 'Collection ID and user ID must be valid UUIDs.');
+        const batch = await this.ResolveCollectionAncestryPermissionsBatch(provider, [targetId], user);
+        return (
+            batch.get(targetId) ??
+            this.buildDeniedCollection(targetId, 'Collection permission resolution failed.')
+        );
+    }
+
+    /**
+     * Resolves effective collection permissions for many collections in a single batched ancestry
+     * traversal (one query per depth level across all targets + one batched `MJ: Collection Permissions`
+     * lookup), with strictly user-keyed request-scoped memoization and in-flight coalescing.
+     */
+    public async ResolveCollectionAncestryPermissionsBatch(
+        provider: IMetadataProvider | null | undefined,
+        collectionIds: ReadonlyArray<string>,
+        user: UserInfo | null | undefined
+    ): Promise<Map<string, ResolvedCollectionPermissions>> {
+        const results = new Map<string, ResolvedCollectionPermissions>();
+        if (!collectionIds || collectionIds.length === 0) {
+            return results;
         }
 
+        const fillAllDenied = (reason: string): Map<string, ResolvedCollectionPermissions> => {
+            for (const rawId of collectionIds) {
+                results.set(rawId, this.buildDeniedCollection((rawId ?? '').trim(), reason));
+            }
+            return results;
+        };
+
+        if (!provider || !user?.ID) {
+            return fillAllDenied('Missing provider, collectionId, or user context.');
+        }
+        if (user.IsActive === false) {
+            return fillAllDenied('Inactive user principals cannot access governed collection permissions.');
+        }
+        if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
+            return fillAllDenied(
+                'Scope-limited or anonymous magic-link principals cannot access governed collection permissions.'
+            );
+        }
+        if (!IsValidUUID(user.ID)) {
+            return fillAllDenied('Collection ID and user ID must be valid UUIDs.');
+        }
+
+        const memoGeneration = this._permissionMemoGeneration;
+        const userCacheKey = UserScopedCacheKey(user.ID, 'col-ancestry-perm');
+        const requestBucket = this.getCollectionRequestMemoBucket(provider);
+        const providerInFlight = this._inFlightCollectionAncestry.get(provider);
+
+        const inFlightHits: Array<{ rawId: string; promise: Promise<ResolvedCollectionPermissions> }> = [];
+        const toFetchByNorm = new Map<string, { normId: string; id: string; rawKeys: string[] }>();
+
+        for (const rawId of collectionIds) {
+            const trimmed = (rawId ?? '').trim();
+            if (!trimmed) {
+                results.set(rawId, this.buildDeniedCollection(trimmed, 'Missing provider, collectionId, or user context.'));
+                continue;
+            }
+            if (!IsValidUUID(trimmed)) {
+                results.set(rawId, this.buildDeniedCollection(trimmed, 'Collection ID and user ID must be valid UUIDs.'));
+                continue;
+            }
+            const normId = NormalizeUUID(trimmed);
+            const scopedKey = `${userCacheKey}::${normId}`;
+            const cached = requestBucket?.ancestryByUserAndCol.get(scopedKey);
+            if (cached) {
+                results.set(rawId, { ...cached, CollectionID: trimmed });
+                continue;
+            }
+            const pending = providerInFlight?.get(scopedKey);
+            if (pending) {
+                inFlightHits.push({ rawId, promise: pending });
+                continue;
+            }
+            let entry = toFetchByNorm.get(normId);
+            if (!entry) {
+                entry = { normId, id: trimmed, rawKeys: [] };
+                toFetchByNorm.set(normId, entry);
+            }
+            entry.rawKeys.push(rawId);
+        }
+
+        const toFetch = Array.from(toFetchByNorm.values());
+        if (toFetch.length > 0) {
+            let targetInFlight = providerInFlight;
+            if (!targetInFlight) {
+                targetInFlight = new Map();
+                this._inFlightCollectionAncestry.set(provider, targetInFlight);
+            }
+
+            const batchPromise = this.resolveCollectionAncestryBatchInternal(provider, toFetch, user);
+            const registered: Array<{ key: string; promise: Promise<ResolvedCollectionPermissions> }> = [];
+            for (const item of toFetch) {
+                const scopedKey = `${userCacheKey}::${item.normId}`;
+                const itemPromise = batchPromise.then(
+                    (resolvedByNorm) =>
+                        resolvedByNorm.get(item.normId) ??
+                        this.buildDeniedCollection(item.id, `Collection '${item.id}' was not found.`)
+                );
+                // Prevent unhandledRejection when batchPromise rejects and no concurrent caller awaits itemPromise.
+                itemPromise.catch(() => undefined);
+                targetInFlight.set(scopedKey, itemPromise);
+                registered.push({ key: scopedKey, promise: itemPromise });
+            }
+
+            let resolvedByNorm: Map<string, ResolvedCollectionPermissions>;
+            try {
+                resolvedByNorm = await batchPromise;
+            } finally {
+                for (const reg of registered) {
+                    if (targetInFlight.get(reg.key) === reg.promise) {
+                        targetInFlight.delete(reg.key);
+                    }
+                }
+            }
+
+            for (const item of toFetch) {
+                const resolved =
+                    resolvedByNorm.get(item.normId) ??
+                    this.buildDeniedCollection(item.id, `Collection '${item.id}' was not found.`);
+                if (requestBucket && memoGeneration === this._permissionMemoGeneration) {
+                    requestBucket.ancestryByUserAndCol.set(`${userCacheKey}::${item.normId}`, { ...resolved });
+                }
+                for (const rawKey of item.rawKeys) {
+                    results.set(rawKey, { ...resolved, CollectionID: (rawKey ?? '').trim() || resolved.CollectionID });
+                }
+            }
+        }
+
+        if (inFlightHits.length > 0) {
+            const settled = await Promise.all(inFlightHits.map((h) => h.promise));
+            for (let i = 0; i < inFlightHits.length; i++) {
+                const rawKey = inFlightHits[i].rawId;
+                results.set(rawKey, { ...settled[i], CollectionID: (rawKey ?? '').trim() || settled[i].CollectionID });
+            }
+        }
+
+        return results;
+    }
+
+    private async resolveCollectionAncestryBatchInternal(
+        provider: IMetadataProvider,
+        targets: ReadonlyArray<{ normId: string; id: string }>,
+        user: UserInfo
+    ): Promise<Map<string, ResolvedCollectionPermissions>> {
+        const resolved = new Map<string, ResolvedCollectionPermissions>();
         try {
-            const queryActor = await this.resolvePermissionQueryActor(provider, user, `collection '${targetId}'`);
+            const queryActor = await this.resolvePermissionQueryActor(
+                provider,
+                user,
+                `collection batch (${targets.length})`
+            );
             if (!queryActor) {
-                return this.buildDeniedCollection(targetId, 'System user is unavailable for collection permission resolution.');
+                for (const t of targets) {
+                    resolved.set(
+                        t.normId,
+                        this.buildDeniedCollection(t.id, 'System user is unavailable for collection permission resolution.')
+                    );
+                }
+                return resolved;
             }
 
             const rv = RunView.FromMetadataProvider(provider);
-            const visited = new Set<string>();
-            const chainIds: string[] = [targetId];
-            const directNormalized = NormalizeUUID(targetId);
-            visited.add(directNormalized);
+            const colRowByNorm = await this.fetchCollectionAncestryRows(provider, rv, queryActor, targets, user.ID);
+            const { pendingTargets, allChainIds } = this.evaluateCollectionChainsForOwners(
+                targets,
+                colRowByNorm,
+                user.ID,
+                resolved
+            );
 
-            let ownerMatchedDepth: number | null = null;
-            let rootMissing = false;
-            let currentId: string | null = targetId;
+            if (pendingTargets.length === 0) {
+                return resolved;
+            }
 
-            for (let depth = 0; depth < MAX_COLLECTION_ANCESTRY_DEPTH && currentId; depth++) {
-                if (!IsValidUUID(currentId)) {
-                    break;
+            const permsByColNorm = await this.fetchCollectionPermissionsByColIds(
+                provider,
+                rv,
+                queryActor,
+                allChainIds,
+                user.ID
+            );
+            for (const pending of pendingTargets) {
+                resolved.set(
+                    pending.normId,
+                    this.evaluateCollectionPermissionRows(pending.id, pending.normId, pending.chainNormIds, permsByColNorm, user.ID)
+                );
+            }
+            return resolved;
+        } catch (err) {
+            LogError(
+                `ArtifactPermissionEngine.ResolveCollectionAncestryPermissionsBatch error: ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            for (const t of targets) {
+                if (!resolved.has(t.normId)) {
+                    resolved.set(t.normId, this.buildDeniedCollection(t.id, 'Collection permission resolution failed.'));
                 }
-                const colParams: RunViewParams = {
-                    EntityName: 'MJ: Collections',
-                    ExtraFilter: 'ID=@id',
-                    Parameters: { id: currentId },
-                    Fields: ['ID', 'OwnerID', 'ParentID'],
-                    IgnoreMaxRows: true,
-                    SkipTotalRowCount: true,
-                    ResultType: 'simple'
-                };
+            }
+            return resolved;
+        }
+    }
+
+    private async fetchCollectionAncestryRows(
+        provider: IMetadataProvider,
+        rv: RunView,
+        queryActor: UserInfo,
+        targets: ReadonlyArray<{ normId: string; id: string }>,
+        userId: string
+    ): Promise<Map<string, CollectionRowProjection>> {
+        const colRowByNorm = new Map<string, CollectionRowProjection>();
+        const queriedNorms = new Set<string>();
+        let frontier: string[] = [];
+        for (const t of targets) {
+            if (!queriedNorms.has(t.normId)) {
+                queriedNorms.add(t.normId);
+                frontier.push(t.id);
+            }
+        }
+
+        for (let depth = 0; depth < MAX_COLLECTION_ANCESTRY_DEPTH && frontier.length > 0; depth++) {
+            const nextFrontier: string[] = [];
+            const queries: RunViewParams[] = chunkArray(frontier, IN_CLAUSE_CHUNK_SIZE).map((chunk) => {
+                const colParams: RunViewParams =
+                    chunk.length === 1
+                        ? {
+                              EntityName: 'MJ: Collections',
+                              ExtraFilter: 'ID=@id',
+                              Parameters: { id: chunk[0] },
+                              Fields: ['ID', 'OwnerID', 'ParentID'],
+                              IgnoreMaxRows: true,
+                              SkipTotalRowCount: true,
+                              ResultType: 'simple'
+                          }
+                        : (() => {
+                              const filter = buildParameterizedInFilter('ID', chunk);
+                              return {
+                                  EntityName: 'MJ: Collections',
+                                  ExtraFilter: filter.ExtraFilter,
+                                  Parameters: filter.Parameters,
+                                  Fields: ['ID', 'OwnerID', 'ParentID'],
+                                  IgnoreMaxRows: true,
+                                  SkipTotalRowCount: true,
+                                  ResultType: 'simple'
+                              };
+                          })();
                 ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(colParams);
-                const colRes = await rv.RunView<CollectionRowProjection>(colParams, queryActor);
-                const row = colRes.Success && colRes.Results && colRes.Results.length > 0 ? colRes.Results[0] : null;
-                if (!row) {
-                    if (depth === 0) {
-                        rootMissing = true;
+                return colParams;
+            });
+
+            const responses =
+                queries.length === 1
+                    ? [await rv.RunView<CollectionRowProjection>(queries[0], queryActor)]
+                    : canUseRunViews(provider, rv)
+                        ? await rv.RunViews(queries, queryActor)
+                        : await Promise.all(queries.map((q) => rv.RunView<CollectionRowProjection>(q, queryActor)));
+
+            for (const colRes of responses) {
+                if (!colRes?.Success || !Array.isArray(colRes.Results)) {
+                    continue;
+                }
+                for (const row of colRes.Results as CollectionRowProjection[]) {
+                    if (!row.ID || !IsValidUUID(row.ID)) {
+                        continue;
                     }
+                    const normId = NormalizeUUID(row.ID);
+                    colRowByNorm.set(normId, row);
+                    if (row.OwnerID && UUIDsEqual(row.OwnerID, userId)) {
+                        continue;
+                    }
+                    if (depth + 1 >= MAX_COLLECTION_ANCESTRY_DEPTH) {
+                        continue;
+                    }
+                    const parentId = row.ParentID?.trim() || null;
+                    if (parentId && IsValidUUID(parentId)) {
+                        const normParent = NormalizeUUID(parentId);
+                        if (!queriedNorms.has(normParent)) {
+                            queriedNorms.add(normParent);
+                            nextFrontier.push(parentId);
+                        }
+                    }
+                }
+            }
+            frontier = nextFrontier;
+        }
+        return colRowByNorm;
+    }
+
+    private evaluateCollectionChainsForOwners(
+        targets: ReadonlyArray<{ normId: string; id: string }>,
+        colRowByNorm: ReadonlyMap<string, CollectionRowProjection>,
+        userId: string,
+        resolved: Map<string, ResolvedCollectionPermissions>
+    ): {
+        pendingTargets: Array<{ normId: string; id: string; chainNormIds: string[] }>;
+        allChainIds: string[];
+    } {
+        const pendingTargets: Array<{ normId: string; id: string; chainNormIds: string[] }> = [];
+        const allChainIdByNorm = new Map<string, string>();
+
+        for (const t of targets) {
+            const rootRow = colRowByNorm.get(t.normId);
+            if (!rootRow) {
+                resolved.set(t.normId, this.buildDeniedCollection(t.id, `Collection '${t.id}' was not found.`));
+                continue;
+            }
+            const visited = new Set<string>();
+            const chainNormIds: string[] = [];
+            const chainRawIds: string[] = [];
+            let ownerMatchedDepth: number | null = null;
+            let cursorNorm: string | null = t.normId;
+            let cursorRaw: string | null = t.id;
+
+            for (let depth = 0; depth < MAX_COLLECTION_ANCESTRY_DEPTH && cursorNorm && cursorRaw; depth++) {
+                if (visited.has(cursorNorm)) {
                     break;
                 }
-
-                if (row.OwnerID && UUIDsEqual(row.OwnerID, user.ID)) {
+                visited.add(cursorNorm);
+                const row = colRowByNorm.get(cursorNorm);
+                if (!row) {
+                    break;
+                }
+                chainNormIds.push(cursorNorm);
+                chainRawIds.push(row.ID?.trim() || cursorRaw);
+                if (row.OwnerID && UUIDsEqual(row.OwnerID, userId)) {
                     ownerMatchedDepth = depth;
                     break;
                 }
-
-                if (depth + 1 >= MAX_COLLECTION_ANCESTRY_DEPTH) {
-                    break;
-                }
-
                 const nextParent = row.ParentID?.trim() || null;
                 if (!nextParent || !IsValidUUID(nextParent)) {
                     break;
                 }
-                const normParent = NormalizeUUID(nextParent);
-                if (visited.has(normParent)) {
-                    break;
-                }
-                visited.add(normParent);
-                chainIds.push(nextParent);
-                currentId = nextParent;
-            }
-
-            if (rootMissing) {
-                return this.buildDeniedCollection(targetId, `Collection '${targetId}' was not found.`);
+                cursorRaw = nextParent;
+                cursorNorm = NormalizeUUID(nextParent);
             }
 
             if (ownerMatchedDepth !== null) {
-                return {
-                    CollectionID: targetId,
+                resolved.set(t.normId, {
+                    CollectionID: t.id,
                     CanRead: true,
                     CanEdit: true,
                     CanDelete: true,
@@ -3063,61 +3380,110 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                         ownerMatchedDepth === 0
                             ? 'User is the owner of the collection.'
                             : 'User is the owner of an ancestor collection.'
-                };
-            }
-
-            const matchingRows: CollectionPermissionRowProjection[] = [];
-            for (const idChunk of chunkArray(chainIds, IN_CLAUSE_CHUNK_SIZE)) {
-                const filter = buildParameterizedInFilter('CollectionID', idChunk);
-                const permParams: RunViewParams = {
-                    EntityName: 'MJ: Collection Permissions',
-                    ExtraFilter: `${filter.ExtraFilter} AND UserID=@userId`,
-                    Parameters: { ...filter.Parameters, userId: user.ID },
-                    Fields: ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
-                    IgnoreMaxRows: true,
-                    SkipTotalRowCount: true,
-                    ResultType: 'simple'
-                };
-                ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(permParams);
-                const permResult = await rv.RunView<CollectionPermissionRowProjection>(permParams, queryActor);
-                if (permResult.Success && permResult.Results) {
-                    matchingRows.push(...permResult.Results);
+                });
+            } else {
+                pendingTargets.push({ normId: t.normId, id: t.id, chainNormIds });
+                for (let i = 0; i < chainNormIds.length; i++) {
+                    if (!allChainIdByNorm.has(chainNormIds[i])) {
+                        allChainIdByNorm.set(chainNormIds[i], chainRawIds[i]);
+                    }
                 }
             }
-
-            const canEdit = matchingRows.some((r) => Boolean(r.CanEdit));
-            const canDelete = matchingRows.some((r) => Boolean(r.CanDelete));
-            const canShare = matchingRows.some((r) => Boolean(r.CanShare));
-            const canRead = matchingRows.some((r) => Boolean(r.CanRead)) || canEdit || canDelete || canShare;
-
-            if (!canRead) {
-                return this.buildDeniedCollection(targetId, `User '${user.ID}' has no permission grant on collection '${targetId}'.`);
-            }
-
-            const hasDirectGrant = matchingRows.some(
-                (r) =>
-                    (!r.CollectionID || NormalizeUUID(r.CollectionID) === directNormalized) &&
-                    (Boolean(r.CanRead) || Boolean(r.CanEdit) || Boolean(r.CanDelete) || Boolean(r.CanShare))
-            );
-            return {
-                CollectionID: targetId,
-                CanRead: canRead,
-                CanEdit: canEdit,
-                CanDelete: canDelete,
-                CanShare: canShare,
-                Source: hasDirectGrant ? 'CollectionPermission' : 'AncestorCollection',
-                Reason: hasDirectGrant
-                    ? 'Permissions granted via MJ: Collection Permissions.'
-                    : 'Permissions inherited from ancestor MJ: Collection Permissions.'
-            };
-        } catch (err) {
-            LogError(
-                `ArtifactPermissionEngine.ResolveCollectionAncestryPermissions error for collection '${targetId}': ${
-                    err instanceof Error ? err.message : String(err)
-                }`
-            );
-            return this.buildDeniedCollection(targetId, 'Collection permission resolution failed.');
         }
+
+        return { pendingTargets, allChainIds: Array.from(allChainIdByNorm.values()) };
+    }
+
+    private async fetchCollectionPermissionsByColIds(
+        provider: IMetadataProvider,
+        rv: RunView,
+        queryActor: UserInfo,
+        chainIds: string[],
+        userId: string
+    ): Promise<Map<string, CollectionPermissionRowProjection[]>> {
+        const permsByColNorm = new Map<string, CollectionPermissionRowProjection[]>();
+        const queries: RunViewParams[] = chunkArray(chainIds, IN_CLAUSE_CHUNK_SIZE).map((idChunk) => {
+            const filter = buildParameterizedInFilter('CollectionID', idChunk);
+            const permParams: RunViewParams = {
+                EntityName: 'MJ: Collection Permissions',
+                ExtraFilter: `${filter.ExtraFilter} AND UserID=@userId`,
+                Parameters: { ...filter.Parameters, userId },
+                Fields: ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple'
+            };
+            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(permParams);
+            return permParams;
+        });
+
+        const responses =
+            queries.length === 1
+                ? [await rv.RunView<CollectionPermissionRowProjection>(queries[0], queryActor)]
+                : canUseRunViews(provider, rv)
+                    ? await rv.RunViews(queries, queryActor)
+                    : await Promise.all(queries.map((q) => rv.RunView<CollectionPermissionRowProjection>(q, queryActor)));
+
+        for (const permResult of responses) {
+            if (permResult?.Success && Array.isArray(permResult.Results)) {
+                for (const row of permResult.Results as CollectionPermissionRowProjection[]) {
+                    const colId = row.CollectionID?.trim();
+                    if (!colId) {
+                        continue;
+                    }
+                    const normCol = NormalizeUUID(colId);
+                    const list = permsByColNorm.get(normCol) ?? [];
+                    list.push(row);
+                    permsByColNorm.set(normCol, list);
+                }
+            }
+        }
+        return permsByColNorm;
+    }
+
+    private evaluateCollectionPermissionRows(
+        targetId: string,
+        directNormalized: string,
+        chainNormIds: ReadonlyArray<string>,
+        permsByColNorm: ReadonlyMap<string, CollectionPermissionRowProjection[]>,
+        userId: string
+    ): ResolvedCollectionPermissions {
+        const matchingRows: CollectionPermissionRowProjection[] = [];
+        for (const colNorm of chainNormIds) {
+            const rows = permsByColNorm.get(colNorm);
+            if (rows) {
+                matchingRows.push(...rows);
+            }
+        }
+
+        const canEdit = matchingRows.some((r) => Boolean(r.CanEdit));
+        const canDelete = matchingRows.some((r) => Boolean(r.CanDelete));
+        const canShare = matchingRows.some((r) => Boolean(r.CanShare));
+        const canRead = matchingRows.some((r) => Boolean(r.CanRead)) || canEdit || canDelete || canShare;
+
+        if (!canRead) {
+            return this.buildDeniedCollection(
+                targetId,
+                `User '${userId}' has no permission grant on collection '${targetId}'.`
+            );
+        }
+
+        const hasDirectGrant = matchingRows.some(
+            (r) =>
+                (!r.CollectionID || NormalizeUUID(r.CollectionID) === directNormalized) &&
+                (Boolean(r.CanRead) || Boolean(r.CanEdit) || Boolean(r.CanDelete) || Boolean(r.CanShare))
+        );
+        return {
+            CollectionID: targetId,
+            CanRead: canRead,
+            CanEdit: canEdit,
+            CanDelete: canDelete,
+            CanShare: canShare,
+            Source: hasDirectGrant ? 'CollectionPermission' : 'AncestorCollection',
+            Reason: hasDirectGrant
+                ? 'Permissions granted via MJ: Collection Permissions.'
+                : 'Permissions inherited from ancestor MJ: Collection Permissions.'
+        };
     }
 
     /**
@@ -3176,28 +3542,67 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
             return readable;
         }
-        try {
-            const queryActor = await this.resolvePermissionQueryActor(provider, user, 'TryBuildReadableCollectionIdSet');
-            if (!queryActor) {
+        const requireShareOrDelete = options?.requireShareOrDelete === true;
+        const memoGeneration = this._permissionMemoGeneration;
+        const scopedKey = UserScopedCacheKey(
+            user.ID,
+            requireShareOrDelete ? 'readable-col-ids-share-del' : 'readable-col-ids'
+        );
+        const requestBucket = this.getCollectionRequestMemoBucket(provider);
+        const cached = requestBucket?.readableColIdsByUserAndMode.get(scopedKey);
+        if (cached) {
+            return new Set(cached);
+        }
+
+        let inFlightMap = this._inFlightReadableColIds.get(provider);
+        const inFlight = inFlightMap?.get(scopedKey);
+        if (inFlight) {
+            const shared = await inFlight;
+            return shared ? new Set(shared) : null;
+        }
+
+        const work = (async (): Promise<Set<string> | null> => {
+            try {
+                const queryActor = await this.resolvePermissionQueryActor(provider, user, 'TryBuildReadableCollectionIdSet');
+                if (!queryActor) {
+                    return null;
+                }
+                const rv = RunView.FromMetadataProvider(provider);
+                const collectionIds = await this.collectReadableCollectionIds(
+                    rv,
+                    queryActor,
+                    user.ID,
+                    true,
+                    requireShareOrDelete
+                );
+                const result = new Set<string>();
+                for (const cid of collectionIds) {
+                    const norm = NormalizeUUID(cid);
+                    if (norm) {
+                        result.add(norm);
+                    }
+                }
+                if (requestBucket && memoGeneration === this._permissionMemoGeneration) {
+                    requestBucket.readableColIdsByUserAndMode.set(scopedKey, new Set(result));
+                }
+                return result;
+            } catch {
                 return null;
             }
-            const rv = RunView.FromMetadataProvider(provider);
-            const collectionIds = await this.collectReadableCollectionIds(
-                rv,
-                queryActor,
-                user.ID,
-                true,
-                options?.requireShareOrDelete === true
-            );
-            for (const cid of collectionIds) {
-                const norm = NormalizeUUID(cid);
-                if (norm) {
-                    readable.add(norm);
-                }
+        })();
+
+        if (!inFlightMap) {
+            inFlightMap = new Map();
+            this._inFlightReadableColIds.set(provider, inFlightMap);
+        }
+        inFlightMap.set(scopedKey, work);
+        try {
+            const resolved = await work;
+            return resolved ? new Set(resolved) : null;
+        } finally {
+            if (inFlightMap.get(scopedKey) === work) {
+                inFlightMap.delete(scopedKey);
             }
-            return readable;
-        } catch {
-            return null;
         }
     }
 

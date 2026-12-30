@@ -199,11 +199,6 @@
   background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
 }
 
-.starter-glyph.tone-query {
-  color: var(--mj-text-violet);
-  background: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface));
-}
-
 .starter-glyph.tone-media {
   color: var(--mj-brand-primary);
   background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
@@ -249,6 +244,8 @@
   border-radius: var(--mj-radius-lg);
   overflow: hidden;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 

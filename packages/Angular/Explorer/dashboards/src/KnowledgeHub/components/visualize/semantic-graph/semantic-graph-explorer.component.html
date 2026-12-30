@@ -180,6 +180,49 @@
       </div>
     }
 
+    @if (SendDiagramNotice) {
+      <div class="semantic-graph-diagram-notice" role="status" data-testid="semantic-graph-diagram-notice">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <span class="semantic-graph-diagram-alert-text">{{ SendDiagramNotice }}</span>
+        <button
+          type="button"
+          mjButton
+          variant="flat"
+          size="sm"
+          aria-label="Dismiss diagram count notice"
+          (click)="DismissSendDiagramNotice()">
+          Dismiss
+        </button>
+      </div>
+    }
+
+    @if (SendDiagramError) {
+      <div class="semantic-graph-diagram-alert" role="alert" data-testid="semantic-graph-diagram-alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span class="semantic-graph-diagram-alert-text">{{ SendDiagramError }}</span>
+        @if (PendingDiagramNavigation) {
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            size="sm"
+            data-testid="semantic-graph-retry-open-btn"
+            (click)="RetryOpenCreatedDiagram()">
+            Retry Open in Library
+          </button>
+        }
+        <button
+          type="button"
+          mjButton
+          variant="flat"
+          size="sm"
+          aria-label="Dismiss diagram notice"
+          (click)="DismissSendDiagramError()">
+          Dismiss
+        </button>
+      </div>
+    }
+
     @if (!IsLoading && Nodes.length === 0) {
       <div class="semantic-graph-empty-banner">
         <span>No concepts or edges in this graph yet.</span>
@@ -206,6 +249,8 @@
         [ActiveCategoryFilter]="ActiveConceptTypeFilter"
         [AutoOpenInspector]="true"
         [CanApproveNodes]="CanApproveSelectedGraph"
+        [EnableSendToDiagram]="true"
+        [SendToDiagramBusy]="IsSendingToDiagram"
         [KeyboardNavigation]="true"
         [ShowToolbar]="true"
         [ShowLegend]="true"
@@ -213,8 +258,10 @@
         [InspectorCustomTemplate]="canonInspectorTemplate"
         [Searchable]="true"
         (NodeSelected)="OnNodeSelected($event)"
+        (SelectionChanged)="OnSelectionChanged($event)"
         (NodeNavigated)="OnNodeNavigated($event)"
         (NodeAction)="OnNodeAction($event)"
+        (SendToDiagramRequested)="OnSendSubgraphToDiagram($event)"
         (BeforeLayoutChange)="OnBeforeLayoutChange($event)"
         (LayoutChanged)="OnLayoutChanged($event)"
         (BeforeHopExpand)="OnBeforeHopExpand($event)"

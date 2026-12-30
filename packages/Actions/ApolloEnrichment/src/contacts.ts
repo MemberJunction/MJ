@@ -5,6 +5,24 @@ import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-bas
 import * as Config from './config';
 import { ApolloAuthError, ApolloRateLimitError } from './http/ApolloHttp';
 import { ApolloEducationEntry, ApolloEmploymentEntry, ApolloPeopleClient, ApolloPersonMatch, ApolloPersonMatchInput } from './people/ApolloPeopleClient';
+import { ApolloPersonSyncEngine } from './sync/ApolloPersonSyncEngine.js';
+import { FlatFKContactStoreAdapter } from './sync/FlatFKContactStoreAdapter.js';
+import {
+    BuildCaseInsensitiveEqualsFilter,
+    BuildLinkedInPrefilter,
+    MergeFieldValue,
+    NormalizeEmail,
+    NormalizeLinkedInURL,
+    ValidateFieldMergePolicy,
+} from './sync/apollo-identity.js';
+import { RunCompleteView, ValidateMappedField } from './sync/apollo-entity-helpers.js';
+import type { AccountEntityFields } from './generic/apollo.types.js';
+import type {
+    ContactEmailHistoryEntityFields,
+    FieldMergePolicy,
+    IApolloPersonStoreAdapter,
+    PersonMatchChannel,
+} from './sync/apollo-sync.types.js';
 
 /**
  * Configuration parameters for contact enrichment action
@@ -20,10 +38,13 @@ interface ContactEnrichmentParams {
     Filter: string;
     ProfilePictureURLField?: string;
     AccountNameField?: string;
+    AccountIDField?: string;
+    ApolloPersonIDField?: string;
     DomainField?: string;
     LinkedInField?: string;
     TwitterField?: string;
     FacebookField?: string;
+    FieldMergePolicy?: FieldMergePolicy;
     /** Resolve the Apollo key from this company's credential; null means the environment key. */
     CompanyID: string | null;
 }
@@ -58,6 +79,8 @@ export interface EducationHistoryMapping {
 interface HistoryMappings {
     education: EducationHistoryMapping | null;
     employment: EmploymentHistoryMapping | null;
+    emailHistory: ContactEmailHistoryEntityFields | null;
+    account: AccountEntityFields | null;
 }
 
 /** Everything one run needs, resolved once in InternalRunAction and threaded through. */
@@ -68,6 +91,7 @@ interface ContactRunContext {
     User: UserInfo;
     Params: ContactEnrichmentParams;
     History: HistoryMappings;
+    SyncEngine: ApolloPersonSyncEngine;
     /** When the run started; composite-key paging re-reads rows stamped before this. */
     StartedAt: Date;
 }
@@ -77,6 +101,8 @@ interface ContactRunTally {
     Sent: number;
     Matched: number;
     Unmatched: number;
+    /** Rows held for human/duplicate review due to missing or conflicting identity evidence. */
+    NeedsReview: number;
     /** Rows nothing identifies (no email, and not first + last name + an organization); stamped, not sent. */
     Unidentifiable: number;
     SaveFailures: number;
@@ -132,8 +158,10 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
             return Failure('CONFIGURATION_ERROR', MessageOf(error));
         }
 
-        const ctx: ContactRunContext = { Client: client, Md: md, Entity: entity, User: params.ContextUser, Params: actionParams, History: historyMappings, StartedAt: new Date() };
-        const tally: ContactRunTally = { Sent: 0, Matched: 0, Unmatched: 0, Unidentifiable: 0, SaveFailures: 0, GroupFailures: 0, CreditsConsumed: 0 };
+        const adapter = this.CreatePersonStoreAdapter(md, params.ContextUser, actionParams, historyMappings);
+        const syncEngine = this.CreateSyncEngine(adapter);
+        const ctx: ContactRunContext = { Client: client, Md: md, Entity: entity, User: params.ContextUser, Params: actionParams, History: historyMappings, SyncEngine: syncEngine, StartedAt: new Date() };
+        const tally: ContactRunTally = { Sent: 0, Matched: 0, Unmatched: 0, NeedsReview: 0, Unidentifiable: 0, SaveFailures: 0, GroupFailures: 0, CreditsConsumed: 0 };
         try {
             await this.processAllContactRecords(ctx, tally);
         } catch (error) {
@@ -151,6 +179,47 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
     protected async CreateClient(companyID: string | null, contextUser: UserInfo): Promise<ApolloPeopleClient | null> {
         const resolved = await ApolloPeopleClient.ForCompany(companyID, contextUser);
         return resolved ? resolved.Client : null;
+    }
+
+    /**
+     * Builds the storage adapter backing {@link ApolloPersonSyncEngine}. Defaults to
+     * {@link FlatFKContactStoreAdapter}; subclasses may override to substitute a junction-table
+     * or custom {@link IApolloPersonStoreAdapter}.
+     */
+    protected CreatePersonStoreAdapter(
+        md: IMetadataProvider,
+        user: UserInfo,
+        actionParams: ContactEnrichmentParams,
+        history: HistoryMappings,
+    ): IApolloPersonStoreAdapter {
+        return new FlatFKContactStoreAdapter({
+            Md: md,
+            User: user,
+            Contact: {
+                EntityName: actionParams.EntityName,
+                EmailField: actionParams.EmailField,
+                FirstNameField: actionParams.FirstNameField,
+                LastNameField: actionParams.LastNameField,
+                TitleField: actionParams.TitleField,
+                EnrichedAtField: actionParams.EnrichedAtField,
+                AccountIDField: actionParams.AccountIDField,
+                AccountNameField: actionParams.AccountNameField,
+                ApolloPersonIDField: actionParams.ApolloPersonIDField,
+                LinkedInField: actionParams.LinkedInField,
+                TwitterField: actionParams.TwitterField,
+                FacebookField: actionParams.FacebookField,
+                ProfilePictureURLField: actionParams.ProfilePictureURLField,
+            },
+            Account: history.account,
+            EmailHistory: history.emailHistory,
+            EmploymentHistory: history.employment,
+            EducationHistory: history.education,
+        });
+    }
+
+    /** Creates the mover-safe {@link ApolloPersonSyncEngine} wrapping the active store adapter. */
+    protected CreateSyncEngine(adapter: IApolloPersonStoreAdapter): ApolloPersonSyncEngine {
+        return new ApolloPersonSyncEngine(adapter);
     }
 
     private failureFor(error: unknown, tally: ContactRunTally): ActionResultSimple {
@@ -176,6 +245,15 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
             return { success: false, error: Failure('VALIDATION_ERROR', `Missing required parameters: ${missing.join(', ')}`) };
         }
         const optional = (name: string): string | undefined => StringOrNull(this.getParamValue(params, name)) ?? undefined;
+        const rawMergePolicy = this.getParamValue(params, 'FieldMergePolicy');
+        let fieldMergePolicy: FieldMergePolicy | undefined;
+        if (rawMergePolicy !== undefined && rawMergePolicy !== null && (typeof rawMergePolicy !== 'string' || rawMergePolicy.trim().length > 0)) {
+            try {
+                fieldMergePolicy = ValidateFieldMergePolicy(rawMergePolicy, 'FieldMergePolicy');
+            } catch (error) {
+                return { success: false, error: Failure('VALIDATION_ERROR', MessageOf(error)) };
+            }
+        }
         const actionParams: ContactEnrichmentParams = {
             EntityName: values.get('EntityName') as string,
             EmailField: values.get('EmailField') as string,
@@ -186,15 +264,20 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
             Filter: values.get('Filter') as string,
             ProfilePictureURLField: optional('ProfilePictureURLField'),
             AccountNameField: optional('AccountNameField'),
+            AccountIDField: optional('AccountIDField'),
+            ApolloPersonIDField: optional('ApolloPersonIDField'),
             DomainField: optional('DomainField'),
             LinkedInField: optional('LinkedInField'),
             TwitterField: optional('TwitterField'),
             FacebookField: optional('FacebookField'),
+            FieldMergePolicy: fieldMergePolicy,
             CompanyID: optional('CompanyID') ?? null,
         };
         const historyMappings: HistoryMappings = {
             employment: ParseEmploymentMapping(this.parseHistoryMappings(params, 'EmploymentHistoryFieldMappings')),
             education: ParseEducationMapping(this.parseHistoryMappings(params, 'EducationHistoryFieldMappings')),
+            emailHistory: ParseEmailHistoryMapping(this.parseHistoryMappings(params, 'PreviousEmailFieldMappings')),
+            account: ParseAccountMapping(this.parseHistoryMappings(params, 'AccountEntityFieldMappings')),
         };
         return { success: true, data: { actionParams, historyMappings } };
     }
@@ -291,14 +374,16 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
     protected async ProcessPersonRecordGroup(ctx: ContactRunContext, rows: Record<string, unknown>[], tally: ContactRunTally): Promise<void> {
         const inputs: ApolloPersonMatchInput[] = [];
         const sendable: Record<string, unknown>[] = [];
+        const queryChannels: ({ Channel: Exclude<PersonMatchChannel, 'None'>; Value: string } | undefined)[] = [];
         for (const [index, row] of rows.entries()) {
             const input = BuildMatchInput(ctx.Params, row, String(index));
             if (input) {
                 inputs.push(input);
                 sendable.push(row);
+                queryChannels.push(StrongQueryEvidenceOf(input));
             } else {
                 tally.Unidentifiable++;
-                await this.writeContact(ctx, row, null, tally);
+                await this.writeContact(ctx, row, null, undefined, tally);
             }
         }
         if (inputs.length === 0) return;
@@ -316,20 +401,72 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
         }
         tally.Sent += inputs.length;
         for (const [index, match] of matches.entries()) {
-            await this.writeContact(ctx, sendable[index], match, tally);
+            await this.writeContact(ctx, sendable[index], match, queryChannels[index], tally);
         }
     }
 
     /**
-     * Writes one contact: the matched fields when there is a match, and the `EnrichedAtField`
-     * stamp either way. The save always runs; a failure is counted, never allowed to skip the
-     * rows after it.
+     * Writes one contact: routes single-PK matched records through {@link ApolloPersonSyncEngine}
+     * (transactional update, email-history rotation, and history sync), and applies conflict and
+     * merge-policy protections on composite-PK fallbacks. A failure is counted, never allowed to
+     * skip rows after it.
      */
-    private async writeContact(ctx: ContactRunContext, row: Record<string, unknown>, match: ApolloPersonMatch | null, tally: ContactRunTally): Promise<void> {
-        const contact = await ctx.Md.GetEntityObject<BaseEntity>(ctx.Params.EntityName, CompositeKey.FromEntityRecord(ctx.Entity, row), ctx.User);
+    private async writeContact(
+        ctx: ContactRunContext,
+        row: Record<string, unknown>,
+        match: ApolloPersonMatch | null,
+        queryEvidence: { Channel: Exclude<PersonMatchChannel, 'None'>; Value: string } | undefined,
+        tally: ContactRunTally,
+    ): Promise<void> {
         const matched = match?.Matched === true;
+        const hasCustomHistoryOverride = this.UpsertContactHistory !== ApolloEnrichmentContactsAction.prototype.UpsertContactHistory;
+        if (match && matched && ctx.Entity.PrimaryKeys.length === 1) {
+            const pkName = ctx.Entity.FirstPrimaryKey.Name; // first-pk-ok: single PK checked above
+            const personID = row[pkName] as string | number;
+            const syncResult = await ctx.SyncEngine.SyncMatchedPerson(
+                personID,
+                {
+                    Match: match,
+                    VerifiedByQueryChannel: queryEvidence?.Channel,
+                    VerifiedByQueryValue: queryEvidence?.Value ?? null,
+                },
+                {
+                    PersonFieldMergePolicy: ctx.Params.FieldMergePolicy ?? 'OverwriteNonEmpty',
+                    WritableFields: ['Title', 'AccountName', 'ApolloPersonID', 'LinkedInURL', 'TwitterURL', 'FacebookURL', 'PhotoURL'],
+                    StampEnrichedAtOnNoOp: true,
+                    SyncEmploymentHistory: !hasCustomHistoryOverride && !!ctx.History.employment,
+                    SyncEducationHistory: !hasCustomHistoryOverride && !!ctx.History.education,
+                },
+            );
+            if (syncResult.Errors.length > 0) {
+                LogError(`Error updating contact record with enriched data: ${syncResult.Errors.join('; ')}`);
+                tally.SaveFailures++;
+                return;
+            }
+            if (syncResult.MatchOutcome === 'NeedsReview') {
+                LogStatus(`Held contact '${String(personID)}' for review: ${syncResult.ReviewReason ?? 'identity conflict'}`);
+                tally.NeedsReview++;
+                await this.stampReviewedContact(ctx, row, tally);
+                return;
+            }
+            tally.Matched++;
+            if (hasCustomHistoryOverride) {
+                const contact = await ctx.Md.GetEntityObject<BaseEntity>(ctx.Params.EntityName, CompositeKey.FromEntityRecord(ctx.Entity, row), ctx.User);
+                await this.UpsertContactHistory(ctx, contact, match, tally);
+            }
+            return;
+        }
+
+        const contact = await ctx.Md.GetEntityObject<BaseEntity>(ctx.Params.EntityName, CompositeKey.FromEntityRecord(ctx.Entity, row), ctx.User);
         if (match && matched) {
-            ApplyMatch(contact, match, ctx.Params);
+            const conflict = await DetectCompositeContactConflict(ctx, row, contact, match, queryEvidence?.Channel);
+            if (conflict) {
+                LogStatus(`Held composite-key contact for review: ${conflict}`);
+                tally.NeedsReview++;
+                await this.stampReviewedContact(ctx, row, tally);
+                return;
+            }
+            ApplyMatchWithPolicy(contact, match, ctx.Params, ctx.Params.FieldMergePolicy ?? 'OverwriteNonEmpty');
             tally.Matched++;
         } else if (match) {
             tally.Unmatched++;
@@ -342,6 +479,17 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
             return;
         }
         if (match && matched) await this.UpsertContactHistory(ctx, contact, match, tally);
+    }
+
+    /** Stamps EnrichedAt on a held-for-review row so filter-based paging does not re-bill it endlessly. */
+    private async stampReviewedContact(ctx: ContactRunContext, row: Record<string, unknown>, tally: ContactRunTally): Promise<void> {
+        const contact = await ctx.Md.GetEntityObject<BaseEntity>(ctx.Params.EntityName, CompositeKey.FromEntityRecord(ctx.Entity, row), ctx.User);
+        contact.Set(ctx.Params.EnrichedAtField, new Date());
+        const saved = await contact.Save();
+        if (!saved) {
+            LogError(`Error stamping held-for-review contact: ${contact.LatestResult?.CompleteMessage ?? 'no details'}`);
+            tally.SaveFailures++;
+        }
     }
 
     // ─── History ─────────────────────────────────────────────────────────────
@@ -451,23 +599,26 @@ function StringOrNull(value: unknown): string | null {
 }
 
 function Summarize(t: ContactRunTally): string {
-    return `Sent ${t.Sent} to Apollo (${t.Matched} matched, ${t.Unmatched} not matched, ${t.CreditsConsumed} credits); ` +
+    return `Sent ${t.Sent} to Apollo (${t.Matched} matched, ${t.Unmatched} not matched, ${t.NeedsReview} held for review, ${t.CreditsConsumed} credits); ` +
         `${t.Unidentifiable} stamped without a lookup (nothing to match on); ${t.SaveFailures} save failures; ${t.GroupFailures} failed groups.`;
 }
 
-/** A string key for a row, from its real primary key column(s). */
+/** Collision-free string key for a row, from its real primary key column(s) (H15). */
 function RowKey(entity: EntityInfo, row: Record<string, unknown>): string {
-    return entity.PrimaryKeys.map((pk) => String(row[pk.Name])).join('|');
+    return JSON.stringify(entity.PrimaryKeys.map((pk) => [pk.Name, row[pk.Name] ?? null]));
 }
 
 /**
  * The bulk_match `details` entry for a row, or null when the row carries nothing Apollo can
- * match on: an email, or a first and last name with a domain or an account name.
+ * match on: an ApolloPersonID, a LinkedInURL, an email, or a first and last name with a domain
+ * or an account name.
  */
 export function BuildMatchInput(p: ContactEnrichmentParams, row: Record<string, unknown>, key: string): ApolloPersonMatchInput | null {
     const text = (field: string | undefined): string | undefined => (field ? StringOrNull(row[field]) ?? undefined : undefined);
     const input: ApolloPersonMatchInput = {
         Key: key,
+        ApolloPersonID: text(p.ApolloPersonIDField),
+        LinkedInURL: text(p.LinkedInField),
         Email: text(p.EmailField),
         FirstName: text(p.FirstNameField),
         LastName: text(p.LastNameField),
@@ -475,18 +626,117 @@ export function BuildMatchInput(p: ContactEnrichmentParams, row: Record<string, 
         OrganizationName: text(p.AccountNameField),
     };
     const byName = !!input.FirstName && !!input.LastName && (!!input.OrganizationDomain || !!input.OrganizationName);
-    return input.Email || byName ? input : null;
+    return input.ApolloPersonID || input.LinkedInURL || input.Email || byName ? input : null;
 }
 
-/** Copies the matched values onto the mapped columns. Values are stored as Apollo sent them. */
-function ApplyMatch(contact: BaseEntity, match: ApolloPersonMatch, p: ContactEnrichmentParams): void {
-    SetIfMapped(contact, p.EmailField, match.Email);
-    SetIfMapped(contact, p.TitleField, match.Title);
-    SetIfMapped(contact, p.AccountNameField, match.Organization?.Name ?? null);
-    SetIfMapped(contact, p.ProfilePictureURLField, match.PhotoURL);
-    SetIfMapped(contact, p.LinkedInField, match.LinkedInURL);
-    SetIfMapped(contact, p.TwitterField, match.TwitterURL);
-    SetIfMapped(contact, p.FacebookField, match.FacebookURL);
+function StrongQueryEvidenceOf(
+    input: ApolloPersonMatchInput,
+): { Channel: Exclude<PersonMatchChannel, 'None'>; Value: string } | undefined {
+    if (input.ApolloPersonID) return { Channel: 'ApolloPersonID', Value: input.ApolloPersonID };
+    if (input.LinkedInURL) return { Channel: 'LinkedInURL', Value: input.LinkedInURL };
+    if (input.Email) return { Channel: 'Email', Value: input.Email };
+    return undefined;
+}
+
+async function DetectCompositeContactConflict(
+    ctx: ContactRunContext,
+    row: Record<string, unknown>,
+    contact: BaseEntity,
+    match: ApolloPersonMatch,
+    verifiedByQueryChannel: Exclude<PersonMatchChannel, 'None'> | undefined,
+): Promise<string | null> {
+    const p = ctx.Params;
+    const existingApollo = p.ApolloPersonIDField ? StringOrNull(contact.Get(p.ApolloPersonIDField)) : null;
+    const incomingApollo = StringOrNull(match.ApolloPersonID);
+    if (existingApollo && incomingApollo && existingApollo !== incomingApollo) {
+        return `Conflicting ApolloPersonID '${existingApollo}' vs '${incomingApollo}'`;
+    }
+    const existingLi = p.LinkedInField ? NormalizeLinkedInURL(StringOrNull(contact.Get(p.LinkedInField))) : null;
+    const incomingLi = NormalizeLinkedInURL(match.LinkedInURL);
+    if (existingLi && incomingLi && existingLi !== incomingLi) {
+        return `Conflicting LinkedIn URL '${existingLi}' vs '${incomingLi}'`;
+    }
+    const hasShared =
+        (!!existingApollo && existingApollo === incomingApollo) ||
+        (!!existingLi && existingLi === incomingLi) ||
+        (!!StringOrNull(contact.Get(p.EmailField)) &&
+            StringOrNull(contact.Get(p.EmailField))?.toLowerCase() === StringOrNull(match.Email)?.toLowerCase());
+    if (!hasShared && !verifiedByQueryChannel) {
+        return 'Name-only match without shared strong identifier';
+    }
+
+    // Verify cross-record ownership across other composite-key contacts (H15).
+    const currentKey = RowKey(ctx.Entity, row);
+    const incomingEmailNorm = NormalizeEmail(match.Email);
+    if (incomingEmailNorm) {
+        const emailCol = ValidateMappedField(ctx.Md, p.EntityName, p.EmailField).Name;
+        const emailRows = await RunCompleteView(
+            ctx.Md,
+            { EntityName: p.EntityName, ExtraFilter: BuildCaseInsensitiveEqualsFilter(emailCol, incomingEmailNorm) },
+            ctx.User,
+        );
+        const otherEmailOwner = emailRows.find(
+            (r) => NormalizeEmail(StringOrNull(r[p.EmailField])) === incomingEmailNorm && RowKey(ctx.Entity, r) !== currentKey,
+        );
+        if (otherEmailOwner) {
+            return `Email '${incomingEmailNorm}' already belongs to another contact (${RowKey(ctx.Entity, otherEmailOwner)})`;
+        }
+    }
+    if (incomingApollo && p.ApolloPersonIDField) {
+        const apolloCol = ValidateMappedField(ctx.Md, p.EntityName, p.ApolloPersonIDField).Name;
+        const apolloRows = await RunCompleteView(
+            ctx.Md,
+            { EntityName: p.EntityName, ExtraFilter: `LTRIM(RTRIM([${apolloCol}])) = '${EscapeSQLString(incomingApollo)}'` },
+            ctx.User,
+        );
+        const otherApolloOwner = apolloRows.find(
+            (r) => StringOrNull(r[p.ApolloPersonIDField!]) === incomingApollo && RowKey(ctx.Entity, r) !== currentKey,
+        );
+        if (otherApolloOwner) {
+            return `ApolloPersonID '${incomingApollo}' already belongs to another contact (${RowKey(ctx.Entity, otherApolloOwner)})`;
+        }
+    }
+    if (incomingLi && p.LinkedInField) {
+        const liCol = ValidateMappedField(ctx.Md, p.EntityName, p.LinkedInField).Name;
+        const liRows = await RunCompleteView(
+            ctx.Md,
+            { EntityName: p.EntityName, ExtraFilter: BuildLinkedInPrefilter(liCol, incomingLi) },
+            ctx.User,
+        );
+        const otherLiOwner = liRows.find(
+            (r) => NormalizeLinkedInURL(StringOrNull(r[p.LinkedInField!])) === incomingLi && RowKey(ctx.Entity, r) !== currentKey,
+        );
+        if (otherLiOwner) {
+            return `LinkedIn URL '${incomingLi}' already belongs to another contact (${RowKey(ctx.Entity, otherLiOwner)})`;
+        }
+    }
+    return null;
+}
+
+/** Copies the matched values onto the mapped columns respecting `policy`. */
+function ApplyMatchWithPolicy(
+    contact: BaseEntity,
+    match: ApolloPersonMatch,
+    p: ContactEnrichmentParams,
+    policy: FieldMergePolicy,
+): void {
+    const mergeSet = (fieldName: string | undefined, value: unknown, effectivePolicy: FieldMergePolicy = policy): void => {
+        if (!fieldName) return;
+        const decision = MergeFieldValue(contact.Get(fieldName), value ?? null, effectivePolicy);
+        if (decision.Changed) contact.Set(fieldName, decision.NextValue);
+    };
+    mergeSet(p.EmailField, match.Email);
+    mergeSet(p.TitleField, match.Title);
+    const hasActiveAccountID =
+        !!p.AccountIDField && contact.Get(p.AccountIDField) != null && String(contact.Get(p.AccountIDField)).trim().length > 0;
+    if (!hasActiveAccountID) {
+        mergeSet(p.AccountNameField, match.Organization?.Name ?? null);
+    }
+    mergeSet(p.ApolloPersonIDField, match.ApolloPersonID, 'FillEmptyOnly');
+    mergeSet(p.ProfilePictureURLField, match.PhotoURL);
+    mergeSet(p.LinkedInField, match.LinkedInURL);
+    mergeSet(p.TwitterField, match.TwitterURL);
+    mergeSet(p.FacebookField, match.FacebookURL);
 }
 
 /** Sets a column only when it was mapped and the value is present. Never touches an unnamed column. */
@@ -547,4 +797,30 @@ export function ParseEducationMapping(raw: Record<string, unknown>): EducationHi
         return null;
     }
     return { EntityName: entityName, ContactIDFieldName: contactID, InstitutionFieldName: institution, DegreeFieldName: degree, GradeLevelFieldName: get('GradeLevelFieldName'), StartDateFieldName: get('StartDateFieldName'), EndDateFieldName: get('EndDateFieldName') };
+}
+
+function ParseEmailHistoryMapping(raw: Record<string, unknown>): ContactEmailHistoryEntityFields | null {
+    const get = (key: string): string | undefined => MappedString(raw, key);
+    const entityName = get('EntityName');
+    const contactID = get('ContactIDField');
+    const email = get('EmailField');
+    const isPrimary = get('IsPrimaryField');
+    if (!entityName || !contactID || !email || !isPrimary) return null;
+    return { EntityName: entityName, ContactIDField: contactID, EmailField: email, IsPrimaryField: isPrimary, RecordedAtField: get('RecordedAtField') };
+}
+
+function ParseAccountMapping(raw: Record<string, unknown>): AccountEntityFields | null {
+    const get = (key: string): string | undefined => MappedString(raw, key);
+    const entityName = get('EntityName');
+    const domainField = get('DomainField');
+    const accountIDField = get('AccountIDField');
+    const enrichedAtField = get('EnrichedAtField');
+    if (!entityName || !domainField || !accountIDField || !enrichedAtField) return null;
+    return {
+        EntityName: entityName,
+        DomainField: domainField,
+        AccountIDField: accountIDField,
+        EnrichedAtField: enrichedAtField,
+        Filter: get('Filter') ?? '',
+    };
 }
