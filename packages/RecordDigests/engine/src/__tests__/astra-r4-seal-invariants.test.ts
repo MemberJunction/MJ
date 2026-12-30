@@ -121,4 +121,33 @@ describe('Astra R4 Seal RecordDigest Invariants (H9, H13, H21, H22, H23, H25)', 
             ),
         ).rejects.toThrow(/Timed out waiting for active Record Digest/i);
     });
+
+    it('H13-R5: rejects numbered-application mismatch and reversed directional SVO order', () => {
+        const appEv: RecordDigestEvidenceItem = {
+            EvidenceID: 'ev-app-num',
+            SourceKey: 'icf.committee',
+            SourceKind: 'ForeignKey',
+            OwnerApp: 'ICF',
+            EvidenceLocator: 'Committee/2',
+            Title: 'Decisions',
+            TrustTier: 'High',
+            IdentityStatus: 'Internal',
+            ConfidenceScore: 1,
+            ExcerptText: 'The committee approved application 123 and rejected application 456.',
+            ObservedAtISO: '2026-04-01T00:00:00Z',
+            AccessRuleLabel: 'ICF Staff',
+            ContentFingerprint: 'fp-app-num',
+        };
+        expect(IsStatementGroundedInEvidence('The committee approved application 456.', [appEv]).Grounded).toBe(false);
+        expect(IsStatementGroundedInEvidence('The committee approved application 123.', [appEv]).Grounded).toBe(true);
+        expect(IsStatementGroundedInEvidence('The committee rejected application 456.', [appEv]).Grounded).toBe(true);
+
+        const payEv: RecordDigestEvidenceItem = {
+            ...appEv,
+            EvidenceID: 'ev-pay-1',
+            ExcerptText: 'Alice paid Bob $500.',
+        };
+        expect(IsStatementGroundedInEvidence('Bob paid Alice $500.', [payEv]).Grounded).toBe(false);
+        expect(IsStatementGroundedInEvidence('Alice paid Bob $500.', [payEv]).Grounded).toBe(true);
+    });
 });

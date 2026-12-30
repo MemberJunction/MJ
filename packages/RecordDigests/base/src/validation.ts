@@ -77,6 +77,12 @@ const NEGATED_PREDICATES: readonly string[] = [
     'closed', 'enrolled', 'certified', 'accepted', 'authorized', 'enabled', 'supported', 'compliant',
 ];
 
+const DIRECTIONAL_VERBS: readonly string[] = [
+    'paid', 'approved', 'rejected', 'denied', 'awarded', 'granted', 'acquired', 'sued', 'hired',
+    'fired', 'terminated', 'assigned', 'transferred', 'sold', 'bought', 'lent', 'owed', 'sent',
+    'reported', 'referred', 'endorsed', 'nominated', 'appointed', 'replaced', 'outperformed', 'defeated',
+];
+
 const NEGATION_CUE_PATTERN = `(?:not|never|no|none|neither|nor|cannot|can't|won't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't|didn't|doesn't|don't|failed\\s+to|unable\\s+to|without)`;
 const CLAUSE_NEGATION_RE = new RegExp(`\\b${NEGATION_CUE_PATTERN}\\b`, 'i');
 
@@ -226,6 +232,7 @@ export function IsStatementGroundedInEvidence(
     // (e.g. "The committee approved Alice and rejected Bob." MUST reject "The committee approved Bob.")!
     const allAtomicClauses = citedItems.flatMap((it) => splitAtomicClauses(`${it.Title}. ${it.ExcerptText}`));
     const claimProperNouns = extractProperNounTokens(statementText);
+    const claimNumbers = extractNumericLiterals(statementText);
     const claimPredicates = new Set<string>();
     for (const [pos, neg] of CONTRADICTION_PAIRS) {
         if (new RegExp(`\\b${pos}\\b`).test(claimLower)) claimPredicates.add(pos);
@@ -235,19 +242,18 @@ export function IsStatementGroundedInEvidence(
         if (new RegExp(`\\b${term}\\b`).test(claimLower)) claimPredicates.add(term);
     }
 
-    if (claimPredicates.size > 0 && (claimProperNouns.length > 0 || allAtomicClauses.length > 1)) {
-        // Every predicate+entity pairing in the claim must be supported inside the SAME atomic clause without negation/contradiction!
+    // H13: Bind BOTH proper-noun entities AND numeric identifiers/amounts to the SAME atomic clause as predicates!
+    const boundEntities = Array.from(new Set([...claimProperNouns, ...claimNumbers]));
+    if (claimPredicates.size > 0 && (boundEntities.length > 0 || allAtomicClauses.length > 1)) {
         for (const pred of claimPredicates) {
             const matchingClauses = allAtomicClauses.filter((clause) => {
                 const clLower = clause.toLowerCase();
                 if (!new RegExp(`\\b${pred}\\b`).test(clLower)) return false;
-                // Check negation parity inside this atomic clause
                 const negRe = new RegExp(`\\b${NEGATION_CUE_PATTERN}\\s+(?:[a-z']+\\s+){0,4}${pred}\\b`);
                 if (negRe.test(clLower) !== negRe.test(claimLower)) return false;
                 return true;
             });
-            // Check if any proper noun from the claim appears ONLY in a contradictory atomic clause (e.g. "rejected Bob")
-            for (const entityTok of claimProperNouns) {
+            for (const entityTok of boundEntities) {
                 const escapedEntity = entityTok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 const entityRe = new RegExp(`\\b${escapedEntity}\\b`);
                 const supportedInSameClause = matchingClauses.some((clause) => entityRe.test(clause.toLowerCase()));
@@ -272,6 +278,48 @@ export function IsStatementGroundedInEvidence(
                         return { Grounded: false, Reason: `Entity '${entityTok}' and predicate '${pred}' do not co-occur in the same evidence clause` };
                     }
                 }
+            }
+        }
+    }
+
+    // H13: Directional Subject-Verb-Object order verification (rejects "Bob paid Alice $500." against "Alice paid Bob $500.")!
+    if (claimProperNouns.length >= 2) {
+        for (const verb of DIRECTIONAL_VERBS) {
+            const verbRe = new RegExp(`\\b${verb}\\b`);
+            const claimVerbMatch = verbRe.exec(claimLower);
+            if (!claimVerbMatch) continue;
+            const claimVerbIdx = claimVerbMatch.index;
+            const beforeEntities = claimProperNouns.filter((e) => {
+                const idx = claimLower.indexOf(e);
+                return idx >= 0 && idx < claimVerbIdx;
+            });
+            const afterEntities = claimProperNouns.filter((e) => {
+                const idx = claimLower.indexOf(e, claimVerbIdx + verb.length);
+                return idx > claimVerbIdx;
+            });
+            if (beforeEntities.length === 0 || afterEntities.length === 0) continue;
+
+            // Require at least one atomic clause in cited evidence matching the SAME subject -> verb -> object ordering!
+            const orderSupported = allAtomicClauses.some((clause) => {
+                const clLower = clause.toLowerCase();
+                const clVerb = verbRe.exec(clLower);
+                if (!clVerb) return false;
+                const vIdx = clVerb.index;
+                const allBeforeMatch = beforeEntities.every((subj) => {
+                    const sIdx = clLower.indexOf(subj);
+                    return sIdx >= 0 && sIdx < vIdx;
+                });
+                const allAfterMatch = afterEntities.every((obj) => {
+                    const oIdx = clLower.indexOf(obj, vIdx + verb.length);
+                    return oIdx > vIdx;
+                });
+                return allBeforeMatch && allAfterMatch;
+            });
+            if (!orderSupported) {
+                return {
+                    Grounded: false,
+                    Reason: `Directional relationship around '${verb}' does not match subject-object order in cited evidence`,
+                };
             }
         }
     }

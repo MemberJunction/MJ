@@ -148,7 +148,7 @@ export async function TryAtomicSqlLeaseClaim(params: {
            WHERE ${q('ID')} = ${p(6)}
              AND (${q('Status')} = 'Queued' OR (${q('Status')} = 'Leased' AND ${q('LeaseExpiresAt')} <= ${p(7)}))
            RETURNING ${q('ID')}`
-        : `UPDATE ${table}
+        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table}
            SET ${q('Status')} = 'Leased',
                ${q('WorkerID')} = ${p(0)},
                ${q('LeaseToken')} = ${p(1)},
@@ -157,9 +157,9 @@ export async function TryAtomicSqlLeaseClaim(params: {
                ${q('AttemptCount')} = COALESCE(${q('AttemptCount')}, 0) + 1,
                ${q('StartedAt')} = COALESCE(${q('StartedAt')}, ${p(4)}),
                ${q('ReservedCostUSD')} = ${p(5)}
-           OUTPUT INSERTED.${q('ID')}
+           OUTPUT INSERTED.${q('ID')} INTO @out
            WHERE ${q('ID')} = ${p(6)}
-             AND (${q('Status')} = 'Queued' OR (${q('Status')} = 'Leased' AND ${q('LeaseExpiresAt')} <= ${p(7)}))`;
+             AND (${q('Status')} = 'Queued' OR (${q('Status')} = 'Leased' AND ${q('LeaseExpiresAt')} <= ${p(7)})); SELECT ID FROM @out`;
 
     const rows = await provider.ExecuteSQL<{ ID: string }>(
         sql,
@@ -218,18 +218,18 @@ export async function TryAtomicSqlLeaseSettle(params: {
              AND ${q('LeaseToken')} = ${p(6)}
              AND ${q('FencedGeneration')} = ${p(7)}
            RETURNING ${q('ID')}`
-        : `UPDATE ${table}
+        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table}
            SET ${q('Status')} = ${p(0)},
                ${q('SettledCostUSD')} = ${p(1)},
                ${q('ReservedCostUSD')} = 0,
                ${q('SourceHash')} = ${p(2)},
                ${q('CompletedAt')} = ${p(3)},
                ${q('ErrorMessage')} = ${p(4)}
-           OUTPUT INSERTED.${q('ID')}
+           OUTPUT INSERTED.${q('ID')} INTO @out
            WHERE ${q('ID')} = ${p(5)}
              AND ${q('Status')} = 'Leased'
              AND ${q('LeaseToken')} = ${p(6)}
-             AND ${q('FencedGeneration')} = ${p(7)}`;
+             AND ${q('FencedGeneration')} = ${p(7)}; SELECT ID FROM @out`;
 
     const rows = await provider.ExecuteSQL<{ ID: string }>(
         sql,
@@ -279,13 +279,13 @@ export async function TryAtomicSqlLeaseRenew(params: {
              AND ${q('LeaseToken')} = ${p(2)}
              AND ${q('FencedGeneration')} = ${p(3)}
            RETURNING ${q('ID')}`
-        : `UPDATE ${table}
+        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table}
            SET ${q('LeaseExpiresAt')} = ${p(0)}
-           OUTPUT INSERTED.${q('ID')}
+           OUTPUT INSERTED.${q('ID')} INTO @out
            WHERE ${q('ID')} = ${p(1)}
              AND ${q('Status')} = 'Leased'
              AND ${q('LeaseToken')} = ${p(2)}
-             AND ${q('FencedGeneration')} = ${p(3)}`;
+             AND ${q('FencedGeneration')} = ${p(3)}; SELECT ID FROM @out`;
 
     const rows = await provider.ExecuteSQL<{ ID: string }>(
         sql,

@@ -57,6 +57,26 @@ function mapProcessRunStatus(status: string): 'Running' | 'Paused' | 'Cancelled'
  * - Routing `RecordOpenRequested` via `NavigationService.OpenEntityRecord(...)`
  * - Hydrating live Digest Types / Sources / Record Process Runs and executing confirmed Remote Operations
  */
+class PolicySaveMutex {
+    private readonly tails = new Map<string, Promise<void>>();
+    public async Run<T>(key: string, fn: () => Promise<T>): Promise<T> {
+        const k = key.trim().toLowerCase();
+        const prev = this.tails.get(k) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>((r) => { release = r; });
+        const next = prev.then(() => gate);
+        this.tails.set(k, next);
+        await prev;
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (this.tails.get(k) === next) this.tails.delete(k);
+        }
+    }
+}
+const globalPolicySaveMutex = new PolicySaveMutex();
+
 @RegisterClass(BaseResourceComponent, 'RecordDigestsResource')
 @Component({
     standalone: false,
@@ -185,10 +205,13 @@ export class RecordDigestsDashboardResourceComponent
     public async OnTypePolicySaved(studio: StudioSurfaceData): Promise<void> {
         const provider = this.ProviderToUse;
         if (!provider || !this.activeLiveDigestTypeId) return;
+        const targetTypeId = this.activeLiveDigestTypeId;
+        // H15: Serialize revision verification + source reads + transactional commit on targetTypeId!
+        return globalPolicySaveMutex.Run(targetTypeId, async () => {
         const previousConfirmedState = this.WorkspaceState;
         const dtype = await provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types');
-        if (!(await dtype.Load(this.activeLiveDigestTypeId))) {
-            throw new Error(`Record Digest Type '${this.activeLiveDigestTypeId}' could not be loaded`);
+        if (!(await dtype.Load(targetTypeId))) {
+            throw new Error(`Record Digest Type '${targetTypeId}' could not be loaded`);
         }
         // H15: Optimistic concurrency check — reject stale snapshot saves rather than overwriting concurrent edits!
         if (Number(dtype.Revision ?? 1) !== Number(studio.Revision)) {
@@ -256,6 +279,13 @@ export class RecordDigestsDashboardResourceComponent
                 this.cdr.markForCheck();
                 throw new Error(`Failed queueing transactional revision bump for digest type '${dtype.TypeKey}'`);
             }
+            // H15: Final pre-submit CAS verification against latest persisted revision
+            const verifyType = await provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types');
+            if ((await verifyType.Load(targetTypeId)) && Number(verifyType.Revision ?? 1) !== Number(studio.Revision)) {
+                this.WorkspaceState = previousConfirmedState;
+                this.cdr.markForCheck();
+                throw new Error(`Record Digest Type policy conflict: expected revision ${studio.Revision}, but server is at revision ${verifyType.Revision}`);
+            }
             const committed = await tg.Submit();
             if (!committed) {
                 this.WorkspaceState = previousConfirmedState;
@@ -290,6 +320,7 @@ export class RecordDigestsDashboardResourceComponent
             this.cdr.markForCheck();
             throw error;
         }
+        });
     }
 
     public async OnQueueControlRequested(event: RecordDigestQueueControlEvent): Promise<void> {

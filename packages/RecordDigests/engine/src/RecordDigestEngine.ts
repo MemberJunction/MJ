@@ -125,19 +125,12 @@ class DigestScopedLock {
     }
 }
 
-const digestDocLocks = new WeakMap<object, DigestScopedLock>();
-const fallbackDigestLock = new DigestScopedLock();
+// Process-wide document/request mutex so independent provider instances sharing a backend serialize cleanly (H8 & H20);
+// cross-process serialization is enforced by database row locks / conditional SQL updates on DatabaseProviderBase.
+const globalDigestLock = new DigestScopedLock();
 
-function getDigestLock(provider: IMetadataProvider | null | undefined): DigestScopedLock {
-    if (provider && typeof provider === 'object') {
-        let l = digestDocLocks.get(provider);
-        if (!l) {
-            l = new DigestScopedLock();
-            digestDocLocks.set(provider, l);
-        }
-        return l;
-    }
-    return fallbackDigestLock;
+function getDigestLock(_provider: IMetadataProvider | null | undefined): DigestScopedLock {
+    return globalDigestLock;
 }
 
 /** Unambiguous injective canonical ID for collected evidence items (H14). */
@@ -288,7 +281,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         input: RecordDigestGetOrBuildInput,
         caller: UserInfo,
         provider?: IMetadataProvider,
-        buildOptions?: { MaxCostUSD?: number },
+        buildOptions?: { MaxCostUSD?: number; Signal?: AbortSignal },
     ): Promise<RecordDigestBuildOutput> {
         const md = provider ?? Metadata.Provider;
         const systemUser = await this.requireSystemUser(md);
@@ -371,6 +364,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             document,
             profile,
             maxCostOverrideUSD: buildOptions?.MaxCostUSD,
+            signal: buildOptions?.Signal,
         }).finally(() => {
             if (flights.get(flightKey) === runPromise) {
                 flights.delete(flightKey);
@@ -782,8 +776,9 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         document: MJRecordDigestDocumentEntity;
         profile: RecordDigestProfileInput;
         maxCostOverrideUSD?: number;
+        signal?: AbortSignal;
     }): Promise<RecordDigestBuildOutput> {
-        const { input, caller, buildUser, systemUser, provider, entityInfo, digestType, document, profile, maxCostOverrideUSD } = params;
+        const { input, caller, buildUser, systemUser, provider, entityInfo, digestType, document, profile, maxCostOverrideUSD, signal } = params;
         const startedAt = new Date();
         const typeMaxCost = Number(digestType.MaxCostUSD ?? 0.5);
         const effectiveMaxCost = maxCostOverrideUSD != null
@@ -809,14 +804,40 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         });
         const policyHash = ComputeSha256Hex(`${digestType.ReaderRoleID}:${digestType.RunAsUserID}:${document.ProfileHash}`);
 
-        // H8: Acquire request ownership + document generation ownership atomically under document lock (and DB tx),
-        // rechecking idempotency & recovering stale abandoned active generations BEFORE allocating a new build!
+        if (signal?.aborted) {
+            throw new RecordDigestBuildError('Record Digest build aborted before start', 0);
+        }
+
+        // H8: Acquire request ownership + document generation ownership ATOMICALLY under global document lock + DB row lock/tx!
+        // Recover stale abandoned owners BEFORE joining, allocate generations monotonically across ALL statuses, and claim Pending request inside the same critical section!
         const docLock = getDigestLock(provider);
+        const staleThresholdMs = Math.max(10_000, limits.MaxDurationSeconds * 2_000);
         const reservation = await docLock.Run(`doc:${document.ID}`, async () => {
             const txP = provider instanceof DatabaseProviderBase ? provider : null;
             return RunInEntityTransaction(txP, async () => {
-                // 1. Recheck idempotency key inside lock so two independent providers with the same key NEVER double-build!
+                if (txP) {
+                    await this.lockDigestDocumentRow(document.ID, txP, systemUser);
+                }
+
+                // 1. Recover any stale/abandoned active digest BEFORE checking joins (H8)!
+                const existingActive = await this.findActiveDigestForDocument(document.ID, provider, systemUser);
+                let liveActive: MJRecordDigestEntity | null = existingActive;
+                if (existingActive) {
+                    const ageMs = existingActive.StartedAt ? Date.now() - new Date(existingActive.StartedAt).getTime() : 0;
+                    if (ageMs > staleThresholdMs) {
+                        existingActive.Status = 'Failed';
+                        existingActive.ErrorMessage = 'Recovered abandoned active Record Digest generation';
+                        existingActive.CompletedAt = new Date();
+                        await existingActive.Save().catch(() => undefined);
+                        document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), Number(existingActive.Generation ?? 0));
+                        await document.Save().catch(() => undefined);
+                        liveActive = null;
+                    }
+                }
+
+                // 2. Recheck idempotency key inside lock so two independent providers with the same key NEVER double-build!
                 const idemKey = input.IdempotencyKey?.trim();
+                let reusableReqRow: MJRecordDigestRequestEntity | null = null;
                 if (idemKey) {
                     const existingReq = await this.findRequestByIdempotency(caller.ID, idemKey, provider, systemUser);
                     if (existingReq) {
@@ -833,28 +854,31 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                         if ((existingReq.Status === 'Pending' || existingReq.Status === 'Joined') && existingReq.RecordDigestID) {
                             const ownerDigest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                             if (await ownerDigest.Load(existingReq.RecordDigestID)) {
-                                return { kind: 'join' as const, target: ownerDigest };
+                                const isActiveOwner = ownerDigest.Status === 'Queued' || ownerDigest.Status === 'Collecting' || ownerDigest.Status === 'Writing';
+                                const ownerAgeMs = ownerDigest.StartedAt ? Date.now() - new Date(ownerDigest.StartedAt).getTime() : 0;
+                                if (isActiveOwner && ownerAgeMs <= staleThresholdMs) {
+                                    return { kind: 'join' as const, target: ownerDigest };
+                                }
+                                if (isActiveOwner && ownerAgeMs > staleThresholdMs) {
+                                    ownerDigest.Status = 'Failed';
+                                    ownerDigest.ErrorMessage = 'Recovered abandoned active Record Digest generation';
+                                    ownerDigest.CompletedAt = new Date();
+                                    await ownerDigest.Save().catch(() => undefined);
+                                    document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), Number(ownerDigest.Generation ?? 0));
+                                    await document.Save().catch(() => undefined);
+                                }
                             }
                         }
+                        reusableReqRow = existingReq;
                     }
                 }
 
-                // 2. Check for active build; recover abandoned builds older than 2x MaxDurationSeconds
-                const existingActive = await this.findActiveDigestForDocument(document.ID, provider, systemUser);
-                if (existingActive) {
-                    const ageMs = existingActive.StartedAt ? Date.now() - new Date(existingActive.StartedAt).getTime() : 0;
-                    const staleThresholdMs = Math.max(10_000, limits.MaxDurationSeconds * 2_000);
-                    if (ageMs > staleThresholdMs) {
-                        existingActive.Status = 'Failed';
-                        existingActive.ErrorMessage = 'Recovered abandoned active Record Digest generation';
-                        existingActive.CompletedAt = new Date();
-                        await existingActive.Save().catch(() => undefined);
-                    } else {
-                        return { kind: 'join' as const, target: existingActive };
-                    }
+                // 3. If another live build is still active on this document, join it!
+                if (liveActive) {
+                    return { kind: 'join' as const, target: liveActive };
                 }
 
-                // 3. Reload document to allocate next unique Generation
+                // 4. Allocate generation monotonically across ALL existing statuses (including Failed/Abandoned)!
                 const freshDoc = await provider.GetEntityObject<MJRecordDigestDocumentEntity>(DIGEST_DOCUMENTS_ENTITY, systemUser);
                 if (await freshDoc.Load(document.ID)) {
                     document.CurrentGeneration = freshDoc.CurrentGeneration;
@@ -863,7 +887,8 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     document.ArtifactID = freshDoc.ArtifactID;
                     document.RecordArtifactID = freshDoc.RecordArtifactID;
                 }
-                const nextGen = Number(document.CurrentGeneration ?? 0) + 1;
+                const maxExistingGen = await this.getMaxDigestGenerationForDocument(document.ID, provider, systemUser);
+                const nextGen = Math.max(Number(document.CurrentGeneration ?? 0), maxExistingGen) + 1;
 
                 const dig = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 dig.NewRecord();
@@ -896,6 +921,33 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     }
                     throw new RecordDigestBuildError(`Failed reserving Record Digest generation ${nextGen}: ${dig.LatestResult?.CompleteMessage ?? 'unknown error'}`, 0);
                 }
+
+                // 5. Claim idempotency request row atomically INSIDE the same reservation lock/tx!
+                if (idemKey) {
+                    const req = reusableReqRow ?? (await provider.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser));
+                    if (!reusableReqRow) {
+                        req.NewRecord();
+                        req.DocumentID = document.ID;
+                        req.RequestedByUserID = caller.ID;
+                        req.IdempotencyKey = idemKey;
+                        req.MaxAgeSeconds = input.MaxAgeSeconds ?? null;
+                        req.ForceRefresh = input.ForceRefresh === true;
+                    }
+                    req.RecordDigestID = dig.ID;
+                    req.Status = 'Pending';
+                    req.CompletedAt = null;
+                    if (!(await req.Save())) {
+                        // Clean up dig on request ownership save failure so no permanent Collecting row is stranded!
+                        dig.Status = 'Failed';
+                        dig.ErrorMessage = 'Failed claiming idempotency request ownership';
+                        dig.CompletedAt = new Date();
+                        await dig.Save().catch(() => undefined);
+                        document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), nextGen);
+                        await document.Save().catch(() => undefined);
+                        throw new RecordDigestBuildError(`Failed persisting initial Record Digest Request: ${req.LatestResult?.CompleteMessage ?? 'unknown error'}`, 0, dig.ID);
+                    }
+                }
+
                 return { kind: 'reserved' as const, activeDigest: dig, reservedGeneration: nextGen };
             });
         });
@@ -916,10 +968,6 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         let publicationCommitted = false;
 
         try {
-            // H8: Persist Pending request INSIDE the try/catch cleanup scope so any failure cleans up activeDigest!
-            if (input.IdempotencyKey?.trim()) {
-                await this.recordRequestOutcome(input, document.ID, activeDigest.ID, caller, 'Pending', provider, systemUser);
-            }
             // Load root record fields under BuildUser (with FLS projection)
             const rootFields = await this.loadRootRecordFields(entityInfo.Name, input.RecordID, buildUser, provider);
             const targetLabel = String(rootFields['Name'] ?? rootFields['Title'] ?? rootFields['Email'] ?? input.RecordID);
@@ -1191,9 +1239,16 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 return this.toBuildOutput(activeDigest, document, false, 0);
             }
 
-            // Step 6: Synthesize structured claims + strict deterministic citation & summary validation + Markdown render
-            activeDigest.Status = 'Writing';
-            await activeDigest.Save();
+            // Step 6: Conditional locked transition Collecting -> Writing so Cancel() can NEVER be overwritten (H20) + check AbortSignal (H2)!
+            if (signal?.aborted) {
+                const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
+                return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
+            }
+            const canWrite = await this.transitionActiveDigestToWriting(activeDigest.ID, document.ID, input, caller, provider, systemUser);
+            if (!canWrite) {
+                const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
+                return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
+            }
 
             const synth = await this.writer.Synthesize({
                 DigestType: digestType,
@@ -1251,7 +1306,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if (!preCommitEpoch.Authorized) {
                 throw new Error(`Aborted publication because revocation epoch advanced during collection (${preCommitEpoch.DenialReason})`);
             }
-            if (await this.isBuildCancelled(activeDigest.ID, input, caller, provider, systemUser)) {
+            if (signal?.aborted || (await this.isBuildCancelled(activeDigest.ID, input, caller, provider, systemUser))) {
                 const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
                 return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
             }
@@ -1381,6 +1436,82 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             }
             throw new RecordDigestBuildError(message, totalCostUSD, activeDigest.ID);
         }
+    }
+
+    private async lockDigestDocumentRow(
+        documentId: string,
+        provider: DatabaseProviderBase,
+        systemUser: UserInfo,
+    ): Promise<void> {
+        const entity = provider.EntityByName(DIGEST_DOCUMENTS_ENTITY);
+        if (!entity) return;
+        const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+        const idCol = provider.QuoteIdentifier('ID');
+        const where = `WHERE ${idCol} = ${provider.BuildParameterPlaceholder(0)}`;
+        const sql = provider.PlatformKey === 'postgresql'
+            ? `SELECT ${idCol} FROM ${table} ${where} FOR UPDATE`
+            : `SELECT ${idCol} FROM ${table} WITH (UPDLOCK, ROWLOCK) ${where}`;
+        await provider.ExecuteSQL<{ ID: string }>(sql, [documentId], { description: 'Lock RecordDigestDocument' }, systemUser);
+    }
+
+    private async getMaxDigestGenerationForDocument(
+        documentId: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<number> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ Generation: number }>(
+            {
+                EntityName: DIGESTS_ENTITY,
+                Fields: ['Generation'],
+                ExtraFilter: `DocumentID = '${EscapeSQLString(documentId)}'`,
+                OrderBy: 'Generation DESC',
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (!res.Success || !res.Results || res.Results.length === 0) {
+            return 0;
+        }
+        return Number(res.Results[0].Generation ?? 0);
+    }
+
+    private async transitionActiveDigestToWriting(
+        activeDigestId: string,
+        documentId: string,
+        input: RecordDigestGetOrBuildInput,
+        caller: UserInfo,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<boolean> {
+        const docLock = getDigestLock(provider);
+        return docLock.Run(`doc:${documentId}`, async () => {
+            if (await this.isBuildCancelled(activeDigestId, input, caller, provider, systemUser)) {
+                return false;
+            }
+            if (provider instanceof DatabaseProviderBase) {
+                const entity = provider.EntityByName(DIGESTS_ENTITY);
+                if (entity) {
+                    const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+                    const q = (c: string) => provider.QuoteIdentifier(c);
+                    const p = (i: number) => provider.BuildParameterPlaceholder(i);
+                    const sql = provider.PlatformKey === 'postgresql'
+                        ? `UPDATE ${table} SET ${q('Status')} = 'Writing' WHERE ${q('ID')} = ${p(0)} AND ${q('Status')} IN ('Queued', 'Collecting') RETURNING ${q('ID')}`
+                        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('Status')} = 'Writing' OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(0)} AND ${q('Status')} IN ('Queued', 'Collecting'); SELECT ID FROM @out`;
+                    const rows = await provider.ExecuteSQL<{ ID: string }>(sql, [activeDigestId], { description: 'Transition RecordDigest to Writing' }, systemUser);
+                    return Array.isArray(rows) && rows.length === 1;
+                }
+            }
+            const fresh = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            if (!(await fresh.Load(activeDigestId))) return false;
+            if (fresh.Status !== 'Queued' && fresh.Status !== 'Collecting') {
+                return false;
+            }
+            fresh.Status = 'Writing';
+            return await fresh.Save();
+        });
     }
 
     private async findActiveDigestForDocument(
@@ -1963,14 +2094,28 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 req.MaxAgeSeconds = input.MaxAgeSeconds ?? null;
                 req.ForceRefresh = input.ForceRefresh === true;
             }
-            // H20: Never overwrite a terminal Cancelled request (checked inside shared document lock)!
+            // H20: Never overwrite a terminal Cancelled request (checked inside global document lock + conditional SQL on DB)!
             if (existing && req.Status === 'Cancelled') {
                 return;
             }
+            const completedAt = status !== 'Pending' && status !== 'Joined' ? new Date() : null;
+            if (existing && provider instanceof DatabaseProviderBase) {
+                const entity = provider.EntityByName(DIGEST_REQUESTS_ENTITY);
+                if (entity) {
+                    const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+                    const q = (c: string) => provider.QuoteIdentifier(c);
+                    const p = (i: number) => provider.BuildParameterPlaceholder(i);
+                    const sql = provider.PlatformKey === 'postgresql'
+                        ? `UPDATE ${table} SET ${q('RecordDigestID')} = ${p(0)}, ${q('Status')} = ${p(1)}, ${q('CompletedAt')} = COALESCE(${p(2)}, ${q('CompletedAt')}) WHERE ${q('ID')} = ${p(3)} AND ${q('Status')} <> 'Cancelled' RETURNING ${q('ID')}`
+                        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('RecordDigestID')} = ${p(0)}, ${q('Status')} = ${p(1)}, ${q('CompletedAt')} = COALESCE(${p(2)}, ${q('CompletedAt')}) OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(3)} AND ${q('Status')} <> 'Cancelled'; SELECT ID FROM @out`;
+                    await provider.ExecuteSQL<{ ID: string }>(sql, [digestId, status, completedAt, existing.ID], { description: 'Conditional RecordDigestRequest outcome' }, systemUser);
+                    return;
+                }
+            }
             req.RecordDigestID = digestId;
             req.Status = status;
-            if (status !== 'Pending' && status !== 'Joined') {
-                req.CompletedAt = new Date();
+            if (completedAt) {
+                req.CompletedAt = completedAt;
             }
             if (!(await req.Save())) {
                 throw new Error(`Failed persisting Record Digest Request outcome '${status}': ${req.LatestResult?.CompleteMessage ?? 'unknown error'}`);

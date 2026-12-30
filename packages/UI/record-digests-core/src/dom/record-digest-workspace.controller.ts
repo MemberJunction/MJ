@@ -44,6 +44,7 @@ export class RecordDigestWorkspaceController {
     private mode: 'live' | 'preview';
     private readonly callbacks: RecordDigestWorkspaceCallbacks;
     private state: RecordDigestWorkspaceState;
+    private baselineSourceEnabled = new Map<string, boolean>();
     private rootEl: HTMLElement | null = null;
     private destroyed = false;
 
@@ -53,6 +54,7 @@ export class RecordDigestWorkspaceController {
         this.mode = options.Mode ?? 'preview';
         this.callbacks = options.Callbacks ?? {};
         this.state = options.InitialState ?? BuildSyntheticICFWorkspaceState();
+        this.captureSourceBaseline(this.state.Studio.Sources);
         this.Render();
     }
 
@@ -60,7 +62,18 @@ export class RecordDigestWorkspaceController {
     public SetState(nextState: RecordDigestWorkspaceState): void {
         if (this.destroyed) return;
         this.state = nextState;
+        if (!nextState.Studio.EditedSourceKeys || nextState.Studio.EditedSourceKeys.length === 0) {
+            this.captureSourceBaseline(nextState.Studio.Sources);
+        }
         this.Render();
+    }
+
+    private captureSourceBaseline(sources: RecordDigestWorkspaceState['Studio']['Sources']): void {
+        this.baselineSourceEnabled = new Map();
+        for (const src of sources) {
+            const tok = src.SourceID || `${src.OwnerApp}::${src.SourceKey}::${src.Sequence}`;
+            this.baselineSourceEnabled.set(tok, src.Enabled);
+        }
     }
 
     /** Returns the current workspace state snapshot. */
@@ -547,6 +560,10 @@ export class RecordDigestWorkspaceController {
         saveBtn.type = 'button';
         saveBtn.addEventListener('click', () => {
             if (this.mode === 'live') {
+                // H15: Do not submit a stale no-op policy snapshot when user made zero net edits!
+                if (!s.EditedSourceKeys || s.EditedSourceKeys.length === 0) {
+                    return;
+                }
                 this.callbacks.OnSaveTypePolicy?.(s);
                 return;
             }
@@ -654,8 +671,12 @@ export class RecordDigestWorkspaceController {
                         : x.OwnerApp === src.OwnerApp && x.SourceKey === src.SourceKey && x.Sequence === src.Sequence;
                     return isSameRow ? { ...x, Enabled: chk.checked } : x;
                 });
-                const prevEdited = s.EditedSourceKeys ?? [];
-                const nextEdited = prevEdited.includes(editToken) ? prevEdited : [...prevEdited, editToken];
+                // H15: Compute net-only EditedSourceKeys relative to original baseline snapshot (toggling back clears dirty flag!)
+                const baseline = this.baselineSourceEnabled.get(editToken);
+                const prevEdited = (s.EditedSourceKeys ?? []).filter((t) => t !== editToken);
+                const nextEdited = baseline === undefined || chk.checked !== baseline
+                    ? [...prevEdited, editToken]
+                    : prevEdited;
                 this.state = { ...this.state, Studio: { ...s, Sources: updatedSources, EditedSourceKeys: nextEdited } };
                 this.callbacks.OnToggleSourceEnabled?.(src.SourceKey, chk.checked);
                 this.Render();
