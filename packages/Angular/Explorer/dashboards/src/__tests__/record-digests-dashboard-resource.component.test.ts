@@ -503,12 +503,15 @@ describe('Wave 3 Studio, Queue, and Admin Container invariants (H11, H14, H15, H
                     id: 'record-processes',
                     label: 'Record Processes',
                     icon: 'fa-solid fa-bars-progress',
+                    description: 'Generic Record Processes Work Queue',
                     group: 'Governance & Schema',
                     source: { kind: 'resource' as const, driverClass: 'RecordProcessesQueueResource' },
                 },
             ];
             public readonly DefaultSectionId = 'record-processes';
             public readonly ContainerTitle = 'System & Dev';
+            public readonly ContainerIcon = 'fa-solid fa-screwdriver-wrench';
+            public readonly ContainerSubtitle = 'System and developer governance tools';
         }
 
         const provider1 = { ID: 'prov-1' } as never;
@@ -532,6 +535,7 @@ describe('Wave 3 Studio, Queue, and Admin Container invariants (H11, H14, H15, H
             id: 'record-processes',
             label: 'Record Processes',
             icon: 'fa-solid fa-bars-progress',
+            description: 'Generic Record Processes Work Queue',
             group: 'Governance & Schema',
             source: { kind: 'resource' as const, driverClass: 'RecordProcessesQueueResource' },
         };

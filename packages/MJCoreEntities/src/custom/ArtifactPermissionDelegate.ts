@@ -695,15 +695,47 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
      * First enforces artifact-level `CanRead`, then invokes the artifact's permission delegate
      * `CanReadVersion()` when implemented (failing closed on error or explicit deny).
      */
+    /**
+     * Returns true when any registered artifact permission delegate overrides {@link IArtifactPermissionDelegate.CanReadVersion}.
+     * Used by read hooks to avoid redundant per-version delegate lookups when no version-level delegates are active.
+     */
+    public HasVersionLevelDelegates(): boolean {
+        for (const d of this._delegatesByEntityKey.values()) {
+            if (
+                typeof d.CanReadVersion === 'function' &&
+                d.CanReadVersion !== BaseArtifactPermissionDelegate.prototype.CanReadVersion
+            ) {
+                return true;
+            }
+        }
+        const regs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseArtifactPermissionDelegate) ?? [];
+        for (const reg of regs) {
+            const proto = reg.SubClass?.prototype as Partial<IArtifactPermissionDelegate> | undefined;
+            if (
+                proto &&
+                typeof proto.CanReadVersion === 'function' &&
+                proto.CanReadVersion !== BaseArtifactPermissionDelegate.prototype.CanReadVersion
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public async CanReadArtifactVersion(
         provider: IMetadataProvider | null | undefined,
         artifactId: string | null | undefined,
         versionId: string | null | undefined,
         user: UserInfo | null | undefined,
+        preResolvedPermissions?: ResolvedArtifactPermissions | null,
     ): Promise<boolean> {
-        const perms = await this.ResolvePermissions(provider, artifactId, user);
+        const perms = preResolvedPermissions ?? (await this.ResolvePermissions(provider, artifactId, user));
         if (!perms.CanRead) {
             return false;
+        }
+        // Only delegated artifacts can implement version-level delegate authorization (CanReadVersion).
+        if (perms.Source !== 'Delegate') {
+            return true;
         }
         const artId = (artifactId ?? '').trim();
         const verId = (versionId ?? '').trim();

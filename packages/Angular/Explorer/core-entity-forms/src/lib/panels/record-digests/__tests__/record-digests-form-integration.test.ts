@@ -470,7 +470,7 @@ describe('Wave 3 Record Digest Drawer & Panel invariants (H6, H7, H8, H9, H21)',
             '',
             'Amelie Laurent leads Global Advisory at International Consulting Federation with strong Q4 momentum [1].',
         ].join('\n');
-        const snippet = ExtractDigestSummarySnippet(md, 140);
+        const snippet = ExtractDigestSummarySnippet(md);
         expect(snippet).toContain('Amelie Laurent leads Global Advisory');
         expect(snippet).not.toContain('Partial Digest Notice');
     });
