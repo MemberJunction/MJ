@@ -363,6 +363,13 @@ export class AgentSubAgentExecutionHelper {
                 ctx.LivenessWatchdog?.ResumeFromExternalWait(subAgentWaitId);
             }
 
+            // Attach the completed sub-agent run onto its step entity across all dispatch paths
+            // (child, related, and parallel) so parent validators and budget trackers see child steps.
+            if (stepEntity && result.agentRun?.ID) {
+                stepEntity.TargetLogID = result.agentRun.ID;
+                stepEntity.SubAgentRun = result.agentRun;
+            }
+
             ctx.Hooks.AbsorbSubAgentTaint(subAgentRequest.name, result, stepEntity?.StepNumber ?? stepCount + 1);
             if (result.touchedArtifacts?.length) {
                 ctx.ArtifactToolManager.AbsorbTouchedArtifacts(result.touchedArtifacts);
@@ -767,11 +774,6 @@ export class AgentSubAgentExecutionHelper {
                 LogError(msg);
                 stepEntity.Success = false;
                 stepEntity.ErrorMessage = msg;
-            }
-
-            if (subAgentResult.agentRun?.ID) {
-                stepEntity.TargetLogID = subAgentResult.agentRun.ID;
-                stepEntity.SubAgentRun = subAgentResult.agentRun;
             }
 
             if (stepEntity) {

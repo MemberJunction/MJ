@@ -1,4 +1,4 @@
-import { BaseSingleton, IsValidUUID, NormalizeUUID } from '@memberjunction/global';
+import { BaseSingleton, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { UserInfo } from './securityInfo';
 import { WellKnownUserSource } from './wellKnownUserSource';
 
@@ -91,6 +91,16 @@ export const CORE_EMPLOYEES_ENTITY_ID = 'D5238F34-2837-EF11-86D4-6045BDEE16E6';
  * `UserRole`, ownership, or team rows and is excluded across every branch of `vwUserEffectivePrincipals`.
  */
 export const SHARED_ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+
+/**
+ * True when `userId` is the shared Anonymous principal ({@link SHARED_ANONYMOUS_USER_ID}) that every
+ * anonymous magic-link visitor signs in as. Works in a browser too, where `UserInfo` does not carry
+ * the server-only `IsMagicLinkAnonymous` flag: rows saved under this ID would be shared by every
+ * visitor, so per-user client state for such a session is kept out of the database.
+ */
+export function IsSharedAnonymousUserID(userId: string | null | undefined): boolean {
+    return UUIDsEqual(userId, SHARED_ANONYMOUS_USER_ID);
+}
 
 /**
  * Core bootstrap entities that `UserCache` and `DatabaseWellKnownUserSource` read during cold boot

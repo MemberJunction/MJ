@@ -311,6 +311,7 @@ export type VideoSpecErrorCode =
     | 'MissingNarrationScript'
     | 'AudioCueOutsideTimeline'
     | 'InvalidNarrationPause'
+    | 'InvalidNarrationSetting'
     | 'InvalidMusicSpec'
     | 'InvalidAudioCue'
     | 'MissingDataSnapshot'
@@ -364,6 +365,7 @@ export const VIDEO_SPEC_ERROR_CODES = [
     'MissingNarrationScript',
     'AudioCueOutsideTimeline',
     'InvalidNarrationPause',
+    'InvalidNarrationSetting',
     'InvalidMusicSpec',
     'InvalidAudioCue',
     'MissingDataSnapshot',
@@ -1378,20 +1380,22 @@ function validateAudioSection(
         narration?.Script,
     );
     if (requiredSections.has('NarrationScript') && narrationEnabled) {
+        const hasProviderOrModel = Boolean(narration?.Provider?.trim() || narration?.ModelID?.trim());
         if (
             !narration ||
             !narration.VoiceID?.trim() ||
-            !narration.Provider?.trim() ||
+            !hasProviderOrModel ||
             !scriptLines.length
         ) {
             errors.push({
                 Code: 'MissingNarrationScript',
                 Path: 'Audio.Narration',
-                Message: 'Audio.Narration with VoiceID, Provider, and non-empty Script is required from Storyboarded onward unless Audio.Narration.Enabled is false.',
+                Message: 'Audio.Narration with VoiceID, Provider (or ModelID), and non-empty Script is required from Storyboarded onward unless Audio.Narration.Enabled is false.',
             });
         }
     }
 
+    validateNarrationTTSSettings(narration, errors);
     scriptLines.forEach((line, idx) => validateNarrationPauses(line, idx, errors));
 
     if (beatKeys.size > 0) {
@@ -1464,6 +1468,41 @@ function isFiniteNumber(value: unknown): value is number {
 
 function isOutsideRange(value: number, range: { readonly Min: number; readonly Max: number }): boolean {
     return value < range.Min || value > range.Max;
+}
+
+/** Allowed speaking rate multiplier range for `VideoNarrationSpec.Speed`. */
+const NARRATION_SPEED_RANGE = { Min: 0.5, Max: 2.0 } as const; // Supported cross-provider TTS speed bounds
+
+/** Allowed unit interval `[0, 1]` for normalized TTS voice controls (`Stability`, `SimilarityBoost`, `Style`). */
+const NARRATION_UNIT_RANGE = { Min: 0, Max: 1 } as const; // Standard 0..1 normalized voice tuning bounds
+
+function validateNarrationTTSSettings(
+    narration: VideoGenerationSpec['Audio']['Narration'],
+    errors: VideoSpecValidationError[],
+): void {
+    if (!narration) {
+        return;
+    }
+    if (narration.Speed !== undefined && (!isFiniteNumber(narration.Speed) || isOutsideRange(narration.Speed, NARRATION_SPEED_RANGE))) {
+        errors.push({
+            Code: 'InvalidNarrationSetting',
+            Path: 'Audio.Narration.Speed',
+            Message: `Audio.Narration.Speed must be a finite number between ${NARRATION_SPEED_RANGE.Min} and ${NARRATION_SPEED_RANGE.Max} (got ${String(narration.Speed)}).`,
+        });
+    }
+    for (const field of ['Stability', 'SimilarityBoost', 'Style'] as const) {
+        const value = narration[field];
+        if (value === undefined) {
+            continue;
+        }
+        if (!isFiniteNumber(value) || isOutsideRange(value, NARRATION_UNIT_RANGE)) {
+            errors.push({
+                Code: 'InvalidNarrationSetting',
+                Path: `Audio.Narration.${field}`,
+                Message: `Audio.Narration.${field} must be a finite number between ${NARRATION_UNIT_RANGE.Min} and ${NARRATION_UNIT_RANGE.Max} (got ${String(value)}).`,
+            });
+        }
+    }
 }
 
 function validateNarrationPauses(

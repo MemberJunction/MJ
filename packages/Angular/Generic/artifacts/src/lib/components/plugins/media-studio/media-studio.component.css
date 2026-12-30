@@ -860,3 +860,26 @@
 .ms-source-item__info span {
   color: var(--mj-text-muted);
 }
+
+.ms-tts-header-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-3);
+  flex-wrap: wrap;
+}
+
+.ms-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mj-space-1-5);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+  color: var(--mj-text-primary);
+  cursor: pointer;
+}
+
+.ms-caption-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mj-space-1);
+}

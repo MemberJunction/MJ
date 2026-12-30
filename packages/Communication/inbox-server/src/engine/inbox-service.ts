@@ -44,19 +44,29 @@ import {
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   DeriveCanonicalReactionType,
   NormalizeMeetingInvite,
   NormalizeOutboundInboxHtml,
   NormalizeReactionEmoji,
   ReactionEmojisEqual,
   RenderInboxMarkdownToSafeHtml,
+  ResolveEffectiveAttachmentLimits,
+  SanitizeOutboundAttachmentFileName,
   UNSUPPORTED_REACTION_CAPABILITIES,
+  ValidateOutboundAttachmentMimeType,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
   type InboxChannelType,
   type InboxMeetingInviteModel,
+  type InboxOutboundAttachmentLimits,
   type InboxReactionCapabilities,
+  type InboxRecipientCandidate,
 } from '@memberjunction/inbox-core';
+import {
+  ClearInboxRecipientSearchCache,
+  SearchInboxRecipients,
+} from './inbox-recipient-search.js';
 import {
   AgentUserPolicyEngine,
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
@@ -135,9 +145,11 @@ import {
   ComputeMergedSourceTags,
   DeriveSourceChannelKind,
   EndLocalReadStatePush,
+  ExtractTeamsUnreadOverrideFromMetadata,
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
+  IsConfirmedTeamsOutboundMessage,
   IsSafeAttachmentThumbnailMime,
   IsUuidIdentifier,
   MAX_ATTACHMENT_THUMBNAIL_BYTES,
@@ -153,6 +165,7 @@ import {
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
+  type TeamsUnreadOverrideMetadata,
   type InboxChannelCapabilities,
   type ProviderActionDescriptor,
   type ProviderActionSemanticAlias,
@@ -9938,6 +9951,57 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     return DeleteInboxUserView(provider, user, userViewId);
   }
 
+  public async SearchRecipients(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      AccountID: string;
+      Query: string;
+      Limit?: number;
+    },
+  ): Promise<{ Success: boolean; Candidates: InboxRecipientCandidate[]; ErrorMessage?: string }> {
+    const accountId = typeof input.AccountID === 'string' ? input.AccountID.trim() : '';
+    if (!accountId) {
+      return {
+        Success: false,
+        Candidates: [],
+        ErrorMessage: 'AccountID is required for recipient autocomplete.',
+      };
+    }
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account || !account.IsActive) {
+      return {
+        Success: false,
+        Candidates: [],
+        ErrorMessage: `Account '${accountId}' not found or not accessible to caller.`,
+      };
+    }
+    const [channelType, resolvedPolicy] = await Promise.all([
+      this.loadChannelType(provider, user, account.ChannelTypeID),
+      LoadAndResolveEffectiveInboxPolicy(provider, user),
+    ]);
+    const driver = channelType ? this.ChannelRegistry.ResolveDriver(channelType) : null;
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
+    );
+    const channelCtx =
+      channelType && driver
+        ? this.buildChannelContext(provider, user, channelType, account, effectiveInternalDomains)
+        : null;
+    return SearchInboxRecipients({
+      Provider: provider,
+      User: user,
+      Account: account,
+      Driver: driver,
+      ChannelContext: channelCtx,
+      InternalDomains: effectiveInternalDomains,
+      Query: input.Query ?? '',
+      Limit: input.Limit,
+    });
+  }
+
   /**
    * Handles a `SpaceGrantRevoked` / permission-revocation lifecycle signal:
    * 1. Immediately evicts user caches in `SearchEngine` and `GraphEngine`.
@@ -9968,6 +10032,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     ExtensionsNotified: number;
     Errors?: string[];
   }> {
+    ClearInboxRecipientSearchCache();
     const errors: string[] = [];
     const semanticService = GetInboxSemanticVectorService();
     semanticService.InvalidateUserRevocationCaches(user.ID);
@@ -12968,22 +13033,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const dedupeKey = name.toLowerCase();
       if (seenNormalized.has(dedupeKey)) continue;
       seenNormalized.add(dedupeKey);
-      const existingTag = await rv.RunView<MJTagEntity>(
-        { EntityName: 'MJ: Tags', ExtraFilter: `Name = '${EscapeSQLString(name)}'`, MaxRows: 1, ResultType: 'entity_object' },
-        user,
-      );
-      if (abortSignal?.aborted) break;
-      let tag = existingTag.Success && existingTag.Results.length > 0 ? existingTag.Results[0] : null;
-      if (!tag) {
-        tag = await provider.GetEntityObject<MJTagEntity>('MJ: Tags', user);
-        if (abortSignal?.aborted) break;
-        tag.Name = name;
-        tag.DisplayName = displayName;
-        if (!(await tag.Save())) {
-          throw new Error(`Failed to create native tag '${name}': ${tag.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
-      }
-      if (abortSignal?.aborted) break;
+      const tag = await this.resolveOrCreateNativeTagIdempotent(provider, rv, user, name, displayName, abortSignal);
+      if (!tag || abortSignal?.aborted) break;
 
       const existingLink = await rv.RunView<MJTaggedItemEntity>(
         {
@@ -13011,6 +13062,63 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       applied.push(name);
     }
     return applied;
+  }
+
+  /**
+   * M8 / R2-H1: Serialize per-(database, tagName) creation via the provider-scoped lock and fall back
+   * to a fresh `BypassCache` lookup on uniqueness conflicts so concurrent bulk tag operations never
+   * create duplicates, never leak provider-bound entities across databases, and never share abort state.
+   */
+  private async resolveOrCreateNativeTagIdempotent(
+    provider: IMetadataProvider,
+    rv: RunView,
+    user: UserInfo,
+    name: string,
+    displayName: string,
+    abortSignal?: AbortSignal,
+  ): Promise<MJTagEntity | null> {
+    if (abortSignal?.aborted) return null;
+    return withMessageMetadataLock(provider, `native-tag::${name.toLowerCase()}`, async () => {
+      if (abortSignal?.aborted) return null;
+      const existingTag = await rv.RunView<MJTagEntity>(
+        {
+          EntityName: 'MJ: Tags',
+          ExtraFilter: `Name = '${EscapeSQLString(name)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (abortSignal?.aborted) return null;
+      if (existingTag.Success && existingTag.Results.length > 0) {
+        return existingTag.Results[0] ?? null;
+      }
+      const created = await provider.GetEntityObject<MJTagEntity>('MJ: Tags', user);
+      if (abortSignal?.aborted) return null;
+      created.Name = name;
+      created.DisplayName = displayName;
+      if (await created.Save()) {
+        return created;
+      }
+      // Uniqueness-conflict recovery across workers/instances: re-query fresh before throwing.
+      const retryLookup = await rv.RunView<MJTagEntity>(
+        {
+          EntityName: 'MJ: Tags',
+          ExtraFilter: `Name = '${EscapeSQLString(name)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (retryLookup.Success && retryLookup.Results.length > 0) {
+        return retryLookup.Results[0] ?? null;
+      }
+      throw new Error(
+        `Failed to create native tag '${name}': ${created.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    });
   }
 
   private async removeNativeTags(
@@ -14819,7 +14927,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
       if (writeOutcome.Success) {
         if (patch.IsRead !== undefined) {
-          await this.syncThreadMessagesReadState(provider, user, thread.ID, IsSharedGrant, patch.IsRead);
+          await this.syncThreadMessagesReadState(
+            provider,
+            user,
+            thread.ID,
+            IsSharedGrant,
+            patch.IsRead,
+            thread.ProviderThreadID,
+          );
         }
         await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
           IsRead: patch.IsRead,
@@ -14847,6 +14962,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threadId: string,
     isSharedGrant: boolean,
     isRead: boolean,
+    providerThreadId?: string | null,
   ): Promise<void> {
     try {
       const writeUser = isSharedGrant
@@ -14872,51 +14988,169 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (eligible.length === 0) {
         return;
       }
+      const isTeamsThread =
+        (providerThreadId ?? '').trim().startsWith('teams-') ||
+        eligible.some(
+          (m) =>
+            m.SourceChannelKind === 'Teams' ||
+            (m.ProviderMessageID ?? '').trim().startsWith('teams-'),
+        );
 
       if (isRead) {
         for (const msg of eligible) {
-          if (msg.IsRead) continue;
-          msg.IsRead = true;
-          const saved = await RunInInboxServerWriteScope(
-            writeUser.ID,
-            ['MJ: Inbox Messages'],
-            () => msg.Save(),
-          );
-          if (!saved) {
-            LogError(
-              `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          const hadOverride = Boolean(ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON));
+          if (msg.IsRead && !hadOverride) continue;
+          if (!hadOverride) {
+            msg.IsRead = true;
+            const saved = await RunInInboxServerWriteScope(
+              writeUser.ID,
+              ['MJ: Inbox Messages'],
+              () => msg.Save(),
             );
+            if (!saved) {
+              LogError(
+                `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+              );
+            }
+            continue;
           }
+          await withMessageMetadataLock(provider, msg.ID, () =>
+            runInOptionalMessageMetadataTx(provider, async () => {
+              const freshRes = await rv.RunView<MJInboxMessageEntity>(
+                {
+                  EntityName: 'MJ: Inbox Messages',
+                  ExtraFilter: `ID = '${EscapeSQLString(msg.ID)}'`,
+                  MaxRows: 1,
+                  BypassCache: true,
+                  ResultType: 'entity_object',
+                },
+                writeUser,
+              );
+              const freshMsg = freshRes.Success ? freshRes.Results[0] : undefined;
+              if (!freshMsg) return;
+              freshMsg.IsRead = true;
+              const freshMeta = await lockFreshMessageMetadataJson(provider, writeUser, freshMsg, false);
+              freshMsg.MetadataJSON = MergeInboxMetadataJson(freshMeta, { teamsUnreadOverride: null });
+              const saved = await RunInInboxServerWriteScope(
+                writeUser.ID,
+                ['MJ: Inbox Messages'],
+                () => freshMsg.Save(),
+              );
+              if (!saved) {
+                LogError(
+                  `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${freshMsg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+              }
+            }),
+          );
         }
         return;
       }
 
       // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread.
-      const hasUnread = eligible.some((m) => m.Direction !== 'Outbound' && !m.IsRead);
-      if (hasUnread) {
-        return;
-      }
       const sortNewestFirst = (a: MJInboxMessageEntity, b: MJInboxMessageEntity): number => {
         const ta = a.ReceivedAt ? new Date(a.ReceivedAt).getTime() : a.SentAt ? new Date(a.SentAt).getTime() : 0;
         const tb = b.ReceivedAt ? new Date(b.ReceivedAt).getTime() : b.SentAt ? new Date(b.SentAt).getTime() : 0;
         return tb - ta;
       };
       const inbound = eligible.filter((m) => m.Direction !== 'Outbound').sort(sortNewestFirst);
-      const target = inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
+      const target = inbound.find((m) => !m.IsRead) ?? inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
       if (!target) {
         return;
       }
-      target.IsRead = false;
-      const saved = await RunInInboxServerWriteScope(
-        writeUser.ID,
-        ['MJ: Inbox Messages'],
-        () => target.Save(),
-      );
-      if (!saved) {
-        LogError(
-          `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+
+      // R2-L2: Scope teamsUnreadOverride metadata strictly to Teams threads.
+      if (!isTeamsThread) {
+        if (!target.IsRead) return;
+        target.IsRead = false;
+        const saved = await RunInInboxServerWriteScope(
+          writeUser.ID,
+          ['MJ: Inbox Messages'],
+          () => target.Save(),
         );
+        if (!saved) {
+          LogError(
+            `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+        }
+        return;
       }
+
+      // H3 / R2-M3: Capture observed raw watermark, synthetic outbound preview watermark, and latest confirmed outbound message
+      // so Teams sync never silently undoes a durable manual Mark-as-Unread override.
+      let observedWatermarkMs: number | null = null;
+      let observedOutboundId: string | null = null;
+      let observedOutboundMs: number | null = null;
+      for (const msg of eligible) {
+        if (msg.MetadataJSON) {
+          try {
+            const parsed = JSON.parse(msg.MetadataJSON) as {
+              teamsReadWatermark?: unknown;
+              teamsOutboundReadWatermark?: unknown;
+            };
+            if (typeof parsed.teamsReadWatermark === 'string') {
+              const ms = Date.parse(parsed.teamsReadWatermark);
+              if (Number.isFinite(ms) && (observedWatermarkMs === null || ms > observedWatermarkMs)) {
+                observedWatermarkMs = ms;
+              }
+            }
+            if (typeof parsed.teamsOutboundReadWatermark === 'string') {
+              const outMs = Date.parse(parsed.teamsOutboundReadWatermark);
+              if (Number.isFinite(outMs) && (observedOutboundMs === null || outMs > observedOutboundMs)) {
+                observedOutboundMs = outMs;
+              }
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+        if (IsConfirmedTeamsOutboundMessage(msg)) {
+          const ts = msg.SentAt ? new Date(msg.SentAt).getTime() : msg.ReceivedAt ? new Date(msg.ReceivedAt).getTime() : Number.NaN;
+          if (Number.isFinite(ts) && (observedOutboundMs === null || ts > observedOutboundMs)) {
+            observedOutboundMs = ts;
+            observedOutboundId = msg.ProviderMessageID?.trim() || msg.ID || null;
+          }
+        }
+      }
+      const manualOverride: TeamsUnreadOverrideMetadata = {
+        ObservedWatermarkMs: observedWatermarkMs,
+        ObservedOutboundId: observedOutboundId,
+        ObservedOutboundMs: observedOutboundMs,
+        Reason: 'manual',
+        MarkedAtIso: new Date().toISOString(),
+      };
+
+      await withMessageMetadataLock(provider, target.ID, () =>
+        runInOptionalMessageMetadataTx(provider, async () => {
+          const freshRes = await rv.RunView<MJInboxMessageEntity>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              ExtraFilter: `ID = '${EscapeSQLString(target.ID)}'`,
+              MaxRows: 1,
+              BypassCache: true,
+              ResultType: 'entity_object',
+            },
+            writeUser,
+          );
+          const freshTarget = freshRes.Success ? freshRes.Results[0] : undefined;
+          if (!freshTarget) return;
+          freshTarget.IsRead = false;
+          const freshMeta = await lockFreshMessageMetadataJson(provider, writeUser, freshTarget, false);
+          freshTarget.MetadataJSON = MergeInboxMetadataJson(freshMeta, {
+            teamsUnreadOverride: manualOverride,
+          });
+          const saved = await RunInInboxServerWriteScope(
+            writeUser.ID,
+            ['MJ: Inbox Messages'],
+            () => freshTarget.Save(),
+          );
+          if (!saved) {
+            LogError(
+              `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${freshTarget.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+          }
+        }),
+      );
     } catch (err) {
       LogError(
         `InboxService.syncThreadMessagesReadState warning for thread '${threadId}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -21589,9 +21823,21 @@ function mergePreflightWarnings(
 /** Validate and normalize outbound file attachments at the service boundary. */
 export function ValidateAndNormalizeAttachments(
   raw: unknown,
+  limits?: InboxOutboundAttachmentLimits,
 ): { Ok: true; Attachments: InboxOutboundAttachment[] } | { Ok: false; ErrorMessage: string } {
   if (!Array.isArray(raw)) {
     return { Ok: false, ErrorMessage: 'Attachments must be a JSON array of attachment objects.' };
+  }
+  const effectiveLimits = ResolveEffectiveAttachmentLimits({
+    MaxAttachmentSizeBytes: limits?.MaxAttachmentSizeBytes ?? MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MaxAttachmentCount: limits?.MaxAttachmentCount ?? DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+    MaxTotalAttachmentBytes: limits?.MaxTotalAttachmentBytes ?? MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES,
+  });
+  if (raw.length > effectiveLimits.MaxAttachmentCount) {
+    return {
+      Ok: false,
+      ErrorMessage: `Too many attachments (${raw.length}): maximum of ${effectiveLimits.MaxAttachmentCount} attachments per message.`,
+    };
   }
   const normalized: InboxOutboundAttachment[] = [];
   let totalBytes = 0;
@@ -21601,12 +21847,18 @@ export function ValidateAndNormalizeAttachments(
       return { Ok: false, ErrorMessage: `Attachment[${i}] must be an object.` };
     }
     const rec = item as Record<string, unknown>;
-    const fileName = typeof rec.FileName === 'string' ? rec.FileName.trim() : '';
-    const contentType = typeof rec.ContentType === 'string' ? rec.ContentType.trim() : 'application/octet-stream';
-    const contentBase64 = typeof rec.ContentBase64 === 'string' ? rec.ContentBase64.trim() : '';
-    if (!fileName) {
-      return { Ok: false, ErrorMessage: `Attachment[${i}] is missing a valid FileName.` };
+    const rawFileName = typeof rec.FileName === 'string' ? rec.FileName : '';
+    const nameRes = SanitizeOutboundAttachmentFileName(rawFileName);
+    if (nameRes.Ok === false) {
+      return { Ok: false, ErrorMessage: nameRes.ErrorMessage };
     }
+    const fileName = nameRes.FileName;
+    const rawContentType = typeof rec.ContentType === 'string' ? rec.ContentType : undefined;
+    const mimeRes = ValidateOutboundAttachmentMimeType(rawContentType);
+    if (mimeRes.Ok === false) {
+      return { Ok: false, ErrorMessage: mimeRes.ErrorMessage };
+    }
+    const contentBase64 = typeof rec.ContentBase64 === 'string' ? rec.ContentBase64.trim() : '';
     if (!contentBase64) {
       return { Ok: false, ErrorMessage: `Attachment '${fileName}' is missing ContentBase64 data.` };
     }
@@ -21614,23 +21866,26 @@ export function ValidateAndNormalizeAttachments(
       return { Ok: false, ErrorMessage: `Attachment '${fileName}' contains invalid base64 content.` };
     }
     const decodedBytes = Buffer.from(contentBase64, 'base64').byteLength;
-    if (decodedBytes > MAX_OUTBOUND_ATTACHMENT_BYTES) {
+    if (decodedBytes <= 0) {
+      return { Ok: false, ErrorMessage: `Attachment '${fileName}' cannot be empty.` };
+    }
+    if (decodedBytes > effectiveLimits.MaxAttachmentSizeBytes) {
       return {
         Ok: false,
-        ErrorMessage: `Attachment '${fileName}' (${decodedBytes} bytes) exceeds the ${MAX_OUTBOUND_ATTACHMENT_BYTES} byte limit.`,
+        ErrorMessage: `Attachment '${fileName}' (${decodedBytes} bytes) exceeds the ${effectiveLimits.MaxAttachmentSizeBytes} byte limit.`,
       };
     }
     totalBytes += decodedBytes;
-    if (totalBytes > MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES) {
+    if (totalBytes > effectiveLimits.MaxTotalAttachmentBytes) {
       return {
         Ok: false,
-        ErrorMessage: `Total attachment size (${totalBytes} bytes) exceeds the ${MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES} byte limit.`,
+        ErrorMessage: `Total attachment size (${totalBytes} bytes) exceeds the ${effectiveLimits.MaxTotalAttachmentBytes} byte limit.`,
       };
     }
     normalized.push({
       ID: typeof rec.ID === 'string' && rec.ID.trim() ? rec.ID.trim() : `att-${randomUUID()}`,
       FileName: fileName,
-      ContentType: contentType || 'application/octet-stream',
+      ContentType: mimeRes.ContentType,
       SizeBytes: decodedBytes,
       ContentBase64: contentBase64,
     });
@@ -21687,6 +21942,12 @@ function resolveDraftOutboundAttachments(
   }
   if (!Array.isArray(rawAttachmentsOption)) {
     return { Ok: false, ErrorMessage: 'Attachments must be a JSON array when provided.' };
+  }
+  if (rawAttachmentsOption.length > DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT) {
+    return {
+      Ok: false,
+      ErrorMessage: `Too many attachments (${rawAttachmentsOption.length}): maximum of ${DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT} attachments per message.`,
+    };
   }
 
   const storedById = new Map<string, InboxOutboundAttachment>();
