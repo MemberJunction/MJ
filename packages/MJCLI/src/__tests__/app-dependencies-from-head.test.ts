@@ -13,6 +13,7 @@ vi.mock('@memberjunction/open-app-engine', () => ({
     InstallApp: vi.fn(async () => ({ Success: true, AppName: 'crm', Version: '1.0.0' })),
     InstallAppPackages: vi.fn(async () => ({ Success: true, AppName: 'crm', Version: '1.0.0' })),
     UpgradeApp: vi.fn(async () => ({ Success: true, AppName: 'crm', Version: '1.0.0' })),
+    UpgradeAppPackages: vi.fn(async () => ({ Success: true, AppName: 'crm', Version: '1.0.0' })),
 }));
 // Post-install derived-security rebuild opens a real database connection; covered by
 // derived-security.test.ts and app-derived-security-wiring.test.ts.
