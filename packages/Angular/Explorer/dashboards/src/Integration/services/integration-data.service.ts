@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { Metadata, RunView, IRunViewProvider, IMetadataProvider } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { DateCellDayKey } from '../../shared/date-cell';
 import {
   MJCompanyIntegrationEntityMapEntity,
@@ -480,33 +480,84 @@ export class IntegrationDataService {
     limit: number = 20,
     provider?: IRunViewProvider | null,
     companyIntegrationID?: string | null,
-    integrationName?: string | null
+    integrationName?: string | null,
+    companyIntegrationIDs?: readonly string[] | null
   ): Promise<ActivityFeedItem[]> {
     const trimmedCI = companyIntegrationID?.trim() || null;
     if (trimmedCI && !IsValidUUID(trimmedCI)) {
       throw new Error(`Invalid CompanyIntegrationID '${trimmedCI}' supplied to LoadRecentRuns.`);
     }
-    const rv = this.createRunView(provider);
-    const extraFilter = trimmedCI
-      ? `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`
-      : integrationName
-        ? `Integration='${EscapeSQLString(integrationName)}'`
-        : '';
-    const result = await rv.RunView<IntegrationRunRow>({
-      EntityName: 'MJ: Company Integration Runs',
-      ExtraFilter: extraFilter,
-      OrderBy: 'StartedAt DESC',
-      MaxRows: limit,
-      Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
-      ResultType: 'simple'
-    });
-    if (!result.Success) {
-      const msg = result.ErrorMessage || 'Failed to load recent integration runs.';
-      this.LastErrorMessage = msg;
-      throw new Error(msg);
+    const scopedIdSet = new UUIDSet();
+    if (!trimmedCI && companyIntegrationIDs && companyIntegrationIDs.length > 0) {
+      for (const rawId of companyIntegrationIDs) {
+        const trimmed = rawId.trim();
+        if (!trimmed) continue;
+        if (!IsValidUUID(trimmed)) {
+          throw new Error(`Invalid CompanyIntegrationID '${rawId}' supplied to LoadRecentRuns.`);
+        }
+        scopedIdSet.Add(trimmed);
+      }
     }
-    const runs = await this.EnrichInProgressRuns(result.Results ?? [], provider);
+    const rv = this.createRunView(provider);
+    const runFields = ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
+      'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'];
+    let rawRows: IntegrationRunRow[];
+    if (scopedIdSet.Size > 200) {
+      const ids = Array.from(scopedIdSet);
+      const queries = [];
+      for (let i = 0; i < ids.length; i += 200) {
+        const inList = ids.slice(i, i + 200).map(id => `'${EscapeSQLString(id)}'`).join(',');
+        queries.push({
+          EntityName: 'MJ: Company Integration Runs',
+          ExtraFilter: `CompanyIntegrationID IN (${inList})`,
+          OrderBy: 'StartedAt DESC',
+          MaxRows: limit,
+          Fields: runFields,
+          ResultType: 'simple' as const,
+        });
+      }
+      const responses = await rv.RunViews<IntegrationRunRow>(queries);
+      const seenIds = new UUIDSet();
+      const merged: IntegrationRunRow[] = [];
+      for (const resp of responses) {
+        if (!resp.Success) {
+          const msg = resp.ErrorMessage || 'Failed to load recent integration runs.';
+          this.LastErrorMessage = msg;
+          throw new Error(msg);
+        }
+        for (const row of resp.Results ?? []) {
+          if (row.ID && !seenIds.Has(row.ID)) {
+            seenIds.Add(row.ID);
+            merged.push(row);
+          }
+        }
+      }
+      merged.sort((a, b) => new Date(b.StartedAt ?? 0).getTime() - new Date(a.StartedAt ?? 0).getTime());
+      rawRows = merged.slice(0, limit);
+    } else {
+      const extraFilter = trimmedCI
+        ? `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`
+        : scopedIdSet.Size > 0
+          ? `CompanyIntegrationID IN (${Array.from(scopedIdSet).map(id => `'${EscapeSQLString(id)}'`).join(',')})`
+          : integrationName
+            ? `Integration='${EscapeSQLString(integrationName)}'`
+            : '';
+      const result = await rv.RunView<IntegrationRunRow>({
+        EntityName: 'MJ: Company Integration Runs',
+        ExtraFilter: extraFilter,
+        OrderBy: 'StartedAt DESC',
+        MaxRows: limit,
+        Fields: runFields,
+        ResultType: 'simple'
+      });
+      if (!result.Success) {
+        const msg = result.ErrorMessage || 'Failed to load recent integration runs.';
+        this.LastErrorMessage = msg;
+        throw new Error(msg);
+      }
+      rawRows = result.Results ?? [];
+    }
+    const runs = await this.EnrichInProgressRuns(rawRows, provider);
     return runs.map(run => this.buildActivityFeedItem(run));
   }
 

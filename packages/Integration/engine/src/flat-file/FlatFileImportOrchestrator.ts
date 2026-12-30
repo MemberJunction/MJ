@@ -356,6 +356,12 @@ export interface FlatFileRunLogger {
         runID: string,
         contextUser: UserInfo
     ): Promise<{ Owned: boolean; CancelRequested: boolean }>;
+    /**
+     * Optional zero-DB in-memory abort probe checked before every row write so background
+     * heartbeat ownership loss or cancellation stops the loop immediately instead of waiting
+     * for the next periodic DB boundary check.
+     */
+    HasLocalAbortSignal?(runID: string): { OwnershipLost: boolean; CancelRequested: boolean };
     /** Records one per-record detail row. */
     LogRecordDetail(
         detail: {
@@ -846,7 +852,12 @@ export class FlatFileImportOrchestrator {
             sheets,
             effectiveEntities
         );
-        const plan = SplitAndLinkRows(sheets, effectiveSpec, effectiveEntities, existingKeys);
+        const hasMetadataCatalog =
+            (request.Entities !== undefined && request.Entities.length > 0) ||
+            Boolean((this.metadataProvider ?? Metadata.Provider)?.Entities?.length);
+        const plan = SplitAndLinkRows(sheets, effectiveSpec, effectiveEntities, existingKeys, {
+            RequireKnownEntities: hasMetadataCatalog,
+        });
 
         return {
             Sheets: sheets,
@@ -910,7 +921,12 @@ export class FlatFileImportOrchestrator {
                 request.ExistingParentKeysByEntity
             );
 
-            const plan = SplitAndLinkRows(sheets, request.MappingSpec, entities, preflightParentKeys);
+            const hasMetadataCatalog =
+                (request.Entities !== undefined && request.Entities.length > 0) ||
+                Boolean((this.metadataProvider ?? Metadata.Provider)?.Entities?.length);
+            const plan = SplitAndLinkRows(sheets, request.MappingSpec, entities, preflightParentKeys, {
+                RequireKnownEntities: hasMetadataCatalog,
+            });
             // Server-side structural errors (missing keys, duplicates, dangling parents, cycles, schema errors)
             // are enforced unconditionally regardless of MappingSpec.RejectOnValidationError.
             const hasStructuralErrors = HasStructuralValidationErrors(plan.DryRun);
@@ -1018,6 +1034,15 @@ export class FlatFileImportOrchestrator {
 
             const entityMap = recordMapsByEntity.get(entityName.toLowerCase());
             const entityDesc = entityByNameLower.get(entityName.toLowerCase());
+            const sliceHashPrepCache = new Map<
+                string,
+                {
+                    FieldMaps: ICompanyIntegrationFieldMap[];
+                    RefFieldNames: string[];
+                    RefFieldNamesLower: Set<string>;
+                    RefLookups: ReferenceLookups | undefined;
+                }
+            >();
             let needsCreate = false;
             let needsUpdate = false;
             for (const rec of records) {
@@ -1033,7 +1058,8 @@ export class FlatFileImportOrchestrator {
                             slicesById.get(rec.SliceID ?? ''),
                             rec,
                             recordMapsByEntity,
-                            existing.ContentHash
+                            existing.ContentHash,
+                            sliceHashPrepCache
                         )
                     ) {
                         continue;
@@ -1065,23 +1091,44 @@ export class FlatFileImportOrchestrator {
         slice: FlatFileEntitySliceSpec | undefined,
         planned: FlatFilePlannedEntityRecord,
         recordMapsByEntity: ReadonlyMap<string, ReadonlyMap<string, FlatFileExistingRecordMapEntry>>,
-        existingHash: string
+        existingHash: string,
+        slicePrepCache?: Map<
+            string,
+            {
+                FieldMaps: ICompanyIntegrationFieldMap[];
+                RefFieldNames: string[];
+                RefFieldNamesLower: Set<string>;
+                RefLookups: ReferenceLookups | undefined;
+            }
+        >
     ): boolean {
         try {
-            const fieldMaps = buildFieldMapsForSlice(slice);
-            const refFieldNames = collectReferenceFieldNames(slice);
-            const refFieldNamesLower = new Set(refFieldNames.map(f => f.toLowerCase()));
+            const cacheKey = slice?.SliceID ?? '';
+            let prep = slicePrepCache?.get(cacheKey);
+            if (!prep) {
+                const fieldMaps = buildFieldMapsForSlice(slice);
+                const refFieldNames = collectReferenceFieldNames(slice);
+                const refFieldNamesLower = new Set(refFieldNames.map(f => f.toLowerCase()));
+                const refLookups =
+                    refFieldNames.length > 0 ? buildReferenceLookupsForSlice(slice, recordMapsByEntity) : undefined;
+                prep = {
+                    FieldMaps: fieldMaps,
+                    RefFieldNames: refFieldNames,
+                    RefFieldNamesLower: refFieldNamesLower,
+                    RefLookups: refLookups,
+                };
+                slicePrepCache?.set(cacheKey, prep);
+            }
             const extRec = buildExternalRecordFromPlanned(planned);
-            const mappedList = this.fieldMappingEngine.Apply([extRec], fieldMaps, entityName);
+            const mappedList = this.fieldMappingEngine.Apply([extRec], prep.FieldMaps, entityName);
             const mapped = mappedList[0];
             if (!mapped) {
                 return false;
             }
             applyDefaultsAndReferencesToMappedRecord(planned, mapped, slice);
-            coerceMappedFieldsForEntity(mapped.MappedFields, entityDesc, refFieldNamesLower);
-            if (refFieldNames.length > 0) {
-                const refLookups = buildReferenceLookupsForSlice(slice, recordMapsByEntity);
-                const resolution = ApplyResolvedReferences([mapped], refFieldNames, refLookups);
+            coerceMappedFieldsForEntity(mapped.MappedFields, entityDesc, prep.RefFieldNamesLower);
+            if (prep.RefFieldNames.length > 0 && prep.RefLookups) {
+                const resolution = ApplyResolvedReferences([mapped], prep.RefFieldNames, prep.RefLookups);
                 if (resolution.Unresolved.length > 0) {
                     return false;
                 }
@@ -1157,7 +1204,25 @@ export class FlatFileImportOrchestrator {
         let rowsSinceOwnershipCheck = 0;
 
         const checkOwnershipBoundary = async (force: boolean = false): Promise<void> => {
-            if (!runId || !runLogger?.CheckOwnership) {
+            if (!runId || !runLogger) {
+                return;
+            }
+            // Zero-DB local abort check runs before every row so background heartbeat lease loss
+            // or cancellation aborts immediately rather than waiting up to PER_ROW_OWNERSHIP_CHECK_INTERVAL rows.
+            if (runLogger.HasLocalAbortSignal) {
+                const localSignal = runLogger.HasLocalAbortSignal(runId);
+                if (localSignal.OwnershipLost) {
+                    throw new FlatFileRunOwnershipLostError(
+                        `Run '${runId}' lost ownership; stopping remaining writes.`
+                    );
+                }
+                if (localSignal.CancelRequested) {
+                    throw new FlatFileImportCancelledError(
+                        `Run '${runId}' was cancelled via CancelRequestedAt.`
+                    );
+                }
+            }
+            if (!runLogger.CheckOwnership) {
                 return;
             }
             if (!force) {
@@ -1253,6 +1318,9 @@ export class FlatFileImportOrchestrator {
                 throwIfAborted(request.AbortSignal);
                 const entityName = layerEntry.EntityName;
                 const plannedRecords = plan.PlannedByEntity.get(entityName) ?? [];
+                if (plannedRecords.length > 0) {
+                    await checkOwnershipBoundary(true);
+                }
                 const entityDesc = entityByNameLower.get(entityName.toLowerCase());
 
                 const layerOutcome = await this.executeSingleEntityLayer(
@@ -1566,6 +1634,8 @@ export class FlatFileImportOrchestrator {
                     ? ApplyResolvedReferences([mapped], item.RefFieldNames, item.RefLookups)
                     : { Resolved: [mapped], Unresolved: [] };
             if (resolution.Unresolved.length > 0) {
+                await maybeRenewLease();
+                await checkOwnershipBoundary(false);
                 const miss = resolution.Unresolved[0];
                 await this.recordUnresolvedReference(
                     request,
@@ -2785,7 +2855,7 @@ export class FlatFileImportOrchestrator {
                 };
             }
 
-            const recordId = serializeEntityRecordId(entity, input.ExistingMJRecordID);
+            const recordId = serializeEntityRecordId(entity, isUpdate ? input.ExistingMJRecordID : undefined);
             if (!recordId) {
                 await safeRollback();
                 return {
@@ -2800,12 +2870,19 @@ export class FlatFileImportOrchestrator {
             let mapEntity: MJCompanyIntegrationRecordMapEntity | null = null;
             let loadedExistingMap = false;
 
-            if (input.ExistingRecordMapID) {
+            const trimmedRecordMapId = input.ExistingRecordMapID?.trim();
+            if (trimmedRecordMapId && IsUuidString(trimmedRecordMapId)) {
                 const candidate = await dbProvider.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
                     'MJ: Company Integration Record Maps',
                     input.ContextUser
                 );
-                if (candidate && (await candidate.Load(input.ExistingRecordMapID))) {
+                if (
+                    candidate &&
+                    (await candidate.Load(trimmedRecordMapId)) &&
+                    UUIDsEqual(candidate.CompanyIntegrationID, companyIntegrationID) &&
+                    UUIDsEqual(candidate.EntityID, entityID) &&
+                    candidate.ExternalSystemRecordID.trim().toLowerCase() === input.ExternalID.trim().toLowerCase()
+                ) {
                     mapEntity = candidate;
                     loadedExistingMap = true;
                 }
@@ -3450,6 +3527,10 @@ export function CreateMJFlatFileRunLogger(
             }
             return undefined;
         },
+        HasLocalAbortSignal: runID => ({
+            OwnershipLost: lostRuns.has(runID),
+            CancelRequested: cancelledRuns.has(runID),
+        }),
         CheckOwnership: async (runID, _contextUser) => {
             if (lostRuns.has(runID)) {
                 cleanupRunOwnership(runID);

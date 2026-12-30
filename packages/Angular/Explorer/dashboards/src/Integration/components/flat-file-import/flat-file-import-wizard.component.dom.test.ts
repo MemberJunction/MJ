@@ -318,6 +318,61 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     const customRuns = await host.LoadRecentRunsCallback(20, null);
     expect(customRuns.map(r => r.RunID)).toEqual(['RUN-CUSTOM-FF-FAILED']);
     expect(customRuns[0]?.CanRetry).toBe(true);
+    // Pass 10: custom flat-file connections query via SQL IN (knownFlatFileIntegrationIDs) rather than unfiltered global top 20
+    expect(dataService.LoadRecentRuns).toHaveBeenLastCalledWith(
+      20,
+      expect.anything(),
+      null,
+      null,
+      ['ci-custom-1']
+    );
+
+    // Pass 10: concurrent mount race — LoadRecentRunsCallback awaits in-flight LoadIntegrationsCallback before deciding SQL filter
+    const CUSTOM_UUID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    let resolveIntegrationsGate!: (rows: Array<Record<string, unknown>>) => void;
+    dataService.LoadCompanyIntegrations.mockImplementationOnce(
+      () =>
+        new Promise(res => {
+          resolveIntegrationsGate = res;
+        })
+    );
+    dataService.LoadRecentRuns.mockResolvedValueOnce([
+      {
+        RunID: 'RUN-RACE-CUSTOM',
+        CompanyIntegrationID: CUSTOM_UUID,
+        IntegrationType: 'Custom CSV Label',
+        IntegrationName: 'Custom CSV',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:20:00Z',
+        RelativeTime: '40m ago',
+        TotalRecords: 7,
+        RunByUser: 'Alex Rivera',
+      },
+    ]);
+    const integrationsPromise = host.LoadIntegrationsCallback(false);
+    const runsPromise = host.LoadRecentRunsCallback(20, null);
+    resolveIntegrationsGate([
+      {
+        ID: CUSTOM_UUID,
+        Name: 'Custom CSV',
+        Integration: 'Custom CSV Label',
+        DriverClassName: 'FlatFileIntegrationConnector',
+        IsActive: true,
+        Configuration: null,
+      },
+    ]);
+    await integrationsPromise;
+    const raceRuns = await runsPromise;
+    expect(dataService.LoadRecentRuns).toHaveBeenLastCalledWith(
+      20,
+      expect.anything(),
+      null,
+      null,
+      [CUSTOM_UUID]
+    );
+    expect(raceRuns.map(r => r.RunID)).toEqual(['RUN-RACE-CUSTOM']);
+    expect(raceRuns[0]?.CanRetry).toBe(true);
 
     const registeredTools = navigation.SetAgentClientTools.mock.calls.at(-1)?.[1] as Array<{
       Name: string;

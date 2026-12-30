@@ -119,32 +119,64 @@ export class FlatFileImportClientService {
     }
 
     const rv = new RunView(this.asRunViewProvider(provider));
-    let filter: string;
-    if (trimmedCI) {
-      filter = `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`;
-    } else if (flatFileIdSet.Size > 0) {
-      const inList = Array.from(flatFileIdSet)
-        .map(id => `'${EscapeSQLString(id)}'`)
-        .join(',');
-      filter = `CompanyIntegrationID IN (${inList})`;
+    let rows: SimpleCompanyIntegrationRunRow[];
+    if (!trimmedCI && flatFileIdSet.Size > RECORD_MAP_KEY_CHUNK_SIZE) {
+      const idList = Array.from(flatFileIdSet);
+      const chunkQueries: RunViewParams[] = [];
+      for (let i = 0; i < idList.length; i += RECORD_MAP_KEY_CHUNK_SIZE) {
+        const chunk = idList.slice(i, i + RECORD_MAP_KEY_CHUNK_SIZE);
+        const inList = chunk.map(id => `'${EscapeSQLString(id)}'`).join(',');
+        chunkQueries.push({
+          EntityName: 'MJ: Company Integration Runs',
+          Fields: ['ID', 'CompanyIntegrationID', 'Integration', 'Status', 'TotalRecords', 'StartedAt', 'RunByUser'],
+          ExtraFilter: `CompanyIntegrationID IN (${inList})`,
+          OrderBy: 'StartedAt DESC',
+          MaxRows: limit,
+          ResultType: 'simple',
+        });
+      }
+      const chunkResponses = await rv.RunViews<SimpleCompanyIntegrationRunRow>(chunkQueries);
+      const seenRunIds = new UUIDSet();
+      const merged: SimpleCompanyIntegrationRunRow[] = [];
+      for (const res of chunkResponses) {
+        if (!res.Success) {
+          throw new Error(res.ErrorMessage || 'Failed to load recent flat-file import runs.');
+        }
+        for (const row of res.Results ?? []) {
+          if (row.ID && !seenRunIds.Has(row.ID)) {
+            seenRunIds.Add(row.ID);
+            merged.push(row);
+          }
+        }
+      }
+      merged.sort((a, b) => toEpochMs(b.StartedAt) - toEpochMs(a.StartedAt));
+      rows = merged.slice(0, limit);
     } else {
-      filter = `Integration='Flat File Import'`;
+      let filter: string;
+      if (trimmedCI) {
+        filter = `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`;
+      } else if (flatFileIdSet.Size > 0) {
+        const inList = Array.from(flatFileIdSet)
+          .map(id => `'${EscapeSQLString(id)}'`)
+          .join(',');
+        filter = `CompanyIntegrationID IN (${inList})`;
+      } else {
+        filter = `Integration='Flat File Import'`;
+      }
+      const res = await rv.RunView<SimpleCompanyIntegrationRunRow>({
+        EntityName: 'MJ: Company Integration Runs',
+        Fields: ['ID', 'CompanyIntegrationID', 'Integration', 'Status', 'TotalRecords', 'StartedAt', 'RunByUser'],
+        ExtraFilter: filter,
+        OrderBy: 'StartedAt DESC',
+        MaxRows: limit,
+        ResultType: 'simple',
+      });
+      if (!res.Success) {
+        throw new Error(res.ErrorMessage || 'Failed to load recent flat-file import runs.');
+      }
+      rows = res.Results ?? [];
     }
-    const res = await rv.RunView<SimpleCompanyIntegrationRunRow>({
-      EntityName: 'MJ: Company Integration Runs',
-      Fields: ['ID', 'CompanyIntegrationID', 'Integration', 'Status', 'TotalRecords', 'StartedAt', 'RunByUser'],
-      ExtraFilter: filter,
-      OrderBy: 'StartedAt DESC',
-      MaxRows: limit,
-      ResultType: 'simple',
-    });
-    if (!res.Success) {
-      throw new Error(res.ErrorMessage || 'Failed to load recent flat-file import runs.');
-    }
-    if (!res.Results) {
-      return [];
-    }
-    return res.Results.map(row => {
+    return rows.map(row => {
       const status = (row.Status ?? 'Unknown').trim();
       const integrationType = (row.Integration ?? '').trim().toLowerCase();
       const isKnownFlatFileConnection =
@@ -255,11 +287,17 @@ export class FlatFileImportClientService {
       for (let i = 0; i < uniqueLower.length; i += RECORD_MAP_KEY_CHUNK_SIZE) {
         const chunk = uniqueLower.slice(i, i + RECORD_MAP_KEY_CHUNK_SIZE);
         const inList = chunk.map(k => `${literalPrefix}'${EscapeSQLString(k)}'`).join(',');
+        // On SQL Server's default CI collation, avoid wrapping ExternalSystemRecordID in LOWER() so the
+        // covering index seeks directly; on PostgreSQL (case-sensitive), compare LOWER(ExternalSystemRecordID).
+        // Use IgnoreMaxRows on bounded 200-key chunks so duplicate/case-variant rows never truncate results.
+        const keyPredicate = useNationalPrefix
+          ? `ExternalSystemRecordID IN (${inList})`
+          : `LOWER(ExternalSystemRecordID) IN (${inList})`;
         queries.push({
           EntityName: 'MJ: Company Integration Record Maps',
           Fields: ['EntityID', 'ExternalSystemRecordID'],
-          ExtraFilter: `CompanyIntegrationID='${escapedCI}' AND EntityID='${escapedEntityId}' AND LOWER(ExternalSystemRecordID) IN (${inList})`,
-          MaxRows: chunk.length * 2,
+          ExtraFilter: `CompanyIntegrationID='${escapedCI}' AND EntityID='${escapedEntityId}' AND ${keyPredicate}`,
+          IgnoreMaxRows: true,
           SkipTotalRowCount: true,
           ResultType: 'simple',
         });
@@ -373,6 +411,12 @@ function mapRunStatusToColor(status: string): FlatFileRunStatusColor {
   if (lower.includes('running') || lower.includes('progress')) return 'info';
   if (lower.includes('success') || lower.includes('complete')) return 'success';
   return 'muted';
+}
+
+function toEpochMs(startedAt: string | Date | null | undefined): number {
+  if (!startedAt) return 0;
+  const date = startedAt instanceof Date ? startedAt : new Date(startedAt);
+  return Number.isNaN(date.getTime()) ? 0 : date.getTime();
 }
 
 function formatRelativeTime(startedAt: string | Date | null | undefined): string {

@@ -306,15 +306,15 @@
               </div>
             }
 
-            @for (slice of EditableSlices; track slice.SliceID) {
+            @for (slice of EditableSlices; track slice.SliceID; let sliceIdx = $index) {
               <article class="card" [attr.data-slice-id]="slice.SliceID">
                 <div class="rb">
                   <div class="re">
                     <div class="c4 sd">
-                      <span class="lbl" [id]="'ffi-sheet-label-' + GetSliceDomId(slice.SliceID)">Source Sheet</span>
+                      <span class="lbl" [id]="'ffi-sheet-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Source Sheet</span>
                       <mj-dropdown
-                        [InputId]="'ffi-sheet-' + GetSliceDomId(slice.SliceID)"
-                        [AriaLabelledBy]="'ffi-sheet-label-' + GetSliceDomId(slice.SliceID)"
+                        [InputId]="'ffi-sheet-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                        [AriaLabelledBy]="'ffi-sheet-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                         [Data]="GetSheetOptions()"
                         TextField="Label"
                         ValueField="Value"
@@ -325,10 +325,10 @@
                     </div>
 
                     <div class="c4 sd">
-                      <span class="lbl" [id]="'ffi-entity-label-' + GetSliceDomId(slice.SliceID)">Target Entity</span>
+                      <span class="lbl" [id]="'ffi-entity-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Target Entity</span>
                       <mj-dropdown
-                        [InputId]="'ffi-entity-' + GetSliceDomId(slice.SliceID)"
-                        [AriaLabelledBy]="'ffi-entity-label-' + GetSliceDomId(slice.SliceID)"
+                        [InputId]="'ffi-entity-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                        [AriaLabelledBy]="'ffi-entity-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                         [Data]="AvailableEntities"
                         TextField="Name"
                         ValueField="Name"
@@ -511,10 +511,10 @@
                   @if (slice.ExpansionEnabled) {
                     <div class="g2">
                       <div class="c4">
-                        <span class="lbl" [id]="'ffi-qty-label-' + GetSliceDomId(slice.SliceID)">Quantity Column</span>
+                        <span class="lbl" [id]="'ffi-qty-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Quantity Column</span>
                         <mj-dropdown
-                          [InputId]="'ffi-qty-' + GetSliceDomId(slice.SliceID)"
-                          [AriaLabelledBy]="'ffi-qty-label-' + GetSliceDomId(slice.SliceID)"
+                          [InputId]="'ffi-qty-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                          [AriaLabelledBy]="'ffi-qty-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                           [Data]="slice.ColumnMappings"
                           TextField="SourceColumn"
                           ValueField="SourceColumn"
@@ -527,10 +527,10 @@
                       </div>
 
                       <div class="c4">
-                        <span class="lbl" [id]="'ffi-seq-label-' + GetSliceDomId(slice.SliceID)">Sequence Field (optional)</span>
+                        <span class="lbl" [id]="'ffi-seq-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Sequence Field (optional)</span>
                         <mj-dropdown
-                          [InputId]="'ffi-seq-' + GetSliceDomId(slice.SliceID)"
-                          [AriaLabelledBy]="'ffi-seq-label-' + GetSliceDomId(slice.SliceID)"
+                          [InputId]="'ffi-seq-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                          [AriaLabelledBy]="'ffi-seq-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                           [Data]="GetEntityFields(slice.TargetEntityName)"
                           TextField="Name"
                           ValueField="Name"

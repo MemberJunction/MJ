@@ -1922,4 +1922,126 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     expect(instance.IsImporting).toBe(false);
     expect(instance.SelectedIntegrationID).toBe(CI_INACTIVE);
   });
+
+  it('covers Pass 10 UI fixes: saved-layout synthetic & fan-out round-trip, mapped-sheet primary fingerprint, pipe-delimited & self-ref parent lookup scope, collision-free indexed slice DOM IDs, LoadInitialData race & input queueing, and AI suggestion MatchedSavedLayout preservation', async () => {
+    const CI_A = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const CI_B = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+
+    // 1. Saved-layout synthetic (SourceColumn='') & fan-out mappings round-trip cleanly without dropping
+    const synthFp = ComputeLayoutFingerprint(['CustomerCode', 'FullName']);
+    const savedLayoutWithExtras: FlatFileSavedLayout = {
+      LayoutID: 'lay-synth',
+      Name: 'Synthetic + Fanout',
+      FingerprintHash: synthFp.Hash,
+      NormalizedHeaders: synthFp.NormalizedHeaders,
+      UpdatedAt: '2026-12-01T00:00:00Z',
+      UsageCount: 1,
+      MappingSpec: {
+        Version: '1.0',
+        LayoutFingerprintHash: synthFp.Hash,
+        Name: 'Synthetic + Fanout',
+        RejectOnValidationError: true,
+        EntitySlices: [{
+          SliceID: 's-cust',
+          SourceFileName: 'old_customers.csv',
+          SourceSheetName: 'old_customers',
+          TargetEntityName: 'Customers',
+          ExternalKeyColumns: ['CustomerCode'],
+          FieldMappings: [
+            { SourceColumn: 'CustomerCode', DestinationField: 'CustomerCode' },
+            { SourceColumn: 'FullName', DestinationField: 'FullName' },
+            { SourceColumn: 'FullName', DestinationField: 'DisplayName' },
+            { SourceColumn: '', DestinationField: 'SourceChannel', DefaultValue: 'CSV' },
+          ],
+        }],
+      },
+    };
+    const { fixture, instance } = await renderWidget({
+      integrations: [
+        { ID: CI_A, Name: 'CSV A', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: JSON.stringify({ flatFileLayouts: [savedLayoutWithExtras] }) },
+        { ID: CI_B, Name: 'CSV B', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+      ],
+      previewImportFn: async req => ({
+        Success: true,
+        Message: 'ok',
+        MatchedSavedLayout: req.CompanyIntegrationID ? savedLayoutWithExtras : null,
+        Suggestions: [
+          {
+            SourceColumn: 'FullName',
+            SourceFileName: 'feb_customers.csv',
+            SourceSheetName: 'feb_customers',
+            SuggestedEntityName: 'Customers',
+            SuggestedFieldName: 'FullName',
+            Confidence: 0.95,
+            Rationale: 'AI match',
+            MatchedBy: 'ai',
+          },
+        ],
+      }),
+    });
+
+    instance.HandleParsedFiles([
+      { FileName: 'feb_customers.csv', ContentText: 'CustomerCode,FullName\nC1,Alice Smith\n' },
+    ]);
+    expect(instance.MatchedSavedLayout?.LayoutID).toBe('lay-synth');
+    const roundTrippedSpec = BuildMappingSpecFromEditableSlices(
+      instance.EditableSlices,
+      instance.ParsedSheets,
+      instance.LayoutName,
+      true,
+      true
+    );
+    const roundTrippedMappings = roundTrippedSpec.EntitySlices[0]?.FieldMappings ?? [];
+    expect(roundTrippedMappings.some(m => m.SourceColumn === '' && m.DestinationField === 'SourceChannel' && m.DefaultValue === 'CSV')).toBe(true);
+    expect(roundTrippedMappings.some(m => m.SourceColumn === 'FullName' && m.DestinationField === 'DisplayName')).toBe(true);
+
+    // 2. RequestAiSuggestions preserves MatchedSavedLayout when it intentionally omitted CompanyIntegrationID
+    await instance.RequestAiSuggestions();
+    expect(instance.MatchedSavedLayout?.LayoutID).toBe('lay-synth');
+
+    // 3. BuildMappingSpecFromEditableSlices anchors fingerprint & default name on first mapped slice's sheet (ignoring unmapped cover sheet at sheets[0])
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([
+      { FileName: 'cover.csv', ContentText: 'Notes\nRead me first\n' },
+      { FileName: 'orders.csv', ContentText: 'OrderNumber,TotalAmount\nORD-1,10.00\n' },
+    ]);
+    const ordersSheet = instance.ParsedSheets.find(s => s.FileName === 'orders.csv')!;
+    const mappedOnlySlices = instance.EditableSlices.map(s =>
+      s.SourceFileName === 'cover.csv' ? { ...s, TargetEntityName: '', TargetEntityID: undefined } : s
+    );
+    const anchoredSpec = BuildMappingSpecFromEditableSlices(mappedOnlySlices, instance.ParsedSheets, '', true, true);
+    expect(anchoredSpec.LayoutFingerprintHash).toBe(ordersSheet.Fingerprint.Hash);
+    expect(anchoredSpec.Name).toBe(`${ordersSheet.SheetName} Import`);
+
+    // 4. Indexed slice DOM IDs keep 'Bill To' and 'Bill-To' completely unique in the rendered DOM
+    instance.EditableSlices = [
+      { ...instance.EditableSlices[0], SliceID: 'Bill To' },
+      { ...instance.EditableSlices[0], SliceID: 'Bill-To' },
+    ];
+    instance.GoToStep(2);
+    fixture.detectChanges();
+    const sheetLabels = Array.from(fixture.nativeElement.querySelectorAll('[id^="ffi-sheet-label-"]')).map(
+      el => (el as HTMLElement).id
+    );
+    expect(new Set(sheetLabels).size).toBe(sheetLabels.length);
+    expect(sheetLabels).toContain('ffi-sheet-label-0-Bill-To');
+    expect(sheetLabels).toContain('ffi-sheet-label-1-Bill-To');
+
+    // 5. CompanyIntegrationID changed while IsLoading is queued and applied once LoadInitialData completes
+    let resolveDelayedIntegrations!: (opts: FlatFileIntegrationOption[]) => void;
+    instance.LoadIntegrationsFn = () =>
+      new Promise<FlatFileIntegrationOption[]>(res => {
+        resolveDelayedIntegrations = res;
+      });
+    const loadPromise = instance.LoadInitialData(CI_A);
+    expect(instance.IsLoading).toBe(true);
+    instance.CompanyIntegrationID = CI_B;
+    resolveDelayedIntegrations([
+      { ID: CI_A, Name: 'CSV A', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+      { ID: CI_B, Name: 'CSV B', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+    ]);
+    await loadPromise;
+    expect(instance.IsLoading).toBe(false);
+    expect(instance.SelectedIntegrationID).toBe(CI_B);
+  });
 });

@@ -16,6 +16,7 @@ import {
     FlatFileImportOrchestrator,
     FlatFileIntegrationConnector,
     FlatFileRetryValidationError,
+    FlatFileRunOwnershipLostError,
     MAX_SAVED_FLAT_FILE_LAYOUTS,
     ParseFlatFileSourcesFromConfig,
     ReadSavedFlatFileLayouts,
@@ -2869,5 +2870,261 @@ describe('FlatFileImportOrchestrator', () => {
                 ContextUser: makeTestUser(),
             })
         ).rejects.toThrow(/zip|xlsx|archive|truncated/i);
+    });
+
+    it('enforces Pass 10 hardening: fail-closed UNKNOWN_ENTITY when catalog exists, atomic record-map ownership verification, create PK fallback guard, and per-row local abort / layer ownership checks', async () => {
+        const custEntityId = 'a1111111-1111-4111-8111-111111111111';
+        // 1. Misspelled single-slice entity fails closed with UNKNOWN_ENTITY when metadata provider has entities
+        const fakeMdProvider = {
+            Entities: [
+                {
+                    ID: custEntityId,
+                    Name: 'Customers',
+                    IncludeInAPI: true,
+                    AllowCreateAPI: true,
+                    AllowUpdateAPI: true,
+                    Fields: [],
+                    PrimaryKeys: [{ Name: 'ID' }],
+                    GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true }),
+                },
+            ],
+        } as unknown as IMetadataProvider;
+        const failClosedOrch = new FlatFileImportOrchestrator({ MetadataProvider: fakeMdProvider });
+        const misspelledRes = await failClosedOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-UNKNOWN-P10',
+            Files: [{ FileName: 'c.csv', ContentText: 'Code,Name\n1,Alice\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-unk-p10',
+                Name: 'Typo Entity',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Custmoers',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Name', DestinationField: 'Name' }],
+                }],
+            },
+            ContextUser: makeTestUser(),
+        });
+        expect(misspelledRes.Success).toBe(false);
+        expect(misspelledRes.RejectedByPreflight).toBe(true);
+        expect(misspelledRes.DryRun.Issues.some(i => i.Code === 'UNKNOWN_ENTITY')).toBe(true);
+
+        // 2. Atomic writer verifies ExistingRecordMapID ownership & UUID syntax before updating, and rejects Create with no PK instead of falling back to deleted ExistingMJRecordID
+        const atomicRunViewCalls: string[] = [];
+        const savedMapPayloads: Array<{ CompanyIntegrationID: string; EntityID: string; ExternalSystemRecordID: string; EntityRecordID: string }> = [];
+        const fakeAtomicDb = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
+            BeginEntityTransaction: ReturnType<typeof vi.fn>;
+            CommitEntityTransaction: ReturnType<typeof vi.fn>;
+            RollbackEntityTransaction: ReturnType<typeof vi.fn>;
+            GetEntityObject: ReturnType<typeof vi.fn>;
+            RunView: ReturnType<typeof vi.fn>;
+            RunViews: ReturnType<typeof vi.fn>;
+        };
+        Object.defineProperty(fakeAtomicDb, 'Entities', { value: [], configurable: true });
+        Object.defineProperty(fakeAtomicDb, 'SupportsEntityTransactions', { value: true, configurable: true });
+        Object.defineProperty(fakeAtomicDb, 'Dialect', {
+            value: {
+                PlatformKey: 'sqlserver',
+                QuoteIdentifier: (s: string) => `[${s}]`,
+                QuoteStringLiteral: (s: string) => `N'${s.replaceAll("'", "''")}'`,
+            },
+            configurable: true,
+        });
+        const txCommit = vi.fn(async () => undefined);
+        const txRollback = vi.fn(async () => undefined);
+        fakeAtomicDb.BeginEntityTransaction = vi.fn(async () => ({
+            Commit: txCommit,
+            Rollback: txRollback,
+        }));
+        let runViewCallCount = 0;
+        const runViewImpl = async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+            runViewCallCount++;
+            atomicRunViewCalls.push(`${params.ResultType ?? ''}:${params.ExtraFilter ?? ''}`);
+            // Initial LoadByEntity call (ResultType === 'simple') returns an existing map pointing to a deleted MJ record
+            // and a cross-tenant RecordMapID; the in-transaction RunView lookup (ResultType === 'entity_object') returns [].
+            if (params.ResultType === 'simple') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: '99999999-9999-4999-8999-999999999999',
+                            EntityRecordID: 'DELETED-OLD-ID',
+                            ExternalSystemRecordID: 'alice@example.com',
+                        },
+                    ],
+                    TotalRowCount: 1,
+                    RowCount: 1,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' };
+        };
+        fakeAtomicDb.RunView = vi.fn(runViewImpl);
+        fakeAtomicDb.RunViews = vi.fn(async (list: Array<{ EntityName: string; ExtraFilter?: string; ResultType?: string }>) =>
+            Promise.all(list.map(p => runViewImpl(p)))
+        );
+
+        let simulateMissingCreatePk = false;
+        let mapObjectCalls = 0;
+        fakeAtomicDb.GetEntityObject = vi.fn(async (entityName: string) => {
+            if (entityName === 'MJ: Company Integration Record Maps') {
+                mapObjectCalls++;
+                const isCandidateLoad = mapObjectCalls === 1;
+                const mapObj = {
+                    ID: isCandidateLoad ? '99999999-9999-4999-8999-999999999999' : '88888888-8888-4888-8888-888888888888',
+                    CompanyIntegrationID: isCandidateLoad ? 'OTHER-CI-TENANT' : '',
+                    EntityID: custEntityId,
+                    ExternalSystemRecordID: 'wrong@example.com',
+                    EntityRecordID: '',
+                    Status: 'Active',
+                    Origin: 'Created',
+                    LastSyncedAt: new Date(),
+                    Load: vi.fn(async () => true),
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async function (this: {
+                        CompanyIntegrationID: string;
+                        EntityID: string;
+                        ExternalSystemRecordID: string;
+                        EntityRecordID: string;
+                    }) {
+                        savedMapPayloads.push({
+                            CompanyIntegrationID: this.CompanyIntegrationID,
+                            EntityID: this.EntityID,
+                            ExternalSystemRecordID: this.ExternalSystemRecordID,
+                            EntityRecordID: this.EntityRecordID,
+                        });
+                        return true;
+                    }),
+                };
+                return mapObj;
+            }
+            return {
+                ProviderToUse: fakeAtomicDb,
+                Dirty: true,
+                EntityInfo: { Fields: [], PrimaryKeys: [{ Name: 'ID' }] },
+                PrimaryKeys: [{ Name: 'ID', Value: simulateMissingCreatePk ? null : 'NEW-CUST-PK-1' }],
+                PrimaryKey: {
+                    KeyValuePairs: simulateMissingCreatePk ? [] : [{ FieldName: 'ID', Value: 'NEW-CUST-PK-1' }],
+                },
+                GetFieldByName: vi.fn(() => undefined),
+                InnerLoad: vi.fn(async () => false), // Target was deleted -> falls back to Create
+                NewRecord: vi.fn(),
+                SetMany: vi.fn(),
+                Save: vi.fn(async () => true),
+            };
+        });
+
+        const atomicOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: fakeAtomicDb,
+            RunViewProvider: fakeAtomicDb,
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: async () => undefined },
+        });
+        const atomicSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-atomic-p10',
+            Name: 'Atomic P10',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's1',
+                SourceFileName: 'c.csv',
+                SourceSheetName: 'c',
+                TargetEntityName: 'Customers',
+                TargetEntityID: custEntityId,
+                ExternalKeyColumns: ['Email'],
+                FieldMappings: [
+                    { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                    { SourceColumn: 'Email', DestinationField: 'Email' },
+                ],
+            }],
+        };
+        // Case A: cross-tenant ExistingRecordMapID must NOT be overwritten; must fall through to in-tx RunView + NewRecord
+        const safeRes = await atomicOrch.ExecuteImport({
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,alice@example.com\n' }],
+            MappingSpec: atomicSpec,
+            Entities: [{ ...createCommerceEntities()[0], ID: custEntityId }],
+            ContextUser: makeTestUser(),
+        });
+        expect(safeRes.Success).toBe(true);
+        expect(safeRes.RecordsCreated).toBe(1);
+        expect(atomicRunViewCalls.some(c => c.startsWith('entity_object:'))).toBe(true);
+        expect(savedMapPayloads[0]?.CompanyIntegrationID).toBe('11111111-1111-4111-8111-111111111111');
+        expect(savedMapPayloads[0]?.ExternalSystemRecordID).toBe('alice@example.com');
+        expect(savedMapPayloads[0]?.EntityRecordID).toBe('NEW-CUST-PK-1');
+
+        // Case B: Create fallback with missing PK must FAIL + rollback instead of reusing deleted ExistingMJRecordID
+        simulateMissingCreatePk = true;
+        const badCreateRes = await atomicOrch.ExecuteImport({
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,alice@example.com\n' }],
+            MappingSpec: atomicSpec,
+            Entities: [{ ...createCommerceEntities()[0], ID: custEntityId }],
+            ContextUser: makeTestUser(),
+        });
+        expect(badCreateRes.Success).toBe(false);
+        expect(badCreateRes.Errors[0]?.ErrorMessage).toContain('without a serializable primary key');
+        expect(txRollback).toHaveBeenCalled();
+        expect(runViewCallCount).toBeGreaterThanOrEqual(2);
+
+        // 3. Per-row zero-DB HasLocalAbortSignal stops immediately on row 2 instead of writing 49 more rows
+        let writes = 0;
+        let localLost = false;
+        let checkOwnershipCalls = 0;
+        const hAbort = createInMemoryHarness();
+        const immediateAbortOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async input => {
+                writes++;
+                if (writes === 1) {
+                    localLost = true; // Simulate background heartbeat detecting lease loss after row 1
+                }
+                return { Success: true, Action: 'Create', MJRecordID: `mj-${input.ExternalID}` };
+            },
+            RecordMapStore: hAbort.RecordMapStore,
+            LayoutStore: hAbort.LayoutStore,
+            RunLogger: {
+                StartRun: async () => 'RUN-LOCAL-ABORT',
+                HasLocalAbortSignal: () => ({ OwnershipLost: localLost, CancelRequested: false }),
+                CheckOwnership: async () => {
+                    checkOwnershipCalls++;
+                    return { Owned: !localLost, CancelRequested: false };
+                },
+                LogRecordDetail: async () => undefined,
+                FinishRun: async () => undefined,
+            },
+        });
+        await expect(
+            immediateAbortOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-LOCAL-ABORT',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nA,a@x.com\nB,b@x.com\nC,c@x.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-la',
+                    Name: 'Local Abort',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: 's1',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(FlatFileRunOwnershipLostError);
+        // Stopped immediately on row 2 (only 1 row written) and checked layer start ownership before writing
+        expect(writes).toBe(1);
+        expect(checkOwnershipCalls).toBe(1);
     });
 });

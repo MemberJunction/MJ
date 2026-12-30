@@ -5,6 +5,7 @@ import {
     SpreadsheetEngine,
     type WorkbookSpec,
 } from '@memberjunction/core-entities';
+import { DetectXlsxDate1904Sync } from '../flat-file/FlatFileParser.js';
 import {
     BuildAiColumnMappingPromptPayload,
     BuildEntityDescriptorFromEntityInfo,
@@ -2677,5 +2678,428 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
             [splitEntity]
         );
         expect(badSuffixPlan.DryRun.Issues.some(i => i.Code === 'INVALID_EXPANSION_SUFFIX')).toBe(true);
+    });
+
+    it('enforces Pass 10 hardening: ReDoS alternation/multi-repeat/zero-width/post-group checks, RequireKnownEntities, linear PII redaction, BigInt/money splits, and post-dedup row budgets', () => {
+        // 1. Regex ReDoS hardening
+        const rxSheet = ParseDelimitedText('Code,Val\nR1,abc\n', { FileName: 'p10.csv', SheetName: 'p10' });
+        const rxEntity: FlatFileEntityDescriptor = {
+            ID: '30000000-0000-4000-8000-000000000001',
+            Name: 'Targets',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Val', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const makeRxPlan = (pattern: string, flags = '') => SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-p10-rx',
+                Name: 'P10 Rx',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'p10.csv',
+                    SourceSheetName: 'p10',
+                    TargetEntityName: 'Targets',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{
+                        SourceColumn: 'Val',
+                        DestinationField: 'Val',
+                        TransformPipelineJson: JSON.stringify([{ Type: 'regex', Config: { Pattern: pattern, Replacement: '', Flags: flags } }]),
+                    }],
+                }],
+            },
+            [rxEntity]
+        );
+
+        for (const unsafe of [
+            '(a|a)(a|a)(a|a)(a|a)(a|a)',
+            '(a|b|c|d|e)(a|b|c|d|e)(a|b|c|d|e)',
+            `${'a{1,100}a'.repeat(8)}b`,
+            '.*a.*a.*a.*b',
+            '(a)+(a)+',
+            '(a){1,100}(a){1,100}',
+            'a+(?:)a+',
+            'a+\\Ba+',
+            'a+b{0}a+',
+            'a+b{0,0}a+',
+            '\\x61+\\x61+',
+            '\\s+[a-z]*\\s+',
+            'a+b?a+',
+        ]) {
+            const p = makeRxPlan(unsafe);
+            expect(
+                p.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE'),
+                `Expected unsafe regex rejection: ${unsafe}`
+            ).toBe(true);
+        }
+        // Case-insensitive flag makes [A-Z]+ and [a-z]+ overlap
+        expect(makeRxPlan('^[A-Z]+[a-z]+$', 'i').DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+
+        for (const safe of [
+            '^[A-Z]+\\d+$',
+            '^\\s*([a-z]+)\\s*$',
+            '^\\d+/\\d+/\\d+$',
+            '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$',
+            '^(Mr|Mrs|Ms|Dr)\\.?\\s+([A-Za-z]+)$',
+            '^\\(?(\\d{3})\\)?[-.\\s]?(\\d{3})[-.\\s]?(\\d{4})$',
+            '^[A-Z]+[a-z]+$',
+            'a{1}b',
+        ]) {
+            const p = makeRxPlan(safe);
+            expect(
+                p.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE'),
+                `Expected safe regex to pass: ${safe}`
+            ).toBe(false);
+        }
+
+        // 2. Empty/whitespace TargetEntityName & RequireKnownEntities fail-closed
+        const emptyTargetPlan = SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-empty',
+                Name: 'Empty Target',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'p10.csv',
+                    SourceSheetName: 'p10',
+                    TargetEntityName: '   ',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Val', DestinationField: 'Val' }],
+                }],
+            },
+            []
+        );
+        expect(emptyTargetPlan.DryRun.IsValid).toBe(false);
+        expect(emptyTargetPlan.DryRun.Issues.some(i => i.Code === 'UNKNOWN_ENTITY')).toBe(true);
+
+        const failClosedPlan = SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-fc',
+                Name: 'Fail Closed',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'p10.csv',
+                    SourceSheetName: 'p10',
+                    TargetEntityName: 'DoesNotExist',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Val', DestinationField: 'Val' }],
+                }],
+            },
+            [],
+            undefined,
+            { RequireKnownEntities: true }
+        );
+        expect(failClosedPlan.DryRun.IsValid).toBe(false);
+        expect(failClosedPlan.DryRun.Issues.some(i => i.Code === 'UNKNOWN_ENTITY')).toBe(true);
+
+        const paddedTargetPlan = SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-pad',
+                Name: 'Padded Target',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'p10.csv',
+                    SourceSheetName: 'p10',
+                    TargetEntityName: '  Targets  ',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'Code', DestinationField: 'Code' },
+                        { SourceColumn: 'Val', DestinationField: 'Val' },
+                    ],
+                }],
+            },
+            [rxEntity]
+        );
+        expect(paddedTargetPlan.DryRun.IsValid).toBe(true);
+        expect(paddedTargetPlan.PlannedByEntity.get('Targets')).toHaveLength(1);
+
+        // 3. Linear-time PII redaction (2,000 PEM blocks without stack overflow; 20,000 numeric tokens without quadratic stall)
+        const manyPems = '-----BEGIN KEY-----abc-----END KEY----- '.repeat(2000);
+        const manyNums = `${'1234 '.repeat(20_000)}555-123-4567`;
+        const piiStressSheet = ParseDelimitedText('A,B\n1,2\n', { FileName: 'pii-stress.csv', SheetName: 'pii' });
+        piiStressSheet.Columns[0].SampleValues = [manyPems];
+        piiStressSheet.Columns[1].SampleValues = [manyNums];
+        const t0 = Date.now();
+        const stressPrompt = BuildAiColumnMappingPromptPayload([piiStressSheet], [rxEntity]);
+        expect(Date.now() - t0).toBeLessThan(1000);
+        expect(stressPrompt.SourceSheets[0].Columns[0].SampleValues[0]).toContain('[redacted]');
+        expect(stressPrompt.SourceSheets[0].Columns[0].SampleValues[0]).not.toContain('BEGIN KEY');
+
+        // 4. BigInt exact splitting, currency rejection on integer columns, empty '[]' transform pipeline, money 4-decimal cap, mixed-case scaleByColumn
+        const bigEntity: FlatFileEntityDescriptor = {
+            ID: '30000000-0000-4000-8000-000000000002',
+            Name: 'Ledger',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'BigUnits', Type: 'bigint', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'IntUnits', Type: 'int', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Cash', Type: 'money', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const bigSheet = ParseDelimitedText(
+            'Code,Qty,BigUnits,IntUnits,Cash\nB1,1,9223372036854775807,10,10.00005\nB2,2,9007199254740993,$10,10.00005\nB3,3,30,10.5,10.00005\n',
+            { FileName: 'big.csv', SheetName: 'big' }
+        );
+        const bigPlan = SplitAndLinkRows(
+            [bigSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-big',
+                Name: 'Big Split',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-big',
+                    SourceFileName: 'big.csv',
+                    SourceSheetName: 'big',
+                    TargetEntityName: 'Ledger',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'BigUnits', DestinationField: 'BigUnits', TransformPipelineJson: '[]' },
+                        { SourceColumn: 'IntUnits', DestinationField: 'IntUnits', TransformPipelineJson: '[]' },
+                        { SourceColumn: 'Cash', DestinationField: 'Cash', TransformPipelineJson: '[]' },
+                    ],
+                    RowExpansion: {
+                        QuantityColumn: 'Qty',
+                        SplitAmountColumns: ['BigUnits', 'IntUnits', 'Cash'],
+                        ExternalIdSuffixFormat: '#{n}',
+                    },
+                }],
+            },
+            [bigEntity]
+        );
+        const b1 = bigPlan.PlannedByEntity.get('Ledger')?.find(r => r.ExternalID === 'B1#1');
+        expect(b1?.Fields['BigUnits']).toBe('9223372036854775807');
+        const b2Rows = bigPlan.PlannedByEntity.get('Ledger')?.filter(r => r.ExternalID.startsWith('B2#')) ?? [];
+        expect(b2Rows.map(r => r.Fields['BigUnits'])).toEqual([4503599627370497, 4503599627370496]);
+        // Currency '$10' on int IntUnits rejected as INVALID_SPLIT_AMOUNT
+        expect(bigPlan.DryRun.Issues.some(i => i.Code === 'INVALID_SPLIT_AMOUNT' && i.ColumnName === 'IntUnits' && i.RowNumber === 3)).toBe(true);
+        // Fractional '10.5' on int IntUnits with TransformPipelineJson: '[]' rejected as INVALID_SPLIT_AMOUNT
+        expect(bigPlan.DryRun.Issues.some(i => i.Code === 'INVALID_SPLIT_AMOUNT' && i.ColumnName === 'IntUnits' && i.RowNumber === 4)).toBe(true);
+        // Money 5-decimal '10.00005' split across 3 rows capped at 4 decimals ([3.3334, 3.3334, 3.3333])
+        const b3Cash = bigPlan.PlannedByEntity.get('Ledger')?.filter(r => r.ExternalID.startsWith('B3#')).map(r => r.Fields['Cash']);
+        expect(b3Cash).toEqual([3.3334, 3.3334, 3.3333]);
+
+        // Mixed-case scaleByColumn direct ExpandGroupedRows call honors explicitScale === 0
+        const mixedCaseOut = ExpandGroupedRows(
+            [{ Qty: 2, Units: '10.5' }],
+            { QuantityColumn: 'Qty', SplitAmountColumns: ['Units'] },
+            'm.csv',
+            'm',
+            true,
+            undefined,
+            'Ledger',
+            new Map([['Units', 0]])
+        );
+        expect(mixedCaseOut.Issues.some(i => i.Code === 'INVALID_SPLIT_AMOUNT' && i.ColumnName === 'Units')).toBe(true);
+
+        // 5. Post-dedup planned-record budget: 200k-row sheet with 200k child rows + deduped 5-parent slice stays within 250k budget
+        const hugeRows = Array.from({ length: 200_000 }, (_, idx) => ({
+            LineKey: `L-${idx}`,
+            GroupKey: `G-${idx % 5}`,
+        }));
+        const hugeSheet = {
+            FileName: 'huge.csv',
+            SheetName: 'huge',
+            Format: 'csv' as const,
+            Headers: ['LineKey', 'GroupKey'],
+            Rows: hugeRows,
+            RowCount: hugeRows.length,
+            Columns: [],
+            Fingerprint: { Hash: 'fp-huge', NormalizedHeaders: ['linekey', 'groupkey'], HeaderCount: 2 },
+        };
+        const hugePlan = SplitAndLinkRows(
+            [hugeSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-huge',
+                Name: 'Huge Dedup',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's-lines',
+                        SourceFileName: 'huge.csv',
+                        SourceSheetName: 'huge',
+                        TargetEntityName: 'Lines',
+                        ExternalKeyColumns: ['LineKey'],
+                        DeduplicateWithinFile: false,
+                        FieldMappings: [{ SourceColumn: 'LineKey', DestinationField: 'Code' }],
+                    },
+                    {
+                        SliceID: 's-groups',
+                        SourceFileName: 'huge.csv',
+                        SourceSheetName: 'huge',
+                        TargetEntityName: 'Groups',
+                        ExternalKeyColumns: ['GroupKey'],
+                        DeduplicateWithinFile: true,
+                        FieldMappings: [{ SourceColumn: 'GroupKey', DestinationField: 'Code' }],
+                    },
+                ],
+            },
+            []
+        );
+        expect(hugePlan.DryRun.Issues.some(i => i.Code === 'EXPANSION_TOTAL_LIMIT_EXCEEDED')).toBe(false);
+        expect(hugePlan.PlannedByEntity.get('Lines')).toHaveLength(200_000);
+        expect(hugePlan.PlannedByEntity.get('Groups')).toHaveLength(5);
+
+        // 6. XLSX date1904 detection ignores XML comments and fake attributes, handles '>' in quotes, and supports ZIP64 EOCD
+        const makePatchedXlsx = (workbookXml: string, asZip64: boolean): Uint8Array => {
+            const baseWb = buildWorkbookFromRows([
+                { Name: 'Dates', Rows: [['Code', 'D'], ['R1', 45397]] },
+            ]);
+            baseWb.Worksheets[0].Cells['B2'].Style = { FormatType: 'date' };
+            const baseBytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(baseWb, true, { SkipEvaluate: true });
+            const view = new DataView(baseBytes.buffer, baseBytes.byteOffset, baseBytes.byteLength);
+            let eocdOff = -1;
+            for (let i = baseBytes.byteLength - 22; i >= 0; i--) {
+                if (view.getUint32(i, true) === 0x06054b50 && i + 22 + view.getUint16(i + 20, true) === baseBytes.byteLength) {
+                    eocdOff = i;
+                    break;
+                }
+            }
+            const entryCount = view.getUint16(eocdOff + 10, true);
+            let cdPos = view.getUint32(eocdOff + 16, true);
+            const enc = new TextEncoder();
+            const dec = new TextDecoder('utf-8');
+            const files: Array<{ name: Uint8Array; method: number; crc: number; comp: Uint8Array; uncompSize: number }> = [];
+            for (let e = 0; e < entryCount; e++) {
+                const method = view.getUint16(cdPos + 10, true);
+                const crc = view.getUint32(cdPos + 16, true);
+                const compSize = view.getUint32(cdPos + 20, true);
+                const uncompSize = view.getUint32(cdPos + 24, true);
+                const nameLen = view.getUint16(cdPos + 28, true);
+                const extraLen = view.getUint16(cdPos + 30, true);
+                const commentLen = view.getUint16(cdPos + 32, true);
+                const localOff = view.getUint32(cdPos + 42, true);
+                const nameBytes = baseBytes.subarray(cdPos + 46, cdPos + 46 + nameLen);
+                const nameStr = dec.decode(nameBytes).toLowerCase();
+                if (nameStr === 'xl/workbook.xml') {
+                    const xmlBytes = enc.encode(workbookXml);
+                    files.push({ name: nameBytes, method: 0, crc: 0, comp: xmlBytes, uncompSize: xmlBytes.byteLength });
+                } else {
+                    const lNameLen = view.getUint16(localOff + 26, true);
+                    const lExtraLen = view.getUint16(localOff + 28, true);
+                    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+                    files.push({
+                        name: nameBytes,
+                        method,
+                        crc,
+                        comp: baseBytes.subarray(dataStart, dataStart + compSize),
+                        uncompSize,
+                    });
+                }
+                cdPos += 46 + nameLen + extraLen + commentLen;
+            }
+            const localChunks: Uint8Array[] = [];
+            const cdChunks: Uint8Array[] = [];
+            let offset = 0;
+            for (const f of files) {
+                const lh = new Uint8Array(30 + f.name.byteLength);
+                const lv = new DataView(lh.buffer);
+                lv.setUint32(0, 0x04034b50, true);
+                lv.setUint16(4, 20, true);
+                lv.setUint16(8, f.method, true);
+                lv.setUint32(14, f.crc, true);
+                lv.setUint32(18, f.comp.byteLength, true);
+                lv.setUint32(22, f.uncompSize, true);
+                lv.setUint16(26, f.name.byteLength, true);
+                lh.set(f.name, 30);
+                localChunks.push(lh, f.comp);
+
+                const cd = new Uint8Array(46 + f.name.byteLength);
+                const cv = new DataView(cd.buffer);
+                cv.setUint32(0, 0x02014b50, true);
+                cv.setUint16(4, 20, true);
+                cv.setUint16(6, 20, true);
+                cv.setUint16(10, f.method, true);
+                cv.setUint32(16, f.crc, true);
+                cv.setUint32(20, f.comp.byteLength, true);
+                cv.setUint32(24, f.uncompSize, true);
+                cv.setUint16(28, f.name.byteLength, true);
+                cv.setUint32(42, offset, true);
+                cd.set(f.name, 46);
+                cdChunks.push(cd);
+                offset += lh.byteLength + f.comp.byteLength;
+            }
+            const cdStart = offset;
+            const cdSize = cdChunks.reduce((s, c) => s + c.byteLength, 0);
+            const trailers: Uint8Array[] = [];
+            if (asZip64) {
+                const z64EocdOff = cdStart + cdSize;
+                const z64Eocd = new Uint8Array(56);
+                const zv = new DataView(z64Eocd.buffer);
+                zv.setUint32(0, 0x06064b50, true);
+                zv.setUint32(4, 44, true);
+                zv.setUint16(12, 45, true);
+                zv.setUint16(14, 45, true);
+                zv.setUint32(24, files.length, true);
+                zv.setUint32(32, files.length, true);
+                zv.setUint32(40, cdSize, true);
+                zv.setUint32(48, cdStart, true);
+
+                const z64Loc = new Uint8Array(20);
+                const lv = new DataView(z64Loc.buffer);
+                lv.setUint32(0, 0x07064b50, true);
+                lv.setUint32(8, z64EocdOff, true);
+                lv.setUint32(16, 1, true);
+                trailers.push(z64Eocd, z64Loc);
+            }
+            const eocd = new Uint8Array(22);
+            const ev = new DataView(eocd.buffer);
+            ev.setUint32(0, 0x06054b50, true);
+            ev.setUint16(8, asZip64 ? 0xffff : files.length, true);
+            ev.setUint16(10, asZip64 ? 0xffff : files.length, true);
+            ev.setUint32(12, cdSize, true);
+            ev.setUint32(16, asZip64 ? 0xffffffff : cdStart, true);
+            trailers.push(eocd);
+
+            const all = [...localChunks, ...cdChunks, ...trailers];
+            const out = new Uint8Array(all.reduce((s, c) => s + c.byteLength, 0));
+            let pos = 0;
+            for (const c of all) {
+                out.set(c, pos);
+                pos += c.byteLength;
+            }
+            return out;
+        };
+
+        const baseWbXml =
+            '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">';
+        const sheetsXml = '<sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>';
+
+        // Commented-out date1904 must NOT trigger 1904 epoch
+        const commentedXlsx = makePatchedXlsx(`${baseWbXml}<!-- <workbookPr date1904="1"/> -->${sheetsXml}`, false);
+        expect(ParseXlsxBytes(commentedXlsx, 'commented.xlsx')[0].Rows[0]['D']).toBe('2024-04-15');
+
+        // Substring attribute name customDate1904="1" must NOT trigger 1904 epoch
+        const fakeAttrXlsx = makePatchedXlsx(`${baseWbXml}<workbookPr customDate1904="1"/>${sheetsXml}`, false);
+        expect(ParseXlsxBytes(fakeAttrXlsx, 'fake-attr.xlsx')[0].Rows[0]['D']).toBe('2024-04-15');
+
+        // '>' inside quoted attribute before date1904="1" MUST still detect 1904 epoch (+1462 days -> 2028-04-16)
+        const gtAttrXlsx = makePatchedXlsx(`${baseWbXml}<workbookPr title="a>b" date1904="1"/>${sheetsXml}`, false);
+        expect(ParseXlsxBytes(gtAttrXlsx, 'gt-attr.xlsx')[0].Rows[0]['D']).toBe('2028-04-16');
+
+        // ZIP64 EOCD archive with date1904="1" MUST detect 1904 epoch cleanly via findWorkbookXmlZipEntry
+        const zip64Xlsx = makePatchedXlsx(`${baseWbXml}<workbookPr date1904="1"/>${sheetsXml}`, true);
+        expect(DetectXlsxDate1904Sync(zip64Xlsx)).toBe(true);
+
+        // Trailing ZIP comment containing a fake EOCD signature (0x06054b50) must not spoof the real EOCD
+        const fakeComment = new Uint8Array([0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00]);
+        const commentedEocdXlsx = new Uint8Array(gtAttrXlsx.byteLength + fakeComment.byteLength);
+        commentedEocdXlsx.set(gtAttrXlsx, 0);
+        commentedEocdXlsx.set(fakeComment, gtAttrXlsx.byteLength);
+        new DataView(commentedEocdXlsx.buffer).setUint16(gtAttrXlsx.byteLength - 2, fakeComment.byteLength, true);
+        expect(DetectXlsxDate1904Sync(commentedEocdXlsx)).toBe(true);
     });
 });

@@ -48,6 +48,9 @@ const DEFAULT_MAX_EXPANSION_PER_ROW = 1000;
 /** Upper bound on total expanded working rows across an entire sheet to prevent OOM on large Quantity products. */
 const MAX_TOTAL_EXPANDED_ROWS = 250_000;
 
+/** Upper bound on cumulative input rows scanned across all slices in a single import plan. */
+const MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES = 2_000_000;
+
 /** Maximum number of individual validation issues materialized in DryRunReport.Issues (ErrorCount/WarningCount stay exact). */
 export const MAX_DRY_RUN_ISSUES = 500;
 
@@ -58,10 +61,22 @@ const MAX_REGEX_TRANSFORM_PATTERN_LENGTH = 256;
 const MAX_REGEX_QUANTIFIER_BOUND = 100;
 
 /** Maximum unbounded quantifiers (`*`, `+`, `{m,}`) permitted in a single regex alternation branch. */
-const MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH = 4;
+const MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH = 3;
+
+/** Maximum variable-length multi-repeat quantifiers (`*`, `+`, `{m,}`, `{m,n}` with m !== n and n > 1) per branch. */
+const MAX_REGEX_MULTI_REPEAT_QUANTIFIERS_PER_BRANCH = 3;
 
 /** Maximum variable-length quantifiers (`*`, `+`, `?`, `{m,n}` with m !== n, `{m,}`) permitted in a single regex alternation branch. */
 const MAX_REGEX_VARIABLE_QUANTIFIERS_PER_BRANCH = 8;
+
+/** Maximum number of alternation groups (`(...|...)`) permitted in a single regex pattern to prevent exponential branch products. */
+const MAX_REGEX_ALTERNATION_GROUPS = 4;
+
+/** Maximum product of branch counts across all alternation groups in a single regex pattern. */
+const MAX_REGEX_ALTERNATION_BRANCH_PRODUCT = 64;
+
+/** Maximum top-level alternation branches permitted in a single regex pattern. */
+const MAX_REGEX_TOP_LEVEL_BRANCHES = 16;
 
 /** Maximum number of transform steps allowed in a single field's TransformPipelineJson. */
 const MAX_TRANSFORM_PIPELINE_STEPS = 20;
@@ -161,6 +176,12 @@ function setOwnProp<T>(obj: Record<string, T>, key: string, value: T): void {
         });
     } else {
         obj[key] = value;
+    }
+}
+
+function appendAll<T>(target: T[], items: readonly T[]): void {
+    for (let i = 0; i < items.length; i++) {
+        target.push(items[i]);
     }
 }
 
@@ -283,7 +304,8 @@ export function ExpandGroupedRows(
     rowSourceNumbers?: readonly number[],
     entityName?: string,
     scaleByColumn?: ReadonlyMap<string, number>,
-    maxTotalExpandedRows: number = MAX_TOTAL_EXPANDED_ROWS
+    maxTotalExpandedRows: number = MAX_TOTAL_EXPANDED_ROWS,
+    maxScaleByColumn?: ReadonlyMap<string, number>
 ): FlatFileExpandedRowsResult {
     const rawMax = rule.MaxExpansionPerRow;
     const maxExpansion =
@@ -342,7 +364,8 @@ export function ExpandGroupedRows(
             sourceRowNumber,
             issues,
             entityName,
-            scaleByColumn
+            scaleByColumn,
+            maxScaleByColumn
         );
 
         if (quantity > 1) {
@@ -398,22 +421,32 @@ export function SplitAndLinkRows(
 
     const effectiveEntityByNameLower = new Map<string, FlatFileEntityDescriptor>();
     for (const ent of effectiveEntities) {
-        effectiveEntityByNameLower.set(ent.Name.toLowerCase(), ent);
+        effectiveEntityByNameLower.set(ent.Name.trim().toLowerCase(), ent);
     }
 
     const priorIssues: FlatFileValidationIssue[] = [];
     const emittedParseWarningSheets = new Set<string>();
     const seenSliceIds = new Set<string>();
-    const knownEntityNamesLower = new Set(entities.map(e => e.Name.trim().toLowerCase()));
+    const knownEntityNamesLower = new Set(entities.map(e => e.Name.trim().toLowerCase()).filter(n => n.length > 0));
+    const requireKnownEntities = knownEntityNamesLower.size > 0 || Boolean(options?.RequireKnownEntities);
     const flaggedUnknownEntities = new Set<string>();
     const resolvedSheetBySlice = new Map<FlatFileEntitySliceSpec, FlatFileParsedSheet | undefined>();
     const sheetSliceCounts = new Map<string, number>();
 
     for (const slice of mappingSpec.EntitySlices) {
         const targetLower = slice.TargetEntityName.trim().toLowerCase();
-        if (
-            knownEntityNamesLower.size > 0 &&
-            targetLower.length > 0 &&
+        if (targetLower.length === 0) {
+            priorIssues.push({
+                Severity: 'error',
+                Code: 'UNKNOWN_ENTITY',
+                Message: `Mapping slice '${slice.SliceID || slice.SourceSheetName}' is missing a TargetEntityName.`,
+                FileName: slice.SourceFileName,
+                SheetName: slice.SourceSheetName,
+                RowNumber: 0,
+                EntityName: slice.TargetEntityName,
+            });
+        } else if (
+            requireKnownEntities &&
             !knownEntityNamesLower.has(targetLower) &&
             !flaggedUnknownEntities.has(targetLower)
         ) {
@@ -522,9 +555,10 @@ export function SplitAndLinkRows(
     }
 
     let remainingExpandedBudget = MAX_TOTAL_EXPANDED_ROWS;
+    let remainingScanBudget = MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES;
 
     for (const layerEntry of loadOrder.Layers) {
-        const entitySlices = slicesByEntity.get(layerEntry.EntityName.toLowerCase()) ?? [];
+        const entitySlices = slicesByEntity.get(layerEntry.EntityName.trim().toLowerCase()) ?? [];
         const entityRecords: FlatFilePlannedEntityRecord[] = [];
         const seenKeysForDedup = new Set<string>();
 
@@ -557,8 +591,9 @@ export function SplitAndLinkRows(
                 layerEntry.EntityID,
                 shouldDedup,
                 seenKeysForDedup,
-                effectiveEntityByNameLower.get(layerEntry.EntityName.toLowerCase()),
-                remainingExpandedBudget
+                effectiveEntityByNameLower.get(layerEntry.EntityName.trim().toLowerCase()),
+                remainingExpandedBudget,
+                remainingScanBudget
             );
             // Deduct post-dedup record counts for non-expanded slices so deduplicating a shared sheet's
             // parent entity (e.g. 150k rows -> 1k unique Customers) does not exhaust the budget for child slices.
@@ -566,10 +601,11 @@ export function SplitAndLinkRows(
                 ? sliceOutcome.WorkingRowCount
                 : sliceOutcome.Records.length;
             remainingExpandedBudget = Math.max(0, remainingExpandedBudget - consumedBudget);
-            entityRecords.push(...sliceOutcome.Records);
+            remainingScanBudget = Math.max(0, remainingScanBudget - sliceOutcome.ScannedRowCount);
+            appendAll(entityRecords, sliceOutcome.Records);
             expandedRecordCount += sliceOutcome.ExpandedRecordCount;
             deduplicatedCount += sliceOutcome.DeduplicatedCount;
-            priorIssues.push(...sliceOutcome.Issues);
+            appendAll(priorIssues, sliceOutcome.Issues);
         }
 
         plannedByEntity.set(layerEntry.EntityName, entityRecords);
@@ -616,7 +652,7 @@ export function RunPreflightValidation(
     const issues: FlatFileValidationIssue[] = [...priorIssues];
     const entityByNameLower = new Map<string, FlatFileEntityDescriptor>();
     for (const entity of entities) {
-        entityByNameLower.set(entity.Name.toLowerCase(), entity);
+        entityByNameLower.set(entity.Name.trim().toLowerCase(), entity);
     }
 
     const availableParentKeys = seedAvailableParentKeys(existingParentKeysByEntity);
@@ -1047,8 +1083,8 @@ function buildDependencyGraph(
     // fields are populated without a formal FK relationship (e.g. soft/unlinked foreign keys),
     // without synthesizing fake Field descriptors into validation schemas.
     for (const edge of extraEdges) {
-        const source = entityByNameLower.get(edge.EntityName.toLowerCase());
-        const target = entityByNameLower.get(edge.ParentEntityName.toLowerCase());
+        const source = entityByNameLower.get(edge.EntityName.trim().toLowerCase());
+        const target = entityByNameLower.get(edge.ParentEntityName.trim().toLowerCase());
         if (!source || !target) {
             continue;
         }
@@ -1068,7 +1104,7 @@ function buildDependencyGraph(
         }
         const isSelfRef =
             (source.ID && target.ID && UUIDsEqual(source.ID, target.ID)) ||
-            source.Name.toLowerCase() === target.Name.toLowerCase();
+            source.Name.trim().toLowerCase() === target.Name.trim().toLowerCase();
         if (isSelfRef) {
             selfReferencingSet.add(source.Name);
             continue;
@@ -1088,12 +1124,16 @@ function buildDependencyGraph(
 function collectExtraReferenceEdges(mappingSpec: FlatFileMappingSpec): ExtraReferenceEdge[] {
     const edges: ExtraReferenceEdge[] = [];
     for (const slice of mappingSpec.EntitySlices) {
+        const trimmedTarget = slice.TargetEntityName.trim();
+        if (trimmedTarget.length === 0) continue;
         for (const ref of slice.ReferenceMappings ?? []) {
-            if (ref.DestinationField.trim().length > 0 && ref.ParentEntityName.trim().length > 0) {
+            const trimmedField = ref.DestinationField.trim();
+            const trimmedParent = ref.ParentEntityName.trim();
+            if (trimmedField.length > 0 && trimmedParent.length > 0) {
                 edges.push({
-                    EntityName: slice.TargetEntityName,
-                    ParentEntityName: ref.ParentEntityName,
-                    FieldName: ref.DestinationField,
+                    EntityName: trimmedTarget,
+                    ParentEntityName: trimmedParent,
+                    FieldName: trimmedField,
                     IsRequired: ref.IsRequired,
                 });
             }
@@ -1251,7 +1291,8 @@ function computeProportionalSplits(
     sourceRowNumber: number,
     issues: FlatFileValidationIssue[],
     entityName?: string,
-    scaleByColumn?: ReadonlyMap<string, number>
+    scaleByColumn?: ReadonlyMap<string, number>,
+    maxScaleByColumn?: ReadonlyMap<string, number>
 ): Map<string, FlatFileCellValue[]> {
     const splits = new Map<string, FlatFileCellValue[]>();
     if (splitColumns.length === 0) {
@@ -1263,10 +1304,61 @@ function computeProportionalSplits(
         if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim().length === 0)) {
             continue;
         }
+        const colLower = col.trim().toLowerCase();
+        const explicitScale = scaleByColumn?.get(col) ?? scaleByColumn?.get(colLower);
+        const maxScale = maxScaleByColumn?.get(col) ?? maxScaleByColumn?.get(colLower);
+        const parsedStr = typeof raw === 'string' ? ParseNumericString(raw) : null;
+
+        if (explicitScale === 0 && parsedStr?.IsCurrency) {
+            issues.push({
+                Severity: 'error',
+                Code: 'INVALID_SPLIT_AMOUNT',
+                Message: `Split amount column '${col}' currency value '${formatCellValueForIssue(raw)}' cannot be split into an integer column.`,
+                FileName: fileName,
+                SheetName: sheetName,
+                RowNumber: sourceRowNumber,
+                ColumnName: col,
+                EntityName: entityName,
+            });
+            continue;
+        }
+
+        // Preserve exact 64-bit integer precision on string inputs for integer/bigint split columns
+        // so values outside Number.MAX_SAFE_INTEGER (e.g. 9007199254740993 or SQL BIGINT MAX) never lose bits.
+        if (explicitScale === 0 && typeof raw === 'string') {
+            const exactBig = parseExactBigInt(raw);
+            if (exactBig !== null) {
+                if (quantity === 1) {
+                    const cellVal: FlatFileCellValue =
+                        exactBig >= BigInt(Number.MIN_SAFE_INTEGER) && exactBig <= BigInt(Number.MAX_SAFE_INTEGER)
+                            ? Number(exactBig)
+                            : exactBig.toString();
+                    splits.set(col, [cellVal]);
+                    continue;
+                }
+                const qtyBig = BigInt(quantity);
+                const base = exactBig / qtyBig;
+                const remainder = exactBig - base * qtyBig;
+                const step = remainder >= 0n ? 1n : -1n;
+                const absRemainder = Number(remainder >= 0n ? remainder : -remainder);
+                const out: FlatFileCellValue[] = [];
+                for (let k = 0; k < quantity; k++) {
+                    const part = base + (k < absRemainder ? step : 0n);
+                    out.push(
+                        part >= BigInt(Number.MIN_SAFE_INTEGER) && part <= BigInt(Number.MAX_SAFE_INTEGER)
+                            ? Number(part)
+                            : part.toString()
+                    );
+                }
+                splits.set(col, out);
+                continue;
+            }
+        }
+
         const numeric = typeof raw === 'number'
             ? raw
-            : typeof raw === 'string'
-                ? ParseNumericString(raw)?.Value ?? Number.NaN
+            : parsedStr !== null
+                ? parsedStr.Value
                 : Number.NaN;
 
         if (!Number.isFinite(numeric)) {
@@ -1289,7 +1381,6 @@ function computeProportionalSplits(
             splits.set(col, [numeric === 0 ? 0 : numeric]);
             continue;
         }
-        const explicitScale = scaleByColumn?.get(col.trim().toLowerCase());
         if (explicitScale === 0 && !Number.isInteger(numeric)) {
             issues.push({
                 Severity: 'error',
@@ -1303,10 +1394,13 @@ function computeProportionalSplits(
             });
             continue;
         }
-        const scale =
+        let scale =
             explicitScale !== undefined
                 ? explicitScale
                 : Math.max(2, countDecimalPlaces(numeric, raw));
+        if (explicitScale === undefined && maxScale !== undefined) {
+            scale = Math.min(scale, maxScale);
+        }
         splits.set(col, splitAmountProportionally(numeric, quantity, scale));
     }
 
@@ -1448,7 +1542,7 @@ function buildEffectiveEntityDescriptors(
 ): FlatFileEntityDescriptor[] {
     const byNameLower = new Map<string, FlatFileEntityDescriptor>();
     for (const entity of entities) {
-        byNameLower.set(entity.Name.toLowerCase(), {
+        byNameLower.set(entity.Name.trim().toLowerCase(), {
             ...entity,
             Fields: [...entity.Fields],
         });
@@ -1456,14 +1550,18 @@ function buildEffectiveEntityDescriptors(
 
     const includedNames = new Set<string>();
     for (const slice of mappingSpec.EntitySlices) {
-        const lower = slice.TargetEntityName.toLowerCase();
+        const trimmedName = slice.TargetEntityName.trim();
+        const lower = trimmedName.toLowerCase();
+        if (lower.length === 0) {
+            continue;
+        }
         includedNames.add(lower);
         if (!byNameLower.has(lower)) {
             // Leave Fields empty for metadata-less entities; collectExtraReferenceEdges handles topological ordering
             // without triggering false UNKNOWN_DESTINATION_FIELD errors against FieldMappings.
             byNameLower.set(lower, {
                 ID: slice.TargetEntityID ?? '',
-                Name: slice.TargetEntityName,
+                Name: trimmedName,
                 Fields: [],
             });
         }
@@ -1519,7 +1617,10 @@ function collectReferencedParentNames(mappingSpec: FlatFileMappingSpec): Set<str
     const parents = new Set<string>();
     for (const slice of mappingSpec.EntitySlices) {
         for (const ref of slice.ReferenceMappings ?? []) {
-            parents.add(ref.ParentEntityName.toLowerCase());
+            const parentLower = ref.ParentEntityName.trim().toLowerCase();
+            if (parentLower.length > 0) {
+                parents.add(parentLower);
+            }
         }
     }
     return parents;
@@ -1534,7 +1635,7 @@ function resolveDeduplicateFlag(
     if (slice.DeduplicateWithinFile !== undefined) {
         return slice.DeduplicateWithinFile;
     }
-    return sharedSheetKeys.has(resolvedSheetKey) && parentEntityNames.has(slice.TargetEntityName.toLowerCase());
+    return sharedSheetKeys.has(resolvedSheetKey) && parentEntityNames.has(slice.TargetEntityName.trim().toLowerCase());
 }
 
 function groupSlicesByEntity(
@@ -1542,7 +1643,10 @@ function groupSlicesByEntity(
 ): Map<string, FlatFileEntitySliceSpec[]> {
     const grouped = new Map<string, FlatFileEntitySliceSpec[]>();
     for (const slice of slices) {
-        const key = slice.TargetEntityName.toLowerCase();
+        const key = slice.TargetEntityName.trim().toLowerCase();
+        if (key.length === 0) {
+            continue;
+        }
         const list = grouped.get(key) ?? [];
         list.push(slice);
         grouped.set(key, list);
@@ -1698,10 +1802,12 @@ function materializeSliceRecords(
     deduplicate: boolean,
     seenKeysForDedup: Set<string>,
     entityDesc?: FlatFileEntityDescriptor,
-    remainingExpandedBudget: number = MAX_TOTAL_EXPANDED_ROWS
+    remainingExpandedBudget: number = MAX_TOTAL_EXPANDED_ROWS,
+    remainingScanBudget: number = MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES
 ): {
     Records: FlatFilePlannedEntityRecord[];
     WorkingRowCount: number;
+    ScannedRowCount: number;
     ExpandedRecordCount: number;
     DeduplicatedCount: number;
     Issues: FlatFileValidationIssue[];
@@ -1714,12 +1820,17 @@ function materializeSliceRecords(
         fieldByNameLower.set(f.Name.toLowerCase(), f);
     }
 
-    const splitScaleByColumn = buildSplitScaleByColumn(slice, fieldByNameLower);
+    const splitScales = buildSplitScaleByColumn(slice, fieldByNameLower);
     const hasHeaderRow = sheet.HasHeaderRow !== false;
     const rowOffset = hasHeaderRow ? 2 : 1;
-    let working: FlatFileExpandedRowsResult;
+    const records: FlatFilePlannedEntityRecord[] = [];
+    let deduplicatedCount = 0;
+    let workingRowCount = 0;
+    let scannedRowCount = 0;
+    let expandedRecordCount = 0;
+
     if (slice.RowExpansion) {
-        working = ExpandGroupedRows(
+        const working = ExpandGroupedRows(
             sheet.Rows,
             slice.RowExpansion,
             sheet.FileName,
@@ -1727,83 +1838,133 @@ function materializeSliceRecords(
             hasHeaderRow,
             sheet.RowSourceNumbers,
             canonicalEntityName,
-            splitScaleByColumn,
-            remainingExpandedBudget
+            splitScales.ExactScales,
+            remainingExpandedBudget,
+            splitScales.MaxScales
         );
-    } else if (sheet.Rows.length > remainingExpandedBudget) {
-        working = {
-            Rows: sheet.Rows.slice(0, remainingExpandedBudget).map((values, idx): FlatFileExpandedWorkingRow => ({
-                SourceRowNumber: sheet.RowSourceNumbers?.[idx] ?? (idx + rowOffset),
-                Values: values,
-            })),
-            ExpandedRecordCount: 0,
-            Issues: [{
-                Severity: 'error',
-                Code: 'EXPANSION_TOTAL_LIMIT_EXCEEDED',
-                Message: `Total planned row count across all slices exceeds maximum allowed (${MAX_TOTAL_EXPANDED_ROWS.toLocaleString()}).`,
-                FileName: sheet.FileName,
-                SheetName: sheet.SheetName,
-                RowNumber: sheet.RowSourceNumbers?.[remainingExpandedBudget] ?? (remainingExpandedBudget + rowOffset),
+        appendAll(sliceIssues, working.Issues);
+        workingRowCount = working.Rows.length;
+        scannedRowCount = sheet.Rows.length;
+        expandedRecordCount = working.ExpandedRecordCount;
+
+        for (const workingRow of working.Rows) {
+            const externalId = composeExternalId(workingRow, slice);
+            const dedupKey = externalId.toLowerCase();
+            if (deduplicate && dedupKey.length > 0) {
+                if (seenKeysForDedup.has(dedupKey)) {
+                    deduplicatedCount++;
+                    continue;
+                }
+                seenKeysForDedup.add(dedupKey);
+            }
+
+            const fields = extractPlannedFields(
+                workingRow,
+                slice,
+                parsedTransforms,
+                sheet.FileName,
+                sheet.SheetName,
+                canonicalEntityName,
+                sliceIssues,
+                fieldByNameLower
+            );
+            const parentRefs = extractParentReferences(workingRow, slice, fields);
+
+            records.push({
                 EntityName: canonicalEntityName,
-            }],
-        };
+                EntityID: slice.TargetEntityID ?? (entityId || undefined),
+                SliceID: slice.SliceID,
+                ExternalID: externalId,
+                SourceFileName: sheet.FileName,
+                SourceSheetName: sheet.SheetName,
+                SourceRowNumber: workingRow.SourceRowNumber,
+                ExpansionIndex: workingRow.ExpansionIndex,
+                Fields: fields,
+                RawSourceFields: workingRow.Values,
+                ParentReferences: parentRefs,
+            });
+        }
     } else {
-        working = {
-            Rows: sheet.Rows.map((values, idx): FlatFileExpandedWorkingRow => ({
-                SourceRowNumber: sheet.RowSourceNumbers?.[idx] ?? (idx + rowOffset),
-                Values: values,
-            })),
-            ExpandedRecordCount: 0,
-            Issues: [],
-        };
-    }
-    sliceIssues.push(...working.Issues);
+        // For non-expanded slices, run deduplication BEFORE checking the remaining planned-record budget
+        // so deduplicated parent slices on large shared sheets (e.g. 200k rows -> 500 unique parents) do not
+        // spuriously fail EXPANSION_TOTAL_LIMIT_EXCEEDED while still capping cumulative scanned rows.
+        for (let idx = 0; idx < sheet.Rows.length; idx++) {
+            const sourceRowNumber = sheet.RowSourceNumbers?.[idx] ?? (idx + rowOffset);
+            if (scannedRowCount >= remainingScanBudget) {
+                sliceIssues.push({
+                    Severity: 'error',
+                    Code: 'EXPANSION_TOTAL_LIMIT_EXCEEDED',
+                    Message: `Total scanned row count across all slices exceeds maximum allowed (${MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES.toLocaleString()}).`,
+                    FileName: sheet.FileName,
+                    SheetName: sheet.SheetName,
+                    RowNumber: sourceRowNumber,
+                    EntityName: canonicalEntityName,
+                });
+                break;
+            }
+            scannedRowCount++;
 
-    const records: FlatFilePlannedEntityRecord[] = [];
-    let deduplicatedCount = 0;
+            const workingRow: FlatFileExpandedWorkingRow = {
+                SourceRowNumber: sourceRowNumber,
+                Values: sheet.Rows[idx],
+            };
+            workingRowCount++;
 
-    for (const workingRow of working.Rows) {
-        const externalId = composeExternalId(workingRow, slice);
-        const dedupKey = externalId.toLowerCase();
-        if (deduplicate && dedupKey.length > 0) {
-            if (seenKeysForDedup.has(dedupKey)) {
+            const externalId = composeExternalId(workingRow, slice);
+            const dedupKey = externalId.toLowerCase();
+            if (deduplicate && dedupKey.length > 0 && seenKeysForDedup.has(dedupKey)) {
                 deduplicatedCount++;
                 continue;
             }
-            seenKeysForDedup.add(dedupKey);
+            if (records.length >= remainingExpandedBudget) {
+                sliceIssues.push({
+                    Severity: 'error',
+                    Code: 'EXPANSION_TOTAL_LIMIT_EXCEEDED',
+                    Message: `Total planned row count across all slices exceeds maximum allowed (${MAX_TOTAL_EXPANDED_ROWS.toLocaleString()}).`,
+                    FileName: sheet.FileName,
+                    SheetName: sheet.SheetName,
+                    RowNumber: sourceRowNumber,
+                    EntityName: canonicalEntityName,
+                });
+                break;
+            }
+            if (deduplicate && dedupKey.length > 0) {
+                seenKeysForDedup.add(dedupKey);
+            }
+
+            const fields = extractPlannedFields(
+                workingRow,
+                slice,
+                parsedTransforms,
+                sheet.FileName,
+                sheet.SheetName,
+                canonicalEntityName,
+                sliceIssues,
+                fieldByNameLower
+            );
+            const parentRefs = extractParentReferences(workingRow, slice, fields);
+
+            records.push({
+                EntityName: canonicalEntityName,
+                EntityID: slice.TargetEntityID ?? (entityId || undefined),
+                SliceID: slice.SliceID,
+                ExternalID: externalId,
+                SourceFileName: sheet.FileName,
+                SourceSheetName: sheet.SheetName,
+                SourceRowNumber: workingRow.SourceRowNumber,
+                ExpansionIndex: workingRow.ExpansionIndex,
+                Fields: fields,
+                RawSourceFields: workingRow.Values,
+                ParentReferences: parentRefs,
+            });
         }
-
-        const fields = extractPlannedFields(
-            workingRow,
-            slice,
-            parsedTransforms,
-            sheet.FileName,
-            sheet.SheetName,
-            canonicalEntityName,
-            sliceIssues,
-            fieldByNameLower
-        );
-        const parentRefs = extractParentReferences(workingRow, slice, fields);
-
-        records.push({
-            EntityName: canonicalEntityName,
-            EntityID: slice.TargetEntityID ?? (entityId || undefined),
-            SliceID: slice.SliceID,
-            ExternalID: externalId,
-            SourceFileName: sheet.FileName,
-            SourceSheetName: sheet.SheetName,
-            SourceRowNumber: workingRow.SourceRowNumber,
-            ExpansionIndex: workingRow.ExpansionIndex,
-            Fields: fields,
-            RawSourceFields: workingRow.Values,
-            ParentReferences: parentRefs,
-        });
     }
 
     return {
         Records: records,
-        WorkingRowCount: working.Rows.length,
-        ExpandedRecordCount: working.ExpandedRecordCount,
+        WorkingRowCount: workingRowCount,
+        ScannedRowCount: scannedRowCount,
+        ExpandedRecordCount: expandedRecordCount,
         DeduplicatedCount: deduplicatedCount,
         Issues: sliceIssues,
     };
@@ -2489,7 +2650,7 @@ function validateParentReferencesOnRecord(
             continue;
         }
 
-        const parentLower = presentRef.ParentEntityName.toLowerCase();
+        const parentLower = presentRef.ParentEntityName.trim().toLowerCase();
         const parentSet = availableParentKeys.get(parentLower);
         if (!parentSet || !parentSet.has(presentRef.ParentExternalID.toLowerCase())) {
             const canDefer = deferMissingExternalParents;
@@ -3568,18 +3729,29 @@ function redactEmbeddedPiiAndSecrets(value: string): string {
 
 function redactEmbeddedPemBlocks(value: string): string {
     const lower = value.toLowerCase();
-    const beginIdx = lower.indexOf('-----begin');
-    if (beginIdx < 0) {
-        return value;
-    }
+    const beginMarker = '-----begin';
     const endMarker = '-----end';
-    const endIdx = lower.indexOf(endMarker, beginIdx + 10);
-    if (endIdx >= 0) {
+    let cursor = 0;
+    let out = '';
+    while (cursor < value.length) {
+        const beginIdx = lower.indexOf(beginMarker, cursor);
+        if (beginIdx < 0) {
+            out += value.slice(cursor);
+            break;
+        }
+        out += value.slice(cursor, beginIdx);
+        out += '[redacted]';
+        const endIdx = lower.indexOf(endMarker, beginIdx + beginMarker.length);
+        if (endIdx < 0) {
+            break;
+        }
         const closingDashes = value.indexOf('-----', endIdx + endMarker.length);
-        const afterEnd = closingDashes >= 0 ? closingDashes + 5 : value.length;
-        return `${value.slice(0, beginIdx)}[redacted]${redactEmbeddedPemBlocks(value.slice(afterEnd))}`;
+        if (closingDashes < 0) {
+            break;
+        }
+        cursor = closingDashes + 5;
     }
-    return `${value.slice(0, beginIdx)}[redacted]`;
+    return out;
 }
 
 function redactEmbeddedWordTokens(value: string): string {
@@ -3652,6 +3824,11 @@ function isNumericSpanStart(value: string, idx: number): boolean {
     return false;
 }
 
+/** Maximum character window scanned forward after whitespace for SSN/phone/card PII redaction (no formatted card/phone exceeds ~32 chars; bounds worst-case scan to O(n)). */
+const MAX_NUMERIC_SPAN_LOOKAHEAD_CHARS = 40;
+/** Maximum digits scanned forward after whitespace for SSN/phone/card PII redaction (ISO/IEC 7812 PANs max out at 19 digits; bounds worst-case scan to O(n)). */
+const MAX_NUMERIC_SPAN_LOOKAHEAD_DIGITS = 20;
+
 function redactEmbeddedNumericSpans(value: string): string {
     let out = '';
     let i = 0;
@@ -3668,9 +3845,15 @@ function redactEmbeddedNumericSpans(value: string): string {
             continue;
         }
         let sawDigit = isAsciiDigitCode(value.charCodeAt(i));
+        let digitCount = sawDigit ? 1 : 0;
+        let sawSpace = false;
         let end = i + 1;
         while (end < value.length && isNumericSpanChar(value[end])) {
             const c = value[end];
+            // Bound lookahead once whitespace has appeared so long space-separated numeric lists stay strictly O(n).
+            if (sawSpace && (end - i >= MAX_NUMERIC_SPAN_LOOKAHEAD_CHARS || digitCount >= MAX_NUMERIC_SPAN_LOOKAHEAD_DIGITS)) {
+                break;
+            }
             // Never merge a second parenthesized number (e.g. "(555) 123-4567 (555) 987-6543" or "999999 (555) ...").
             if (c === '(' && sawDigit) {
                 break;
@@ -3683,8 +3866,15 @@ function redactEmbeddedNumericSpans(value: string): string {
             if (c === '+' && sawDigit) {
                 break;
             }
+            if (c === ' ') {
+                sawSpace = true;
+                if (digitCount > MAX_NUMERIC_SPAN_LOOKAHEAD_DIGITS) {
+                    break;
+                }
+            }
             if (isAsciiDigitCode(c.charCodeAt(0))) {
                 sawDigit = true;
+                digitCount++;
             }
             end++;
         }
@@ -4097,15 +4287,17 @@ function formatCellValueForIssue(value: unknown): string {
 function buildSplitScaleByColumn(
     slice: FlatFileEntitySliceSpec,
     fieldByNameLower: ReadonlyMap<string, FlatFileEntityFieldDescriptor>
-): Map<string, number> {
-    const scales = new Map<string, number>();
+): { ExactScales: Map<string, number>; MaxScales: Map<string, number> } {
+    const exactScales = new Map<string, number>();
+    const maxScales = new Map<string, number>();
     const splitCols = slice.RowExpansion?.SplitAmountColumns ?? [];
     if (splitCols.length === 0) {
-        return scales;
+        return { ExactScales: exactScales, MaxScales: maxScales };
     }
     const splitLowerSet = new Set(splitCols.map(c => c.trim().toLowerCase()));
     for (const fm of slice.FieldMappings) {
-        if (fm.TransformPipelineJson && fm.TransformPipelineJson.trim().length > 0) {
+        const trimmedPipeline = fm.TransformPipelineJson?.trim();
+        if (trimmedPipeline && trimmedPipeline.length > 0 && trimmedPipeline !== '[]') {
             continue;
         }
         const srcLower = fm.SourceColumn.trim().toLowerCase();
@@ -4124,16 +4316,18 @@ function buildSplitScaleByColumn(
             }
         } else if (isIntegerSqlType(typeLower) || isBigIntSqlType(typeLower)) {
             candidateScale = 0;
+        } else if (typeLower === 'money' || typeLower === 'smallmoney') {
+            // SQL Server MONEY/SMALLMONEY supports at most 4 decimal places; cent-split $100 at 2 decimals,
+            // preserve sub-cent inputs like $10.0025 at 4 decimals, and cap 5+ decimal inputs at 4 decimals.
+            const existingMax = maxScales.get(srcLower);
+            maxScales.set(srcLower, existingMax === undefined ? 4 : Math.max(existingMax, 4));
         }
-        // Note: money/smallmoney intentionally omit explicitScale so computeProportionalSplits uses
-        // Math.max(2, countDecimalPlaces(numeric, raw)), cent-splitting $100 -> 2 decimals while preserving
-        // sub-cent inputs like $10.0025 (4 decimals) without silent rounding.
         if (candidateScale !== undefined) {
-            const existing = scales.get(srcLower);
-            scales.set(srcLower, existing === undefined ? candidateScale : Math.max(existing, candidateScale));
+            const existing = exactScales.get(srcLower);
+            exactScales.set(srcLower, existing === undefined ? candidateScale : Math.max(existing, candidateScale));
         }
     }
-    return scales;
+    return { ExactScales: exactScales, MaxScales: maxScales };
 }
 
 /**
@@ -4168,7 +4362,10 @@ function findUnsafeRegexTransformError(steps: readonly Record<string, unknown>[]
     return null;
 }
 
+type RegexAtomKind = 'digit' | 'space' | 'upper' | 'lower' | 'letter' | 'other';
+
 interface RegexGroupSummary {
+    BranchCount: number;
     HasVariableQuantifier: boolean;
     HasAlternation: boolean;
     HasBackref: boolean;
@@ -4176,10 +4373,26 @@ interface RegexGroupSummary {
     MaxBranchUnbounded: number;
     CurrentBranchVariable: number;
     MaxBranchVariable: number;
-    OpenedAfterMultiRepeat: boolean;
-    SawAtomInCurrentBranch: boolean;
-    CurrentBranchEndedMultiRepeat: boolean;
-    AnyBranchEndedMultiRepeat: boolean;
+    CurrentBranchMultiRepeat: number;
+    MaxBranchMultiRepeat: number;
+    OpenedAfterMultiRepeatKinds: Set<RegexAtomKind>;
+    ExitMultiRepeatKinds: Set<RegexAtomKind>;
+    CurrentBranchConsumedAtom: boolean;
+    AnyBranchEmpty: boolean;
+    UniformAtomKind: RegexAtomKind | null;
+}
+
+interface ParsedRegexQuantifier {
+    CloseIndex: number;
+    MinVal: number;
+    MaxVal: number;
+    IsRepeatable: boolean;
+    IsVariableLength: boolean;
+    IsUnbounded: boolean;
+    IsMultiRepeat: boolean;
+    IsNullable: boolean;
+    IsZeroWidth: boolean;
+    TooLarge: boolean;
 }
 
 function isJsIdentifierName(text: string): boolean {
@@ -4210,34 +4423,169 @@ function isJsIdentifierName(text: string): boolean {
     return true;
 }
 
+function isHexDigitCode(code: number): boolean {
+    return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+function isAsciiLetterCode(code: number): boolean {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function areRegexAtomKindsDisjoint(a: RegexAtomKind, b: RegexAtomKind, caseInsensitive: boolean): boolean {
+    if (a === 'other' || b === 'other' || a === b) {
+        return false;
+    }
+    if (a === 'digit' || b === 'digit') {
+        return true;
+    }
+    if (a === 'space' || b === 'space') {
+        return true;
+    }
+    if ((a === 'upper' && b === 'lower') || (a === 'lower' && b === 'upper')) {
+        return !caseInsensitive;
+    }
+    return false;
+}
+
+function hasAnyOverlappingAtomKind(
+    precedingKinds: ReadonlySet<RegexAtomKind>,
+    nextKind: RegexAtomKind,
+    caseInsensitive: boolean
+): boolean {
+    for (const prev of precedingKinds) {
+        if (!areRegexAtomKindsDisjoint(prev, nextKind, caseInsensitive)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function mergeUniformAtomKind(existing: RegexAtomKind | null, next: RegexAtomKind): RegexAtomKind {
+    if (existing === null) {
+        return next;
+    }
+    return existing === next ? existing : 'other';
+}
+
+function classifyPlainRegexChar(ch: string): RegexAtomKind {
+    const code = ch.charCodeAt(0);
+    if (code >= 48 && code <= 57) return 'digit';
+    if (code >= 65 && code <= 90) return 'upper';
+    if (code >= 97 && code <= 122) return 'lower';
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') return 'space';
+    return 'other';
+}
+
+function classifyCharClassBody(body: string): RegexAtomKind {
+    if (body.length === 0 || body[0] === '^') {
+        return 'other';
+    }
+    if (body === '0-9' || body === '\\d') return 'digit';
+    if (body === 'A-Z') return 'upper';
+    if (body === 'a-z') return 'lower';
+    if (body === 'A-Za-z' || body === 'a-zA-Z') return 'letter';
+    if (body === '\\s' || body === ' \\t' || body === '\\t ' || body === ' \\t\\r\\n' || body === '\\s ') {
+        return 'space';
+    }
+    return 'other';
+}
+
+function peekRegexQuantifierAt(pattern: string, index: number): ParsedRegexQuantifier | null {
+    if (index >= pattern.length) {
+        return null;
+    }
+    const ch = pattern[index];
+    if (ch === '+') {
+        return {
+            CloseIndex: index,
+            MinVal: 1,
+            MaxVal: Number.POSITIVE_INFINITY,
+            IsRepeatable: true,
+            IsVariableLength: true,
+            IsUnbounded: true,
+            IsMultiRepeat: true,
+            IsNullable: false,
+            IsZeroWidth: false,
+            TooLarge: false,
+        };
+    }
+    if (ch === '*') {
+        return {
+            CloseIndex: index,
+            MinVal: 0,
+            MaxVal: Number.POSITIVE_INFINITY,
+            IsRepeatable: true,
+            IsVariableLength: true,
+            IsUnbounded: true,
+            IsMultiRepeat: true,
+            IsNullable: true,
+            IsZeroWidth: false,
+            TooLarge: false,
+        };
+    }
+    if (ch === '?') {
+        return {
+            CloseIndex: index,
+            MinVal: 0,
+            MaxVal: 1,
+            IsRepeatable: false,
+            IsVariableLength: true,
+            IsUnbounded: false,
+            IsMultiRepeat: false,
+            IsNullable: true,
+            IsZeroWidth: false,
+            TooLarge: false,
+        };
+    }
+    if (ch === '{') {
+        return parseRegexCurlyQuantifier(pattern, index);
+    }
+    return null;
+}
+
 function validateSafeRegexPattern(pattern: string, flags: string): string | null {
     if (pattern.length > MAX_REGEX_TRANSFORM_PATTERN_LENGTH) {
         return `pattern length (${pattern.length}) exceeds max (${MAX_REGEX_TRANSFORM_PATTERN_LENGTH}).`;
     }
+    let caseInsensitive = false;
     for (let i = 0; i < flags.length; i++) {
         const ch = flags[i];
         if (ch !== 'g' && ch !== 'i' && ch !== 'm' && ch !== 's' && ch !== 'u') {
             return `unsupported regex flag '${ch}'.`;
+        }
+        if (ch === 'i') {
+            caseInsensitive = true;
         }
     }
 
     const groupStack: RegexGroupSummary[] = [];
     let topUnboundedInBranch = 0;
     let topVariableInBranch = 0;
+    let topMultiRepeatInBranch = 0;
+    let topBranchCount = 1;
+    let totalAlternationGroups = 0;
+    let alternationBranchProduct = 1;
     let inCharClass = false;
+    let charClassStart = -1;
     let escaped = false;
     let prevWasGroupClose = false;
     let prevWasBackref = false;
-    let prevAtomWasMultiRepeat = false;
+    let lastAtomKind: RegexAtomKind | null = null;
+    let lastAtomWasZeroWidth = false;
+    let trailingMultiRepeatKinds = new Set<RegexAtomKind>();
     let lastClosedGroup: RegexGroupSummary | null = null;
 
-    const addBranchQuantifiers = (unboundedDelta: number, variableDelta: number): string | null => {
+    const addBranchQuantifiers = (unboundedDelta: number, variableDelta: number, multiRepeatDelta: number): string | null => {
         if (groupStack.length > 0) {
             const top = groupStack[groupStack.length - 1];
             top.CurrentBranchUnbounded += unboundedDelta;
             top.CurrentBranchVariable += variableDelta;
+            top.CurrentBranchMultiRepeat += multiRepeatDelta;
             if (top.CurrentBranchUnbounded > MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH) {
                 return `too many unbounded quantifiers in one branch (max ${MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH}).`;
+            }
+            if (top.CurrentBranchMultiRepeat > MAX_REGEX_MULTI_REPEAT_QUANTIFIERS_PER_BRANCH) {
+                return `too many multi-repeat variable quantifiers in one branch (max ${MAX_REGEX_MULTI_REPEAT_QUANTIFIERS_PER_BRANCH}).`;
             }
             if (top.CurrentBranchVariable > MAX_REGEX_VARIABLE_QUANTIFIERS_PER_BRANCH) {
                 return `too many variable-length quantifiers in one branch (max ${MAX_REGEX_VARIABLE_QUANTIFIERS_PER_BRANCH}).`;
@@ -4245,8 +4593,12 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
         } else {
             topUnboundedInBranch += unboundedDelta;
             topVariableInBranch += variableDelta;
+            topMultiRepeatInBranch += multiRepeatDelta;
             if (topUnboundedInBranch > MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH) {
                 return `too many unbounded quantifiers in one branch (max ${MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH}).`;
+            }
+            if (topMultiRepeatInBranch > MAX_REGEX_MULTI_REPEAT_QUANTIFIERS_PER_BRANCH) {
+                return `too many multi-repeat variable quantifiers in one branch (max ${MAX_REGEX_MULTI_REPEAT_QUANTIFIERS_PER_BRANCH}).`;
             }
             if (topVariableInBranch > MAX_REGEX_VARIABLE_QUANTIFIERS_PER_BRANCH) {
                 return `too many variable-length quantifiers in one branch (max ${MAX_REGEX_VARIABLE_QUANTIFIERS_PER_BRANCH}).`;
@@ -4255,22 +4607,28 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
         return null;
     };
 
-    const nextAtomIsMultiRepeat = (afterAtomIndex: number): boolean => {
-        const nextCh = pattern[afterAtomIndex];
-        if (nextCh === '+' || nextCh === '*') {
-            return true;
+    const recordConsumingAtom = (atomKind: RegexAtomKind, afterAtomIdx: number): void => {
+        lastAtomKind = atomKind;
+        lastAtomWasZeroWidth = false;
+        prevWasGroupClose = false;
+        lastClosedGroup = null;
+        // Defer state transition to the quantifier handler if this atom is immediately quantified.
+        if (peekRegexQuantifierAt(pattern, afterAtomIdx) === null) {
+            trailingMultiRepeatKinds.clear();
+            if (groupStack.length > 0) {
+                const top = groupStack[groupStack.length - 1];
+                top.CurrentBranchConsumedAtom = true;
+                top.UniformAtomKind = mergeUniformAtomKind(top.UniformAtomKind, atomKind);
+            }
         }
-        if (nextCh === '{') {
-            const q = parseRegexCurlyQuantifier(pattern, afterAtomIndex);
-            return Boolean(q && q.IsVariableLength && q.IsRepeatable);
-        }
-        return false;
     };
 
     for (let i = 0; i < pattern.length; i++) {
         const ch = pattern[i];
         if (escaped) {
             if (!inCharClass) {
+                let isZeroWidthEscape = false;
+                let atomKind: RegexAtomKind = 'other';
                 if (ch >= '1' && ch <= '9') {
                     // Consume multi-digit backreferences (\10, \12) so a following quantifier sees prevWasBackref=true.
                     while (i + 1 < pattern.length && isAsciiDigitCode(pattern.charCodeAt(i + 1))) {
@@ -4293,22 +4651,48 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                     }
                 } else {
                     prevWasBackref = false;
-                }
-                if (prevAtomWasMultiRepeat && !nextAtomIsMultiRepeat(i + 1)) {
-                    prevAtomWasMultiRepeat = false;
-                }
-                if (groupStack.length > 0) {
-                    const top = groupStack[groupStack.length - 1];
-                    if (top.SawAtomInCurrentBranch) {
-                        top.OpenedAfterMultiRepeat = false;
+                    if (ch === 'b' || ch === 'B') {
+                        isZeroWidthEscape = true;
+                    } else if (ch === 'd') {
+                        atomKind = 'digit';
+                    } else if (ch === 's') {
+                        atomKind = 'space';
+                    } else if (ch === 'x' && i + 2 < pattern.length && isHexDigitCode(pattern.charCodeAt(i + 1)) && isHexDigitCode(pattern.charCodeAt(i + 2))) {
+                        i += 2;
+                    } else if (ch === 'u') {
+                        if (pattern[i + 1] === '{') {
+                            const closeBrace = pattern.indexOf('}', i + 2);
+                            if (closeBrace !== -1) {
+                                i = closeBrace;
+                            }
+                        } else if (
+                            i + 4 < pattern.length &&
+                            isHexDigitCode(pattern.charCodeAt(i + 1)) &&
+                            isHexDigitCode(pattern.charCodeAt(i + 2)) &&
+                            isHexDigitCode(pattern.charCodeAt(i + 3)) &&
+                            isHexDigitCode(pattern.charCodeAt(i + 4))
+                        ) {
+                            i += 4;
+                        }
+                    } else if ((ch === 'p' || ch === 'P') && pattern[i + 1] === '{') {
+                        const closeBrace = pattern.indexOf('}', i + 2);
+                        if (closeBrace !== -1) {
+                            i = closeBrace;
+                        }
+                    } else if (ch === 'c' && i + 1 < pattern.length && isAsciiLetterCode(pattern.charCodeAt(i + 1))) {
+                        i += 1;
                     }
-                    top.SawAtomInCurrentBranch = true;
-                    top.CurrentBranchEndedMultiRepeat = false;
+                }
+                if (isZeroWidthEscape) {
+                    lastAtomKind = null;
+                    lastAtomWasZeroWidth = true;
+                    prevWasGroupClose = false;
+                    lastClosedGroup = null;
+                } else {
+                    recordConsumingAtom(atomKind, i + 1);
                 }
             }
             escaped = false;
-            prevWasGroupClose = false;
-            lastClosedGroup = null;
             continue;
         }
         if (ch === '\\') {
@@ -4321,22 +4705,15 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
         if (inCharClass) {
             if (ch === ']') {
                 inCharClass = false;
-                if (prevAtomWasMultiRepeat && !nextAtomIsMultiRepeat(i + 1)) {
-                    prevAtomWasMultiRepeat = false;
-                }
-                if (groupStack.length > 0) {
-                    const top = groupStack[groupStack.length - 1];
-                    if (top.SawAtomInCurrentBranch) {
-                        top.OpenedAfterMultiRepeat = false;
-                    }
-                    top.SawAtomInCurrentBranch = true;
-                    top.CurrentBranchEndedMultiRepeat = false;
-                }
+                const classBody = pattern.slice(charClassStart, i);
+                prevWasBackref = false;
+                recordConsumingAtom(classifyCharClassBody(classBody), i + 1);
             }
             continue;
         }
         if (ch === '[') {
             inCharClass = true;
+            charClassStart = i + 1;
             prevWasGroupClose = false;
             prevWasBackref = false;
             lastClosedGroup = null;
@@ -4363,6 +4740,7 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                 }
             }
             groupStack.push({
+                BranchCount: 1,
                 HasVariableQuantifier: false,
                 HasAlternation: false,
                 HasBackref: false,
@@ -4370,159 +4748,254 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                 MaxBranchUnbounded: 0,
                 CurrentBranchVariable: 0,
                 MaxBranchVariable: 0,
-                OpenedAfterMultiRepeat: prevAtomWasMultiRepeat,
-                SawAtomInCurrentBranch: false,
-                CurrentBranchEndedMultiRepeat: false,
-                AnyBranchEndedMultiRepeat: false,
+                CurrentBranchMultiRepeat: 0,
+                MaxBranchMultiRepeat: 0,
+                OpenedAfterMultiRepeatKinds: new Set(trailingMultiRepeatKinds),
+                ExitMultiRepeatKinds: new Set<RegexAtomKind>(),
+                CurrentBranchConsumedAtom: false,
+                AnyBranchEmpty: false,
+                UniformAtomKind: null,
             });
             prevWasGroupClose = false;
             prevWasBackref = false;
             lastClosedGroup = null;
+            lastAtomKind = null;
+            lastAtomWasZeroWidth = false;
             continue;
         }
         if (ch === ')') {
             const closed = groupStack.pop() ?? null;
             if (closed) {
+                if (!closed.CurrentBranchConsumedAtom) {
+                    closed.AnyBranchEmpty = true;
+                }
+                for (const kind of trailingMultiRepeatKinds) {
+                    closed.ExitMultiRepeatKinds.add(kind);
+                }
+                if (closed.AnyBranchEmpty) {
+                    for (const kind of closed.OpenedAfterMultiRepeatKinds) {
+                        closed.ExitMultiRepeatKinds.add(kind);
+                    }
+                }
                 closed.MaxBranchUnbounded = Math.max(closed.MaxBranchUnbounded, closed.CurrentBranchUnbounded);
                 closed.MaxBranchVariable = Math.max(closed.MaxBranchVariable, closed.CurrentBranchVariable);
-                closed.AnyBranchEndedMultiRepeat =
-                    closed.AnyBranchEndedMultiRepeat || closed.CurrentBranchEndedMultiRepeat;
+                closed.MaxBranchMultiRepeat = Math.max(closed.MaxBranchMultiRepeat, closed.CurrentBranchMultiRepeat);
 
-                // Propagate per-branch quantifier counts out of closed groups so `(.+)(.+)(.+)(.+)(.+)` cannot reset counters.
-                const propErr = addBranchQuantifiers(closed.MaxBranchUnbounded, closed.MaxBranchVariable);
+                if (closed.BranchCount > 1) {
+                    totalAlternationGroups++;
+                    alternationBranchProduct *= closed.BranchCount;
+                    if (totalAlternationGroups > MAX_REGEX_ALTERNATION_GROUPS) {
+                        return `too many alternation groups in regex transform (max ${MAX_REGEX_ALTERNATION_GROUPS}).`;
+                    }
+                    if (alternationBranchProduct > MAX_REGEX_ALTERNATION_BRANCH_PRODUCT) {
+                        return `alternation branch combination limit exceeded (max ${MAX_REGEX_ALTERNATION_BRANCH_PRODUCT}).`;
+                    }
+                }
+
+                // Propagate per-branch quantifier counts out of closed groups so `(.+)(.+)(.+)(.+)` cannot reset counters.
+                const propErr = addBranchQuantifiers(
+                    closed.MaxBranchUnbounded,
+                    closed.MaxBranchVariable,
+                    closed.MaxBranchMultiRepeat
+                );
                 if (propErr) {
                     return propErr;
                 }
-                if (groupStack.length > 0) {
-                    const parent = groupStack[groupStack.length - 1];
-                    parent.HasVariableQuantifier = parent.HasVariableQuantifier || closed.HasVariableQuantifier;
-                    parent.HasAlternation = parent.HasAlternation || closed.HasAlternation;
-                    parent.HasBackref = parent.HasBackref || closed.HasBackref;
-                    parent.SawAtomInCurrentBranch = true;
-                    parent.OpenedAfterMultiRepeat = false;
-                    parent.CurrentBranchEndedMultiRepeat = closed.AnyBranchEndedMultiRepeat;
+
+                // If a quantifier immediately follows `)`, defer trailing-state and parent updates to the quantifier handler.
+                if (peekRegexQuantifierAt(pattern, i + 1) === null) {
+                    trailingMultiRepeatKinds = new Set(closed.ExitMultiRepeatKinds);
+                    if (groupStack.length > 0) {
+                        const parent = groupStack[groupStack.length - 1];
+                        parent.HasVariableQuantifier = parent.HasVariableQuantifier || closed.HasVariableQuantifier;
+                        parent.HasAlternation = parent.HasAlternation || closed.HasAlternation;
+                        parent.HasBackref = parent.HasBackref || closed.HasBackref;
+                        if (!closed.AnyBranchEmpty) {
+                            parent.CurrentBranchConsumedAtom = true;
+                        }
+                        if (closed.UniformAtomKind !== null) {
+                            parent.UniformAtomKind = mergeUniformAtomKind(parent.UniformAtomKind, closed.UniformAtomKind);
+                        }
+                    }
                 }
-                prevAtomWasMultiRepeat = closed.AnyBranchEndedMultiRepeat;
             } else {
-                prevAtomWasMultiRepeat = false;
+                trailingMultiRepeatKinds.clear();
             }
             lastClosedGroup = closed;
             prevWasGroupClose = true;
             prevWasBackref = false;
+            lastAtomKind = null;
+            lastAtomWasZeroWidth = false;
             continue;
         }
         if (ch === '|') {
             if (groupStack.length > 0) {
                 const top = groupStack[groupStack.length - 1];
+                top.BranchCount++;
                 top.HasAlternation = true;
+                if (!top.CurrentBranchConsumedAtom) {
+                    top.AnyBranchEmpty = true;
+                }
+                for (const kind of trailingMultiRepeatKinds) {
+                    top.ExitMultiRepeatKinds.add(kind);
+                }
                 top.MaxBranchUnbounded = Math.max(top.MaxBranchUnbounded, top.CurrentBranchUnbounded);
                 top.MaxBranchVariable = Math.max(top.MaxBranchVariable, top.CurrentBranchVariable);
-                top.AnyBranchEndedMultiRepeat =
-                    top.AnyBranchEndedMultiRepeat || top.CurrentBranchEndedMultiRepeat;
+                top.MaxBranchMultiRepeat = Math.max(top.MaxBranchMultiRepeat, top.CurrentBranchMultiRepeat);
                 top.CurrentBranchUnbounded = 0;
                 top.CurrentBranchVariable = 0;
-                top.SawAtomInCurrentBranch = false;
-                top.CurrentBranchEndedMultiRepeat = false;
-                prevAtomWasMultiRepeat = top.OpenedAfterMultiRepeat;
+                top.CurrentBranchMultiRepeat = 0;
+                top.CurrentBranchConsumedAtom = false;
+                trailingMultiRepeatKinds = new Set(top.OpenedAfterMultiRepeatKinds);
             } else {
+                topBranchCount++;
+                if (topBranchCount > MAX_REGEX_TOP_LEVEL_BRANCHES) {
+                    return `too many top-level alternation branches (max ${MAX_REGEX_TOP_LEVEL_BRANCHES}).`;
+                }
                 topUnboundedInBranch = 0;
                 topVariableInBranch = 0;
-                prevAtomWasMultiRepeat = false;
+                topMultiRepeatInBranch = 0;
+                trailingMultiRepeatKinds.clear();
             }
             prevWasGroupClose = false;
             prevWasBackref = false;
             lastClosedGroup = null;
+            lastAtomKind = null;
+            lastAtomWasZeroWidth = false;
             continue;
         }
 
-        let isRepeatableQuantifier = false;
-        let isVariableLengthQuantifier = false;
-        let isUnboundedQuantifier = false;
-        let nextIndex = i;
-        if (ch === '+' || ch === '*') {
-            isRepeatableQuantifier = true;
-            isVariableLengthQuantifier = true;
-            isUnboundedQuantifier = true;
-        } else if (ch === '?') {
-            isVariableLengthQuantifier = true;
-        } else if (ch === '{') {
-            const parsedBound = parseRegexCurlyQuantifier(pattern, i);
-            if (parsedBound) {
-                if (parsedBound.TooLarge) {
-                    return `quantifier bound exceeds maximum allowed (${MAX_REGEX_QUANTIFIER_BOUND}).`;
-                }
-                isRepeatableQuantifier = parsedBound.IsRepeatable;
-                isVariableLengthQuantifier = parsedBound.IsVariableLength;
-                isUnboundedQuantifier = parsedBound.IsUnbounded;
-                nextIndex = parsedBound.CloseIndex;
+        const parsedQuant = peekRegexQuantifierAt(pattern, i);
+        if (parsedQuant) {
+            if (parsedQuant.TooLarge) {
+                return `quantifier bound exceeds maximum allowed (${MAX_REGEX_QUANTIFIER_BOUND}).`;
             }
-        }
-
-        if (isRepeatableQuantifier || isVariableLengthQuantifier) {
-            if (prevWasBackref && isRepeatableQuantifier) {
+            if (prevWasBackref && parsedQuant.IsRepeatable) {
                 return 'quantified backreferences are not permitted.';
             }
-            if (prevWasGroupClose && lastClosedGroup && isRepeatableQuantifier) {
-                if (lastClosedGroup.HasVariableQuantifier) {
-                    return 'nested quantifiers inside a repeated group are not permitted.';
+            if (prevWasGroupClose && lastClosedGroup) {
+                if (parsedQuant.IsRepeatable) {
+                    if (lastClosedGroup.HasVariableQuantifier) {
+                        return 'nested quantifiers inside a repeated group are not permitted.';
+                    }
+                    if (lastClosedGroup.HasAlternation) {
+                        return 'repeated alternation groups are not permitted.';
+                    }
+                    if (lastClosedGroup.HasBackref) {
+                        return 'backreferences inside repeated groups are not permitted.';
+                    }
+                    if (lastClosedGroup.AnyBranchEmpty) {
+                        return 'repeated empty or nullable groups are not permitted.';
+                    }
                 }
-                if (lastClosedGroup.HasAlternation) {
-                    return 'repeated alternation groups are not permitted.';
+                const groupAtomKind: RegexAtomKind = lastClosedGroup.UniformAtomKind ?? 'other';
+                if (
+                    parsedQuant.IsMultiRepeat &&
+                    hasAnyOverlappingAtomKind(lastClosedGroup.OpenedAfterMultiRepeatKinds, groupAtomKind, caseInsensitive)
+                ) {
+                    return 'consecutive overlapping variable quantifiers are not permitted.';
                 }
-                if (lastClosedGroup.HasBackref) {
-                    return 'backreferences inside repeated groups are not permitted.';
+                if (parsedQuant.IsZeroWidth) {
+                    trailingMultiRepeatKinds = new Set(lastClosedGroup.OpenedAfterMultiRepeatKinds);
+                } else if (parsedQuant.IsNullable) {
+                    const merged = new Set(lastClosedGroup.OpenedAfterMultiRepeatKinds);
+                    for (const kind of lastClosedGroup.ExitMultiRepeatKinds) {
+                        merged.add(kind);
+                    }
+                    if (parsedQuant.IsMultiRepeat) {
+                        merged.add(groupAtomKind);
+                    }
+                    trailingMultiRepeatKinds = merged;
+                } else if (parsedQuant.IsMultiRepeat) {
+                    trailingMultiRepeatKinds = new Set([groupAtomKind]);
+                } else {
+                    trailingMultiRepeatKinds = new Set(lastClosedGroup.ExitMultiRepeatKinds);
+                }
+
+                if (groupStack.length > 0) {
+                    const parent = groupStack[groupStack.length - 1];
+                    parent.HasVariableQuantifier =
+                        parent.HasVariableQuantifier || lastClosedGroup.HasVariableQuantifier || parsedQuant.IsVariableLength;
+                    parent.HasAlternation = parent.HasAlternation || lastClosedGroup.HasAlternation;
+                    parent.HasBackref = parent.HasBackref || lastClosedGroup.HasBackref;
+                    if (!parsedQuant.IsNullable && !lastClosedGroup.AnyBranchEmpty) {
+                        parent.CurrentBranchConsumedAtom = true;
+                    }
+                    if (!parsedQuant.IsZeroWidth && lastClosedGroup.UniformAtomKind !== null) {
+                        parent.UniformAtomKind = mergeUniformAtomKind(parent.UniformAtomKind, lastClosedGroup.UniformAtomKind);
+                    }
+                }
+            } else {
+                const atomKind: RegexAtomKind = lastAtomKind ?? 'other';
+                if (
+                    parsedQuant.IsMultiRepeat &&
+                    hasAnyOverlappingAtomKind(trailingMultiRepeatKinds, atomKind, caseInsensitive)
+                ) {
+                    return 'consecutive overlapping variable quantifiers are not permitted.';
+                }
+                if (parsedQuant.IsZeroWidth) {
+                    // `{0}` / `{0,0}` matches empty string; preserve trailing multi-repeat state.
+                } else if (parsedQuant.IsNullable) {
+                    if (parsedQuant.IsMultiRepeat) {
+                        trailingMultiRepeatKinds.add(atomKind);
+                    }
+                } else if (parsedQuant.IsMultiRepeat) {
+                    trailingMultiRepeatKinds = new Set([atomKind]);
+                } else {
+                    trailingMultiRepeatKinds.clear();
+                }
+
+                if (groupStack.length > 0) {
+                    const top = groupStack[groupStack.length - 1];
+                    if (parsedQuant.IsVariableLength) {
+                        top.HasVariableQuantifier = true;
+                    }
+                    if (!parsedQuant.IsNullable && !lastAtomWasZeroWidth) {
+                        top.CurrentBranchConsumedAtom = true;
+                    }
+                    if (!parsedQuant.IsZeroWidth && !lastAtomWasZeroWidth) {
+                        top.UniformAtomKind = mergeUniformAtomKind(top.UniformAtomKind, atomKind);
+                    }
                 }
             }
-            const isMultiRepeatVariable = isVariableLengthQuantifier && isRepeatableQuantifier;
-            if (isMultiRepeatVariable) {
-                const openedAfterMulti =
-                    groupStack.length > 0 && groupStack[groupStack.length - 1].OpenedAfterMultiRepeat;
-                if (prevAtomWasMultiRepeat || openedAfterMulti) {
-                    return 'consecutive unbounded or multi-repeat variable quantifiers are not permitted.';
-                }
-            }
-            if (isUnboundedQuantifier || isVariableLengthQuantifier) {
+
+            if (parsedQuant.IsUnbounded || parsedQuant.IsVariableLength || parsedQuant.IsMultiRepeat) {
                 const countErr = addBranchQuantifiers(
-                    isUnboundedQuantifier ? 1 : 0,
-                    isVariableLengthQuantifier ? 1 : 0
+                    parsedQuant.IsUnbounded ? 1 : 0,
+                    parsedQuant.IsVariableLength ? 1 : 0,
+                    parsedQuant.IsMultiRepeat ? 1 : 0
                 );
                 if (countErr) {
                     return countErr;
                 }
             }
-            if (groupStack.length > 0) {
-                const top = groupStack[groupStack.length - 1];
-                if (isVariableLengthQuantifier) {
-                    top.HasVariableQuantifier = true;
-                }
-                top.CurrentBranchEndedMultiRepeat = isMultiRepeatVariable;
-            }
-            // Skip optional lazy modifier (`*?`, `+?`, `{m,n}?`, `??`) so it isn't double-counted.
+
+            let nextIndex = parsedQuant.CloseIndex;
+            // Skip optional lazy modifier (`*?`, `+?`, `{m,n}?`, `??`, `{1}?`) so it isn't double-counted.
             if (nextIndex + 1 < pattern.length && pattern[nextIndex + 1] === '?') {
                 nextIndex++;
             }
             i = nextIndex;
             prevWasGroupClose = false;
             prevWasBackref = false;
-            prevAtomWasMultiRepeat = isMultiRepeatVariable;
             lastClosedGroup = null;
+            lastAtomKind = null;
+            lastAtomWasZeroWidth = false;
             continue;
         }
 
-        if (prevAtomWasMultiRepeat && !nextAtomIsMultiRepeat(i + 1)) {
-            prevAtomWasMultiRepeat = false;
+        // Zero-width anchors (`^`, `$`) do not consume characters and must not clear trailing multi-repeat state.
+        if (ch === '^' || ch === '$') {
+            prevWasGroupClose = false;
+            prevWasBackref = false;
+            lastClosedGroup = null;
+            lastAtomKind = null;
+            lastAtomWasZeroWidth = true;
+            continue;
         }
-        if (groupStack.length > 0) {
-            const top = groupStack[groupStack.length - 1];
-            if (top.SawAtomInCurrentBranch) {
-                top.OpenedAfterMultiRepeat = false;
-            }
-            top.SawAtomInCurrentBranch = true;
-            top.CurrentBranchEndedMultiRepeat = false;
-        }
-        prevWasGroupClose = false;
+
         prevWasBackref = false;
-        lastClosedGroup = null;
+        recordConsumingAtom(classifyPlainRegexChar(ch), i + 1);
     }
 
     try {
@@ -4537,7 +5010,7 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
 function parseRegexCurlyQuantifier(
     pattern: string,
     openIndex: number
-): { CloseIndex: number; IsRepeatable: boolean; IsVariableLength: boolean; IsUnbounded: boolean; TooLarge: boolean } | null {
+): ParsedRegexQuantifier | null {
     const closeIdx = pattern.indexOf('}', openIndex + 1);
     if (closeIdx === -1) {
         return null;
@@ -4556,9 +5029,14 @@ function parseRegexCurlyQuantifier(
         // Exact `{n}` has fixed length and zero length ambiguity/backtracking.
         return {
             CloseIndex: closeIdx,
+            MinVal: minVal,
+            MaxVal: minVal,
             IsRepeatable: minVal > 1,
             IsVariableLength: false,
             IsUnbounded: false,
+            IsMultiRepeat: false,
+            IsNullable: minVal === 0,
+            IsZeroWidth: minVal === 0,
             TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND,
         };
     }
@@ -4566,9 +5044,14 @@ function parseRegexCurlyQuantifier(
     if (maxStr.length === 0) {
         return {
             CloseIndex: closeIdx,
+            MinVal: minVal,
+            MaxVal: Number.POSITIVE_INFINITY,
             IsRepeatable: true,
             IsVariableLength: true,
             IsUnbounded: true,
+            IsMultiRepeat: true,
+            IsNullable: minVal === 0,
+            IsZeroWidth: false,
             TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND,
         };
     }
@@ -4576,11 +5059,18 @@ function parseRegexCurlyQuantifier(
         return null;
     }
     const maxVal = Number(maxStr);
+    const isVariableLength = minVal !== maxVal;
+    const isRepeatable = maxVal > 1;
     return {
         CloseIndex: closeIdx,
-        IsRepeatable: maxVal > 1,
-        IsVariableLength: minVal !== maxVal,
+        MinVal: minVal,
+        MaxVal: maxVal,
+        IsRepeatable: isRepeatable,
+        IsVariableLength: isVariableLength,
         IsUnbounded: false,
+        IsMultiRepeat: isVariableLength && isRepeatable,
+        IsNullable: minVal === 0,
+        IsZeroWidth: maxVal === 0,
         TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND || maxVal > MAX_REGEX_QUANTIFIER_BOUND,
     };
 }

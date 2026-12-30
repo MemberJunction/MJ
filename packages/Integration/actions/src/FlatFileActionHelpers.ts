@@ -44,6 +44,9 @@ const MAX_SLICE_ID_LENGTH = 200;
 /** Maximum length permitted for MappingSpec.Name. */
 const MAX_MAPPING_NAME_LENGTH = 500;
 
+/** Maximum length permitted for MappingSpec.LayoutFingerprintHash. */
+const MAX_LAYOUT_FINGERPRINT_HASH_LENGTH = 256;
+
 /** Maximum length permitted for FieldMapping.DefaultValue. */
 const MAX_DEFAULT_VALUE_LENGTH = 4_000;
 
@@ -236,6 +239,16 @@ export function ParseMappingSpecJsonParam(
             };
         }
     }
+    if (obj['LayoutFingerprintHash'] !== undefined && obj['LayoutFingerprintHash'] !== null) {
+        if (
+            typeof obj['LayoutFingerprintHash'] !== 'string' ||
+            obj['LayoutFingerprintHash'].length > MAX_LAYOUT_FINGERPRINT_HASH_LENGTH
+        ) {
+            return {
+                ErrorMessage: `Parameter 'MappingSpecJSON.LayoutFingerprintHash' must be a string of at most ${MAX_LAYOUT_FINGERPRINT_HASH_LENGTH} characters.`,
+            };
+        }
+    }
     if (
         obj['RejectOnValidationError'] !== undefined &&
         obj['RejectOnValidationError'] !== null &&
@@ -266,12 +279,13 @@ export function ParseMappingSpecJsonParam(
         }
     }
 
+    const trimmedName = typeof obj['Name'] === 'string' ? obj['Name'].trim() : '';
     return {
         MappingSpec: {
             Version: '1.0',
             LayoutFingerprintHash:
                 typeof obj['LayoutFingerprintHash'] === 'string' ? obj['LayoutFingerprintHash'] : '',
-            Name: typeof obj['Name'] === 'string' ? obj['Name'] : 'Flat File Import',
+            Name: trimmedName.length > 0 ? trimmedName : 'Flat File Import',
             EntitySlices: slices,
             RejectOnValidationError: obj['RejectOnValidationError'] !== false,
             SaveLayoutForReuse:
@@ -334,11 +348,30 @@ function parseSingleInputFile(
         return { ErrorMessage: `FilesJSON[${index}] is missing required string property 'FileName'.` };
     }
 
-    const contentText = typeof obj['ContentText'] === 'string' ? obj['ContentText'] : undefined;
-    const contentBase64 = typeof obj['ContentBase64'] === 'string' ? obj['ContentBase64'] : undefined;
+    const rawContentText = obj['ContentText'];
+    if (rawContentText !== undefined && rawContentText !== null && typeof rawContentText !== 'string') {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'ContentText' must be a string.`,
+        };
+    }
+    const rawContentBase64 = obj['ContentBase64'];
+    if (rawContentBase64 !== undefined && rawContentBase64 !== null && typeof rawContentBase64 !== 'string') {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'ContentBase64' must be a string.`,
+        };
+    }
+    const rawStoragePath = obj['StoragePath'];
+    if (rawStoragePath !== undefined && rawStoragePath !== null && typeof rawStoragePath !== 'string') {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'StoragePath' must be a string.`,
+        };
+    }
+
+    const contentText = typeof rawContentText === 'string' ? rawContentText : undefined;
+    const contentBase64 = typeof rawContentBase64 === 'string' ? rawContentBase64 : undefined;
     const storagePath =
-        typeof obj['StoragePath'] === 'string' && obj['StoragePath'].trim().length > 0
-            ? obj['StoragePath'].trim()
+        typeof rawStoragePath === 'string' && rawStoragePath.trim().length > 0
+            ? rawStoragePath.trim()
             : undefined;
     const rawStorageAccountID = obj['StorageAccountID'];
     if (rawStorageAccountID !== undefined && rawStorageAccountID !== null && typeof rawStorageAccountID !== 'string') {
@@ -440,20 +473,27 @@ function parseSingleInputFile(
                 ErrorMessage: `FilesJSON[${index}] ('${fileName}') ContentBase64 exceeds maximum inline size (${MAX_INLINE_FILE_PAYLOAD_CHARS} characters). Upload to MJ File Storage and pass StoragePath.`,
             };
         }
-        if (!isValidBase64String(contentBase64)) {
+        const base64Info = inspectBase64Payload(contentBase64);
+        if (!base64Info.Valid) {
             return {
                 ErrorMessage: `FilesJSON[${index}] ('${fileName}') contains invalid base64 in 'ContentBase64'.`,
             };
         }
-        // Sniff ZIP local-file-header magic (PK\x03\x04 -> base64 prefix 'UEsDB') on extensionless base64 payloads.
-        const headBase64 = contentBase64.slice(0, 64).replace(/\s+/g, '');
-        const isZipBase64 = format === undefined && headBase64.startsWith('UEsDB');
+        // Sniff ZIP local-file-header magic (PK\x03\x04) on extensionless base64 payloads even after leading whitespace.
+        const headBytes = base64Info.Head8.length >= 8 ? Buffer.from(base64Info.Head8, 'base64') : null;
+        const isZipBase64 =
+            format === undefined &&
+            headBytes !== null &&
+            headBytes.length >= 4 &&
+            headBytes[0] === 0x50 &&
+            headBytes[1] === 0x4b &&
+            headBytes[2] === 0x03 &&
+            headBytes[3] === 0x04;
         if (isZipBase64) {
             format = 'xlsx';
         }
         if (isXlsx || isZipBase64) {
-            const decodedEstBytes = Math.ceil((contentBase64.replace(/\s+/g, '').length * 3) / 4);
-            if (decodedEstBytes > MAX_XLSX_COMPRESSED_BYTES) {
+            if (base64Info.DecodedBytes > MAX_XLSX_COMPRESSED_BYTES) {
                 return {
                     ErrorMessage: `FilesJSON[${index}] ('${fileName}') exceeds maximum compressed XLSX size (${MAX_XLSX_COMPRESSED_BYTES} bytes).`,
                 };
@@ -498,6 +538,27 @@ function parseSliceEntry(
     if (targetEntityName.length === 0) {
         return {
             ErrorMessage: `MappingSpecJSON.EntitySlices[${index}] is missing required 'TargetEntityName'.`,
+        };
+    }
+
+    if (s['SliceID'] !== undefined && s['SliceID'] !== null && typeof s['SliceID'] !== 'string') {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].SliceID must be a string.`,
+        };
+    }
+    if (s['SourceFileName'] !== undefined && s['SourceFileName'] !== null && typeof s['SourceFileName'] !== 'string') {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].SourceFileName must be a string.`,
+        };
+    }
+    if (s['SourceSheetName'] !== undefined && s['SourceSheetName'] !== null && typeof s['SourceSheetName'] !== 'string') {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].SourceSheetName must be a string.`,
+        };
+    }
+    if (s['TargetEntityID'] !== undefined && s['TargetEntityID'] !== null && typeof s['TargetEntityID'] !== 'string') {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].TargetEntityID must be a UUID string.`,
         };
     }
 
@@ -578,24 +639,26 @@ function parseSliceEntry(
     };
 }
 
-function isValidBase64String(raw: string): boolean {
-    const cleaned = raw.trim();
-    if (cleaned.length === 0) return false;
+function inspectBase64Payload(raw: string): { Valid: boolean; DecodedBytes: number; Head8: string } {
     let nonWhitespaceLen = 0;
     let paddingCount = 0;
-    for (let i = 0; i < cleaned.length; i++) {
-        const code = cleaned.charCodeAt(i);
+    let head8 = '';
+    for (let i = 0; i < raw.length; i++) {
+        const code = raw.charCodeAt(i);
         if (code === 10 || code === 13 || code === 32 || code === 9) {
             continue;
         }
         if (code === 61) { // '='
             paddingCount++;
-            if (paddingCount > 2) return false;
+            if (paddingCount > 2) return { Valid: false, DecodedBytes: 0, Head8: '' };
             nonWhitespaceLen++;
+            if (head8.length < 8) {
+                head8 += '=';
+            }
             continue;
         }
         if (paddingCount > 0) {
-            return false;
+            return { Valid: false, DecodedBytes: 0, Head8: '' };
         }
         const valid =
             (code >= 65 && code <= 90) ||
@@ -603,10 +666,20 @@ function isValidBase64String(raw: string): boolean {
             (code >= 48 && code <= 57) ||
             code === 43 || // '+'
             code === 47;   // '/'
-        if (!valid) return false;
+        if (!valid) return { Valid: false, DecodedBytes: 0, Head8: '' };
         nonWhitespaceLen++;
+        if (head8.length < 8) {
+            head8 += raw[i];
+        }
     }
-    return nonWhitespaceLen > 0 && nonWhitespaceLen % 4 === 0;
+    if (nonWhitespaceLen === 0 || nonWhitespaceLen % 4 !== 0) {
+        return { Valid: false, DecodedBytes: 0, Head8: '' };
+    }
+    return {
+        Valid: true,
+        DecodedBytes: (nonWhitespaceLen / 4) * 3 - paddingCount,
+        Head8: head8,
+    };
 }
 
 function parseFieldMappingsArray(

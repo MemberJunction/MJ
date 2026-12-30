@@ -183,6 +183,12 @@ export interface FlatFileEditableSlice {
   TargetEntityName: string;
   TargetEntityID?: string;
   ColumnMappings: FlatFileEditableColumnMapping[];
+  /**
+   * Preserved saved-layout field mappings that do not map 1:1 to a unique uploaded sheet column
+   * (synthetic `SourceColumn: ''` default/transform constants and fan-out mappings where one source
+   * column populates multiple destination fields) so round-tripping through Step 2 never drops them.
+   */
+  AdditionalFieldMappings?: FlatFileFieldMappingEntry[];
   ReferenceMappings: FlatFileEditableReferenceMapping[];
   ExpansionEnabled: boolean;
   QuantityColumn: string;
@@ -321,7 +327,8 @@ export function BuildEditableSlicesFromSavedLayout(
     const rebindCol = (colName: string): string =>
       colByNorm.get(NormalizeColumnName(colName)) ?? colName;
 
-    const columnMappings = buildSavedColumnMappings(sheet, savedSlice);
+    const { ColumnMappings: columnMappings, AdditionalFieldMappings: additionalFieldMappings } =
+      buildSavedColumnMappings(sheet, savedSlice);
     const refMappings = (savedSlice.ReferenceMappings ?? []).map(ref => ({
       ...ref,
       SourceParentKeyColumn: rebindCol(ref.SourceParentKeyColumn),
@@ -346,6 +353,7 @@ export function BuildEditableSlicesFromSavedLayout(
       TargetEntityName: entity?.Name ?? savedSlice.TargetEntityName,
       TargetEntityID: entity?.ID ?? savedSlice.TargetEntityID,
       ColumnMappings: columnMappings,
+      AdditionalFieldMappings: additionalFieldMappings.length > 0 ? additionalFieldMappings : undefined,
       ReferenceMappings: refMappings,
       ExpansionEnabled: Boolean(expansion && expansion.QuantityColumn),
       QuantityColumn: expansion?.QuantityColumn ? rebindCol(expansion.QuantityColumn) : '',
@@ -433,14 +441,28 @@ export function BuildMappingSpecFromEditableSlices(
   rejectOnValidationError: boolean,
   saveLayoutForReuse: boolean
 ): FlatFileMappingSpec {
-  const primarySheet = sheets[0];
-  const fingerprintHash = primarySheet
-    ? primarySheet.Fingerprint.Hash || ComputeLayoutFingerprint(primarySheet.Headers, primarySheet.SheetName).Hash
-    : '';
-
   const entitySlices: FlatFileEntitySliceSpec[] = slices
     .filter(slice => slice.TargetEntityName.trim().length > 0)
     .map(slice => convertEditableSliceToSpec(slice));
+
+  // Anchor LayoutFingerprintHash and default Name on the first mapped slice's sheet so an unmapped
+  // cover/notes worksheet at index 0 does not poison saved-layout fingerprints on reload.
+  const sheetByKey = new Map(sheets.map(s => [BuildFlatFileSheetKey(s.FileName, s.SheetName), s]));
+  let primarySheet: FlatFileParsedSheet | undefined;
+  for (const es of entitySlices) {
+    const matched = sheetByKey.get(BuildFlatFileSheetKey(es.SourceFileName, es.SourceSheetName));
+    if (matched) {
+      primarySheet = matched;
+      break;
+    }
+  }
+  if (!primarySheet) {
+    primarySheet = sheets[0];
+  }
+
+  const fingerprintHash = primarySheet
+    ? primarySheet.Fingerprint.Hash || ComputeLayoutFingerprint(primarySheet.Headers, primarySheet.SheetName).Hash
+    : '';
 
   return {
     Version: '1.0',
@@ -549,11 +571,16 @@ function resolveSheetForSavedSlice(
   if (exact) return exact;
 
   // Allow filename rebinding for single-file uploads (e.g. jan_customers.csv -> feb_customers.csv)
-  // when column headers actually cover every mapped column in the saved slice.
-  if (sheets.length === 1 && slice.FieldMappings.length > 0) {
+  // when column headers actually cover every non-synthetic mapped column in the saved slice.
+  if (sheets.length === 1 && (slice.FieldMappings.length > 0 || slice.ExternalKeyColumns.length > 0)) {
     const uploadedNorm = new Set(sheets[0].Columns.map(c => c.NormalizedName));
-    const coversAll = slice.FieldMappings.every(fm => uploadedNorm.has(NormalizeColumnName(fm.SourceColumn)));
-    if (coversAll) return sheets[0];
+    const nonSyntheticMappings = slice.FieldMappings.filter(fm => fm.SourceColumn.trim().length > 0);
+    const coversMappedCols =
+      nonSyntheticMappings.length > 0
+        ? nonSyntheticMappings.every(fm => uploadedNorm.has(NormalizeColumnName(fm.SourceColumn)))
+        : slice.ExternalKeyColumns.length > 0 &&
+          slice.ExternalKeyColumns.every(col => uploadedNorm.has(NormalizeColumnName(col)));
+    if (coversMappedCols) return sheets[0];
   }
 
   const bySheetName = sheets.filter(
@@ -569,44 +596,73 @@ function resolveSheetForSavedSlice(
 function buildSavedColumnMappings(
   sheet: FlatFileParsedSheet | undefined,
   savedSlice: FlatFileEntitySliceSpec
-): FlatFileEditableColumnMapping[] {
+): {
+  ColumnMappings: FlatFileEditableColumnMapping[];
+  AdditionalFieldMappings: FlatFileFieldMappingEntry[];
+} {
   const savedByNorm = new Map<string, FlatFileFieldMappingEntry>();
+  const additionalFieldMappings: FlatFileFieldMappingEntry[] = [];
+  const columns = sheet?.Columns ?? [];
+  const colByNorm = new Map<string, string>();
+  for (const col of columns) {
+    colByNorm.set(col.NormalizedName, col.Name);
+  }
+
   for (const fm of savedSlice.FieldMappings) {
-    savedByNorm.set(NormalizeColumnName(fm.SourceColumn), fm);
+    if (fm.SourceColumn.trim().length === 0) {
+      // Synthetic constant/default/transform mapping with no source column.
+      additionalFieldMappings.push({ ...fm });
+      continue;
+    }
+    const norm = NormalizeColumnName(fm.SourceColumn);
+    if (savedByNorm.has(norm)) {
+      // Fan-out mapping sharing an already-claimed source column; rebind SourceColumn to the uploaded header.
+      additionalFieldMappings.push({
+        ...fm,
+        SourceColumn: colByNorm.get(norm) ?? fm.SourceColumn,
+      });
+    } else {
+      savedByNorm.set(norm, fm);
+    }
   }
   const keyColsNorm = new Set(savedSlice.ExternalKeyColumns.map(c => NormalizeColumnName(c)));
-  const columns = sheet?.Columns ?? [];
 
   if (columns.length === 0) {
-    return savedSlice.FieldMappings.map(fm => ({
-      SourceColumn: fm.SourceColumn,
-      InferredType: 'string',
-      SampleValue: '',
-      DestinationField: fm.DestinationField,
-      IsExternalKey: keyColsNorm.has(NormalizeColumnName(fm.SourceColumn)),
-      TransformPipelineJson: fm.TransformPipelineJson ?? null,
-      DefaultValue: fm.DefaultValue ?? null,
-      Confidence: 1,
-      Rationale: 'Loaded from saved layout',
-      BadgeKind: 'saved-layout',
-    }));
+    return {
+      ColumnMappings: Array.from(savedByNorm.values()).map(fm => ({
+        SourceColumn: fm.SourceColumn,
+        InferredType: 'string',
+        SampleValue: '',
+        DestinationField: fm.DestinationField,
+        IsExternalKey: keyColsNorm.has(NormalizeColumnName(fm.SourceColumn)),
+        TransformPipelineJson: fm.TransformPipelineJson ?? null,
+        DefaultValue: fm.DefaultValue ?? null,
+        Confidence: 1,
+        Rationale: 'Loaded from saved layout',
+        BadgeKind: 'saved-layout',
+      })),
+      AdditionalFieldMappings: additionalFieldMappings,
+    };
   }
 
-  return columns.map(col => {
-    const matched = savedByNorm.get(col.NormalizedName);
-    return {
-      SourceColumn: col.Name,
-      InferredType: col.InferredType,
-      SampleValue: col.SampleValues[0] ?? '',
-      DestinationField: matched?.DestinationField ?? '',
-      IsExternalKey: keyColsNorm.has(col.NormalizedName),
-      TransformPipelineJson: matched?.TransformPipelineJson ?? null,
-      DefaultValue: matched?.DefaultValue ?? null,
-      Confidence: matched ? 1 : undefined,
-      Rationale: matched ? (matched.Rationale ?? 'Loaded from saved layout') : undefined,
-      BadgeKind: matched ? 'saved-layout' : 'unmapped',
-    };
-  });
+  return {
+    ColumnMappings: columns.map(col => {
+      const matched = savedByNorm.get(col.NormalizedName);
+      return {
+        SourceColumn: col.Name,
+        InferredType: col.InferredType,
+        SampleValue: col.SampleValues[0] ?? '',
+        DestinationField: matched?.DestinationField ?? '',
+        IsExternalKey: keyColsNorm.has(col.NormalizedName),
+        TransformPipelineJson: matched?.TransformPipelineJson ?? null,
+        DefaultValue: matched?.DefaultValue ?? null,
+        Confidence: matched ? 1 : undefined,
+        Rationale: matched ? (matched.Rationale ?? 'Loaded from saved layout') : undefined,
+        BadgeKind: matched ? 'saved-layout' : 'unmapped',
+      };
+    }),
+    AdditionalFieldMappings: additionalFieldMappings,
+  };
 }
 
 function matchesSuggestionToSheet(
@@ -1049,6 +1105,12 @@ function convertEditableSliceToSpec(slice: FlatFileEditableSlice): FlatFileEntit
               ? 'manual'
               : 'heuristic',
     }));
+
+  for (const extra of slice.AdditionalFieldMappings ?? []) {
+    if (extra.DestinationField.trim().length > 0) {
+      fieldMappings.push({ ...extra });
+    }
+  }
 
   const externalKeyColumns = slice.ColumnMappings
     .filter(cm => cm.IsExternalKey)

@@ -169,7 +169,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     if (!this.hasInitialized || !changed) {
       return;
     }
-    if (this.IsImporting) {
+    if (this.IsImporting || this.IsLoading) {
       this.hasPendingCompanyIntegrationID = true;
       this.pendingCompanyIntegrationID = normalized;
       return;
@@ -348,6 +348,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     this.loadAvailableEntities();
     this.safeDetectChanges();
 
+    const runGen = ++this.historyGeneration;
     try {
       const explicitInputID = this.CompanyIntegrationID ?? null;
       // Defer fetching runs until after integration selection when:
@@ -379,7 +380,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       if (shouldFetchRunsAfterSelection) {
         try {
           const scopedId = this.ShowIntegrationPicker ? null : this.SelectedIntegrationID;
-          this.RecentRuns = this.LoadRecentRunsFn
+          const loadedRuns = this.LoadRecentRunsFn
             ? await this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, scopedId)
             : await this.clientService.LoadRecentRuns(
                 DEFAULT_HISTORY_LIMIT,
@@ -390,6 +391,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
           if (this.isDestroyed) {
             return;
           }
+          if (runGen === this.historyGeneration) {
+            this.RecentRuns = loadedRuns;
+          }
         } catch (runsErr) {
           if (this.isDestroyed) {
             return;
@@ -398,7 +402,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
           loadErrors.push(`import history (${msg})`);
         }
       } else if (recentRunsRes.status === 'fulfilled') {
-        this.RecentRuns = recentRunsRes.value;
+        if (runGen === this.historyGeneration) {
+          this.RecentRuns = recentRunsRes.value;
+        }
       } else {
         const msg = recentRunsRes.reason instanceof Error ? recentRunsRes.reason.message : String(recentRunsRes.reason);
         loadErrors.push(`import history (${msg})`);
@@ -410,8 +416,17 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       }
     } finally {
       this.IsLoading = false;
-      this.safeDetectChanges();
-      this.emitStateChanged();
+      if (this.hasPendingCompanyIntegrationID) {
+        const pendingID = this.pendingCompanyIntegrationID;
+        this.hasPendingCompanyIntegrationID = false;
+        this.pendingCompanyIntegrationID = null;
+        if (!this.isDestroyed) {
+          this.applyCompanyIntegrationIDChange(pendingID, false);
+        }
+      } else {
+        this.safeDetectChanges();
+        this.emitStateChanged();
+      }
     }
   }
 
@@ -741,11 +756,12 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       // When a saved layout is already applied or the user manually edited mappings, omit CompanyIntegrationID
       // so the server actually invokes AI mapping instead of short-circuiting back to the existing saved layout.
       const preserveManualEdits = this.hasExplicitUserEdits();
+      const sentCompanyIntegrationID =
+        !(this.MatchedSavedLayout || preserveManualEdits) && Boolean(this.SelectedIntegrationID);
       const outcome = await previewExecutor({
-        CompanyIntegrationID:
-          this.MatchedSavedLayout || preserveManualEdits
-            ? undefined
-            : (this.SelectedIntegrationID ?? undefined),
+        CompanyIntegrationID: sentCompanyIntegrationID
+          ? (this.SelectedIntegrationID ?? undefined)
+          : undefined,
         Files: BuildActionFilesPayload(this.UploadedFiles, { SampleRowsOnly: true }),
         TargetEntityNames: this._targetEntityNames ?? undefined,
         UseAiSuggestions: true,
@@ -786,7 +802,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
             'Matched saved layout targets entities outside the allowed scope; keeping current column mappings.';
         }
       } else if (outcome.Suggestions.length > 0) {
-        if (!outcome.MatchedSavedLayout) {
+        // Only clear MatchedSavedLayout when we actually asked the server to check this connection's saved layouts.
+        if (sentCompanyIntegrationID && !outcome.MatchedSavedLayout) {
           this.MatchedSavedLayout = null;
           this.matchedSavedLayoutSheetKeys.clear();
         }
@@ -916,6 +933,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const entity = this.findEntityByName(slice.TargetEntityName);
     const fresh = CreateEmptyEditableSlice(slice.SliceID, sheet, entity);
     slice.ColumnMappings = fresh.ColumnMappings;
+    slice.AdditionalFieldMappings = undefined;
     slice.ReferenceMappings = [];
     slice.ExpansionEnabled = false;
     slice.QuantityColumn = '';
@@ -938,6 +956,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const entity = this.findEntityByName(entityName);
     slice.TargetEntityName = entity?.Name ?? entityName;
     slice.TargetEntityID = entity?.ID;
+    slice.AdditionalFieldMappings = undefined;
     slice.ReferenceMappings = [];
     slice.SequenceFieldName = '';
     this.applySuggestionsForSingleSlice(slice, entity);
@@ -1385,23 +1404,26 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         }
         if (complete && parts.length > 0) {
           produced.add(FormatEscapedCompositeKey(parts).toLowerCase());
-          if (parts.length === 1) {
-            produced.add(parts[0].toLowerCase());
-          }
         }
       }
       inBatchKeysByEntityLower.set(entityLower, produced);
     }
 
     for (const slice of this.EditableSlices) {
+      const sliceEntityLower = slice.TargetEntityName.trim().toLowerCase();
+      if (!sliceEntityLower) continue;
       const sheet = sheetByKey.get(BuildSheetKey(slice.SourceFileName, slice.SourceSheetName));
       for (const ref of slice.ReferenceMappings) {
+        if (!ref.DestinationField.trim()) continue;
         // Resolve parent entities from the full unfiltered catalog so TargetEntityNames allowlists do not block pre-existing parent FK checks.
         const desc = this.findAnyEntityByName(ref.ParentEntityName);
         if (!desc?.ID) continue;
         parentEntitiesByID.set(desc.ID, desc.Name);
         if (!sheet || !ref.SourceParentKeyColumn) continue;
-        const inBatch = inBatchKeysByEntityLower.get(desc.Name.toLowerCase());
+        // Never subtract in-batch keys for self-referencing entities so pre-existing ancestor keys
+        // in CompanyIntegrationRecordMap remain available for self-reference cycle detection.
+        const isSelfRef = desc.Name.toLowerCase() === sliceEntityLower;
+        const inBatch = isSelfRef ? undefined : inBatchKeysByEntityLower.get(desc.Name.toLowerCase());
         const set = referencedKeysByEntity.get(desc.Name) ?? new Set<string>();
         for (const row of sheet.Rows) {
           if (!Object.prototype.hasOwnProperty.call(row, ref.SourceParentKeyColumn)) continue;
@@ -1411,7 +1433,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
           if (!trimmed) continue;
           const escaped = FormatEscapedCompositeKey([trimmed]).toLowerCase();
           const rawLower = trimmed.toLowerCase();
-          if (inBatch && (inBatch.has(escaped) || inBatch.has(rawLower))) {
+          if (inBatch && inBatch.has(escaped)) {
             continue;
           }
           set.add(escaped);
@@ -1842,7 +1864,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       }
       if (this.CurrentStep === 3) {
         this.RunPreflightCheck(!fromInputSetter);
-        void this.loadExistingParentKeysAndRevalidate();
+        if (!fromInputSetter) {
+          void this.loadExistingParentKeysAndRevalidate();
+        }
       } else {
         this.invalidateDryRunState();
       }
@@ -1856,6 +1880,9 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       }
       queueMicrotask(() => {
         if (!this.isDestroyed) {
+          if (this.CurrentStep === 3 && this.ParsedSheets.length > 0) {
+            void this.loadExistingParentKeysAndRevalidate();
+          }
           this.emitStateChanged();
         }
       });

@@ -61,9 +61,11 @@ describe('FlatFileImportClientService', () => {
     expect(sqlResult.get('Customers')?.has('josé-01')).toBe(true);
     expect(sqlCaptured).toHaveLength(1);
     expect(sqlCaptured[0].SkipTotalRowCount).toBe(true);
-    expect(sqlCaptured[0].ExtraFilter).toContain("LOWER(ExternalSystemRecordID) IN (N'josé-01')");
+    expect(sqlCaptured[0].IgnoreMaxRows).toBe(true);
+    expect(sqlCaptured[0].ExtraFilter).toContain("ExternalSystemRecordID IN (N'josé-01')");
+    expect(sqlCaptured[0].ExtraFilter).not.toContain('LOWER(');
 
-    // On PostgreSQL, omits SQL Server N-prefix so PG does not reject the query
+    // On PostgreSQL, omits SQL Server N-prefix and compares LOWER(ExternalSystemRecordID) for case-insensitive matching
     const pgCaptured: RunViewParams[] = [];
     const pgProvider = createFakeClientProvider('postgresql', params => {
       pgCaptured.push(params);
@@ -85,6 +87,7 @@ describe('FlatFileImportClientService', () => {
     );
     expect(pgCaptured).toHaveLength(1);
     expect(pgCaptured[0].SkipTotalRowCount).toBe(true);
+    expect(pgCaptured[0].IgnoreMaxRows).toBe(true);
     expect(pgCaptured[0].ExtraFilter).toContain("LOWER(ExternalSystemRecordID) IN ('josé-01')");
     expect(pgCaptured[0].ExtraFilter).not.toContain("N'");
   });
@@ -130,5 +133,33 @@ describe('FlatFileImportClientService', () => {
     expect(captured[0].ExtraFilter).toContain(CI_ID_2);
     expect(runs.find(r => r.RunID === 'RUN-CUSTOM-FAILED')?.CanRetry).toBe(true);
     expect(runs.find(r => r.RunID === 'RUN-CUSTOM-SUCCESS')?.CanRetry).toBe(false);
+
+    // Chunks > 200 flat-file integration IDs via RunViews and merge-sorts by StartedAt DESC
+    const manyIds = Array.from({ length: 205 }, (_, idx) => {
+      const hex = (idx + 1).toString(16).padStart(12, '0');
+      return `11111111-1111-4111-8111-${hex}`;
+    });
+    const chunkedCaptured: RunViewParams[] = [];
+    let chunkCall = 0;
+    const chunkedProvider = createFakeClientProvider('sqlserver', params => {
+      chunkedCaptured.push(params);
+      chunkCall++;
+      return {
+        Success: true,
+        Results:
+          chunkCall === 1
+            ? [{ ID: '00000000-0000-4000-8000-000000000001', CompanyIntegrationID: manyIds[0], Integration: 'Custom', Status: 'Failed', TotalRecords: 1, StartedAt: '2026-12-01T10:00:00Z', RunByUser: 'A' }]
+            : [{ ID: '00000000-0000-4000-8000-000000000002', CompanyIntegrationID: manyIds[204], Integration: 'Custom', Status: 'Failed', TotalRecords: 2, StartedAt: '2026-12-02T10:00:00Z', RunByUser: 'B' }],
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+        UserViewRunID: '',
+      };
+    });
+    const mergedRuns = await service.LoadRecentRuns(1, null, chunkedProvider, manyIds);
+    expect(chunkedCaptured).toHaveLength(2);
+    expect(mergedRuns).toHaveLength(1);
+    expect(mergedRuns[0].RunID).toBe('00000000-0000-4000-8000-000000000002');
   });
 });

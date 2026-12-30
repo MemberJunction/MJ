@@ -1158,10 +1158,14 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // runs whose lease has lapsed are orphan CANDIDATES. The claim sproc below re-evaluates the
         // same predicate atomically, so this filter is a cheap pre-screen, not the correctness gate.
         const dialect = (prov as DatabaseProviderBase).Dialect;
+        const currentInstantSql =
+            typeof dialect.CurrentTimestampInstant === 'function'
+                ? dialect.CurrentTimestampInstant()
+                : dialect.CurrentTimestampUTC();
         const rv = new RunView();
         const orphanedRuns = await rv.RunView<MJCompanyIntegrationRunEntity>({
             EntityName: 'MJ: Company Integration Runs',
-            ExtraFilter: `Status='In Progress' AND (OwnerToken IS NULL OR LeaseExpiresAt IS NULL OR LeaseExpiresAt < ${dialect.CurrentTimestampUTC()})`,
+            ExtraFilter: `Status='In Progress' AND (OwnerToken IS NULL OR LeaseExpiresAt IS NULL OR LeaseExpiresAt < ${currentInstantSql})`,
             ResultType: 'entity_object',
             BypassCache: true, // resume must see the live in-progress runs, not a stale cache
         }, contextUser);

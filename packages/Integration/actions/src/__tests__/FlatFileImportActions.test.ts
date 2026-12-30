@@ -1630,5 +1630,75 @@ describe('Flat-File Import MJ Actions', () => {
             );
             expect(corruptXlsxResolved[0].Format).toBe('xlsx');
         });
+
+        it('covers Pass 10 hardening: full ZIP/DEFLATE/SpreadsheetEngine error classification, non-string FilesJSON/MappingSpecJSON rejection, whitespace-padded base64 ZIP magic detection, and trimmed blank Name fallback', () => {
+            // 1. Additional SpreadsheetEngine / ZIP / DEFLATE user-input errors -> INVALID_PARAMETER, while worker isolation stays UNEXPECTED_ERROR
+            for (const msg of [
+                'Spreadsheet rejected: worksheet XML exceeds limit',
+                'Invalid or truncated local ZIP header for xl/workbook.xml',
+                'Truncated compressed payload for ZIP entry xl/sheet1.xml',
+                'ZIP entry size mismatch for xl/sharedStrings.xml',
+                'Oversubscribed Huffman tree in DEFLATE stream',
+                'Corrupt stored DEFLATE block length mismatch',
+            ]) {
+                expect(
+                    ClassifyFlatFileActionError(new Error(msg), 'Test').ResultCode,
+                    `Expected INVALID_PARAMETER for: ${msg}`
+                ).toBe('INVALID_PARAMETER');
+            }
+            expect(
+                ClassifyFlatFileActionError(new Error('Spreadsheet operation timed out and was rejected: worker pool busy'), 'Test').ResultCode
+            ).toBe('UNEXPECTED_ERROR');
+
+            // 2. Non-string ContentText / ContentBase64 / StoragePath rejected even when another source is supplied
+            expect(
+                ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', ContentText: 123, StoragePath: 'imports/a.csv' }])).ErrorMessage
+            ).toMatch(/ContentText.*string/i);
+            expect(
+                ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', ContentBase64: { raw: 1 }, ContentText: 'a\n1\n' }])).ErrorMessage
+            ).toMatch(/ContentBase64.*string/i);
+            expect(
+                ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', StoragePath: 42, ContentText: 'a\n1\n' }])).ErrorMessage
+            ).toMatch(/StoragePath.*string/i);
+
+            // 3. Base64 ZIP magic detection works even after 80+ leading whitespace characters
+            const paddedZipBase64 = `${' \n\t'.repeat(30)}${Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]).toString('base64')}`;
+            const parsedPaddedZip = ParseFilesJsonParam(
+                JSON.stringify([{ FileName: 'upload_no_ext', ContentBase64: paddedZipBase64 }])
+            );
+            expect(parsedPaddedZip.ErrorMessage).toBeUndefined();
+            expect(parsedPaddedZip.Files?.[0]?.Format).toBe('xlsx');
+
+            // 4. MappingSpecJSON trims blank Name -> 'Flat File Import' and rejects non-string LayoutFingerprintHash / slice identifiers
+            const blankNameParsed = ParseMappingSpecJsonParam(
+                JSON.stringify({
+                    Version: '1.0',
+                    Name: '   ',
+                    EntitySlices: [{ TargetEntityName: 'Customers' }],
+                })
+            );
+            expect(blankNameParsed.ErrorMessage).toBeUndefined();
+            expect(blankNameParsed.MappingSpec?.Name).toBe('Flat File Import');
+
+            expect(
+                ParseMappingSpecJsonParam(
+                    JSON.stringify({
+                        Version: '1.0',
+                        LayoutFingerprintHash: 999,
+                        EntitySlices: [{ TargetEntityName: 'Customers' }],
+                    })
+                ).ErrorMessage
+            ).toMatch(/LayoutFingerprintHash.*string/i);
+
+            for (const field of ['SliceID', 'SourceFileName', 'SourceSheetName', 'TargetEntityID'] as const) {
+                const res = ParseMappingSpecJsonParam(
+                    JSON.stringify({
+                        Version: '1.0',
+                        EntitySlices: [{ TargetEntityName: 'Customers', [field]: 12345 }],
+                    })
+                );
+                expect(res.ErrorMessage, `Expected rejection for non-string ${field}`).toMatch(new RegExp(`${field}.*string`, 'i'));
+            }
+        });
     });
 });

@@ -95,48 +95,72 @@ export class FlatFileImportWizardComponent
   private lastStateSnapshot: FlatFileWizardStateSnapshot | null = null;
   private knownFlatFileIntegrationIDs = new UUIDSet();
   private customFlatFileIntegrationIDs = new UUIDSet();
+  private integrationsLoadPromise: Promise<void> | null = null;
 
   public readonly LoadIntegrationsCallback = async (
     forceRefresh = false
   ): Promise<FlatFileIntegrationOption[]> => {
-    const integrations = await this.dataService.LoadCompanyIntegrations(forceRefresh, this.RunViewToUse);
-    const known = new UUIDSet();
-    const custom = new UUIDSet();
-    for (const integration of integrations) {
-      const typeLower = (integration.Integration ?? '').trim().toLowerCase();
-      const classLower = (integration.DriverClassName ?? '').trim().toLowerCase();
-      const isFlatFile =
-        (Boolean(integration.IntegrationID) && UUIDsEqual(integration.IntegrationID, FLAT_FILE_INTEGRATION_ID)) ||
-        classLower === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase();
-      if (isFlatFile) {
-        known.Add(integration.ID);
-        if (typeLower !== 'flat file import') {
-          custom.Add(integration.ID);
+    let resolveLoad!: () => void;
+    const loadGate = new Promise<void>(resolve => {
+      resolveLoad = resolve;
+    });
+    this.integrationsLoadPromise = loadGate;
+    try {
+      const integrations = await this.dataService.LoadCompanyIntegrations(forceRefresh, this.RunViewToUse);
+      const known = new UUIDSet();
+      const custom = new UUIDSet();
+      for (const integration of integrations) {
+        const typeLower = (integration.Integration ?? '').trim().toLowerCase();
+        const classLower = (integration.DriverClassName ?? '').trim().toLowerCase();
+        const isFlatFile =
+          (Boolean(integration.IntegrationID) && UUIDsEqual(integration.IntegrationID, FLAT_FILE_INTEGRATION_ID)) ||
+          classLower === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase();
+        if (isFlatFile) {
+          known.Add(integration.ID);
+          if (typeLower !== 'flat file import') {
+            custom.Add(integration.ID);
+          }
         }
       }
+      this.knownFlatFileIntegrationIDs = known;
+      this.customFlatFileIntegrationIDs = custom;
+      return integrations.map(integration => ({
+        ID: integration.ID,
+        Name: integration.Name,
+        IntegrationID: integration.IntegrationID ?? null,
+        IntegrationClassName: integration.DriverClassName ?? null,
+        IntegrationTypeName: integration.Integration ?? null,
+        IsActive: integration.IsActive !== false,
+        Configuration: integration.Configuration,
+      }));
+    } finally {
+      resolveLoad();
+      if (this.integrationsLoadPromise === loadGate) {
+        this.integrationsLoadPromise = null;
+      }
     }
-    this.knownFlatFileIntegrationIDs = known;
-    this.customFlatFileIntegrationIDs = custom;
-    return integrations.map(integration => ({
-      ID: integration.ID,
-      Name: integration.Name,
-      IntegrationID: integration.IntegrationID ?? null,
-      IntegrationClassName: integration.DriverClassName ?? null,
-      IntegrationTypeName: integration.Integration ?? null,
-      IsActive: integration.IsActive !== false,
-      Configuration: integration.Configuration,
-    }));
   };
 
   public readonly LoadRecentRunsCallback = async (
     limit: number,
     companyIntegrationID: string | null
   ): Promise<FlatFileRecentRunSummary[]> => {
+    // Wait for any in-flight LoadIntegrationsCallback started during mount so known/custom flat-file
+    // connection IDs are populated before choosing the SQL filter for unfiltered run history.
+    if (!companyIntegrationID && this.integrationsLoadPromise) {
+      await this.integrationsLoadPromise;
+    }
     const hasCustomFlatFile = this.customFlatFileIntegrationIDs.Size > 0;
     const runs = companyIntegrationID
       ? await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, companyIntegrationID)
       : hasCustomFlatFile
-        ? await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null)
+        ? await this.dataService.LoadRecentRuns(
+            limit,
+            this.RunViewToUse,
+            null,
+            null,
+            Array.from(this.knownFlatFileIntegrationIDs)
+          )
         : await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null, 'Flat File Import');
     const isFlatFileRun = (run: (typeof runs)[number]): boolean => {
       const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();

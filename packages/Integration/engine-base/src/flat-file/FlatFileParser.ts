@@ -224,7 +224,7 @@ export function ParseXlsxBytes(
     const workbook = SpreadsheetEngine.Instance.ImportFromXlsxBytes(bytes, null, {
         SkipEvaluate: true,
     });
-    const use1904DateSystem = detectXlsxDate1904Sync(bytes);
+    const use1904DateSystem = DetectXlsxDate1904Sync(bytes);
     return convertWorkbookToParsedSheets(workbook.Worksheets, fileName, options?.HasHeaderRow !== false, use1904DateSystem);
 }
 
@@ -1292,6 +1292,66 @@ interface ZipEntrySlice {
     CompressedData: Uint8Array;
 }
 
+function readUint64AsSafeNumber(view: DataView, offset: number): number | null {
+    if (offset + 8 > view.byteLength) {
+        return null;
+    }
+    const low = view.getUint32(offset, true);
+    const high = view.getUint32(offset + 4, true);
+    // Reject values exceeding Number.MAX_SAFE_INTEGER (2^53 - 1).
+    if (high > 0x001fffff) {
+        return null;
+    }
+    return high * 0x100000000 + low;
+}
+
+function parseZip64ExtraFields(
+    view: DataView,
+    extraStart: number,
+    extraEnd: number,
+    needsUncomp: boolean,
+    needsComp: boolean,
+    needsOffset: boolean
+): { UncompSize?: number; CompSize?: number; LocalHeaderOffset?: number } | null {
+    let cursor = extraStart;
+    while (cursor + 4 <= extraEnd) {
+        const headerId = view.getUint16(cursor, true);
+        const dataSize = view.getUint16(cursor + 2, true);
+        const dataStart = cursor + 4;
+        const dataEnd = dataStart + dataSize;
+        if (dataEnd > extraEnd) {
+            return null;
+        }
+        if (headerId === 0x0001) {
+            let pos = dataStart;
+            const out: { UncompSize?: number; CompSize?: number; LocalHeaderOffset?: number } = {};
+            if (needsUncomp) {
+                if (pos + 8 > dataEnd) return null;
+                const val = readUint64AsSafeNumber(view, pos);
+                if (val === null) return null;
+                out.UncompSize = val;
+                pos += 8;
+            }
+            if (needsComp) {
+                if (pos + 8 > dataEnd) return null;
+                const val = readUint64AsSafeNumber(view, pos);
+                if (val === null) return null;
+                out.CompSize = val;
+                pos += 8;
+            }
+            if (needsOffset) {
+                if (pos + 8 > dataEnd) return null;
+                const val = readUint64AsSafeNumber(view, pos);
+                if (val === null) return null;
+                out.LocalHeaderOffset = val;
+            }
+            return out;
+        }
+        cursor = dataEnd;
+    }
+    return null;
+}
+
 function findWorkbookXmlZipEntry(zipBytes: Uint8Array): ZipEntrySlice | null {
     if (zipBytes.byteLength < 22) {
         return null;
@@ -1301,15 +1361,43 @@ function findWorkbookXmlZipEntry(zipBytes: Uint8Array): ZipEntrySlice | null {
     const minOffset = Math.max(0, zipBytes.byteLength - 65_557);
     for (let i = zipBytes.byteLength - 22; i >= minOffset; i--) {
         if (view.getUint32(i, true) === 0x06054b50) {
-            eocdOffset = i;
-            break;
+            const commentLen = view.getUint16(i + 20, true);
+            if (i + 22 + commentLen === zipBytes.byteLength) {
+                eocdOffset = i;
+                break;
+            }
         }
     }
     if (eocdOffset < 0) {
         return null;
     }
-    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    let totalEntries = view.getUint16(eocdOffset + 10, true);
     let cdOffset = view.getUint32(eocdOffset + 16, true);
+    if (totalEntries === 0xffff || cdOffset === 0xffffffff) {
+        const locatorOffset = eocdOffset - 20;
+        if (locatorOffset < 0 || view.getUint32(locatorOffset, true) !== 0x07064b50) {
+            return null;
+        }
+        const zip64EocdOffset = readUint64AsSafeNumber(view, locatorOffset + 8);
+        if (
+            zip64EocdOffset === null ||
+            zip64EocdOffset + 56 > zipBytes.byteLength ||
+            view.getUint32(zip64EocdOffset, true) !== 0x06064b50
+        ) {
+            return null;
+        }
+        const z64Entries = readUint64AsSafeNumber(view, zip64EocdOffset + 32);
+        const z64CdOffset = readUint64AsSafeNumber(view, zip64EocdOffset + 48);
+        if (z64Entries === null || z64CdOffset === null) {
+            return null;
+        }
+        totalEntries = z64Entries;
+        cdOffset = z64CdOffset;
+    }
+    const maxPlausibleEntries = Math.floor(zipBytes.byteLength / 46);
+    if (totalEntries > maxPlausibleEntries) {
+        return null;
+    }
     const decoder = new TextDecoder('utf-8');
 
     for (let e = 0; e < totalEntries; e++) {
@@ -1317,17 +1405,31 @@ function findWorkbookXmlZipEntry(zipBytes: Uint8Array): ZipEntrySlice | null {
             return null;
         }
         const method = view.getUint16(cdOffset + 10, true);
-        const compSize = view.getUint32(cdOffset + 20, true);
-        const uncompSize = view.getUint32(cdOffset + 24, true);
+        let compSize = view.getUint32(cdOffset + 20, true);
+        let uncompSize = view.getUint32(cdOffset + 24, true);
         const nameLen = view.getUint16(cdOffset + 28, true);
         const extraLen = view.getUint16(cdOffset + 30, true);
         const commentLen = view.getUint16(cdOffset + 32, true);
-        const localHeaderOffset = view.getUint32(cdOffset + 42, true);
-        if (cdOffset + 46 + nameLen > zipBytes.byteLength) {
+        let localHeaderOffset = view.getUint32(cdOffset + 42, true);
+        const extraStart = cdOffset + 46 + nameLen;
+        const extraEnd = extraStart + extraLen;
+        if (extraEnd + commentLen > zipBytes.byteLength) {
             return null;
         }
-        const entryName = decoder.decode(zipBytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen)).toLowerCase();
+        const entryName = decoder.decode(zipBytes.subarray(cdOffset + 46, extraStart)).toLowerCase();
         if (entryName === 'xl/workbook.xml') {
+            const needsUncomp = uncompSize === 0xffffffff;
+            const needsComp = compSize === 0xffffffff;
+            const needsOffset = localHeaderOffset === 0xffffffff;
+            if (needsUncomp || needsComp || needsOffset) {
+                const z64 = parseZip64ExtraFields(view, extraStart, extraEnd, needsUncomp, needsComp, needsOffset);
+                if (!z64) {
+                    return null;
+                }
+                if (needsUncomp) uncompSize = z64.UncompSize!;
+                if (needsComp) compSize = z64.CompSize!;
+                if (needsOffset) localHeaderOffset = z64.LocalHeaderOffset!;
+            }
             if (uncompSize > MAX_WORKBOOK_XML_BYTES || compSize > MAX_WORKBOOK_XML_BYTES) {
                 return null;
             }
@@ -1345,36 +1447,128 @@ function findWorkbookXmlZipEntry(zipBytes: Uint8Array): ZipEntrySlice | null {
                 CompressedData: zipBytes.subarray(dataStart, dataStart + compSize),
             };
         }
-        cdOffset += 46 + nameLen + extraLen + commentLen;
+        cdOffset = extraEnd + commentLen;
     }
     return null;
 }
 
-function workbookXmlHasDate1904(xml: string): boolean {
-    const lower = xml.toLowerCase();
-    let searchFrom = 0;
-    while (searchFrom < lower.length) {
-        const prIdx = lower.indexOf('workbookpr', searchFrom);
-        if (prIdx < 0) {
-            return false;
+function stripXmlComments(xml: string): string {
+    let out = '';
+    let cursor = 0;
+    while (cursor < xml.length) {
+        const start = xml.indexOf('<!--', cursor);
+        if (start < 0) {
+            out += xml.slice(cursor);
+            break;
         }
-        const prev = prIdx > 0 ? lower[prIdx - 1] : '';
-        const next = lower[prIdx + 'workbookpr'.length] ?? '';
-        const isTagStart = prev === '<' || prev === ':';
-        const isTagBoundary = next === '' || next === '>' || next === '/' || next === ' ' || next === '\t' || next === '\r' || next === '\n';
-        if (isTagStart && isTagBoundary) {
-            const closeIdx = lower.indexOf('>', prIdx);
-            const tag = closeIdx > prIdx ? lower.slice(prIdx, closeIdx + 1) : lower.slice(prIdx);
-            if (/date1904\s*=\s*["'](?:1|true)["']/.test(tag)) {
-                return true;
+        out += xml.slice(cursor, start);
+        const end = xml.indexOf('-->', start + 4);
+        if (end < 0) {
+            break;
+        }
+        cursor = end + 3;
+    }
+    return out;
+}
+
+function isXmlWhitespaceChar(ch: string): boolean {
+    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function tagHasTruthyDate1904Attribute(attrs: string): boolean {
+    let i = 0;
+    while (i < attrs.length) {
+        while (i < attrs.length && (isXmlWhitespaceChar(attrs[i]) || attrs[i] === '/')) {
+            i++;
+        }
+        if (i >= attrs.length) {
+            break;
+        }
+        const nameStart = i;
+        while (i < attrs.length && !isXmlWhitespaceChar(attrs[i]) && attrs[i] !== '=' && attrs[i] !== '/') {
+            i++;
+        }
+        const attrName = attrs.slice(nameStart, i);
+        while (i < attrs.length && isXmlWhitespaceChar(attrs[i])) {
+            i++;
+        }
+        if (i >= attrs.length || attrs[i] !== '=') {
+            continue;
+        }
+        i++; // consume '='
+        while (i < attrs.length && isXmlWhitespaceChar(attrs[i])) {
+            i++;
+        }
+        if (i >= attrs.length) {
+            break;
+        }
+        const quote = attrs[i];
+        if (quote !== '"' && quote !== "'") {
+            while (i < attrs.length && !isXmlWhitespaceChar(attrs[i])) {
+                i++;
             }
+            continue;
         }
-        searchFrom = prIdx + 'workbookpr'.length;
+        const valStart = i + 1;
+        const valEnd = attrs.indexOf(quote, valStart);
+        if (valEnd < 0) {
+            break;
+        }
+        const attrValue = attrs.slice(valStart, valEnd).trim().toLowerCase();
+        if (attrName.toLowerCase() === 'date1904' && (attrValue === '1' || attrValue === 'true')) {
+            return true;
+        }
+        i = valEnd + 1;
     }
     return false;
 }
 
-function detectXlsxDate1904Sync(bytes: Uint8Array): boolean {
+function workbookXmlHasDate1904(xml: string): boolean {
+    const cleaned = stripXmlComments(xml);
+    let i = 0;
+    while (i < cleaned.length) {
+        const openIdx = cleaned.indexOf('<', i);
+        if (openIdx < 0) {
+            return false;
+        }
+        let j = openIdx + 1;
+        let quote: string | null = null;
+        while (j < cleaned.length) {
+            const ch = cleaned[j];
+            if (quote !== null) {
+                if (ch === quote) {
+                    quote = null;
+                }
+            } else if (ch === '"' || ch === "'") {
+                quote = ch;
+            } else if (ch === '>') {
+                break;
+            }
+            j++;
+        }
+        if (j >= cleaned.length) {
+            return false;
+        }
+        const tagBody = cleaned.slice(openIdx + 1, j).trim();
+        i = j + 1;
+        if (tagBody.length === 0 || tagBody[0] === '/' || tagBody[0] === '!' || tagBody[0] === '?') {
+            continue;
+        }
+        let nameEnd = 0;
+        while (nameEnd < tagBody.length && !isXmlWhitespaceChar(tagBody[nameEnd]) && tagBody[nameEnd] !== '/') {
+            nameEnd++;
+        }
+        const rawTagName = tagBody.slice(0, nameEnd);
+        const colonIdx = rawTagName.indexOf(':');
+        const localName = (colonIdx >= 0 ? rawTagName.slice(colonIdx + 1) : rawTagName).toLowerCase();
+        if (localName === 'workbookpr' && tagHasTruthyDate1904Attribute(tagBody.slice(nameEnd))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+export function DetectXlsxDate1904Sync(bytes: Uint8Array): boolean {
     const entry = findWorkbookXmlZipEntry(bytes);
     if (!entry || entry.Method !== 0) {
         return false;

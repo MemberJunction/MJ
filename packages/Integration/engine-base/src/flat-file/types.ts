@@ -617,6 +617,11 @@ export interface FlatFilePreflightOptions {
      * can perform authoritative validation before writes. Never set true on server execution.
      */
     DeferMissingExternalParents?: boolean;
+    /**
+     * When true, emit UNKNOWN_ENTITY even when `entities` is empty (fail-closed mode for
+     * server-side execution where an empty entity catalog must not bypass entity validation).
+     */
+    RequireKnownEntities?: boolean;
 }
 
 /**

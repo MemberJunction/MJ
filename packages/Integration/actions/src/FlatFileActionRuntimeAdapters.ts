@@ -113,7 +113,10 @@ export function ClassifyFlatFileActionError(
         rawMessage.startsWith('Failed to parse XLSX') ||
         lowerMsg.includes('end of central directory') ||
         lowerMsg.includes('invalid or truncated zip') ||
+        lowerMsg.includes('invalid or truncated local zip header') ||
         lowerMsg.includes('truncated zip') ||
+        lowerMsg.includes('truncated compressed payload for zip entry') ||
+        lowerMsg.includes('zip entry size mismatch') ||
         lowerMsg.includes('corrupt zip') ||
         lowerMsg.includes('zip crc-32') ||
         lowerMsg.includes('unsupported zip compression') ||
@@ -121,7 +124,10 @@ export function ClassifyFlatFileActionError(
         lowerMsg.includes('truncated deflate') ||
         lowerMsg.includes('invalid deflate') ||
         lowerMsg.includes('invalid huffman') ||
+        lowerMsg.includes('huffman tree in deflate stream') ||
+        lowerMsg.includes('corrupt stored deflate') ||
         lowerMsg.includes('spreadsheet import rejected:') ||
+        lowerMsg.includes('spreadsheet rejected:') ||
         lowerMsg.includes('requires contentbytes to parse xlsx format') ||
         rawMessage.includes('exceeds the maximum allowed size') ||
         rawMessage.includes('exceeds the remaining allowed payload budget') ||
