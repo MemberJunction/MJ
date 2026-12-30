@@ -1338,7 +1338,7 @@ async function runLiveApiAndBrowserStages(opts, sqlEnv, runLiveApiHarness) {
 
         // R2-01: Async Playwright execution so in-process static Explorer server stays responsive!
         const pwReportPath = path.join(opts.outDir, 'playwright-results.json');
-        if (fs.existsSync(pwReportPath)) fs.unlinkSync(pwReportPath);
+        fs.rmSync(pwReportPath, { force: true });
         const pwRes = await runCmdAsync(
             'npx',
             ['playwright', 'test', '--config', 'e2e/playwright.config.ts', '--reporter=json', ...opts.e2eSpecs],
@@ -1353,8 +1353,11 @@ async function runLiveApiAndBrowserStages(opts, sqlEnv, runLiveApiHarness) {
                 abortWatchers,
             }
         );
-        const pwRawJson = fs.existsSync(pwReportPath) ? fs.readFileSync(pwReportPath, 'utf8') : (pwRes.stdout || '');
-        if (!fs.existsSync(pwReportPath)) {
+        let pwRawJson = '';
+        try {
+            pwRawJson = fs.readFileSync(pwReportPath, 'utf8');
+        } catch {
+            pwRawJson = pwRes.stdout || '';
             fs.writeFileSync(pwReportPath, pwRawJson);
         }
 
@@ -1404,8 +1407,8 @@ async function main() {
                     diagnosticReasons,
                     profile: opts.profile,
                     mode: opts.mode,
-                    sqlDb: opts.sqlDb,
-                    pgDb: opts.pgDb,
+                    sqlDbIsolated: Boolean(opts.sqlDb),
+                    pgDbIsolated: Boolean(opts.pgDb),
                     expectedDagAppIds,
                     plan: plan.map((n) => ({ id: n.id, layer: n.layer, dependsOn: n.dependsOn })),
                 },
