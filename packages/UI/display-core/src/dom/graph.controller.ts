@@ -35,6 +35,7 @@ import {
 } from './dom-controller-base.js';
 import {
   AfterGraphEdgeSelectEventArgs,
+  AfterSelectionChangeEventArgs,
   AfterGraphFocusChangeEventArgs,
   AfterGraphLayoutChangeEventArgs,
   AfterGraphNodeSelectEventArgs,
@@ -274,8 +275,13 @@ export class MJGraphController extends BaseDisplayController<
   public SelectEdge(edgeId: string | null): boolean {
     if (this.destroyed) return false;
     if (!edgeId) {
+      const hadEdge = this.selectedEdgeId != null;
       this.selectedEdgeId = null;
       this.syncSelectedClasses();
+      if (hadEdge) {
+        const keys = [...this.SelectedKeys];
+        this.EmitAfter('AfterSelectionChange', new AfterSelectionChangeEventArgs(this, keys));
+      }
       return true;
     }
     const edge = this.lastLayout?.Edges.find((e) => IdsEqual(e.ID, edgeId));
@@ -302,10 +308,15 @@ export class MJGraphController extends BaseDisplayController<
   }
 
   public override ClearSelection(): boolean {
+    const hadEdge = this.selectedEdgeId != null;
+    const hadNodes = this.SelectedKeys.length > 0;
     this.selectedEdgeId = null;
     const ok = super.ClearSelection();
     if (ok) {
       this.syncSelectedClasses();
+      if (hadEdge && !hadNodes) {
+        this.EmitAfter('AfterSelectionChange', new AfterSelectionChangeEventArgs(this, []));
+      }
     }
     return ok;
   }

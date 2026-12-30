@@ -594,16 +594,22 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             this.SelectedEdge = null;
         }
         if (this.controller && !this.controller.IsDestroyed) {
-            if (value) {
-                this.controller.SelectItems([value]);
-            } else {
-                this.controller.ClearSelection();
+            this.suppressingSelectionEmit = true;
+            try {
+                if (value) {
+                    this.controller.SelectItems([value]);
+                } else {
+                    this.controller.ClearSelection();
+                }
+            } finally {
+                this.suppressingSelectionEmit = false;
             }
         }
         this.refreshOpenSendPreview();
     }
 
     private _selectedNodeIds: string[] = [];
+    private suppressingSelectionEmit = false;
     @Input()
     public get SelectedNodeIds(): string[] {
         return [...this._selectedNodeIds];
@@ -1365,12 +1371,14 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
 
         ctrl.On('AfterSelectionChange', (l1Args: AfterSelectionChangeEventArgs) => {
             this.syncSelectedNodesFromKeys(l1Args.SelectedKeys);
-            if (l1Args.SelectedKeys.length > 0) {
+            if (l1Args.SelectedKeys.length > 0 || !ctrl.SelectedEdgeId) {
                 this.SelectedEdge = null;
             }
-            this.SelectionChanged.emit(
-                new GraphSelectionChangedEventArgs([...this.SelectedNodes], [...this._selectedNodeIds], this.SelectedEdge, this),
-            );
+            if (!this.suppressingSelectionEmit) {
+                this.SelectionChanged.emit(
+                    new GraphSelectionChangedEventArgs([...this.SelectedNodes], [...this._selectedNodeIds], this.SelectedEdge, this),
+                );
+            }
             this.refreshOpenSendPreview();
             this.cdr.markForCheck();
         });
@@ -1462,10 +1470,15 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         });
 
         this.syncFromControllerLayout();
-        if (this._selectedNodeIds.length > 0) {
-            ctrl.SelectItems(this._selectedNodeIds);
-        } else if (this._selectedNodeId) {
-            ctrl.SelectItems([this._selectedNodeId]);
+        this.suppressingSelectionEmit = true;
+        try {
+            if (this._selectedNodeIds.length > 0) {
+                ctrl.SelectItems(this._selectedNodeIds);
+            } else if (this._selectedNodeId) {
+                ctrl.SelectItems([this._selectedNodeId]);
+            }
+        } finally {
+            this.suppressingSelectionEmit = false;
         }
     }
 

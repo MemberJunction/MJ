@@ -260,6 +260,7 @@ export interface WhiteboardWidgetActionInfo {
  * `contentWindow` satisfies it; tests pass a stub.
  */
 export interface WhiteboardWidgetTarget {
+  // case-violation-ok-legacy-back-compat: Mirrors the browser DOM Window.postMessage contract.
   postMessage(message: WhiteboardWidgetCommandMessage, targetOrigin: string): void;
 }
 

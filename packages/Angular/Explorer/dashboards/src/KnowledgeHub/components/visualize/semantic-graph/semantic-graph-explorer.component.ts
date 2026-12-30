@@ -863,7 +863,9 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
                 textsByID.get(NormalizeUUID(e.TargetRecordID)) ?? null,
             ),
         }));
-        this.Nodes = [...this.Nodes];
+        // Mutate node.ProvenanceChunks in place and refresh inspector without replacing
+        // this.Nodes, so GraphView does not remount the SVG and drop keyboard multiselect focus.
+        this.cdr.markForCheck();
         this.cdr.detectChanges();
     }
 
