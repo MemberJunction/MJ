@@ -2,6 +2,7 @@
 "@memberjunction/core-entities": patch
 "@memberjunction/core-entities-server": patch
 "@memberjunction/ng-conversations": patch
+"@memberjunction/server": patch
 ---
 
 Optimize Library workspace initial load and reload performance across server and client:

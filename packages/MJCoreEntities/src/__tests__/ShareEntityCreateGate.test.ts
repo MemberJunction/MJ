@@ -331,7 +331,7 @@ describe('MJCollectionPermissionEntityExtended — share authorization gate (cre
 
         const read = () =>
             engine.ResolveCollectionAncestryPermissions(
-                share.ProviderToUse as IMetadataProvider,
+                share.ProviderToUse as unknown as IMetadataProvider,
                 UUID_COLL,
                 makeCallerUser(UUID_GRANTEE),
             );
