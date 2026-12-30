@@ -6,6 +6,7 @@
 export * from './types/inbox-models.js';
 export * from './events/inbox-events.js';
 export * from './engines/stream-state.engine.js';
+export * from './engines/multi-select.engine.js';
 export * from './engines/compose-reply.engine.js';
 export * from './engines/governance-settings.engine.js';
 export * from './engines/redaction-preflight.engine.js';

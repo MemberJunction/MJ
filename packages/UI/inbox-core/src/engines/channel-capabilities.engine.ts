@@ -33,6 +33,13 @@ export interface ResolvedInboxChannelCapabilities {
   SupportsQuoteReply: boolean;
   SupportsCalendar: boolean;
   SupportsRichHtml: boolean;
+  SupportsRichFormatting: boolean;
+  SupportsArchive: boolean;
+  SupportsSnooze: boolean;
+  SupportsStar: boolean;
+  SupportsTags: boolean;
+  SupportsSourceTags: boolean;
+  ReadStateMode: InboxChannelCapabilitiesModel['ReadStateMode'];
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
   SupportsOutboundAttachments: boolean;
@@ -181,6 +188,23 @@ export function ResolveChannelCapabilities(
       : DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT;
   const supportsNewConversation =
     typeof caps?.SupportsNewConversation === 'boolean' ? caps.SupportsNewConversation : true;
+  const supportsRichHtml = caps?.SupportsRichHtml ?? true;
+  const supportsRichFormatting =
+    typeof caps?.SupportsRichFormatting === 'boolean'
+      ? caps.SupportsRichFormatting
+      : supportsRichHtml;
+  const supportsArchive =
+    typeof caps?.SupportsArchive === 'boolean' ? caps.SupportsArchive : true;
+  const supportsSnooze =
+    typeof caps?.SupportsSnooze === 'boolean' ? caps.SupportsSnooze : true;
+  const supportsStar =
+    typeof caps?.SupportsStar === 'boolean' ? caps.SupportsStar : true;
+  const supportsTags =
+    typeof caps?.SupportsTags === 'boolean' ? caps.SupportsTags : true;
+  const readStateMode: InboxChannelCapabilitiesModel['ReadStateMode'] =
+    caps?.ReadStateMode === 'SourceToMJ' || caps?.ReadStateMode === 'LocalOnly'
+      ? caps.ReadStateMode
+      : 'Bidirectional';
 
   return {
     ConversationModel: conversationModel,
@@ -191,7 +215,14 @@ export function ResolveChannelCapabilities(
     ReactionPalette: reactionPalette,
     SupportsQuoteReply: supportsQuoteReply,
     SupportsCalendar: supportsCalendar,
-    SupportsRichHtml: caps?.SupportsRichHtml ?? true,
+    SupportsRichHtml: supportsRichHtml,
+    SupportsRichFormatting: supportsRichFormatting,
+    SupportsArchive: supportsArchive,
+    SupportsSnooze: supportsSnooze,
+    SupportsStar: supportsStar,
+    SupportsTags: supportsTags,
+    SupportsSourceTags: Boolean(caps?.SupportsSourceTags),
+    ReadStateMode: readStateMode,
     SupportsThreads: caps?.SupportsThreads ?? true,
     SupportsAttachments: supportsAttachments,
     SupportsOutboundAttachments: supportsOutboundAttachments,
@@ -203,10 +234,28 @@ export function ResolveChannelCapabilities(
   };
 }
 
+function mergeDefinedCapabilities(
+  base: Partial<InboxChannelCapabilitiesModel> | null | undefined,
+  override: Partial<InboxChannelCapabilitiesModel> | null | undefined,
+): Partial<InboxChannelCapabilitiesModel> | null {
+  if (!base && !override) return null;
+  if (!override) return { ...base };
+  if (!base) return { ...override };
+  const merged: Partial<InboxChannelCapabilitiesModel> = { ...base };
+  const keys = Object.keys(override) as Array<keyof InboxChannelCapabilitiesModel>;
+  for (const key of keys) {
+    const val = override[key];
+    if (val !== undefined) {
+      Object.assign(merged, { [key]: val });
+    }
+  }
+  return merged;
+}
+
 /**
  * Resolve the authoritative provider capabilities for a specific thread from
- * `thread.Capabilities` (stamped by the provider/adapter) or matching `channelTypes` metadata,
- * with zero hardcoded provider/vendor name branches.
+ * `thread.Capabilities` (stamped by the provider/adapter) layered over matching
+ * `channelTypes` metadata, with zero hardcoded provider/vendor name branches.
  */
 export function ResolveThreadCapabilities(
   thread:
@@ -225,12 +274,12 @@ export function ResolveThreadCapabilities(
     return ResolveChannelCapabilities(null, 'Mail');
   }
   const matchedChannel =
-    !thread.Capabilities && channelTypes && thread.ChannelTypeID
+    channelTypes && thread.ChannelTypeID
       ? channelTypes.find(
           (c) => c.ID.trim().toLowerCase() === thread.ChannelTypeID!.trim().toLowerCase(),
         )
       : undefined;
-  const sourceCaps = thread.Capabilities ?? matchedChannel?.Capabilities ?? null;
+  const sourceCaps = mergeDefinedCapabilities(matchedChannel?.Capabilities, thread.Capabilities);
   const isExplicitChatSourceKind =
     thread.SourceChannelKind === 'Teams' ||
     thread.SourceChannelKind === 'Slack' ||

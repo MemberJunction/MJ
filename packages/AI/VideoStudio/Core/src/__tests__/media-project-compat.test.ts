@@ -1659,4 +1659,50 @@ describe('Per-beat SlottedBeatModuleSpec and Video Studio Brand Kit Policy', () 
     expect(exported.Film.DurationSeconds).toBe(20);
     expect(ValidateVideoGenerationSpec(exported).Errors).toEqual([]);
   });
+
+  it('losslessly round-trips extended VideoNarrationSpec TTS model, vendor, tuning, and instructions via NarrationSettings', () => {
+    const legacy = createIcfVideoGenerationSpec();
+    legacy.Status = 'PreProduced';
+    legacy.Audio.Narration = {
+      ...legacy.Audio.Narration!,
+      InheritFromBrandKit: false,
+      ModelID: 'F2B9433E-F36B-1410-8DA0-00021F8B792E',
+      ModelName: 'OpenAI TTS',
+      VendorID: '11111111-1111-4111-8111-111111111111',
+      VendorName: 'OpenAI',
+      Provider: 'OpenAI',
+      VoiceID: 'coral',
+      VoiceName: 'Coral',
+      Speed: 1.05,
+      Stability: 0.65,
+      SimilarityBoost: 0.8,
+      Style: 0.25,
+      UseSpeakerBoost: true,
+      Instructions: 'Warm, authoritative executive briefing',
+    };
+
+    const media = VideoGenerationSpecToMediaProjectSpec(legacy);
+    expect(media.Video.NarrationSettings).toEqual(
+      expect.objectContaining({
+        InheritFromBrandKit: false,
+        TTSModelID: 'F2B9433E-F36B-1410-8DA0-00021F8B792E',
+        TTSModelName: 'OpenAI TTS',
+        TTSVendorID: '11111111-1111-4111-8111-111111111111',
+        TTSVendorName: 'OpenAI',
+        VoiceID: 'coral',
+        VoiceName: 'Coral',
+        Speed: 1.05,
+        Instructions: 'Warm, authoritative executive briefing',
+      }),
+    );
+
+    const exported = MediaProjectSpecToVideoGenerationSpec(media);
+    expect(exported.Audio.Narration?.ModelID).toBe('F2B9433E-F36B-1410-8DA0-00021F8B792E');
+    expect(exported.Audio.Narration?.VendorID).toBe('11111111-1111-4111-8111-111111111111');
+    expect(exported.Audio.Narration?.VoiceID).toBe('coral');
+    expect(exported.Audio.Narration?.VoiceName).toBe('Coral');
+    expect(exported.Audio.Narration?.Speed).toBe(1.05);
+    expect(exported.Audio.Narration?.Instructions).toBe('Warm, authoritative executive briefing');
+    expect(ValidateVideoGenerationSpec(exported).Errors).toEqual([]);
+  });
 });

@@ -58,6 +58,7 @@ describe('AgentDataPreloader PerAgent cache', () => {
     beforeEach(() => {
         AgentDataPreloader.Instance.ClearAgentCache();
         runViewCalls.length = 0;
+        Metadata.Provider = { Entities: [] } as Partial<IMetadataProvider> as IMetadataProvider;
         addPerAgentSource();
     });
 

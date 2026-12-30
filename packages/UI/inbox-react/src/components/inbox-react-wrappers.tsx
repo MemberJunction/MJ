@@ -55,6 +55,8 @@ export interface MJInboxWorkspaceHandle {
     SelectedThreadID?: string | null;
   }) => void;
   GetLayoutPrefs: () => InboxWorkspaceLayoutPrefs | null;
+  GetMultiSelectedThreadIDs: () => ReadonlyArray<string>;
+  ClearMultiSelection: () => void;
   OpenComposeModal: () => void;
   OpenSearchModal: () => void;
   OpenGovernanceSettings: () => void;
@@ -127,6 +129,8 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
       ref,
       () => ({
         GetLayoutPrefs: () => ctrlRef.current?.GetLayoutPrefs() ?? null,
+        GetMultiSelectedThreadIDs: () => ctrlRef.current?.GetMultiSelectedThreadIDs() ?? [],
+        ClearMultiSelection: () => ctrlRef.current?.ClearMultiSelection(),
         ApplyNavigationState: (state) => ctrlRef.current?.ApplyNavigationState(state),
         OpenComposeModal: () => ctrlRef.current?.OpenComposeModal(),
         OpenSearchModal: () => ctrlRef.current?.OpenSearchModal(),
