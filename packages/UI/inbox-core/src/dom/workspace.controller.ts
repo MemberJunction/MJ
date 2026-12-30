@@ -196,6 +196,7 @@ import {
 } from './inbox-related-context.bridge.js';
 import { MJInboxRulesController } from './rules.controller.js';
 import { MJInboxUserViewsModalController } from './views-advanced-modal.controller.js';
+import { InboxMediaPlaybackCoordinator } from '../engines/media-attachment-cache.engine.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
 import { MJInboxThreadListController } from './thread-list.controller.js';
 
@@ -433,6 +434,7 @@ export class MJInboxWorkspaceController {
   );
   private readonly slotListeners = new InboxDomListenerBag();
   private readonly stateListeners = new InboxDomListenerBag();
+  private readonly mediaPlaybackCoordinator = new InboxMediaPlaybackCoordinator();
   private readonly globalListeners = new InboxDomListenerBag();
   private readonly toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly outboxWindowTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -943,6 +945,7 @@ export class MJInboxWorkspaceController {
     attachment: InboxAttachmentModel,
   ): void {
     this.semanticPreviewOpen = false;
+    this.mediaPlaybackCoordinator.PauseAll();
     this.attachmentPreviewModalCtrl?.OpenAttachment(
       message,
       attachment,
@@ -973,6 +976,7 @@ export class MJInboxWorkspaceController {
     this.multiSelectRevision++;
     this.isBulkActionPending = false;
     this.isBulkContextMenuOpen = false;
+    this.mediaPlaybackCoordinator.Clear();
     this.teardownChildren();
     this.topbarListeners.Clear();
     this.railListeners.Clear();
@@ -1334,6 +1338,7 @@ export class MJInboxWorkspaceController {
       IsOpen: false,
       Presentation: 'pane',
       IsExpandedWidth: this.isAttachmentPreviewExpandedWidth,
+      PlaybackCoordinator: this.mediaPlaybackCoordinator,
       OnToggleExpandedWidth: () => this.toggleAttachmentPreviewWidth(),
       OnOpenChange: (isOpen) => this.handleAttachmentPreviewOpenChange(isOpen),
     });
@@ -1681,6 +1686,7 @@ export class MJInboxWorkspaceController {
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
       OnGetAttachmentThumbnail: this.callbacks.OnGetAttachmentThumbnail,
+      PlaybackCoordinator: this.mediaPlaybackCoordinator,
       ActivePreviewAttachmentKey: this.attachmentPreviewModalCtrl?.GetActiveAttachmentKey() ?? null,
       OnPreviewAttachment: (message, attachment) => {
         this.OpenAttachmentPreview(message, attachment);

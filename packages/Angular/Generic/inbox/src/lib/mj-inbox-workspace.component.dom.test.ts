@@ -535,4 +535,162 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       fixture.destroy();
     }
   });
+
+  it('hydrates real image thumbnails, inline audio & video player tiles, and Preview Pane expand via Angular L1A wrapper', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const origIO = globalThis.IntersectionObserver;
+    class ImmediateIntersectionObserver {
+      private readonly cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) { this.cb = cb; }
+      observe(el: Element): void {
+        queueMicrotask(() => this.cb([{ target: el, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] { return []; }
+      readonly root = null;
+      readonly rootMargin = '200px 0px';
+      readonly thresholds = [0];
+    }
+    globalThis.IntersectionObserver = ImmediateIntersectionObserver as unknown as typeof IntersectionObserver;
+    const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, { imports: [MJInboxWorkspaceComponent] });
+    try {
+      const comp = fixture.componentInstance;
+      const data = buildTestData();
+      data.ChannelTypes = [
+        {
+          ID: "ch-teams",
+          Name: "TeamsDelegatedChat",
+          DisplayName: "Teams",
+          DriverClass: "TeamsDelegatedChat",
+          Category: "FirstParty",
+          Icon: "fa-solid fa-comments",
+          IsActive: true,
+          Capabilities: {
+            Shape: "Conversation",
+            SupportsRichHtml: true,
+            SupportsThreads: true,
+            SupportsAttachments: true,
+            ReadStateMode: "Bidirectional",
+            CachePolicy: "NoCache",
+            ExternalAudienceAware: true,
+            SupportsReactions: true,
+          },
+        },
+      ];
+      data.Accounts = [
+        {
+          ID: "acc-teams",
+          ChannelTypeID: "ch-teams",
+          ChannelTypeName: "Teams",
+          DriverClass: "TeamsDelegatedChat",
+          Category: "FirstParty",
+          DisplayLabel: "Claire Teams",
+          AddressOrHandle: "claire@icf.example",
+          AccountScope: "Personal",
+          HealthStatus: "Healthy",
+          IsActive: true,
+        },
+      ];
+      data.Threads = [
+        {
+          ID: "t-media-a1",
+          AccountID: "acc-teams",
+          ChannelTypeID: "ch-teams",
+          ChannelDisplayName: "Teams",
+          ChannelDriverClass: "TeamsDelegatedChat",
+          ChannelCategory: "FirstParty",
+          ChannelShape: "Conversation",
+          SourceChannelKind: "Teams",
+          Subject: "ICF Media Pack",
+          Snippet: "Media attachments",
+          SenderName: "Marco Bellini",
+          SenderAddress: "marco@icf.example",
+          Participants: [{ Name: "Marco Bellini", Address: "marco@icf.example", Role: "From", IsExternal: false }],
+          LastActivityAt: "2026-12-27T12:00:00.000Z",
+          Status: "Open",
+          IsRead: false,
+          IsStarred: false,
+          NeedsReply: false,
+          IsExternalAudience: false,
+          HasSentMessage: false,
+          MessageCount: 1,
+          AttachmentCount: 3,
+          MessagesPerHour: 1,
+          MentionsCurrentUser: false,
+          Tags: [],
+          EntityLinks: [],
+          IsHydrated: true,
+          Messages: [
+            {
+              ID: "m-media-a1",
+              ThreadID: "t-media-a1",
+              MessageKind: "Original",
+              Direction: "Inbound",
+              SourceChannelKind: "Teams",
+              SenderName: "Marco Bellini",
+              SenderAddress: "marco@icf.example",
+              Recipients: [],
+              Subject: "ICF Media Pack",
+              BodyPlainText: "Media pack",
+              SentAt: "2026-12-27T12:00:00.000Z",
+              OutboxState: "Sent",
+              Attachments: [
+        {
+          ID: 'hosted:hc-a1',
+          FileName: 'teams-image-1.png',
+          ContentType: 'image/png',
+          SizeBytes: 68,
+          AttachmentKind: 'HostedImage',
+          SourceLabel: 'Teams',
+        },
+        {
+          ID: 'att-aud-a1',
+          FileName: 'briefing.wav',
+          ContentType: 'audio/wav',
+          SizeBytes: 1024,
+        },
+        {
+          ID: 'att-vid-a1',
+          FileName: 'walkthrough.mp4',
+          ContentType: 'video/mp4',
+          SizeBytes: 4096,
+        },
+      ],
+            },
+          ],
+        },
+      ];
+      comp.Data = data;
+      comp.Callbacks = {
+        OnGetAttachmentThumbnail: async () => ({
+          Success: true,
+          Name: 'teams-image-1.png',
+          ContentType: 'image/png',
+          Base64Content: tinyPng,
+          SizeBytes: 68,
+        }),
+        OnGetAttachmentContent: async (_msgId, attId) =>
+          attId === 'att-vid-a1'
+            ? { Success: true, Name: 'walkthrough.mp4', ContentType: 'video/mp4', Base64Content: btoa('ftypisom'), SizeBytes: 8 }
+            : { Success: true, Name: 'briefing.wav', ContentType: 'audio/wav', Base64Content: btoa('RIFFWAVE'), SizeBytes: 8 },
+      };
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="inbox-attachment-thumb-hosted:hc-a1"]')).not.toBeNull();
+        expect(root.querySelector('[data-testid="inbox-audio-el-att-aud-a1"]')).not.toBeNull();
+        expect(root.querySelector('[data-testid="inbox-video-el-att-vid-a1"]')).not.toBeNull();
+      });
+
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-media-expand-att-aud-a1"]')?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="inbox-att-preview-audio"]')).not.toBeNull();
+      });
+    } finally {
+      fixture.destroy();
+      globalThis.IntersectionObserver = origIO;
+    }
+  });
 });

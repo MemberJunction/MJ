@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT263 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy & RLS)",
+    "Description": "Verifies authenticated raster image thumbnail proxy with magic-byte safety (rejecting SVG and spoofed SVG-as-PNG), authenticated video/audio full content proxy with MIME inference, and cross-user RLS + per-user thumbnail cache isolation across SQL Server and PostgreSQL.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Authenticated callers receive verified raster image thumbnails and video/audio payloads, SVG/spoofed thumbnails are rejected, and cross-user attachment requests are strictly denied with zero cache leakage."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-media-preview-tiles"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "961AF077-A948-4269-8842-7B5075BEC6A2"
+  }
+}

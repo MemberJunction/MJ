@@ -16,11 +16,23 @@ import {
   ResolveThreadCapabilities,
 } from '../engines/channel-capabilities.engine.js';
 import {
+  BuildSafeImageDataUrl,
   ClassifyAttachmentForPreview,
+  DEFAULT_AUTO_HYDRATE_VIDEO_BYTES,
+  DEFAULT_MAX_CLIENT_IMAGE_THUMBNAIL_BYTES,
+  DEFAULT_MAX_INLINE_AUDIO_BYTES,
+  DEFAULT_MAX_INLINE_VIDEO_BYTES,
+  InferAttachmentMimeType,
   InferAttachmentSourceLabel,
+  IsAttachmentThumbnailEligible,
+  IsSafeRasterImageMime,
   ResolveAttachmentFileTypeBadge,
   ValidateSafeHttpsUrl,
 } from '../engines/attachment-preview.engine.js';
+import {
+  InboxMediaObjectUrlCache,
+  InboxMediaPlaybackCoordinator,
+} from '../engines/media-attachment-cache.engine.js';
 import { HasVisibleHtmlContent } from '../engines/message-format.engine.js';
 import {
   CoalesceInboxConnectedRecords,
@@ -135,6 +147,19 @@ import {
   SplitPlainTextBodySegments,
 } from './dom-helpers.js';
 import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
+import {
+  BuildInlineAudioAttachmentTile,
+  BuildInlineVideoAttachmentTile,
+  BuildVerifiedMediaPlaybackUrl,
+  BuildVerifiedRasterThumbnailUrl,
+  EstimateBase64ByteLength,
+} from './media-attachment-tile.js';
+
+/**
+ * Maximum concurrent lazy attachment thumbnail/media fetches per detail controller so long threads
+ * with many visible attachments never saturate browser connection pools or MJAPI.
+ */
+const MAX_CONCURRENT_MEDIA_HYDRATIONS = 4;
 import { MJInboxMessageActionPopoverController } from './message-action-popover.controller.js';
 import {
   AppendProviderQuickReactionButtons,
@@ -206,6 +231,8 @@ export interface InboxThreadDetailControllerOptions {
   ActivePreviewAttachmentKey?: string | null;
   /** Optional host callback opening the shared L1 Attachment Preview Pane/Modal when an attachment card is clicked. */
   OnPreviewAttachment?: (message: InboxMessageModel, attachment: InboxAttachmentModel) => void;
+  /** Optional shared media playback coordinator so inline players pause when Preview Pane opens. */
+  PlaybackCoordinator?: InboxMediaPlaybackCoordinator;
   /** Invoked when the user clicks inline Undo on a Queued message's status banner. */
   OnCancelQueuedMessage?: (messageID: string) => Promise<void> | void;
   /** Message IDs currently cancelling in-flight so inline Undo buttons stay disabled cleanly. */
@@ -318,15 +345,94 @@ export class MJInboxThreadDetailController {
   private cidFetchGeneration = 0;
   /** Coalesces multiple inline `cid:` image arrivals into a single detail re-render. */
   private cidRenderScheduled = false;
-  /** Cached resolved attachment thumbnail `data:image/...` URLs keyed by `accountId::msgId::attId`. */
-  private readonly resolvedThumbByKey = new Map<string, string>();
+  /** Bounded LRU object-URL cache for attachment thumbnails & inline media clips with automatic revocation. */
+  private readonly mediaUrlCache = new InboxMediaObjectUrlCache({
+    RevokeUrl: (url) => {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
+    },
+    IsProtected: (key) => this.getPlaybackCoordinator().ActiveKey === key,
+    OnEvict: (key) => {
+      this.evictedMediaKeys.add(key);
+      if (this.mountedAttachmentCards.has(key) && this.options.Thread?.ID) {
+        this.scheduleAttachmentCardPatch(key, this.thumbFetchGeneration, this.options.Thread.ID);
+      }
+    },
+  });
+  /** Owned fallback playback coordinator used when the host does not pass a shared workspace coordinator. */
+  private readonly ownedPlaybackCoordinator = new InboxMediaPlaybackCoordinator();
+  /** Mounted attachment cards keyed by slot key for surgical in-place patching without interrupting sibling media playback. */
+  private readonly mountedAttachmentCards = new Map<
+    string,
+    {
+      El: HTMLElement;
+      Listeners: InboxDomListenerBag;
+      Disposer: (() => void) | null;
+      MediaUrl: string | null;
+      ContentRevision: string;
+      IsActivePreview: boolean;
+      Rebuild: () => {
+        El: HTMLElement;
+        Listeners: InboxDomListenerBag;
+        Disposer: (() => void) | null;
+        MediaUrl: string | null;
+        ContentRevision: string;
+        IsActivePreview: boolean;
+      };
+    }
+  >();
+  /** Stashed live hydrated media cards preserved across same-thread full Render() (e.g. CID hydration). */
+  private preservedMediaSlotsForRender: Map<
+    string,
+    {
+      El: HTMLElement;
+      Listeners: InboxDomListenerBag;
+      Disposer: (() => void) | null;
+      MediaUrl: string | null;
+      ContentRevision: string;
+      IsActivePreview: boolean;
+    }
+  > | null = null;
+  /** Lazy viewport observer preventing N+1 thumbnail/media fetch storms on long threads. */
+  private mediaIntersectionObserver: IntersectionObserver | null = null;
+  /** Maps observed tile elements to generation-scoped one-shot lazy hydration callbacks; cleared on disconnect. */
+  private readonly observedMediaTriggers = new Map<Element, { Generation: number; Trigger: () => void }>();
   /** In-flight attachment thumbnail fetch keys preventing duplicate requests. */
   private readonly inFlightThumbKeys = new Set<string>();
+  /** Thumbnail keys already attempted via automatic lazy hydration (prevents eviction re-fetch loops). */
+  private readonly autoHydratedThumbKeys = new Set<string>();
   /** Failed/unavailable attachment thumbnail keys preventing repeated Graph calls on re-render. */
   private readonly failedThumbKeys = new Set<string>();
-  /** Monotonic generation counter invalidated on destroy/cache clear so stale thumbnail fetches are dropped. */
+  /** In-flight inline video/audio media fetch keys. */
+  private readonly inFlightMediaKeys = new Set<string>();
+  /** Media keys already attempted via automatic lazy hydration (prevents eviction re-fetch loops). */
+  private readonly autoHydratedMediaKeys = new Set<string>();
+  /** Media/thumb keys evicted by cache pressure so mounted cards transition cleanly to deferred reloadable state. */
+  private readonly evictedMediaKeys = new Set<string>();
+  /** Media keys that failed browser decoding so embedded bytes are not automatically reconstructed on rebuild. */
+  private readonly decodeFailedMediaKeys = new Set<string>();
+  /** Last observed attachment content revision per slot key so updated attachments invalidate stale cached blobs. */
+  private readonly attachmentRevisionByKey = new Map<string, string>();
+  /** Failed inline video/audio media fetch error messages keyed by media key. */
+  private readonly failedMediaErrors = new Map<string, string>();
+  /** Safe provider ExternalUrls returned by OnGetAttachmentContent for URL-only cloud media references. */
+  private readonly resolvedMediaExternalUrls = new Map<string, string>();
+  /** Single active delayed-autoplay intent bound to the playback coordinator epoch so newer intents win. */
+  private pendingAutoPlay: { Key: string; CoordinatorEpoch: number } | null = null;
+  /** Count of running thumbnail/media hydration requests per fetch generation so obsolete threads never starve new ones. */
+  private readonly activeMediaHydrationsByGen = new Map<number, number>();
+  /** Bounded FIFO queue for lazy thumbnail/media fetches; explicit user clicks jump to front. */
+  private readonly pendingMediaHydrationQueue: Array<{
+    Key: string;
+    Generation: number;
+    Run: () => Promise<void>;
+  }> = [];
+  /** Slot keys queued for coalesced surgical in-place card patching. */
+  private readonly pendingCardPatchKeys = new Set<string>();
+  /** Monotonic generation counter invalidated on thread switch/destroy so stale fetches are dropped. */
   private thumbFetchGeneration = 0;
-  /** Coalesces multiple attachment thumbnail arrivals into a single detail re-render. */
+  /** Coalesces multiple attachment thumbnail/media arrivals into a single microtask patch pass. */
   private thumbRenderScheduled = false;
   /** Attachment keys (`messageID:attachmentID`) currently downloading bytes from the server. */
   private downloadingAttachmentKeys = new Set<string>();
@@ -519,6 +625,7 @@ export class MJInboxThreadDetailController {
       this.resolvedCidByMessageId.clear();
       this.inFlightCidKeys.clear();
       this.failedCidKeys.clear();
+      this.resetThreadMediaState();
     }
     const nextOffersCacheSig = this.computePerMessageOffersCacheSignature();
     if (nextOffersCacheSig !== this.messageOffersCacheSignature) {
@@ -579,9 +686,7 @@ export class MJInboxThreadDetailController {
       Boolean(this.options.OnGetAttachmentContent),
       Boolean(this.options.OnGetAttachmentThumbnail),
       this.options.ActivePreviewAttachmentKey ?? '',
-      this.resolvedThumbByKey.size,
-      this.inFlightThumbKeys.size,
-      this.failedThumbKeys.size,
+      // Attachment thumbnail/media state updates patch individual cards in place without full re-render.
       Boolean(this.options.OnRetryHydrateThread),
       Boolean(this.options.OnOpenTriageSettings),
       Boolean(this.options.OnExecuteProviderAction),
@@ -630,11 +735,10 @@ export class MJInboxThreadDetailController {
   public InvalidatePreviewCache(recordKey?: string): void {
     // R2-H10: Increment revocation epoch and clear cached triage explanation so withdrawn reasoning NEVER survives!
     this.explainRevocationEpoch++;
+    const hadMountedMediaState =
+      !recordKey && (this.mountedAttachmentCards.size > 0 || this.mediaUrlCache.Size > 0);
     if (!recordKey) {
-      this.thumbFetchGeneration++;
-      this.resolvedThumbByKey.clear();
-      this.inFlightThumbKeys.clear();
-      this.failedThumbKeys.clear();
+      this.resetThreadMediaState();
     }
     const hadExplainCache = this.explainedThreadResult !== null || this.provenancePopoverOpen;
     this.explainedThreadResult = null;
@@ -653,7 +757,10 @@ export class MJInboxThreadDetailController {
     };
 
     const willReRender = Boolean(
-      thread && (hadExplainCache || (!recordKey ? thread.FrontDoorContext != null || thread.TriageProvenance != null : false)),
+      thread &&
+        (hadExplainCache ||
+          hadMountedMediaState ||
+          (!recordKey ? thread.FrontDoorContext != null || thread.TriageProvenance != null : false)),
     );
     this.records.InvalidatePreviewCache(recordKey, !willReRender);
     // Clear cached FrontDoorContext, TriageProvenance, and inline preloaded link previews immediately so
@@ -860,6 +967,12 @@ export class MJInboxThreadDetailController {
       this.lastRenderedThreadId !== null && !InboxIdsEqual(this.lastRenderedThreadId, nextThreadId);
     this.lastRenderedThreadId = nextThreadId;
 
+    if (!threadChanged && nextThreadId !== null) {
+      this.stashLiveMediaSlotsForSameThreadRender();
+    } else {
+      this.disposeRenderedMediaPlayers();
+    }
+    this.disconnectMediaObserver();
     this.listeners.Clear();
     this.previewHost?.ClearRegisteredTriggers();
     this.records.Clear();
@@ -873,6 +986,7 @@ export class MJInboxThreadDetailController {
     const records = CoalesceInboxConnectedRecords(this.links);
     if (this.options.InspectorHost) this.renderInspector(doc, thread, records);
     if (!thread) {
+      this.disposeUnconsumedPreservedMediaSlots();
       this.lastScrolledChatThreadId = null;
       this.lastChatMessageCount = 0;
       this.pendingInitialChatBottomSnap = false;
@@ -937,9 +1051,13 @@ export class MJInboxThreadDetailController {
     wrapper.dataset['viewMode'] = this.options.ThreadViewMode ?? 'classic';
     wrapper.dataset['threadMode'] = isChatMode ? 'chat' : 'email';
     wrapper.dataset['testid'] = 'inbox-thread-detail';
-    wrapper.appendChild(this.buildHeader(doc, thread, records.length));
-    wrapper.appendChild(this.buildMessagesSection(doc, thread));
-    this.contentHostEl.appendChild(wrapper);
+    try {
+      wrapper.appendChild(this.buildHeader(doc, thread, records.length));
+      wrapper.appendChild(this.buildMessagesSection(doc, thread));
+      this.contentHostEl.appendChild(wrapper);
+    } finally {
+      this.disposeUnconsumedPreservedMediaSlots();
+    }
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
@@ -1073,10 +1191,8 @@ export class MJInboxThreadDetailController {
     this.resolvedCidByMessageId.clear();
     this.inFlightCidKeys.clear();
     this.failedCidKeys.clear();
-    this.thumbFetchGeneration++;
-    this.resolvedThumbByKey.clear();
-    this.inFlightThumbKeys.clear();
-    this.failedThumbKeys.clear();
+    this.resetThreadMediaState();
+    this.ownedPlaybackCoordinator.Clear();
     this.contentHostEl = null;
     this.lastDetailRenderFingerprint = null;
     this.lastInspectorHost = null;
@@ -4520,9 +4636,247 @@ export class MJInboxThreadDetailController {
     return attRow;
   }
 
+  private getPlaybackCoordinator(): InboxMediaPlaybackCoordinator {
+    return this.options.PlaybackCoordinator ?? this.ownedPlaybackCoordinator;
+  }
+
+  /** Preserve live hydrated inline media cards across same-thread full renders (e.g. CID hydration). */
+  private stashLiveMediaSlotsForSameThreadRender(): void {
+    this.disposeUnconsumedPreservedMediaSlots();
+    const preserved = new Map<
+      string,
+      {
+        El: HTMLElement;
+        Listeners: InboxDomListenerBag;
+        Disposer: (() => void) | null;
+        MediaUrl: string | null;
+        ContentRevision: string;
+        IsActivePreview: boolean;
+      }
+    >();
+    for (const [key, slot] of this.mountedAttachmentCards.entries()) {
+      if (slot.MediaUrl && this.mediaUrlCache.Has(key) && !this.failedMediaErrors.has(key)) {
+        preserved.set(key, {
+          El: slot.El,
+          Listeners: slot.Listeners,
+          Disposer: slot.Disposer,
+          MediaUrl: slot.MediaUrl,
+          ContentRevision: slot.ContentRevision,
+          IsActivePreview: slot.IsActivePreview,
+        });
+      } else {
+        slot.Disposer?.();
+        slot.Listeners.Clear();
+      }
+    }
+    this.mountedAttachmentCards.clear();
+    this.preservedMediaSlotsForRender = preserved.size > 0 ? preserved : null;
+  }
+
+  private disposeUnconsumedPreservedMediaSlots(): void {
+    if (!this.preservedMediaSlotsForRender) return;
+    for (const slot of this.preservedMediaSlotsForRender.values()) {
+      slot.Disposer?.();
+      slot.Listeners.Clear();
+    }
+    this.preservedMediaSlotsForRender.clear();
+    this.preservedMediaSlotsForRender = null;
+  }
+
+  private disposeRenderedMediaPlayers(): void {
+    this.disposeUnconsumedPreservedMediaSlots();
+    for (const slot of this.mountedAttachmentCards.values()) {
+      slot.Disposer?.();
+      slot.Listeners.Clear();
+    }
+    this.mountedAttachmentCards.clear();
+  }
+
+  private disconnectMediaObserver(): void {
+    if (this.mediaIntersectionObserver) {
+      this.mediaIntersectionObserver.disconnect();
+      this.mediaIntersectionObserver = null;
+    }
+    this.observedMediaTriggers.clear();
+  }
+
+  private clearPendingAutoPlay(onlyKey?: string): void {
+    if (!onlyKey || this.pendingAutoPlay?.Key === onlyKey) {
+      this.pendingAutoPlay = null;
+    }
+  }
+
+  private isAutoPlayPendingForKey(mediaKey: string): boolean {
+    if (!this.pendingAutoPlay || this.pendingAutoPlay.Key !== mediaKey) {
+      return false;
+    }
+    if (this.pendingAutoPlay.CoordinatorEpoch !== this.getPlaybackCoordinator().GetEpoch()) {
+      this.pendingAutoPlay = null;
+      return false;
+    }
+    return true;
+  }
+
+  private resetThreadMediaState(): void {
+    this.thumbFetchGeneration++;
+    this.thumbRenderScheduled = false;
+    this.pendingCardPatchKeys.clear();
+    this.pendingMediaHydrationQueue.length = 0;
+    this.clearPendingAutoPlay();
+    this.getPlaybackCoordinator().PauseAll();
+    this.disposeRenderedMediaPlayers();
+    this.disconnectMediaObserver();
+    this.mediaUrlCache.Clear();
+    this.inFlightThumbKeys.clear();
+    this.autoHydratedThumbKeys.clear();
+    this.failedThumbKeys.clear();
+    this.inFlightMediaKeys.clear();
+    this.autoHydratedMediaKeys.clear();
+    this.evictedMediaKeys.clear();
+    this.decodeFailedMediaKeys.clear();
+    this.attachmentRevisionByKey.clear();
+    this.failedMediaErrors.clear();
+    this.resolvedMediaExternalUrls.clear();
+  }
+
+  /** Full-content deterministic FNV-1a revision signature so updated attachments with the same ID always invalidate stale blobs. */
+  private buildAttachmentContentRevision(att: InboxAttachmentModel): string {
+    const b64 = att.ContentBase64 ?? '';
+    let payloadSig = '';
+    if (b64.length > 0) {
+      let h1 = 0x811c9dc5;
+      let h2 = 0x9e3779b9;
+      for (let i = 0; i < b64.length; i++) {
+        const ch = b64.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193);
+        h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+      }
+      payloadSig = `${b64.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+    }
+    return `${att.FileName}|${att.ContentType}|${att.SizeBytes}|${att.ExternalUrl ?? ''}|${payloadSig}`;
+  }
+
+  private syncAttachmentContentRevision(slotKey: string, att: InboxAttachmentModel): string {
+    const nextRev = this.buildAttachmentContentRevision(att);
+    const prevRev = this.attachmentRevisionByKey.get(slotKey);
+    if (prevRev !== undefined && prevRev !== nextRev) {
+      this.mediaUrlCache.Delete(slotKey);
+      this.failedThumbKeys.delete(slotKey);
+      this.autoHydratedThumbKeys.delete(slotKey);
+      this.failedMediaErrors.delete(slotKey);
+      this.autoHydratedMediaKeys.delete(slotKey);
+      this.evictedMediaKeys.delete(slotKey);
+      this.decodeFailedMediaKeys.delete(slotKey);
+      this.resolvedMediaExternalUrls.delete(slotKey);
+      this.clearPendingAutoPlay(slotKey);
+    }
+    this.attachmentRevisionByKey.set(slotKey, nextRev);
+    return nextRev;
+  }
+
+  private observeElementForLazyHydration(el: HTMLElement, onVisible: () => void): void {
+    const generation = this.thumbFetchGeneration;
+    if (typeof IntersectionObserver !== 'function') {
+      if (!this.isDestroyed && this.thumbFetchGeneration === generation) {
+        onVisible();
+      }
+      return;
+    }
+    if (!this.mediaIntersectionObserver) {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (this.isDestroyed || this.mediaIntersectionObserver !== observer) {
+            return;
+          }
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const record = this.observedMediaTriggers.get(entry.target);
+            observer.unobserve(entry.target);
+            this.observedMediaTriggers.delete(entry.target);
+            if (record && record.Generation === this.thumbFetchGeneration) {
+              record.Trigger();
+            }
+          }
+        },
+        { rootMargin: '200px 0px' },
+      );
+      this.mediaIntersectionObserver = observer;
+    }
+    this.observedMediaTriggers.set(el, { Generation: generation, Trigger: onVisible });
+    this.mediaIntersectionObserver.observe(el);
+  }
+
+  private promoteMediaHydration(key: string, generation: number): void {
+    const idx = this.pendingMediaHydrationQueue.findIndex(
+      (item) => item.Key === key && item.Generation === generation,
+    );
+    if (idx > 0) {
+      const [item] = this.pendingMediaHydrationQueue.splice(idx, 1);
+      if (item) {
+        this.pendingMediaHydrationQueue.unshift(item);
+      }
+    }
+  }
+
+  private enqueueMediaHydration(
+    key: string,
+    generation: number,
+    priority: boolean,
+    run: () => Promise<void>,
+  ): void {
+    const existingIdx = this.pendingMediaHydrationQueue.findIndex(
+      (item) => item.Key === key && item.Generation === generation,
+    );
+    if (existingIdx >= 0) {
+      if (priority) {
+        this.promoteMediaHydration(key, generation);
+      }
+      return;
+    }
+    const entry = { Key: key, Generation: generation, Run: run };
+    if (priority) {
+      this.pendingMediaHydrationQueue.unshift(entry);
+    } else {
+      this.pendingMediaHydrationQueue.push(entry);
+    }
+    this.drainMediaHydrationQueue();
+  }
+
+  private drainMediaHydrationQueue(): void {
+    const currentGen = this.thumbFetchGeneration;
+    while (
+      (this.activeMediaHydrationsByGen.get(currentGen) ?? 0) < MAX_CONCURRENT_MEDIA_HYDRATIONS &&
+      this.pendingMediaHydrationQueue.length > 0
+    ) {
+      const next = this.pendingMediaHydrationQueue.shift();
+      if (!next) break;
+      if (this.isDestroyed || next.Generation !== currentGen) {
+        continue;
+      }
+      const gen = next.Generation;
+      this.activeMediaHydrationsByGen.set(gen, (this.activeMediaHydrationsByGen.get(gen) ?? 0) + 1);
+      void next.Run().finally(() => {
+        const remaining = (this.activeMediaHydrationsByGen.get(gen) ?? 1) - 1;
+        if (remaining <= 0) {
+          this.activeMediaHydrationsByGen.delete(gen);
+        } else {
+          this.activeMediaHydrationsByGen.set(gen, remaining);
+        }
+        this.drainMediaHydrationQueue();
+      });
+    }
+  }
+
+  /** Build a case-preserving key for opaque provider attachment IDs scoped by account and message. */
   private buildAttachmentThumbKey(message: InboxMessageModel, att: InboxAttachmentModel): string {
     const accountId = (this.options.Thread?.AccountID ?? '').trim().toLowerCase();
-    return `${accountId}::${message.ID.toLowerCase()}::${att.ID.toLowerCase()}`;
+    return `thumb::${accountId}::${message.ID.trim()}::${att.ID.trim()}`;
+  }
+
+  /** Build a case-preserving key for opaque provider media attachment IDs scoped by account and message. */
+  private buildAttachmentMediaKey(message: InboxMessageModel, att: InboxAttachmentModel): string {
+    const accountId = (this.options.Thread?.AccountID ?? '').trim().toLowerCase();
+    return `media::${accountId}::${message.ID.trim()}::${att.ID.trim()}`;
   }
 
   private resolveInlineAttachmentThumbDataUrl(
@@ -4530,44 +4884,90 @@ export class MJInboxThreadDetailController {
     att: InboxAttachmentModel,
   ): string | null {
     const thumbKey = this.buildAttachmentThumbKey(message, att);
-    const cached = this.resolvedThumbByKey.get(thumbKey);
+    this.syncAttachmentContentRevision(thumbKey, att);
+    const cached = this.mediaUrlCache.Get(thumbKey);
     if (cached) {
-      return cached;
+      return cached.Url;
+    }
+    if (this.evictedMediaKeys.has(thumbKey)) {
+      return null;
     }
     if (att.ContentBase64) {
-      const safeInline = BuildSafeInlineImageDataUrl(att.ContentBase64, att.ContentType);
-      if (safeInline) {
-        return safeInline;
+      const inferred = InferAttachmentMimeType(att.FileName, att.ContentType);
+      if (inferred === 'image/svg+xml') {
+        if (EstimateBase64ByteLength(att.ContentBase64) > DEFAULT_MAX_CLIENT_IMAGE_THUMBNAIL_BYTES) {
+          return null;
+        }
+        // Strictly render SVG inside <img src="data:image/svg+xml;base64,..."> only — NEVER inline SVG DOM.
+        return BuildSafeImageDataUrl(att.ContentBase64, 'image/svg+xml');
+      }
+      const verified = BuildVerifiedRasterThumbnailUrl(
+        att.ContentBase64,
+        inferred,
+        DEFAULT_MAX_CLIENT_IMAGE_THUMBNAIL_BYTES,
+      );
+      if (verified && this.mediaUrlCache.Set(thumbKey, verified)) {
+        return verified.Url;
       }
     }
     return null;
   }
 
-  private isAttachmentThumbnailEligible(att: InboxAttachmentModel): boolean {
+  private resolveInlineMediaUrl(
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+    kind: 'video' | 'audio',
+    normalizedContentType: string,
+    maxBytes: number,
+  ): string | null {
+    const mediaKey = this.buildAttachmentMediaKey(message, att);
+    if (this.decodeFailedMediaKeys.has(mediaKey)) {
+      return null;
+    }
+    const cached = this.mediaUrlCache.Get(mediaKey);
+    if (cached) {
+      return cached.Url;
+    }
+    if (this.evictedMediaKeys.has(mediaKey)) {
+      return null;
+    }
     if (att.ContentBase64) {
-      return false;
+      if (EstimateBase64ByteLength(att.ContentBase64) > maxBytes) {
+        return null;
+      }
+      const built = BuildVerifiedMediaPlaybackUrl(att.ContentBase64, kind, normalizedContentType, maxBytes);
+      if (built && this.mediaUrlCache.Set(mediaKey, built)) {
+        return built.Url;
+      }
     }
-    if (att.AttachmentKind === 'Reference' && Boolean(ValidateSafeHttpsUrl(att.ExternalUrl))) {
-      return true;
-    }
-    if (att.AttachmentKind === 'HostedImage') {
-      return true;
-    }
-    const ct = (att.ContentType ?? '').toLowerCase();
-    return (
-      ct === 'image/png' ||
-      ct === 'image/jpeg' ||
-      ct === 'image/jpg' ||
-      ct === 'image/webp' ||
-      ct === 'image/gif'
-    );
+    return null;
   }
 
-  private scheduleCoalescedThumbRender(expectedGeneration: number, threadID: string): void {
-    if (this.thumbRenderScheduled || this.isDestroyed) return;
+  private resolveThumbnailFetcher(
+    att: InboxAttachmentModel,
+  ): ((messageID: string, attachmentID: string) => Promise<InboxAttachmentContentResult>) | null {
+    if (this.options.OnGetAttachmentThumbnail) {
+      return this.options.OnGetAttachmentThumbnail;
+    }
+    if (!this.options.OnGetAttachmentContent) {
+      return null;
+    }
+    const inferred = InferAttachmentMimeType(att.FileName, att.ContentType);
+    const isRaster = IsSafeRasterImageMime(inferred) || att.AttachmentKind === 'HostedImage';
+    const withinLimit = !att.SizeBytes || att.SizeBytes <= DEFAULT_MAX_CLIENT_IMAGE_THUMBNAIL_BYTES;
+    return isRaster && withinLimit ? this.options.OnGetAttachmentContent : null;
+  }
+
+  /** Surgically patch only the attachment card(s) whose media/thumbnail state changed, preserving active sibling players. */
+  private scheduleAttachmentCardPatch(slotKey: string, expectedGeneration: number, threadID: string): void {
+    if (this.isDestroyed) return;
+    this.pendingCardPatchKeys.add(slotKey);
+    if (this.thumbRenderScheduled) return;
     this.thumbRenderScheduled = true;
     queueMicrotask(() => {
       this.thumbRenderScheduled = false;
+      const keysToPatch = Array.from(this.pendingCardPatchKeys);
+      this.pendingCardPatchKeys.clear();
       if (
         this.isDestroyed ||
         this.thumbFetchGeneration !== expectedGeneration ||
@@ -4575,7 +4975,24 @@ export class MJInboxThreadDetailController {
       ) {
         return;
       }
-      this.Render();
+      for (const key of keysToPatch) {
+        const slot = this.mountedAttachmentCards.get(key);
+        // Check containment inside controller's container rather than document isConnected so detached hosts still patch.
+        if (!slot || !this.container || !this.container.contains(slot.El)) continue;
+        slot.Disposer?.();
+        slot.Listeners.Clear();
+        const rebuilt = slot.Rebuild();
+        slot.El.replaceWith(rebuilt.El);
+        this.mountedAttachmentCards.set(key, {
+          El: rebuilt.El,
+          Listeners: rebuilt.Listeners,
+          Disposer: rebuilt.Disposer,
+          MediaUrl: rebuilt.MediaUrl,
+          ContentRevision: rebuilt.ContentRevision,
+          IsActivePreview: rebuilt.IsActivePreview,
+          Rebuild: slot.Rebuild,
+        });
+      }
     });
   }
 
@@ -4583,52 +5000,227 @@ export class MJInboxThreadDetailController {
     message: InboxMessageModel,
     att: InboxAttachmentModel,
   ): void {
-    const fetcher = this.options.OnGetAttachmentThumbnail;
+    const fetcher = this.resolveThumbnailFetcher(att);
     const threadID = this.options.Thread?.ID;
-    if (!fetcher || !threadID || !this.isAttachmentThumbnailEligible(att)) {
+    if (!fetcher || !threadID || !IsAttachmentThumbnailEligible(att)) {
       return;
     }
     const thumbKey = this.buildAttachmentThumbKey(message, att);
+    this.autoHydratedThumbKeys.add(thumbKey);
     if (
-      this.resolvedThumbByKey.has(thumbKey) ||
+      this.mediaUrlCache.Has(thumbKey) ||
       this.inFlightThumbKeys.has(thumbKey) ||
       this.failedThumbKeys.has(thumbKey)
     ) {
       return;
     }
     const generation = this.thumbFetchGeneration;
+    const expectedRevision = this.buildAttachmentContentRevision(att);
     this.inFlightThumbKeys.add(thumbKey);
-    void Promise.resolve()
-      .then(() => fetcher(message.ID, att.ID))
-      .then((res) => {
+    this.enqueueMediaHydration(thumbKey, generation, false, async () => {
+      if (this.isDestroyed || this.thumbFetchGeneration !== generation) {
         if (this.thumbFetchGeneration === generation) {
           this.inFlightThumbKeys.delete(thumbKey);
         }
-        if (this.isDestroyed || this.thumbFetchGeneration !== generation) return;
-        const safeUrl = res.Success
-          ? BuildSafeInlineImageDataUrl(res.Base64Content, res.ContentType ?? 'image/jpeg')
+        return;
+      }
+      try {
+        const res = await fetcher(message.ID, att.ID);
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightThumbKeys.delete(thumbKey);
+        }
+        if (
+          this.isDestroyed ||
+          this.thumbFetchGeneration !== generation ||
+          this.attachmentRevisionByKey.get(thumbKey) !== expectedRevision
+        ) {
+          return;
+        }
+        const verified = res.Success
+          ? BuildVerifiedRasterThumbnailUrl(
+              res.Base64Content,
+              res.ContentType ?? 'image/jpeg',
+              DEFAULT_MAX_CLIENT_IMAGE_THUMBNAIL_BYTES,
+            )
           : null;
-        if (safeUrl) {
-          this.resolvedThumbByKey.set(thumbKey, safeUrl);
+        if (verified && this.mediaUrlCache.Set(thumbKey, verified)) {
+          this.evictedMediaKeys.delete(thumbKey);
         } else {
           this.failedThumbKeys.add(thumbKey);
         }
-        this.scheduleCoalescedThumbRender(generation, threadID);
-      })
-      .catch(() => {
+        this.scheduleAttachmentCardPatch(thumbKey, generation, threadID);
+      } catch {
         if (this.thumbFetchGeneration === generation) {
           this.inFlightThumbKeys.delete(thumbKey);
         }
         if (!this.isDestroyed && this.thumbFetchGeneration === generation) {
           this.failedThumbKeys.add(thumbKey);
-          this.scheduleCoalescedThumbRender(generation, threadID);
+          this.scheduleAttachmentCardPatch(thumbKey, generation, threadID);
         }
-      })
-      .finally(() => {
+      } finally {
         if (this.thumbFetchGeneration === generation) {
           this.inFlightThumbKeys.delete(thumbKey);
         }
-      });
+      }
+    });
+  }
+
+  private ensureInlineMediaLoaded(
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+    kind: 'video' | 'audio',
+    normalizedContentType: string,
+    autoPlayAfterLoad: boolean,
+    isAutoHydration: boolean = false,
+  ): void {
+    const fetcher = this.options.OnGetAttachmentContent;
+    const threadID = this.options.Thread?.ID;
+    const maxBytes = kind === 'video' ? DEFAULT_MAX_INLINE_VIDEO_BYTES : DEFAULT_MAX_INLINE_AUDIO_BYTES;
+    if (!threadID || (att.SizeBytes > 0 && att.SizeBytes > maxBytes)) {
+      return;
+    }
+    const mediaKey = this.buildAttachmentMediaKey(message, att);
+    const generation = this.thumbFetchGeneration;
+    if (isAutoHydration) {
+      this.autoHydratedMediaKeys.add(mediaKey);
+    } else {
+      // Explicit user interaction clears eviction state so evicted cards reload cleanly.
+      this.evictedMediaKeys.delete(mediaKey);
+    }
+    const expectedRevision = this.buildAttachmentContentRevision(att);
+    if (autoPlayAfterLoad) {
+      // Release any previously active protected player before explicit admission so large videos can evict & load (R3-M1).
+      if (this.getPlaybackCoordinator().ActiveKey && this.getPlaybackCoordinator().ActiveKey !== mediaKey) {
+        this.getPlaybackCoordinator().PauseAll();
+      }
+      this.pendingAutoPlay = {
+        Key: mediaKey,
+        CoordinatorEpoch: this.getPlaybackCoordinator().GetEpoch(),
+      };
+    }
+
+    // Re-hydrate evicted embedded-Base64 media locally when user explicitly clicks Play without a server fetcher.
+    if (!isAutoHydration && !this.mediaUrlCache.Has(mediaKey) && att.ContentBase64 && !this.decodeFailedMediaKeys.has(mediaKey)) {
+      const rebuilt = this.resolveInlineMediaUrl(message, att, kind, normalizedContentType, maxBytes);
+      if (rebuilt) {
+        this.failedMediaErrors.delete(mediaKey);
+        this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+        return;
+      }
+      if (!fetcher) {
+        this.clearPendingAutoPlay(mediaKey);
+        this.failedMediaErrors.set(mediaKey, 'Media cannot fit in inline cache — open in Preview Pane.');
+        this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+        return;
+      }
+    }
+
+    if (!fetcher) {
+      return;
+    }
+
+    if (this.inFlightMediaKeys.has(mediaKey)) {
+      if (autoPlayAfterLoad) {
+        this.promoteMediaHydration(mediaKey, generation);
+      }
+      return;
+    }
+
+    if (this.mediaUrlCache.Has(mediaKey) && !this.failedMediaErrors.has(mediaKey)) {
+      // Cached already — patch card in case a detached mount or click missed the hydrated state.
+      this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+      return;
+    }
+
+    // Keep decodeFailedMediaKeys armed until the replacement fetch commits so loading patches never reconstruct corrupt embedded bytes (R3-M6).
+    if (!isAutoHydration) {
+      this.mediaUrlCache.Delete(mediaKey);
+    }
+    this.failedMediaErrors.delete(mediaKey);
+    this.inFlightMediaKeys.add(mediaKey);
+    this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+
+    this.enqueueMediaHydration(mediaKey, generation, autoPlayAfterLoad, async () => {
+      if (this.isDestroyed || this.thumbFetchGeneration !== generation) {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightMediaKeys.delete(mediaKey);
+        }
+        return;
+      }
+      try {
+        const res = await fetcher(message.ID, att.ID);
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightMediaKeys.delete(mediaKey);
+        }
+        if (
+          this.isDestroyed ||
+          this.thumbFetchGeneration !== generation ||
+          this.attachmentRevisionByKey.get(mediaKey) !== expectedRevision
+        ) {
+          return;
+        }
+
+        // Preserve working external link fallback when a cloud reference returns ExternalUrl without bytes.
+        if (res.Success && !res.Base64Content && res.ExternalUrl) {
+          const safeExternal = ValidateSafeHttpsUrl(res.ExternalUrl);
+          if (safeExternal) {
+            this.resolvedMediaExternalUrls.set(mediaKey, safeExternal);
+            this.decodeFailedMediaKeys.delete(mediaKey);
+            this.clearPendingAutoPlay(mediaKey);
+            this.failedMediaErrors.delete(mediaKey);
+            this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+            return;
+          }
+        }
+
+        // Preserve recognized original MIME metadata when provider returns generic octet-stream or empty MIME.
+        const returnedMime = (res.ContentType ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
+        const hasSpecificReturnedMime =
+          returnedMime.length > 0 &&
+          returnedMime !== 'application/octet-stream' &&
+          returnedMime !== 'binary/octet-stream';
+        const effectiveContentType = hasSpecificReturnedMime ? returnedMime : normalizedContentType;
+        const resolvedMime = ClassifyAttachmentForPreview(
+          res.Name?.trim() || att.FileName,
+          effectiveContentType,
+        ).NormalizedContentType;
+        const built = res.Success
+          ? BuildVerifiedMediaPlaybackUrl(res.Base64Content, kind, resolvedMime, maxBytes)
+          : null;
+        if (built && built.ByteLength <= maxBytes && this.mediaUrlCache.Set(mediaKey, built)) {
+          this.decodeFailedMediaKeys.delete(mediaKey);
+          this.evictedMediaKeys.delete(mediaKey);
+        } else {
+          if (built && !this.mediaUrlCache.Has(mediaKey) && built.IsObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(built.Url);
+          }
+          this.clearPendingAutoPlay(mediaKey);
+          const exceedsCeiling =
+            Boolean(res.Success && res.Base64Content) &&
+            EstimateBase64ByteLength(res.Base64Content) > maxBytes;
+          this.failedMediaErrors.set(
+            mediaKey,
+            exceedsCeiling
+              ? 'Media file exceeds inline playback limit — open in Preview Pane.'
+              : res.ErrorMessage || 'Media preview unavailable.',
+          );
+        }
+        this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+      } catch (err) {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightMediaKeys.delete(mediaKey);
+        }
+        if (!this.isDestroyed && this.thumbFetchGeneration === generation) {
+          this.clearPendingAutoPlay(mediaKey);
+          this.failedMediaErrors.set(mediaKey, err instanceof Error ? err.message : 'Media preview unavailable.');
+          this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+        }
+      } finally {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightMediaKeys.delete(mediaKey);
+        }
+      }
+    });
   }
 
   private buildAttachmentChip(
@@ -4641,13 +5233,8 @@ export class MJInboxThreadDetailController {
     const hasInteractivePreview = Boolean(
       this.options.OnPreviewAttachment || this.options.OnGetAttachmentContent,
     );
-    const isExternalLinkOnly =
-      Boolean(safeExternalUrl) &&
-      !att.ContentBase64 &&
-      att.AttachmentKind === 'Reference' &&
-      !hasInteractivePreview;
-
     const badge = ResolveAttachmentFileTypeBadge(att.FileName, att.ContentType);
+    const descriptor = ClassifyAttachmentForPreview(att.FileName, att.ContentType);
     const sourceLabel =
       (att.SourceLabel && att.SourceLabel.trim()) ||
       (safeExternalUrl ? InferAttachmentSourceLabel(safeExternalUrl) : undefined) ||
@@ -4655,67 +5242,312 @@ export class MJInboxThreadDetailController {
     const sizeText = att.SizeBytes > 0 ? FormatAttachmentSize(att.SizeBytes) : null;
     const metaText = [sourceLabel, sizeText, att.ScanStatus ?? null].filter(Boolean).join(' · ');
 
-    const thumbKey = this.buildAttachmentThumbKey(message, att);
-    const thumbDataUrl = this.resolveInlineAttachmentThumbDataUrl(message, att);
-    if (!thumbDataUrl) {
-      this.ensureAttachmentThumbnailLoaded(message, att);
-    }
-    const isThumbLoading = !thumbDataUrl && this.inFlightThumbKeys.has(thumbKey);
+    if (
+      (descriptor.Kind === 'video' || descriptor.Kind === 'audio') &&
+      Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent)
+    ) {
+      const mediaKey = this.buildAttachmentMediaKey(message, att);
+      const contentRev = this.syncAttachmentContentRevision(mediaKey, att);
+      const dlKey = `${message.ID.trim()}:${att.ID.trim()}`;
+      const isActivePreview =
+        Boolean(this.options.ActivePreviewAttachmentKey) &&
+        this.options.ActivePreviewAttachmentKey === dlKey;
 
-    if (isExternalLinkOnly && safeExternalUrl) {
-      return this.buildExternalReferenceAttachmentCard(
+      const rebuild = (): {
+        El: HTMLElement;
+        Listeners: InboxDomListenerBag;
+        Disposer: (() => void) | null;
+        MediaUrl: string | null;
+        ContentRevision: string;
+        IsActivePreview: boolean;
+      } =>
+        this.buildInlineMediaAttachmentCard(
+          doc,
+          message,
+          att,
+          descriptor.Kind as 'video' | 'audio',
+          descriptor.NormalizedContentType,
+          badge,
+          sourceLabel,
+          metaText,
+          testId,
+        );
+
+      const preserved = this.preservedMediaSlotsForRender?.get(mediaKey);
+      const cachedUrl = this.mediaUrlCache.Get(mediaKey)?.Url ?? null;
+      if (
+        preserved &&
+        preserved.MediaUrl !== null &&
+        preserved.MediaUrl === cachedUrl &&
+        preserved.ContentRevision === contentRev &&
+        preserved.IsActivePreview === isActivePreview &&
+        !this.failedMediaErrors.has(mediaKey) &&
+        !this.decodeFailedMediaKeys.has(mediaKey)
+      ) {
+        this.preservedMediaSlotsForRender?.delete(mediaKey);
+        this.mountedAttachmentCards.set(mediaKey, {
+          El: preserved.El,
+          Listeners: preserved.Listeners,
+          Disposer: preserved.Disposer,
+          MediaUrl: preserved.MediaUrl,
+          ContentRevision: preserved.ContentRevision,
+          IsActivePreview: preserved.IsActivePreview,
+          Rebuild: rebuild,
+        });
+        return preserved.El;
+      }
+
+      const built = rebuild();
+      this.mountedAttachmentCards.set(mediaKey, {
+        El: built.El,
+        Listeners: built.Listeners,
+        Disposer: built.Disposer,
+        MediaUrl: built.MediaUrl,
+        ContentRevision: built.ContentRevision,
+        IsActivePreview: built.IsActivePreview,
+        Rebuild: rebuild,
+      });
+      return built.El;
+    }
+
+    const thumbKey = this.buildAttachmentThumbKey(message, att);
+    const rebuildDocCard = (): {
+      El: HTMLElement;
+      Listeners: InboxDomListenerBag;
+      Disposer: (() => void) | null;
+      MediaUrl: string | null;
+      ContentRevision: string;
+      IsActivePreview: boolean;
+    } => {
+      const cardListeners = new InboxDomListenerBag();
+      const contentRev = this.syncAttachmentContentRevision(thumbKey, att);
+      const isExternalLinkOnly =
+        Boolean(safeExternalUrl) &&
+        !att.ContentBase64 &&
+        att.AttachmentKind === 'Reference' &&
+        !hasInteractivePreview;
+
+      const thumbDataUrl = this.resolveInlineAttachmentThumbDataUrl(message, att);
+      const isThumbLoading = !thumbDataUrl && this.inFlightThumbKeys.has(thumbKey);
+      const needsLazyThumb =
+        !thumbDataUrl &&
+        !isThumbLoading &&
+        !this.autoHydratedThumbKeys.has(thumbKey) &&
+        !this.failedThumbKeys.has(thumbKey) &&
+        IsAttachmentThumbnailEligible(att) &&
+        Boolean(this.resolveThumbnailFetcher(att));
+
+      if (isExternalLinkOnly && safeExternalUrl) {
+        const linkCard = this.buildExternalReferenceAttachmentCard(
+          doc,
+          att,
+          safeExternalUrl,
+          badge,
+          sourceLabel,
+          metaText,
+          thumbDataUrl,
+          isThumbLoading || needsLazyThumb,
+          testId,
+        );
+        if (needsLazyThumb) {
+          this.observeElementForLazyHydration(linkCard, () => this.ensureAttachmentThumbnailLoaded(message, att));
+        }
+        return {
+          El: linkCard,
+          Listeners: cardListeners,
+          Disposer: null,
+          MediaUrl: null,
+          ContentRevision: contentRev,
+          IsActivePreview: false,
+        };
+      }
+
+      const dlKey = `${message.ID.trim()}:${att.ID.trim()}`;
+      const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
+      const isActivePreview =
+        Boolean(this.options.ActivePreviewAttachmentKey) &&
+        this.options.ActivePreviewAttachmentKey === dlKey;
+      const canPreview = Boolean(att.ContentBase64 || hasInteractivePreview || safeExternalUrl);
+
+      const card = CreateBtn(
         doc,
+        'mj-inbox-attachment-chip mj-inbox-attachment-card mj-inbox-att-doc-card',
+        '',
+        testId,
+      );
+      card.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
+      card.dataset['active'] = String(isActivePreview);
+      card.disabled = !canPreview || isDownloading;
+      const detailHint = metaText ? ` (${metaText})` : '';
+      card.title = canPreview
+        ? `Preview ${att.FileName}${detailHint} side by side`
+        : `${att.FileName}${detailHint}`;
+
+      this.populateAttachmentCardContent(
+        doc,
+        card,
         att,
-        safeExternalUrl,
         badge,
         sourceLabel,
         metaText,
         thumbDataUrl,
-        isThumbLoading,
-        testId,
+        isThumbLoading || needsLazyThumb,
+        isDownloading,
+        false,
       );
-    }
 
-    const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
-    const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
+      if (needsLazyThumb) {
+        this.observeElementForLazyHydration(card, () => this.ensureAttachmentThumbnailLoaded(message, att));
+      }
+      if (canPreview) {
+        cardListeners.Add(card, 'click', () => {
+          this.handleOpenAttachment(doc, message, att);
+        });
+      }
+      return {
+        El: card,
+        Listeners: cardListeners,
+        Disposer: null,
+        MediaUrl: null,
+        ContentRevision: contentRev,
+        IsActivePreview: isActivePreview,
+      };
+    };
+
+    const builtDoc = rebuildDocCard();
+    this.mountedAttachmentCards.set(thumbKey, {
+      El: builtDoc.El,
+      Listeners: builtDoc.Listeners,
+      Disposer: null,
+      MediaUrl: null,
+      ContentRevision: builtDoc.ContentRevision,
+      IsActivePreview: builtDoc.IsActivePreview,
+      Rebuild: rebuildDocCard,
+    });
+    return builtDoc.El;
+  }
+
+  private buildInlineMediaAttachmentCard(
+    doc: Document,
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+    kind: 'video' | 'audio',
+    normalizedContentType: string,
+    badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    sourceLabel: string | null,
+    metaText: string,
+    testId: string,
+  ): {
+    El: HTMLElement;
+    Listeners: InboxDomListenerBag;
+    Disposer: (() => void) | null;
+    MediaUrl: string | null;
+    ContentRevision: string;
+    IsActivePreview: boolean;
+  } {
+    const mediaKey = this.buildAttachmentMediaKey(message, att);
+    const contentRev = this.syncAttachmentContentRevision(mediaKey, att);
+    const maxBytes = kind === 'video' ? DEFAULT_MAX_INLINE_VIDEO_BYTES : DEFAULT_MAX_INLINE_AUDIO_BYTES;
+    const estimatedInlineBytes = att.ContentBase64 ? EstimateBase64ByteLength(att.ContentBase64) : 0;
+    const tooLargeForInline =
+      (att.SizeBytes > 0 && att.SizeBytes > maxBytes) || estimatedInlineBytes > maxBytes;
+    const mediaUrl = tooLargeForInline
+      ? null
+      : this.resolveInlineMediaUrl(message, att, kind, normalizedContentType, maxBytes);
+    // Prefer newly validated provider ExternalUrl over the original attachment metadata URL (R2-L2).
+    const resolvedExternalUrl =
+      this.resolvedMediaExternalUrls.get(mediaKey) ?? ValidateSafeHttpsUrl(att.ExternalUrl) ?? null;
+    const dlKey = `${message.ID.trim()}:${att.ID.trim()}`;
     const isActivePreview =
       Boolean(this.options.ActivePreviewAttachmentKey) &&
       this.options.ActivePreviewAttachmentKey === dlKey;
-    const canPreview = Boolean(att.ContentBase64 || hasInteractivePreview || safeExternalUrl);
 
-    const card = CreateBtn(
-      doc,
-      'mj-inbox-attachment-chip mj-inbox-attachment-card mj-inbox-att-doc-card',
-      '',
-      testId,
-    );
-    card.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
-    card.dataset['active'] = String(isActivePreview);
-    card.disabled = !canPreview || isDownloading;
-    const detailHint = metaText ? ` (${metaText})` : '';
-    card.title = canPreview
-      ? `Preview ${att.FileName}${detailHint} side by side`
-      : `${att.FileName}${detailHint}`;
+    const cardListeners = new InboxDomListenerBag();
+    let cardDisposer: (() => void) | null = null;
+    const threadID = this.options.Thread?.ID ?? '';
+    const generation = this.thumbFetchGeneration;
 
-    this.populateAttachmentCardContent(
-      doc,
-      card,
-      att,
-      badge,
-      sourceLabel,
-      metaText,
-      thumbDataUrl,
-      isThumbLoading,
-      isDownloading,
-      false,
-    );
-
-    if (canPreview) {
-      this.listeners.Add(card, 'click', () => {
+    const tileCtx = {
+      Document: doc,
+      Listeners: cardListeners,
+      Attachment: att,
+      Badge: badge,
+      SourceLabel: sourceLabel,
+      MetaText: metaText,
+      TestId: testId,
+      MediaKey: mediaKey,
+      MediaUrl: mediaUrl,
+      ExternalUrl: resolvedExternalUrl,
+      CanRetry: Boolean(this.options.OnGetAttachmentContent),
+      IsLoading: !mediaUrl && this.inFlightMediaKeys.has(mediaKey),
+      ErrorMessage: this.failedMediaErrors.get(mediaKey) ?? null,
+      TooLargeForInline: tooLargeForInline,
+      IsActivePreview: isActivePreview,
+      AutoPlayPending: this.isAutoPlayPendingForKey(mediaKey),
+      PlaybackCoordinator: this.getPlaybackCoordinator(),
+      RegisterDisposer: (disposer: () => void) => {
+        cardDisposer = disposer;
+      },
+      OnRequestMediaLoad: (autoPlayAfterLoad: boolean) => {
+        this.ensureInlineMediaLoaded(message, att, kind, normalizedContentType, autoPlayAfterLoad, false);
+      },
+      OnExpandPreview: () => {
         this.handleOpenAttachment(doc, message, att);
+      },
+      OnClearAutoPlayPending: () => {
+        this.clearPendingAutoPlay(mediaKey);
+      },
+      OnPlaybackStarted: () => {
+        if (this.pendingAutoPlay && this.pendingAutoPlay.Key !== mediaKey) {
+          this.clearPendingAutoPlay();
+        }
+      },
+      OnPlaybackDecodeError: (errorMsg: string) => {
+        this.clearPendingAutoPlay(mediaKey);
+        this.decodeFailedMediaKeys.add(mediaKey);
+        this.mediaUrlCache.Delete(mediaKey);
+        this.failedMediaErrors.set(mediaKey, errorMsg);
+        if (threadID) {
+          this.scheduleAttachmentCardPatch(mediaKey, generation, threadID);
+        }
+      },
+    };
+
+    const card =
+      kind === 'video'
+        ? BuildInlineVideoAttachmentTile(tileCtx)
+        : BuildInlineAudioAttachmentTile(tileCtx);
+
+    const isReferenceLinkOnlyMedia =
+      att.AttachmentKind === 'Reference' && Boolean(resolvedExternalUrl) && !att.ContentBase64;
+    const withinAutoHydrateSize =
+      kind === 'audio'
+        ? att.SizeBytes > 0 && att.SizeBytes <= DEFAULT_MAX_INLINE_AUDIO_BYTES
+        : att.SizeBytes > 0 && att.SizeBytes <= DEFAULT_AUTO_HYDRATE_VIDEO_BYTES;
+    const shouldAutoHydrate =
+      !mediaUrl &&
+      !tooLargeForInline &&
+      !isReferenceLinkOnlyMedia &&
+      !this.inFlightMediaKeys.has(mediaKey) &&
+      !this.autoHydratedMediaKeys.has(mediaKey) &&
+      !this.evictedMediaKeys.has(mediaKey) &&
+      !this.decodeFailedMediaKeys.has(mediaKey) &&
+      !this.failedMediaErrors.has(mediaKey) &&
+      Boolean(this.options.OnGetAttachmentContent) &&
+      withinAutoHydrateSize;
+    if (shouldAutoHydrate) {
+      this.observeElementForLazyHydration(card, () => {
+        this.ensureInlineMediaLoaded(message, att, kind, normalizedContentType, false, true);
       });
     }
-    return card;
+    return {
+      El: card,
+      Listeners: cardListeners,
+      Disposer: cardDisposer,
+      MediaUrl: mediaUrl,
+      ContentRevision: contentRev,
+      IsActivePreview: isActivePreview,
+    };
   }
 
   private buildExternalReferenceAttachmentCard(
@@ -4769,6 +5601,9 @@ export class MJInboxThreadDetailController {
       const img = doc.createElement('img');
       img.className = 'mj-inbox-att-card-thumb';
       img.dataset['testid'] = `inbox-attachment-thumb-${att.ID}`;
+      if (badge.Tone === 'img') {
+        img.dataset['mediaFit'] = 'photo';
+      }
       img.src = thumbDataUrl;
       img.alt = '';
       img.decoding = 'async';
@@ -4866,6 +5701,8 @@ export class MJInboxThreadDetailController {
     message: InboxMessageModel,
     att: InboxAttachmentModel,
   ): void {
+    this.clearPendingAutoPlay();
+    this.getPlaybackCoordinator().PauseAll();
     if (this.options.OnPreviewAttachment) {
       this.options.OnPreviewAttachment(message, att);
       return;
@@ -4873,7 +5710,10 @@ export class MJInboxThreadDetailController {
     if (!this.standaloneAttachmentModal && this.container) {
       this.standaloneAttachmentModalHost = CreateEl(doc, 'div');
       this.container.appendChild(this.standaloneAttachmentModalHost);
-      this.standaloneAttachmentModal = new MJInboxAttachmentPreviewModalController({ IsOpen: false });
+      this.standaloneAttachmentModal = new MJInboxAttachmentPreviewModalController({
+        IsOpen: false,
+        PlaybackCoordinator: this.getPlaybackCoordinator(),
+      });
       this.standaloneAttachmentModal.Mount(this.standaloneAttachmentModalHost);
     }
     this.standaloneAttachmentModal?.OpenAttachment(
