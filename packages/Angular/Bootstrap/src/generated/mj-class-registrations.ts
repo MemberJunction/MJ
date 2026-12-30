@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (681 classes)
+// @memberjunction/core-entities (682 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -629,6 +629,7 @@ import {
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -1888,14 +1889,15 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
-    MJRubricEvaluationScoreEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJRubricEvaluationScoreEntity,
     MJRubricScaleEntity,
     MJRubricScaleLevelEntity,
     MJRubricVersionEntity,
@@ -2095,11 +2097,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     JsonArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
     MarkdownArtifactViewerComponent,
-    MediaStudioViewerComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MediaStudioViewerComponent,
     PdfArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
@@ -2299,11 +2301,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AutotaggingPipelineResourceComponent,
     BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
-    ChiefOfStaffApprovalsComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ChiefOfStaffApprovalsComponent,
     ChiefOfStaffFollowedSurfacesComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffOverviewComponent,
@@ -2468,7 +2470,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1148;
+export const CLASS_REGISTRATIONS_COUNT = 1149;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -344,7 +344,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (681 classes)
+// @memberjunction/core-entities (682 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -876,6 +876,7 @@ import {
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -1923,7 +1924,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (173 classes)
+// @memberjunction/core-entities-server (174 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2056,6 +2057,7 @@ import {
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
+    MJRubricCriterionExampleEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
@@ -3436,6 +3438,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -3564,11 +3567,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
-    MJWorkQueueMessageEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
@@ -3768,11 +3771,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ExcelAddinGetCatalogServerOperation,
     ExcelAddinGetEntityViewsServerOperation,
     ExcelAddinGetStatusServerOperation,
-    ExcelAddinResolveSourceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ExcelAddinResolveSourceServerOperation,
     ExcelAddinServerExtension,
     ExternalDataSourceReadRouterImpl,
     DatabricksExternalDataSourceDriver,
@@ -3972,11 +3975,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentRunSetupHelper,
     AgentSkillsHelper,
     AgentStepExecutionHelper,
-    AgentSubAgentHelper,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
     CardsChannelServer,
@@ -4176,11 +4179,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TestingDetectEvalRegressionAction,
     TestingFinalizeEvalTriageCycleAction,
     TestingRunSampledAgentRubricEvalsAction,
-    TestingRunSampledEvalTriageWorkflowAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    TestingRunSampledEvalTriageWorkflowAction,
     TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
@@ -4316,6 +4319,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
+    MJRubricCriterionExampleEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
@@ -4379,12 +4383,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TestingApplyProposalServerOperation,
     TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
-    TestingPreviewPromotionServerOperation,
-    ComputerUseAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TestingPreviewPromotionServerOperation,
+    ComputerUseAction,
     ComputerUseTestDriver,
     DecisionFeaturePipelineDriver,
     FeaturePipelineGoldenSetDriver,
@@ -4583,12 +4587,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetRecordsAction,
     GetRoutineRunResultsAction,
     GetSignatureStatusAction,
-    GetSkillDetailsAction,
-    GetStockPriceAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetSkillDetailsAction,
+    GetStockPriceAction,
     GetUploadUrlAction,
     GetViewTypeSchemaAction,
     GetWeatherAction,
@@ -4787,12 +4791,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxEvaluateDeterministicRulesAction,
     InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
-    InboxExplainThreadTriageServerOperation,
-    InboxFastDecisionTriageAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxExplainThreadTriageServerOperation,
+    InboxFastDecisionTriageAction,
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
@@ -4963,7 +4967,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2149;
+export const CLASS_REGISTRATIONS_COUNT = 2151;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
