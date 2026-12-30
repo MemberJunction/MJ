@@ -180,6 +180,12 @@ export class MJInboxSchedulingPanelComponent
     return Boolean(this.teamModel && this.teamModel.Accounts.length > 0);
   }
 
+  public get IsLiveBadgeActive(): boolean {
+    return this._activeSubView === 'booking'
+      ? this.BookingLinks.length > 0
+      : this.HasLiveAvailabilityAccounts;
+  }
+
   public get ShowLiveTeamScheduler(): boolean {
     return !this.IsLoadingAvailability && !this.AvailabilityError && this.HasLiveAvailabilityAccounts;
   }

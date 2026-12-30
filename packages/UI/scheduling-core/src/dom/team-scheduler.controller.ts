@@ -94,7 +94,10 @@ export class TeamSchedulerController {
     const panel = el('aside', 'mj-sched-panel');
     const head = el('div', 'mj-sched-panel-head');
     head.appendChild(el('div', 'mj-sched-panel-title', 'Connected Calendars'));
-    head.appendChild(el('span', 'mj-sched-pill mj-sched-pill--brand', `${this.model.Accounts.length} Accounts`));
+    const acctCount = this.model.Accounts.length;
+    head.appendChild(
+      el('span', 'mj-sched-pill mj-sched-pill--brand', `${acctCount} ${acctCount === 1 ? 'Account' : 'Accounts'}`),
+    );
     panel.appendChild(head);
 
     const body = el('div', 'mj-sched-panel-body');
@@ -484,10 +487,11 @@ export class TeamSchedulerController {
     const dispatchPanel = el('div', 'mj-sched-panel');
     const dHead = el('div', 'mj-sched-panel-head');
     dHead.appendChild(el('div', 'mj-sched-panel-title', 'Safe Two-Phase Schedule Dispatch'));
-    const slotLabel =
-      selected && !hasExpired
+    const slotLabel = hasExpired
+      ? 'Paused (Unverified Source)'
+      : selected
         ? `${FormatViewerTime(selected.StartIso, this.model.TimeZone)} ${GetViewerTimeZoneAbbr(selected.StartIso, this.model.TimeZone)}`
-        : 'Paused (Unverified Source)';
+        : 'No Slot Selected';
     dHead.appendChild(el('span', 'mj-sched-pill mj-sched-pill--brand', slotLabel));
     dispatchPanel.appendChild(dHead);
 

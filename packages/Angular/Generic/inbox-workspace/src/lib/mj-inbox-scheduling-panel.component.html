@@ -28,7 +28,7 @@
   <div class="mj-sched-panel-meta">
     <span
       class="mj-sched-live-badge"
-      [class.mj-sched-live-badge--live]="HasLiveAvailabilityAccounts || BookingLinks.length > 0"
+      [class.mj-sched-live-badge--live]="IsLiveBadgeActive"
       data-testid="sched-data-source-badge"
     >
       <i class="fa-solid fa-signal" aria-hidden="true"></i>
