@@ -26,15 +26,22 @@ export class MJScheduledJobEntityServer extends MJScheduledJobEntity {
     }
 
     private recomputeNextRunAtIfScheduleChanged(): void {
-        const scheduleChanged = !this.IsSaved ||
-            this.GetFieldByName('CronExpression')?.Dirty === true ||
-            this.GetFieldByName('Timezone')?.Dirty === true ||
-            this.GetFieldByName('Status')?.Dirty === true;
-        if (!scheduleChanged || this.Status !== 'Active' || !this.CronExpression) return;
-        const nextRun = CronExpressionHelper.GetNextRunTime(this.CronExpression, this.Timezone || 'UTC');
-        if (nextRun) {
-            this.NextRunAt = nextRun;
+        if (!this.IsSaved || !this.scheduleChanged() || this.nextRunAtSetByCaller()) {
+            return;
         }
+        try {
+            this.NextRunAt = CronExpressionHelper.GetNextRunTime(this.CronExpression, this.Timezone || 'UTC', new Date());
+        } catch {
+            // Invalid cron or time zone: keep the stored NextRunAt rather than guess.
+        }
+    }
+
+    private scheduleChanged(): boolean {
+        return ['CronExpression', 'Timezone'].some(fieldName => this.GetFieldByName(fieldName)?.Dirty === true);
+    }
+
+    private nextRunAtSetByCaller(): boolean {
+        return this.NextRunAt != null && this.GetFieldByName('NextRunAt')?.Dirty === true;
     }
 
     private async validateOwnership(): Promise<boolean> {
