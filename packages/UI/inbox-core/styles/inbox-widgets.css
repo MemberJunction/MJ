@@ -22,6 +22,10 @@
     position: relative;
   }
 
+  .mj-inbox-root[data-scheduling-active='true'] {
+    height: auto;
+  }
+
   .mj-inbox-root *,
   .mj-inbox-root *::before,
   .mj-inbox-root *::after {
@@ -115,6 +119,11 @@
     color: var(--mj-inbox-text-muted);
     font-size: 12.5px;
     transition: border-color var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-search-trigger[hidden],
+  .mj-inbox-nav-restore[hidden] {
+    display: none;
   }
 
   .mj-inbox-search-trigger:hover {

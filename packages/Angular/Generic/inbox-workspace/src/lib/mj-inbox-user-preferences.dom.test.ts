@@ -551,10 +551,10 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
     const loadedSpy = vi.spyOn(engine, 'Loaded', 'get').mockImplementation(() => loaded);
     const configSpy = vi.spyOn(engine, 'Config').mockImplementation(
       () =>
-        new Promise<boolean>((resolve) => {
+        new Promise<void>((resolve) => {
           resolveConfig = () => {
             loaded = true;
-            resolve(true);
+            resolve();
           };
         }),
     );
@@ -588,6 +588,186 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
         expect(saved.Calendar.SchedulingOpen).toBe(true);
       } finally {
         fixture.destroy();
+      }
+    } finally {
+      loadedSpy.mockRestore();
+      configSpy.mockRestore();
+      getSpy.mockRestore();
+      debouncedSpy.mockRestore();
+    }
+  });
+
+  it('keeps Calendar active when clicked during pending cold Config() even if persisted SchedulingOpen=true, and preserves saved starred view when clicking Scheduling cold (Astra H3)', async () => {
+    const provider = createReloadTestProvider();
+    const engine = UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine;
+    const existing = ParseInboxUserSettings(null);
+    existing.Calendar.SchedulingOpen = true;
+    existing.Stream.ActiveView = 'starred';
+
+    let resolveConfig!: () => void;
+    let loaded = false;
+    const persisted = new Map<string, string>([
+      [INBOX_USER_SETTINGS_KEY, SerializeInboxUserSettings(existing)],
+    ]);
+
+    const loadedSpy = vi.spyOn(engine, 'Loaded', 'get').mockImplementation(() => loaded);
+    const configSpy = vi.spyOn(engine, 'Config').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConfig = () => {
+            loaded = true;
+            resolve();
+          };
+        }),
+    );
+    const getSpy = vi.spyOn(engine, 'GetSetting').mockImplementation((key) =>
+      loaded ? persisted.get(key) : undefined,
+    );
+    const debouncedSpy = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation((key, value) => {
+      persisted.set(key, value);
+    });
+
+    try {
+      // Case A: Click Calendar while Config() is pending (saved SchedulingOpen=true must NOT reopen Scheduling!)
+      const fixtureA = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      fixtureA.componentInstance.Provider = provider;
+      fixtureA.componentInstance.ExplicitQueryParams = { View: false, Channel: false, Thread: false, Scheduling: false };
+      try {
+        fixtureA.detectChanges();
+        (fixtureA.nativeElement as HTMLElement)
+          .querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!
+          .click();
+        fixtureA.detectChanges();
+
+        resolveConfig();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        fixtureA.detectChanges();
+
+        expect(fixtureA.componentInstance.SchedulingOpen).toBe(false);
+        expect(fixtureA.componentInstance.LayoutPrefs.ActiveView).toBe('calendar');
+      } finally {
+        fixtureA.destroy();
+      }
+
+      // Case B: Click Scheduling while Config() is pending (saved ActiveView='starred' must survive exit!)
+      loaded = false;
+      existing.Calendar.SchedulingOpen = false;
+      existing.Stream.ActiveView = 'starred';
+      persisted.set(INBOX_USER_SETTINGS_KEY, SerializeInboxUserSettings(existing));
+
+      const fixtureB = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      fixtureB.componentInstance.Provider = provider;
+      fixtureB.componentInstance.ExplicitQueryParams = { View: false, Channel: false, Thread: false, Scheduling: false };
+      try {
+        fixtureB.detectChanges();
+        (fixtureB.nativeElement as HTMLElement)
+          .querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!
+          .click();
+        // Simulate Explorer URL echo setting ExplicitQueryParams.View & Scheduling during cold boot (Astra H3)
+        fixtureB.componentInstance.ExplicitQueryParams = {
+          View: true,
+          Channel: false,
+          Thread: false,
+          Scheduling: true,
+        };
+        fixtureB.detectChanges();
+
+        resolveConfig();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        fixtureB.detectChanges();
+
+        expect(fixtureB.componentInstance.SchedulingOpen).toBe(true);
+        (fixtureB.nativeElement as HTMLElement)
+          .querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!
+          .click();
+        fixtureB.detectChanges();
+
+        expect(fixtureB.componentInstance.SchedulingOpen).toBe(false);
+        expect(fixtureB.componentInstance.LayoutPrefs.ActiveView).toBe('starred');
+      } finally {
+        fixtureB.destroy();
+      }
+
+      // Case C (Astra R3-H1 & R3-H2): Explicit ?view=snoozed deep link + cold Scheduling click preserves
+      // snoozed & hydrated channel on exit, and SchedulingModeChanged emits TargetChannelID so Explorer
+      // URL echo never wipes the hydrated channel!
+      loaded = false;
+      existing.Calendar.SchedulingOpen = false;
+      existing.Stream.ActiveView = 'starred';
+      existing.Stream.ChannelTypeID = '11111111-1111-1111-1111-111111111111';
+      persisted.set(INBOX_USER_SETTINGS_KEY, SerializeInboxUserSettings(existing));
+
+      const fixtureC = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      fixtureC.componentInstance.Provider = provider;
+      fixtureC.componentInstance.InitialView = 'snoozed';
+      fixtureC.componentInstance.ExplicitQueryParams = { View: true, Channel: false, Thread: false, Scheduling: false };
+      try {
+        fixtureC.detectChanges();
+        fixtureC.componentInstance.SetSchedulingOpen(true);
+        resolveConfig();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        fixtureC.detectChanges();
+
+        expect(fixtureC.componentInstance.InitialChannelID).toBe('11111111-1111-1111-1111-111111111111');
+        let emittedChannel: string | null | undefined;
+        const sub = fixtureC.componentInstance.SchedulingModeChanged.subscribe((ev) => {
+          if (!ev.Open) {
+            emittedChannel = ev.TargetChannelID;
+            fixtureC.componentInstance.ApplyNavigationState({
+              View: ev.TargetView,
+              ChannelTypeID: ev.TargetChannelID ?? null,
+            });
+          }
+        });
+        try {
+          (fixtureC.nativeElement as HTMLElement)
+            .querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!
+            .click();
+          fixtureC.detectChanges();
+        } finally {
+          sub.unsubscribe();
+        }
+        expect(fixtureC.componentInstance.InitialView).toBe('snoozed');
+        expect(emittedChannel).toBe('11111111-1111-1111-1111-111111111111');
+        expect(fixtureC.componentInstance.InitialChannelID).toBe('11111111-1111-1111-1111-111111111111');
+      } finally {
+        fixtureC.destroy();
+      }
+
+      // Case D (Astra R5-M4): With saved Calendar preference, clicking Scheduling -> Inbox before Config() resolves
+      // must buffer ActiveView='inbox' so LayoutPrefs & persisted settings stay 'inbox' after hydration
+      loaded = false;
+      existing.Calendar.SchedulingOpen = false;
+      existing.Stream.ActiveView = 'calendar';
+      existing.Stream.ChannelTypeID = null;
+      persisted.set(INBOX_USER_SETTINGS_KEY, SerializeInboxUserSettings(existing));
+
+      const fixtureD = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      fixtureD.componentInstance.Provider = provider;
+      fixtureD.componentInstance.ExplicitQueryParams = { View: false, Channel: false, Thread: false, Scheduling: false };
+      try {
+        fixtureD.detectChanges();
+        (fixtureD.nativeElement as HTMLElement)
+          .querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!
+          .click();
+        fixtureD.detectChanges();
+        (fixtureD.nativeElement as HTMLElement)
+          .querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!
+          .click();
+        fixtureD.detectChanges();
+
+        resolveConfig();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        fixtureD.detectChanges();
+
+        expect(fixtureD.componentInstance.SchedulingOpen).toBe(false);
+        expect(fixtureD.componentInstance.LayoutPrefs.ActiveView).toBe('inbox');
+      } finally {
+        fixtureD.destroy();
       }
     } finally {
       loadedSpy.mockRestore();
