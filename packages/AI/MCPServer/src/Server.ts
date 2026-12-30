@@ -17,7 +17,7 @@ import { IsClientSafeRefusal, ResolvePublicOperationError, StripExecutedSQL, Unw
 import { RunViewForClient } from "./tools/viewQueryFailure.js";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient } from "@memberjunction/sqlserver-dataprovider";
-import { UserCache } from "@memberjunction/generic-database-provider";
+import { RunWithReadLimitsBudget, UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -2219,13 +2219,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
                 filter += ` AND Status = '${props.status}'`;
             }
 
-            const result = await RunViewForClient(rv.RunView({
+            const result = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView({
                 EntityName: 'MJ: AI Agent Runs',
                 ExtraFilter: filter,
                 OrderBy: 'StartedAt DESC',
                 MaxRows: props.limit as number,
                 Fields: ['ID', 'AgentID', 'Agent', 'Status', 'StartedAt', 'CompletedAt', 'TotalTokensUsed', 'TotalCost', 'ErrorMessage']
-            }, sessionUser), 'MJ: AI Agent Runs');
+            }, sessionUser), 'MJ: AI Agent Runs'));
 
             if (!result.Success) {
                 return JSON.stringify({ error: failedOperation(result, 'View') });
@@ -2256,13 +2256,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
 
             // Load all steps for this run
             const rv = new RunView();
-            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 Fields: ['ID', 'StepNumber', 'StepName', 'StepType', 'Status', 'StartedAt', 'CompletedAt', 'ErrorMessage'],
                 ResultType: 'entity_object'
-            }, sessionUser), 'MJ: AI Agent Run Steps');
+            }, sessionUser), 'MJ: AI Agent Run Steps'));
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
@@ -2321,12 +2321,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser), 'MJ: AI Agent Run Steps');
+            }, sessionUser), 'MJ: AI Agent Run Steps'));
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
@@ -2382,12 +2382,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser), 'MJ: AI Agent Run Steps');
+            }, sessionUser), 'MJ: AI Agent Run Steps'));
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
@@ -2517,13 +2517,13 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
 
                 try {
                     const rq = new RunQuery();
-                    const result = await rq.RunQuery({
+                    const result = await RunWithReadLimitsBudget(() => rq.RunQuery({
                         QueryID: props.queryId as string | undefined,
                         QueryName: props.queryName as string | undefined,
                         CategoryPath: props.categoryPath as string | undefined,
                         Parameters: props.parameters as Record<string, unknown> | undefined,
                         MaxRows: props.maxRows as number | undefined
-                    }, sessionUser);
+                    }, sessionUser));
 
                     if (!result.Success) {
                         return JSON.stringify({
@@ -2821,11 +2821,11 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
             async execute(_props, activeSessionContext) {
                 const sessionUser = (activeSessionContext ?? sessionContext).user;
                 const rv = new RunView();
-                const result = await RunViewForClient(rv.RunView({
+                const result = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView({
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name',
                     Fields: ['ID', 'Name', 'Description', 'Status', 'SupportsSending']
-                }, sessionUser), 'MJ: Communication Providers');
+                }, sessionUser), 'MJ: Communication Providers'));
 
                 if (!result.Success) {
                     return JSON.stringify({ error: failedOperation(result, 'View') });

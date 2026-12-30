@@ -6,7 +6,6 @@ import {
   LogStatus,
   Metadata,
   RunView,
-  ServerOperationScopeManager,
   UserInfo,
 } from '@memberjunction/core';
 import { MJListDetailEntity, MJListEntity, MJUserRoutineEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
@@ -42,19 +41,6 @@ import type {
 /** Target argument shared by `ComputeDelta` / `ComputeSetOp`.
  *  Server-internal — not exposed on the public type surface because no
  *  consumer outside this package needs to compose it. */
-function runWithUnboundedRead<T>(fn: () => Promise<T>): Promise<T> {
-  let runner: (<R>(work: () => R) => R) | undefined;
-  try {
-    const mgr = ServerOperationScopeManager?.Instance;
-    if (mgr && typeof mgr.RunWithUnboundedRead === 'function') {
-      runner = (work) => mgr.RunWithUnboundedRead(work);
-    }
-  } catch {
-    // Partial unit-test mocks of @memberjunction/core may omit ServerOperationScopeManager.
-  }
-  return runner ? runner(fn) : fn();
-}
-
 export type DeltaTarget = ListSource | 'new';
 
 /** Where a list being created comes from, so it can refresh. */
@@ -824,15 +810,13 @@ export class ListOperations {
     // we ignore them at this layer rather than silently routing them somewhere
     // misleading. If/when MJ adds parameterized views, wire them in here.
     void runtimeParams;
-    const result = await runWithUnboundedRead(() =>
-      rv.RunView({
-        ViewID: viewId,
-        Fields: pkFields,
-        ResultType: 'simple',
-        // A list source is every match, not the entity's UserViewMaxRows page.
-        IgnoreMaxRows: true,
-      }, this.contextUser)
-    );
+    const result = await rv.RunView({
+      ViewID: viewId,
+      Fields: pkFields,
+      ResultType: 'simple',
+      // A list source is every match, not the entity's UserViewMaxRows page.
+      IgnoreMaxRows: true,
+    }, this.contextUser);
 
     if (!result.Success) {
       throw new Error(`Failed to run view '${viewId}': ${result.ErrorMessage}`);
@@ -858,17 +842,15 @@ export class ListOperations {
     this.screenAdhocFilter(extraFilter, entityInfo);
 
     const rv = this.runView();
-    const result = await runWithUnboundedRead(() =>
-      rv.RunView({
-        EntityName: entityName,
-        ExtraFilter: extraFilter,
-        Fields: pkFields,
-        ResultType: 'simple',
-        // A list source is every match, not the entity's UserViewMaxRows page.
-        IgnoreMaxRows: true,
-        ...(alternateBaseView ? { AlternateBaseView: alternateBaseView } : {}),
-      }, this.contextUser)
-    );
+    const result = await rv.RunView({
+      EntityName: entityName,
+      ExtraFilter: extraFilter,
+      Fields: pkFields,
+      ResultType: 'simple',
+      // A list source is every match, not the entity's UserViewMaxRows page.
+      IgnoreMaxRows: true,
+      ...(alternateBaseView ? { AlternateBaseView: alternateBaseView } : {}),
+    }, this.contextUser);
 
     if (!result.Success) {
       throw new Error(`Failed to run ad-hoc filter on '${entityName}': ${result.ErrorMessage}`);

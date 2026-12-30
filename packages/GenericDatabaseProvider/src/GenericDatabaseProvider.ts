@@ -202,7 +202,7 @@ import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
 import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference, type ResolveStatementEntitiesOptions } from './clientClauseScreen.js';
-import { GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
+import { GetEnforcedReadLimits, GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
 import { IsSystemUser } from './systemUser.js';
 import { UserCache } from './UserCache.js';
 import {
@@ -11167,7 +11167,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
-        const limits = GetOrCreateReadLimits();
+        // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+        const limits = params.SQL ? GetEnforcedReadLimits() : GetOrCreateReadLimits();
         try {
             const max = limits.QueryRows(params.MaxRows, contextUser);
             const result = await this.executeReadQuery(params, contextUser, limits);
@@ -11969,7 +11970,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         let finalSQL: string | undefined;
         try {
-            const limits = GetOrCreateReadLimits();
+            // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+            const limits = GetEnforcedReadLimits();
             if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
             const max = limits.QueryRows(spec.MaxRows, contextUser);
             const resolved = this.resolveSpecParameters({ ...spec, MaxRows: Number.isFinite(max) ? ReadLimits.FetchRows(max, spec.MaxRows) : undefined }, effectiveContextUser);

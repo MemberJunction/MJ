@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ServerOperationScopeManager, UserInfo, type ReadLimitPolicy } from '@memberjunction/core';
-import { GetOrCreateReadLimits, RunWithReadLimitsBudget, ReadLimits, ReadLimitError } from '../ReadLimits.js';
+import { GetEnforcedReadLimits, GetOrCreateReadLimits, RunWithReadLimitsBudget, ReadLimits, ReadLimitError } from '../ReadLimits.js';
 import { SystemUserID } from '../systemUser.js';
 
 // Small fixtures exercise exact fits and overflow without allocating deployment-sized pages.
@@ -82,5 +82,25 @@ describe('ReadLimits', () => {
             });
         });
         expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
+    });
+
+    it('applies read limits only inside a client RunWithReadLimitsBudget while keeping standalone server reads unbounded', () => {
+        const endUser = new UserInfo();
+        const serverLimits = GetOrCreateReadLimits();
+        expect(serverLimits.IsEnforced).toBe(false);
+        expect(serverLimits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(Infinity);
+        expect(() => serverLimits.ChargeBatchItems(500)).not.toThrow();
+        expect(() => serverLimits.Charge(['€'], 1)).not.toThrow();
+
+        const enforced = GetEnforcedReadLimits();
+        expect(enforced.IsEnforced).toBe(true);
+        expect(enforced.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(enforced.Policy.MaxViewRows);
+
+        RunWithReadLimitsBudget(() => {
+            const clientLimits = GetOrCreateReadLimits();
+            expect(clientLimits.IsEnforced).toBe(true);
+            expect(clientLimits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
+            expect(() => clientLimits.ChargeBatchItems(policy.MaxBatchItems + 1)).toThrow(ReadLimitError);
+        }, policy);
     });
 });

@@ -14,7 +14,7 @@ import {
     RunView,
     UserInfo
 } from "@memberjunction/core";
-import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
+import { ClientClauseScreen, RunWithReadLimitsBudget, UserCache } from "@memberjunction/generic-database-provider";
 import { PIIPolicyConfigurationError, PIIStage2FailedClosedError, PIIScrubPolicy } from '@memberjunction/pii-protection';
 import { a2aServerSettings } from './config.js';
 import { RunViewForClient } from './viewQueryFailure.js';
@@ -408,13 +408,13 @@ export class EntityOperations {
             }
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const queryResult = await RunViewForClient(rv.RunView<Record<string, unknown>>({
+            const queryResult = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: parameters.extraFilter,
                 OrderBy: parameters.orderBy,
                 Fields: parameters.fields,
                 ResultType: 'simple',
-            }, contextUser), entity.Name);
+            }, contextUser), entity.Name));
             if (!queryResult.Success) {
                 return MarkClientSafeRefusal({ success: false, errorMessage: queryResult.ErrorMessage });
             }

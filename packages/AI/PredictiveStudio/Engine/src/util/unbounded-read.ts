@@ -7,6 +7,5 @@ import { ServerOperationScopeManager } from '@memberjunction/core';
  * Masked automatically by `RunInClientCrudBoundary` and safe under partial unit-test mocks.
  */
 export function RunPredictiveUnboundedRead<T>(fn: () => Promise<T>): Promise<T> {
-  const mgr = ServerOperationScopeManager?.Instance;
-  return typeof mgr?.RunWithUnboundedRead === 'function' ? mgr.RunWithUnboundedRead(fn) : fn();
+  return ServerOperationScopeManager.Instance.RunWithUnboundedRead(fn);
 }

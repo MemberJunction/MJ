@@ -192,5 +192,6 @@ export {
     ReadLimitError,
     RunWithReadLimitsBudget,
     GetOrCreateReadLimits,
+    GetEnforcedReadLimits,
     GetInternalQueryFailureMessage,
 } from './ReadLimits.js';

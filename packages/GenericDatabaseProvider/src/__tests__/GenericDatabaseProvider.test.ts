@@ -1638,16 +1638,26 @@ describe('GenericDatabaseProvider', () => {
                     GetUserPermisions: () => ({ CanRead: true }),
                     PrimaryKeys: [{ Name: 'ID', NeedsQuotes: true }],
                     RelatedEntities: [], FieldLevelSecurityApplies: false, UserViewMaxRows: 2,
-                    RowLevelSecurityFilters: [], Permissions: [],
+                    RowLevelSecurityFilters: [], Permissions: [], EncryptedFields: [],
+                    BinaryFields: [], DatetimeFields: [],
                 });
                 vi.spyOn(provider, 'EntityByName').mockReturnValue(commentEntityInfo);
                 const probe = vi.spyOn(ReadLimits, 'FetchRows');
                 try {
                     const ceiling = LimitsConfigResolver.Instance.ReadPolicy.MaxViewRows;
                     provider.executeSQLResults = [Array.from({ length: ceiling + 1 }, (_, ID) => ({ ID }))];
-                    const result = await provider.RunView({ EntityName: commentEntityInfo.Name, IgnoreMaxRows: true }, mockUser);
+                    const result = await RunWithReadLimitsBudget(() =>
+                        provider.RunView({ EntityName: commentEntityInfo.Name, IgnoreMaxRows: true }, mockUser)
+                    );
                     expect(probe).toHaveReturnedWith(ceiling + 1);
                     expect(result).toMatchObject({ Success: false, Results: [], ErrorMessage: 'Resource limit exceeded.' });
+
+                    // Outside a client read budget (internal server reads), IgnoreMaxRows is not capped at MaxViewRows.
+                    provider.resetExecuteSQLState();
+                    provider.executeSQLResults = [Array.from({ length: ceiling + 1 }, (_, ID) => ({ ID }))];
+                    const serverResult = await provider.RunView({ EntityName: commentEntityInfo.Name, IgnoreMaxRows: true }, mockUser);
+                    expect(serverResult).toMatchObject({ Success: true });
+                    expect(serverResult.Results).toHaveLength(ceiling + 1);
                 } finally {
                     probe.mockRestore();
                 }
@@ -2656,8 +2666,12 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
     it('rejects an oversized batch before scheduling database work', async () => {
         const size = LimitsConfigResolver.Instance.ReadPolicy.MaxBatchItems + 1;
         const execute = vi.spyOn(provider, 'ExecuteSQL');
-        const queries = await provider.RunQueries(Array.from({ length: size }, () => ({ QueryName: 'Example' })), mockUser);
-        const views = await provider.RunViews(Array.from({ length: size }, () => ({ EntityName: 'MJ: Users' })), mockUser);
+        const queries = await RunWithReadLimitsBudget(() =>
+            provider.RunQueries(Array.from({ length: size }, () => ({ QueryName: 'Example' })), mockUser)
+        );
+        const views = await RunWithReadLimitsBudget(() =>
+            provider.RunViews(Array.from({ length: size }, () => ({ EntityName: 'MJ: Users' })), mockUser)
+        );
         for (const results of [queries, views]) {
             expect(results).toHaveLength(size);
             for (const result of results) {

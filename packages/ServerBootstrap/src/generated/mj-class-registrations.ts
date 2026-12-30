@@ -2554,7 +2554,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (108 classes)
+// @memberjunction/inbox-server (110 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2579,6 +2579,7 @@ import {
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
+    GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
@@ -2658,6 +2659,7 @@ import {
     ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
+    SendGridInboxChannelProvider,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
@@ -4831,6 +4833,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
+    GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
@@ -4910,6 +4913,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
+    SendGridInboxChannelProvider,
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
@@ -5027,7 +5031,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2181;
+export const CLASS_REGISTRATIONS_COUNT = 2183;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
