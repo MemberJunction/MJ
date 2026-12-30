@@ -17,6 +17,7 @@ import express, { type Application, type RequestHandler, type Router } from 'exp
 import { LogError, Metadata } from '@memberjunction/core';
 import { REALTIME_SDP_EXCHANGE_PATH } from '@memberjunction/ai';
 import type { ServerExtensionLoader } from '@memberjunction/server-extensions-core';
+import { CreateGlobalCorsMiddleware } from './globalCors.js';
 import { configInfo } from './config.js';
 import { ApiRootPath, ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
@@ -94,10 +95,11 @@ function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus |
 }
 
 export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {
-    app.get(ApiRoute('/healthcheck'), cors<cors.CorsRequest>(), (_req, res) => {
+    const routeCors = CreateGlobalCorsMiddleware(configInfo.cors);
+    app.get(ApiRoute('/healthcheck'), routeCors, (_req, res) => {
         res.status(200).json(BuildHealthcheckPayload(eventLoopMonitor?.GetSnapshot() ?? null, getHealthcheckRLSEnforcementStatus()));
     });
-    app.get(ApiRoute('/healthcheck/live'), cors<cors.CorsRequest>(), (_req, res) => {
+    app.get(ApiRoute('/healthcheck/live'), routeCors, (_req, res) => {
         res.status(200).json({ status: 'alive' });
     });
 }
@@ -108,6 +110,7 @@ export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: Event
  * ticket), so they mount BEFORE the auth middleware. Returns the routers that belong after it.
  */
 export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: RouteLog): CoreAuthenticatedRouters {
+    const publicCors = CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]);
     const oAuthMount = mountOAuthCallback(app, publicUrl, log);
     const routers: CoreAuthenticatedRouters = {
         OAuth: oAuthMount?.AuthenticatedRouter,
@@ -115,10 +118,10 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
         OAuthAllowedOrigins: oAuthMount?.AllowedOrigins,
     };
 
-    app.use(ApiRoute('/esignature'), cors<cors.CorsRequest>(), CreateSignatureWebhookHandler());
+    app.use(ApiRoute('/esignature'), publicCors, CreateSignatureWebhookHandler());
     log.LogIf('verbose', `[eSignature] Webhook route registered at ${ApiRoute('/esignature')}/webhook/:driverKey`);
 
-    app.use(ApiRoute('/comms'), cors<cors.CorsRequest>(), CreateCommsWebhookHandler({
+    app.use(ApiRoute('/comms'), publicCors, CreateCommsWebhookHandler({
         WebhookRateLimit: configInfo.rateLimiting?.routes?.commsWebhooks,
         TrackingRateLimit: configInfo.rateLimiting?.routes?.commsTracking,
         UnsubscribeRateLimit: configInfo.rateLimiting?.routes?.commsUnsubscribe,
@@ -130,7 +133,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     mountBookingPublic(app, log);
 
     // The `?token=` query param is the capability; an <audio>/<video> element can't send Authorization headers.
-    app.use(ApiRoute('/media'), cors<cors.CorsRequest>(), CreateMediaStreamRouter({
+    app.use(ApiRoute('/media'), publicCors, CreateMediaStreamRouter({
         RateLimits: {
             Upload: configInfo.rateLimiting?.routes?.mediaUpload,
             Read: configInfo.rateLimiting?.routes?.mediaRead,
@@ -139,11 +142,11 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     log.LogIf('verbose', `[Media] Streaming route registered at ${ApiRoute('/media')}/:fileId`);
 
     if (configInfo.realtime?.enabled) {
-        app.use(ApiRoute(REALTIME_SDP_EXCHANGE_PATH), cors<cors.CorsRequest>(), CreateRealtimeSdpBrokerRouter());
+        app.use(ApiRoute(REALTIME_SDP_EXCHANGE_PATH), publicCors, CreateRealtimeSdpBrokerRouter());
         log.LogIf('verbose', `[Realtime] WebRTC SDP broker registered at ${ApiRoute(REALTIME_SDP_EXCHANGE_PATH)}`);
     }
 
-    app.use(ApiRoute(LIVEKIT_WEBHOOK_ROUTE_PATH), cors<cors.CorsRequest>(), CreateLiveKitWebhookRouter());
+    app.use(ApiRoute(LIVEKIT_WEBHOOK_ROUTE_PATH), publicCors, CreateLiveKitWebhookRouter());
     log.LogIf('verbose', `[LiveKit] Public webhook route registered at ${ApiRoute(LIVEKIT_WEBHOOK_ROUTE_PATH)}`);
 
     const magicLink = mountMagicLinkPublic(app, publicUrl, log);
@@ -151,7 +154,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     routers.MagicLinkService = magicLink?.service;
     routers.Widget = mountWidgetPublic(app, publicUrl, log);
     mountLocalDevAuthPublic(app, publicUrl, log);
-    mountRealtimeVerify(app, log);
+    mountRealtimeVerify(app, publicUrl, log);
     return routers;
 }
 
@@ -273,7 +276,7 @@ export function CreateOAuthCorsMiddleware(
     originOptions?: ConnectedAccountOriginOptions
 ): RequestHandler {
     const connectedAccountCors = CreateConnectedAccountCorsMiddleware(allowedConnectedAccountOrigins, originOptions);
-    const standardCors = cors<cors.CorsRequest>() as RequestHandler;
+    const standardCors = CreateGlobalCorsMiddleware(configInfo.cors);
     return (req, res, next) => {
         const normalizedPath = req.path.toLowerCase();
         if (normalizedPath === '/connected-accounts' || normalizedPath.startsWith('/connected-accounts/')) {
@@ -355,7 +358,7 @@ function mountMagicLinkPublic(
         const { publicRouter, authenticatedRouter, service } = CreateMagicLinkHandler(publicUrl, configInfo.magicLink);
         MagicLinkService.SetActiveInstance(service);
         RegisterMagicLinkAuthProvider(publicUrl, configInfo.magicLink);
-        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), publicRouter);
+        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]), publicRouter);
         log.LogIf('verbose', `[MagicLink] Public routes registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/redeem and ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
         return {
             authenticatedRouter: magicLinkEnabled ? authenticatedRouter : undefined,
@@ -366,7 +369,7 @@ function mountMagicLinkPublic(
     // Public web widget and local-dev auth share the /magic-link/jwks.json endpoint without
     // exposing /magic-link/redeem or registering invite-redemption auth when magicLink & guest sharing are off.
     if (configInfo.widget?.enabled || IsLocalDevAuthEnabled()) {
-        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), CreateMagicLinkJwksRouter());
+        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]), CreateMagicLinkJwksRouter());
         log.LogIf('verbose', `[MagicLink] Shared JWKS-only route registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
     }
 
@@ -382,7 +385,10 @@ function mountWidgetPublic(app: Application, publicUrl: string, log: RouteLog): 
         return undefined;
     }
     const { publicRouter, authenticatedRouter } = CreateWidgetHandler(publicUrl, configInfo.widget);
-    app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>(), publicRouter);
+    // Widget routes enforce their own per-widget AllowedOrigins allowlist in WidgetSessionService;
+    // keep credential-less CORS here so embedded customer sites are gated by the widget's list,
+    // not blocked by the global cors.allowedOrigins list.
+    app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>({ credentials: false }), publicRouter);
     if (!configInfo.magicLink?.enabled) {
         log.LogIf('verbose', `[Widget] Reusing shared RS256 signing key at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json (magic-link flow disabled)`);
     }
@@ -394,7 +400,7 @@ function mountWidgetPublic(app: Application, publicUrl: string, log: RouteLog): 
  * Realtime identity-verification links. The emailed single-use token is the capability. Mounted only when
  * verification can send mail AND protect its codes (realtime.identityVerification config).
  */
-function mountRealtimeVerify(app: Application, log: RouteLog): void {
+function mountRealtimeVerify(app: Application, publicUrl: string, log: RouteLog): void {
     const verification = RealtimeSessionVerificationService.Instance;
     if (configInfo.realtime?.identityVerification?.enabled && !verification.IsEnabled) {
         console.warn('[RealtimeVerify] realtime.identityVerification.enabled is true but verification is unavailable: it needs a communicationProvider or smsCommunicationProvider and an hmacSecret of at least 16 characters.');
@@ -402,7 +408,7 @@ function mountRealtimeVerify(app: Application, log: RouteLog): void {
     if (!verification.IsEnabled) {
         return;
     }
-    app.use(ApiRoute(REALTIME_VERIFY_MOUNT_PATH), cors<cors.CorsRequest>(), CreateRealtimeVerifyRouter());
+    app.use(ApiRoute(REALTIME_VERIFY_MOUNT_PATH), CreateGlobalCorsMiddleware(configInfo.cors, [], [], undefined, [publicUrl]), CreateRealtimeVerifyRouter());
     log.LogIf('verbose', `[RealtimeVerify] Public routes registered at ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)}/:token (GET) and ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)} (POST)`);
 }
 
@@ -456,7 +462,8 @@ export function MountExtensionHealthRoute(app: Application, loader: ServerExtens
  * the non-secret allow-list (AuthProviderEngine.GetPublicCatalog).
  */
 export function MountAuthCatalogRoute(app: Application, log: RouteLog): void {
-    app.use(ApiRoute(AUTH_CATALOG_MOUNT_PATH), cors<cors.CorsRequest>(), CreateAuthProviderCatalogRouter());
+    // Mounted after CreateGlobalCorsMiddleware — do not mount bare cors() which would overwrite ACAO to '*'.
+    app.use(ApiRoute(AUTH_CATALOG_MOUNT_PATH), CreateAuthProviderCatalogRouter());
     log.LogIf('verbose', `[Auth] Public provider catalog and login screen registered at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/providers and ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/login-screen`);
 }
 
@@ -465,9 +472,9 @@ export function MountAuthCatalogRoute(app: Application, log: RouteLog): void {
  * mobile and desktop clients can evaluate `minSupportedVersion` / `forceUpdate` on boot.
  */
 export function MountClientVersionPolicyRoute(app: Application, log: RouteLog): void {
+    // Mounted after CreateGlobalCorsMiddleware — do not mount bare cors() which would overwrite ACAO to '*'.
     app.use(
         ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH),
-        cors<cors.CorsRequest>(),
         CreateClientVersionPolicyRouter({ Config: configInfo.clientVersionPolicy })
     );
     log.LogIf('verbose', `[ClientVersionPolicy] Public client version policy registered at ${ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH)}`);
@@ -475,18 +482,22 @@ export function MountClientVersionPolicyRoute(app: Application, log: RouteLog): 
 
 /** The routers {@link MountPublicCoreRoutes} returned, mounted AFTER the unified auth middleware. */
 export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuthenticatedRouters, log: RouteLog): void {
+    // Mounted after CreateGlobalCorsMiddleware — never add bare cors() here, which overwrites ACAO to '*'.
     if (routers.OAuth) {
-        const oAuthCors = routers.OAuthCors ?? (cors<cors.CorsRequest>() as RequestHandler);
-        app.use(ApiRoute('/oauth'), oAuthCors, BodyParser.json(), routers.OAuth);
+        if (routers.OAuthCors) {
+            app.use(ApiRoute('/oauth'), routers.OAuthCors, BodyParser.json(), routers.OAuth);
+        } else {
+            app.use(ApiRoute('/oauth'), BodyParser.json(), routers.OAuth);
+        }
         log.LogIf('verbose', `[OAuth] Authenticated routes registered at ${ApiRoute('/oauth')}/status, /initiate and /exchange`);
     }
     if (routers.MagicLink) {
-        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), routers.MagicLink);
+        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), routers.MagicLink);
         log.LogIf('verbose', `[MagicLink] Authenticated route registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/create`);
     }
     // A verified visitor (post magic-link upgrade) promotes their anonymous trail here.
     if (routers.Widget) {
-        app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>(), routers.Widget);
+        app.use(ApiRoute(WIDGET_MOUNT_PATH), routers.Widget);
         log.LogIf('verbose', `[Widget] Authenticated route registered at ${ApiRoute(WIDGET_MOUNT_PATH)}/resolve-identity`);
     }
 }

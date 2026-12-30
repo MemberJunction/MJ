@@ -301,7 +301,7 @@ export class RESTEndpointHandler {
             return;
         }
 
-        res.status(500).json({ error: err.message || 'Internal server error' });
+        res.status(500).json({ error: 'Internal server error' });
     }
 
     /**
@@ -325,7 +325,7 @@ export class RESTEndpointHandler {
             });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -353,7 +353,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -378,7 +378,7 @@ export class RESTEndpointHandler {
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -404,7 +404,7 @@ export class RESTEndpointHandler {
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -431,7 +431,7 @@ export class RESTEndpointHandler {
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -461,7 +461,7 @@ export class RESTEndpointHandler {
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -489,7 +489,7 @@ export class RESTEndpointHandler {
             res.json(changes);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -517,7 +517,7 @@ export class RESTEndpointHandler {
             res.json(dependencies);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -544,7 +544,7 @@ export class RESTEndpointHandler {
             res.json({ recordName });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -574,7 +574,7 @@ export class RESTEndpointHandler {
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -615,7 +615,7 @@ export class RESTEndpointHandler {
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -638,7 +638,7 @@ export class RESTEndpointHandler {
             res.json({ entityName });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -677,7 +677,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -691,7 +691,7 @@ export class RESTEndpointHandler {
             const user = req['mjUser'];
             
             const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
-            const entity = md.Entities.find(e => e.Name === entityName);
+            const entity = md.EntityByName(entityName);
             if (!entity) {
                 res.status(404).json({ error: `Entity '${entityName}' not found` });
                 return;
@@ -704,7 +704,10 @@ export class RESTEndpointHandler {
                 return;
             }
             
-            const result = entity.Fields.map(f => ({
+            const deniedReadFields = entity.GetDeniedReadFields(user);
+            const result = entity.Fields
+                .filter(f => !deniedReadFields.has(f.Name.trim().toLowerCase()))
+                .map(f => ({
                 Name: f.Name,
                 DisplayName: f.DisplayName,
                 Description: f.Description,
@@ -721,7 +724,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -741,7 +744,7 @@ export class RESTEndpointHandler {
             res.json(views);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -769,7 +772,7 @@ export class RESTEndpointHandler {
             res.json({ isFavorite });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -797,7 +800,7 @@ export class RESTEndpointHandler {
             res.status(204).send();
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -825,7 +828,7 @@ export class RESTEndpointHandler {
             res.status(204).send();
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -838,7 +841,7 @@ export class RESTEndpointHandler {
             res.status(501).json({ error: 'Not implemented' });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 
@@ -851,7 +854,7 @@ export class RESTEndpointHandler {
             res.status(501).json({ error: 'Not implemented' });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: 'Internal server error' });
         }
     }
 

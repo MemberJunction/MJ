@@ -8,6 +8,7 @@
 import { Resolver, Mutation, Query, Subscription, Arg, Ctx, Root, Field, Int, ObjectType, InputType, PubSub, registerEnumType } from 'type-graphql';
 import { PubSubEngine } from 'type-graphql';
 import { LogError, LogStatus, LogStatusEx, UserInfo, Metadata, RunView } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     MCPClientManager,
     MCPSyncToolsResult,
@@ -22,7 +23,9 @@ import { ResolverBase } from '../generic/ResolverBase.js';
 import { PublishStatusUpdate } from '../generic/PushStatusResolver.js';
 import { GraphQLJSONObject } from 'graphql-type-json';
 import { configInfo } from '../config.js';
-import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
+import { GetReadWriteProvider } from '../util.js';
 
 const UUID_SHAPE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -435,6 +438,8 @@ export type MCPOAuthEventType =
 export interface MCPOAuthEventPayload {
     eventType: MCPOAuthEventType;
     connectionId: string;
+    /** Initiating user ID so subscription filtering delivers OAuth URLs/state strictly to the owner. */
+    userId?: string;
     timestamp: string;
     authorizationUrl?: string;
     stateParameter?: string;
@@ -601,7 +606,7 @@ export class MCPResolver extends ResolverBase {
             this.publishProgress(pubSub, sessionId, user.ID, ConnectionID, 'connecting', 'Connecting to MCP server...');
 
             // Connect if not already connected
-            const isConnected = manager.isConnected(ConnectionID);
+            const isConnected = manager.IsConnected(ConnectionID, user.ID);
             if (!isConnected) {
                 LogStatus(`MCPResolver: Connecting to MCP server for connection ${ConnectionID}`);
                 try {
@@ -627,7 +632,7 @@ export class MCPResolver extends ResolverBase {
             }
 
             // Get connection info for the result
-            const connectionInfo = manager.getConnectionInfo(ConnectionID);
+            const connectionInfo = manager.GetConnectionInfo(ConnectionID, user);
             const serverName = connectionInfo?.serverName || 'Unknown Server';
             const connectionName = connectionInfo?.connectionName || 'Unknown Connection';
 
@@ -735,7 +740,7 @@ export class MCPResolver extends ResolverBase {
             LogStatusEx({ message: `MCPResolver: [${ToolName}] Step 2 complete - Manager initialized (${Date.now() - startTime}ms)`, verboseOnly: true });
 
             // Connect if not already connected
-            const isConnected = manager.isConnected(ConnectionID);
+            const isConnected = manager.IsConnected(ConnectionID, user.ID);
             LogStatusEx({ message: `MCPResolver: [${ToolName}] Step 3 - Connection status: ${isConnected ? 'already connected' : 'needs connection'}`, verboseOnly: true });
             if (!isConnected) {
                 LogStatus(`MCPResolver: [${ToolName}] Connecting to MCP server for connection ${ConnectionID}...`);
@@ -1122,11 +1127,14 @@ export class MCPResolver extends ResolverBase {
      * @param ctx - GraphQL context
      * @returns Revocation result
      */
+    @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => RevokeMCPOAuthResult)
     async RevokeMCPOAuth(
         @Arg('input') input: RevokeMCPOAuthInput,
         @Ctx() ctx: AppContext
     ): Promise<RevokeMCPOAuthResult> {
+        AssertNotImpersonationSession(ctx.userPayload, 'RevokeMCPOAuth');
         const user = ctx.userPayload.userRecord;
         if (!user) {
             return {
@@ -1139,9 +1147,24 @@ export class MCPResolver extends ResolverBase {
             // Check API key scope authorization
             await this.CheckAPIKeyScopeAuthorization('mcp:oauth', input.ConnectionID, ctx.userPayload);
 
+            const provider = GetReadWriteProvider(ctx.providers);
+            const hasModifyPermission = await MCPClientManager.Instance.CheckPermission(
+                input.ConnectionID,
+                user,
+                'modify',
+                provider
+            );
+            if (!hasModifyPermission) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Permission denied: modify access is required to revoke OAuth credentials',
+                    ConnectionID: input.ConnectionID
+                };
+            }
+
             // Revoke the credentials
             const tokenManager = new TokenManager();
-            await tokenManager.revokeCredentials(input.ConnectionID, user);
+            await tokenManager.RevokeCredentials(input.ConnectionID, user, provider);
 
             LogStatus(`MCPResolver: Revoked OAuth credentials for connection ${input.ConnectionID}${input.Reason ? ` (reason: ${input.Reason})` : ''}`);
 
@@ -1264,7 +1287,16 @@ export class MCPResolver extends ResolverBase {
      * @param payload - The OAuth event payload
      * @returns OAuth event notification
      */
-    @Subscription(() => MCPOAuthEventNotification, { topics: MCP_OAUTH_EVENTS_TOPIC })
+    @Subscription(() => MCPOAuthEventNotification, {
+        topics: MCP_OAUTH_EVENTS_TOPIC,
+        filter: ({ payload, context }: { payload: MCPOAuthEventPayload; context?: AppContext }) => {
+            const subscriberUserId = context?.userPayload?.userRecord?.ID;
+            if (!subscriberUserId || !payload.userId) {
+                return false;
+            }
+            return UUIDsEqual(subscriberUserId, payload.userId);
+        },
+    })
     onMCPOAuthEvent(  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
         @Root() payload: MCPOAuthEventPayload
     ): MCPOAuthEventNotification {
@@ -1676,6 +1708,7 @@ export async function PublishMCPOAuthEvent(
     event: {
         eventType: MCPOAuthEventType;
         connectionId: string;
+        userId?: string;
         authorizationUrl?: string;
         stateParameter?: string;
         errorMessage?: string;
@@ -1685,6 +1718,7 @@ export async function PublishMCPOAuthEvent(
     const payload: MCPOAuthEventPayload = {
         eventType: event.eventType,
         connectionId: event.connectionId,
+        userId: event.userId,
         timestamp: new Date().toISOString(),
         authorizationUrl: event.authorizationUrl,
         stateParameter: event.stateParameter,
@@ -1701,6 +1735,7 @@ export async function publishMCPOAuthEvent(
     event: {
         eventType: MCPOAuthEventType;
         connectionId: string;
+        userId?: string;
         authorizationUrl?: string;
         stateParameter?: string;
         errorMessage?: string;

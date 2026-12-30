@@ -144,6 +144,61 @@ describe('CreateGlobalCorsMiddleware', () => {
         const res = await fetch(`${base}/core`, { headers: { Origin: OTHER_ORIGIN } });
         expect(res.headers.get('access-control-allow-credentials')).toBeNull();
     });
+
+    it('allows same-origin form POSTs and configured selfOrigins even when cors.allowedOrigins is an explicit allowlist', async () => {
+        const app = express();
+        app.use(
+            CreateGlobalCorsMiddleware(
+                { allowedOrigins: ['https://app.example.com'], allowCredentials: true },
+                [],
+                [],
+                undefined,
+                ['https://api.example.com/api'],
+            ),
+        );
+        app.post('/magic-link/redeem', (_req, res) => { res.status(200).json({ ok: true }); });
+        server = app.listen(0, '127.0.0.1');
+        await new Promise<void>((resolve) => server!.once('listening', () => resolve()));
+        const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+        // Same-origin POST matching the server's own http://127.0.0.1:<port> succeeds
+        const sameOriginRes = await fetch(`${base}/magic-link/redeem`, {
+            method: 'POST',
+            headers: { Origin: base },
+        });
+        expect(sameOriginRes.status).toBe(200);
+        expect(sameOriginRes.headers.get('access-control-allow-origin')).toBe(base);
+
+        // Configured publicUrl self-origin (e.g. behind TLS-terminating proxy) succeeds
+        const publicOriginRes = await fetch(`${base}/magic-link/redeem`, {
+            method: 'POST',
+            headers: { Origin: 'https://api.example.com' },
+        });
+        expect(publicOriginRes.status).toBe(200);
+        expect(publicOriginRes.headers.get('access-control-allow-origin')).toBe('https://api.example.com');
+
+        // Explicitly allowed SPA origin succeeds
+        const allowedRes = await fetch(`${base}/magic-link/redeem`, {
+            method: 'POST',
+            headers: { Origin: 'https://app.example.com' },
+        });
+        expect(allowedRes.status).toBe(200);
+
+        // Foreign origin NOT in allowedOrigins and NOT self-origin is refused
+        const foreignRes = await fetch(`${base}/magic-link/redeem`, {
+            method: 'POST',
+            headers: { Origin: OTHER_ORIGIN },
+        });
+        expect(foreignRes.status).toBe(500);
+        expect(foreignRes.headers.get('access-control-allow-origin')).toBeNull();
+    });
+
+    it('leaves public widget routes to per-widget AllowedOrigins instead of global cors.allowedOrigins', () => {
+        const coreRoutesSrc = readFileSync(new URL('../coreRoutes.ts', import.meta.url), 'utf8');
+        expect(coreRoutesSrc).toMatch(/ApiRoute\(WIDGET_MOUNT_PATH\),\s*cors<cors\.CorsRequest>\(\{\s*credentials:\s*false\s*\}\),\s*publicRouter/);
+        const indexSrc = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+        expect(indexSrc).toContain("ApiRoute('/widget')");
+    });
 });
 
 /**
@@ -217,13 +272,15 @@ describe('X-Powered-By', () => {
 });
 
 describe('X-MJ-Diagnostic-Trigger', () => {
-    it('is exposed to the browser by the global CORS and by the GraphQL CORS', async () => {
+    it('is exposed to the browser by the global CORS and by the GraphQL mount without overwriting ACAO to wildcard', async () => {
         const base = await startApp([]);
         const res = await fetch(`${base}/core`, { headers: { Origin: OTHER_ORIGIN } });
         expect(res.headers.get('access-control-expose-headers')).toContain('X-MJ-Diagnostic-Trigger');
 
         const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-        const graphqlCors = src.match(/app\.use\(\s*graphqlRootPath,\s*(?:CreateGraphQLRoute\(\s*)?cors<cors\.CorsRequest>\(\{\s*exposedHeaders: \[([^\]]*)\]/);
-        expect(graphqlCors?.[1]).toContain('X-MJ-Diagnostic-Trigger');
+        expect(src).toContain('CreateExposeHeadersMiddleware(GRAPHQL_CORS_EXPOSED_HEADERS)');
+        // SEC-29: GraphQL mount and realtime recording mount must NOT mount bare cors() that overwrites ACAO to '*'.
+        expect(src).not.toMatch(/app\.use\(\s*graphqlRootPath,\s*(?:CreateGraphQLRoute\(\s*)?cors<cors\.CorsRequest>\(/);
+        expect(src).not.toMatch(/ApiRoute\(REALTIME_RECORDING_MOUNT_PATH\),\s*cors<cors\.CorsRequest>\(/);
     });
 });

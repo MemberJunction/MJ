@@ -18,10 +18,18 @@ import { MagicLinkService } from './MagicLinkService.js';
 import { BuildEmbedFrameAncestorsCsp, DoesEmbedOriginMatchAllowedDomains } from './magicLinkCore.js';
 import { BuildRedeemLandingHtml } from './redeemLanding.js';
 import type { CreateMagicLinkInviteParams, RedeemMagicLinkResult } from './types.js';
+import {
+  GetMagicLinkIssuer,
+  MAGIC_LINK_PROVIDER_NAME,
+  RegisterMagicLinkIssuer,
+  SetRegisteredMagicLinkIssuerForTesting,
+} from './magicLinkIssuerState.js';
 import { ApiRoute } from '../../apiRoot.js';
 
 /** The mount path for both routers (`/magic-link`). */
 export const MAGIC_LINK_MOUNT_PATH = '/magic-link';
+
+export { MAGIC_LINK_PROVIDER_NAME, GetMagicLinkIssuer, SetRegisteredMagicLinkIssuerForTesting };
 
 /** Path of the JWKS endpoint relative to the public URL. */
 export const MAGIC_LINK_JWKS_PATH = `${MAGIC_LINK_MOUNT_PATH}/jwks.json`;
@@ -296,9 +304,10 @@ export function createMagicLinkJwksRouter(): Router {
  */
 export function RegisterMagicLinkAuthProvider(publicUrl: string, config: MagicLinkConfig): void {
   const base = publicUrl.replace(/\/$/, '');
+  RegisterMagicLinkIssuer(publicUrl);
   const providerConfig: AuthProviderConfig = {
-    name: 'magic-link',
-    type: 'magic-link',
+    name: MAGIC_LINK_PROVIDER_NAME,
+    type: MAGIC_LINK_PROVIDER_NAME,
     issuer: publicUrl,
     audience: config.audience,
     jwksUri: `${base}${MAGIC_LINK_JWKS_PATH}`,

@@ -140,7 +140,13 @@ describe('RunAIAgentResolver.ReassignAgentRequest — RLS + ImmutableOwnership t
 
         const ctx = {
             userPayload: { email: CALLER_USER.Email, userRecord: CALLER_USER },
-            providers: [{ type: 'Read-Write', provider: { GetEntityObject: getEntityObject } }],
+            providers: [{
+                type: 'Read-Write',
+                provider: {
+                    GetEntityObject: getEntityObject,
+                    RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: NEW_ASSIGNEE_ID }] }),
+                },
+            }],
         } as unknown as AppContext;
 
         const result = await resolver.ReassignAgentRequest(REQUEST_ID, NEW_ASSIGNEE_ID, ctx, 'Out on PTO');
@@ -172,7 +178,13 @@ describe('RunAIAgentResolver.ReassignAgentRequest — RLS + ImmutableOwnership t
 
         const ctx = {
             userPayload: { email: CALLER_USER.Email, userRecord: CALLER_USER },
-            providers: [{ type: 'Read-Write', provider: { GetEntityObject: getEntityObject } }],
+            providers: [{
+                type: 'Read-Write',
+                provider: {
+                    GetEntityObject: getEntityObject,
+                    RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: NEW_ASSIGNEE_ID }] }),
+                },
+            }],
         } as unknown as AppContext;
 
         const result = await resolver.ReassignAgentRequest(REQUEST_ID, NEW_ASSIGNEE_ID, ctx);
@@ -192,7 +204,13 @@ describe('RunAIAgentResolver.ReassignAgentRequest — RLS + ImmutableOwnership t
 
         const ctx = {
             userPayload: { email: CALLER_USER.Email, userRecord: CALLER_USER },
-            providers: [{ type: 'Read-Write', provider: { GetEntityObject: getEntityObject } }],
+            providers: [{
+                type: 'Read-Write',
+                provider: {
+                    GetEntityObject: getEntityObject,
+                    RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: NEW_ASSIGNEE_ID }] }),
+                },
+            }],
         } as unknown as AppContext;
 
         const result = await resolver.ReassignAgentRequest(REQUEST_ID, NEW_ASSIGNEE_ID, ctx);

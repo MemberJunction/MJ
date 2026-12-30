@@ -29,7 +29,7 @@
  * @module @memberjunction/search-engine
  */
 
-import { LogStatus, RunQuery, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IRunQueryProvider, LogStatus, Metadata, RunQuery, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, RequiresSubclass } from '@memberjunction/global';
 import { MJSearchScopeEntity } from '@memberjunction/core-entities';
 import {
@@ -51,6 +51,8 @@ export interface DimensionResolutionInput {
     ContextUser: UserInfo;
     /** Principals available to bind into an expansion query. */
     Principals?: ScopePrincipals;
+    /** Optional request-scoped metadata/query provider used for SystemUser lookup and expansion queries. */
+    Provider?: IMetadataProvider;
 }
 
 /** Result of resolving a scope's dimensions. */
@@ -127,19 +129,33 @@ export abstract class ScopeDimensionResolverBase {
      */
     public async Resolve(input: DimensionResolutionInput): Promise<DimensionResolutionResult> {
         const diagnostics: string[] = [];
-        const config = this.parseConfig(input.Scope);
+        const pinnedPrimaryScopeRecordID = await this.resolvePrimaryScopeRecordID(input);
+        // Write pinnedPrimaryScopeRecordID into effectiveInput.CallerContext BEFORE resolveOne /
+        // resolveAdvisory / expandViaQuery run so SystemUser expansion queries always receive
+        // the server-pinned primary scope ID, never a caller-spoofed value (M-4 / SEC-45).
+        const effectiveCallerContext: SearchContext | undefined =
+            pinnedPrimaryScopeRecordID !== input.CallerContext?.PrimaryScopeRecordID
+                ? {
+                    ...input.CallerContext,
+                    PrimaryScopeRecordID: pinnedPrimaryScopeRecordID,
+                }
+                : input.CallerContext;
+        const effectiveInput: DimensionResolutionInput =
+            effectiveCallerContext === input.CallerContext
+                ? input
+                : { ...input, CallerContext: effectiveCallerContext };
+        const config = this.parseConfig(effectiveInput.Scope);
 
-        // No declaration ⇒ legacy behaviour, untouched. This is what keeps every existing
-        // scope working byte-for-byte.
+        // No declaration ⇒ legacy behaviour, untouched unless resolvePrimaryScopeRecordID pinned a new ID.
         if (!config || !config.dimensions?.length) {
-            return { Context: input.CallerContext, Diagnostics: diagnostics, Provenance: [] };
+            return { Context: effectiveCallerContext, Diagnostics: diagnostics, Provenance: [] };
         }
 
-        const callerScopes = input.CallerContext?.SecondaryScopes ?? {};
+        const callerScopes = effectiveInput.CallerContext?.SecondaryScopes ?? {};
         const declared = new Map(config.dimensions.map((d) => [d.name, d]));
 
-        this.rejectUndeclaredKeys(config, declared, callerScopes, input.Scope);
-        this.validateDeclaration(config, input.Scope);
+        this.rejectUndeclaredKeys(config, declared, callerScopes, effectiveInput.Scope);
+        this.validateDeclaration(config, effectiveInput.Scope);
 
         const resolved: Record<string, SecondaryScopeValue> = {};
         const provenance: DimensionExplanation[] = [];
@@ -149,8 +165,8 @@ export abstract class ScopeDimensionResolverBase {
             // content from an already-entitled set. Dropping it leaves a superseded corpus in the
             // results, which is a relevance regression, not an access one.
             const outcome = dim.advisory === true
-                ? await this.resolveAdvisory(dim, callerScopes, resolved, input, diagnostics)
-                : await this.resolveOne(dim, callerScopes, resolved, input, diagnostics);
+                ? await this.resolveAdvisory(dim, callerScopes, resolved, effectiveInput, diagnostics)
+                : await this.resolveOne(dim, callerScopes, resolved, effectiveInput, diagnostics);
             if (outcome.Value !== undefined && outcome.Value !== null) resolved[dim.name] = outcome.Value;
             provenance.push({
                 Name: dim.name,
@@ -166,13 +182,21 @@ export abstract class ScopeDimensionResolverBase {
 
         return {
             Context: {
-                PrimaryScopeEntityID: input.CallerContext?.PrimaryScopeEntityID,
-                PrimaryScopeRecordID: input.CallerContext?.PrimaryScopeRecordID,
+                PrimaryScopeEntityID: effectiveInput.CallerContext?.PrimaryScopeEntityID,
+                PrimaryScopeRecordID: pinnedPrimaryScopeRecordID,
                 SecondaryScopes: Object.keys(resolved).length ? resolved : undefined,
             },
             Diagnostics: diagnostics,
             Provenance: provenance,
         };
+    }
+
+    /**
+     * Server-side extension hook for pinning or validating `PrimaryScopeRecordID`.
+     * By default returns `input.CallerContext?.PrimaryScopeRecordID`.
+     */
+    protected async resolvePrimaryScopeRecordID(input: DimensionResolutionInput): Promise<string | undefined> {
+        return input.CallerContext?.PrimaryScopeRecordID;
     }
 
     /** Parse the scope's declaration; a malformed config fails closed rather than being ignored. */
@@ -693,7 +717,15 @@ export class ScopeDimensionResolver extends ScopeDimensionResolverBase {
         input: DimensionResolutionInput
     ): Promise<SecondaryScopeValue | undefined> {
         if (!dim.expansionQueryID) return undefined;
-        const result = await new RunQuery().RunQuery({
+        // Execute the metadata-configured expansion query under the server's SystemUser (when
+        // available) while binding PrimaryScopeRecordID, UserID, AgentID, and SkillID strictly
+        // from trusted server context. This allows hosts to revoke direct end-user Query Permissions
+        // on internal scope/entitlement expansion queries without breaking server-side search scoping.
+        const provider = input.Provider ?? Metadata.Provider; // global-provider-ok: fallback when DimensionResolutionInput carries no request-scoped provider
+        const systemUser = provider ? await WellKnownUserSource.Instance.GetSystemUser(provider) : null;
+        const executionUser = systemUser ?? input.ContextUser;
+        const rq = input.Provider ? new RunQuery(input.Provider as unknown as IRunQueryProvider) : new RunQuery();
+        const result = await rq.RunQuery({
             QueryID: dim.expansionQueryID,
             Parameters: {
                 PrimaryScopeRecordID: input.CallerContext?.PrimaryScopeRecordID ?? null,
@@ -704,7 +736,7 @@ export class ScopeDimensionResolver extends ScopeDimensionResolverBase {
                 // behind "invoking this skill changes the content".
                 SkillID: input.Principals?.SkillID ?? null,
             },
-        }, input.ContextUser);
+        }, executionUser);
 
         if (!result?.Success) {
             throw new ScopeDimensionError(

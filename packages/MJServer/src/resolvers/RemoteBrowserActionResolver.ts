@@ -1298,18 +1298,19 @@ export class RemoteBrowserActionResolver extends ResolverBase {
     providerName: string | undefined,
     instanceKey?: string,
   ): Promise<IRemoteBrowserSession> {
+    const settings = this.ConversationBrowserSettings();
     if (scope.IsConversation) {
-      const settings = this.ConversationBrowserSettings();
       // ponytail: an action that joins a launch a concurrent End then tears down keeps this slot until the
       // reaper frees it (idleMinutes); release it on that teardown if users hit maxPerUser this way.
       // An anonymous guest's cap is its own: every guest is the one shared Anonymous user.
       const guestScope = contextUser.IsMagicLinkAnonymous ? ResolveSessionScopeIdentity(contextUser) : undefined;
       const owner = { Key: guestScope ? `scope:${guestScope}` : `user:${NormalizeUUID(contextUser.ID)}`, Anonymous: Boolean(contextUser.IsMagicLinkAnonymous) };
       ConversationBrowserLedger.Instance.Claim(agentSessionID, owner, settings);
-      // Set once, before the browser launches; the engine re-applies it to any replacement.
-      if (!RemoteBrowserEngine.Instance.GetSessionForAgentSession(agentSessionID, instanceKey)) {
-        await RemoteBrowserEngine.Instance.RestrictPrivateNetworkForAgentSession(agentSessionID, settings.allowedPrivateHosts);
-      }
+    }
+    // Enforce private-network SSRF restrictions across ALL remote browser scopes (both
+    // conversation and non-conversation agent sessions), before the browser launches.
+    if (!RemoteBrowserEngine.Instance.GetSessionForAgentSession(agentSessionID, instanceKey)) {
+      await RemoteBrowserEngine.Instance.RestrictPrivateNetworkForAgentSession(agentSessionID, settings.allowedPrivateHosts);
     }
     try {
       return await RemoteBrowserEngine.Instance.StartSessionForAgentSession(agentSessionID, contextUser, providerName, instanceKey);

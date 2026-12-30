@@ -9,7 +9,6 @@
 import {
     WithoutHostOnlyAgentRunDataKeys,
     type AgentChatMessage,
-    type AgentChatMessageMetadata,
     type AgentPayloadChangeRequest,
     type AgentSubAgentRequest,
     type BaseAgentNextStep,
@@ -27,6 +26,7 @@ import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/co
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
 import { AgentRunner } from '../../AgentRunner.js';
+import { CreateAgentInstance } from '../../agent-instance';
 import { DelegatedPIIScope } from '../AgentPIIScope.js';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
@@ -36,7 +36,9 @@ import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
 import {
+    CloneSubAgentMessage,
     IsPriorSubAgentContextMessage,
+    MakeSubAgentToolTurnsSelfConsistent,
     PrepareContextMessageForSubAgent,
 } from './SubAgentContextMessageHelper';
 import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHelper';
@@ -46,45 +48,7 @@ import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHel
  */
 export class AgentSubAgentExecutionHelper {
     public MakeToolTurnsSelfConsistent(window: ChatMessage[]): ChatMessage[] {
-        const declared = new Set<string>();
-        const resolved = new Set<string>();
-        for (const message of window) {
-            const typed = message as AgentChatMessage;
-            if (typed.role === 'assistant') {
-                for (const call of typed.toolCalls ?? []) {
-                    if (call.id) declared.add(call.id);
-                }
-            }
-            if (typed.role === 'tool' && Array.isArray(typed.content)) {
-                for (const block of typed.content) {
-                    if (block.type === 'tool_result' && block.toolCallId) resolved.add(block.toolCallId);
-                }
-            }
-        }
-        const kept: ChatMessage[] = [];
-        for (const message of window) {
-            const typed = message as AgentChatMessage;
-            if (typed.role === 'tool') {
-                const blocks = Array.isArray(typed.content) ? typed.content : [];
-                const pairable = blocks.some(
-                    (b) => b.type === 'tool_result' && b.toolCallId && declared.has(b.toolCallId)
-                );
-                if (!pairable) continue;
-            }
-            if (typed.role === 'assistant' && typed.toolCalls?.length) {
-                const answered = typed.toolCalls.every((call) => call.id && resolved.has(call.id));
-                if (!answered) {
-                    const { toolCalls: _dropped, reasoning: _reasoning, ...rest } = typed;
-                    kept.push({
-                        ...rest,
-                        content: typed.content || '[tool call omitted for context management]',
-                    } as ChatMessage);
-                    continue;
-                }
-            }
-            kept.push(message);
-        }
-        return kept;
+        return MakeSubAgentToolTurnsSelfConsistent(window);
     }
 
     public PrepareSubAgentMessages(
@@ -173,19 +137,7 @@ export class AgentSubAgentExecutionHelper {
     }
 
     public CloneMessageForSubAgent(msg: ChatMessage): ChatMessage {
-        const agentMsg = msg as AgentChatMessage;
-        if (!agentMsg.metadata) {
-            return { ...msg };
-        }
-        const meta = agentMsg.metadata;
-        const clonedMeta: AgentChatMessageMetadata = {
-            ...meta,
-            ...(meta.artifactIds ? { artifactIds: [...meta.artifactIds] } : {}),
-        };
-        return {
-            ...agentMsg,
-            metadata: clonedMeta,
-        };
+        return CloneSubAgentMessage(msg);
     }
 
     public async ExecuteSubAgent<SC = unknown, SR = unknown>(
@@ -248,7 +200,9 @@ export class AgentSubAgentExecutionHelper {
             );
 
             ctx.Hooks.LogStatus(`📨 Sub-agent message: "${subAgentRequest.message}"`, true, params);
-            const templateParameters = this.SubAgentTemplateParameters(ctx, params, subAgentRequest);
+            // Strip target sub-agent's AdditionalReservedRunDataKeys even when parent has TrustReservedRunData: true (SEC-06).
+            const targetReservedKeys = (await CreateAgentInstance(subAgent)).AdditionalReservedRunDataKeys;
+            const templateParameters = this.SubAgentTemplateParameters(ctx, params, subAgentRequest, targetReservedKeys);
             if (templateParameters) {
                 ctx.Hooks.LogStatus(`📎 Template parameters: ${JSON.stringify(templateParameters)}`, true, params);
             }
@@ -463,12 +417,14 @@ export class AgentSubAgentExecutionHelper {
     public SubAgentTemplateParameters(
         ctx: AgentRunContext,
         params: ExecuteAgentParams,
-        subAgentRequest: AgentSubAgentRequest
+        subAgentRequest: AgentSubAgentRequest,
+        targetAdditionalReservedKeys?: readonly string[]
     ): Record<string, unknown> | undefined {
-        if (!subAgentRequest.templateParameters) {
-            return undefined;
-        }
-        const { Data, StrippedKeys } = WithoutHostOnlyAgentRunDataKeys(subAgentRequest.templateParameters);
+        if (!subAgentRequest.templateParameters) return undefined;
+        const { Data, StrippedKeys } = WithoutHostOnlyAgentRunDataKeys(
+            subAgentRequest.templateParameters,
+            [...(ctx.AdditionalReservedRunDataKeys ?? []), ...(targetAdditionalReservedKeys ?? [])]
+        );
         if (StrippedKeys.length > 0) {
             ctx.Hooks.LogStatus(
                 `🔒 Ignored host-only key(s) ${StrippedKeys.join(', ')} in the template parameters for sub-agent '${subAgentRequest.name}': ` +

@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 
 // buildApolloServer's own imports reach the whole server; keep them out — only the Apollo options matter here.
-vi.mock('../config.js', () => ({ enableIntrospection: false }));
+vi.mock('../config.js', () => ({ enableIntrospection: false, configInfo: {} }));
 vi.mock('../auth/impersonationGuard.js', () => ({ CreateImpersonationApolloPlugin: () => ({}) }));
 
 import buildApolloServer from '../apolloServer/index.js';

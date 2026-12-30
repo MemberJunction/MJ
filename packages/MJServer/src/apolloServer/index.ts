@@ -2,7 +2,7 @@ import { ApolloServer, ApolloServerOptions, ApolloServerPlugin } from '@apollo/s
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { Disposable } from 'graphql-ws';
 import { Server } from 'http';
-import { enableIntrospection } from '../config.js';
+import { configInfo, enableIntrospection } from '../config.js';
 import { CreateImpersonationApolloPlugin } from '../auth/impersonationGuard.js';
 import { AppContext } from '../types.js';
 import { Metadata } from '@memberjunction/core';
@@ -10,6 +10,7 @@ import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { StringifyGraphQLResult } from '../generic/columnarWireFormat.js';
 import { StripSQLFromGraphQLError } from './formatError.js';
 import { CreateGraphQLDosTelemetryPlugin, IsGraphQLDosTelemetryEnabled } from './graphqlDosTelemetryPlugin.js';
+import { CreateGraphQLQueryLimitValidationRules } from './graphqlQueryLimits.js';
 
 /**
  * Creates and configures an Apollo Server instance with built-in plugins
@@ -101,6 +102,21 @@ const buildApolloServer = (
     ? [...builtInPlugins, ...additionalPlugins]
     : builtInPlugins;
 
+  const rawQueryLimits = configInfo?.graphqlQueryLimits;
+  const builtInValidationRules = CreateGraphQLQueryLimitValidationRules(
+    rawQueryLimits
+      ? {
+          Enabled: rawQueryLimits.enabled,
+          MaxDepth: rawQueryLimits.maxDepth,
+          MaxAliases: rawQueryLimits.maxAliases,
+          ExcludeIntrospection: rawQueryLimits.excludeIntrospection,
+        }
+      : undefined
+  );
+  const mergedValidationRules = configOverride.validationRules
+    ? [...builtInValidationRules, ...configOverride.validationRules]
+    : builtInValidationRules;
+
   return new ApolloServer<AppContext>({
     csrfPrevention: true,
     stringifyResult: StringifyGraphQLResult,
@@ -118,6 +134,7 @@ const buildApolloServer = (
     // replaces this one and takes on that job.
     formatError: StripSQLFromGraphQLError,
     ...configOverride,
+    validationRules: mergedValidationRules,
   });
 };
 

@@ -7,8 +7,9 @@
  * @module @memberjunction/server/comms/CommsWebhookRouter
  */
 import type { Application } from 'express';
-import cors from 'cors';
 import { ApiRoute } from '../apiRoot.js';
+import { configInfo } from '../config.js';
+import { CreateGlobalCorsMiddleware } from '../globalCors.js';
 import {
     COMMS_WEBHOOKS_MOUNT_PATH,
     CommsWebhookRouterCore,
@@ -41,7 +42,7 @@ export class CommsWebhookRouter extends CommsWebhookRouterCore {
      */
     public Mount(app: Application): string {
         const mountPath = ApiRoute(COMMS_WEBHOOKS_MOUNT_PATH);
-        app.use(mountPath, cors<cors.CorsRequest>(), this.Router);
+        app.use(mountPath, CreateGlobalCorsMiddleware(configInfo.cors), this.Router);
         return mountPath;
     }
 }

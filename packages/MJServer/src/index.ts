@@ -201,7 +201,8 @@ import { CreateIsolatedProvider } from './isolatedProvider.js';
 import { ResolveConfiguredPrincipal, ResolveServerPrincipal, ValidateProvisioningPrincipals } from './auth/principals.js';
 import { IsLocalDevAuthEnabled } from './auth/initializeProviders.js';
 import type { ProvisioningPrincipalSetting } from './auth/principals.js';
-import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
+import { CreateExposeHeadersMiddleware, CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware, GRAPHQL_CORS_EXPOSED_HEADERS } from './globalCors.js';
+import { ComputeWebSocketCloseAtMs, DEFAULT_WS_MAX_LIFETIME_MS, DEFAULT_WS_REVALIDATION_INTERVAL_MS, MAX_WS_TIMEOUT_MS, ValidateWebSocketSessionActive } from './graphqlWsLifecycle.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
 import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
@@ -636,7 +637,7 @@ MessagingAppServerContext.Instance.Configure({
 });
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
-import { execute, subscribe, type GraphQLSchema } from 'graphql';
+import { execute, GraphQLError, subscribe, type GraphQLSchema } from 'graphql';
 import { BaseServerMiddleware, ServerMiddlewareContext } from './middleware/BaseServerMiddleware.js';
 import { HumanTaskProviderDefaults, SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
 import { NotificationEngine } from '@memberjunction/notifications';
@@ -1912,9 +1913,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // conclude from the call site that no server-side heartbeat exists. Value unchanged.
   const WS_SERVER_KEEPALIVE_MS = 12_000;
 
-  // Track per-connection expiry timers and impersonation WS teardown hooks so we can clean them up on close or revocation
+  // Track per-connection expiry timers, impersonation WS teardown hooks, and raw user API keys (for subscription-time revocation re-checks)
   const expiryTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
+  const revalidationTimers = new WeakMap<object, ReturnType<typeof setInterval>>();
   const impersonationWsDisposers = new WeakMap<object, () => void>();
+  const wsRawUserApiKeys = new WeakMap<object, string>();
 
   const serverCleanup = useServer<Record<string, unknown>, { userPayload: UserPayload }>(
     {
@@ -1942,6 +1945,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
           // Store validated payload on the connection for use in context()
           ctx.extra.userPayload = userPayload;
+          if (userApiKey) {
+            wsRawUserApiKeys.set(ctx, userApiKey);
+          }
 
           // Register active impersonation WebSocket so MJEndUserImpersonation closes it immediately.
           if (userPayload.impersonationSession) {
@@ -1955,41 +1961,89 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
             impersonationWsDisposers.set(ctx, disposeWs);
           }
 
-          // Schedule proactive socket close at token OR expiring API key expiry so the client
-          // reconnects (or exits expired impersonation) instead of keeping stale subscriptions open.
+          // Schedule proactive socket close at the earliest of JWT expiry, API key expiry, OR
+          // the configured max WebSocket lifetime (SEC-56) so even non-expiring API keys cannot
+          // hold stale subscriptions/roles open indefinitely.
           const decoded = token ? jwt.decode(token.replace('Bearer ', '')) : null;
           const jwtExpiresAtMs =
             decoded && typeof decoded !== 'string' && typeof decoded.exp === 'number'
               ? decoded.exp * 1000
               : undefined;
-          const credentialExpiresAtMs =
-            jwtExpiresAtMs !== undefined && userPayload.apiKeyExpiresAtMs !== undefined
-              ? Math.min(jwtExpiresAtMs, userPayload.apiKeyExpiresAtMs)
-              : (jwtExpiresAtMs ?? userPayload.apiKeyExpiresAtMs);
-          if (credentialExpiresAtMs !== undefined) {
-            const msUntilExpiry = credentialExpiresAtMs - Date.now();
-            if (msUntilExpiry <= 0) {
-              const disposeEarly = impersonationWsDisposers.get(ctx);
-              if (disposeEarly) {
-                disposeEarly();
-                impersonationWsDisposers.delete(ctx);
-              }
-              return false;
+          const nowMs = Date.now();
+          const maxLifetimeMs = configInfo.webSocketMaxLifetimeMs ?? DEFAULT_WS_MAX_LIFETIME_MS;
+          const effectiveCloseAtMs = ComputeWebSocketCloseAtMs(
+            jwtExpiresAtMs,
+            userPayload.apiKeyExpiresAtMs,
+            nowMs,
+            maxLifetimeMs
+          );
+          const msUntilClose = Math.min(effectiveCloseAtMs - nowMs, MAX_WS_TIMEOUT_MS);
+          if (msUntilClose <= 0) {
+            const disposeEarly = impersonationWsDisposers.get(ctx);
+            if (disposeEarly) {
+              disposeEarly();
+              impersonationWsDisposers.delete(ctx);
             }
-            const timer = setTimeout(() => {
-              console.log(`WebSocket credential expiring — closing connection for ${userPayload.email}`);
-              // 4403 = Forbidden — retriable in graphql-ws, signals "get a new token"
-              // (4401 is reserved as fatal/"Unauthorized" in the graphql-ws protocol)
-              try {
-                ctx.extra.socket.close(4403, 'Token expired');
-              } catch {
-                // Socket may already be closed; benign
-              }
-            }, msUntilExpiry);
-            // Prevent the timer from keeping the process alive during shutdown
-            timer.unref();
-            expiryTimers.set(ctx, timer);
+            wsRawUserApiKeys.delete(ctx);
+            return false;
           }
+          const timer = setTimeout(() => {
+            console.log(`WebSocket session lifetime/credential expiring — closing connection for ${userPayload.email}`);
+            // 4403 = Forbidden — retriable in graphql-ws, signals "get a new token"
+            // (4401 is reserved as fatal/"Unauthorized" in the graphql-ws protocol)
+            try {
+              ctx.extra.socket.close(4403, 'Session expired');
+            } catch {
+              // Socket may already be closed; benign
+            }
+          }, msUntilClose);
+          // Prevent the timer from keeping the process alive during shutdown
+          timer.unref();
+          expiryTimers.set(ctx, timer);
+
+          // Lightweight periodic re-validation sweep (SEC-56) so already-open subscriptions
+          // terminate promptly after user deactivation, role demotion, or API-key revocation
+          // rather than surviving until the 24h webSocketMaxLifetimeMs ceiling.
+          const revalidateTimer = setInterval(() => {
+            void ValidateWebSocketSessionActive(ctx.extra.userPayload, wsRawUserApiKeys.get(ctx), {
+              FindCachedUser: (userId) => UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, userId)),
+              RevalidateApiKey: async (rawKey) => {
+                const sysUser = UserCache.Instance.GetSystemUser();
+                if (!sysUser) {
+                  console.error('[WS] Periodic API key re-validation failed closed: SystemUser is unavailable');
+                  return false;
+                }
+                const res = await GetAPIKeyEngine().ValidateAPIKey(
+                  {
+                    RawKey: rawKey,
+                    ApplicationName: 'MJAPI',
+                    Endpoint: graphqlRootPath,
+                    Method: 'WS',
+                    Operation: 'ws-session-revalidation',
+                    StatusCode: 200,
+                  },
+                  sysUser
+                );
+                return res.IsValid;
+              },
+            })
+              .then((check) => {
+                if (!check.Valid) {
+                  clearInterval(revalidateTimer);
+                  revalidationTimers.delete(ctx);
+                  try {
+                    ctx.extra.socket.close(4403, check.Reason ?? 'Session no longer valid');
+                  } catch {
+                    // Socket may already be closed; benign
+                  }
+                }
+              })
+              .catch((err: unknown) => {
+                console.error('[WS] Periodic session re-validation error:', err);
+              });
+          }, DEFAULT_WS_REVALIDATION_INTERVAL_MS);
+          revalidateTimer.unref();
+          revalidationTimers.set(ctx, revalidateTimer);
 
           return true;
         } catch (error: unknown) {
@@ -2001,10 +2055,41 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         }
       },
       onSubscribe: async (ctx, msg) => {
-        return RLSSessionContext.Instance.RunWithUser(ctx.extra.userPayload?.userRecord ?? null, () =>
-          RunWithImpersonationSession(ctx.extra.userPayload?.impersonationSession, () =>
+        const wsPayload = ctx.extra.userPayload;
+        const sessionCheck = await ValidateWebSocketSessionActive(wsPayload, wsRawUserApiKeys.get(ctx), {
+          FindCachedUser: (userId) => UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, userId)),
+          RevalidateApiKey: async (rawKey) => {
+            const sysUser = UserCache.Instance.GetSystemUser();
+            if (!sysUser) {
+              console.error('[WS] API key re-validation failed closed: SystemUser is unavailable');
+              return false;
+            }
+            const res = await GetAPIKeyEngine().ValidateAPIKey(
+              {
+                RawKey: rawKey,
+                ApplicationName: 'MJAPI',
+                Endpoint: graphqlRootPath,
+                Method: 'WS',
+                Operation: msg.payload?.operationName ?? 'subscription',
+                StatusCode: 200,
+              },
+              sysUser
+            );
+            return res.IsValid;
+          },
+        });
+        if (!sessionCheck.Valid) {
+          try {
+            ctx.extra.socket.close(4403, sessionCheck.Reason ?? 'Session no longer valid');
+          } catch {
+            // Socket may already be closed; benign
+          }
+          return [new GraphQLError(sessionCheck.Reason ?? 'WebSocket session is no longer valid')];
+        }
+        return RLSSessionContext.Instance.RunWithUser(wsPayload?.userRecord ?? null, () =>
+          RunWithImpersonationSession(wsPayload?.impersonationSession, () =>
             ValidateImpersonationWebSocketSubscribe(
-              ctx.extra.userPayload,
+              wsPayload,
               msg.payload?.query,
               msg.payload?.operationName
             )
@@ -2025,11 +2110,17 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
           clearTimeout(timer);
           expiryTimers.delete(ctx);
         }
+        const revalidateTimer = revalidationTimers.get(ctx);
+        if (revalidateTimer) {
+          clearInterval(revalidateTimer);
+          revalidationTimers.delete(ctx);
+        }
         const disposeWs = impersonationWsDisposers.get(ctx);
         if (disposeWs) {
           disposeWs();
           impersonationWsDisposers.delete(ctx);
         }
+        wsRawUserApiKeys.delete(ctx);
       },
       onError: (_ctx, _message, errors) => {
         // Token expiry errors can't happen anymore (handled in onConnect + timer),
@@ -2218,8 +2309,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   app.use(CreateGlobalCorsMiddleware(
     configInfo.cors,
     corsOwnedExtensionRoots,
-    [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH)],
+    [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH), ApiRoute('/widget')],
     IsLocalDevAuthEnabled,
+    [oauthPublicUrl],
   ));
 
   // ─── Pre-auth server extensions (before auth — extensions handle their own auth) ─────
@@ -2346,9 +2438,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   app.use(
     graphqlRootPath,
     CreateGraphQLRoute(
-      cors<cors.CorsRequest>({
-        exposedHeaders: ['X-MJ-Cache-Seq', 'X-MJ-Server-ID', 'X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger', 'Server-Timing', 'ETag'],
-      }),
+      // Preserve Access-Control-Allow-Origin and Access-Control-Allow-Credentials established by
+      // CreateGlobalCorsMiddleware (SEC-29); only append GraphQL's exposed response headers.
+      CreateExposeHeadersMiddleware(GRAPHQL_CORS_EXPOSED_HEADERS),
       BodyParser.json({ limit: '50mb' }),
       // Express 5 leaves req.body as undefined for non-JSON or empty bodies;
       // Apollo Server's expressMiddleware requires req.body to be defined.
@@ -3366,7 +3458,7 @@ function mountRealtimeRecordingRoutes(app: Application): boolean {
   } else if (!systemUser) {
     LogError('[Realtime] Recording assembly scheduler not started: no system user; the session janitor assembles recordings instead');
   }
-  app.use(ApiRoute(REALTIME_RECORDING_MOUNT_PATH), cors<cors.CorsRequest>(), CreateRealtimeRecordingRouter({
+  app.use(ApiRoute(REALTIME_RECORDING_MOUNT_PATH), CreateRealtimeRecordingRouter({
     ResolveCaller: req => {
       const user: UserInfo | undefined = req.userPayload?.userRecord;
       return user ? { ContextUser: user, Provider: provider } : null;

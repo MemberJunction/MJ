@@ -1,7 +1,25 @@
 import { EventEmitter } from 'node:events';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { launch } = vi.hoisted(() => ({ launch: vi.fn() }));
+const { launch, mockDnsLookup } = vi.hoisted(() => ({
+    launch: vi.fn(),
+    mockDnsLookup: vi.fn(async (host: string) => {
+        if (host === 'rebind.attacker.example' || host === '127.0.0.1.nip.io') {
+            return [{ address: '127.0.0.1', family: 4 }];
+        }
+        if (host === 'imds.attacker.example') {
+            return [{ address: '169.254.169.254', family: 4 }];
+        }
+        if (host === 'dualstack.attacker.example') {
+            return [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.5', family: 4 }];
+        }
+        if (host === 'nxdomain.attacker.example') {
+            throw Object.assign(new Error('getaddrinfo ENOTFOUND nxdomain.attacker.example'), { code: 'ENOTFOUND' });
+        }
+        return [{ address: '93.184.216.34', family: 4 }];
+    }),
+}));
+vi.mock('node:dns/promises', () => ({ lookup: mockDnsLookup }));
 vi.mock('playwright', () => ({ chromium: { launch, connect: vi.fn(), connectOverCDP: vi.fn() } }));
 
 import { chromium } from 'playwright';
@@ -11,6 +29,7 @@ import { NavigationGuard } from '../browser/NavigationGuard.js';
 import { BrowserConfig, NavigateAction } from '../types/browser.js';
 
 type RouteHandler = (route: { request: () => { url: () => string }; abort: (code: string) => Promise<void>; continue: () => Promise<void> }) => Promise<void>;
+type WsRouteHandler = (ws: { url: () => string; close: (opts?: { code?: number; reason?: string }) => Promise<void>; connectToServer: () => void }) => Promise<void>;
 
 let events: EventEmitter;
 const mainFrame = { url: () => currentUrl };
@@ -20,11 +39,11 @@ let inFlight = false;
 /** Where a goto to each URL lands, standing in for a server's redirect. */
 let redirects: Record<string, string> = {};
 let page: {
-    goto: ReturnType<typeof vi.fn>; route: ReturnType<typeof vi.fn>; on: EventEmitter['on']; off: EventEmitter['off']; mainFrame: () => typeof mainFrame;
+    goto: ReturnType<typeof vi.fn>; route: ReturnType<typeof vi.fn>; routeWebSocket: ReturnType<typeof vi.fn>; on: EventEmitter['on']; off: EventEmitter['off']; mainFrame: () => typeof mainFrame;
     url: () => string; close: () => Promise<void>; setDefaultNavigationTimeout: () => void; setDefaultTimeout: () => void;
 };
 
-let context: { newPage: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; addCookies: ReturnType<typeof vi.fn>; route: ReturnType<typeof vi.fn> };
+let context: { newPage: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; addCookies: ReturnType<typeof vi.fn>; route: ReturnType<typeof vi.fn>; routeWebSocket: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
     events = new EventEmitter();
@@ -47,6 +66,7 @@ beforeEach(() => {
             return landed === 'about:blank' ? null : { url: () => landed };
         }),
         route: vi.fn().mockResolvedValue(undefined),
+        routeWebSocket: vi.fn().mockResolvedValue(undefined),
         on: events.on.bind(events),
         off: events.off.bind(events),
         mainFrame: () => mainFrame,
@@ -55,7 +75,7 @@ beforeEach(() => {
         setDefaultNavigationTimeout: () => undefined,
         setDefaultTimeout: () => undefined,
     };
-    context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined), addCookies: vi.fn(), route: vi.fn().mockResolvedValue(undefined) };
+    context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined), addCookies: vi.fn(), route: vi.fn().mockResolvedValue(undefined), routeWebSocket: vi.fn().mockResolvedValue(undefined) };
     launch.mockResolvedValue({ newContext: vi.fn().mockResolvedValue(context), contexts: () => [], close: vi.fn().mockResolvedValue(undefined), isConnected: () => true });
 });
 
@@ -198,6 +218,32 @@ describe('PlaywrightBrowserAdapter.RestrictNavigation', () => {
         };
         expect(await request('http://10.0.0.5/admin')).toBe('aborted');
         expect(await request('https://example.com/a.js')).toBe('continued');
+        // SEC-27: DNS-resolved private IPs are blocked on BOTH Navigate() and route interception
+        expect(await request('http://127.0.0.1.nip.io/admin')).toBe('aborted');
+        expect(await request('https://imds.attacker.example/latest/meta-data')).toBe('aborted');
+        expect(await request('https://dualstack.attacker.example/api')).toBe('aborted');
+        expect(await request('https://nxdomain.attacker.example/api')).toBe('aborted');
+        // Non-http(s) schemes (file://, ftp://, ws://) are aborted cleanly in route()
+        expect(await request('file:///etc/passwd')).toBe('aborted');
+        expect(await request('ftp://internal.example/file')).toBe('aborted');
+        expect(await request('ws://127.0.0.1:8080/socket')).toBe('aborted');
+
+        // SEC-27: WebSocket route interceptor blocks private/DNS-rebound WS targets and allows public WS
+        expect(context.routeWebSocket).toHaveBeenCalledTimes(1);
+        const wsHandler = context.routeWebSocket.mock.calls[0][1] as WsRouteHandler;
+        const testWs = async (url: string) => {
+            const ws = { url: () => url, close: vi.fn().mockResolvedValue(undefined), connectToServer: vi.fn() };
+            await wsHandler(ws);
+            return ws.close.mock.calls.length > 0 ? 'closed' : ws.connectToServer.mock.calls.length > 0 ? 'connected' : 'none';
+        };
+        expect(await testWs('ws://127.0.0.1:8080/admin')).toBe('closed');
+        expect(await testWs('wss://169.254.169.254/latest')).toBe('closed');
+        expect(await testWs('wss://imds.attacker.example/ws')).toBe('closed');
+        expect(await testWs('wss://example.com/ws')).toBe('connected');
+        expect(await testWs('ws://localhost:4200/hmr')).toBe('connected');
+
+        await expect(adapter.Navigate('http://rebind.attacker.example/secret')).rejects.toThrow('private network');
+        await expect(adapter.Navigate('https://imds.attacker.example/latest/meta-data')).rejects.toThrow('private network');
     });
 
     it('on a context it attached to rather than created, intercepts only its own page', async () => {
@@ -248,6 +294,17 @@ describe('PlaywrightBrowserAdapter.RestrictNavigation', () => {
         await adapter.RestrictNavigation([]);
         currentUrl = 'http://localhost:4000/graphql';
         events.emit('framenavigated', mainFrame);
+        expect(page.goto).toHaveBeenLastCalledWith('about:blank');
+    });
+
+    it('SEC-27: sends the page back via async DNS check when a followed link lands on a public hostname resolving to a private IP', async () => {
+        const adapter = await launched();
+        await adapter.RestrictNavigation([]);
+        currentUrl = 'http://127.0.0.1.nip.io/admin';
+        events.emit('framenavigated', mainFrame);
+        await vi.waitFor(() => {
+            expect(page.url()).toBe('about:blank');
+        });
         expect(page.goto).toHaveBeenLastCalledWith('about:blank');
     });
 });

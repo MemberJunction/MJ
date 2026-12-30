@@ -481,6 +481,8 @@ export interface AgentRunContext {
     LivenessWatchdog: AgentLivenessWatchdog | null;
     /** Per-run semantic stuck-run detector (repeated canonical tool calls + read-only spirals). */
     readonly StuckDetector: AgentStuckDetector;
+    /** Optional subclass-declared extra `ExecuteAgentParams.data` keys stripped on untrusted runs (`TrustReservedRunData !== true`). */
+    readonly AdditionalReservedRunDataKeys?: readonly string[];
 
     /** Virtual-dispatch hooks back into `BaseAgent` for subclass overrides and test spies. */
     readonly Hooks: AgentHelperSubclassHooks;

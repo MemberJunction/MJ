@@ -57,7 +57,7 @@ export class ListMCPToolsAction extends BaseAction {
             const manager = MCPClientManager.Instance;
 
             // Ensure we're connected
-            if (!manager.isConnected(connectionId)) {
+            if (!manager.IsConnected(connectionId, params.ContextUser?.ID)) {
                 await manager.connect(connectionId, {
                     contextUser: params.ContextUser,
                     skipAutoSync: true

@@ -273,6 +273,118 @@ export interface OverlayOptions {
   customCss?: string | null;
 }
 
+/** Allowed CSS custom-property key pattern for overlay token overrides. */
+const SAFE_CSS_CUSTOM_PROP_KEY = /^--[A-Za-z0-9_-]+$/;
+
+/** Allowed characters for a `themeId` interpolated into `[data-theme-overlay="..."]`. */
+const UNSAFE_THEME_ID_CHARS = /[^A-Za-z0-9_.:-]/g;
+
+/** Dangerous CSS constructs (checked after stripping comments and decoding CSS escapes). */
+const DANGEROUS_CSS_VALUE_PATTERN = /(?:url\s*\(|image-set\s*\(|expression\s*\(|(?<![a-z0-9_-])-moz-binding\s*:|(?<![a-z0-9_-])behavior\s*:|@import\b|@font-face\b|@charset\b|@namespace\b|<\/style)/i;
+
+/** Maximum valid Unicode scalar value (`U+10FFFF`) per Unicode Standard / CSS Syntax §4.3.7. */
+const MAX_UNICODE_CODE_POINT = 0x10ffff; // Upper bound for String.fromCodePoint per CSS Syntax §4.3.7
+
+/** Lookahead character window used when probing CSS-escaped vendor-prefixed at-rule names. */
+const AT_RULE_PROBE_WINDOW = 64; // Sufficient for vendor prefix + CSS-escaped at-rule keyword (e.g. @-webkit-\66ont-face)
+
+/**
+ * Maximum hex digits in a single CSS Unicode escape sequence (`\XXXXXX` per CSS Syntax Level 3 §4.3.7).
+ */
+const MAX_CSS_HEX_ESCAPE_DIGITS = 6; // CSS Syntax Level 3 §4.3.7 specifies 1..6 hex digits per escape
+
+/**
+ * Decodes CSS backslash escape sequences (`\HHHHHH[ \t\r\n\f]?` and `\c`) and strips
+ * `/* ... *\/` comments so escape-obfuscated tokens (e.g., `@\69mport`, `u\72l(...)`)
+ * cannot bypass security checks.
+ */
+function decodeCssForInspection(input: string): string {
+  let out = '';
+  let i = 0;
+  const n = input.length;
+  while (i < n) {
+    // Strip CSS comments (replace with space so adjacent tokens cannot silently merge).
+    if (input[i] === '/' && i + 1 < n && input[i + 1] === '*') {
+      const close = input.indexOf('*/', i + 2);
+      if (close === -1) {
+        return out + ' ';
+      }
+      out += ' ';
+      i = close + 2;
+      continue;
+    }
+    if (input[i] === '\\' && i + 1 < n) {
+      let hex = '';
+      let j = i + 1;
+      while (j < n && hex.length < MAX_CSS_HEX_ESCAPE_DIGITS && /[0-9a-fA-F]/.test(input[j])) {
+        hex += input[j];
+        j++;
+      }
+      if (hex.length > 0) {
+        const cp = parseInt(hex, 16);
+        if (cp > 0 && cp <= MAX_UNICODE_CODE_POINT) {
+          out += String.fromCodePoint(cp);
+        }
+        // Per CSS Syntax §4.3.7, a single trailing whitespace (or CRLF) terminates the hex escape.
+        if (j < n && input[j] === '\r' && j + 1 < n && input[j + 1] === '\n') {
+          j += 2;
+        } else if (j < n && /[ \t\r\n\f]/.test(input[j])) {
+          j++;
+        }
+        i = j;
+        continue;
+      }
+      // Single-character escape (e.g., `\i` -> `i`)
+      if (input[i + 1] !== '\n' && input[i + 1] !== '\r' && input[i + 1] !== '\f') {
+        out += input[i + 1];
+        i += 2;
+        continue;
+      }
+    }
+    out += input[i];
+    i++;
+  }
+  return out;
+}
+
+/** Sanitizes a theme ID for safe interpolation inside `[data-theme-overlay="..."]`. */
+function sanitizeThemeId(themeId: string): string {
+  const cleaned = String(themeId ?? '').replace(UNSAFE_THEME_ID_CHARS, '');
+  return cleaned.length > 0 ? cleaned : 'default';
+}
+
+/** Returns true when a CSS custom-property value is safe against CSS breakout and remote fetches. */
+function isSafeCssOverrideValue(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  // Block structural breakout characters, comments, newlines, NULs, and HTML close tags.
+  if (/[;{}\r\n\0\\]/.test(trimmed) || trimmed.includes('/*') || trimmed.includes('*/')) {
+    return false;
+  }
+  const decoded = decodeCssForInspection(trimmed);
+  if (/[;{}\r\n\0]/.test(decoded) || DANGEROUS_CSS_VALUE_PATTERN.test(decoded)) {
+    return false;
+  }
+  // Verify balanced single/double quotes and parentheses so a value cannot corrupt following rules.
+  let quote: string | null = null;
+  let parenDepth = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      parenDepth++;
+    } else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth < 0) return false;
+    }
+  }
+  return quote === null && parenDepth === 0;
+}
+
 /**
  * Serialize a derived theme into overlay CSS scoped to `[data-theme-overlay="<id>"]`.
  * A single block suffices: it overrides primitives that _tokens.scss's semantic and
@@ -283,14 +395,19 @@ export interface OverlayOptions {
  * overlay selector so raw rules stay scoped to this theme.
  */
 export function EmitOverlayCss(themeId: string, derived: DerivedTheme, options: OverlayOptions = {}): string {
+  const safeThemeId = sanitizeThemeId(themeId);
   const vars = { ...derived.overlayVars, ...(options.overrides ?? {}) };
   const body = Object.entries(vars)
-    .map(([k, v]) => `  ${k}: ${v};`)
+    .filter(([k, v]) => SAFE_CSS_CUSTOM_PROP_KEY.test(k) && isSafeCssOverrideValue(v))
+    .map(([k, v]) => `  ${k}: ${v.trim()};`)
     .join('\n');
-  let css = `[data-theme-overlay="${themeId}"] {\n${body}\n}\n`;
+  let css = `[data-theme-overlay="${safeThemeId}"] {\n${body}\n}\n`;
   const custom = (options.customCss ?? '').trim();
   if (custom) {
-    css += '\n' + EmitScopedCustomCss(`[data-theme-overlay="${themeId}"]`, custom);
+    const scopedCustom = EmitScopedCustomCss(`[data-theme-overlay="${safeThemeId}"]`, custom);
+    if (scopedCustom) {
+      css += '\n' + scopedCustom;
+    }
   }
   return css;
 }
@@ -301,21 +418,38 @@ export function emitOverlayCss(themeId: string, derived: DerivedTheme, options: 
 }
 
 /**
- * Scope raw custom CSS under `selector`, but hoist at-rules that MUST live at the
- * stylesheet top level (`@keyframes`, `@font-face`, `@property`) out of the wrapper —
- * CSS nesting forbids them inside a style rule, so nesting them would silently break
- * animations/fonts. Everything else is wrapped so it only applies to this theme.
+ * Scope raw custom CSS under `selector`, hoisting only safe top-level at-rules
+ * (`@keyframes`, `@property`) out of the wrapper — CSS nesting forbids them inside a
+ * style rule, so nesting them would silently break animations/properties.
  *
- * `@import` is STRIPPED entirely, not hoisted: a scoped theme overlay has no
- * legitimate need to pull another stylesheet, an org-wide `@import` of a remote URL
- * is a cross-origin request from every user's session (data-exfiltration surface),
- * and a hoisted `@import` would be dead anyway — CSS ignores `@import` after any
- * other rule, and the overlay Blob always begins with the token block.
+ * Security hardening:
+ * - Rejects CSS with unbalanced braces, unclosed quotes/comments, or `</style` (returns `''`
+ *   so an attacker cannot break out of the scoping wrapper via an unmatched `}`).
+ * - Decodes CSS backslash escapes before inspecting at-rules and property values so escaped
+ *   `@\69mport`, `@\66ont-face`, `u\72l(...)`, or `ex\70ression(...)` cannot slip through.
+ * - Strips `@import`, `@font-face`, `@charset`, and `@namespace` completely.
+ * - Rejects any remaining stylesheet carrying external/unsafe `url(...)`, `image-set(...)`,
+ *   `expression(...)`, `-moz-binding`, or `behavior:` constructs.
  */
 export function EmitScopedCustomCss(selector: string, css: string): string {
   const trimmed = css.trim();
   if (!trimmed) return '';
-  const { hoisted, scoped } = splitHoistedAtRules(trimmed);
+  if (!hasBalancedCssStructure(trimmed)) {
+    return '';
+  }
+  if (/<\/style/i.test(decodeCssForInspection(trimmed))) {
+    return '';
+  }
+  const { hoisted, scoped } = splitAndSanitizeAtRules(trimmed);
+  // Re-verify structural balance after stripping/hoisting so a malformed at-rule cannot leave an unmatched `}`.
+  if (!hasBalancedCssStructure(scoped) || !hasBalancedCssStructure(hoisted)) {
+    return '';
+  }
+  // After stripping forbidden at-rules, ensure no dangerous url()/expression()/escaped at-rules remain.
+  const combinedDecoded = decodeCssForInspection(`${hoisted}\n${scoped}`);
+  if (DANGEROUS_CSS_VALUE_PATTERN.test(combinedDecoded)) {
+    return '';
+  }
   let out = '';
   if (hoisted.trim()) out += `${hoisted.trim()}\n`;
   if (scoped.trim()) out += `${selector} {\n${scoped.trim()}\n}\n`;
@@ -327,43 +461,266 @@ export function emitScopedCustomCss(selector: string, css: string): string {
   return EmitScopedCustomCss(selector, css);
 }
 
-const HOIST_AT_RULE = /^@(?:-webkit-|-moz-|-o-)?(?:keyframes|font-face|property)\b/i;
-const STRIP_AT_RULE = /^@(?:-webkit-|-moz-|-o-)?import\b/i;
+const HOIST_AT_RULE_DECODED = /^@(?:-webkit-|-moz-|-o-)?(?:keyframes|property)\b/i;
+const STRIP_STATEMENT_AT_RULE_DECODED = /^@(?:-webkit-|-moz-|-o-)?(?:import|charset|namespace)\b/i;
+const STRIP_BLOCK_AT_RULE_DECODED = /^@(?:-webkit-|-moz-|-o-)?font-face\b/i;
 
-/** Separate top-level hoistable at-rules from the rest of a custom-CSS string. */
-function splitHoistedAtRules(css: string): { hoisted: string; scoped: string } {
+/**
+ * Verifies that `css` has balanced `{`/`}` braces and no unclosed strings or comments.
+ * Rejecting unbalanced braces prevents scope breakout (`} body { ... } {`) from `${selector} { ... }`.
+ */
+function hasBalancedCssStructure(css: string): boolean {
+  let depth = 0;
+  let i = 0;
+  const n = css.length;
+  let quote: string | null = null;
+  while (i < n) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        i += css[i + 1] === '\r' && i + 2 < n && css[i + 2] === '\n' ? 3 : 2;
+        continue;
+      }
+      // CSS Syntax Level 3 §4.3.5: an unescaped newline inside a string produces <bad-string-token>
+      // and terminates the string, which would let subsequent `}` tokens escape the overlay wrapper.
+      if (ch === '\n' || ch === '\r' || ch === '\f') {
+        return false;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '/' && i + 1 < n && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2);
+      if (close === -1) return false;
+      i = close + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      i += 2;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth < 0) return false;
+    }
+    i++;
+  }
+  return quote === null && depth === 0;
+}
+
+/** Finds the end index (exclusive) of a CSS block starting at `{` (respecting strings/comments/escapes). */
+function findMatchingBraceEnd(css: string, openIdx: number): number {
+  let depth = 0;
+  let i = openIdx;
+  const n = css.length;
+  let quote: string | null = null;
+  while (i < n) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && i + 1 < n && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2);
+      if (close === -1) return n;
+      i = close + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      i += 2;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+  }
+  return n;
+}
+
+/** Finds the end index (exclusive) of a statement at-rule ending at `;` (respecting strings/comments). */
+function findStatementEnd(css: string, startIdx: number): number {
+  let i = startIdx;
+  const n = css.length;
+  let quote: string | null = null;
+  while (i < n) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && i + 1 < n && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2);
+      if (close === -1) return n;
+      i = close + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      i += 2;
+      continue;
+    }
+    if (ch === '{') return findMatchingBraceEnd(css, i);
+    if (ch === ';') return i + 1;
+    i++;
+  }
+  return n;
+}
+
+/** Finds the next `{` outside strings/comments starting at `startIdx`, stopping at `;` and returning `-1` if no block opens. */
+function findNextOpenBrace(css: string, startIdx: number): number {
+  let i = startIdx;
+  const n = css.length;
+  let quote: string | null = null;
+  while (i < n) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        i += css[i + 1] === '\r' && i + 2 < n && css[i + 2] === '\n' ? 3 : 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && i + 1 < n && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2);
+      if (close === -1) return -1;
+      i = close + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      i += 2;
+      continue;
+    }
+    if (ch === ';') return -1;
+    if (ch === '{') return i;
+    i++;
+  }
+  return -1;
+}
+
+/** Separate safe top-level hoistable at-rules (`@keyframes`, `@property`), strip forbidden at-rules (including CSS-escaped forms), and keep scoped rules. */
+function splitAndSanitizeAtRules(css: string): { hoisted: string; scoped: string } {
   const hoisted: string[] = [];
   let scoped = '';
   let i = 0;
   const n = css.length;
+  let depth = 0;
+  let quote: string | null = null;
+
   while (i < n) {
-    if (css[i] === '@' && (HOIST_AT_RULE.test(css.slice(i)) || STRIP_AT_RULE.test(css.slice(i)))) {
-      // @import is a statement ending at ';' — consumed and DISCARDED (see emitScopedCustomCss).
-      if (STRIP_AT_RULE.test(css.slice(i))) {
-        const semi = css.indexOf(';', i);
-        const end = semi === -1 ? n : semi + 1;
+    const ch = css[i];
+    if (quote) {
+      scoped += ch;
+      if (ch === '\\' && i + 1 < n) {
+        if (css[i + 1] === '\r' && i + 2 < n && css[i + 2] === '\n') {
+          scoped += css.slice(i + 1, i + 3);
+          i += 3;
+        } else {
+          scoped += css[i + 1];
+          i += 2;
+        }
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && i + 1 < n && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2);
+      const end = close === -1 ? n : close + 2;
+      scoped += css.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      scoped += ch;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      scoped += css.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      scoped += ch;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      depth--;
+      scoped += ch;
+      i++;
+      continue;
+    }
+    if (ch === '@') {
+      // Inspect the decoded at-rule keyword (up to next delimiter) so CSS escapes cannot bypass matching.
+      const probe = decodeCssForInspection(css.slice(i, Math.min(n, i + AT_RULE_PROBE_WINDOW)));
+      if (STRIP_STATEMENT_AT_RULE_DECODED.test(probe)) {
+        i = findStatementEnd(css, i);
+        continue;
+      }
+      if (STRIP_BLOCK_AT_RULE_DECODED.test(probe)) {
+        const open = findNextOpenBrace(css, i);
+        i = open === -1 ? findStatementEnd(css, i) : findMatchingBraceEnd(css, open);
+        continue;
+      }
+      if (depth === 0 && HOIST_AT_RULE_DECODED.test(probe)) {
+        const open = findNextOpenBrace(css, i);
+        if (open === -1) {
+          // Malformed semicolon-terminated or unclosed hoistable at-rule (e.g. `@keyframes x; body { ... }`):
+          // strip the malformed statement instead of splicing a following rule into top-level `hoisted`.
+          i = findStatementEnd(css, i);
+          continue;
+        }
+        const end = findMatchingBraceEnd(css, open);
+        hoisted.push(css.slice(i, end));
         i = end;
         continue;
       }
-      const open = css.indexOf('{', i);
-      if (open === -1) {
-        scoped += css.slice(i);
-        break;
-      }
-      let depth = 0;
-      let j = open;
-      for (; j < n; j++) {
-        if (css[j] === '{') depth++;
-        else if (css[j] === '}' && --depth === 0) {
-          j++;
-          break;
-        }
-      }
-      hoisted.push(css.slice(i, j));
-      i = j;
-      continue;
     }
-    scoped += css[i];
+    scoped += ch;
     i++;
   }
   return { hoisted: hoisted.join('\n'), scoped };

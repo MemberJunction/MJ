@@ -45,6 +45,10 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
     protected abstract get DefaultAgentTimeoutMS(): number;
     protected abstract get HasCustomDefaultAgentTimeout(): boolean;
     protected abstract get HasCustomExecuteAgentInternal(): boolean;
+    /** Extra top-level `ExecuteAgentParams.data` keys reserved by an agent subclass and stripped on untrusted runs. */
+    public get AdditionalReservedRunDataKeys(): readonly string[] {
+        return [];
+    }
     protected abstract getCatalogNarrowingTimeoutMs(): number;
     protected abstract getDecisionConcurrency(): number;
     protected abstract getMaxConsecutiveFailedSteps(): number;
@@ -662,6 +666,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             get LivenessWatchdog() { return self._livenessWatchdog; },
             set LivenessWatchdog(v) { self._livenessWatchdog = v; },
             get StuckDetector() { return self._stuckDetector; },
+            get AdditionalReservedRunDataKeys() { return self.AdditionalReservedRunDataKeys; },
             Hooks: hooks,
         };
         return this._cachedRunContext;

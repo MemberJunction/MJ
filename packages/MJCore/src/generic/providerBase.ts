@@ -5993,6 +5993,15 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * silently returns rows the hooked paths would have filtered out.
      */
     protected async RunPreRunViewHooks(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewParams> {
+        // Canonicalize params.EntityName against registered entity metadata before any PreRunView
+        // hook executes so case/whitespace variations (e.g., 'users' or ' Users ') cannot bypass
+        // case-sensitive entity-name sets or middleware gates.
+        if (typeof params.EntityName === 'string' && params.EntityName.trim().length > 0) {
+            const canonicalEntity = this.EntityByName(params.EntityName);
+            if (canonicalEntity && canonicalEntity.Name !== params.EntityName) {
+                params = { ...params, EntityName: canonicalEntity.Name };
+            }
+        }
         const hooks = GetDataHooks<PreRunViewHook>('PreRunView');
         for (const hook of hooks) {
             params = await hook(params, contextUser, this);

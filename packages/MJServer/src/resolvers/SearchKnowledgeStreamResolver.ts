@@ -102,24 +102,43 @@ export class SearchStreamStartResult {
     ErrorMessage?: string;
 }
 
+/** Internal PubSub payload carrying the stream owner's UserID for subscription authorization filtering. */
+interface SearchStreamTopicPayload extends SearchStreamNotification {
+    OwnerUserID?: string;
+}
+
 @RefuseScopeLimitedPrincipals()
 @Resolver()
 export class SearchKnowledgeStreamResolver extends ResolverBase {
     /**
-     * Subscribe to events from a running streamScopedSearch. Filter by
-     * streamID so multiple in-flight streams don't interleave on the same
-     * client.
+     * Subscribe to events from a running streamScopedSearch. Filter by both
+     * streamID and the initiating user's ID so leaked streamIDs cannot be
+     * subscribed to by another authenticated user.
      */
     @Subscription(() => SearchStreamNotification, {
         topics: SEARCH_STREAM_TOPIC,
-        filter: ({ payload, args }: { payload: SearchStreamNotification; args: { streamID: string } }) =>
-            UUIDsEqual(payload.StreamID, args.streamID),
+        filter: ({
+            payload,
+            args,
+            context,
+        }: {
+            payload: SearchStreamTopicPayload;
+            args: { streamID: string };
+            context?: AppContext;
+        }) => {
+            const subscriberUserId = context?.userPayload?.userRecord?.ID;
+            if (!subscriberUserId || !payload.OwnerUserID) {
+                return false;
+            }
+            return UUIDsEqual(subscriberUserId, payload.OwnerUserID) && UUIDsEqual(payload.StreamID, args.streamID);
+        },
     })
     SearchStreamEvents(
-        @Root() notification: SearchStreamNotification,
+        @Root() notification: SearchStreamTopicPayload,
         @Arg('streamID', () => ID) _streamID: string,
     ): SearchStreamNotification {
-        return notification;
+        const { OwnerUserID: _ownerUserId, ...publicNotification } = notification;
+        return publicNotification;
     }
 
     /**
@@ -188,9 +207,10 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 LogError(`StreamScopedSearch background failure: ${msg}`);
                 void pubSub.publish(SEARCH_STREAM_TOPIC, {
                     StreamID: streamID,
+                    OwnerUserID: currentUser.ID,
                     Phase: 'error',
                     ErrorMessage: msg,
-                } as SearchStreamNotification);
+                } as SearchStreamTopicPayload);
             });
 
             return { Success: true, StreamID: streamID };
@@ -230,7 +250,10 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 SearchContext: mappedContext,
                 AIAgentID: params.agentID ?? null,
             }, currentUser)) {
-                const notification = this.toNotification(streamID, ev);
+                const notification: SearchStreamTopicPayload = {
+                    ...this.toNotification(streamID, ev),
+                    OwnerUserID: currentUser.ID,
+                };
                 await pubSub.publish(SEARCH_STREAM_TOPIC, notification);
             }
             LogStatus(`StreamScopedSearch ${streamID} completed`);
@@ -239,9 +262,10 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
             LogError(`StreamScopedSearch ${streamID} failed mid-stream: ${msg}`);
             await pubSub.publish(SEARCH_STREAM_TOPIC, {
                 StreamID: streamID,
+                OwnerUserID: currentUser.ID,
                 Phase: 'error',
                 ErrorMessage: msg,
-            } as SearchStreamNotification);
+            } as SearchStreamTopicPayload);
         }
     }
 

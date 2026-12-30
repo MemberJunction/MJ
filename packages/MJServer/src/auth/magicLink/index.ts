@@ -16,6 +16,12 @@ export {
 export { MagicLinkKeyManager } from './MagicLinkKeys.js';
 export { MagicLinkService, MINTABLE_KINDS, ValidateInviteShape, IsMagicLinkRedirectUrlAllowed } from './MagicLinkService.js';
 export {
+  MAGIC_LINK_PROVIDER_NAME,
+  GetMagicLinkIssuer,
+  RegisterMagicLinkIssuer,
+  SetRegisteredMagicLinkIssuerForTesting,
+} from './magicLinkIssuerState.js';
+export {
   CreateMagicLinkHandler, createMagicLinkHandler,
   CreateMagicLinkJwksRouter, createMagicLinkJwksRouter,
   RegisterMagicLinkAuthProvider, registerMagicLinkAuthProvider,

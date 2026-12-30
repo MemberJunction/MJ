@@ -223,9 +223,12 @@ vi.mock('../auth/index.js', () => ({
 }));
 
 import { BuildMagicLinkSessionUser } from '../context.js';
+import { MAGIC_LINK_PROVIDER_NAME } from '../auth/magicLink/magicLinkIssuerState.js';
 import { FileResolver } from '../resolvers/FileResolver.js';
 import { CreateMediaStreamRouter, MEDIA_PERMISSION_CACHE_TTL_MS } from '../rest/MediaStreamHandler.js';
 import type { AppContext } from '../types.js';
+
+const MAGIC_LINK_ISSUER = 'http://127.0.0.1:4000';
 
 function makeAppContext(user: UserInfo): AppContext {
   return {
@@ -311,6 +314,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
 
     const sharedAnonDbUser = state.cachedUsers.get(ANON_USER_ID.toLowerCase())!;
     const guestAPayload: jwt.JwtPayload = {
+      iss: MAGIC_LINK_ISSUER,
       mj_magic_link: true,
       mj_anon: true,
       mj_sid: 'sid-guest-alpha',
@@ -325,7 +329,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
         },
       ],
     };
-    const guestA = BuildMagicLinkSessionUser(sharedAnonDbUser, guestAPayload);
+    const guestA = BuildMagicLinkSessionUser(sharedAnonDbUser, guestAPayload, MAGIC_LINK_PROVIDER_NAME, MAGIC_LINK_ISSUER);
     expect(guestA.IsMagicLinkAnonymous).toBe(true);
     expect(guestA.UserRoles).toHaveLength(1);
     // Verify the cached DB principal itself remains untouched & role-less
@@ -354,6 +358,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
     // 3. A second anonymous guest sharing the SAME Anonymous userId with a different scope MUST NOT
     //    share Guest A's cached allow decision!
     const guestBPayload: jwt.JwtPayload = {
+      iss: MAGIC_LINK_ISSUER,
       mj_magic_link: true,
       mj_anon: true,
       mj_sid: 'sid-guest-beta',
@@ -368,7 +373,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
         },
       ],
     };
-    const guestB = BuildMagicLinkSessionUser(sharedAnonDbUser, guestBPayload);
+    const guestB = BuildMagicLinkSessionUser(sharedAnonDbUser, guestBPayload, MAGIC_LINK_PROVIDER_NAME, MAGIC_LINK_ISSUER);
     // Even if Guest B temporarily held a token minted when scope B was readable, once scope B is not allowed
     // on FILE_A, Guest B must NOT inherit Guest A's cached 206 allow entry!
     state.allowedScopeResourceId = ARTIFACT_SCOPE_B;
@@ -399,6 +404,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
 
     const namedDbUser = state.cachedUsers.get(NAMED_USER_ID.toLowerCase())!;
     const scopedUserA = BuildMagicLinkSessionUser(namedDbUser, {
+      iss: MAGIC_LINK_ISSUER,
       mj_magic_link: true,
       mj_scopes: [
         {
@@ -409,7 +415,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
           resourceId: ARTIFACT_SCOPE_A,
         },
       ],
-    });
+    }, MAGIC_LINK_PROVIDER_NAME, MAGIC_LINK_ISSUER);
 
     const mintedA = await resolver.CreateMediaAccessToken(FILE_A, makeAppContext(scopedUserA));
     expect(mintedA.Success).toBe(true);
@@ -420,6 +426,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
 
     // Second scoped session for the SAME named user with a different MagicLinkScope must NOT hit A's cache
     const scopedUserB = BuildMagicLinkSessionUser(namedDbUser, {
+      iss: MAGIC_LINK_ISSUER,
       mj_magic_link: true,
       mj_scopes: [
         {
@@ -430,7 +437,7 @@ describe('Mint-then-stream media authorization for magic-link anonymous & scoped
           resourceId: ARTIFACT_SCOPE_B,
         },
       ],
-    });
+    }, MAGIC_LINK_PROVIDER_NAME, MAGIC_LINK_ISSUER);
     state.allowedScopeResourceId = ARTIFACT_SCOPE_B;
     const mintedB = await resolver.CreateMediaAccessToken(FILE_A, makeAppContext(scopedUserB));
     expect(mintedB.Success).toBe(true);

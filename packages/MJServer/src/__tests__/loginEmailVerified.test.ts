@@ -74,6 +74,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { BaseAuthProvider, OktaProvider } from '@memberjunction/auth-providers';
 import { GetUserPayload } from '../context.js';
 import { InitializeAuthProviders } from '../auth/initializeProviders.js';
+import { MAGIC_LINK_PROVIDER_NAME, SetRegisteredMagicLinkIssuerForTesting } from '../auth/magicLink/MagicLinkRouter.js';
 import { NewUserBase } from '../auth/newUsers.js';
 
 const ISSUER = 'https://idp.test.example/';
@@ -146,6 +147,7 @@ describe('GetUserPayload email verification', () => {
   });
 
   afterEach(() => {
+    SetRegisteredMagicLinkIssuerForTesting(undefined);
     vi.restoreAllMocks();
   });
 
@@ -221,9 +223,28 @@ describe('GetUserPayload email verification', () => {
       expect(result.emailVerified).toBe(true);
     });
 
-    it('accepts an MJ magic-link token when verification claims are omitted', async () => {
-      const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, mj_magic_link: true })}`, 's1', []);
+    it('accepts an MJ magic-link token from the verified magic-link provider when verification claims are omitted', async () => {
+      const mlIssuer = 'https://magic-link.test.example/';
+      mockConfig.authProviders = [
+        { name: MAGIC_LINK_PROVIDER_NAME, type: 'email-verified-test', issuer: mlIssuer, audience: AUDIENCE, jwksUri: 'https://magic-link.test.example/jwks', clientId: AUDIENCE, domain: 'magic-link.test.example', requireVerifiedEmail: true },
+      ];
+      InitializeAuthProviders();
+      SetRegisteredMagicLinkIssuerForTesting(mlIssuer);
+      const mlToken = jwt.sign({ given_name: 'Owner', family_name: 'User', email: OWNER_EMAIL, mj_magic_link: true, nonce: 'ml-1' }, keys.privateKey, {
+        algorithm: 'RS256',
+        issuer: mlIssuer,
+        audience: AUDIENCE,
+        subject: 'magic-link|inv-1',
+        expiresIn: '5m',
+      });
+      const result = await GetUserPayload(`Bearer ${mlToken}`, 's1', []);
       expect(result.userRecord.ID).toBe('OWNER-ID');
+    });
+
+    it('SEC-25: refuses a federated IdP token that forges mj_magic_link: true without being the magic-link provider', async () => {
+      await expect(
+        GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, mj_magic_link: true })}`, 's1', [])
+      ).rejects.toThrow('Unable to authenticate user');
     });
   });
 

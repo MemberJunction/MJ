@@ -96,8 +96,8 @@ vi.mock('../config.js', () => ({
 vi.mock('@memberjunction/auth-providers', () => ({
   TokenExpiredError: MockTokenExpiredError,
   AuthProviderFactory: {
-    getInstance: () => ({ getByIssuer: mockGetByIssuer, getAllByIssuer: () => [] }),
-    get Instance() { return { getByIssuer: mockGetByIssuer, getAllByIssuer: () => [] }; },
+    getInstance: () => ({ getByIssuer: mockGetByIssuer, getAllByIssuer: () => [], getAllProviders: () => [] }),
+    get Instance() { return { getByIssuer: mockGetByIssuer, getAllByIssuer: () => [], getAllProviders: () => [] }; },
   },
 }));
 

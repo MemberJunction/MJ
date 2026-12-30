@@ -37,6 +37,7 @@ const {
         Name: string;
         SchemaName: string;
         GetUserPermisions: (u: unknown) => { CanRead: boolean };
+        GetDeniedReadFields: (u: unknown) => Set<string>;
         Fields: Array<Record<string, unknown>>;
     }>,
 }));
@@ -67,6 +68,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     class MockMetadata {
         public get Entities() {
             return mockEntityList;
+        }
+        public EntityByName(name: string) {
+            const lower = name.toLowerCase();
+            return mockEntityList.find((e) => e.Name.toLowerCase() === lower);
         }
     }
     return {
@@ -188,6 +193,7 @@ function registerEntity(name: string, schemaName = 'crm', canRead = true): void 
         Name: name,
         SchemaName: schemaName,
         GetUserPermisions: () => ({ CanRead: canRead }),
+        GetDeniedReadFields: () => new Set<string>(),
         Fields: [],
     });
 }
@@ -349,13 +355,14 @@ describe('RESTEndpointHandler middleware', () => {
             expect(mockLogError).toHaveBeenCalledWith(err);
         });
 
-        it('maps any other error to 500 with its message (or a generic fallback)', () => {
+        it('maps any other error to 500 with a static generic message without leaking raw error details', () => {
             const handler = makeHandler();
             const { res, statusCode, jsonBody } = makeRes();
 
             handler.errorHandler(new Error('kaboom'), makeReq(), res, vi.fn());
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'kaboom' });
+            expect(jsonBody()).toEqual({ error: 'Internal server error' });
+            expect(mockLogError).toHaveBeenCalled();
 
             const bare = makeRes();
             handler.errorHandler(new Error(''), makeReq(), bare.res, vi.fn());
@@ -397,7 +404,7 @@ describe('RESTEndpointHandler entity routes', () => {
             expect(denied.jsonBody()).toEqual({ error: 'User Testy does not have permission to read Users records' });
         });
 
-        it('returns 500 when the CRUD layer throws', async () => {
+        it('returns 500 without leaking raw exception message when the CRUD layer throws', async () => {
             mockCrudGet.mockRejectedValue(new Error('infrastructure down'));
             const handler = makeHandler();
             const { res, statusCode, jsonBody } = makeRes();
@@ -405,7 +412,7 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.getEntity(makeReq({ params: { entityName: 'Users', id: '1' } }), res);
 
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'infrastructure down' });
+            expect(jsonBody()).toEqual({ error: 'Internal server error' });
             expect(mockLogError).toHaveBeenCalled();
         });
     });
@@ -539,7 +546,7 @@ describe('RESTEndpointHandler entity routes', () => {
             );
         });
 
-        it('maps a throwing view layer (e.g. permission denial) to 500', async () => {
+        it('maps a throwing view layer (e.g. permission denial) to 500 without leaking raw error details', async () => {
             mockOpsListEntities.mockRejectedValue(new Error('does not have permission to read Users records'));
             const handler = makeHandler();
             const { res, statusCode, jsonBody } = makeRes();
@@ -547,7 +554,8 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.getEntityList(makeReq({ params: { entityName: 'Users' } }), res);
 
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'does not have permission to read Users records' });
+            expect(jsonBody()).toEqual({ error: 'Internal server error' });
+            expect(mockLogError).toHaveBeenCalled();
         });
     });
 });
@@ -697,6 +705,7 @@ describe('RESTEndpointHandler user and metadata routes', () => {
                 Name: 'Users',
                 SchemaName: 'crm',
                 GetUserPermisions: () => ({ CanRead: true }),
+                GetDeniedReadFields: () => new Set<string>(),
                 Fields: [{
                     Name: 'ID', DisplayName: 'ID', Description: 'PK', Type: 'uniqueidentifier',
                     AllowsNull: false, IsPrimaryKey: true, IsUnique: true, MaxLength: 16,

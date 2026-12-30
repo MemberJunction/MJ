@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 import { expressMiddleware } from '@as-integrations/express5';
 
 // buildApolloServer's own imports reach the whole server; keep them out — only the Apollo options matter here.
-vi.mock('../config.js', () => ({ enableIntrospection: false }));
+vi.mock('../config.js', () => ({ enableIntrospection: false, configInfo: {} }));
 vi.mock('../auth/impersonationGuard.js', () => ({ CreateImpersonationApolloPlugin: () => ({}) }));
 // Capture what the handlers log; everything else in core stays real.
 const logged = vi.hoisted(() => ({ lines: [] as string[] }));

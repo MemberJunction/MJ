@@ -508,6 +508,18 @@ export class BaseAgent extends BaseAgentContextBase {
     }
 
     /**
+     * Extra top-level `ExecuteAgentParams.data` keys that this agent subclass reserves for trusted
+     * server callers only. `BaseAgent.Execute` strips these keys alongside `RESERVED_AGENT_RUN_DATA_KEYS`
+     * whenever `ExecuteAgentParams.TrustReservedRunData !== true`.
+     *
+     * Subclasses that accept internal server-only overrides (e.g., prompt overrides or privileged
+     * workflow phase flags) should override this getter rather than checking `TrustReservedRunData` ad hoc.
+     */
+    public override get AdditionalReservedRunDataKeys(): readonly string[] {
+        return [];
+    }
+
+    /**
      * Whether `AgentRunSetupHelper` should automatically suspend the sliding inactivity watchdog
      * while a subclass `executeAgentInternal` override runs. Defaults to `true` when overridden;
      * `BaseAgent`'s default `ExecuteAgentInternal` immediately resumes supervision when called

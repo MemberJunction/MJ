@@ -124,6 +124,24 @@ export class NavigationGuard {
         return /^\d+\.\d+\.\d+\.\d+$/.test(host) && NavigationGuard.isPrivateIPv4(host);
     }
 
+    /**
+     * Pure isomorphic check for whether `hostname` is an IPv4 or IPv6 address literal
+     * (after stripping optional `[...]` brackets and trailing dot).
+     */
+    public static IsIPLiteral(hostname: string): boolean {
+        const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+        if (!host) {
+            return false;
+        }
+        if (host.includes(':')) {
+            return /^[0-9a-f:.]+$/.test(host);
+        }
+        if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+            return false;
+        }
+        return host.split('.').every((octet) => Number(octet) <= 255); // IPv4 octet upper bound (0..255)
+    }
+
     /** Loopback, private, shared, link-local and special-use IPv4 ranges. */
     private static isPrivateIPv4(host: string): boolean {
         const [a, b, c] = host.split('.').map(Number);
