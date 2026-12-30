@@ -108,11 +108,6 @@ export interface FlatFKContactStoreConfig {
     EducationHistory?: FlatFKEducationHistoryMapping | null;
     /** Optional custom transaction runner (defaults to strict `DefaultTransactionRunner(Md, true)`). */
     TransactionRunner?: SyncTransactionRunner;
-    /**
-     * When true, permits non-transactional providers to execute without `BeginEntityTransaction`.
-     * Defaults to `false` so atomic employer moves fail loudly on non-transactional providers.
-     */
-    AllowNonTransactionalFallback?: boolean;
 }
 
 /** Converts legacy {@link ContactEntityFields} into a {@link FlatFKContactMapping}. */
@@ -178,9 +173,7 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
         this.emailHistory = config.EmailHistory ?? null;
         this.employmentHistory = config.EmploymentHistory ?? null;
         this.educationHistory = config.EducationHistory ?? null;
-        this.txRunner =
-            config.TransactionRunner ??
-            DefaultTransactionRunner(config.Md, config.AllowNonTransactionalFallback !== true);
+        this.txRunner = config.TransactionRunner ?? DefaultTransactionRunner(config.Md, true);
     }
 
     private get contact(): FlatFKContactMapping {
@@ -251,8 +244,8 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
         try {
             const entity = await LoadEntityBySingleKey(this.md, this.contact.EntityName, personID, this.user);
             const emailsByPerson = await this.batchLoadHistoricalEmails([personID]);
-            const historicalEmails = emailsByPerson.get(CanonicalRecordKey(personID)) ?? [];
-            return this.mapContactEntity(entity, personID, historicalEmails);
+            const emailInfo = emailsByPerson.get(CanonicalRecordKey(personID)) ?? { Emails: [], PrimaryCount: 0 };
+            return this.mapContactEntity(entity, personID, emailInfo);
         } catch {
             return null;
         }
@@ -557,8 +550,8 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
 
         return rows.map((row) => {
             const personID = row[pkName] as string | number;
-            const historicalEmails = historicalByPerson.get(CanonicalRecordKey(personID)) ?? [];
-            return this.mapContactRow(row, personID, historicalEmails);
+            const emailInfo = historicalByPerson.get(CanonicalRecordKey(personID)) ?? { Emails: [], PrimaryCount: 0 };
+            return this.mapContactRow(row, personID, emailInfo);
         });
     }
 
@@ -587,8 +580,8 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
 
     private async batchLoadHistoricalEmails(
         personIDs: (string | number)[],
-    ): Promise<Map<string, string[]>> {
-        const grouped = new Map<string, string[]>();
+    ): Promise<Map<string, { Emails: string[]; PrimaryCount: number }>> {
+        const grouped = new Map<string, { Emails: string[]; PrimaryCount: number }>();
         if (!this.emailHistory || personIDs.length === 0) return grouped;
         const filter = BuildInPredicate(
             this.md,
@@ -606,9 +599,12 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
             const email = NonEmptyString(row[this.emailHistory.EmailField]);
             if (personID == null || !email) continue;
             const key = CanonicalRecordKey(personID);
-            const list = grouped.get(key) ?? [];
-            list.push(email);
-            grouped.set(key, list);
+            const bucket = grouped.get(key) ?? { Emails: [], PrimaryCount: 0 };
+            bucket.Emails.push(email);
+            if (Boolean(row[this.emailHistory.IsPrimaryField])) {
+                bucket.PrimaryCount++;
+            }
+            grouped.set(key, bucket);
         }
         return grouped;
     }
@@ -616,23 +612,23 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
     private mapContactEntity(
         entity: BaseEntity,
         personID: string | number,
-        historicalEmails: string[],
+        emailInfo: { Emails: string[]; PrimaryCount: number },
     ): StoredPersonRecord {
-        return this.mapContactValues((f) => (f ? entity.Get(f) : undefined), personID, historicalEmails);
+        return this.mapContactValues((f) => (f ? entity.Get(f) : undefined), personID, emailInfo);
     }
 
     private mapContactRow(
         row: Record<string, unknown>,
         personID: string | number,
-        historicalEmails: string[],
+        emailInfo: { Emails: string[]; PrimaryCount: number },
     ): StoredPersonRecord {
-        return this.mapContactValues((f) => (f ? row[f] : undefined), personID, historicalEmails);
+        return this.mapContactValues((f) => (f ? row[f] : undefined), personID, emailInfo);
     }
 
     private mapContactValues(
         read: (fieldName: string | undefined) => unknown,
         personID: string | number,
-        historicalEmails: string[],
+        emailInfo: { Emails: string[]; PrimaryCount: number },
     ): StoredPersonRecord {
         const accountID = this.contact.AccountIDField
             ? ((read(this.contact.AccountIDField) as string | number | null | undefined) ?? null)
@@ -654,14 +650,20 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
                       },
                   ]
                 : [];
+        const primaryEmail = NonEmptyString(read(this.contact.EmailField));
+        const primaryEmailInHistory =
+            this.emailHistory && (emailInfo.PrimaryCount > 1 || (emailInfo.PrimaryCount === 0 && primaryEmail !== null))
+                ? false
+                : undefined;
 
         return {
             PersonID: personID,
             FirstName: NonEmptyString(read(this.contact.FirstNameField)),
             LastName: NonEmptyString(read(this.contact.LastNameField)),
             Title: title,
-            PrimaryEmail: NonEmptyString(read(this.contact.EmailField)),
-            HistoricalEmails: historicalEmails,
+            PrimaryEmail: primaryEmail,
+            ...(primaryEmailInHistory !== undefined ? { PrimaryEmailInHistory: primaryEmailInHistory } : {}),
+            HistoricalEmails: emailInfo.Emails,
             // Only populate optional mapped properties so unmapped vendor attributes remain `undefined` (H11).
             ...(this.contact.ApolloPersonIDField ? { ApolloPersonID: NonEmptyString(read(this.contact.ApolloPersonIDField)) } : {}),
             ...(this.contact.LinkedInField ? { LinkedInURL: NonEmptyString(read(this.contact.LinkedInField)) } : {}),
@@ -786,8 +788,8 @@ export class FlatFKContactStoreAdapter implements IApolloPersonStoreAdapter {
         const info = RequireEntityInfo(this.md, eh.EntityName);
         let row: BaseEntity;
         if (rows.length > 0) {
-            const currentIsPrimary = Boolean(rows[0][eh.IsPrimaryField]);
-            if (currentIsPrimary === isPrimary) return true;
+            if (isPrimary && rows.some((r) => Boolean(r[eh.IsPrimaryField]))) return true;
+            if (!isPrimary && rows.every((r) => !Boolean(r[eh.IsPrimaryField]))) return true;
             row = await this.md.GetEntityObject<BaseEntity>(
                 eh.EntityName,
                 CompositeKey.FromEntityRecord(info, rows[0]),

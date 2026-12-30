@@ -213,6 +213,8 @@ export interface PersonSyncInput {
      * a rotated work email). Never set for name-only queries.
      */
     VerifiedByQueryChannel?: Exclude<PersonMatchChannel, 'None'>;
+    /** Exact identifier value used for `VerifiedByQueryChannel` so transactional revalidation verifies it did not change. */
+    VerifiedByQueryValue?: string | null;
     /** Optional deterministic timestamp for dates/stamps; defaults to `new Date()`. */
     ObservedAt?: Date;
 }

@@ -349,15 +349,28 @@ describe('ApolloEnrichmentContactsAction', () => {
             ]);
             expect((world.rows.get('Contacts') as Record<string, unknown>[])[0].AccountName).toBe('Alpha');
 
-            // H15: composite-key contact cannot steal email already owned by another composite-key contact
-            world.define(entityDef('Contacts', ['Region', 'Num'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }]), [
-                { Region: 'A', Num: 1, Email: 'first@acme.com' },
-                { Region: 'B', Num: 1, Email: 'ada@acme.com', EnrichedAt: new Date() },
+            // H15: composite-key contact cannot steal email already owned by another composite-key contact (including pipe-bearing keys!)
+            world.define(entityDef('Contacts', ['Region', 'Num'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }, { Name: 'AccountID' }, { Name: 'AccountName' }]), [
+                { Region: 'A|B', Num: 'C', Email: 'first@acme.com', AccountID: 'acc-1', AccountName: 'Alpha' },
+                { Region: 'A', Num: 'B|C', Email: 'ada@acme.com', EnrichedAt: new Date() },
             ]);
             contactsRunView(world);
             const { action: h15Action } = contactsAction({ BulkMatch: vi.fn(async () => ({ Matches: [match({ Email: 'ada@acme.com' })], CreditsConsumed: 1 })) });
             await runContacts(h15Action, world);
             expect((world.rows.get('Contacts') as Record<string, unknown>[])[0].Email).toBe('first@acme.com');
+
+            // H12 (composite): OverwriteAll preserves AccountName when active AccountID exists on composite-key contact
+            world.define(entityDef('Contacts', ['Region', 'Num'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }, { Name: 'AccountID' }, { Name: 'AccountName' }]), [
+                { Region: 'EU', Num: '1', Email: 'ada@acme.com', AccountID: 'acc-1', AccountName: 'Alpha' },
+            ]);
+            contactsRunView(world);
+            const { action: h12CompAction } = contactsAction({ BulkMatch: vi.fn(async () => ({ Matches: [match({ Email: 'ada@acme.com', Organization: null })], CreditsConsumed: 1 })) });
+            await runContacts(h12CompAction, world, [
+                { Name: 'FieldMergePolicy', Value: 'OverwriteAll' },
+                { Name: 'AccountIDField', Value: 'AccountID' },
+                { Name: 'AccountNameField', Value: 'AccountName' },
+            ]);
+            expect((world.rows.get('Contacts') as Record<string, unknown>[])[0].AccountName).toBe('Alpha');
         });
     });
 

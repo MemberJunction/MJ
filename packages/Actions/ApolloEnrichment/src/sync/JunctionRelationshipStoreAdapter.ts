@@ -154,6 +154,7 @@ const DEFAULT_SOURCE_SYSTEM = 'Apollo';
 
 interface HydratedContactMethods {
     PrimaryEmail: string | null;
+    PrimaryEmailCount: number;
     HistoricalEmails: string[];
     LinkedInURL: string | null;
 }
@@ -764,7 +765,7 @@ export class JunctionRelationshipStoreAdapter implements IApolloPersonStoreAdapt
                 row,
                 personID,
                 relsByPerson.get(key) ?? [],
-                cmByPerson.get(key) ?? { PrimaryEmail: null, HistoricalEmails: [], LinkedInURL: null },
+                cmByPerson.get(key) ?? { PrimaryEmail: null, PrimaryEmailCount: 0, HistoricalEmails: [], LinkedInURL: null },
                 extByPerson.get(key) ?? { ApolloPersonID: null, ConflictingApolloPersonIDs: [], LastEnrichedAt: null },
             );
         });
@@ -810,7 +811,7 @@ export class JunctionRelationshipStoreAdapter implements IApolloPersonStoreAdapt
             if (personID == null || !value) continue;
 
             const key = CanonicalRecordKey(personID);
-            const bucket = grouped.get(key) ?? { PrimaryEmail: null, HistoricalEmails: [], LinkedInURL: null };
+            const bucket = grouped.get(key) ?? { PrimaryEmail: null, PrimaryEmailCount: 0, HistoricalEmails: [], LinkedInURL: null };
             const typeValue = cm.ContactTypeIDField ? row[cm.ContactTypeIDField] : undefined;
 
             if (this.hasLinkedInContactMethod() && RecordKeysEqual(typeValue as string | number | null, cm.LinkedInContactTypeID!)) {
@@ -829,6 +830,7 @@ export class JunctionRelationshipStoreAdapter implements IApolloPersonStoreAdapt
 
             if (Boolean(row[cm.IsPrimaryField])) {
                 bucket.PrimaryEmail = value;
+                bucket.PrimaryEmailCount++;
             } else {
                 bucket.HistoricalEmails.push(value);
             }
@@ -883,7 +885,11 @@ export class JunctionRelationshipStoreAdapter implements IApolloPersonStoreAdapt
         const supportsApolloID = !!this.externalIdentity || !!this.person.ApolloPersonIDField;
         const supportsLinkedIn = this.hasLinkedInContactMethod() || !!this.person.LinkedInURLField;
         const primaryEmailInHistory =
-            contactMethods.PrimaryEmail !== null ? true : directEmail !== null ? false : undefined;
+            contactMethods.PrimaryEmailCount === 1
+                ? true
+                : contactMethods.PrimaryEmailCount > 1 || directEmail !== null
+                  ? false
+                  : undefined;
 
         return {
             PersonID: personID,
@@ -977,7 +983,8 @@ export class JunctionRelationshipStoreAdapter implements IApolloPersonStoreAdapt
         const info = RequireEntityInfo(this.md, cm.EntityName);
         let entity: BaseEntity;
         if (rows.length > 0) {
-            if (Boolean(rows[0][cm.IsPrimaryField]) === isPrimary) return true;
+            if (isPrimary && rows.some((r) => Boolean(r[cm.IsPrimaryField]))) return true;
+            if (!isPrimary && rows.every((r) => !Boolean(r[cm.IsPrimaryField]))) return true;
             entity = await this.md.GetEntityObject<BaseEntity>(
                 cm.EntityName,
                 CompositeKey.FromEntityRecord(info, rows[0]),

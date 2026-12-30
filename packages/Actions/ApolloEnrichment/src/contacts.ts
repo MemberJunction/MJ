@@ -374,13 +374,13 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
     protected async ProcessPersonRecordGroup(ctx: ContactRunContext, rows: Record<string, unknown>[], tally: ContactRunTally): Promise<void> {
         const inputs: ApolloPersonMatchInput[] = [];
         const sendable: Record<string, unknown>[] = [];
-        const queryChannels: (Exclude<PersonMatchChannel, 'None'> | undefined)[] = [];
+        const queryChannels: ({ Channel: Exclude<PersonMatchChannel, 'None'>; Value: string } | undefined)[] = [];
         for (const [index, row] of rows.entries()) {
             const input = BuildMatchInput(ctx.Params, row, String(index));
             if (input) {
                 inputs.push(input);
                 sendable.push(row);
-                queryChannels.push(StrongQueryChannelOf(input));
+                queryChannels.push(StrongQueryEvidenceOf(input));
             } else {
                 tally.Unidentifiable++;
                 await this.writeContact(ctx, row, null, undefined, tally);
@@ -415,7 +415,7 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
         ctx: ContactRunContext,
         row: Record<string, unknown>,
         match: ApolloPersonMatch | null,
-        verifiedByQueryChannel: Exclude<PersonMatchChannel, 'None'> | undefined,
+        queryEvidence: { Channel: Exclude<PersonMatchChannel, 'None'>; Value: string } | undefined,
         tally: ContactRunTally,
     ): Promise<void> {
         const matched = match?.Matched === true;
@@ -425,7 +425,11 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
             const personID = row[pkName] as string | number;
             const syncResult = await ctx.SyncEngine.SyncMatchedPerson(
                 personID,
-                { Match: match, VerifiedByQueryChannel: verifiedByQueryChannel },
+                {
+                    Match: match,
+                    VerifiedByQueryChannel: queryEvidence?.Channel,
+                    VerifiedByQueryValue: queryEvidence?.Value ?? null,
+                },
                 {
                     PersonFieldMergePolicy: ctx.Params.FieldMergePolicy ?? 'OverwriteNonEmpty',
                     WritableFields: ['Title', 'AccountName', 'ApolloPersonID', 'LinkedInURL', 'TwitterURL', 'FacebookURL', 'PhotoURL'],
@@ -455,7 +459,7 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
 
         const contact = await ctx.Md.GetEntityObject<BaseEntity>(ctx.Params.EntityName, CompositeKey.FromEntityRecord(ctx.Entity, row), ctx.User);
         if (match && matched) {
-            const conflict = await DetectCompositeContactConflict(ctx, row, contact, match, verifiedByQueryChannel);
+            const conflict = await DetectCompositeContactConflict(ctx, row, contact, match, queryEvidence?.Channel);
             if (conflict) {
                 LogStatus(`Held composite-key contact for review: ${conflict}`);
                 tally.NeedsReview++;
@@ -599,9 +603,9 @@ function Summarize(t: ContactRunTally): string {
         `${t.Unidentifiable} stamped without a lookup (nothing to match on); ${t.SaveFailures} save failures; ${t.GroupFailures} failed groups.`;
 }
 
-/** A string key for a row, from its real primary key column(s). */
+/** Collision-free string key for a row, from its real primary key column(s) (H15). */
 function RowKey(entity: EntityInfo, row: Record<string, unknown>): string {
-    return entity.PrimaryKeys.map((pk) => String(row[pk.Name])).join('|');
+    return JSON.stringify(entity.PrimaryKeys.map((pk) => [pk.Name, row[pk.Name] ?? null]));
 }
 
 /**
@@ -625,10 +629,12 @@ export function BuildMatchInput(p: ContactEnrichmentParams, row: Record<string, 
     return input.ApolloPersonID || input.LinkedInURL || input.Email || byName ? input : null;
 }
 
-function StrongQueryChannelOf(input: ApolloPersonMatchInput): Exclude<PersonMatchChannel, 'None'> | undefined {
-    if (input.ApolloPersonID) return 'ApolloPersonID';
-    if (input.LinkedInURL) return 'LinkedInURL';
-    if (input.Email) return 'Email';
+function StrongQueryEvidenceOf(
+    input: ApolloPersonMatchInput,
+): { Channel: Exclude<PersonMatchChannel, 'None'>; Value: string } | undefined {
+    if (input.ApolloPersonID) return { Channel: 'ApolloPersonID', Value: input.ApolloPersonID };
+    if (input.LinkedInURL) return { Channel: 'LinkedInURL', Value: input.LinkedInURL };
+    if (input.Email) return { Channel: 'Email', Value: input.Email };
     return undefined;
 }
 
@@ -721,7 +727,11 @@ function ApplyMatchWithPolicy(
     };
     mergeSet(p.EmailField, match.Email);
     mergeSet(p.TitleField, match.Title);
-    mergeSet(p.AccountNameField, match.Organization?.Name ?? null);
+    const hasActiveAccountID =
+        !!p.AccountIDField && contact.Get(p.AccountIDField) != null && String(contact.Get(p.AccountIDField)).trim().length > 0;
+    if (!hasActiveAccountID) {
+        mergeSet(p.AccountNameField, match.Organization?.Name ?? null);
+    }
     mergeSet(p.ApolloPersonIDField, match.ApolloPersonID, 'FillEmptyOnly');
     mergeSet(p.ProfilePictureURLField, match.PhotoURL);
     mergeSet(p.LinkedInField, match.LinkedInURL);

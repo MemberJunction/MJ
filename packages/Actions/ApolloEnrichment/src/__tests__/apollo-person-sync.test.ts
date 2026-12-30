@@ -389,12 +389,18 @@ function evaluateSingleClause(row: Record<string, unknown>, clause: string): boo
         return items.some((item) => actualTrimmed === item);
     }
 
-    // [Field] IN ('a', 'b') — exact match (does not silently trim!)
+    // [Field] IN ('a', 'b') — exact match (never silently trims non-UUID strings; H6)
     const inMatch = /^\[(\w+)\]\s+IN\s+\((.*)\)$/i.exec(clause);
     if (inMatch) {
         const [, field, rawList] = inMatch;
         const items = rawList.split(',').map((s) => s.trim().replace(/^'|'$/g, '').replace(/''/g, "'"));
-        return items.some((item) => keysMatch(row[field], item) || String(row[field] ?? '') === item);
+        const rawActual = row[field];
+        return items.some((item) => {
+            if (typeof rawActual === 'string' && IsUUIDString(rawActual) && IsUUIDString(item)) {
+                return rawActual.toLowerCase() === item.toLowerCase();
+            }
+            return String(rawActual ?? '') === item;
+        });
     }
 
     // LOWER(LTRIM(RTRIM([Field]))) = 'val'
@@ -1310,6 +1316,81 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
         const oldRel = world.Rows('Relationships').find((r) => r.ID === 'rel-jane-orga');
         expect(oldRel?.EndDate).toBeInstanceOf(Date);
         expect((oldRel?.EndDate as Date).getTime()).toBeGreaterThanOrEqual(new Date('2022-03-01T00:00:00Z').getTime());
+    });
+
+    it('C2 R3 regression: rejects stale VerifiedByQueryChannel email value replaced before transaction start', async () => {
+        world.Tables.set('PersonExternalIdentities', []);
+        world.Tables.set('ContactMethods', []);
+        world.OnBeforeBeginTransaction = () => {
+            world.Rows('People')[0].Email = 'different@orga.example.org';
+        };
+        const result = await engine.SyncMatchedPerson('person-jane', {
+            Match: makeMatch({ ApolloPersonID: null, LinkedInURL: null, Email: 'new@orgb.example.org', Title: 'CTO' }),
+            VerifiedByQueryChannel: 'Email',
+            TargetOrganizationID: ORG_B_ID,
+        });
+        expect(result.MatchOutcome).toBe('NeedsReview');
+        expect(world.SaveCallCount).toBe(0);
+    });
+
+    it('H1 R3 regression: serializes concurrent moves matching the same person via disjoint Apollo ID and Email channels', async () => {
+        const peer = () => new ApolloPersonSyncEngine(buildJunctionAdapter(world));
+        await Promise.all([
+            engine.SyncPerson({
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', LinkedInURL: null, Email: 'jane.new@orgb.example.org', Title: 'CTO' }),
+                TargetOrganizationID: ORG_B_ID,
+            }),
+            peer().SyncPerson({
+                Match: makeMatch({ ApolloPersonID: null, LinkedInURL: null, Email: 'jane@orga.example.org', Title: 'CTO' }),
+                TargetOrganizationID: ORG_B_ID,
+            }),
+        ]);
+        expect(world.Rows('Relationships').filter((r) => r.Status === 'Active')).toHaveLength(1);
+    });
+
+    it('H14 R3 regression: duplicate matching primary ContactMethod rows are collapsed to strictly ONE primary row', async () => {
+        world.Tables.get('ContactMethods')!.unshift({
+            ID: 'cm-dup-primary-b',
+            PersonID: 'person-jane',
+            ContactTypeID: EMAIL_TYPE_ID,
+            Value: 'jane.new@orgb.example.org',
+            IsPrimary: true,
+            Label: 'Work',
+        });
+        world.Tables.get('ContactMethods')!.push({
+            ID: 'cm-dup-primary-b-2',
+            PersonID: 'person-jane',
+            ContactTypeID: EMAIL_TYPE_ID,
+            Value: 'jane.new@orgb.example.org',
+            IsPrimary: true,
+            Label: 'Work',
+        });
+        await engine.SyncPerson({
+            Match: makeMatch({ ApolloPersonID: 'ap-jane-1', Email: 'jane.new@orgb.example.org', Title: 'CTO' }),
+            TargetOrganizationID: ORG_B_ID,
+        });
+        const primaries = world.Rows('ContactMethods').filter((cm) => cm.ContactTypeID === EMAIL_TYPE_ID && cm.IsPrimary === true);
+        expect(primaries).toHaveLength(1);
+    });
+
+    it('H18 R3 regression: explicit TargetOrganizationName takes precedence over response Organization domain when picking move StartDate', async () => {
+        const result = await engine.SyncPerson({
+            Match: makeMatch({
+                ApolloPersonID: 'ap-jane-1',
+                Title: 'VP',
+                Email: 'jane@orgb.example.org',
+                Organization: { ApolloOrganizationID: 'ap-org-a', Name: 'Org Alpha', Domain: 'orga.example.org' },
+                Employment: [
+                    { OrganizationName: 'Org Alpha', ApolloOrganizationID: 'ap-org-a', OrganizationDomain: 'orga.example.org', Title: 'Dir', StartDate: '2023-02-01', EndDate: null, IsCurrent: true },
+                    { OrganizationName: 'Org Beta', ApolloOrganizationID: 'ap-org-b', OrganizationDomain: 'orgb.example.org', Title: 'VP', StartDate: '2026-01-15', EndDate: null, IsCurrent: true },
+                ],
+            }),
+            TargetOrganizationID: ORG_B_ID,
+            TargetOrganizationName: 'Org Beta',
+            ObservedAt: new Date('2026-06-01T00:00:00Z'),
+        });
+        expect(result.Action).toBe('MovedOrganization');
+        expect(result.MoveEvent?.EffectiveDate).toEqual(new Date('2026-01-15T00:00:00Z'));
     });
 });
 

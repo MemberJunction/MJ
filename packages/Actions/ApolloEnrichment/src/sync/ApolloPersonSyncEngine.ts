@@ -251,25 +251,49 @@ export class ApolloPersonSyncEngine {
 
         const targetOrgID = resolvedOrg.OrganizationID;
         const targetOrgName = input.TargetOrganizationName ?? match.Organization?.Name ?? null;
-        const targetOrgDomain = input.TargetOrganizationDomain ?? match.Organization?.Domain ?? null;
+        const explicitTargetOrgName = input.TargetOrganizationName ?? null;
+        const explicitTargetOrgDomain = input.TargetOrganizationDomain ?? null;
         const cascade = await this.resolveIdentityCascade(match);
 
         if (cascade.Kind === 'NeedsReview') {
-            return this.handleNeedsReview(match, targetOrgID, targetOrgName, targetOrgDomain, observedAt, cascade, options);
+            return this.handleNeedsReview(
+                match,
+                targetOrgID,
+                targetOrgName,
+                explicitTargetOrgName,
+                explicitTargetOrgDomain,
+                observedAt,
+                cascade,
+                options,
+            );
         }
         if (cascade.Kind === 'NoMatch') {
-            return this.createNewPerson(match, targetOrgID, targetOrgName, targetOrgDomain, observedAt, options);
+            return this.createNewPerson(
+                match,
+                targetOrgID,
+                targetOrgName,
+                explicitTargetOrgName,
+                explicitTargetOrgDomain,
+                observedAt,
+                options,
+            );
         }
 
-        return this.syncExistingPerson(
-            cascade.Person,
-            cascade.MatchedBy,
-            match,
-            targetOrgID,
-            targetOrgName,
-            targetOrgDomain,
-            observedAt,
-            options,
+        // Acquire the resolved person-ID lock so concurrent syncs matching the same person via
+        // disjoint identity channels (e.g. Apollo ID vs Email) serialize cleanly (H1).
+        const resolvedPersonLock = `person:${CanonicalRecordKey(cascade.Person.PersonID)}`;
+        return this.locks.RunLocked([resolvedPersonLock], () =>
+            this.syncExistingPerson(
+                cascade.Person,
+                cascade.MatchedBy,
+                match,
+                targetOrgID,
+                targetOrgName,
+                explicitTargetOrgName,
+                explicitTargetOrgDomain,
+                observedAt,
+                options,
+            ),
         );
     }
 
@@ -284,7 +308,15 @@ export class ApolloPersonSyncEngine {
             return buildErrorResult(personID, 'None', `Person '${String(personID)}' not found`);
         }
 
-        const ownershipOrConflict = await this.validateKnownPersonMatch(existing, match, input.VerifiedByQueryChannel);
+        const expectedQueryValue =
+            input.VerifiedByQueryValue ??
+            (input.VerifiedByQueryChannel ? extractChannelValueFromRecord(existing, input.VerifiedByQueryChannel) : null);
+        const ownershipOrConflict = await this.validateKnownPersonMatch(
+            existing,
+            match,
+            input.VerifiedByQueryChannel,
+            expectedQueryValue,
+        );
         if (ownershipOrConflict.Kind === 'NeedsReview') {
             return buildNeedsReviewResult(ownershipOrConflict.CandidateIDs, ownershipOrConflict.Reason);
         }
@@ -301,10 +333,11 @@ export class ApolloPersonSyncEngine {
             match,
             resolvedOrg.OrganizationID,
             input.TargetOrganizationName ?? match.Organization?.Name ?? null,
-            input.TargetOrganizationDomain ?? match.Organization?.Domain ?? null,
+            input.TargetOrganizationName ?? null,
+            input.TargetOrganizationDomain ?? null,
             observedAt,
             options,
-            { VerifiedByQueryChannel: input.VerifiedByQueryChannel },
+            { VerifiedByQueryChannel: input.VerifiedByQueryChannel, VerifiedByQueryValue: expectedQueryValue },
         );
     }
 
@@ -481,6 +514,7 @@ export class ApolloPersonSyncEngine {
         existing: StoredPersonRecord,
         match: ApolloPersonMatch,
         verifiedByQueryChannel: Exclude<PersonMatchChannel, 'None'> | undefined,
+        expectedQueryValue: string | null | undefined,
     ): Promise<
         | { Kind: 'Matched'; MatchedBy: PersonMatchChannel }
         | { Kind: 'NeedsReview'; CandidateIDs: (string | number)[]; Reason: string }
@@ -495,8 +529,11 @@ export class ApolloPersonSyncEngine {
             return { Kind: 'Matched', MatchedBy: responseChannel };
         }
 
-        // Only accept a caller-asserted strong query channel if the stored record actually holds that identifier.
-        if (verifiedByQueryChannel && storedRecordHasChannelValue(existing, verifiedByQueryChannel)) {
+        // Only accept a caller-asserted strong query channel if the stored record STILL matches the exact queried identifier (C2).
+        if (
+            verifiedByQueryChannel &&
+            storedRecordMatchesChannelValue(existing, verifiedByQueryChannel, expectedQueryValue)
+        ) {
             return { Kind: 'Matched', MatchedBy: verifiedByQueryChannel };
         }
 
@@ -504,7 +541,7 @@ export class ApolloPersonSyncEngine {
             Kind: 'NeedsReview',
             CandidateIDs: [existing.PersonID],
             Reason:
-                'Incoming match has no shared ApolloPersonID, LinkedIn URL, or Email with the target record; name-only match held for review',
+                'Incoming match has no shared ApolloPersonID, LinkedIn URL, or Email with the target record; name-only or stale-evidence match held for review',
         };
     }
 
@@ -591,7 +628,8 @@ export class ApolloPersonSyncEngine {
         match: ApolloPersonMatch,
         targetOrgID: string | number | null,
         targetOrgName: string | null,
-        targetOrgDomain: string | null,
+        explicitTargetOrgName: string | null,
+        explicitTargetOrgDomain: string | null,
         observedAt: Date,
         cascade: Extract<CascadeOutcome, { Kind: 'NeedsReview' }>,
         options?: PersonSyncOptions,
@@ -601,7 +639,15 @@ export class ApolloPersonSyncEngine {
             return buildNeedsReviewResult(cascade.CandidateIDs, cascade.Reason);
         }
 
-        const created = await this.createNewPerson(match, targetOrgID, targetOrgName, targetOrgDomain, observedAt, options);
+        const created = await this.createNewPerson(
+            match,
+            targetOrgID,
+            targetOrgName,
+            explicitTargetOrgName,
+            explicitTargetOrgDomain,
+            observedAt,
+            options,
+        );
         if (created.Errors.length > 0) return created;
 
         return {
@@ -617,13 +663,14 @@ export class ApolloPersonSyncEngine {
         match: ApolloPersonMatch,
         targetOrgID: string | number | null,
         targetOrgName: string | null,
-        targetOrgDomain: string | null,
+        explicitTargetOrgName: string | null,
+        explicitTargetOrgDomain: string | null,
         observedAt: Date,
         options?: PersonSyncOptions,
     ): Promise<PersonSyncResult> {
         const effectiveDate = ResolveEffectiveMoveDate(match, observedAt, {
-            TargetOrgName: targetOrgName,
-            TargetOrgDomain: targetOrgDomain,
+            TargetOrgName: explicitTargetOrgName,
+            TargetOrgDomain: explicitTargetOrgDomain,
         });
         try {
             const created = await this.adapter.RunInTransaction(async () => {
@@ -659,15 +706,19 @@ export class ApolloPersonSyncEngine {
                 return buildNeedsReviewResult(created.CandidateIDs, created.Reason);
             }
             if (created.Kind === 'Existing') {
-                return this.syncExistingPerson(
-                    created.Person,
-                    created.MatchedBy,
-                    match,
-                    targetOrgID,
-                    targetOrgName,
-                    targetOrgDomain,
-                    observedAt,
-                    options,
+                const resolvedPersonLock = `person:${CanonicalRecordKey(created.Person.PersonID)}`;
+                return this.locks.RunLocked([resolvedPersonLock], () =>
+                    this.syncExistingPerson(
+                        created.Person,
+                        created.MatchedBy,
+                        match,
+                        targetOrgID,
+                        targetOrgName,
+                        explicitTargetOrgName,
+                        explicitTargetOrgDomain,
+                        observedAt,
+                        options,
+                    ),
                 );
             }
 
@@ -694,10 +745,11 @@ export class ApolloPersonSyncEngine {
         match: ApolloPersonMatch,
         targetOrgID: string | number | null,
         targetOrgName: string | null,
-        targetOrgDomain: string | null,
+        explicitTargetOrgName: string | null,
+        explicitTargetOrgDomain: string | null,
         observedAt: Date,
         options?: PersonSyncOptions,
-        knownPersonVerification?: { VerifiedByQueryChannel?: Exclude<PersonMatchChannel, 'None'> },
+        knownPersonVerification?: { VerifiedByQueryChannel?: Exclude<PersonMatchChannel, 'None'>; VerifiedByQueryValue?: string | null },
     ): Promise<PersonSyncResult> {
         const policy: FieldMergePolicy = options?.PersonFieldMergePolicy ?? 'OverwriteNonEmpty';
         const crossOrgPolicy: CrossOrgMovePolicy = options?.CrossOrgPolicy ?? 'Move';
@@ -751,6 +803,7 @@ export class ApolloPersonSyncEngine {
                         fresh,
                         match,
                         knownPersonVerification.VerifiedByQueryChannel,
+                        knownPersonVerification.VerifiedByQueryValue,
                     );
                     if (revalidated.Kind === 'NeedsReview') {
                         return {
@@ -791,8 +844,8 @@ export class ApolloPersonSyncEngine {
                 const freshPlan = buildPersonUpdatePlan(fresh, matchedBy, match, targetOrgID, policy, multiActivePolicy, options?.WritableFields);
                 const minValidDate = latestStartDateOf(freshPlan.ActiveAtOtherOrgs);
                 const effectiveDate = ResolveEffectiveMoveDate(match, observedAt, {
-                    TargetOrgName: targetOrgName,
-                    TargetOrgDomain: targetOrgDomain,
+                    TargetOrgName: explicitTargetOrgName,
+                    TargetOrgDomain: explicitTargetOrgDomain,
                     MinValidDate: minValidDate,
                 });
 
@@ -1153,14 +1206,36 @@ function inferMatchChannel(existing: StoredPersonRecord, match: ApolloPersonMatc
     return 'None';
 }
 
-function storedRecordHasChannelValue(
+function extractChannelValueFromRecord(
+    record: StoredPersonRecord,
+    channel: Exclude<PersonMatchChannel, 'None'>,
+): string | null {
+    if (channel === 'ApolloPersonID') return record.ApolloPersonID?.trim() || null;
+    if (channel === 'LinkedInURL') return NormalizeLinkedInURL(record.LinkedInURL);
+    if (channel === 'Email') return NormalizeEmail(record.PrimaryEmail);
+    return record.HistoricalEmails.length > 0 ? NormalizeEmail(record.HistoricalEmails[0]) : null;
+}
+
+function storedRecordMatchesChannelValue(
     existing: StoredPersonRecord,
     channel: Exclude<PersonMatchChannel, 'None'>,
+    expectedValue: string | null | undefined,
 ): boolean {
-    if (channel === 'ApolloPersonID') return !!existing.ApolloPersonID?.trim();
-    if (channel === 'LinkedInURL') return !!NormalizeLinkedInURL(existing.LinkedInURL);
-    if (channel === 'Email') return !!NormalizeEmail(existing.PrimaryEmail);
-    return existing.HistoricalEmails.length > 0;
+    if (!expectedValue) return false;
+    if (channel === 'ApolloPersonID') {
+        return !!existing.ApolloPersonID?.trim() && existing.ApolloPersonID.trim() === expectedValue.trim();
+    }
+    if (channel === 'LinkedInURL') {
+        const expectedLi = NormalizeLinkedInURL(expectedValue);
+        const existingLi = NormalizeLinkedInURL(existing.LinkedInURL);
+        return expectedLi !== null && existingLi !== null && existingLi === expectedLi;
+    }
+    const expectedEmail = NormalizeEmail(expectedValue);
+    if (!expectedEmail) return false;
+    if (channel === 'Email') {
+        return NormalizeEmail(existing.PrimaryEmail) === expectedEmail;
+    }
+    return existing.HistoricalEmails.some((e) => NormalizeEmail(e) === expectedEmail);
 }
 
 function buildPersonUpdatePlan(
