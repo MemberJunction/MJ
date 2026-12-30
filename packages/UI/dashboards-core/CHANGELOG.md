@@ -1,5 +1,101 @@
 # @memberjunction/dashboards-core
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- Enable Dashboards Expert conversation-mode dashboard authoring, interactive ECharts `Chart` artifacts, atomic `SwapPanels`, embedded dashboard chrome & performance improvements, and systemic SVG visualization fixes:
+  - **Conversation-mode dashboard CoreActions & delegation:** Added `Create Dashboard`, `Update Dashboard`, `Get Dashboard`, `List Dashboards`, and `Search Dashboard Sources` actions; improved specialist artifact persistence and propagation across `Execute Agent`, `TaskGraphAgentRunner`, and `TaskGraphContinuationDeliverer`; force-refresh `DashboardEngine` on cache miss in `DashboardResource` and `DashboardEditorComponent`.
+  - **Interactive `Chart` artifact type & ECharts viewer plugin:** Added `Chart` artifact type (`application/vnd.mj.echarts+json`), `Create Interactive Chart` action, shared ECharts option builder, lazy-loaded `EChartsArtifactViewerComponent` with live dark/light `--mj-*` theming and hover tooltips, automatic `Chart` artifact detection and `option.title.text` fallback naming in `AgentRunner`, and ECharts SSR rendering with categorical `ColorField` mapping in `Create SVG Chart`.
+  - **Systemic SVG visualization fixes:** Added `SVGUtils.FitViewBox`, WCAG `GetContrastingTextColor`, and unquoted `DEFAULT_FONT_STACK`; fixed viewBox clipping, `start` node coloring, label sizing, and nested `<svg>` ID scoping across `Create SVG Diagram`, `Create SVG Sketch Diagram`, `Create SVG Network`, `Create SVG Word Cloud`, and `Create SVG Infographic`; promoted `Render Architecture Diagram` in `Infographic Agent` and `Dashboards Expert` prompts.
+  - **Dashboard UX, performance & `SwapPanels`:** Added `SwapPanels` across `@memberjunction/dashboards-core`, `@memberjunction/ng-dashboard-viewer`, and `dashboard-studio-tools` to swap two Golden Layout panels in place without altering container topology or split percentages; added clean embedded defaults (`ShowHeader`, `ShowExecutionMetadata`, `compact` view mode, embedded toolbar hiding); scoped window/document mouse/pointer/keydown listeners to active drag/resize sessions to eliminate idle dashboard lag.
+  - **Chart safety and detection:** `EChartsArtifactViewerComponent` draws tooltips as text and drops HTML toolbox texts and links that are not web addresses; an agent payload is stored as a `Chart` only when its `series` has ECharts chart types and storing the chart does not lose other content or the agent's default type.
+  - **Dashboards and queries saved by an agent:** an open dashboard tab shows the agent's save when the run ends, Open buttons in the dashboard's AI pane open the dashboard, and `QueryViewerComponent` finds a query created after `QueryEngine` loaded.
+  - **`Update Dashboard` layouts:** `MovePanels` and `ResizePanels` work on Card Grid dashboards and report unknown panels; a change of name, description or category leaves the stored layout as it is, and a layout change on a stored layout that cannot be read is refused with `UNREADABLE_LAYOUT`.
+  - **`Search Dashboard Sources`:** searches all artifacts, views, queries and components for the typed text, and lists only the queries that the user may run.
+  - **Agent artifacts and follow-up runs:** `Execute Agent` saves artifacts only when `PersistArtifacts` is true, and a follow-up run after a task graph gets the user message that started the graph.
+
+- 66dc9a0: Add Entity-Bound Record Dashboards (`BoundEntityName` with single and composite `CompositeKey` PK binding, top-level Dashboards gallery and Home filtering with a dedicated "Record dashboards" filter, generic Entity Record Picker when opened directly, and `?recordKey=` query-param round-trip), Grid Row Expansion `kind: 'dashboard'` via a zero-circular-dependency Angular DI/ClassFactory bridge with direct PK and outbound FK discovery and cycle protection, and three shipped MJ Core entity-bound mini-dashboards (`AI Agent 360`, `Entity Architecture 360`, and `User Activity 360`).
+
+### Patch Changes
+
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [07f701b]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [8d4c404]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/interactive-component-types@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

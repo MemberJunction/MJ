@@ -1,5 +1,17 @@
 # @memberjunction/ui-primitives-core
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 5460078: Integrate L1R/L2R/L3R React & Skip TSX display support: auto-inject `props.primitives` and `props.displays` (all 13 pure display widgets plus `DataViewer`, `UserViewViewer`, and `QueryViewer`) across in-realm and iframe sandboxes, add `utilities.queries`, `utilities.views.SearchViews`, and policy-gated in-realm `utilities.ops` mirrored through `BridgeHostDispatcher` with FLS enforcement, derive TSX Gate G8 contracts directly from `ui-primitives-core` and `display-core` `ai-declarations.d.ts`, and replace forked generic TSX `user-view-viewer`, `kanban-board`, and `pivot-matrix` implementations with thin wrappers over `props.displays`.
+
+### Patch Changes
+
+- e1a17be: Implement WCAG 2.1 AA Display Widget Accessibility Criteria across the L0–L5 display layer (singleton document-scoped live-region announcer, unified roving tabindex, CancelReason announcements, focus survival, forced-colors / reduced-motion / 320px reflow / 44px touch targets CSS, accessible View-as-table & keyboard-action parity across all 13 display widgets + tree, L1A/L1R/L2/L3 host parity, canonical WIDGET_KEYBOARD_MAP docs, and axe-core + Playwright automated accessibility suites).
+- be9072d: Add the canonical L0 event argument hierarchy (`MJEventArgs` and `MJCancellableEventArgs`) to `@memberjunction/ui-primitives-core/core` and introduce the new pure L0 `@memberjunction/display-core` package containing canonical `IDatasetSchema` / `IDisplayConfiguration` contracts, smart defaults, 13-modality availability & validation engines, all 13 framework-free projection/layout engines (including a 100% MJ-owned deterministic CPM Gantt engine, Graph layout engine, and Hierarchy tree layout engine), `--mj-display-*` CSS design tokens, and deterministic catalog gates G1–G7.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

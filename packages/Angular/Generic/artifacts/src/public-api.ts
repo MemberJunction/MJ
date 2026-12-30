@@ -22,6 +22,8 @@ export * from './lib/services/artifact-ai-assistant-bridge';
 export * from './lib/services/live-sheet-client-tool.helper';
 export * from './lib/services/artifact-link-trigger.provider';
 export * from './lib/services/mj-artifact-slideover.service';
+export * from './lib/services/diagram-card.service';
+export * from './lib/services/diagram-session';
 
 // Interfaces
 export * from './lib/interfaces/artifact-viewer-plugin.interface';
@@ -85,6 +87,12 @@ export * from './lib/components/plugins/code-artifact-viewer.component';
 export * from './lib/components/plugins/markdown-artifact-viewer.component';
 export * from './lib/components/plugins/slide-deck-artifact-viewer.component';
 export * from './lib/components/plugins/spreadsheet-artifact-viewer.component';
+export * from './lib/components/plugins/diagram-artifact-viewer.component';
+export * from './lib/components/diagram/diagram-review.component';
+export * from './lib/components/diagram/diagram-review-utils';
+export * from './lib/components/diagram/diagram-import.component';
+export * from './lib/components/diagram/diagram-card-host.component';
+export * from './lib/components/diagram/diagram-diff.component';
 export * from './lib/components/plugins/html-artifact-viewer.component';
 export * from './lib/components/plugins/svg-artifact-viewer.component';
 export * from './lib/components/plugins/echarts-artifact-viewer.component';

@@ -225,8 +225,9 @@ export class EmailInboundSenderResolver implements IInboundSenderResolver {
             return { Verified: false, User: null, Reason: 'Missing sender email address.' };
         }
 
-        // Prevent From-header spoofing on public webhook ingress: require provider SPF/DKIM/DMARC pass.
-        if (input.RequireSenderAuth === true && input.SenderAuthVerified !== true) {
+        // Fail-closed by default: require provider SPF/DKIM/DMARC sender authentication
+        // unless the caller explicitly opts out via RequireSenderAuth: false.
+        if (input.RequireSenderAuth !== false && input.SenderAuthVerified !== true) {
             return {
                 Verified: false,
                 User: null,

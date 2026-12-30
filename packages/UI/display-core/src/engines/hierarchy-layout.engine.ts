@@ -1,15 +1,56 @@
 /**
  * Pure L0 deterministic Hierarchy tree layout engine supporting:
- * - Top-down org chart (`'top-to-bottom'`)
- * - Left-to-right taxonomy (`'left-to-right'`)
- * - Compact radial layout (`'radial'`)
+ * - Top-down org chart (`'top-to-bottom'`) delegated to `@memberjunction/diagram-core`
+ * - Left-to-right taxonomy (`'left-to-right'`) delegated to `@memberjunction/diagram-core`
+ * - Compact radial layout (`'radial'`) preserving multi-root & single-root ring geometry
+ * - Explicit host-supplied Department/Division group containers (`AutoSizeDiagramGroups`)
+ * - Obstacle-avoiding orthogonal link routing (`ComputeDiagramRoutes`)
  * - Real-time path search & ancestor auto-expansion
  * - Subtree focus & cycle guard (breaks parent cycles cleanly without infinite recursion)
  * Zero MJ runtime, zero framework, zero D3/DOM dependencies.
  */
 
+import type { DiagramPoint } from '@memberjunction/diagram-core';
 import type { HierarchyOrientation } from '../types/display-config.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
+import {
+  AreHierarchyGroupDescriptorsEqual,
+  BuildHierarchyDiagramDocument,
+  BuildRadialHierarchyLinkPath,
+  CenterHierarchyViewportOnNode,
+  ComputeDiagramHierarchyPlacement,
+  ComputeHierarchyFitViewport,
+  HIERARCHY_DEPTH_ACCENT_TOKENS,
+  FormatDiagramViewportTransform,
+  HIERARCHY_ROUTE_OPTIONS,
+  ProjectHierarchyGroups,
+  ResolveHierarchyGroupAccent,
+  ZoomHierarchyViewportAtPoint,
+  type HierarchyDiagramDocumentOptions,
+  type HierarchyFitViewportOptions,
+  type HierarchyGroupDescriptor,
+  type HierarchyGroupKind,
+  type PositionedHierarchyGroup,
+} from './diagram-hierarchy.js';
+
+export {
+  AreHierarchyGroupDescriptorsEqual,
+  BuildHierarchyDiagramDocument,
+  BuildRadialHierarchyLinkPath,
+  CenterHierarchyViewportOnNode,
+  ComputeDiagramHierarchyPlacement,
+  ComputeHierarchyFitViewport,
+  FormatDiagramViewportTransform,
+  HIERARCHY_ROUTE_OPTIONS,
+  ProjectHierarchyGroups,
+  ResolveHierarchyGroupAccent,
+  ZoomHierarchyViewportAtPoint,
+  type HierarchyDiagramDocumentOptions,
+  type HierarchyFitViewportOptions,
+  type HierarchyGroupDescriptor,
+  type HierarchyGroupKind,
+  type PositionedHierarchyGroup,
+};
 
 /** Input node descriptor for {@link HierarchyLayoutEngine.BuildLayout}. */
 export interface HierarchyNodeInput {
@@ -34,7 +75,7 @@ export interface PositionedHierarchyNode extends HierarchyNodeInput {
   ParentKey: string | null;
 }
 
-/** Directed parent -> child link between positioned nodes. */
+/** Directed parent -> child link between positioned nodes with optional orthogonal route geometry. */
 export interface PositionedHierarchyLink {
   ParentID: string;
   ChildID: string;
@@ -42,9 +83,15 @@ export interface PositionedHierarchyLink {
   Y1: number;
   X2: number;
   Y2: number;
+  /** Routed SVG path string (orthogonal via `@memberjunction/diagram-core` in TB/LR; straight in radial). */
+  PathD?: string;
+  /** Ordered polyline vertices produced by `@memberjunction/diagram-core` routing. */
+  Points?: readonly DiagramPoint[];
+  /** True when obstacle-avoiding orthogonal routing had to degrade around overlapping bounds. */
+  Degraded?: boolean;
 }
 
-/** Layout options controlling spacing, orientation, expansion, focus, and search. */
+/** Layout options controlling spacing, orientation, expansion, focus, groups, and search. */
 export interface HierarchyLayoutOptions {
   Orientation?: HierarchyOrientation;
   NodeWidth?: number;
@@ -56,6 +103,8 @@ export interface HierarchyLayoutOptions {
   InitialExpandDepth?: number;
   FocusNodeId?: string | null;
   SearchQuery?: string | null;
+  /** Optional explicit host-supplied Department/Division group descriptors (never inferred from labels). */
+  Groups?: readonly HierarchyGroupDescriptor[];
 }
 
 /** Result returned by {@link HierarchyLayoutEngine.BuildLayout}. */
@@ -63,6 +112,8 @@ export interface HierarchyLayoutResult {
   Orientation: HierarchyOrientation;
   Nodes: PositionedHierarchyNode[];
   Links: PositionedHierarchyLink[];
+  /** Positioned explicit Department/Division containers auto-sized via `@memberjunction/diagram-core`. */
+  Groups: PositionedHierarchyGroup[];
   MatchedNodeIds: string[];
   ExpandedForSearchIds: string[];
   BrokenCycleEdges: Array<{ ChildID: string; ParentID: string }>;
@@ -103,6 +154,7 @@ export class HierarchyLayoutEngine {
         Orientation: orientation,
         Nodes: [],
         Links: [],
+        Groups: [],
         MatchedNodeIds: [],
         ExpandedForSearchIds: [],
         BrokenCycleEdges: brokenCycles,
@@ -126,13 +178,24 @@ export class HierarchyLayoutEngine {
     };
 
     const visibleIds = this.collectVisibleNodes(records, activeRoots, isExpanded);
-    const coords = this.assignCoordinates(orientation, records, activeRoots, visibleIds, isExpanded, {
-      nodeWidth,
-      nodeHeight,
-      siblingSpacing,
-      levelSpacing,
-      radialStep,
-    });
+    const visiblePairs = this.collectVisibleLinks(records, visibleIds, isExpanded);
+
+    const { coords, groups, routeByKey } = this.computePlacementAndRoutes(
+      orientation,
+      records,
+      activeRoots,
+      visibleIds,
+      visiblePairs,
+      isExpanded,
+      {
+        nodeWidth,
+        nodeHeight,
+        siblingSpacing,
+        levelSpacing,
+        radialStep,
+        groups: options?.Groups,
+      },
+    );
 
     const matchSet = new Set(searchHits.MatchedIds);
     const pathSet = new Set([...searchHits.MatchedIds, ...searchHits.AncestorIds]);
@@ -154,23 +217,40 @@ export class HierarchyLayoutEngine {
         IsOnMatchPath: pathSet.has(id),
         ParentKey: rec.ParentKey,
       });
-      if (isExpanded(rec)) {
-        for (const childId of rec.Children) {
-          if (!visibleIds.has(childId)) continue;
-          const childPt = coords.get(childId) ?? { X: 0, Y: 0 };
-          links.push({ ParentID: id, ChildID: childId, X1: Number(pt.X.toFixed(2)), Y1: Number(pt.Y.toFixed(2)), X2: Number(childPt.X.toFixed(2)), Y2: Number(childPt.Y.toFixed(2)) });
-        }
+    }
+
+    for (const pair of visiblePairs) {
+      const pPt = coords.get(pair.ParentID) ?? { X: 0, Y: 0 };
+      const cPt = coords.get(pair.ChildID) ?? { X: 0, Y: 0 };
+      const edgeKey = `${pair.ParentID}->${pair.ChildID}`;
+      const routed = routeByKey.get(edgeKey);
+      const baseLink: PositionedHierarchyLink = {
+        ParentID: pair.ParentID,
+        ChildID: pair.ChildID,
+        X1: Number(pPt.X.toFixed(2)),
+        Y1: Number(pPt.Y.toFixed(2)),
+        X2: Number(cPt.X.toFixed(2)),
+        Y2: Number(cPt.Y.toFixed(2)),
+      };
+      if (routed) {
+        baseLink.PathD = routed.PathD;
+        baseLink.Points = routed.Points;
+        baseLink.Degraded = routed.Degraded;
+      } else if (orientation === 'radial') {
+        baseLink.PathD = BuildRadialHierarchyLinkPath(baseLink, nodeWidth, nodeHeight);
       }
+      links.push(baseLink);
     }
 
     return {
       Orientation: orientation,
       Nodes: nodes,
       Links: links,
+      Groups: groups,
       MatchedNodeIds: searchHits.MatchedIds,
       ExpandedForSearchIds: searchHits.AncestorIds,
       BrokenCycleEdges: brokenCycles,
-      Bounds: this.computeBounds(nodes),
+      Bounds: this.computeBounds(nodes, groups),
     };
   }
 
@@ -225,7 +305,11 @@ export class HierarchyLayoutEngine {
     return { records, roots, brokenCycles };
   }
 
-  private static wouldCreateCycle(records: ReadonlyMap<string, TreeRecord>, childId: string, candidateParentId: string): boolean {
+  private static wouldCreateCycle(
+    records: ReadonlyMap<string, TreeRecord>,
+    childId: string,
+    candidateParentId: string,
+  ): boolean {
     let cur: string | null = candidateParentId;
     const seen = new Set<string>();
     while (cur && !seen.has(cur)) {
@@ -250,7 +334,10 @@ export class HierarchyLayoutEngine {
     for (const rootId of roots) dfs(rootId, 0);
   }
 
-  private static searchPaths(records: ReadonlyMap<string, TreeRecord>, query: string): { MatchedIds: string[]; AncestorIds: string[] } {
+  private static searchPaths(
+    records: ReadonlyMap<string, TreeRecord>,
+    query: string,
+  ): { MatchedIds: string[]; AncestorIds: string[] } {
     const q = query.trim().toLowerCase();
     if (!q) return { MatchedIds: [], AncestorIds: [] };
     const matchedIds: string[] = [];
@@ -287,68 +374,127 @@ export class HierarchyLayoutEngine {
     return visible;
   }
 
-  private static assignCoordinates(
+  private static collectVisibleLinks(
+    records: ReadonlyMap<string, TreeRecord>,
+    visibleIds: ReadonlySet<string>,
+    isExpanded: (rec: TreeRecord) => boolean,
+  ): Array<{ ParentID: string; ChildID: string }> {
+    const pairs: Array<{ ParentID: string; ChildID: string }> = [];
+    for (const id of visibleIds) {
+      const rec = records.get(id)!;
+      if (!isExpanded(rec)) continue;
+      for (const childId of rec.Children) {
+        if (visibleIds.has(childId)) {
+          pairs.push({ ParentID: id, ChildID: childId });
+        }
+      }
+    }
+    return pairs;
+  }
+
+  private static computePlacementAndRoutes(
     orientation: HierarchyOrientation,
     records: ReadonlyMap<string, TreeRecord>,
     roots: readonly string[],
     visibleIds: ReadonlySet<string>,
+    visiblePairs: readonly { ParentID: string; ChildID: string }[],
     isExpanded: (rec: TreeRecord) => boolean,
-    dims: { nodeWidth: number; nodeHeight: number; siblingSpacing: number; levelSpacing: number; radialStep: number },
-  ): Map<string, { X: number; Y: number }> {
-    const coords = new Map<string, { X: number; Y: number }>();
-    const breadthStep = orientation === 'left-to-right' ? dims.nodeHeight + dims.siblingSpacing : dims.nodeWidth + dims.siblingSpacing;
-    const depthStep = orientation === 'left-to-right' ? dims.nodeWidth + dims.levelSpacing : dims.nodeHeight + dims.levelSpacing;
-
-    const leafCursor = { Value: 0 };
-    const placeCartesian = (id: string, depth: number): number => {
-      const rec = records.get(id)!;
-      const children = isExpanded(rec) ? rec.Children.filter((cid) => visibleIds.has(cid)) : [];
-      let breadth: number;
-      if (children.length === 0) {
-        breadth = leafCursor.Value;
-        leafCursor.Value += breadthStep;
-      } else {
-        const positions = children.map((cid) => placeCartesian(cid, depth + 1));
-        breadth = (positions[0]! + positions[positions.length - 1]!) / 2;
-      }
-      const dPos = depth * depthStep;
-      coords.set(id, orientation === 'left-to-right' ? { X: dPos, Y: breadth } : { X: breadth, Y: dPos });
-      return breadth;
-    };
-
+    dims: {
+      nodeWidth: number;
+      nodeHeight: number;
+      siblingSpacing: number;
+      levelSpacing: number;
+      radialStep: number;
+      groups?: readonly HierarchyGroupDescriptor[];
+    },
+  ): {
+    coords: Map<string, DiagramPoint>;
+    groups: PositionedHierarchyGroup[];
+    routeByKey: Map<string, { PathD: string; Points: readonly DiagramPoint[]; Degraded: boolean }>;
+  } {
     if (orientation === 'radial') {
-      // Count leaves for proportional angular wedges
-      const leaves: string[] = [];
-      const collectLeaves = (id: string): void => {
-        const rec = records.get(id)!;
-        const children = isExpanded(rec) ? rec.Children.filter((cid) => visibleIds.has(cid)) : [];
-        if (children.length === 0) leaves.push(id);
-        else for (const cid of children) collectLeaves(cid);
-      };
-      for (const r of roots) collectLeaves(r);
-      const totalLeaves = Math.max(1, leaves.length);
-      let leafIndex = 0;
-
-      const placeRadial = (id: string, depth: number): number => {
-        const rec = records.get(id)!;
-        const children = isExpanded(rec) ? rec.Children.filter((cid) => visibleIds.has(cid)) : [];
-        let angle: number;
-        if (children.length === 0) {
-          angle = (2 * Math.PI * leafIndex) / totalLeaves - Math.PI / 2;
-          leafIndex++;
-        } else {
-          const angles = children.map((cid) => placeRadial(cid, depth + 1));
-          angle = (angles[0]! + angles[angles.length - 1]!) / 2;
-        }
-        const radius = roots.length === 1 && depth === 0 ? 0 : (depth + (roots.length > 1 ? 1 : 0)) * dims.radialStep;
-        coords.set(id, { X: radius * Math.cos(angle), Y: radius * Math.sin(angle) });
-        return angle;
-      };
-      for (const r of roots) placeRadial(r, 0);
-      return coords;
+      const coords = this.assignRadialCoordinates(records, roots, visibleIds, isExpanded, dims.radialStep);
+      const positionedLight = Array.from(visibleIds).map((id) => {
+        const pt = coords.get(id) ?? { X: 0, Y: 0 };
+        return { ID: id, X: pt.X, Y: pt.Y };
+      });
+      const groups = ProjectHierarchyGroups(positionedLight, dims.groups, dims.nodeWidth, dims.nodeHeight);
+      return { coords, groups, routeByKey: new Map() };
     }
 
-    for (const r of roots) placeCartesian(r, 0);
+    const visibleNodes = Array.from(visibleIds).map((id) => {
+      const rec = records.get(id)!;
+      return {
+        ID: rec.Input.ID,
+        Name: rec.Input.Name,
+        ParentKey: rec.ParentKey,
+        Subtitle: rec.Input.Subtitle,
+        Color: rec.Input.Color,
+      };
+    });
+
+    const delegated = ComputeDiagramHierarchyPlacement({
+      Nodes: visibleNodes,
+      Links: visiblePairs,
+      Orientation: orientation,
+      NodeWidth: dims.nodeWidth,
+      NodeHeight: dims.nodeHeight,
+      SiblingSpacing: dims.siblingSpacing,
+      LevelSpacing: dims.levelSpacing,
+      Groups: dims.groups,
+    });
+
+    const routeByKey = new Map<string, { PathD: string; Points: readonly DiagramPoint[]; Degraded: boolean }>();
+    for (const [key, route] of delegated.Routes.entries()) {
+      routeByKey.set(key, {
+        PathD: route.PathD,
+        Points: route.Points,
+        Degraded: route.Degraded,
+      });
+    }
+
+    return {
+      coords: delegated.Positions,
+      groups: delegated.Groups,
+      routeByKey,
+    };
+  }
+
+  private static assignRadialCoordinates(
+    records: ReadonlyMap<string, TreeRecord>,
+    roots: readonly string[],
+    visibleIds: ReadonlySet<string>,
+    isExpanded: (rec: TreeRecord) => boolean,
+    radialStep: number,
+  ): Map<string, DiagramPoint> {
+    const coords = new Map<string, DiagramPoint>();
+    const leaves: string[] = [];
+    const collectLeaves = (id: string): void => {
+      const rec = records.get(id)!;
+      const children = isExpanded(rec) ? rec.Children.filter((cid) => visibleIds.has(cid)) : [];
+      if (children.length === 0) leaves.push(id);
+      else for (const cid of children) collectLeaves(cid);
+    };
+    for (const r of roots) collectLeaves(r);
+    const totalLeaves = Math.max(1, leaves.length);
+    let leafIndex = 0;
+
+    const placeRadial = (id: string, depth: number): number => {
+      const rec = records.get(id)!;
+      const children = isExpanded(rec) ? rec.Children.filter((cid) => visibleIds.has(cid)) : [];
+      let angle: number;
+      if (children.length === 0) {
+        angle = (2 * Math.PI * leafIndex) / totalLeaves - Math.PI / 2;
+        leafIndex++;
+      } else {
+        const angles = children.map((cid) => placeRadial(cid, depth + 1));
+        angle = (angles[0]! + angles[angles.length - 1]!) / 2;
+      }
+      const radius = roots.length === 1 && depth === 0 ? 0 : (depth + (roots.length > 1 ? 1 : 0)) * radialStep;
+      coords.set(id, { X: radius * Math.cos(angle), Y: radius * Math.sin(angle) });
+      return angle;
+    };
+    for (const r of roots) placeRadial(r, 0);
     return coords;
   }
 
@@ -357,15 +503,31 @@ export class HierarchyLayoutEngine {
     return input instanceof Set ? new Set(input) : new Set(input);
   }
 
-  private static computeBounds(nodes: readonly PositionedHierarchyNode[]): { MinX: number; MinY: number; MaxX: number; MaxY: number } {
-    if (nodes.length === 0) return { MinX: 0, MinY: 0, MaxX: 0, MaxY: 0 };
-    let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+  private static computeBounds(
+    nodes: readonly PositionedHierarchyNode[],
+    groups: readonly PositionedHierarchyGroup[],
+  ): { MinX: number; MinY: number; MaxX: number; MaxY: number } {
+    if (nodes.length === 0 && groups.length === 0) {
+      return { MinX: 0, MinY: 0, MaxX: 0, MaxY: 0 };
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
     for (const n of nodes) {
       if (n.X < minX) minX = n.X;
       if (n.Y < minY) minY = n.Y;
       if (n.X > maxX) maxX = n.X;
       if (n.Y > maxY) maxY = n.Y;
     }
+    for (const g of groups) {
+      if (g.X < minX) minX = g.X;
+      if (g.Y < minY) minY = g.Y;
+      if (g.X + g.Width > maxX) maxX = g.X + g.Width;
+      if (g.Y + g.Height > maxY) maxY = g.Y + g.Height;
+    }
     return { MinX: minX, MinY: minY, MaxX: maxX, MaxY: maxY };
   }
 }
+
+export { HIERARCHY_DEPTH_ACCENT_TOKENS } from './diagram-hierarchy.js';

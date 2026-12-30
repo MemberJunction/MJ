@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/export-engine",
   "type": "module",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "MemberJunction: Export Engine for Excel, CSV, and JSON export with sampling and formatting options",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -20,11 +20,13 @@
     "vitest": "^3.1.1"
   },
   "dependencies": {
-    "@memberjunction/ai-core-plus": "6.3.0-edge.7",
-    "@memberjunction/artifacts-core": "6.3.0-edge.7",
-    "@memberjunction/core-entities": "6.3.0-edge.7",
-    "@memberjunction/global": "6.3.0-edge.7",
-    "@memberjunction/pii-protection": "6.3.0-edge.7",
+    "@memberjunction/ai-core-plus": "6.3.0-edge.8",
+    "@memberjunction/artifacts-core": "6.3.0-edge.8",
+    "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8",
+    "@memberjunction/pii-protection": "6.3.0-edge.8",
+    "@memberjunction/workflow-studio-core": "6.3.0-edge.8",
     "docx": "^9.5.1",
     "exceljs": "^4.4.0"
   },

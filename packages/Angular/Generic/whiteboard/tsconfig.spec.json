@@ -22,7 +22,10 @@
     "src/lib/whiteboard-host-widget-tools.dom.test.ts",
     "src/lib/whiteboard-widget-bridge.ts",
     "src/lib/whiteboard-widget-bridge.dom.test.ts",
-    "src/lib/whiteboard-widget-helper.dom.test.ts"
+    "src/lib/whiteboard-widget-helper.dom.test.ts",
+    "src/lib/whiteboard-widget-broker.ts",
+    "src/lib/whiteboard-snapshot.component.ts",
+    "src/lib/whiteboard-native.dom.test.ts"
   ],
   "exclude": [
     "node_modules",

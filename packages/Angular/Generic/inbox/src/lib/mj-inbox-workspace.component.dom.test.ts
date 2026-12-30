@@ -140,6 +140,7 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
         ],
         ViewCounts: {
           Inbox: 12,
+          InboxUnread: 2,
           NeedsReply: 3,
           Starred: 1,
           Snoozed: 0,
@@ -211,11 +212,19 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       expect(root.querySelector('[data-testid="inbox-thread-attachment-badge-thr-att"]')?.textContent?.trim()).toBe('2');
       expect(root.querySelector('[data-testid="inbox-thread-attachment-badge-thr-no-att"]')).toBeNull();
       const attNav = root.querySelector<HTMLButtonElement>('[data-testid="inbox-view-attachments"]');
-      expect(attNav?.querySelector('.mj-inbox-rail-count')?.textContent).toBe('2');
+      expect(attNav?.querySelector('.mj-inbox-rail-count')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-view-archive"] .mj-inbox-rail-count')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-view-sent"] .mj-inbox-rail-count')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-view-snoozed"] .mj-inbox-rail-count')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-view-needsReply"] .mj-inbox-rail-count')?.textContent).toBe('3');
+      expect(root.querySelector('[data-testid="inbox-view-starred"] .mj-inbox-rail-count')?.textContent).toBe('1');
       attNav!.click();
       expect(root.querySelector('[data-testid="inbox-thread-row-thr-att"]')).not.toBeNull();
       expect(root.querySelector('[data-testid="inbox-thread-row-thr-no-att"]')).toBeNull();
-      expect(root.querySelector('[data-testid="inbox-view-inbox"] .mj-inbox-rail-count')?.textContent).toBe('12');
+      expect(root.querySelector('.mj-inbox-stream-count')?.textContent).toBe('1');
+      const inboxNav = root.querySelector<HTMLButtonElement>('[data-testid="inbox-view-inbox"]');
+      expect(inboxNav?.title).toBe('2 unread · 12 total');
+      expect(inboxNav?.querySelector('.mj-inbox-rail-count')?.textContent).toBe('2');
     } finally {
       fixture.destroy();
     }

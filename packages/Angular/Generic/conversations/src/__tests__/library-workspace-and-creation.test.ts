@@ -1357,7 +1357,7 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     });
     await component.ReloadWorkspaceData();
     expect(component.LoadError).toBeNull();
-    expect(batches[1].map(q => q.EntityName)).toEqual(['MJ: Collection Artifacts', 'MJ: Artifact Versions']);
+    expect(batches[1].map(q => q.EntityName)).toEqual(['MJ: Collection Artifacts', 'MJ: Artifact Versions', 'MJ: Collections']);
     expect(batches.flat().filter(q => q.EntityName === 'MJ: Artifact Versions')).toHaveLength(1);
     expect(component.AllItems[0]).toMatchObject({ LatestVersionId: 'v2', CollectionIds: ['folder'] });
     expect(scan).not.toHaveBeenCalled();

@@ -162,4 +162,26 @@ describe('Workflow condition builder', () => {
         edit(host, 'Expression', '');
         expect(OnPathPatch).toHaveBeenLastCalledWith({Condition:''});
     });
+    it('edits and clears the concise connector pill label via OnVisualLabelChange (PR1-M08 F-2)', () => {
+        const host = document.createElement('div');
+        const OnPathPatch = vi.fn();
+        const OnVisualLabelChange = vi.fn();
+        new MJWorkflowConditionBuilderController(host, {
+            Mode: 'simple',
+            VisualLabel: 'High Confidence',
+            OnPathPatch,
+            OnVisualLabelChange,
+            Path: { OriginStepID: 'a', DestinationStepID: 'b', Priority: 100, Sequence: 0, Condition: 'payload.score >= 8' },
+        });
+        const labelInput = host.querySelector<HTMLInputElement>('[aria-label="Connector label"]')!;
+        expect(labelInput).not.toBeNull();
+        expect(labelInput.value).toBe('High Confidence');
+
+        edit(host, 'Connector label', '  Urgent / VIP  ');
+        expect(OnVisualLabelChange).toHaveBeenLastCalledWith('Urgent / VIP');
+        expect(OnPathPatch).not.toHaveBeenCalled();
+
+        edit(host, 'Connector label', '   ');
+        expect(OnVisualLabelChange).toHaveBeenLastCalledWith(null);
+    });
 });

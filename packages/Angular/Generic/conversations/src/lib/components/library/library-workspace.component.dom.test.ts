@@ -20,8 +20,12 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJButtonDirective, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { LibraryWorkspaceComponent } from './library-workspace.component';
 import { LibraryFullViewComponent } from './library-full-view.component';
-import { LibraryCreationService } from '../../services/library-creation.service';
-import type { LibraryItemSummary } from './library.models';
+import {
+  LibraryCreationService,
+  LossyConversionConfirmationError,
+} from '../../services/library-creation.service';
+import { ArtifactShareModalComponent } from '../artifact/artifact-share-modal.component';
+import type { LibraryItemSummary, LibraryWorkspaceState } from './library.models';
 
 @Component({
   standalone: false,
@@ -160,6 +164,7 @@ class StubArtifactTypePluginViewerComponent {
 class StubArtifactViewerPanelComponent {
   @Input() public artifactId: string | null = null;
   @Input() public VersionNumber: number | null | undefined;
+  @Input() public NavigationAnchor: { PageID?: string; ElementID?: string } | null = null;
   @Input() public CurrentUser: object | null = null;
   @Input() public EnvironmentId = '';
   @Input() public ViewContext: string | null = null;
@@ -804,6 +809,237 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(fullView.Artifacts.map((a) => a.ID)).toEqual([readableArtId]);
   });
 
+  it('surfaces Diagrams as the 4th pillar, categorizes Workflow under Diagrams with Workflow badge (excluding Whiteboard), round-trips page/element anchors, and refuses guest share links (PR1-S40)', () => {
+    // 1. Category classification checks on a standalone LibraryWorkspaceComponent instance
+    const workspace = Object.create(LibraryWorkspaceComponent.prototype) as LibraryWorkspaceComponent;
+    const classify = (
+      workspace as unknown as {
+        classifyArtifactCategory: (
+          driverClass: string,
+          typeName: string,
+          contentMode: 'Text' | 'File',
+        ) => { Category: string; Badge: string };
+      }
+    ).classifyArtifactCategory.bind(workspace);
+    expect(classify('DiagramArtifactViewerPlugin', 'Diagram', 'Text')).toEqual({
+      Category: 'diagrams',
+      Badge: 'MJ Diagram',
+    });
+    expect(classify('WorkflowArtifactViewerPlugin', 'Workflow', 'Text')).toEqual({
+      Category: 'diagrams',
+      Badge: 'Workflow',
+    });
+    // Whiteboard remains in interactive, NOT diagrams (§5.1)
+    expect(classify('WhiteboardArtifactViewerPlugin', 'Whiteboard', 'Text')).toEqual({
+      Category: 'interactive',
+      Badge: 'Whiteboard',
+    });
+
+    // 2. Query-param round-trip preserves artifactId, version, canvas, pageId, and elementId
+    const emitted: LibraryWorkspaceState[] = [];
+    workspace.IsLoading = false;
+    workspace.AllItems = [];
+    workspace.FlatCollections = [];
+    workspace.ConnectedDrives = [];
+    workspace.StateChange = new EventEmitter<LibraryWorkspaceState>();
+    workspace.StateChange.subscribe((s) => emitted.push(s));
+    const cdrMock = { detectChanges: vi.fn() };
+    (workspace as unknown as { cdr: typeof cdrMock }).cdr = cdrMock;
+    (workspace as unknown as { hydrateActiveArtifactIfMissing: (id: string) => Promise<void> }).hydrateActiveArtifactIfMissing = vi.fn().mockResolvedValue(undefined);
+
+    workspace.ApplyExternalRouteState({
+      mode: 'navigator',
+      artifactId: '09FC9968-3B68-4266-98C8-D55E79A62885',
+      version: '3',
+      canvas: '1',
+      pageId: 'page-2',
+      elementId: 'node-jury',
+    });
+    expect(workspace.ActiveArtifactId).toBe('09FC9968-3B68-4266-98C8-D55E79A62885');
+    expect(workspace.ActiveVersionNumber).toBe(3);
+    expect(workspace.ActivePageId).toBe('page-2');
+    expect(workspace.ActiveElementId).toBe('node-jury');
+    expect(emitted.at(-1)).toMatchObject({
+      ActiveArtifactId: '09FC9968-3B68-4266-98C8-D55E79A62885',
+      ActiveVersionNumber: 3,
+      ActivePageId: 'page-2',
+      ActiveElementId: 'node-jury',
+      IsFullCanvasOpen: true,
+    });
+
+    // 3. Guest share refusal for Diagram and Workflow in ArtifactShareModalComponent (§2.2, §5.1)
+    const engine = ArtifactMetadataEngine.Instance as unknown as { _artifactTypes: Array<{ ID: string; Name: string; DriverClass: string }> };
+    const prevTypes = engine._artifactTypes;
+    try {
+      engine._artifactTypes = [
+        { ID: '09FC9968-3B68-4266-98C8-D55E79A62885', Name: 'Diagram', DriverClass: 'DiagramArtifactViewerPlugin' },
+        { ID: 'F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232', Name: 'Workflow', DriverClass: 'WorkflowArtifactViewerPlugin' },
+        { ID: '5E5883C2-0185-4E1E-8A1C-F514DBF52DB7', Name: 'Markdown Document', DriverClass: 'MarkdownArtifactViewerPlugin' },
+      ];
+      const shareModal = Object.create(ArtifactShareModalComponent.prototype) as ArtifactShareModalComponent;
+      Reflect.set(shareModal, 'activeEditMutationTokens', new Map());
+      Reflect.set(shareModal, 'activeRevokeMutationTokens', new Map());
+      Reflect.set(shareModal, 'activeMutationKeys', new Set());
+      Reflect.set(shareModal, 'cdr', { markForCheck: vi.fn(), detectChanges: vi.fn() });
+      shareModal.Artifact = { ID: 'a1', TypeID: '09FC9968-3B68-4266-98C8-D55E79A62885', Name: 'ICF Diagram' } as MJArtifactEntity;
+      expect(shareModal.IsGuestShareDisabled).toBe(true);
+
+      shareModal.Artifact = { ID: 'a2', TypeID: 'F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232', Name: 'ICF Workflow' } as MJArtifactEntity;
+      expect(shareModal.IsGuestShareDisabled).toBe(true);
+
+      shareModal.Artifact = { ID: 'a3', TypeID: '5E5883C2-0185-4E1E-8A1C-F514DBF52DB7', Name: 'ICF Brief' } as MJArtifactEntity;
+      expect(shareModal.IsGuestShareDisabled).toBe(false);
+    } finally {
+      engine._artifactTypes = prevTypes;
+    }
+  });
+
+  it('forwards pageId/elementId as NavigationAnchor to both viewer panels, clears stale anchors on artifact switch, keeps diagrams filter active, and confirms lossy Connected Drive pulls (F-7, F-14, F-15)', async () => {
+    const artA = '09FC9968-3B68-4266-98C8-D55E79A62885';
+    const artB = '19FC9968-3B68-4266-98C8-D55E79A62886';
+    const wfArt = 'F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232';
+    const docArt = '5E5883C2-0185-4E1E-8A1C-F514DBF52DB7';
+
+    const pullMock = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new LossyConversionConfirmationError(
+          'icf-flow.drawio',
+          [],
+          [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+        ),
+      )
+      .mockResolvedValueOnce({
+        ArtifactID: artA,
+        PreviousVersionNumber: 1,
+        NewVersionID: 'ver-2',
+        NewVersionNumber: 2,
+        ObjectPath: 'Diagrams/icf-flow.drawio',
+        UpdatedConfiguration: '{}',
+        Losses: [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+      });
+
+    const confirmSpy = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const notifySpy = vi.fn();
+
+    TestBed.configureTestingModule({
+      imports: [CommonModule, FormsModule],
+      declarations: [
+        LibraryWorkspaceComponent,
+        ...LIBRARY_WORKSPACE_STUB_DECLARATIONS,
+      ],
+      providers: [
+        { provide: ArtifactIconService, useValue: { GetArtifactIcon: () => 'fa-solid fa-shapes' } },
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: notifySpy } },
+        { provide: MJConfirmService, useValue: { Confirm: confirmSpy, ConfirmDelete: vi.fn().mockResolvedValue(true) } },
+        { provide: LibraryCreationService, useValue: { PullLatestFromConnectedDriveAsNewVersion: pullMock } },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.CurrentUser = TEST_USER;
+    comp.IsLoading = false;
+    const makeItem = (id: string, name: string, category: LibraryItemSummary['Category'], typeName: string): LibraryItemSummary => ({
+      Id: id,
+      Name: name,
+      Description: '',
+      TypeId: id,
+      TypeName: typeName,
+      DriverClass: category === 'diagrams' ? 'DiagramArtifactViewerPlugin' : 'MarkdownArtifactViewerPlugin',
+      Icon: 'fa-solid fa-shapes',
+      Category: category,
+      CategoryBadge: typeName,
+      LatestVersionId: `v-${id}`,
+      LatestVersionNumber: 1,
+      VersionCount: 1,
+      ContentMode: 'Text',
+      MimeType: 'application/vnd.mj.diagram+json',
+      FileName: null,
+      ContentSnippet: '',
+      UpdatedAt: new Date(),
+      OwnerUserId: TEST_USER.ID,
+      OwnerName: TEST_USER.Name,
+      IsOwnedByCurrentUser: true,
+      IsSharedWithMe: false,
+      IsStarred: false,
+      CanEdit: true,
+      CanShare: true,
+      CanDelete: true,
+      CollectionIds: [],
+      CollectionNames: [],
+      ArtifactEntity: { ID: id, Name: name } as MJArtifactEntity,
+    });
+    comp.AllItems = [
+      makeItem(artA, 'ICF Judging Diagram', 'diagrams', 'Diagram'),
+      makeItem(artB, 'ICF Standards Diagram', 'diagrams', 'Diagram'),
+      makeItem(wfArt, 'ICF Cup Workflow', 'diagrams', 'Workflow'),
+      makeItem(docArt, 'ICF Board Memo', 'documents', 'Markdown Document'),
+    ];
+
+    // F-14: Selecting 'diagrams' in filter panel keeps category='diagrams' instead of resetting to 'all'
+    comp.OnFilterValuesChange({ category: 'diagrams', ownership: 'all' });
+    expect(comp.CategoryFilter).toBe('diagrams');
+    expect(comp.FilteredItems.map((i) => i.Id)).toEqual([artA, artB, wfArt]);
+
+    // F-7: Deep link with pageId & elementId binds NavigationAnchor onto full-canvas viewer panel
+    comp.ApplyExternalRouteState({
+      mode: 'navigator',
+      artifactId: artA,
+      canvas: '1',
+      pageId: 'page-2',
+      elementId: 'node-jury',
+    });
+    fixture.detectChanges();
+    const fullPanel = comp.FullCanvasViewerPanel as unknown as StubArtifactViewerPanelComponent;
+    expect(fullPanel).toBeDefined();
+    expect(fullPanel.NavigationAnchor).toEqual({ PageID: 'page-2', ElementID: 'node-jury' });
+
+    // Switch to split view -> split viewer panel also receives NavigationAnchor
+    comp.SwitchFullCanvasToSplitNavigator();
+    fixture.detectChanges();
+    const splitPanel = comp.SplitViewerPanel as unknown as StubArtifactViewerPanelComponent;
+    expect(splitPanel).toBeDefined();
+    expect(splitPanel.NavigationAnchor).toEqual({ PageID: 'page-2', ElementID: 'node-jury' });
+
+    // Opening a different artifact clears stale ActivePageId/ActiveElementId and NavigationAnchor
+    comp.OpenArtifactStudio(artB, { fullCanvas: true });
+    fixture.detectChanges();
+    expect(comp.ActivePageId).toBeNull();
+    expect(comp.ActiveElementId).toBeNull();
+    expect(comp.ActiveNavigationAnchor).toBeNull();
+    expect((comp.FullCanvasViewerPanel as unknown as StubArtifactViewerPanelComponent).NavigationAnchor).toBeNull();
+
+    // F-15: Lossy pull prompts for confirmation; declining aborts, confirming retries with AcceptLosses: true
+    await comp.OnConnectedDriveSyncRequested({ artifactId: artA, direction: 'pull' });
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(pullMock).toHaveBeenCalledTimes(1);
+
+    // Retry and confirm
+    pullMock.mockReset();
+    pullMock.mockRejectedValueOnce(
+      new LossyConversionConfirmationError(
+        'icf-flow.drawio',
+        [],
+        [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+      ),
+    );
+    pullMock.mockResolvedValueOnce({
+      ArtifactID: artA,
+      PreviousVersionNumber: 1,
+      NewVersionID: 'ver-2',
+      NewVersionNumber: 2,
+      ObjectPath: 'Diagrams/icf-flow.drawio',
+      UpdatedConfiguration: '{}',
+      Losses: [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+    });
+    vi.spyOn(comp, 'ReloadWorkspaceData').mockResolvedValue();
+    await comp.OnConnectedDriveSyncRequested({ artifactId: artA, direction: 'pull' });
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(pullMock).toHaveBeenLastCalledWith(expect.objectContaining({ ArtifactID: artA, AcceptLosses: true }));
+    expect(notifySpy).toHaveBeenCalledWith(expect.stringMatching(/loss\(es\)/i), 'warning', expect.any(Number));
+  });
+
   it('displays Video Production poster thumbnails in Library cards when posterFileId is present in version Configuration and ShowCardThumbnails is enabled', async () => {
     const posterFileId = '44444444-4444-4444-8444-444444444444';
     const videoArtifactId = '55555555-5555-4555-8555-555555555555';
@@ -1233,13 +1469,21 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
       `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
     );
 
-    // R5-M2: Changing Provider.CurrentUser in-place while a poster mint is in flight MUST reject the old principal's URL!
+    // R5-M2 / H3: Changing Provider.CurrentUser in-place while a poster mint is in flight MUST reject the old principal's URL
+    // and synchronously purge the previous principal's workspace before reloading for the new principal!
     const posterA3 = 'aaaaaaaa-5555-4555-8555-555555555555';
     Object.defineProperty(provider, 'CurrentUser', {
       value: new UserInfo(undefined, { ID: 'principal-1', Name: 'P1', Email: 'p1@example.com' }),
       configurable: true,
       writable: true,
     });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    // Synchronously cleared on principal transition before principal-1 reloads
+    expect(comp.AllItems).toHaveLength(0);
+    await flushAsync();
+    fixture.detectChanges();
+
     comp.OnViewerVersionSaved({
       ArtifactID: artA,
       VersionID: 'ver-a-3',
@@ -1266,6 +1510,13 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
     // Round 6 M2: Previously rendered Card B MUST also lose User 1's PosterUrl when principal changes!
     expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+
+    // Drain unresolved mock promises from principal-1/principal-2 reloads so the 6-slot semaphore has capacity.
+    for (const staleResolve of resolvers.values()) {
+      staleResolve({ CreateMediaAccessToken: { Success: false, ErrorMessage: 'stale' } });
+    }
+    resolvers.clear();
+    await flushAsync();
 
     // Round 7 M3: Near-expiry cached poster (10s away) triggers replacement mint; if denied, cache is evicted
     // and previous URL is NOT reapplied!
@@ -1304,7 +1555,8 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     fixture.detectChanges();
     expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
 
-    // Round 7 M2: Once settled with a poster, changing Provider.CurrentUser in-place + CD clears settled PosterUrl!
+    // Round 7 M2 / H3: Once settled with a poster, changing Provider.CurrentUser in-place + CD
+    // synchronously purges the previous principal's workspace and settled posters, then reloads for principal-3!
     const posterSettled = 'aaaaaaaa-7777-4777-8777-777777777777';
     comp.OnViewerVersionSaved({
       ArtifactID: artB,
@@ -1341,19 +1593,20 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     });
     fixture.changeDetectorRef.markForCheck();
     fixture.detectChanges();
-    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
-    const cardB = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`);
-    expect(cardB?.querySelector('img.card-thumb-img')).toBeNull();
+    // Synchronously purged on scope switch — previous principal's items and posters are completely gone!
+    expect(comp.AllItems).toHaveLength(0);
+    expect(fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`)).toBeNull();
 
-    // Round 8 M4: When a stale response settles after an in-place principal switch (before ngDoCheck),
-    // replacement resolution for the new principal MUST still run and populate the new principal's poster!
+    // Round 8 M4 / H3: After scope switch reload completes, principal-3's own server-returned poster
+    // is minted cleanly (never reusing principal-2's in-memory posterSettled)!
     await flushAsync();
-    const resolverForP3 = resolvers.get(posterSettled);
+    const resolverForP3 = resolvers.get(posterB);
     expect(resolverForP3).toBeDefined();
+    expect(resolvers.get(posterSettled)).toBeUndefined();
     resolverForP3!({
       CreateMediaAccessToken: {
         Success: true,
-        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=for-p3`,
+        Url: `http://localhost:4000/media/${posterB}/poster.png?token=for-p3`,
         MimeType: 'image/png',
         ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       },
@@ -1641,6 +1894,57 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
         queryParams: { production: 'art-vid-new', produce: '1' },
       },
     });
+
+    fixture.destroy();
+  });
+
+  it('renders the decluttered 7-tile Start Creating strip without Data Query and with a single Media Production tile that opens the media tab', async () => {
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.CurrentUser = TEST_USER;
+    comp.AllItems = [];
+    comp.IsLoading = false;
+    comp.SearchQuery = '';
+    comp.CategoryFilter = 'all';
+    comp.OwnershipFilter = 'all';
+    fixture.detectChanges();
+
+    const rootEl = fixture.nativeElement as HTMLElement;
+    const starterCards = Array.from(rootEl.querySelectorAll<HTMLButtonElement>('.starter-strip .starter-card'));
+    const testIds = starterCards.map((card) => card.getAttribute('data-testid'));
+
+    expect(testIds).toEqual([
+      'hub-starter-document',
+      'hub-starter-spreadsheet',
+      'hub-starter-presentation',
+      'hub-starter-diagram',
+      'hub-starter-media-production',
+      'hub-starter-upload',
+      'hub-starter-synthesize',
+    ]);
+    expect(rootEl.querySelector('[data-testid="hub-starter-query"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-image-production"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-video-production"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-audio-production"]')).toBeNull();
+
+    const mediaCard = rootEl.querySelector<HTMLButtonElement>('[data-testid="hub-starter-media-production"]');
+    expect(mediaCard).not.toBeNull();
+    expect(mediaCard!.textContent).toContain('Media Production');
+    expect(mediaCard!.textContent).toContain('Video, audio & image productions with Brand Kits');
+
+    mediaCard!.click();
+    fixture.detectChanges();
+
+    expect(comp.IsCreateDialogOpen).toBe(true);
+    expect(comp.CreateDialogTab).toBe('media');
+    expect(comp.CreateDialogStarter).toBe('video_production');
+
+    // Programmatic OpenCreateBlankDialog with a media starter kind also routes to the Media tab
+    comp.IsCreateDialogOpen = false;
+    comp.OpenCreateBlankDialog('audio_production');
+    expect(comp.IsCreateDialogOpen).toBe(true);
+    expect(comp.CreateDialogTab).toBe('media');
+    expect(comp.CreateDialogStarter).toBe('audio_production');
 
     fixture.destroy();
   });

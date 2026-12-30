@@ -88,6 +88,10 @@
           },
           "primaryKey": {
             "ID": "089AB1C4-E156-49C6-AE76-BCCA946BADA5"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:12.679Z",
+            "checksum": "d773caeef079f877c84471435850f37e968d84b87c5cee6e44ff9a3628b2fc26"
           }
         },
         {
@@ -113,6 +117,10 @@
           },
           "primaryKey": {
             "ID": "8FD38A51-9E98-45A8-8927-802398247AA6"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:12.699Z",
+            "checksum": "0307cff800f0c52bd78e31b57781fbeb6751b10d44a4c02a920a29827eee2f3f"
           }
         },
         {
@@ -138,6 +146,10 @@
           },
           "primaryKey": {
             "ID": "D88AB3A2-B442-400E-9BFD-98FDE58C5CC8"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:12.708Z",
+            "checksum": "6d442b92b5565fa8f9da2cd7c31a4c7aa4605a228ff56bed587f48b22c6bc00c"
           }
         }
       ],
@@ -501,6 +513,10 @@
                 },
                 "primaryKey": {
                   "ID": "DC6FDBDF-87E3-49AB-8A7B-E67CA4ACE7E2"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:12.950Z",
+                  "checksum": "40060d46098156e7fbf1107e683131f36b7fc7cecf9fb64fc7d38dfd47486596"
                 }
               },
               {
@@ -526,6 +542,10 @@
                 },
                 "primaryKey": {
                   "ID": "B1944561-5D03-47E9-A2BA-E9CFECA8A654"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:12.967Z",
+                  "checksum": "37aafc1671f2b815c211f21175a85432fe1b88cb7e59fb5de79441f191fd054e"
                 }
               },
               {
@@ -551,6 +571,10 @@
                 },
                 "primaryKey": {
                   "ID": "238C72B7-EB65-405B-B1A7-242B8971368B"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:12.979Z",
+                  "checksum": "4631605c540971e009e9f147bb3b441c66fde862172ab05e06952e8007a60f5b"
                 }
               }
             ],
@@ -761,6 +785,10 @@
                 },
                 "primaryKey": {
                   "ID": "4E9306D5-20E8-4055-B9CD-449689C8218B"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:13.032Z",
+                  "checksum": "d37688222d52f0cddd811d8f5286af351111271942c5fbb694ae93ef30758fdc"
                 }
               },
               {
@@ -786,6 +814,10 @@
                 },
                 "primaryKey": {
                   "ID": "4154B101-9246-4113-A1EA-248753DC1CE8"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:13.041Z",
+                  "checksum": "edca34ffdc39ef075c0430a24a194af6583557ccfdd3fe3a909cd9a7b9253a23"
                 }
               }
             ],
@@ -860,7 +892,51 @@
             ],
             "PayloadUpstreamPaths": [
               "*"
-            ]
+            ],
+            "TypeConfiguration": {
+              "diagram": {
+                "SchemaVersion": 1,
+                "Direction": "TB",
+                "NodesByStepID": {},
+                "EdgesByPathID": {},
+                "GroupsByID": {
+                  "deprecated-loader": {
+                    "ID": "deprecated-loader",
+                    "Kind": "group",
+                    "Label": "Deprecated Sub-Agent (Disabled)",
+                    "Position": {
+                      "X": 96,
+                      "Y": 48
+                    },
+                    "Size": {
+                      "Width": 360,
+                      "Height": 180
+                    },
+                    "AccentToken": "var(--mj-text-muted)"
+                  }
+                },
+                "AnnotationsByID": {
+                  "loader-deprecation-note": {
+                    "ID": "loader-deprecation-note",
+                    "Kind": "callout",
+                    "Text": "Superseded by the Load Agent Spec action called directly by Agent Manager. Retained as Disabled.",
+                    "Position": {
+                      "X": 520,
+                      "Y": 64
+                    },
+                    "Size": {
+                      "Width": 280,
+                      "Height": 120
+                    },
+                    "Anchor": {
+                      "Kind": "group",
+                      "ElementID": "deprecated-loader"
+                    },
+                    "Tone": "neutral"
+                  }
+                }
+              }
+            }
           },
           "relatedEntities": {
             "MJ: AI Agent Actions": [
@@ -916,6 +992,10 @@
           },
           "primaryKey": {
             "ID": "4CFB2C2D-DA9B-4824-8F70-B5ACFD07BEAB"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:12.896Z",
+            "checksum": "d66082907b3522b03c03f53f55eea1d7d8395b0e137882308453c9758e7093d4"
           }
         }
       ]
@@ -924,8 +1004,8 @@
       "ID": "E1691AE0-00BB-4414-A74D-F7F36D348A06"
     },
     "sync": {
-      "lastModified": "2026-09-12T15:03:56.820Z",
-      "checksum": "1a9b1d1e7807833866adfdba2e29bf7d85923f182f4582f638586eba15c259f5"
+      "lastModified": "2026-12-29T23:38:12.618Z",
+      "checksum": "68dabb1843f89492ddb22c67d69d0e2f03163e45a2f0d47dfe3c176738b716b3"
     }
   }
 ]

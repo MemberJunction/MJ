@@ -29,6 +29,7 @@ function makeItem(state: WhiteboardState, kind: WhiteboardItem['Kind']): Whitebo
     case 'highlight': return state.AddItem({ Kind: 'highlight', X: 0, Y: 0, W: 80, H: 40 }, 'user');
     case 'markdown': return state.AddItem({ Kind: 'markdown', X: 0, Y: 0, W: 280, Markdown: '## hi' }, 'user');
     case 'html': return state.AddItem({ Kind: 'html', X: 0, Y: 0, W: 360, H: 240, Html: '<p>w</p>', Title: 'W' }, 'user');
+    case 'artifact': return state.AddItem({ Kind: 'artifact', ArtifactID: '11111111-1111-4111-8111-111111111111', ArtifactType: 'Diagram', Mode: 'Live', Title: 'ICF Map', X: 0, Y: 0, W: 480, H: 320 }, 'user');
   }
 }
 

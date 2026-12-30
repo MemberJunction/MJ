@@ -324,15 +324,46 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                 return { ArtifactID: aid ?? '', CanRead: owner, CanEdit: owner, CanDelete: owner, CanShare: owner, Source: owner ? 'Owner' : 'None', Reason: 'test' };
             }
         );
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, aids, user) => {
+                const owner = Boolean(user && UUIDsEqual(user.ID, ownerUser.ID));
+                return new Map(
+                    aids.map((aid) => [
+                        aid,
+                        { ArtifactID: aid, CanRead: owner, CanEdit: owner, CanDelete: owner, CanShare: owner, Source: owner ? 'Owner' : 'None', Reason: 'test' }
+                    ])
+                );
+            }
+        );
         vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions').mockImplementation(
-            async (_p, _cid, user) => ({
+            async (_p, cid, user) => ({
+                CollectionID: cid,
                 CanRead: UUIDsEqual(user.ID, ownerUser.ID),
                 CanEdit: UUIDsEqual(user.ID, ownerUser.ID),
                 CanDelete: UUIDsEqual(user.ID, ownerUser.ID),
                 CanShare: UUIDsEqual(user.ID, ownerUser.ID),
-                IsOwner: UUIDsEqual(user.ID, ownerUser.ID),
-                EffectivePermissionLevel: UUIDsEqual(user.ID, ownerUser.ID) ? 'Owner' : 'None',
+                Source: UUIDsEqual(user.ID, ownerUser.ID) ? 'Owner' : 'Denied',
+                Reason: 'test',
             })
+        );
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissionsBatch').mockImplementation(
+            async (_p, cids, user) => {
+                const owner = Boolean(user && UUIDsEqual(user.ID, ownerUser.ID));
+                return new Map(
+                    cids.map((cid) => [
+                        cid,
+                        {
+                            CollectionID: cid,
+                            CanRead: owner,
+                            CanEdit: owner,
+                            CanDelete: owner,
+                            CanShare: owner,
+                            Source: owner ? 'Owner' : 'Denied',
+                            Reason: 'test',
+                        }
+                    ])
+                );
+            }
         );
 
         const resolver = new TestResolverHarness();
@@ -2837,7 +2868,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: oversizedArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: oversizedArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -2883,7 +2914,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: xlsxArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: xlsxArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -2950,7 +2981,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: raceArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: raceArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -3266,7 +3297,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                 const isSync = params.ExtraFilter?.includes(syncArtId);
                 return {
                     Success: true,
-                    Results: [{ ID: isSync ? syncArtId : cfgArtId, UserID: ownerUser.ID }],
+                    Results: [{ ID: isSync ? syncArtId : cfgArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }],
                     RowCount: 1,
                     TotalRowCount: 1,
                     ExecutionTime: 1,

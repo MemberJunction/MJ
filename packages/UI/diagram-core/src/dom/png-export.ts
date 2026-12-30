@@ -31,7 +31,7 @@ export interface DiagramPngExportResult {
  * Exports a `DiagramDocument` to a `@2x` PNG Blob using browser Canvas 2D.
  * Throws a descriptive `PNG_BROWSER_ONLY` error when called outside a browser DOM.
  */
-export async function ExportDiagramPng(
+export async function ExportDiagramDocumentPng(
     doc: DiagramDocument,
     options: DiagramPngExportOptions = {},
 ): Promise<DiagramPngExportResult> {

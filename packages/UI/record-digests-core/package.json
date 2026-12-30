@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/record-digests-core",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Headless L0 view-models and L1 vanilla DOM workspace controller for MemberJunction Record Digests and Record Processes Work Queues.",
   "type": "module",
   "mjUILayer": "L0",
@@ -33,7 +33,7 @@
     "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json"
   },
   "dependencies": {
-    "@memberjunction/record-digests-base": "6.3.0-edge.7"
+    "@memberjunction/record-digests-base": "6.3.0-edge.8"
   },
   "devDependencies": {
     "jsdom": "^26.1.0",

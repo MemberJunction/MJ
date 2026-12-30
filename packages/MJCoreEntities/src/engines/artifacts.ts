@@ -1,5 +1,12 @@
 import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, IRunViewProvider, LogStatus, ProviderType, RunView, UserInfo } from "@memberjunction/core";
-import { EscapeSQLString } from "@memberjunction/global";
+import { EscapeSQLString, IndexByUUID, UUIDMap } from "@memberjunction/global";
+import {
+    ResolveArtifactCapabilityPolicy,
+    ResolveArtifactTypeChain,
+    type ArtifactCapabilityDescriptor,
+    type ArtifactTypeCapabilityNode,
+    type ResolvedArtifactTypeChain,
+} from "@memberjunction/artifacts-core";
 import {
     MJArtifactTypeEntity,
     MJArtifactEntity,
@@ -233,11 +240,44 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
         return version;
     }
 
-    /** Find an artifact type by its ID */
+    /** Find an artifact type by its ID using normalized UUID comparison */
     public FindArtifactTypeByID(id: string): MJArtifactTypeEntity | undefined {
-        if (!id) return undefined;
-        const lower = id.trim().toLowerCase();
-        return this._artifactTypes.find(t => t.ID.trim().toLowerCase() === lower);
+        if (!id || !this._artifactTypes?.length) return undefined;
+        const byId: UUIDMap<MJArtifactTypeEntity> = IndexByUUID(this._artifactTypes);
+        return byId.Get(id);
+    }
+
+    /**
+     * Resolves the leaf-to-root `ParentID` hierarchy chain for an artifact type ID,
+     * detecting missing parents and cycles with normalized UUID matching (§2.2).
+     */
+    public ResolveArtifactTypeChain(typeId: string | null | undefined): ResolvedArtifactTypeChain {
+        return ResolveArtifactTypeChain(typeId, this.toCapabilityNodes());
+    }
+
+    /**
+     * Resolves the explicit capability policy (family, edit mode, room kind, review mode,
+     * guest share exclusion, messaging mode, structural thumbnail policy) for a trusted leaf ID (§2.2).
+     */
+    public ResolveArtifactCapabilityPolicy(
+        typeId: string | null | undefined,
+        registeredDriverClasses?: ReadonlySet<string>,
+    ): ArtifactCapabilityDescriptor {
+        return ResolveArtifactCapabilityPolicy(typeId, this.toCapabilityNodes(), {
+            RegisteredDriverClasses: registeredDriverClasses,
+        });
+    }
+
+    private toCapabilityNodes(): ArtifactTypeCapabilityNode[] {
+        return (this._artifactTypes ?? []).map(t => ({
+            ID: t.ID,
+            Name: t.Name,
+            ParentID: t.ParentID,
+            DriverClass: t.DriverClass,
+            ToolLibraryClass: t.ToolLibraryClass,
+            ContentType: t.ContentType,
+            IsEnabled: t.IsEnabled,
+        }));
     }
 
     /**

@@ -112,6 +112,7 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
                     },
                 };
             });
+            ArtifactPermissionEngine.Instance.InvalidatePermissionMemos();
             await this.notifyCollectionArtifactPermissionsChanged(this.CollectionID, storedTargetUserId ?? this.UserID);
         }
         return saved;
@@ -128,8 +129,11 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
         if (!allowed) return false;
 
         const deleted = await super.Delete(options);
-        if (deleted && collectionId) {
-            await this.notifyCollectionArtifactPermissionsChanged(collectionId, targetUserId);
+        if (deleted) {
+            ArtifactPermissionEngine.Instance.InvalidatePermissionMemos();
+            if (collectionId) {
+                await this.notifyCollectionArtifactPermissionsChanged(collectionId, targetUserId);
+            }
         }
         return deleted;
     }

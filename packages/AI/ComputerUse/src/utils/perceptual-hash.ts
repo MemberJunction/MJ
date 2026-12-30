@@ -49,6 +49,29 @@ export function computePerceptualHash(base64Png: string): string {
 }
 
 /**
+ * True when two base64-encoded PNG screenshots decode to identical dimensions
+ * and RGBA pixel buffers. Returns false if either screenshot is missing or
+ * cannot be decoded.
+ */
+export function ScreenshotsPixelIdentical(a: string, b: string): boolean {
+    if (!a || !b) {
+        return false;
+    }
+    try {
+        const rawA = a.includes(',') ? a.slice(a.indexOf(',') + 1) : a;
+        const rawB = b.includes(',') ? b.slice(b.indexOf(',') + 1) : b;
+        const pngA = PNG.sync.read(Buffer.from(rawA, 'base64'));
+        if (rawA === rawB) {
+            return true;
+        }
+        const pngB = PNG.sync.read(Buffer.from(rawB, 'base64'));
+        return pngA.width === pngB.width && pngA.height === pngB.height && pngA.data.equals(pngB.data);
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Hamming distance (number of differing bits, 0–64) between two hex dHash
  * strings. Returns 64 (maximally different) if either hash is empty or the
  * lengths differ, so an unusable hash never registers as "similar".

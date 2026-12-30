@@ -5,8 +5,10 @@
 
 import {
   BuildBlockIdentityBinding,
+  IsProtectedDiagramArtifactBlock,
   PrepareDocumentExport,
   ValidateFrozenBlockSnapshot,
+  VerifyProtectedDiagramFrozenBlock,
   type DocumentExportDataOptions,
 } from '@memberjunction/artifacts-core';
 import { StripDocRecordLinksToPlainText } from '@memberjunction/ai-core-plus';
@@ -29,20 +31,41 @@ export interface FrozenSnapshotViewerOptions extends DocumentExportDataOptions {
 
 /** Bind the same viewer projection to preflight and all three export formats. */
 export function ViewerExportData(options?: FrozenSnapshotViewerOptions): DocumentExportDataOptions {
-  const verifyFrozenSnapshot = options?.VerifyFrozenSnapshot ?? (
-    options?.HostArtifactID
-      ? (spec: DocumentBlockSpec) => ValidateFrozenBlockSnapshot(
-          spec.FrozenSnapshot,
-          undefined,
-          BuildBlockIdentityBinding(spec, options.HostArtifactID),
-        ).Valid
-      : undefined
-  );
+  const verifyFrozenSnapshot = (spec: DocumentBlockSpec): boolean => {
+    if (IsProtectedDiagramArtifactBlock(spec)) {
+      // Pass 2B Patch 6: protected Diagram/Workflow frozen snapshots fail closed when HostArtifactID
+      // is absent or host-bound signature/selector verification fails.
+      if (!VerifyProtectedDiagramFrozenBlock(spec, options?.HostArtifactID).Valid) {
+        return false;
+      }
+      return options?.VerifyFrozenSnapshot ? options.VerifyFrozenSnapshot(spec) : true;
+    }
+    if (options?.VerifyFrozenSnapshot) {
+      return options.VerifyFrozenSnapshot(spec);
+    }
+    if (options?.HostArtifactID) {
+      return ValidateFrozenBlockSnapshot(
+        spec.FrozenSnapshot,
+        undefined,
+        BuildBlockIdentityBinding(spec, options.HostArtifactID),
+      ).Valid;
+    }
+    return ValidateFrozenBlockSnapshot(
+      spec.FrozenSnapshot,
+      undefined,
+      BuildBlockIdentityBinding(spec),
+    ).Valid;
+  };
   return {
     ...options,
-    ...(verifyFrozenSnapshot ? { VerifyFrozenSnapshot: verifyFrozenSnapshot } : {}),
+    VerifyFrozenSnapshot: verifyFrozenSnapshot,
     ProjectFrozenSnapshot: options?.ProjectFrozenSnapshot ?? ((spec) =>
-      DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(spec, options?.ContextUser, options?.Provider)),
+      DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+        spec,
+        options?.ContextUser,
+        options?.Provider,
+        options?.HostArtifactID,
+      )),
   };
 }
 

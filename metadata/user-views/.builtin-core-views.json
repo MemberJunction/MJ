@@ -20,19 +20,89 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
       "GridState": {
         "sortSettings": [
-          { "field": "SchemaName", "dir": "asc" },
-          { "field": "Name", "dir": "asc" }
+          {
+            "field": "SchemaName",
+            "dir": "asc"
+          },
+          {
+            "field": "Name",
+            "dir": "asc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Name", "DisplayName": "Entity", "orderIndex": 0, "width": 260, "pinned": "left" },
-          { "Name": "SchemaName", "DisplayName": "Schema", "orderIndex": 1, "width": 160 },
-          { "Name": "BaseTable", "DisplayName": "Base Table", "orderIndex": 2, "width": 180 },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 110 },
-          { "Name": "RowCount", "DisplayName": "Rows", "orderIndex": 4, "width": 110, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
-          { "Name": "TrackRecordChanges", "DisplayName": "Versioned", "orderIndex": 5, "width": 100, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "EnableFieldLevelSecurity", "DisplayName": "FLS", "orderIndex": 6, "width": 85, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "IncludeInAPI", "DisplayName": "API", "orderIndex": 7, "width": 80, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "Description", "DisplayName": "Description", "orderIndex": 8, "width": 320 }
+          {
+            "Name": "Name",
+            "DisplayName": "Entity",
+            "orderIndex": 0,
+            "width": 260,
+            "pinned": "left"
+          },
+          {
+            "Name": "SchemaName",
+            "DisplayName": "Schema",
+            "orderIndex": 1,
+            "width": 160
+          },
+          {
+            "Name": "BaseTable",
+            "DisplayName": "Base Table",
+            "orderIndex": 2,
+            "width": 180
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 3,
+            "width": 110
+          },
+          {
+            "Name": "RowCount",
+            "DisplayName": "Rows",
+            "orderIndex": 4,
+            "width": 110,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "TrackRecordChanges",
+            "DisplayName": "Versioned",
+            "orderIndex": 5,
+            "width": 100,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "EnableFieldLevelSecurity",
+            "DisplayName": "FLS",
+            "orderIndex": 6,
+            "width": 85,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "IncludeInAPI",
+            "DisplayName": "API",
+            "orderIndex": 7,
+            "width": 80,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "Description",
+            "DisplayName": "Description",
+            "orderIndex": 8,
+            "width": 320
+          }
         ]
       },
       "DisplayState": {
@@ -49,9 +119,30 @@
                 "RowCount": "sum"
               },
               "conditionalFormatRules": [
-                { "id": "ent-active", "field": "Status", "style": "badge", "op": "eq", "value": "Active", "tone": "success" },
-                { "id": "ent-deprecated", "field": "Status", "style": "badge", "op": "eq", "value": "Deprecated", "tone": "warning" },
-                { "id": "ent-disabled", "field": "Status", "style": "badge", "op": "eq", "value": "Disabled", "tone": "error" }
+                {
+                  "id": "ent-active",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Active",
+                  "tone": "success"
+                },
+                {
+                  "id": "ent-deprecated",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Deprecated",
+                  "tone": "warning"
+                },
+                {
+                  "id": "ent-disabled",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Disabled",
+                  "tone": "error"
+                }
               ],
               "masterDetail": {
                 "enabled": true,
@@ -63,7 +154,17 @@
                     "id": "ent-overview",
                     "type": "record-overview",
                     "title": "Schema Summary",
-                    "fields": ["Name", "SchemaName", "BaseTable", "BaseView", "Status", "RowCount", "TrackRecordChanges", "EnableFieldLevelSecurity", "SupportsGeoCoding"],
+                    "fields": [
+                      "Name",
+                      "SchemaName",
+                      "BaseTable",
+                      "BaseView",
+                      "Status",
+                      "RowCount",
+                      "TrackRecordChanges",
+                      "EnableFieldLevelSecurity",
+                      "SupportsGeoCoding"
+                    ],
                     "columns": 3,
                     "showOpenRecordButton": true,
                     "mode": "summary"
@@ -105,6 +206,10 @@
     },
     "primaryKey": {
       "ID": "9D16EA0E-F3F0-4178-B125-721A17A34695"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:26.911Z",
+      "checksum": "fc50233102f36e9c0ee975be7b28156f3093257bb98391c9781da425e0bb32e3"
     }
   },
   {
@@ -121,7 +226,11 @@
       "FilterState": {
         "logic": "and",
         "filters": [
-          { "field": "Status", "operator": "eq", "value": "Active" }
+          {
+            "field": "Status",
+            "operator": "eq",
+            "value": "Active"
+          }
         ]
       },
       "WhereClause": "",
@@ -130,17 +239,71 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
       "GridState": {
         "sortSettings": [
-          { "field": "Name", "dir": "asc" }
+          {
+            "field": "Name",
+            "dir": "asc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Name", "DisplayName": "Agent", "orderIndex": 0, "width": 230, "pinned": "left" },
-          { "Name": "Type", "DisplayName": "Agent Type", "orderIndex": 1, "width": 130 },
-          { "Name": "Category", "DisplayName": "Category", "orderIndex": 2, "width": 150 },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 100 },
-          { "Name": "InvocationMode", "DisplayName": "Invocation", "orderIndex": 4, "width": 120 },
-          { "Name": "ExposeAsAction", "DisplayName": "As Action", "orderIndex": 5, "width": 95, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "MaxCostPerRun", "DisplayName": "Max Cost", "orderIndex": 6, "width": 110, "format": { "type": "currency", "currencyCode": "USD", "decimals": 2, "align": "right" } },
-          { "Name": "Description", "DisplayName": "Description", "orderIndex": 7, "width": 320 }
+          {
+            "Name": "Name",
+            "DisplayName": "Agent",
+            "orderIndex": 0,
+            "width": 230,
+            "pinned": "left"
+          },
+          {
+            "Name": "Type",
+            "DisplayName": "Agent Type",
+            "orderIndex": 1,
+            "width": 130
+          },
+          {
+            "Name": "Category",
+            "DisplayName": "Category",
+            "orderIndex": 2,
+            "width": 150
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 3,
+            "width": 100
+          },
+          {
+            "Name": "InvocationMode",
+            "DisplayName": "Invocation",
+            "orderIndex": 4,
+            "width": 120
+          },
+          {
+            "Name": "ExposeAsAction",
+            "DisplayName": "As Action",
+            "orderIndex": 5,
+            "width": 95,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "MaxCostPerRun",
+            "DisplayName": "Max Cost",
+            "orderIndex": 6,
+            "width": 110,
+            "format": {
+              "type": "currency",
+              "currencyCode": "USD",
+              "decimals": 2,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "Description",
+            "DisplayName": "Description",
+            "orderIndex": 7,
+            "width": 320
+          }
         ]
       },
       "DisplayState": {
@@ -152,9 +315,30 @@
               "density": "comfortable",
               "showColumnFilters": false,
               "conditionalFormatRules": [
-                { "id": "agent-active", "field": "Status", "style": "badge", "op": "eq", "value": "Active", "tone": "success" },
-                { "id": "agent-pending", "field": "Status", "style": "badge", "op": "eq", "value": "Pending", "tone": "warning" },
-                { "id": "agent-disabled", "field": "Status", "style": "badge", "op": "eq", "value": "Disabled", "tone": "neutral" }
+                {
+                  "id": "agent-active",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Active",
+                  "tone": "success"
+                },
+                {
+                  "id": "agent-pending",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Pending",
+                  "tone": "warning"
+                },
+                {
+                  "id": "agent-disabled",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Disabled",
+                  "tone": "neutral"
+                }
               ],
               "masterDetail": {
                 "enabled": true,
@@ -233,6 +417,10 @@
     },
     "primaryKey": {
       "ID": "C6DC5694-2C88-49B4-ACF5-7198BC06D8A9"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:26.937Z",
+      "checksum": "4ffd58ba987a26da9ccbce758740c3ff5e45891a3ccee25dec2a9a84b5a1702d"
     }
   },
   {
@@ -256,18 +444,92 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
       "GridState": {
         "sortSettings": [
-          { "field": "StartedAt", "dir": "desc" }
+          {
+            "field": "StartedAt",
+            "dir": "desc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Agent", "DisplayName": "Agent", "orderIndex": 0, "width": 200, "pinned": "left" },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 1, "width": 120 },
-          { "Name": "StartedAt", "DisplayName": "Started", "orderIndex": 2, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "CompletedAt", "DisplayName": "Completed", "orderIndex": 3, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "TotalTokensUsed", "DisplayName": "Tokens", "orderIndex": 4, "width": 115, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
-          { "Name": "TotalCost", "DisplayName": "Cost", "orderIndex": 5, "width": 105, "format": { "type": "currency", "currencyCode": "USD", "decimals": 4, "align": "right" } },
-          { "Name": "TotalPromptIterations", "DisplayName": "Iterations", "orderIndex": 6, "width": 95, "format": { "type": "number", "decimals": 0, "align": "right" } },
-          { "Name": "User", "DisplayName": "User", "orderIndex": 7, "width": 150 },
-          { "Name": "ErrorMessage", "DisplayName": "Error", "orderIndex": 8, "width": 240 }
+          {
+            "Name": "Agent",
+            "DisplayName": "Agent",
+            "orderIndex": 0,
+            "width": 200,
+            "pinned": "left"
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 1,
+            "width": 120
+          },
+          {
+            "Name": "StartedAt",
+            "DisplayName": "Started",
+            "orderIndex": 2,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "CompletedAt",
+            "DisplayName": "Completed",
+            "orderIndex": 3,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "TotalTokensUsed",
+            "DisplayName": "Tokens",
+            "orderIndex": 4,
+            "width": 115,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "TotalCost",
+            "DisplayName": "Cost",
+            "orderIndex": 5,
+            "width": 105,
+            "format": {
+              "type": "currency",
+              "currencyCode": "USD",
+              "decimals": 4,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "TotalPromptIterations",
+            "DisplayName": "Iterations",
+            "orderIndex": 6,
+            "width": 95,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "User",
+            "DisplayName": "User",
+            "orderIndex": 7,
+            "width": 150
+          },
+          {
+            "Name": "ErrorMessage",
+            "DisplayName": "Error",
+            "orderIndex": 8,
+            "width": 240
+          }
         ]
       },
       "DisplayState": {
@@ -285,10 +547,38 @@
                 "TotalCost": "sum"
               },
               "conditionalFormatRules": [
-                { "id": "run-completed", "field": "Status", "style": "badge", "op": "eq", "value": "Completed", "tone": "success" },
-                { "id": "run-running", "field": "Status", "style": "badge", "op": "eq", "value": "Running", "tone": "info" },
-                { "id": "run-failed", "field": "Status", "style": "badge", "op": "eq", "value": "Failed", "tone": "error" },
-                { "id": "run-cancelled", "field": "Status", "style": "badge", "op": "eq", "value": "Cancelled", "tone": "warning" }
+                {
+                  "id": "run-completed",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Completed",
+                  "tone": "success"
+                },
+                {
+                  "id": "run-running",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Running",
+                  "tone": "info"
+                },
+                {
+                  "id": "run-failed",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Failed",
+                  "tone": "error"
+                },
+                {
+                  "id": "run-cancelled",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Cancelled",
+                  "tone": "warning"
+                }
               ],
               "masterDetail": {
                 "enabled": true,
@@ -300,7 +590,17 @@
                     "id": "run-overview",
                     "type": "record-overview",
                     "title": "Run Summary",
-                    "fields": ["Agent", "Status", "StartedAt", "CompletedAt", "TotalTokensUsed", "TotalCost", "User", "FinalStep", "ErrorMessage"],
+                    "fields": [
+                      "Agent",
+                      "Status",
+                      "StartedAt",
+                      "CompletedAt",
+                      "TotalTokensUsed",
+                      "TotalCost",
+                      "User",
+                      "FinalStep",
+                      "ErrorMessage"
+                    ],
                     "columns": 3,
                     "showOpenRecordButton": true,
                     "mode": "summary"
@@ -312,8 +612,18 @@
                     "queryId": "344ADDAD-458B-4FBC-9F2E-34915ED5373A",
                     "queryName": "GetAgentRunTree",
                     "parameterBindings": [
-                      { "parameterName": "agentRunID", "source": "row-field", "parentField": "ID", "required": true },
-                      { "parameterName": "maxDepth", "source": "static", "staticValue": 10, "required": true }
+                      {
+                        "parameterName": "agentRunID",
+                        "source": "row-field",
+                        "parentField": "ID",
+                        "required": true
+                      },
+                      {
+                        "parameterName": "maxDepth",
+                        "source": "static",
+                        "staticValue": 10,
+                        "required": true
+                      }
                     ],
                     "viewType": "Grid",
                     "maxRows": 100
@@ -337,6 +647,10 @@
     },
     "primaryKey": {
       "ID": "73F2C67A-B324-43F6-A2F5-3C31C6EB8263"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:26.963Z",
+      "checksum": "cfd2b6f9e7b422a3bccef0cba32bc6531511ffefd1f68be9722d1e4e93211e96"
     }
   },
   {
@@ -360,18 +674,92 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
       "GridState": {
         "sortSettings": [
-          { "field": "RunAt", "dir": "desc" }
+          {
+            "field": "RunAt",
+            "dir": "desc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Prompt", "DisplayName": "Prompt", "orderIndex": 0, "width": 220 },
-          { "Name": "Vendor", "DisplayName": "Vendor", "orderIndex": 1, "width": 130 },
-          { "Name": "Model", "DisplayName": "Model", "orderIndex": 2, "width": 180 },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 110 },
-          { "Name": "TotalCost", "DisplayName": "Cost", "orderIndex": 4, "width": 100, "format": { "type": "currency", "currencyCode": "USD", "decimals": 4, "align": "right" } },
-          { "Name": "TokensUsed", "DisplayName": "Tokens", "orderIndex": 5, "width": 110, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
-          { "Name": "ExecutionTimeMS", "DisplayName": "Latency (ms)", "orderIndex": 6, "width": 115, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
-          { "Name": "CacheHit", "DisplayName": "Cache", "orderIndex": 7, "width": 80, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "RunAt", "DisplayName": "Run At", "orderIndex": 8, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } }
+          {
+            "Name": "Prompt",
+            "DisplayName": "Prompt",
+            "orderIndex": 0,
+            "width": 220
+          },
+          {
+            "Name": "Vendor",
+            "DisplayName": "Vendor",
+            "orderIndex": 1,
+            "width": 130
+          },
+          {
+            "Name": "Model",
+            "DisplayName": "Model",
+            "orderIndex": 2,
+            "width": 180
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 3,
+            "width": 110
+          },
+          {
+            "Name": "TotalCost",
+            "DisplayName": "Cost",
+            "orderIndex": 4,
+            "width": 100,
+            "format": {
+              "type": "currency",
+              "currencyCode": "USD",
+              "decimals": 4,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "TokensUsed",
+            "DisplayName": "Tokens",
+            "orderIndex": 5,
+            "width": 110,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "ExecutionTimeMS",
+            "DisplayName": "Latency (ms)",
+            "orderIndex": 6,
+            "width": 115,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "CacheHit",
+            "DisplayName": "Cache",
+            "orderIndex": 7,
+            "width": 80,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "RunAt",
+            "DisplayName": "Run At",
+            "orderIndex": 8,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          }
         ]
       },
       "DisplayState": {
@@ -380,13 +768,40 @@
           {
             "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
             "config": {
-              "rowFields": ["Vendor", "Model"],
-              "columnFields": ["Status"],
+              "rowFields": [
+                "Vendor",
+                "Model"
+              ],
+              "columnFields": [
+                "Status"
+              ],
               "values": [
-                { "field": "TotalCost", "op": "sum", "label": "Total Cost", "format": "currency", "currencyCode": "USD", "decimals": 2 },
-                { "field": "ExecutionTimeMS", "op": "avg", "label": "Avg Latency (ms)", "format": "integer" },
-                { "field": "TokensUsed", "op": "sum", "label": "Tokens", "format": "compact" },
-                { "field": "ID", "op": "count", "label": "Runs", "format": "integer" }
+                {
+                  "field": "TotalCost",
+                  "op": "sum",
+                  "label": "Total Cost",
+                  "format": "currency",
+                  "currencyCode": "USD",
+                  "decimals": 2
+                },
+                {
+                  "field": "ExecutionTimeMS",
+                  "op": "avg",
+                  "label": "Avg Latency (ms)",
+                  "format": "integer"
+                },
+                {
+                  "field": "TokensUsed",
+                  "op": "sum",
+                  "label": "Tokens",
+                  "format": "compact"
+                },
+                {
+                  "field": "ID",
+                  "op": "count",
+                  "label": "Runs",
+                  "format": "integer"
+                }
               ],
               "showGrandTotals": true,
               "showSubtotals": true,
@@ -401,6 +816,10 @@
     },
     "primaryKey": {
       "ID": "A981C4EF-EF6B-4A6C-82BF-0AF80AD248C6"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:26.992Z",
+      "checksum": "760099f34a4a55588aed661e3e94fd7dd14d1a255e7ebd73102972b39ff0c69d"
     }
   },
   {
@@ -424,16 +843,70 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
       "GridState": {
         "sortSettings": [
-          { "field": "RunAt", "dir": "desc" }
+          {
+            "field": "RunAt",
+            "dir": "desc"
+          }
         ],
         "columnSettings": [
-          { "Name": "RunAt", "DisplayName": "Run At", "orderIndex": 0, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "Prompt", "DisplayName": "Prompt", "orderIndex": 1, "width": 220 },
-          { "Name": "Model", "DisplayName": "Model", "orderIndex": 2, "width": 170 },
-          { "Name": "Agent", "DisplayName": "Agent", "orderIndex": 3, "width": 170 },
-          { "Name": "TotalCost", "DisplayName": "Cost", "orderIndex": 4, "width": 100, "format": { "type": "currency", "currencyCode": "USD", "decimals": 4, "align": "right" } },
-          { "Name": "TokensUsed", "DisplayName": "Tokens", "orderIndex": 5, "width": 110, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 6, "width": 110 }
+          {
+            "Name": "RunAt",
+            "DisplayName": "Run At",
+            "orderIndex": 0,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "Prompt",
+            "DisplayName": "Prompt",
+            "orderIndex": 1,
+            "width": 220
+          },
+          {
+            "Name": "Model",
+            "DisplayName": "Model",
+            "orderIndex": 2,
+            "width": 170
+          },
+          {
+            "Name": "Agent",
+            "DisplayName": "Agent",
+            "orderIndex": 3,
+            "width": 170
+          },
+          {
+            "Name": "TotalCost",
+            "DisplayName": "Cost",
+            "orderIndex": 4,
+            "width": 100,
+            "format": {
+              "type": "currency",
+              "currencyCode": "USD",
+              "decimals": 4,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "TokensUsed",
+            "DisplayName": "Tokens",
+            "orderIndex": 5,
+            "width": 110,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 6,
+            "width": 110
+          }
         ]
       },
       "DisplayState": {
@@ -462,6 +935,10 @@
     },
     "primaryKey": {
       "ID": "FC6CEFB4-7A0D-452A-85CF-A2FB693ACE07"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.013Z",
+      "checksum": "8ce95ef9ac38bb82b094220802fca29d13426b2b6250fbe6b138be48126b6b92"
     }
   },
   {
@@ -478,7 +955,11 @@
       "FilterState": {
         "logic": "and",
         "filters": [
-          { "field": "IsActive", "operator": "eq", "value": true }
+          {
+            "field": "IsActive",
+            "operator": "eq",
+            "value": true
+          }
         ]
       },
       "WhereClause": "",
@@ -487,16 +968,63 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
       "GridState": {
         "sortSettings": [
-          { "field": "Name", "dir": "asc" }
+          {
+            "field": "Name",
+            "dir": "asc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Name", "DisplayName": "User", "orderIndex": 0, "width": 200, "pinned": "left" },
-          { "Name": "Email", "DisplayName": "Email", "orderIndex": 1, "width": 230 },
-          { "Name": "Type", "DisplayName": "Account Type", "orderIndex": 2, "width": 120 },
-          { "Name": "Title", "DisplayName": "Title", "orderIndex": 3, "width": 180 },
-          { "Name": "EmployeeFirstLast", "DisplayName": "Employee", "orderIndex": 4, "width": 170 },
-          { "Name": "IsActive", "DisplayName": "Active", "orderIndex": 5, "width": 85, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "__mj_CreatedAt", "DisplayName": "Created", "orderIndex": 6, "width": 140, "format": { "type": "date", "dateFormat": "medium" } }
+          {
+            "Name": "Name",
+            "DisplayName": "User",
+            "orderIndex": 0,
+            "width": 200,
+            "pinned": "left"
+          },
+          {
+            "Name": "Email",
+            "DisplayName": "Email",
+            "orderIndex": 1,
+            "width": 230
+          },
+          {
+            "Name": "Type",
+            "DisplayName": "Account Type",
+            "orderIndex": 2,
+            "width": 120
+          },
+          {
+            "Name": "Title",
+            "DisplayName": "Title",
+            "orderIndex": 3,
+            "width": 180
+          },
+          {
+            "Name": "EmployeeFirstLast",
+            "DisplayName": "Employee",
+            "orderIndex": 4,
+            "width": 170
+          },
+          {
+            "Name": "IsActive",
+            "DisplayName": "Active",
+            "orderIndex": 5,
+            "width": 85,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "__mj_CreatedAt",
+            "DisplayName": "Created",
+            "orderIndex": 6,
+            "width": 140,
+            "format": {
+              "type": "date",
+              "dateFormat": "medium"
+            }
+          }
         ]
       },
       "DisplayState": {
@@ -508,8 +1036,22 @@
               "density": "comfortable",
               "showColumnFilters": false,
               "conditionalFormatRules": [
-                { "id": "user-owner", "field": "Type", "style": "badge", "op": "eq", "value": "Owner", "tone": "brand" },
-                { "id": "user-std", "field": "Type", "style": "badge", "op": "eq", "value": "User", "tone": "neutral" }
+                {
+                  "id": "user-owner",
+                  "field": "Type",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Owner",
+                  "tone": "brand"
+                },
+                {
+                  "id": "user-std",
+                  "field": "Type",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "User",
+                  "tone": "neutral"
+                }
               ],
               "masterDetail": {
                 "enabled": true,
@@ -563,6 +1105,10 @@
     },
     "primaryKey": {
       "ID": "846D64DA-556D-42FB-8EA1-E19B08DD93F6"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.040Z",
+      "checksum": "654eb01db60609d07283ce9fa444fc7a2c3d4338a512ff40617821b6644993f0"
     }
   },
   {
@@ -586,17 +1132,75 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Cluster",
       "GridState": {
         "sortSettings": [
-          { "field": "Name", "dir": "asc" }
+          {
+            "field": "Name",
+            "dir": "asc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Name", "DisplayName": "Query", "orderIndex": 0, "width": 240, "pinned": "left" },
-          { "Name": "Category", "DisplayName": "Category", "orderIndex": 1, "width": 160 },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 2, "width": 110 },
-          { "Name": "ViewType", "DisplayName": "Display", "orderIndex": 3, "width": 110 },
-          { "Name": "QualityRank", "DisplayName": "Quality", "orderIndex": 4, "width": 90, "format": { "type": "number", "decimals": 0, "align": "right" } },
-          { "Name": "ExecutionCostRank", "DisplayName": "Cost Rank", "orderIndex": 5, "width": 95, "format": { "type": "number", "decimals": 0, "align": "right" } },
-          { "Name": "Reusable", "DisplayName": "Reusable", "orderIndex": 6, "width": 95, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "Description", "DisplayName": "Description", "orderIndex": 7, "width": 320 }
+          {
+            "Name": "Name",
+            "DisplayName": "Query",
+            "orderIndex": 0,
+            "width": 240,
+            "pinned": "left"
+          },
+          {
+            "Name": "Category",
+            "DisplayName": "Category",
+            "orderIndex": 1,
+            "width": 160
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 2,
+            "width": 110
+          },
+          {
+            "Name": "ViewType",
+            "DisplayName": "Display",
+            "orderIndex": 3,
+            "width": 110
+          },
+          {
+            "Name": "QualityRank",
+            "DisplayName": "Quality",
+            "orderIndex": 4,
+            "width": 90,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "ExecutionCostRank",
+            "DisplayName": "Cost Rank",
+            "orderIndex": 5,
+            "width": 95,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "Reusable",
+            "DisplayName": "Reusable",
+            "orderIndex": 6,
+            "width": 95,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "Description",
+            "DisplayName": "Description",
+            "orderIndex": 7,
+            "width": 320
+          }
         ]
       },
       "DisplayState": {
@@ -630,7 +1234,17 @@
                     "id": "query-overview",
                     "type": "record-overview",
                     "title": "Query Summary",
-                    "fields": ["Name", "Category", "Status", "UserQuestion", "QualityRank", "ExecutionCostRank", "UsesTemplate", "Reusable", "CacheEnabled"],
+                    "fields": [
+                      "Name",
+                      "Category",
+                      "Status",
+                      "UserQuestion",
+                      "QualityRank",
+                      "ExecutionCostRank",
+                      "UsesTemplate",
+                      "Reusable",
+                      "CacheEnabled"
+                    ],
                     "columns": 3,
                     "showOpenRecordButton": true,
                     "mode": "summary"
@@ -654,6 +1268,10 @@
     },
     "primaryKey": {
       "ID": "43859321-C4CA-405E-B6DC-2A7F688E72DA"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.064Z",
+      "checksum": "50b98a14a99eb1f57fc07191c6719a2b1699f83d5170fdcbf4f3d2c42e507d5d"
     }
   },
   {
@@ -677,15 +1295,63 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Hierarchy",
       "GridState": {
         "sortSettings": [
-          { "field": "Name", "dir": "asc" }
+          {
+            "field": "Name",
+            "dir": "asc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Name", "DisplayName": "Category", "orderIndex": 0, "width": 220, "pinned": "left" },
-          { "Name": "Parent", "DisplayName": "Parent Category", "orderIndex": 1, "width": 190 },
-          { "Name": "ParentIDDepth", "DisplayName": "Depth", "orderIndex": 2, "width": 85, "format": { "type": "number", "decimals": 0, "align": "right" } },
-          { "Name": "ParentIDChildCount", "DisplayName": "Children", "orderIndex": 3, "width": 95, "format": { "type": "number", "decimals": 0, "align": "right" } },
-          { "Name": "DefaultCacheEnabled", "DisplayName": "Default Cache", "orderIndex": 4, "width": 120, "format": { "type": "boolean", "booleanDisplay": "icon" } },
-          { "Name": "Description", "DisplayName": "Description", "orderIndex": 5, "width": 320 }
+          {
+            "Name": "Name",
+            "DisplayName": "Category",
+            "orderIndex": 0,
+            "width": 220,
+            "pinned": "left"
+          },
+          {
+            "Name": "Parent",
+            "DisplayName": "Parent Category",
+            "orderIndex": 1,
+            "width": 190
+          },
+          {
+            "Name": "ParentIDDepth",
+            "DisplayName": "Depth",
+            "orderIndex": 2,
+            "width": 85,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "ParentIDChildCount",
+            "DisplayName": "Children",
+            "orderIndex": 3,
+            "width": 95,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "DefaultCacheEnabled",
+            "DisplayName": "Default Cache",
+            "orderIndex": 4,
+            "width": 120,
+            "format": {
+              "type": "boolean",
+              "booleanDisplay": "icon"
+            }
+          },
+          {
+            "Name": "Description",
+            "DisplayName": "Description",
+            "orderIndex": 5,
+            "width": 320
+          }
         ]
       },
       "DisplayState": {
@@ -741,6 +1407,10 @@
     },
     "primaryKey": {
       "ID": "2FB4833A-C5B3-424B-ABF3-712FB4897D18"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.089Z",
+      "checksum": "9d8398658fcb25be8acc0d7decf79c7cee83e4f84c673254ad0a8c9de608e11d"
     }
   },
   {
@@ -757,7 +1427,11 @@
       "FilterState": {
         "logic": "and",
         "filters": [
-          { "field": "Status", "operator": "eq", "value": "Active" }
+          {
+            "field": "Status",
+            "operator": "eq",
+            "value": "Active"
+          }
         ]
       },
       "WhereClause": "",
@@ -766,17 +1440,59 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Cards",
       "GridState": {
         "sortSettings": [
-          { "field": "Category", "dir": "asc" },
-          { "field": "Name", "dir": "asc" }
+          {
+            "field": "Category",
+            "dir": "asc"
+          },
+          {
+            "field": "Name",
+            "dir": "asc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Name", "DisplayName": "Action", "orderIndex": 0, "width": 230, "pinned": "left" },
-          { "Name": "Category", "DisplayName": "Category", "orderIndex": 1, "width": 160 },
-          { "Name": "Type", "DisplayName": "Type", "orderIndex": 2, "width": 115 },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 100 },
-          { "Name": "DriverClass", "DisplayName": "Driver Class", "orderIndex": 4, "width": 220 },
-          { "Name": "CodeApprovalStatus", "DisplayName": "Approval", "orderIndex": 5, "width": 110 },
-          { "Name": "Description", "DisplayName": "Description", "orderIndex": 6, "width": 320 }
+          {
+            "Name": "Name",
+            "DisplayName": "Action",
+            "orderIndex": 0,
+            "width": 230,
+            "pinned": "left"
+          },
+          {
+            "Name": "Category",
+            "DisplayName": "Category",
+            "orderIndex": 1,
+            "width": 160
+          },
+          {
+            "Name": "Type",
+            "DisplayName": "Type",
+            "orderIndex": 2,
+            "width": 115
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 3,
+            "width": 100
+          },
+          {
+            "Name": "DriverClass",
+            "DisplayName": "Driver Class",
+            "orderIndex": 4,
+            "width": 220
+          },
+          {
+            "Name": "CodeApprovalStatus",
+            "DisplayName": "Approval",
+            "orderIndex": 5,
+            "width": 110
+          },
+          {
+            "Name": "Description",
+            "DisplayName": "Description",
+            "orderIndex": 6,
+            "width": 320
+          }
         ]
       },
       "DisplayState": {
@@ -790,7 +1506,11 @@
               "subtitleField": "Category",
               "descriptionField": "Description",
               "badgeField": "Type",
-              "footerFields": ["Status", "DriverClass", "CodeApprovalStatus"],
+              "footerFields": [
+                "Status",
+                "DriverClass",
+                "CodeApprovalStatus"
+              ],
               "groupByField": "Category",
               "showQuickActions": true,
               "enableMultiSelect": false
@@ -834,6 +1554,10 @@
     },
     "primaryKey": {
       "ID": "2F1F7BFB-5577-4270-908A-B83A1FBC22B5"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.110Z",
+      "checksum": "0a182df3395382e512651232b755e3af7c7b95b55f161987ff95fd7be8a0e5c6"
     }
   },
   {
@@ -857,16 +1581,62 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
       "GridState": {
         "sortSettings": [
-          { "field": "StartedAt", "dir": "desc" }
+          {
+            "field": "StartedAt",
+            "dir": "desc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Action", "DisplayName": "Action", "orderIndex": 0, "width": 220 },
-          { "Name": "ResultCode", "DisplayName": "Result Code", "orderIndex": 1, "width": 130 },
-          { "Name": "User", "DisplayName": "User", "orderIndex": 2, "width": 160 },
-          { "Name": "TargetEntity", "DisplayName": "Target Entity", "orderIndex": 3, "width": 180 },
-          { "Name": "StartedAt", "DisplayName": "Started", "orderIndex": 4, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "EndedAt", "DisplayName": "Ended", "orderIndex": 5, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "Message", "DisplayName": "Message", "orderIndex": 6, "width": 300 }
+          {
+            "Name": "Action",
+            "DisplayName": "Action",
+            "orderIndex": 0,
+            "width": 220
+          },
+          {
+            "Name": "ResultCode",
+            "DisplayName": "Result Code",
+            "orderIndex": 1,
+            "width": 130
+          },
+          {
+            "Name": "User",
+            "DisplayName": "User",
+            "orderIndex": 2,
+            "width": 160
+          },
+          {
+            "Name": "TargetEntity",
+            "DisplayName": "Target Entity",
+            "orderIndex": 3,
+            "width": 180
+          },
+          {
+            "Name": "StartedAt",
+            "DisplayName": "Started",
+            "orderIndex": 4,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "EndedAt",
+            "DisplayName": "Ended",
+            "orderIndex": 5,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "Message",
+            "DisplayName": "Message",
+            "orderIndex": 6,
+            "width": 300
+          }
         ]
       },
       "DisplayState": {
@@ -875,11 +1645,27 @@
           {
             "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
             "config": {
-              "rowFields": ["Action"],
-              "columnFields": ["ResultCode"],
+              "rowFields": [
+                "Action"
+              ],
+              "columnFields": [
+                "ResultCode"
+              ],
               "values": [
-                { "field": "ID", "op": "count", "label": "Executions", "format": "integer" },
-                { "field": "ID", "op": "count", "label": "Outcome Share", "showAs": "percent_of_row", "format": "percent", "decimals": 1 }
+                {
+                  "field": "ID",
+                  "op": "count",
+                  "label": "Executions",
+                  "format": "integer"
+                },
+                {
+                  "field": "ID",
+                  "op": "count",
+                  "label": "Outcome Share",
+                  "showAs": "percent_of_row",
+                  "format": "percent",
+                  "decimals": 1
+                }
               ],
               "showGrandTotals": true,
               "showSubtotals": false,
@@ -895,6 +1681,10 @@
     },
     "primaryKey": {
       "ID": "B5AEB1E1-A0DE-4108-9709-DF9E95BF90EF"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.138Z",
+      "checksum": "aba2931f024c3822f6b330a333b583215651e5aced16a65f60d80c1d23700252"
     }
   },
   {
@@ -918,19 +1708,97 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
       "GridState": {
         "sortSettings": [
-          { "field": "Status", "dir": "asc" },
-          { "field": "Name", "dir": "asc" }
+          {
+            "field": "Status",
+            "dir": "asc"
+          },
+          {
+            "field": "Name",
+            "dir": "asc"
+          }
         ],
         "columnSettings": [
-          { "Name": "Name", "DisplayName": "Scheduled Job", "orderIndex": 0, "width": 230, "pinned": "left" },
-          { "Name": "JobType", "DisplayName": "Job Type", "orderIndex": 1, "width": 150 },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 2, "width": 105 },
-          { "Name": "CronExpression", "DisplayName": "Cron", "orderIndex": 3, "width": 135 },
-          { "Name": "NextRunAt", "DisplayName": "Next Run", "orderIndex": 4, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "LastRunAt", "DisplayName": "Last Run", "orderIndex": 5, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "RunCount", "DisplayName": "Runs", "orderIndex": 6, "width": 85, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
-          { "Name": "SuccessCount", "DisplayName": "Successes", "orderIndex": 7, "width": 95, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
-          { "Name": "FailureCount", "DisplayName": "Failures", "orderIndex": 8, "width": 90, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } }
+          {
+            "Name": "Name",
+            "DisplayName": "Scheduled Job",
+            "orderIndex": 0,
+            "width": 230,
+            "pinned": "left"
+          },
+          {
+            "Name": "JobType",
+            "DisplayName": "Job Type",
+            "orderIndex": 1,
+            "width": 150
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 2,
+            "width": 105
+          },
+          {
+            "Name": "CronExpression",
+            "DisplayName": "Cron",
+            "orderIndex": 3,
+            "width": 135
+          },
+          {
+            "Name": "NextRunAt",
+            "DisplayName": "Next Run",
+            "orderIndex": 4,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "LastRunAt",
+            "DisplayName": "Last Run",
+            "orderIndex": 5,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "RunCount",
+            "DisplayName": "Runs",
+            "orderIndex": 6,
+            "width": 85,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "SuccessCount",
+            "DisplayName": "Successes",
+            "orderIndex": 7,
+            "width": 95,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          },
+          {
+            "Name": "FailureCount",
+            "DisplayName": "Failures",
+            "orderIndex": 8,
+            "width": 90,
+            "format": {
+              "type": "number",
+              "decimals": 0,
+              "thousandsSeparator": true,
+              "align": "right"
+            }
+          }
         ]
       },
       "DisplayState": {
@@ -949,10 +1817,38 @@
                 "FailureCount": "sum"
               },
               "conditionalFormatRules": [
-                { "id": "job-active", "field": "Status", "style": "badge", "op": "eq", "value": "Active", "tone": "success" },
-                { "id": "job-paused", "field": "Status", "style": "badge", "op": "eq", "value": "Paused", "tone": "warning" },
-                { "id": "job-disabled", "field": "Status", "style": "badge", "op": "eq", "value": "Disabled", "tone": "neutral" },
-                { "id": "job-failures", "field": "FailureCount", "style": "badge", "op": "gt", "value": 0, "tone": "error" }
+                {
+                  "id": "job-active",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Active",
+                  "tone": "success"
+                },
+                {
+                  "id": "job-paused",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Paused",
+                  "tone": "warning"
+                },
+                {
+                  "id": "job-disabled",
+                  "field": "Status",
+                  "style": "badge",
+                  "op": "eq",
+                  "value": "Disabled",
+                  "tone": "neutral"
+                },
+                {
+                  "id": "job-failures",
+                  "field": "FailureCount",
+                  "style": "badge",
+                  "op": "gt",
+                  "value": 0,
+                  "tone": "error"
+                }
               ],
               "masterDetail": {
                 "enabled": true,
@@ -964,7 +1860,17 @@
                     "id": "job-overview",
                     "type": "record-overview",
                     "title": "Schedule Summary",
-                    "fields": ["Name", "JobType", "Status", "CronExpression", "Timezone", "ConcurrencyMode", "MissedRunPolicy", "NextRunAt", "LastRunAt"],
+                    "fields": [
+                      "Name",
+                      "JobType",
+                      "Status",
+                      "CronExpression",
+                      "Timezone",
+                      "ConcurrencyMode",
+                      "MissedRunPolicy",
+                      "NextRunAt",
+                      "LastRunAt"
+                    ],
                     "columns": 3,
                     "showOpenRecordButton": true,
                     "mode": "summary"
@@ -1005,6 +1911,10 @@
     },
     "primaryKey": {
       "ID": "5D49A309-CF0C-4FB2-A2EF-10CC14BE9832"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.164Z",
+      "checksum": "61dc085628b894516fc23d40c8c1619853dab922004757c3c4784b4222b9c7e6"
     }
   },
   {
@@ -1028,17 +1938,64 @@
       "ViewTypeID": "@lookup:MJ: View Types.Name=Timeline",
       "GridState": {
         "sortSettings": [
-          { "field": "ChangedAt", "dir": "desc" }
+          {
+            "field": "ChangedAt",
+            "dir": "desc"
+          }
         ],
         "columnSettings": [
-          { "Name": "ChangedAt", "DisplayName": "Changed At", "orderIndex": 0, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
-          { "Name": "Entity", "DisplayName": "Entity", "orderIndex": 1, "width": 200 },
-          { "Name": "Type", "DisplayName": "Change Type", "orderIndex": 2, "width": 115 },
-          { "Name": "Source", "DisplayName": "Source", "orderIndex": 3, "width": 105 },
-          { "Name": "User", "DisplayName": "User", "orderIndex": 4, "width": 160 },
-          { "Name": "Status", "DisplayName": "Status", "orderIndex": 5, "width": 100 },
-          { "Name": "ChangesDescription", "DisplayName": "Summary", "orderIndex": 6, "width": 320 },
-          { "Name": "RecordID", "DisplayName": "Record ID", "orderIndex": 7, "width": 160 }
+          {
+            "Name": "ChangedAt",
+            "DisplayName": "Changed At",
+            "orderIndex": 0,
+            "width": 165,
+            "format": {
+              "type": "datetime",
+              "dateFormat": "medium"
+            }
+          },
+          {
+            "Name": "Entity",
+            "DisplayName": "Entity",
+            "orderIndex": 1,
+            "width": 200
+          },
+          {
+            "Name": "Type",
+            "DisplayName": "Change Type",
+            "orderIndex": 2,
+            "width": 115
+          },
+          {
+            "Name": "Source",
+            "DisplayName": "Source",
+            "orderIndex": 3,
+            "width": 105
+          },
+          {
+            "Name": "User",
+            "DisplayName": "User",
+            "orderIndex": 4,
+            "width": 160
+          },
+          {
+            "Name": "Status",
+            "DisplayName": "Status",
+            "orderIndex": 5,
+            "width": 100
+          },
+          {
+            "Name": "ChangesDescription",
+            "DisplayName": "Summary",
+            "orderIndex": 6,
+            "width": 320
+          },
+          {
+            "Name": "RecordID",
+            "DisplayName": "Record ID",
+            "orderIndex": 7,
+            "width": 160
+          }
         ]
       },
       "DisplayState": {
@@ -1061,6 +2018,10 @@
     },
     "primaryKey": {
       "ID": "42B99DD0-45D7-4E32-91F6-7D859031B3B8"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.186Z",
+      "checksum": "546d20e4bb3648682042b834dc9857a16ec84cc68ee874483558d3af6433fd68"
     }
   }
 ]

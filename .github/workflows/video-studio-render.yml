@@ -47,8 +47,16 @@ jobs:
           # The full history already includes the base. Count both sides of moves
           # without fetching file contents, including moves out of Video Studio.
           BASE="origin/$PR_BASE_REF...HEAD"
+          # The package.json files belong to the workspace packages the RenderWorker Dockerfile
+          # copies: a dependency added to one of them breaks the image until the Dockerfile has it.
           CHANGED=$(git diff --no-renames --name-only "$BASE" -- \
-            packages/AI/VideoStudio/ .github/workflows/video-studio-render.yml pnpm-lock.yaml)
+            packages/AI/VideoStudio/ .github/workflows/video-studio-render.yml pnpm-lock.yaml \
+            packages/FinancialMath/package.json \
+            packages/MarkdownCore/package.json \
+            packages/UI/primitives-core/package.json \
+            packages/UI/diagram-core/package.json \
+            packages/UI/workflow-studio-core/package.json \
+            packages/UI/artifacts-core/package.json)
           case "$CHANGED" in
             '') relevant=false ;;
             pnpm-lock.yaml)

@@ -155,9 +155,9 @@ describe('MJ Display Registry (L2R + L3R)', () => {
       return { container, root };
     }
 
-    async function waitTick(): Promise<void> {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      flushSync(() => {});
+    /** Waits for a result instead of a fixed time, so a busy CI machine can't fail the test. */
+    function waitForResult<T>(check: () => T): Promise<T> {
+      return vi.waitFor(check, { timeout: 10_000, interval: 5 });
     }
 
     it('UserViewViewer isolates draftFilter per view, refetches on pill removal, derives listEntity from result.View.Entity, and honors async ViewTypeID (F-2, F-4)', async () => {
@@ -250,44 +250,47 @@ describe('MJ Display Registry (L2R + L3R)', () => {
         }),
       );
 
-      await waitTick();
-      await waitTick();
+      // DataViewer shows Grid until the loaded view's type reaches it
+      const viewType = () => container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type');
 
       // ListViewsForEntity resolved from result.View.Entity ('Deals')
-      expect(listViewsForEntity).toHaveBeenCalledWith('Deals');
+      await waitForResult(() => expect(listViewsForEntity).toHaveBeenCalledWith('Deals'));
       // Async loaded ViewTypeID (Kanban UUID) drove DataViewer modality
-      expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Kanban');
+      await waitForResult(() => expect(viewType()).toBe('Kanban'));
       // Initial ExecuteView sent null draftFilter
       expect(executeCalls[0]?.['draftFilter']).toBeNull();
 
       // Remove the filter pill on view A -> must refetch immediately with replaceViewWhereClause: true
-      const removeBtn = container.querySelector<HTMLButtonElement>('button[aria-label*="Remove filter Status"]');
-      expect(removeBtn).toBeTruthy();
+      const removeBtn = await waitForResult(() => {
+        const button = container.querySelector<HTMLButtonElement>('button[aria-label*="Remove filter Status"]');
+        expect(button).toBeTruthy();
+        return button;
+      });
       flushSync(() => removeBtn!.click());
-      await waitTick();
-
-      expect(executeCalls.length).toBeGreaterThanOrEqual(2);
+      await waitForResult(() => expect(executeCalls.length).toBeGreaterThanOrEqual(2));
       const lastRefetch = executeCalls[executeCalls.length - 1];
       expect(lastRefetch?.['viewId']).toBe('view-a');
       expect(lastRefetch?.['draftFilter']).toBeNull();
       expect(lastRefetch?.['replaceViewWhereClause']).toBe(true);
 
       // Switch to view B -> must NOT send view A's draft filter or replaceViewWhereClause
-      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Select Saved View"]');
-      expect(select).toBeTruthy();
+      const select = await waitForResult(() => {
+        const element = container.querySelector<HTMLSelectElement>('select[aria-label="Select Saved View"]');
+        expect(element).toBeTruthy();
+        return element;
+      });
       flushSync(() => {
         select!.value = 'view-b';
         select!.dispatchEvent(new Event('change', { bubbles: true }));
       });
-      await waitTick();
-      await waitTick();
+      await waitForResult(() => expect(viewType()).toBe('Grid'));
 
       const viewBCall = executeCalls.find((c) => c['viewId'] === 'view-b');
       expect(viewBCall).toBeDefined();
       expect(viewBCall?.['draftFilter']).toBeNull();
       expect(viewBCall?.['replaceViewWhereClause']).toBeUndefined();
       expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Grid');
-    });
+    }, 30_000);
 
     it('forwards PageSize into UserViewViewer DataGrid Config.pageSize while allowing explicit Config.pageSize to override', async () => {
       const capturedGridConfigs: Array<Record<string, unknown> | undefined> = [];
@@ -326,10 +329,7 @@ describe('MJ Display Registry (L2R + L3R)', () => {
           Utilities: mockUtilities,
         }),
       );
-      await waitTick();
-      await waitTick();
-
-      expect(capturedGridConfigs.at(-1)?.['pageSize']).toBe(40);
+      await waitForResult(() => expect(capturedGridConfigs.at(-1)?.['pageSize']).toBe(40));
 
       // Explicit Config.pageSize wins over top-level PageSize
       mount(
@@ -340,10 +340,7 @@ describe('MJ Display Registry (L2R + L3R)', () => {
           Utilities: mockUtilities,
         }),
       );
-      await waitTick();
-      await waitTick();
-
-      expect(capturedGridConfigs.at(-1)?.['pageSize']).toBe(15);
+      await waitForResult(() => expect(capturedGridConfigs.at(-1)?.['pageSize']).toBe(15));
     });
   });
 });

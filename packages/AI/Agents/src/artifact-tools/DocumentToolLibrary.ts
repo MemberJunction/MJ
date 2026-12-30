@@ -158,7 +158,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                     type: 'object',
                     properties: {},
                     required: []
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_section',
@@ -170,7 +170,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         heading: { type: 'string', description: 'Heading title or substring to match.' },
                         blockId: { type: 'string', description: 'Optional exact blockId of the heading.' }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_blocks',
@@ -185,7 +185,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                                 'Optional filter by block kind (heading, paragraph, table, code, callout, list, mj-block).'
                         }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'search_blocks',
@@ -209,7 +209,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['query']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'grep',
@@ -244,7 +244,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['pattern']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_lines',
@@ -256,7 +256,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         count: { type: 'number', description: 'Number of lines to return.' }
                     },
                     required: ['start', 'count']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'insert_block_after',
@@ -277,7 +277,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['markdown']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'replace_block',
@@ -294,7 +294,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['blockId', 'markdown']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_block',
@@ -309,7 +309,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['blockId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_table',
@@ -341,7 +341,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['headers', 'rows']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'insert_live_block',
@@ -403,7 +403,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['kind']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'embed_artifact_block',
@@ -463,7 +463,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['artifactId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'move_block',
@@ -482,7 +482,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['blockId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'duplicate_block',
@@ -502,7 +502,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['blockId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'mutate_markdown_table',
@@ -528,7 +528,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash of the document prior to edit.' }
                     },
                     required: ['blockId', 'operation']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_frontmatter',
@@ -545,7 +545,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash of the document prior to edit.' }
                     },
                     required: ['fields']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'set_lock',
@@ -558,7 +558,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         blockId: { type: 'string', description: 'Optional heading blockId if headingLineNumber is omitted.' },
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash of the document prior to edit.' }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'release_lock',
@@ -571,7 +571,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         blockId: { type: 'string', description: 'Optional heading blockId if headingLineNumber is omitted.' },
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash of the document prior to edit.' }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'get_design_options',
@@ -581,7 +581,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                     type: 'object',
                     properties: {},
                     required: []
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'set_design_preset',
@@ -626,7 +626,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Optional SHA-256 revision hash of the document prior to edit.'
                         }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'export_preflight',
@@ -645,7 +645,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Optional target page orientation (defaults to document frontmatter orientation).'
                         }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'batch',
@@ -676,7 +676,7 @@ export class DocumentToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['operations']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             ...GetSharedCommentAndSuggestionToolDefinitions('document')
         ];

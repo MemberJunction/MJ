@@ -44,12 +44,16 @@ const CONTENT_HASH_HEX_LENGTH = 16; // 64-bit SHA-256 prefix matching other Arti
 export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     {
         name: 'get_media_project',
+        Mutates: false,
+        Permission: 'read',
         description:
             'Passive read returning the structured MediaProjectSpec summary, Brand Kit metadata, derived timeline (for Video/Audio), or iterations/variants/annotations (for Image). Never triggers paid rendering, TTS, or image generation.',
         inputSchema: { type: 'object', properties: {} },
     },
     {
         name: 'set_brief',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Updates the project Title and modality-specific creative/production brief (Image.CreativeBrief, Video.Brief, or Audio.Brief). Does not trigger rendering or generation.',
         inputSchema: {
@@ -63,6 +67,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'upsert_beat',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Inserts or updates a narrative beat/chapter in a Video or Audio production using fractional OrderKey and integer tick duration. Does not trigger rendering or TTS.',
         inputSchema: {
@@ -84,6 +90,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'update_beat_slots',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Updates typed editable SlotValues on a Video Production beat slotted module (MJVideo.OnFrame) without invoking LLMs or triggering paid rendering.',
         inputSchema: {
@@ -99,6 +107,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'set_narration_line',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Creates or updates a spoken narration line on a Video or Audio production timeline. Strictly passive text/timing update — never invokes paid TTS.',
         inputSchema: {
@@ -122,6 +132,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'set_speaker',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Creates, updates, or soft-deletes a voice speaker (TTS model, vendor, Provider, VoiceID, optional tuning) on a Video or Audio production. Never invokes paid TTS.',
         inputSchema: {
@@ -151,6 +163,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'set_narration_settings',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Configures production-level TTS model, vendor, voice, Brand Kit inheritance, and audio tuning settings on a Video or Audio production without invoking paid TTS.',
         inputSchema: {
@@ -176,6 +190,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'propose_image_iteration',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Records a planned image generation or edit prompt iteration in Image.IterationsById without executing paid image generation. Call request_rendition explicitly to render.',
         inputSchema: {
@@ -195,6 +211,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'select_image_variant',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Marks a generated Image Production variant as the active selection (`IsSelected = true`) and optionally records review notes or label. Never triggers paid generation or publishing.',
         inputSchema: {
@@ -210,6 +228,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'set_brand_kit',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Pins or clears the BrandKitID (and optional BrandKitVersionID / BrandConstraints) on the Media production.',
         inputSchema: {
@@ -225,6 +245,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'add_region_annotation',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Pins a normalized [0..1] region annotation (point or bounding box) onto an active Image Production variant for visual review or @Agent feedback.',
         inputSchema: {
@@ -245,6 +267,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'request_rendition',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Explicitly requests a paid rendition (Image generation/edit, Video render, or Audio briefing export) through the registered Media runtime host after validating the spec and Brand Kit policy.',
         inputSchema: {
@@ -259,6 +283,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'validate_media_project',
+        Mutates: false,
+        Permission: 'read',
         description:
             'Passive read validating the MediaProjectSpec against schema, 512 KiB size cap, zero-base64/zero-HTML rules, fractional OrderKeys, and Phase 1 audio duration bounds. Never triggers paid rendering.',
         inputSchema: { type: 'object', properties: {} },

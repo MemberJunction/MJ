@@ -1,17 +1,27 @@
 import { RequirePublishableFields } from './strict-workflow-fields';
 import { ComputeContentHashAsync, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
+    CanonicalWorkflowJSON,
     CreateWorkflowDraft,
+    HasAuthoredWorkflowVisuals,
+    NormalizeWorkflowVisualKey,
+    ResolveWorkflowVisualKey,
+    SyncWorkflowVisualMirrorsInPlace,
+    ValidateWorkflowDiagramOverlay,
     ValidateWorkflowDraftStructure,
     WorkflowKey,
     WithWorkflowCompensation,
-    type WorkflowObject,
-    CanonicalWorkflowJSON,
-    type WorkflowDraftDocument,
-    type WorkflowDraftBase,
-    type WorkflowDraftTrigger,
-    type WorkflowDraftStep,
     type WorkflowAgentFields,
+    type WorkflowDiagramOverlay,
+    type WorkflowDraftBase,
+    type WorkflowDraftDocument,
+    type WorkflowDraftStep,
+    type WorkflowDraftTrigger,
+    type WorkflowObject,
+    type WorkflowVisualAnnotationRow,
+    type WorkflowVisualEdgeRow,
+    type WorkflowVisualGroupRow,
+    type WorkflowVisualNodeRow,
 } from '@memberjunction/workflow-studio-core';
 import type { AgentSpec, AgentStep, AgentStepPath, AgentPromptSpec, AgentActionSpec, SubAgentSpec } from '../agent-spec';
 import type { WorkflowNotifications, WorkflowTrigger } from '../task-graph/workflow-spec';
@@ -81,10 +91,80 @@ function insert<T>(map: Record<string, T>, id: string, item: T): void {
     map[key] = item;
 }
 
-function importPaths(d: WorkflowDraftDocument, paths: AgentStepPath[]): void {
-    const config: IFlowAgentTypeConfiguration = JSON.parse(d.Agent.TypeConfiguration || '{}');
-    const { paths: settings, ...rest } = config;
-    if (settings) d.Agent.TypeConfiguration = CanonicalWorkflowJSON(rest);
+function parseTypeConfigurationObject(raw: string | null | undefined): IFlowAgentTypeConfiguration | null {
+    if (raw === undefined || raw === null || !raw.trim()) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Agent TypeConfiguration must be a JSON object.');
+    }
+    return parsed as IFlowAgentTypeConfiguration;
+}
+
+function liftVisualOverlay(d: WorkflowDraftDocument, overlay: WorkflowDiagramOverlay): void {
+    const issues = ValidateWorkflowDiagramOverlay(overlay, d.StepsByID, d.PathsByID, { StrictReferences: false });
+    const fatal = issues.filter((issue) => issue.Severity === 'error');
+    if (fatal.length > 0) {
+        throw new Error(fatal.map((issue) => issue.Message).join('\n'));
+    }
+
+    const visualNodes: Record<string, WorkflowVisualNodeRow> = {};
+    for (const [key, row] of Object.entries(overlay.NodesByStepID ?? {})) {
+        const canonical = NormalizeWorkflowVisualKey(key);
+        if (Object.hasOwn(visualNodes, canonical)) throw new Error('Duplicate visual node key ' + canonical);
+        visualNodes[canonical] = structuredClone(row);
+    }
+
+    const visualEdges: Record<string, WorkflowVisualEdgeRow> = {};
+    for (const [key, row] of Object.entries(overlay.EdgesByPathID ?? {})) {
+        const canonical = NormalizeWorkflowVisualKey(key);
+        if (Object.hasOwn(visualEdges, canonical)) throw new Error('Duplicate visual edge key ' + canonical);
+        visualEdges[canonical] = structuredClone(row);
+    }
+
+    const visualGroups: Record<string, WorkflowVisualGroupRow> = {};
+    for (const [key, row] of Object.entries(overlay.GroupsByID ?? {})) {
+        visualGroups[key] = structuredClone(row);
+    }
+
+    const visualAnnotations: Record<string, WorkflowVisualAnnotationRow> = {};
+    for (const [key, row] of Object.entries(overlay.AnnotationsByID ?? {})) {
+        const cloned = structuredClone(row);
+        if (cloned.Anchor && (cloned.Anchor.Kind === 'step' || cloned.Anchor.Kind === 'path')) {
+            cloned.Anchor = {
+                Kind: cloned.Anchor.Kind,
+                ElementID: NormalizeWorkflowVisualKey(cloned.Anchor.ElementID),
+            };
+        }
+        visualAnnotations[key] = cloned;
+    }
+
+    d.VisualNodesByID = visualNodes;
+    d.VisualEdgesByID = visualEdges;
+    d.VisualGroupsByID = visualGroups;
+    d.VisualAnnotationsByID = visualAnnotations;
+    d.VisualSettings = {
+        SchemaVersion: 1,
+        ...(overlay.Direction ? { Direction: overlay.Direction } : {}),
+        ...(overlay.Theme ? { Theme: structuredClone(overlay.Theme) } : {}),
+    };
+    SyncWorkflowVisualMirrorsInPlace(d);
+}
+
+/**
+ * Parse `Agent.TypeConfiguration` ONCE alongside path import (§2.5.1).
+ * Destructures `paths` and `diagram` independently, preserves unrelated settings
+ * (`failurePolicy`, `traversalMode`, etc.), and avoids mutating null/empty `TypeConfiguration`.
+ */
+function importPathsAndVisuals(d: WorkflowDraftDocument, paths: AgentStepPath[]): void {
+    const parsedConfig = parseTypeConfigurationObject(d.Agent.TypeConfiguration);
+    const settings = parsedConfig?.paths;
+    const diagram = parsedConfig?.diagram;
+
+    if (parsedConfig && (settings !== undefined || diagram !== undefined)) {
+        const { paths: _ignoredPaths, diagram: _ignoredDiagram, ...rest } = parsedConfig;
+        d.Agent.TypeConfiguration = Object.keys(rest).length > 0 ? CanonicalWorkflowJSON(rest) : CanonicalWorkflowJSON({});
+    }
+
     const sequence = new Map<string, number>();
     const sorted = [...paths].sort((a, b) => b.Priority - a.Priority || WorkflowKey(a.ID).localeCompare(WorkflowKey(b.ID)));
     for (const { ID, OriginStepID, DestinationStepID, ...fields } of sorted) {
@@ -103,6 +183,10 @@ function importPaths(d: WorkflowDraftDocument, paths: AgentStepPath[]): void {
     }
     for (const key of Object.keys(settings ?? {})) {
         if (!Object.hasOwn(d.PathsByID, WorkflowKey(key))) (d.Losses ??= []).push('Unmatched path settings for ' + key);
+    }
+
+    if (diagram !== undefined) {
+        liftVisualOverlay(d, diagram);
     }
 }
 
@@ -140,7 +224,7 @@ export function AgentSpecToWorkflowDraft(
         if (nested?.length) paths.push(...nested);
         insert(d.StepsByID, key || 'step-' + i, importStep(step as WorkflowDraftStep, d));
     }
-    importPaths(d, paths);
+    importPathsAndVisuals(d, paths);
     for (const [i, { AgentActionID, ...action }] of (Actions ?? []).entries())
         insert(d.ActionsByID, AgentActionID || 'action-' + i, action);
     for (const [i, { ID: key, ...prompt }] of (Prompts ?? []).entries()) insert(d.PromptsByID, key || 'prompt-' + i, prompt);
@@ -174,35 +258,131 @@ function resolveID(key: string, section: IdentitySection, opts: WorkflowMaterial
 function sorted<T>(map: Record<string, T>): [string, T][] {
     return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
 }
-function materializePaths(d: WorkflowDraftDocument, spec: AgentSpec, opts: WorkflowMaterializationOptions): void {
+
+function buildMaterializedDiagramOverlay(
+    d: WorkflowDraftDocument,
+    opts: WorkflowMaterializationOptions,
+): WorkflowDiagramOverlay | undefined {
+    if (!HasAuthoredWorkflowVisuals(d)) return undefined;
+
+    const nodesByStepID: Record<string, WorkflowVisualNodeRow> = {};
+    for (const [rawKey, row] of sorted(d.VisualNodesByID ?? {})) {
+        const matchedStepKey = ResolveWorkflowVisualKey(d.StepsByID, rawKey);
+        // Quarantine and omit residual unmatched orphan visual step rows (§2.5.3).
+        if (!matchedStepKey) continue;
+        const resolved = WorkflowKey(resolveID(matchedStepKey, 'StepsByID', opts));
+        if (Object.hasOwn(nodesByStepID, resolved)) throw new Error('Ambiguous visual step identity ' + resolved);
+        nodesByStepID[resolved] = structuredClone(row);
+    }
+
+    const edgesByPathID: Record<string, WorkflowVisualEdgeRow> = {};
+    for (const [rawKey, row] of sorted(d.VisualEdgesByID ?? {})) {
+        const matchedPathKey = ResolveWorkflowVisualKey(d.PathsByID, rawKey);
+        // Quarantine and omit residual unmatched orphan visual path rows (§2.5.3).
+        if (!matchedPathKey) continue;
+        const resolved = WorkflowKey(resolveID(matchedPathKey, 'PathsByID', opts));
+        if (Object.hasOwn(edgesByPathID, resolved)) throw new Error('Ambiguous visual path identity ' + resolved);
+        edgesByPathID[resolved] = structuredClone(row);
+    }
+
+    const groupsByID: Record<string, WorkflowVisualGroupRow> = {};
+    for (const [key, group] of sorted(d.VisualGroupsByID ?? {})) {
+        groupsByID[key] = structuredClone(group);
+    }
+
+    const annotationsByID: Record<string, WorkflowVisualAnnotationRow> = {};
+    for (const [key, ann] of sorted(d.VisualAnnotationsByID ?? {})) {
+        const cloned = structuredClone(ann);
+        if (cloned.Anchor) {
+            if (cloned.Anchor.Kind === 'step') {
+                const matched = ResolveWorkflowVisualKey(d.StepsByID, cloned.Anchor.ElementID);
+                if (matched) {
+                    cloned.Anchor = { Kind: 'step', ElementID: WorkflowKey(resolveID(matched, 'StepsByID', opts)) };
+                } else {
+                    delete cloned.Anchor;
+                }
+            } else if (cloned.Anchor.Kind === 'path') {
+                const matched = ResolveWorkflowVisualKey(d.PathsByID, cloned.Anchor.ElementID);
+                if (matched) {
+                    cloned.Anchor = { Kind: 'path', ElementID: WorkflowKey(resolveID(matched, 'PathsByID', opts)) };
+                } else {
+                    delete cloned.Anchor;
+                }
+            }
+        }
+        annotationsByID[key] = cloned;
+    }
+
+    const hasDirection = d.VisualSettings?.Direction !== undefined;
+    const hasTheme = d.VisualSettings?.Theme != null;
+    if (
+        !hasDirection &&
+        !hasTheme &&
+        Object.keys(nodesByStepID).length === 0 &&
+        Object.keys(edgesByPathID).length === 0 &&
+        Object.keys(groupsByID).length === 0 &&
+        Object.keys(annotationsByID).length === 0
+    ) {
+        return undefined;
+    }
+
+    return {
+        SchemaVersion: 1,
+        ...(hasDirection ? { Direction: d.VisualSettings!.Direction } : {}),
+        ...(hasTheme ? { Theme: structuredClone(d.VisualSettings!.Theme!) } : {}),
+        NodesByStepID: nodesByStepID,
+        EdgesByPathID: edgesByPathID,
+        GroupsByID: groupsByID,
+        AnnotationsByID: annotationsByID,
+    };
+}
+
+/**
+ * Materializes both `Paths` settings AND the lifted `diagram` overlay into `spec.TypeConfiguration`
+ * in one canonical serialization. Zero paths cannot skip diagram materialization (§2.5.4).
+ */
+function materializePathsAndVisuals(d: WorkflowDraftDocument, spec: AgentSpec, opts: WorkflowMaterializationOptions): void {
     const paths = sorted(d.PathsByID).sort(([, a], [, b]) => b.Priority - a.Priority || a.Sequence - b.Sequence);
     const config: IFlowAgentTypeConfiguration = JSON.parse(spec.TypeConfiguration || '{}');
-    if (!config || typeof config !== 'object' || Array.isArray(config) || config.paths)
-        throw new Error('Use PathsByID for workflow path settings');
-    if (!paths.length) return;
-    const settings: NonNullable<IFlowAgentTypeConfiguration['paths']> = {};
-    const origins = new Set<string>();
-    const forks = new Set<string>();
-    for (const [, path] of paths) {
-        if (origins.has(path.OriginStepID)) forks.add(path.OriginStepID);
-        origins.add(path.OriginStepID);
+    if (!config || typeof config !== 'object' || Array.isArray(config) || config.paths || config.diagram) {
+        throw new Error('Use PathsByID and lifted visual roots for workflow path and diagram settings');
     }
-    spec.Paths = paths.map(([key, path]) => {
-        const { Sequence, DependencyType, ExclusiveGroup, ...fields } = path;
-        const ID = resolveID(key, 'PathsByID', opts);
-        const from = resolveID(fields.OriginStepID, 'StepsByID', opts);
-        const exclusive = config.traversalMode !== 'parallel' && forks.has(fields.OriginStepID);
-        const group =
-            ExclusiveGroup === undefined && exclusive
-                ? from
-                : ExclusiveGroup && Object.hasOwn(d.StepsByID, ExclusiveGroup)
-                  ? resolveID(ExclusiveGroup, 'StepsByID', opts)
-                  : (ExclusiveGroup ?? undefined);
-        if (Object.hasOwn(settings, ID.toLowerCase())) throw new Error('Ambiguous path identity');
-        settings[ID.toLowerCase()] = { sequence: Sequence, exclusiveGroup: group, dependencyType: dependency(DependencyType) };
-        return { ...fields, ID, OriginStepID: from, DestinationStepID: resolveID(fields.DestinationStepID, 'StepsByID', opts) };
-    });
-    spec.TypeConfiguration = CanonicalWorkflowJSON({ ...config, paths: settings });
+
+    let settings: NonNullable<IFlowAgentTypeConfiguration['paths']> | undefined;
+    if (paths.length > 0) {
+        settings = {};
+        const origins = new Set<string>();
+        const forks = new Set<string>();
+        for (const [, path] of paths) {
+            if (origins.has(path.OriginStepID)) forks.add(path.OriginStepID);
+            origins.add(path.OriginStepID);
+        }
+        spec.Paths = paths.map(([key, path]) => {
+            const { Sequence, DependencyType, ExclusiveGroup, ...fields } = path;
+            const ID = resolveID(key, 'PathsByID', opts);
+            const from = resolveID(fields.OriginStepID, 'StepsByID', opts);
+            const exclusive = config.traversalMode !== 'parallel' && forks.has(fields.OriginStepID);
+            const group =
+                ExclusiveGroup === undefined && exclusive
+                    ? from
+                    : ExclusiveGroup && Object.hasOwn(d.StepsByID, ExclusiveGroup)
+                      ? resolveID(ExclusiveGroup, 'StepsByID', opts)
+                      : (ExclusiveGroup ?? undefined);
+            if (Object.hasOwn(settings!, ID.toLowerCase())) throw new Error('Ambiguous path identity');
+            settings![ID.toLowerCase()] = { sequence: Sequence, exclusiveGroup: group, dependencyType: dependency(DependencyType) };
+            return { ...fields, ID, OriginStepID: from, DestinationStepID: resolveID(fields.DestinationStepID, 'StepsByID', opts) };
+        });
+    }
+
+    const diagram = buildMaterializedDiagramOverlay(d, opts);
+    if (settings || diagram) {
+        const nextConfig: IFlowAgentTypeConfiguration = {
+            ...config,
+            ...(settings ? { paths: settings } : {}),
+            ...(diagram ? { diagram } : {}),
+        };
+        spec.TypeConfiguration = CanonicalWorkflowJSON(nextConfig);
+    }
 }
 
 function validateForPublish(d: WorkflowDraftDocument): void {
@@ -226,8 +406,11 @@ function validateForPublish(d: WorkflowDraftDocument): void {
 /** Never infer update authority from the draft's Base when a server baseline is supplied. */
 export function WorkflowDraftToAgentSpec(d: WorkflowDraftDocument, opts: WorkflowMaterializationOptions = {}): MaterializedWorkflow {
     if (opts.StrictForPublish) validateForPublish(d);
+    const normalizedDraft: WorkflowDraftDocument = structuredClone(d);
+    SyncWorkflowVisualMirrorsInPlace(normalizedDraft);
+
     const id = (key: string, section: IdentitySection) => resolveID(key, section, opts);
-    const stepIDs = Object.keys(d.StepsByID).map((k) => WorkflowKey(id(k, 'StepsByID')));
+    const stepIDs = Object.keys(normalizedDraft.StepsByID).map((k) => WorkflowKey(id(k, 'StepsByID')));
     if (new Set(stepIDs).size !== stepIDs.length) throw new Error('Ambiguous step identity.');
     const relation = (key: string, section: IdentitySection) => {
         const value = id(key, section);
@@ -235,10 +418,10 @@ export function WorkflowDraftToAgentSpec(d: WorkflowDraftDocument, opts: Workflo
     };
     const spec: AgentSpec = {
         StartingPayloadValidationMode: 'Fail',
-        ...(structuredClone(d.Agent) as Partial<AgentSpec>),
-        ID: (opts.ServerBaseline === undefined ? d.Base : opts.ServerBaseline?.Base)?.AgentID ?? '',
-        Name: d.Agent.Name,
-        Steps: sorted(d.StepsByID)
+        ...(structuredClone(normalizedDraft.Agent) as Partial<AgentSpec>),
+        ID: (opts.ServerBaseline === undefined ? normalizedDraft.Base : opts.ServerBaseline?.Base)?.AgentID ?? '',
+        Name: normalizedDraft.Agent.Name,
+        Steps: sorted(normalizedDraft.StepsByID)
             .sort(([, a], [, b]) => (a.Sequence ?? 0) - (b.Sequence ?? 0))
             .map(([key, { Sequence, ...s }]) => {
                 const ID = id(key, 'StepsByID');
@@ -251,9 +434,9 @@ export function WorkflowDraftToAgentSpec(d: WorkflowDraftDocument, opts: Workflo
                 return { ...s, ID } as AgentStep;
             }),
         Paths: [],
-        Actions: sorted(d.ActionsByID).map(([k, a]) => ({ ...a, AgentActionID: relation(k, 'ActionsByID') }) as AgentActionSpec),
-        Prompts: sorted(d.PromptsByID).map(([k, p]) => ({ ...p, ID: relation(k, 'PromptsByID') }) as AgentPromptSpec),
-        SubAgents: sorted(d.SubAgentsByID).map(([k, s]) => {
+        Actions: sorted(normalizedDraft.ActionsByID).map(([k, a]) => ({ ...a, AgentActionID: relation(k, 'ActionsByID') }) as AgentActionSpec),
+        Prompts: sorted(normalizedDraft.PromptsByID).map(([k, p]) => ({ ...p, ID: relation(k, 'PromptsByID') }) as AgentPromptSpec),
+        SubAgents: sorted(normalizedDraft.SubAgentsByID).map(([k, s]) => {
             const sub: SubAgentSpec = JSON.parse(JSON.stringify(s));
             if (sub.Type === 'related') sub.AgentRelationshipID = relation(k, 'SubAgentsByID');
             else if (!UUIDsEqual(k, sub.SubAgent.ID) && IsValidUUID(k)) throw new Error('Mismatched child agent');
@@ -261,11 +444,11 @@ export function WorkflowDraftToAgentSpec(d: WorkflowDraftDocument, opts: Workflo
         }),
     };
     delete spec.OwnerUserID;
-    materializePaths(d, spec, opts);
-    const n = d.Notifications;
+    materializePathsAndVisuals(normalizedDraft, spec, opts);
+    const n = normalizedDraft.Notifications;
     return {
         Spec: structuredClone(spec),
-        Triggers: sorted(d.TriggersByID).map(([, t]) => liveTrigger(t)),
+        Triggers: sorted(normalizedDraft.TriggersByID).map(([, t]) => liveTrigger(t)),
         Notifications: n ? { condition: n.Condition, recipients: [...n.Recipients] } : undefined,
     };
 }

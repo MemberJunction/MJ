@@ -418,6 +418,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     let listener: Promise<number> | undefined;
     let workingStates: Map<string, MockStoredWorkingState>;
     let versions: MockStoredVersion[];
+    let mockArtifactType: string;
     let permissionTable: Map<string, MockPermissionMapEntry>;
     let resolvePermissionsSpy: ReturnType<typeof vi.spyOn>;
     let aiConfigSpy: ReturnType<typeof vi.spyOn>;
@@ -463,6 +464,21 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
                     Success: true,
                     Results: sorted.length > 0 ? [sorted[0]] : [],
                     TotalRowCount: sorted.length
+                };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: artifactId,
+                            Type: mockArtifactType,
+                            UserID: editorUser.ID,
+                            DelegateEntityID: null,
+                            DelegateRecordID: null
+                        }
+                    ],
+                    TotalRowCount: 1
                 };
             }
             return { Success: true, Results: [], TotalRowCount: 0 };
@@ -608,6 +624,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
 
     beforeEach(async () => {
         workingStates = new Map();
+        mockArtifactType = 'Markdown';
         versions = [
             {
                 ID: 'ver-1',
@@ -639,6 +656,25 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
                     Reason: entry.CanRead ? 'Allowed in test' : 'Access denied in test'
                 };
             });
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_provider, artIds, user) => {
+                const entry = permissionTable.get(user.ID) ?? { CanRead: false, CanEdit: false };
+                return new Map(
+                    artIds.map((artId) => [
+                        artId,
+                        {
+                            ArtifactID: artId,
+                            CanRead: entry.CanRead,
+                            CanEdit: entry.CanEdit,
+                            CanDelete: entry.CanEdit,
+                            CanShare: entry.CanEdit,
+                            Source: entry.CanRead ? 'DirectShare' : 'Denied',
+                            Reason: entry.CanRead ? 'Allowed in test' : 'Access denied in test'
+                        }
+                    ])
+                );
+            }
+        );
 
         aiProviderInstanceSpy = vi
             .spyOn(AIEngineBase, 'GetProviderInstance')
@@ -1128,6 +1164,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('synchronizes concurrent per-slide Yjs edits (slidesById Y.Map) and slide reordering (slideOrder Y.Array) with zero data loss (Wave 2 Accept #1)', async () => {
+        mockArtifactType = 'Presentation';
         // Seed version 1 with a 3-slide presentation deck JSON
         const initialDeck = {
             SchemaVersion: '1.0',
@@ -1289,6 +1326,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('synchronizes concurrent row insertions (worksheetsById) and formula edits (sheetCellsByCoord) over Yjs so every formula points where it did (Wave 3 Accept #1)', async () => {
+        mockArtifactType = 'Excel Spreadsheet';
         const sheetEngine = SpreadsheetEngine.Instance;
         const wb = sheetEngine.CreateEmptyWorkbook('Q1 Collaborative Budget', ['Operating'], 12, 6);
         const ws = wb.Worksheets[0];
@@ -3027,7 +3065,22 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
                         TotalRowCount: loadedVersions.length
                     };
                 }
-                return { Success: true, Results: [], TotalRowCount: 0 };
+                if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: artifactId,
+                            Type: mockArtifactType,
+                            UserID: editorUser.ID,
+                            DelegateEntityID: null,
+                            DelegateRecordID: null
+                        }
+                    ],
+                    TotalRowCount: 1
+                };
+            }
+            return { Success: true, Results: [], TotalRowCount: 0 };
             }) as IMetadataProvider['RunView']
         };
 
@@ -7936,6 +7989,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
         };
 
         it('R15-3: deck rollback reverts the agent slide and keeps a slide a human edited during the save', async () => {
+            mockArtifactType = 'Presentation';
             const server = ArtifactCollaborationServer.Instance;
             const artifactId = 'a1500000-0000-4000-8000-000000000003';
             const v1 = makeDeck(['One', 'Two', 'Three']);
@@ -7978,6 +8032,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
         });
 
         it('R15-3b: a slide the agent changed and a human then edited keeps the human edit', async () => {
+            mockArtifactType = 'Presentation';
             const server = ArtifactCollaborationServer.Instance;
             const artifactId = 'a1500000-0000-4000-8000-000000000004';
             const v1 = makeDeck(['One', 'Two', 'Three']);

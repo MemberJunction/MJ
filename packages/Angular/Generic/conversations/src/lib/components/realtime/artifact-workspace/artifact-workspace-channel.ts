@@ -36,6 +36,7 @@ import {
   type ArtifactWorkspaceOpenPayload,
   type ArtifactWorkspaceRecord,
   type ArtifactWorkspaceViewMode,
+  type DiagramSelectionElementKind,
 } from './artifact-workspace-types';
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './realtime-artifact-workspace-surface.component';
 
@@ -82,6 +83,36 @@ function parseArtifactWorkspaceConfig(raw?: JSONObject): ArtifactWorkspaceConfig
  * Strictly partitioned from `InteractiveComponent`, which owns React/Angular `Component`
  * artifacts and their derived spec methods.
  */
+const VALID_DIAGRAM_ELEMENT_KINDS: ReadonlySet<DiagramSelectionElementKind> = new Set([
+  'node',
+  'edge',
+  'group',
+  'annotation',
+  'canvas',
+]);
+
+function readElementKind(bag: JSONObject, key: string): DiagramSelectionElementKind | undefined {
+  const raw = readString(bag, key)?.toLowerCase();
+  if (!raw) return undefined;
+  return VALID_DIAGRAM_ELEMENT_KINDS.has(raw as DiagramSelectionElementKind)
+    ? (raw as DiagramSelectionElementKind)
+    : undefined;
+}
+
+function readDiagramPoint(bag: JSONObject, key: string): { x: number; y: number } | undefined {
+  const raw = bag[key];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as JSONObject;
+  const x = readNumber(obj, 'x') ?? readNumber(obj, 'X');
+  const y = readNumber(obj, 'y') ?? readNumber(obj, 'Y');
+  if (x === undefined || y === undefined) {
+    return undefined;
+  }
+  return { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 };
+}
+
 function anchorToJson(anchor: ArtifactSelectionAnchor): JSONObject {
   const out: JSONObject = { domain: anchor.domain };
   if (anchor.heading !== undefined) out['heading'] = anchor.heading;
@@ -92,6 +123,11 @@ function anchorToJson(anchor: ArtifactSelectionAnchor): JSONObject {
   if (anchor.slideNumber !== undefined) out['slideNumber'] = anchor.slideNumber;
   if (anchor.slideId !== undefined) out['slideId'] = anchor.slideId;
   if (anchor.elementId !== undefined) out['elementId'] = anchor.elementId;
+  if (anchor.pageId !== undefined) out['pageId'] = anchor.pageId;
+  if (anchor.elementKind !== undefined) out['elementKind'] = anchor.elementKind;
+  if (anchor.point !== undefined && Number.isFinite(anchor.point.x) && Number.isFinite(anchor.point.y)) {
+    out['point'] = { x: anchor.point.x, y: anchor.point.y };
+  }
   if (anchor.mediaKind !== undefined) out['mediaKind'] = anchor.mediaKind;
   if (anchor.beatId !== undefined) out['beatId'] = anchor.beatId;
   if (anchor.lineId !== undefined) out['lineId'] = anchor.lineId;
@@ -110,6 +146,19 @@ function inferSelectionDomain(
   args: JSONObject,
   artifactTypeName?: string,
 ): ArtifactSelectionDomain {
+  const explicitDomain = readString(args, 'domain')?.toLowerCase();
+  if (
+    explicitDomain === 'diagram' ||
+    explicitDomain === 'workflow' ||
+    explicitDomain === 'document' ||
+    explicitDomain === 'spreadsheet' ||
+    explicitDomain === 'slides' ||
+    explicitDomain === 'whiteboard' ||
+    explicitDomain === 'media'
+  ) {
+    return explicitDomain;
+  }
+  const t = artifactTypeName?.trim().toLowerCase() ?? '';
   if (
     readString(args, 'beatId') ||
     readString(args, 'variantId') ||
@@ -118,14 +167,20 @@ function inferSelectionDomain(
   ) {
     return 'media';
   }
+  if (t === 'workflow') return 'workflow';
+  if (t === 'diagram') return 'diagram';
+  if (readString(args, 'pageId') || readElementKind(args, 'elementKind') || readDiagramPoint(args, 'point')) {
+    return t.includes('workflow') ? 'workflow' : 'diagram';
+  }
   if (readString(args, 'sheet') || readString(args, 'range')) {
     return 'spreadsheet';
   }
   if (readNumber(args, 'slideNumber') !== undefined || readString(args, 'elementId')) {
-    const t = artifactTypeName?.trim().toLowerCase() ?? '';
-    return t.includes('whiteboard') ? 'whiteboard' : 'slides';
+    if (t.includes('whiteboard')) return 'whiteboard';
+    if (t.includes('workflow')) return 'workflow';
+    if (t.includes('diagram')) return 'diagram';
+    return 'slides';
   }
-  const t = artifactTypeName?.trim().toLowerCase() ?? '';
   if (
     t === 'media' ||
     t === 'image production' ||
@@ -195,9 +250,9 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
     return {
       Heading: 'Artifact Workspace',
       Description:
-        'Open and collaborate on live Docs, Spreadsheets, Slide Decks, Whiteboards, and Media Productions side-by-side with your co-agent.',
+        'Open and collaborate on live Docs, Spreadsheets, Slide Decks, Diagrams, Workflows, Whiteboards, and Media Productions side-by-side with your co-agent.',
       Tips: [
-        'Agents automatically surface newly created or updated Docs, Sheets, Slides, and Media Productions here.',
+        'Agents automatically surface newly created or updated Docs, Sheets, Slides, Diagrams, Workflows, and Media Productions here.',
         'You and the agent see active document focus and edits in real time.',
       ],
       IconClass: 'fa-solid fa-file-lines',
@@ -272,15 +327,35 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
       },
       {
         Name: 'navigate_to_anchor',
-        Description: 'Scrolls/focuses a specific worksheet range, slide number, heading, block, media timeline beat, or image region inside an open workspace artifact.',
+        Description: 'Scrolls/focuses a specific worksheet range, slide number, heading, block, diagram/workflow page and element, media timeline beat, or image region inside an open workspace artifact.',
         ParametersSchema: {
           type: 'object',
           properties: {
             artifactId: { type: 'string', description: 'Optional artifact ID; defaults to the active tab.' },
+            domain: {
+              type: 'string',
+              enum: ['document', 'spreadsheet', 'slides', 'whiteboard', 'diagram', 'workflow', 'media'],
+              description: 'Optional anchor domain.',
+            },
             sheet: { type: 'string', description: 'Target worksheet tab name.' },
             range: { type: 'string', description: 'Target A1 cell or range.' },
             slideNumber: { type: 'number', description: '1-based target slide number.' },
-            elementId: { type: 'string', description: 'Target slide or whiteboard element ID.' },
+            pageId: { type: 'string', description: 'Target Diagram page ID (or "flow" for Workflow).' },
+            elementKind: {
+              type: 'string',
+              enum: ['node', 'edge', 'group', 'annotation', 'canvas'],
+              description: 'Target Diagram or Workflow element kind.',
+            },
+            elementId: { type: 'string', description: 'Target slide, diagram, workflow, or whiteboard element ID.' },
+            point: {
+              type: 'object',
+              properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+              },
+              additionalProperties: false,
+              description: 'Optional diagram-space canvas coordinate.',
+            },
             heading: { type: 'string', description: 'Target Markdown heading text.' },
             blockId: { type: 'string', description: 'Target block or section identifier.' },
             beatId: { type: 'string', description: 'Target Media beat or chapter ID (TimelineRange).' },
@@ -326,8 +401,8 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
       OwningPackage: '@memberjunction/ng-conversations',
       Instructions:
         'Shows collaborative Docs (Markdown Document), Spreadsheets (Excel Spreadsheet), Slide Decks (Presentation), ' +
-        'Whiteboards, and Media Productions (Media, Image Production, Video Production, Audio Production) beside the conversation. ' +
-        'Open with artifactId, artifactVersionId, or name; use focus, refresh, show_version, and close to manage workspace tabs. ' +
+        'Diagrams (Diagram), Workflows (Workflow), Whiteboards, and Media Productions (Media, Image Production, Video Production, Audio Production) beside the conversation. ' +
+        'Open with artifactId, artifactVersionId, or name; use focus, refresh, navigate_to_anchor, set_view_mode, show_version, and close to manage workspace tabs. ' +
         'For Component artifacts, use InteractiveComponent instead.',
       Nouns: [
         {
@@ -930,7 +1005,10 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
       const sheet = readString(args, 'sheet');
       const range = readString(args, 'range');
       const slideNumber = readNumber(args, 'slideNumber');
+      const pageId = readString(args, 'pageId');
+      const elementKind = readElementKind(args, 'elementKind');
       const elementId = readString(args, 'elementId');
+      const point = readDiagramPoint(args, 'point');
       const heading = readString(args, 'heading');
       const blockId = readString(args, 'blockId');
       const beatId = readString(args, 'beatId');
@@ -951,7 +1029,10 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
         ...(sheet ? { sheet } : {}),
         ...(range ? { range } : {}),
         ...(slideNumber !== undefined ? { slideNumber } : {}),
+        ...(pageId ? { pageId } : {}),
+        ...(elementKind ? { elementKind } : {}),
         ...(elementId ? { elementId } : {}),
+        ...(point ? { point } : {}),
         ...(heading ? { heading } : {}),
         ...(blockId ? { blockId } : {}),
         ...(beatId ? { beatId } : {}),
@@ -974,7 +1055,10 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
         ...(sheet ? { Sheet: sheet } : {}),
         ...(range ? { Range: range } : {}),
         ...(slideNumber !== undefined ? { SlideNumber: slideNumber } : {}),
+        ...(pageId ? { PageID: pageId } : {}),
+        ...(elementKind ? { ElementKind: elementKind } : {}),
         ...(elementId ? { ElementID: elementId } : {}),
+        ...(point ? { Point: { X: point.x, Y: point.y } } : {}),
         ...(heading ? { Heading: heading } : {}),
         ...(blockId ? { BlockID: blockId } : {}),
         ...(beatId ? { BeatID: beatId } : {}),

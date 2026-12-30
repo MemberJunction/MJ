@@ -17,3 +17,5 @@ export * from './ConsentService';
 export * from './SuppressionListService';
 export * from './LocalJsonMultiSourceHelpers';
 export * from './LocalJsonCommunicationProvider';
+export * from './SmsChallengeConfirmService';
+export * from './NotificationSenderHelper';
