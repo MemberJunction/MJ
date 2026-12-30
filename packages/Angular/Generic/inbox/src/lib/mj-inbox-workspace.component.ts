@@ -242,6 +242,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     return this.controller?.GetStreamState() ?? null;
   }
 
+  public GetLayoutPrefs(): InboxWorkspaceLayoutPrefs | null {
+    return this.controller?.GetLayoutPrefs() ?? null;
+  }
+
   public GetMultiSelectedThreadIDs(): ReadonlyArray<string> {
     return this.controller?.GetMultiSelectedThreadIDs() ?? [];
   }
