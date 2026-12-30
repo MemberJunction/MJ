@@ -14,6 +14,7 @@ import {
 } from '@memberjunction/diagram-core';
 import {
     ApplyStoredWorkflowVisualSuggestion,
+    ParseStoredWorkflowVisualSuggestion,
     ValidateWorkflowVisualRoots,
     type WorkflowDraftDocument,
 } from '@memberjunction/workflow-studio-core';
@@ -688,8 +689,8 @@ export function ComputeSuggestionTargetHash(
         if (rawWfReplacement && ParseWorkflowDraftContent(rawWfReplacement)) {
             return ComputeCanonicalRevisionHash('workflow', content);
         }
-        if (rawWfReplacement.startsWith('{') && rawWfReplacement.endsWith('}')) {
-            const parsedPatch = parseWorkflowVisualPatch(rawWfReplacement);
+        if (rawWfReplacement.startsWith('{') || rawWfReplacement.startsWith('[')) {
+            const parsedPatch = rawWfReplacement.startsWith('{') ? parseWorkflowVisualPatch(rawWfReplacement) : {};
             if (parsedPatch.Patch) {
                 const scopedTargets: Record<string, unknown> = {};
                 for (const [sectionKey, incoming] of Object.entries(parsedPatch.Patch)) {
@@ -714,6 +715,53 @@ export function ComputeSuggestionTargetHash(
                 return sha256Hex(CanonicalDiagramJsonStringify({
                     Scope: 'workflow-visual-patch',
                     Targets: scopedTargets,
+                }));
+            }
+            // C5-3: Scope guarded visual tool commands across EVERY element they touch (and full hash for layout_workflow).
+            const parsedTool = ParseStoredWorkflowVisualSuggestion(
+                { ProposedReplacement: rawWfReplacement, ...(anchor ? { Anchor: anchor } : {}) },
+                draft as unknown as WorkflowDraftDocument,
+            );
+            if (!parsedTool.Error && parsedTool.Operations && parsedTool.Operations.length > 0) {
+                const scopedToolTargets: Record<string, unknown> = {};
+                for (const op of parsedTool.Operations) {
+                    if (op.Type === 'layout_workflow' || (op.Type === 'set_visual_direction' && op.Relayout)) {
+                        return ComputeCanonicalRevisionHash('workflow', content);
+                    }
+                    if (op.Type === 'set_visual_geometry') {
+                        scopedToolTargets[`node:${CanonicalDiagramKey(op.StepID)}`] = findEntryCaseInsensitive(
+                            draft['VisualNodesByID'] as Record<string, unknown> | undefined,
+                            op.StepID,
+                        );
+                    } else if (op.Type === 'set_visual_edge') {
+                        scopedToolTargets[`edge:${CanonicalDiagramKey(op.PathID)}`] = findEntryCaseInsensitive(
+                            draft['VisualEdgesByID'] as Record<string, unknown> | undefined,
+                            op.PathID,
+                        );
+                    } else if (op.Type === 'upsert_visual_group' || op.Type === 'remove_visual_group') {
+                        scopedToolTargets[`group:${CanonicalDiagramKey(op.GroupID)}`] = findEntryCaseInsensitive(
+                            draft['VisualGroupsByID'] as Record<string, unknown> | undefined,
+                            op.GroupID,
+                        );
+                    } else if (op.Type === 'upsert_visual_annotation' || op.Type === 'remove_visual_annotation') {
+                        scopedToolTargets[`annotation:${CanonicalDiagramKey(op.AnnotationID)}`] = findEntryCaseInsensitive(
+                            draft['VisualAnnotationsByID'] as Record<string, unknown> | undefined,
+                            op.AnnotationID,
+                        );
+                    } else if (op.Type === 'set_visual_direction' || op.Type === 'apply_workflow_theme') {
+                        scopedToolTargets['VisualSettings'] = draft['VisualSettings'] ?? null;
+                    }
+                }
+                if (anchor?.Kind && anchor.Kind !== 'canvas' && anchor.ElementID && anchor.ElementID !== 'root') {
+                    scopedToolTargets['__anchor'] = {
+                        Kind: anchor.Kind,
+                        ElementID: CanonicalDiagramKey(anchor.ElementID),
+                        Target: collectWorkflowAnchorSlice(draft, anchor.Kind, anchor.ElementID),
+                    };
+                }
+                return sha256Hex(CanonicalDiagramJsonStringify({
+                    Scope: 'workflow-visual-tools',
+                    Targets: scopedToolTargets,
                 }));
             }
         }

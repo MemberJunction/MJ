@@ -1,5 +1,5 @@
 import { MergeWorkflowDrafts, ParseStoredWorkflowVisualSuggestion, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
-import { ReadWorkflowDraftMap, WriteWorkflowDraftMap } from '@memberjunction/ai-core-plus';
+import { ParseWorkflowDraftContent, ReadWorkflowDraftMap, WriteWorkflowDraftMap } from '@memberjunction/ai-core-plus';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -2928,5 +2928,156 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
             expect(serverDerived.Error, `Server must accept '${c.name}'`).toBeUndefined();
             expect(serverDerived.DraftJson, `Server must return DraftJson for '${c.name}'`).toBeDefined();
         }
+    });
+
+    it('PR1-M07 C5-1: two-Y.Doc routed connector Waypoints serialize PathPoints as JSON string of {X,Y} and pass ParseWorkflowDraftContent', () => {
+        const makeRouted = (wps: Array<{ X: number; Y: number }>): string =>
+            JSON.stringify({
+                SchemaVersion: 1,
+                Kind: 'Flow',
+                Revision: 1,
+                Agent: { Name: 'ICF Routed Flow', TypeConfiguration: null },
+                Base: {},
+                StepsByID: {
+                    'step-1': { Name: 'Intake', StepType: 'Human', StartingStep: true },
+                    'step-2': { Name: 'Decision', StepType: 'Decision', StartingStep: false },
+                },
+                PathsByID: {
+                    'path-1': {
+                        OriginStepID: 'step-1',
+                        DestinationStepID: 'step-2',
+                        Priority: 0,
+                        Sequence: 0,
+                        PathPoints: JSON.stringify(wps),
+                    },
+                },
+                TriggersByID: {},
+                ActionsByID: {},
+                PromptsByID: {},
+                SubAgentsByID: {},
+                Notifications: null,
+                FixtureRefsByStepID: {},
+                VisualEdgesByID: {
+                    'path-1': { Routing: 'orthogonal', Waypoints: wps },
+                },
+                VisualSettings: { SchemaVersion: 1, Direction: 'TB' },
+            });
+
+        const docA = new Y.Doc();
+        const docB = new Y.Doc();
+        docA.transact(() => WriteWorkflowDraftMap(docA.getMap(WORKFLOW_DRAFT_MAP), makeRouted([{ X: 140, Y: 120 }]), () => new Y.Map()));
+        Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+        docA.transact(() => WriteWorkflowDraftMap(docA.getMap(WORKFLOW_DRAFT_MAP), makeRouted([{ X: 180, Y: 120 }, { X: 180, Y: 240 }]), () => new Y.Map()));
+        docB.transact(() => WriteWorkflowDraftMap(docB.getMap(WORKFLOW_DRAFT_MAP), makeRouted([{ X: 260, Y: 140 }]), () => new Y.Map()));
+        const uA = Y.encodeStateAsUpdate(docA);
+        const uB = Y.encodeStateAsUpdate(docB);
+        Y.applyUpdate(docA, uB);
+        Y.applyUpdate(docB, uA);
+
+        const rawRead = ReadWorkflowDraftMap(docA.getMap(WORKFLOW_DRAFT_MAP))!;
+        const validated = ParseWorkflowDraftContent(rawRead);
+        expect(validated).not.toBeNull();
+        expect(typeof validated!.PathsByID['path-1'].PathPoints).toBe('string');
+        expect(JSON.parse(validated!.PathsByID['path-1'].PathPoints!)).toEqual(validated!.VisualEdgesByID!['path-1'].Waypoints);
+    });
+
+    it('PR1-M07 C5-2 & C5-3: unmocked Studio ReviewVisualSuggestion accept payload succeeds on MJServer for tool commands and detects concurrent edits to targeted groups', async () => {
+        const wfId = 'cc770000-0000-4000-8000-000000000077';
+        const baseObj = {
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Studio Roundtrip Flow', TypeConfiguration: null },
+            Base: {},
+            StepsByID: {
+                'step-1': { Name: 'Intake', StepType: 'Human', StartingStep: true, PositionX: 100, PositionY: 60, Width: 200, Height: 64 },
+            },
+            PathsByID: {},
+            TriggersByID: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+            VisualNodesByID: {
+                'step-1': { Position: { X: 100, Y: 60 }, Size: { Width: 200, Height: 64 } },
+            },
+            VisualGroupsByID: {
+                'zone-a': { ID: 'zone-a', Kind: 'group', Label: 'Zone A', Position: { X: 40, Y: 20 }, Size: { Width: 320, Height: 200 } },
+            },
+            VisualSettings: { SchemaVersion: 1, Direction: 'TB' },
+        };
+        const db = createInMemoryStorage(JSON.stringify(baseObj), undefined, null, { artifactId: wfId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(db.provider);
+
+        // 1. Propose a guarded visual tool command (exact format Studio displays)
+        const prop = await server.ApplyServerSuggestionProposal({
+            ArtifactID: wfId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-studio-tool-1',
+                Domain: 'workflow',
+                ArtifactID: wfId,
+                Status: 'Pending',
+                ProposedReplacement: JSON.stringify({
+                    tool: 'set_visual_geometry',
+                    input: { StepID: 'step-1', Geometry: { Position: { X: 260, Y: 140 } } },
+                }),
+            },
+        });
+        expect(prop.Success).toBe(true);
+
+        // 2. Accept with the exact payload Studio sends (no non-canonical hash, no ProposedContent)
+        const acceptRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfId,
+            SuggestionID: 'sugg-studio-tool-1',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptRes.Success).toBe(true);
+        expect(acceptRes.Status).toBe('Accepted');
+        expect(JSON.parse(acceptRes.UpdatedContent!).VisualNodesByID['step-1'].Position).toEqual({ X: 260, Y: 140 });
+
+        // 3. C5-3: Tool command anchored to step-1 that upserts zone-a must return STALE_REVISION if zone-a changes concurrently
+        const propGroup = await server.ApplyServerSuggestionProposal({
+            ArtifactID: wfId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-studio-group-stale',
+                Domain: 'workflow',
+                ArtifactID: wfId,
+                Anchor: { domain: 'workflow', pageId: 'flow', kind: 'node', elementId: 'step-1' },
+                Status: 'Pending',
+                ProposedReplacement: JSON.stringify({
+                    tool: 'upsert_visual_group',
+                    input: {
+                        GroupID: 'zone-a',
+                        Group: { Kind: 'group', Label: 'Zone A Renamed', Position: { X: 40, Y: 20 }, Size: { Width: 320, Height: 200 } },
+                    },
+                }),
+            },
+        });
+        expect(propGroup.Success).toBe(true);
+
+        // Collaborator moves zone-a in the live room
+        const room = await server.GetOrCreateRoom(wfId, ownerUser, db.provider);
+        room!.Doc.transact(() => {
+            const wfRoot = room!.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
+            const grpMap = wfRoot.get('VisualGroupsByID') as Y.Map<WorkflowMapValue>;
+            grpMap.set('zone-a', { ID: 'zone-a', Kind: 'group', Label: 'Zone A Moved', Position: { X: 99, Y: 88 }, Size: { Width: 320, Height: 200 } });
+        }, 'collab');
+
+        const staleRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfId,
+            SuggestionID: 'sugg-studio-group-stale',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(staleRes.Success).toBe(false);
+        expect(staleRes.ErrorCode).toBe('STALE_REVISION');
     });
 });

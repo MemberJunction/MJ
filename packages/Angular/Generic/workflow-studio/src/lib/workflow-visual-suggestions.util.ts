@@ -339,66 +339,17 @@ function buildOperationsForRecord(
     draft: WorkflowDraftDocument,
     anchor: { ElementKind?: string; ElementID?: string },
 ): WorkflowVisualOperation[] | null {
-    // Delegate to the shared L0 workflow-studio-core parser so Studio and MJServer accept
-    // identical overlay patches, guarded visual tool commands, and anchored text replacements (PR1-M07 F-2).
+    // Delegate strictly to the shared L0 workflow-studio-core parser so Studio and MJServer accept
+    // and reject identical overlay patches, guarded visual tool commands, and anchored text replacements (PR1-M07 F-2, C5-5).
     const normalizedRecord: Record<string, unknown> =
         !record['Anchor'] && !record['TargetAnchor'] && (anchor.ElementKind || anchor.ElementID)
             ? { ...record, Anchor: anchor }
             : record;
     const shared = ParseStoredWorkflowVisualSuggestion(normalizedRecord, draft);
-    if (shared.Operations && shared.Operations.length > 0) {
-        return shared.Operations;
+    if (shared.Error || !shared.Operations || shared.Operations.length === 0) {
+        return null;
     }
-    const replacement = typeof record['ProposedReplacement'] === 'string' ? record['ProposedReplacement'].trim() : '';
-    if (!replacement) return null;
-
-    // 2. Plain-text replacement targeting an existing visual group label or annotation text.
-    if (anchor.ElementKind === 'group' && anchor.ElementID) {
-        const key = ResolveWorkflowVisualKey(draft.VisualGroupsByID, anchor.ElementID);
-        const existing = key ? draft.VisualGroupsByID?.[key] : undefined;
-        if (!key || !existing) return null;
-        return [
-            {
-                ExpectedRevision: draft.Revision,
-                Type: 'upsert_visual_group',
-                GroupID: key,
-                Group: {
-                    Kind: existing.Kind,
-                    Label: replacement,
-                    Position: { X: existing.Position.X, Y: existing.Position.Y },
-                    Size: { Width: existing.Size.Width, Height: existing.Size.Height },
-                    ...(existing.ParentGroupID !== undefined ? { ParentGroupID: existing.ParentGroupID } : {}),
-                    ...(existing.Orientation ? { Orientation: existing.Orientation } : {}),
-                    ...(existing.AccentToken ? { AccentToken: existing.AccentToken } : {}),
-                    ...(existing.Collapsed !== undefined ? { Collapsed: existing.Collapsed } : {}),
-                },
-            },
-        ];
-    }
-
-    if (anchor.ElementKind === 'annotation' && anchor.ElementID) {
-        const key = ResolveWorkflowVisualKey(draft.VisualAnnotationsByID, anchor.ElementID);
-        const existing = key ? draft.VisualAnnotationsByID?.[key] : undefined;
-        if (!key || !existing) return null;
-        return [
-            {
-                ExpectedRevision: draft.Revision,
-                Type: 'upsert_visual_annotation',
-                AnnotationID: key,
-                Annotation: {
-                    Kind: existing.Kind,
-                    Text: replacement,
-                    Position: { X: existing.Position.X, Y: existing.Position.Y },
-                    Size: { Width: existing.Size.Width, Height: existing.Size.Height },
-                    ...(existing.Anchor ? { Anchor: existing.Anchor } : {}),
-                    ...(existing.Tone ? { Tone: existing.Tone } : {}),
-                    ...(existing.AccentToken ? { AccentToken: existing.AccentToken } : {}),
-                },
-            },
-        ];
-    }
-
-    return null;
+    return shared.Operations;
 }
 
 function summarizeVisualOpTitle(op: WorkflowVisualOperation, fallbackRationale?: string): string {

@@ -612,10 +612,12 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         let finalStatus: 'Accepted' | 'Rejected' = decision === 'accept' ? 'Accepted' : 'Rejected';
         let persistedOnServer = false;
         if (this.ArtifactID && typeof this.session.ReviewSuggestion === 'function') {
-            const revHash = this.currentRevisionHash ?? (await ComputeWorkflowDraftRevisionHash(this.Document));
+            // Do not send Studio's local non-canonical draft hash or mirror-mutated ProposedContent;
+            // let MJServer verify against the stored suggestion's authoritative target hash and derive
+            // the visual-only candidate inside the room lock (PR1-M07 C5-2).
+            const serverExpectedHash = item.ExpectedRevisionHash ?? item.ExpectedTargetHash;
             const res = await this.session.ReviewSuggestion(this.ArtifactID, suggestionId, decision, {
-                ExpectedRevisionHash: revHash,
-                ProposedContent: candidateDraft ? JSON.stringify(candidateDraft) : undefined,
+                ...(serverExpectedHash ? { ExpectedRevisionHash: serverExpectedHash } : {}),
             });
             if (this.destroyed) return;
             if (res.HandledByServer) {

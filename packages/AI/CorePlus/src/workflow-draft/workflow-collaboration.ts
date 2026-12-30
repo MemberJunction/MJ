@@ -148,7 +148,7 @@ function reconcileVisualMirrorsOnRead(draft: WorkflowObject): void {
             if (!visual || !('Waypoints' in visual) || pathObj.PathPoints === undefined) continue;
             const wp = visual.Waypoints;
             if (Array.isArray(wp)) {
-                const mapped: Array<{ x: number; y: number }> = [];
+                const mapped: Array<{ X: number; Y: number }> = [];
                 let allValid = true;
                 for (const pt of wp) {
                     if (
@@ -156,14 +156,14 @@ function reconcileVisualMirrorsOnRead(draft: WorkflowObject): void {
                         typeof (pt as WorkflowObject).X === 'number' && Number.isFinite((pt as WorkflowObject).X) &&
                         typeof (pt as WorkflowObject).Y === 'number' && Number.isFinite((pt as WorkflowObject).Y)
                     ) {
-                        mapped.push({ x: (pt as WorkflowObject).X as number, y: (pt as WorkflowObject).Y as number });
+                        mapped.push({ X: (pt as WorkflowObject).X as number, Y: (pt as WorkflowObject).Y as number });
                     } else {
                         allValid = false;
                         break;
                     }
                 }
                 if (allValid) {
-                    if (mapped.length > 0) pathObj.PathPoints = mapped;
+                    if (mapped.length > 0) pathObj.PathPoints = JSON.stringify(mapped);
                     else delete pathObj.PathPoints;
                 }
             }
