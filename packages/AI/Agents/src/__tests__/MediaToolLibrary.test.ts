@@ -353,7 +353,7 @@ describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill'
         expect(FormatAgentActionSummary('update_beat_slots', { beatId: 'beat-2' }, loc)).toContain('beat-2');
     });
 
-    it('ships declarative Media Producer AI Skill metadata with UUID primaryKey, no sync block, and valid template', () => {
+    it('ships declarative Media Producer AI Skill metadata with UUID primaryKey, valid optional sync block, and valid template', () => {
         const skillPath = resolve(__dirname, '../../../../../metadata/ai-skills/.media-producer-skill.json');
         const records = JSON.parse(readFileSync(skillPath, 'utf8')) as Array<{
             fields: Record<string, unknown>;
@@ -365,7 +365,11 @@ describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill'
         expect(records[0].fields['Status']).toBe('Active');
         expect(records[0].fields['Instructions']).toBe('@file:templates/media-producer.skill.md');
         expect(records[0].primaryKey.ID).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
-        expect(records[0].sync).toBeUndefined();
+        if (records[0].sync !== undefined) {
+            const sync = records[0].sync as Record<string, unknown>;
+            expect(typeof sync['lastModified']).toBe('string');
+            expect(typeof sync['checksum']).toBe('string');
+        }
 
         const templatePath = resolve(__dirname, '../../../../../metadata/ai-skills/templates/media-producer.skill.md');
         const templateText = readFileSync(templatePath, 'utf8');

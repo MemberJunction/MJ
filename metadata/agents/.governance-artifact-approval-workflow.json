@@ -53,9 +53,17 @@
                 },
                 "primaryKey": {
                   "ID": "C2BE9269-E7F6-4ECF-9C52-62278D205712"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.670Z",
+                  "checksum": "30a5e5c80e1b682fd6fb7f55df89924bca082ef085985f8b0c4085dd3de4e145"
                 }
               }
             ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.615Z",
+            "checksum": "e595a9a0915a7ddd15564079cb3aeb6fcc17fe75361e48b6b2fdfa6c5cd92a97"
           }
         },
         {
@@ -98,9 +106,17 @@
                 },
                 "primaryKey": {
                   "ID": "550D0868-1D32-44E2-AEAC-5F33B34ED5D1"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.675Z",
+                  "checksum": "b87023750a941289efe9a358ea51413a57361214515f4091cb4a84153e1b385f"
                 }
               }
             ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.631Z",
+            "checksum": "e256317d0cc3e3272363a6873a560956b5ddfcdf4b0dd3dcd495e050d13b397e"
           }
         },
         {
@@ -147,9 +163,17 @@
                 },
                 "primaryKey": {
                   "ID": "400BDA3E-255F-4E06-85FC-EE65A28A8D3C"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.681Z",
+                  "checksum": "46a16be4d6a49079730f08dc124dfd5359916f123953eb01e0b0c81a2f5af299"
                 }
               }
             ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.648Z",
+            "checksum": "f528baa9a01a3f0754efc88cc0dfe45152d3daacc0bfae64703ddc352e676d99"
           }
         },
         {
@@ -180,12 +204,20 @@
           },
           "primaryKey": {
             "ID": "C87FFC25-71FE-4393-B36B-65D1DD719FBA"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.663Z",
+            "checksum": "30816db8bf3168c870d4bc31fdd619d451b1fba869b41773bc675f87139c6cf6"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "CE329B5C-ACCC-401C-A036-C7F6AE2C5C8E"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:14.597Z",
+      "checksum": "ada032e6a95b05682e27f5e73de79a50afcdee3b7b70e6427e423a44d4799e9a"
     }
   }
 ]

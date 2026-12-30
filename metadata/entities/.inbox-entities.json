@@ -18,6 +18,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=DisplayLabel"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.547Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -26,12 +30,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=AddressOrHandle"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.558Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Accounts"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:21.463Z",
+      "checksum": "ba0831ec12c394247dd6d4ebc9ebb75dd862002c4cc2c839bc29fc661d10a5a1"
     }
   },
   {
@@ -53,6 +65,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Subject"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.571Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -61,6 +77,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Snippet"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.583Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -69,12 +89,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=TriageSummary"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.594Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:21.477Z",
+      "checksum": "fd707a3dce37bbd9df676c1c065e2d8222070462dd15c99f70a9f678e7694a8d"
     }
   },
   {
@@ -98,6 +126,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=Subject"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.607Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -106,6 +138,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=BodyPlainText"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.618Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -114,6 +150,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderName"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.631Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -122,12 +162,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderAddress"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.642Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Messages"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:21.504Z",
+      "checksum": "5f126b698fa2d02ed7448a12b3467397b732712df231d0da12506a7d4227e9df"
     }
   },
   {
@@ -149,12 +197,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&Name=TargetDisplayName"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.660Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Links"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:21.516Z",
+      "checksum": "f1d9cbef7be0402eb8bb958a20e390d1442745a3cc490b2995302d265da929fb"
     }
   },
   {

@@ -121,8 +121,8 @@
       "ID": "DA20180E-1396-4077-B557-A0320968D16F"
     },
     "sync": {
-      "lastModified": "2026-08-05T18:34:40.059Z",
-      "checksum": "6e12c399b0ff5f26e65bd773d7b5d014c3fc0ede85a34e906d4dea90650316c4"
+      "lastModified": "2026-12-29T23:38:19.514Z",
+      "checksum": "775579fbbcf7dfe68d1087c6862e37c0d8126418f36255168c16a3a6433f1880"
     }
   },
   {
@@ -250,6 +250,10 @@
     },
     "primaryKey": {
       "ID": "BC5C9F19-8122-4D4A-A3E6-CE76257870BC"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:20.846Z",
+      "checksum": "95f2b76401da84ed4dfd6e0489bd25a848affb1ffe4e57258493bbc40045debe"
     }
   }
 ]
