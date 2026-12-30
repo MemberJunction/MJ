@@ -1607,11 +1607,13 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
 
     // Query only obstacles touching the final route's bounding box for corner rounding & label avoidance
     const wireBounds = computePointsBounds(points, undefined, clearance + radius + ROUTE_STROKE_MARKER_MARGIN_PX);
+    const labelQueryPadX = clearance + Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, (request.LabelWidth ?? 0) / 2);
+    const labelQueryPadY = clearance + Math.max(DEFAULT_LABEL_PILL_HEIGHT_PX, (request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX) / 2);
     const localNearRoute = index.QueryRect({
-        Left: wireBounds.MinX,
-        Right: wireBounds.MaxX,
-        Top: wireBounds.MinY,
-        Bottom: wireBounds.MaxY,
+        Left: wireBounds.MinX - labelQueryPadX,
+        Right: wireBounds.MaxX + labelQueryPadX,
+        Top: wireBounds.MinY - labelQueryPadY,
+        Bottom: wireBounds.MaxY + labelQueryPadY,
     });
     const localRealBoxes = localNearRoute.map((o) => o.Box);
     const localInflatedBoxes = localNearRoute.map((o) => rectToBox(o.Rect, clearance));
@@ -2404,7 +2406,7 @@ export function ComputeDiagramRoutes(
     }
     if (doc.Edges.length === 0 || doc.Nodes.length === 0) return routes;
 
-    const spatialIndex = cache ? cache.GetObstacleIndex() : new DiagramObstacleSpatialIndex(allObstacles);
+    const spatialIndex = cache && typeof cache.GetObstacleIndex === 'function' ? cache.GetObstacleIndex() : new DiagramObstacleSpatialIndex(allObstacles);
     const flowDir = options?.DefaultDirection ?? doc.Direction ?? 'horizontal';
     const defaultRouting = options?.DefaultRouting ?? doc.DefaultRouting ?? 'orthogonal';
     const nodeByID = new DiagramIdMap<DiagramNode>();
