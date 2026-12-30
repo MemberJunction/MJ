@@ -98247,7 +98247,7 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
 
     /**
     * * Field Name: AgentID
-    * * Display Name: Agent
+    * * Display Name: Agent ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
     * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).
@@ -98288,7 +98288,7 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
 
     /**
     * * Field Name: Agent
-    * * Display Name: Agent Name
+    * * Display Name: Agent
     * * SQL Data Type: nvarchar(255)
     */
     get Agent(): string | null {
@@ -100431,7 +100431,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: SanitizerSummaryJSON
-    * * Display Name: Sanitizer Summary
+    * * Display Name: Sanitizer Summary JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: Structured JSON summary of stripped hidden markup, Unicode control characters, or suspicious markers detected during sanitization.
     */
@@ -100457,7 +100457,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: AgentHandledByRunID
-    * * Display Name: Agent Handled By Run
+    * * Display Name: Agent Handled By Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
     */
@@ -100470,7 +100470,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: RuleEvaluationJSON
-    * * Display Name: Rule Evaluation
+    * * Display Name: Rule Evaluation JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling.
     */
@@ -100519,7 +100519,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: AgentHandledByRun
-    * * Display Name: Agent Handled By Run Details
+    * * Display Name: Agent Handled By Run
     * * SQL Data Type: nvarchar(255)
     */
     get AgentHandledByRun(): string | null {

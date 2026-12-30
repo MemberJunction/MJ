@@ -51,7 +51,7 @@ export class MJAIAgentRunFormComponent extends BaseFormComponent {
             { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false },
             { sectionKey: 'mJInboxMessagesInitiatedByAgentRunID', sectionName: 'Inbox Messages (Initiated By Agent Run ID)', isExpanded: false },
             { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false },
-            { sectionKey: 'mJInboxMessagesAgentHandledByRunID', sectionName: 'Inbox Messages (Agent Handled By Run)', isExpanded: false }
+            { sectionKey: 'mJInboxMessagesAgentHandledByRunID', sectionName: 'Inbox Messages (Agent Handled By Run ID)', isExpanded: false }
         ]);
     }
 }

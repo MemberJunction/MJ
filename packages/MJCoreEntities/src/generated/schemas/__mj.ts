@@ -33931,7 +33931,7 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Default Value: getutcdate()`),
     AgentID: z.string().nullable().describe(`
         * * Field Name: AgentID
-        * * Display Name: Agent
+        * * Display Name: Agent ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
         * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).`),
@@ -33949,7 +33949,7 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: nvarchar(200)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
-        * * Display Name: Agent Name
+        * * Display Name: Agent
         * * SQL Data Type: nvarchar(255)`),
   });
 });
@@ -34854,7 +34854,7 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Description: Deterministic sanitizer outcome applied to inbound message content (Clean, Sanitized, Flagged, Held).`),
     SanitizerSummaryJSON: z.string().nullable().describe(`
         * * Field Name: SanitizerSummaryJSON
-        * * Display Name: Sanitizer Summary
+        * * Display Name: Sanitizer Summary JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Structured JSON summary of stripped hidden markup, Unicode control characters, or suspicious markers detected during sanitization.`),
     AgentHandledAt: z.date().nullable().describe(`
@@ -34864,12 +34864,12 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Description: Timestamp when an AI Agent processed this message, kept strictly separate from human IsRead state.`),
     AgentHandledByRunID: z.string().nullable().describe(`
         * * Field Name: AgentHandledByRunID
-        * * Display Name: Agent Handled By Run
+        * * Display Name: Agent Handled By Run ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
     RuleEvaluationJSON: z.string().nullable().describe(`
         * * Field Name: RuleEvaluationJSON
-        * * Display Name: Rule Evaluation
+        * * Display Name: Rule Evaluation JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling.`),
     OwnerUser: z.string().nullable().describe(`
@@ -34890,7 +34890,7 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: nvarchar(100)`),
     AgentHandledByRun: z.string().nullable().describe(`
         * * Field Name: AgentHandledByRun
-        * * Display Name: Agent Handled By Run Details
+        * * Display Name: Agent Handled By Run
         * * SQL Data Type: nvarchar(255)`),
   });
 });
