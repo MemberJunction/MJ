@@ -970,6 +970,10 @@ export class ComponentLinter {
             let hasDynamicParams = false;
 
             for (const prop of firstArg.properties) {
+              if (t.isSpreadElement(prop)) {
+                hasDynamicParams = true;
+                continue;
+              }
               if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key)) {
                 continue;
               }
@@ -1050,7 +1054,7 @@ export class ComponentLinter {
           const queryAttr = getStringAttr('QueryName');
           if (queryAttr) {
             let paramsObj: t.ObjectExpression | null = null;
-            let hasDynamicParams = false;
+            let hasDynamicParams = path.node.attributes.some((attr) => t.isJSXSpreadAttribute(attr));
             for (const attr of path.node.attributes) {
               if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name) && attr.name.name === 'Parameters') {
                 if (t.isJSXExpressionContainer(attr.value) && !t.isJSXEmptyExpression(attr.value.expression)) {

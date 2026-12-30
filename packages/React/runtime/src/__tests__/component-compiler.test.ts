@@ -616,4 +616,64 @@ describe('ComponentCompiler — B6 Auto-Forwarding of Standard Runtime Props', (
     expect(grandchildReceived?.utilities).toBe(utilities);
     expect(grandchildReceived?.displays).toBe(displays);
   });
+
+  it('preserves identical wrapped component identity across compiled components so child.type === components.Tab matches', async () => {
+    const compiler = new ComponentCompiler({ cache: false, sourceMaps: false });
+    compiler.SetBabelInstance(Babel);
+
+    const parentCompiled = await compiler.Compile({
+      componentName: 'ParentApp',
+      componentCode: `
+        function ParentApp({ components }: { components: { Tabs: (p: { children?: unknown }) => JSX.Element; Tab: (p: { label: string }) => JSX.Element } }) {
+          const { Tabs, Tab } = components;
+          return <Tabs><Tab label="One" /><Tab label="Two" /></Tabs>;
+        }
+      `,
+      codeLanguage: 'tsx',
+      dependencies: [{ name: 'Tabs' }, { name: 'Tab' }],
+      allLibraries: NO_LIBRARIES,
+    });
+    const tabsCompiled = await compiler.Compile({
+      componentName: 'Tabs',
+      componentCode: `
+        function Tabs({ children, components }: { children?: Array<{ tag?: unknown }>; components: { Tab: unknown } }) {
+          const matched = (Array.isArray(children) ? children : []).filter((c) => c && c.tag === components.Tab);
+          return <div data-tab-count={matched.length} />;
+        }
+      `,
+      codeLanguage: 'tsx',
+      dependencies: [{ name: 'Tab' }],
+      allLibraries: NO_LIBRARIES,
+    });
+    expect(parentCompiled.success).toBe(true);
+    expect(tabsCompiled.success).toBe(true);
+
+    const { ctx, beginRender } = createStatefulReactRuntime();
+    const TabRaw = (props: { label: string }) => ({ tag: 'span', props: { label: props.label }, children: [] });
+    const tabsObj = tabsCompiled.component!.factory(ctx);
+    const parentObj = parentCompiled.component!.factory(ctx);
+
+    beginRender();
+    const parentTree = parentObj.component({
+      utilities: {},
+      styles: {},
+      callbacks: {},
+      primitives: {},
+      displays: {},
+      components: { Tabs: tabsObj.component, Tab: TabRaw },
+    }) as RenderedNode;
+    // Unwrap outer div -> ParentApp -> WrappedTabs -> tabsObj.component -> outer div -> Tabs
+    const parentDestructEl = parentTree.children[0] as RenderedNode;
+    const wrappedTabsEl = (parentDestructEl.tag as (p: Record<string, unknown>) => RenderedNode)(parentDestructEl.props ?? {});
+    const rawTabsEl = (wrappedTabsEl.tag as (p: Record<string, unknown>) => RenderedNode)({
+      ...(wrappedTabsEl.props ?? {}),
+      children: wrappedTabsEl.children,
+    });
+    const tabsRootDiv = (rawTabsEl.tag as (p: Record<string, unknown>) => RenderedNode)(rawTabsEl.props ?? {});
+    const tabsDestructEl = tabsRootDiv.children[0] as RenderedNode;
+    const tabsOutput = (tabsDestructEl.tag as (p: Record<string, unknown>) => RenderedNode)(tabsDestructEl.props ?? {});
+
+    // Tabs compared each child element's type against its OWN components.Tab — must match both Tab children!
+    expect(tabsOutput.props?.['data-tab-count']).toBe(2);
+  });
 });

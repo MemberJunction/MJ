@@ -200,8 +200,8 @@ When linting `codeLanguage: 'tsx'` specs, `ComponentLinter` skips the 20 legacy 
 ### Utilities (3 rules)
 - `utilities-api-validation`, `utilities-no-direct-instantiation`, `ai-tools-availability-check`
 
-### State & Settings (5 rules)
-- `saved-user-settings-pattern`, `noisy-settings-updates`, `prop-state-sync`
+### State & Settings (3 rules)
+- `noisy-settings-updates`
 - `property-name-consistency`, `server-reload-on-client-operation`
 
 ### Other (4 rules)

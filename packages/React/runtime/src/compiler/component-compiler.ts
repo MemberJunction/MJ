@@ -437,14 +437,58 @@ export class ComponentCompiler {
         // A clear() here would wipe out the just-registered methods and break
         // hasMethod()/invokeMethod(). Cleanup is handled by the component's own
         // re-renders and by garbage collection when the factory closure is freed.
+        // Shared React context + WeakMap wrapper cache per React instance so every compiled
+        // component maps a given child component function to the EXACT SAME wrapper function
+        // identity across the entire tree (preserving child.type === components.Tab checks
+        // and preventing remounts), while inheriting standard host props via React context.
+        const __mjAutoForwardRegistry = (() => {
+          const globalKey = Symbol.for('mj.runtime.autoForwardRegistry');
+          const g = typeof globalThis !== 'undefined' ? globalThis : {};
+          let byReact = g[globalKey];
+          if (!byReact) {
+            byReact = new WeakMap();
+            try { g[globalKey] = byReact; } catch { /* read-only global */ }
+          }
+          let state = byReact.get(React);
+          if (!state) {
+            const ForwardedContext = typeof React.createContext === 'function' ? React.createContext(null) : null;
+            state = {
+              context: ForwardedContext,
+              fallbackInherited: null,
+              wrappers: new WeakMap(),
+            };
+            byReact.set(React, state);
+          }
+          return state;
+        })();
+
+        const getAutoForwardWrapper = (targetFn, displayKey) => {
+          let wrapped = __mjAutoForwardRegistry.wrappers.get(targetFn);
+          if (!wrapped) {
+            wrapped = (childProps) => {
+              const inherited = (__mjAutoForwardRegistry.context && typeof React.useContext === 'function'
+                ? React.useContext(__mjAutoForwardRegistry.context)
+                : __mjAutoForwardRegistry.fallbackInherited) || {};
+              const merged = childProps ? { ...childProps } : {};
+              if (merged.utilities === undefined && inherited.utilities !== undefined) merged.utilities = inherited.utilities;
+              if (merged.styles === undefined && inherited.styles !== undefined) merged.styles = inherited.styles;
+              if (merged.callbacks === undefined && inherited.callbacks !== undefined) merged.callbacks = inherited.callbacks;
+              if (merged.primitives === undefined && inherited.primitives !== undefined) merged.primitives = inherited.primitives;
+              if (merged.displays === undefined && inherited.displays !== undefined) merged.displays = inherited.displays;
+              if (merged.components === undefined && inherited.components !== undefined) merged.components = inherited.components;
+              return React.createElement(targetFn, merged);
+            };
+            wrapped.displayName = 'MJAutoForward(' + displayKey + ')';
+            // Mark wrapper so wrapping an already-wrapped component returns itself idempotently
+            __mjAutoForwardRegistry.wrappers.set(targetFn, wrapped);
+            __mjAutoForwardRegistry.wrappers.set(wrapped, wrapped);
+          }
+          return wrapped;
+        };
+
         const ComponentWithMethodRegistry = (props) => {
           const hasUseRef = typeof React.useRef === 'function';
-          const latestInheritedRef = hasUseRef ? React.useRef(null) : { current: null };
-          const wrappedEntryCacheRef = hasUseRef ? React.useRef(null) : { current: null };
           const wrappedMapCacheRef = hasUseRef ? React.useRef(null) : { current: null };
-          if (!wrappedEntryCacheRef.current) {
-            wrappedEntryCacheRef.current = new Map();
-          }
 
           const rawComponents = props?.components || components || {};
           const resolvedUtilities = props?.utilities;
@@ -474,38 +518,21 @@ export class ComponentCompiler {
                   wrappedComponents[key] = rawEntry;
                   continue;
                 }
-                const cached = wrappedEntryCacheRef.current.get(key);
-                if (cached && cached.raw === targetFn) {
-                  wrappedComponents[key] = cached.wrapped;
-                } else {
-                  const WrappedChild = (childProps) => {
-                    const inherited = latestInheritedRef.current || {};
-                    const merged = childProps ? { ...childProps } : {};
-                    if (merged.utilities === undefined && inherited.utilities !== undefined) merged.utilities = inherited.utilities;
-                    if (merged.styles === undefined && inherited.styles !== undefined) merged.styles = inherited.styles;
-                    if (merged.callbacks === undefined && inherited.callbacks !== undefined) merged.callbacks = inherited.callbacks;
-                    if (merged.primitives === undefined && inherited.primitives !== undefined) merged.primitives = inherited.primitives;
-                    if (merged.displays === undefined && inherited.displays !== undefined) merged.displays = inherited.displays;
-                    if (merged.components === undefined && inherited.components !== undefined) merged.components = inherited.components;
-                    return React.createElement(targetFn, merged);
-                  };
-                  WrappedChild.displayName = 'MJAutoForward(' + key + ')';
-                  wrappedEntryCacheRef.current.set(key, { raw: targetFn, wrapped: WrappedChild });
-                  wrappedComponents[key] = WrappedChild;
-                }
+                wrappedComponents[key] = getAutoForwardWrapper(targetFn, key);
               }
             }
             wrappedMapCacheRef.current = { rawMap: rawComponents, wrappedMap: wrappedComponents };
           }
 
-          latestInheritedRef.current = {
+          const inheritedContextValue = React.useMemo(() => ({
             utilities: resolvedUtilities,
             styles: resolvedStyles,
             callbacks: resolvedCallbacks,
             primitives: resolvedPrimitives,
             displays: resolvedDisplays,
             components: wrappedComponents
-          };
+          }), [resolvedUtilities, resolvedStyles, resolvedCallbacks, resolvedPrimitives, resolvedDisplays, wrappedComponents]);
+          __mjAutoForwardRegistry.fallbackInherited = inheritedContextValue;
 
           // Create enhanced callbacks with RegisterMethod
           const enhancedCallbacks = React.useMemo(() => {
@@ -531,11 +558,16 @@ export class ComponentCompiler {
           }
           
           // Render the original component with enhanced callbacks, wrapped in a DOM marker div
-          return React.createElement('div', {
+          const content = React.createElement('div', {
             'data-mj-component': '${componentName}',
             'data-mj-root': 'true',
             style: { display: 'contents' }
           }, React.createElement(DestructureWrapperUserComponent, forwardedProps));
+
+          if (__mjAutoForwardRegistry.context && __mjAutoForwardRegistry.context.Provider) {
+            return React.createElement(__mjAutoForwardRegistry.context.Provider, { value: inheritedContextValue }, content);
+          }
+          return content;
         };
 
         ComponentWithMethodRegistry.displayName = '${componentName}WithMethods';

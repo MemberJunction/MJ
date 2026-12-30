@@ -500,190 +500,273 @@ function splitTopLevelTypeArgs(input: string, delimiter: string): string[] {
   return parts;
 }
 
-function splitTopLevelObjectMembers(body: string): string[] {
-  const parts: string[] = [];
-  let angleDepth = 0;
-  let parenDepth = 0;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-  let quote: "'" | '"' | null = null;
-  let current = '';
+function fallbackScalarForContext(context: PropertyTypeTranslationContext): string {
+  return context === 'dependency-prop' || context === 'event-param' ? 'MJRunViewCellValue' : 'MJJsonValue';
+}
 
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-    if (quote !== null) {
-      current += ch;
-      if (ch === '\\' && i + 1 < body.length) {
-        current += body[++i];
-      } else if (ch === quote) {
-        quote = null;
+function fallbackObjectForContext(context: PropertyTypeTranslationContext): string {
+  return context === 'dependency-prop'
+    ? 'Readonly<Record<string, MJRunViewCellValue>>'
+    : 'Record<string, MJJsonValue>';
+}
+
+function fallbackArrayForContext(context: PropertyTypeTranslationContext): string {
+  return context === 'dependency-prop'
+    ? 'readonly (Readonly<Record<string, MJRunViewCellValue>> | MJRunViewCellValue)[]'
+    : 'readonly MJJsonValue[]';
+}
+
+function translateTsTypeNode(
+  node: ts.TypeNode,
+  sf: ts.SourceFile,
+  typeDefNameMap: ReadonlyMap<string, string>,
+  context: PropertyTypeTranslationContext,
+): string | null {
+  switch (node.kind) {
+    case ts.SyntaxKind.StringKeyword:
+      return 'string';
+    case ts.SyntaxKind.NumberKeyword:
+      return 'number';
+    case ts.SyntaxKind.BooleanKeyword:
+      return 'boolean';
+    case ts.SyntaxKind.VoidKeyword:
+      return 'void';
+    case ts.SyntaxKind.UndefinedKeyword:
+      return 'undefined';
+    case ts.SyntaxKind.NullKeyword:
+      return 'null';
+    case ts.SyntaxKind.NeverKeyword:
+      return 'never';
+    case ts.SyntaxKind.BigIntKeyword:
+      return 'bigint';
+    case ts.SyntaxKind.ObjectKeyword:
+      return fallbackObjectForContext(context);
+    case ts.SyntaxKind.AnyKeyword:
+    case ts.SyntaxKind.UnknownKeyword:
+      return fallbackScalarForContext(context);
+  }
+
+  if (ts.isParenthesizedTypeNode(node)) {
+    const inner = translateTsTypeNode(node.type, sf, typeDefNameMap, context);
+    return inner ? `(${inner})` : null;
+  }
+
+  if (ts.isUnionTypeNode(node)) {
+    const parts: string[] = [];
+    for (const member of node.types) {
+      const translated = translateTsTypeNode(member, sf, typeDefNameMap, context);
+      if (!translated) return null;
+      parts.push(translated);
+    }
+    return parts.join(' | ');
+  }
+
+  if (ts.isIntersectionTypeNode(node)) {
+    const parts: string[] = [];
+    for (const member of node.types) {
+      const translated = translateTsTypeNode(member, sf, typeDefNameMap, context);
+      if (!translated) return null;
+      parts.push(translated);
+    }
+    return parts.join(' & ');
+  }
+
+  if (ts.isTypeLiteralNode(node)) {
+    if (node.members.length === 0) {
+      return 'Record<string, never>';
+    }
+    const emitted: string[] = [];
+    for (const member of node.members) {
+      if (ts.isPropertySignature(member)) {
+        const isReadonly = member.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false;
+        let key: string | null = null;
+        if (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) {
+          key = normalizePropertyKey(member.name.text);
+        } else if (ts.isNumericLiteral(member.name)) {
+          key = member.name.text;
+        }
+        if (!key) return null;
+        const valTs = member.type
+          ? translateTsTypeNode(member.type, sf, typeDefNameMap, context)
+          : fallbackScalarForContext(context);
+        if (!valTs) return null;
+        emitted.push(`${isReadonly ? 'readonly ' : ''}${key}${member.questionToken ? '?' : ''}: ${valTs}`);
+        continue;
       }
-      continue;
+      if (ts.isIndexSignatureDeclaration(member) && member.parameters.length === 1) {
+        const param = member.parameters[0];
+        const paramName = ts.isIdentifier(param.name) ? param.name.text : 'key';
+        const paramType = param.type ? translateTsTypeNode(param.type, sf, typeDefNameMap, context) : 'string';
+        const valTs = translateTsTypeNode(member.type, sf, typeDefNameMap, context);
+        if (!paramType || !valTs) return null;
+        const isReadonly = member.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false;
+        emitted.push(`${isReadonly ? 'readonly ' : ''}[${paramName}: ${paramType}]: ${valTs}`);
+        continue;
+      }
+      if (ts.isMethodSignature(member)) {
+        let key: string | null = null;
+        if (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) {
+          key = normalizePropertyKey(member.name.text);
+        }
+        if (!key) return null;
+        emitted.push(`${key}${member.questionToken ? '?' : ''}: MJComponentCallbackFn`);
+        continue;
+      }
+      return null;
     }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      current += ch;
-      continue;
+    return `{ ${emitted.join('; ')} }`;
+  }
+
+  if (ts.isTypeOperatorNode(node)) {
+    if (node.operator === ts.SyntaxKind.ReadonlyKeyword) {
+      const inner = translateTsTypeNode(node.type, sf, typeDefNameMap, context);
+      return inner ? `readonly ${inner}` : null;
+    }
+    return null;
+  }
+
+  if (ts.isArrayTypeNode(node)) {
+    const inner = translateTsTypeNode(node.elementType, sf, typeDefNameMap, context);
+    if (!inner) return null;
+    const needsParens = inner.includes('|') || inner.includes('&') || inner.includes('=>');
+    return needsParens ? `Array<${inner}>` : `${inner}[]`;
+  }
+
+  if (ts.isTupleTypeNode(node)) {
+    const elems: string[] = [];
+    for (const el of node.elements) {
+      if (ts.isNamedTupleMember(el)) {
+        const t = translateTsTypeNode(el.type, sf, typeDefNameMap, context);
+        if (!t) return null;
+        elems.push(`${el.dotDotDotToken ? '...' : ''}${el.name.text}${el.questionToken ? '?' : ''}: ${t}`);
+      } else if (ts.isOptionalTypeNode(el)) {
+        const t = translateTsTypeNode(el.type, sf, typeDefNameMap, context);
+        if (!t) return null;
+        elems.push(`${t}?`);
+      } else if (ts.isRestTypeNode(el)) {
+        const t = translateTsTypeNode(el.type, sf, typeDefNameMap, context);
+        if (!t) return null;
+        elems.push(`...${t}`);
+      } else {
+        const t = translateTsTypeNode(el, sf, typeDefNameMap, context);
+        if (!t) return null;
+        elems.push(t);
+      }
+    }
+    return `[${elems.join(', ')}]`;
+  }
+
+  if (ts.isLiteralTypeNode(node)) {
+    const lit = node.literal;
+    if (lit.kind === ts.SyntaxKind.NullKeyword) return 'null';
+    if (lit.kind === ts.SyntaxKind.TrueKeyword) return 'true';
+    if (lit.kind === ts.SyntaxKind.FalseKeyword) return 'false';
+    if (ts.isStringLiteral(lit)) return `'${escapeStringLiteral(lit.text)}'`;
+    if (ts.isNumericLiteral(lit)) return lit.text;
+    if (ts.isPrefixUnaryExpression(lit) && ts.isNumericLiteral(lit.operand)) {
+      return lit.getText(sf);
+    }
+    return null;
+  }
+
+  if (ts.isFunctionTypeNode(node)) {
+    return 'MJComponentCallbackFn';
+  }
+
+  if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+    const name = node.typeName.text;
+    const args = node.typeArguments;
+
+    if ((name === 'Array' || name === 'ReadonlyArray') && args && args.length === 1) {
+      const inner = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+      return inner ? `${name}<${inner}>` : null;
     }
 
-    if (ch === '<') angleDepth++;
-    else if (ch === '>' && angleDepth > 0) angleDepth--;
-    else if (ch === '(') parenDepth++;
-    else if (ch === ')' && parenDepth > 0) parenDepth--;
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}' && braceDepth > 0) braceDepth--;
-    else if (ch === '[') bracketDepth++;
-    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+    if (name === 'Record' && args && args.length === 2) {
+      const keyTs = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+      if (!keyTs) return null;
+      const valArg = args[1];
+      const isAnyOrUnknown =
+        valArg.kind === ts.SyntaxKind.AnyKeyword || valArg.kind === ts.SyntaxKind.UnknownKeyword;
+      // Only widen `Record<K, any|unknown>` to `MJRunViewCellValue` on dependency props (so EntityRow_*
+      // with Date fields passes into child components); keep `MJJsonValue` on root props & events so
+      // a component's own `Record<string, any>` prop remains assignable to MJ APIs expecting MJJsonValue.
+      const valTs = isAnyOrUnknown
+        ? context === 'dependency-prop'
+          ? 'MJRunViewCellValue'
+          : 'MJJsonValue'
+        : translateTsTypeNode(valArg, sf, typeDefNameMap, context);
+      return valTs ? `Record<${keyTs}, ${valTs}>` : null;
+    }
 
     if (
-      angleDepth === 0 &&
-      parenDepth === 0 &&
-      braceDepth === 0 &&
-      bracketDepth === 0 &&
-      (ch === ',' || ch === ';')
+      (name === 'Partial' || name === 'Required' || name === 'Readonly' || name === 'Promise' || name === 'Set' || name === 'ReadonlySet') &&
+      args &&
+      args.length === 1
     ) {
-      if (current.trim().length > 0) {
-        parts.push(current.trim());
-      }
-      current = '';
-    } else {
-      current += ch;
+      const inner = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+      return inner ? `${name}<${inner}>` : null;
+    }
+
+    if ((name === 'Pick' || name === 'Omit' || name === 'Map' || name === 'ReadonlyMap') && args && args.length === 2) {
+      const first = translateTsTypeNode(args[0], sf, typeDefNameMap, context);
+      const second = translateTsTypeNode(args[1], sf, typeDefNameMap, context);
+      return first && second ? `${name}<${first}, ${second}>` : null;
+    }
+
+    const customRef = typeDefNameMap.get(name);
+    if (customRef) {
+      return customRef;
+    }
+
+    switch (name.toLowerCase()) {
+      case 'date':
+        return 'Date';
+      case 'array':
+        return fallbackArrayForContext(context);
+      case 'object':
+        return fallbackObjectForContext(context);
+      case 'function':
+        return 'MJComponentCallbackFn';
+      case 'any':
+      case 'unknown':
+        return fallbackScalarForContext(context);
+      default:
+        // Unresolved custom identifier falls back safely
+        return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
     }
   }
-  if (current.trim().length > 0) {
-    parts.push(current.trim());
-  }
-  return parts;
+
+  return null;
 }
 
-function findTopLevelColon(member: string): number {
-  let angleDepth = 0;
-  let parenDepth = 0;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-  let quote: "'" | '"' | null = null;
-
-  for (let i = 0; i < member.length; i++) {
-    const ch = member[i];
-    if (quote !== null) {
-      if (ch === '\\' && i + 1 < member.length) {
-        i++;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '<') angleDepth++;
-    else if (ch === '>' && angleDepth > 0) angleDepth--;
-    else if (ch === '(') parenDepth++;
-    else if (ch === ')' && parenDepth > 0) parenDepth--;
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}' && braceDepth > 0) braceDepth--;
-    else if (ch === '[') bracketDepth++;
-    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
-    else if (
-      ch === ':' &&
-      angleDepth === 0 &&
-      parenDepth === 0 &&
-      braceDepth === 0 &&
-      bracketDepth === 0
-    ) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-function hasBalancedOuterParens(input: string): boolean {
-  if (!input.startsWith('(') || !input.endsWith(')')) {
-    return false;
-  }
-  let depth = 0;
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (quote !== null) {
-      if (ch === '\\' && i + 1 < input.length) {
-        i++;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '(') depth++;
-    else if (ch === ')') {
-      depth--;
-      if (depth === 0 && i < input.length - 1) {
-        return false;
-      }
-    }
-  }
-  return depth === 0;
-}
-
-function translateInlineObjectType(
+function translateTypeStringWithTsAst(
   trimmed: string,
   typeDefNameMap: ReadonlyMap<string, string>,
   context: PropertyTypeTranslationContext,
-): string {
-  const inner = trimmed.slice(1, -1).trim();
-  if (inner.length === 0) {
-    return 'Record<string, never>';
+): string | null {
+  const sf = ts.createSourceFile(
+    '__mj_spec_type.ts',
+    `type __T = ${trimmed};`,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const parseDiags = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics;
+  if (parseDiags && parseDiags.length > 0) {
+    return null;
   }
-  const members = splitTopLevelObjectMembers(inner);
-  if (members.length === 0) {
-    return 'Record<string, never>';
+  if (sf.statements.length !== 1 || !ts.isTypeAliasDeclaration(sf.statements[0])) {
+    return null;
   }
-
-  const emitted: string[] = [];
-  for (const member of members) {
-    const colonIdx = findTopLevelColon(member);
-    if (colonIdx === -1) {
-      return context === 'dependency-prop'
-        ? 'Readonly<Record<string, MJRunViewCellValue>>'
-        : 'Record<string, MJJsonValue>';
-    }
-    const rawKey = member.slice(0, colonIdx).trim();
-    const rawVal = member.slice(colonIdx + 1).trim();
-    const valTs = translatePropertyTypeToTs(rawVal, typeDefNameMap, context);
-
-    // Index signature: `[key: string]: ValueType`
-    const indexSigMatch = /^\[(\w+)\s*:\s*(string|number)\]$/.exec(rawKey);
-    if (indexSigMatch) {
-      emitted.push(`[${indexSigMatch[1]}: ${indexSigMatch[2]}]: ${valTs}`);
-      continue;
-    }
-
-    const optional = rawKey.endsWith('?');
-    const keyPart = (optional ? rawKey.slice(0, -1) : rawKey).trim();
-    const unquoted =
-      (keyPart.startsWith("'") && keyPart.endsWith("'")) ||
-      (keyPart.startsWith('"') && keyPart.endsWith('"'))
-        ? keyPart.slice(1, -1)
-        : keyPart;
-    if (unquoted.length === 0) {
-      return context === 'dependency-prop'
-        ? 'Readonly<Record<string, MJRunViewCellValue>>'
-        : 'Record<string, MJJsonValue>';
-    }
-    emitted.push(`${normalizePropertyKey(unquoted)}${optional ? '?' : ''}: ${valTs}`);
-  }
-  return `{ ${emitted.join('; ')} }`;
+  return translateTsTypeNode(sf.statements[0].type, sf, typeDefNameMap, context);
 }
 
 /**
  * Translates legacy `ComponentProperty.type` / `ComponentTypeProperty.type` strings
  * (such as `'array'`, `'object'`, `'function'`, `'any'`, `'Array<ColumnDef>'`, inline object
- * literals `{ key: Type }`, unions, or custom `typeDefinitions` identifiers) into strict,
- * `any`-free TypeScript types.
+ * literals `{ readonly key?: Type; ... }`, intersections `{ a: string } & { b: number }`,
+ * unions, or custom `typeDefinitions` identifiers) into strict, `any`-free TypeScript types.
  */
 function translatePropertyTypeToTs(
   rawType: string | undefined,
@@ -693,65 +776,9 @@ function translatePropertyTypeToTs(
   if (!rawType || rawType.trim().length === 0) {
     return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
   }
-  let trimmed = rawType.trim();
-  while (hasBalancedOuterParens(trimmed)) {
-    trimmed = trimmed.slice(1, -1).trim();
-  }
+  const trimmed = rawType.trim();
 
-  // Union splitting at top level
-  const unionParts = splitTopLevelTypeArgs(trimmed, '|');
-  if (unionParts.length > 1) {
-    return unionParts.map((part) => translatePropertyTypeToTs(part, typeDefNameMap, context)).join(' | ');
-  }
-
-  // Inline object literal `{ key?: Type; ... }`
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    return translateInlineObjectType(trimmed, typeDefNameMap, context);
-  }
-
-  // Literal string/number/boolean
-  if (
-    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"'))
-  ) {
-    return `'${escapeStringLiteral(trimmed.slice(1, -1))}'`;
-  }
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
-    return trimmed;
-  }
-
-  // Trailing array syntax `T[]`
-  if (trimmed.endsWith('[]')) {
-    const inner = trimmed.slice(0, -2).trim();
-    const mappedInner = translatePropertyTypeToTs(inner, typeDefNameMap, context);
-    const needsParens = mappedInner.includes('|') || mappedInner.includes('=>');
-    return needsParens ? `Array<${mappedInner}>` : `${mappedInner}[]`;
-  }
-
-  // Generic `Array<T>`
-  const arrayGenericMatch = /^Array<(.+)>$/.exec(trimmed);
-  if (arrayGenericMatch) {
-    const inner = translatePropertyTypeToTs(arrayGenericMatch[1], typeDefNameMap, context);
-    return `Array<${inner}>`;
-  }
-
-  // Generic `Record<K, V>` (Check 1B: `Record<K, any|unknown>` widens to `MJRunViewCellValue`
-  // so spec-typed EntityRow_* records with Date cells pass cleanly into legacy generics like MJFormFields)
-  const recordMatch = /^Record<(.+)>$/.exec(trimmed);
-  if (recordMatch) {
-    const args = splitTopLevelTypeArgs(recordMatch[1], ',');
-    if (args.length === 2) {
-      const keyTs = translatePropertyTypeToTs(args[0], typeDefNameMap, context);
-      const valRawLower = args[1].trim().toLowerCase();
-      const valTs =
-        valRawLower === 'any' || valRawLower === 'unknown'
-          ? 'MJRunViewCellValue'
-          : translatePropertyTypeToTs(args[1], typeDefNameMap, context);
-      return `Record<${keyTs}, ${valTs}>`;
-    }
-  }
-
-  // Known type definition reference
+  // Fast path for known custom type definitions and simple keywords
   const customRef = typeDefNameMap.get(trimmed);
   if (customRef) {
     return customRef;
@@ -769,23 +796,25 @@ function translatePropertyTypeToTs(
     case 'date':
       return 'Date';
     case 'array':
-      return context === 'dependency-prop' ? 'readonly MJRunViewCellValue[]' : 'readonly MJJsonValue[]';
+      return fallbackArrayForContext(context);
     case 'object':
-      return context === 'dependency-prop'
-        ? 'Readonly<Record<string, MJRunViewCellValue>>'
-        : 'Record<string, MJJsonValue>';
+      return fallbackObjectForContext(context);
     case 'function':
       return 'MJComponentCallbackFn';
     case 'any':
     case 'unknown':
-      return context === 'dependency-prop' || context === 'event-param' ? 'MJRunViewCellValue' : 'MJJsonValue';
-    default:
-      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
-        // Unresolved non-TS custom name falls back safely
-        return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
-      }
-      return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
+      return fallbackScalarForContext(context);
   }
+
+  // Delegate structured TypeScript type expressions (unions, intersections, inline objects,
+  // readonly/optional modifiers, comments, generics, tuples, literals) to the TypeScript parser.
+  const astTranslated = translateTypeStringWithTsAst(trimmed, typeDefNameMap, context);
+  if (astTranslated !== null) {
+    return astTranslated;
+  }
+
+  // Safe fallback for prose or non-TS type descriptions
+  return trimmed.startsWith('{') ? fallbackObjectForContext(context) : fallbackScalarForContext(context);
 }
 
 function mapJsonSchemaToTs(schema: JsonObject | undefined): string {
@@ -1463,8 +1492,24 @@ function buildGetEntityObjectMembers(entities: readonly ResolvedEntityContract[]
 const EXECUTE_VIEW_COMMON_PARAMS =
   'viewId?: string; viewName?: MJDeclaredViewName; extraFilter?: string | null; draftFilter?: Record<string, MJJsonValue> | null; replaceViewWhereClause?: boolean; orderBy?: string | null; fields?: string[]; userSearchString?: string | null; maxRows?: number; startRow?: number; cacheLocal?: boolean; ignoreMaxRows?: boolean; alternateBaseView?: string | null';
 
-function buildExecuteViewMembers(entities: readonly ResolvedEntityContract[]): string[] {
-  if (entities.length === 0) {
+function buildExecuteViewMembers(
+  entities: readonly ResolvedEntityContract[],
+  allowedViews: readonly ComponentViewDataRequirement[],
+): string[] {
+  const entityNamesLower = new Set<string>(entities.map((e) => e.EntityName.toLowerCase()));
+  const viewOnlyEntities: string[] = [];
+  const seenViewOnlyLower = new Set<string>();
+  for (const v of allowedViews) {
+    if (v.entityName) {
+      const lower = v.entityName.toLowerCase();
+      if (!entityNamesLower.has(lower) && !seenViewOnlyLower.has(lower)) {
+        seenViewOnlyLower.add(lower);
+        viewOnlyEntities.push(v.entityName);
+      }
+    }
+  }
+
+  if (entities.length === 0 && viewOnlyEntities.length === 0) {
     return [
       `  ExecuteView(params: { entityName?: MJDeclaredEntityName; ${EXECUTE_VIEW_COMMON_PARAMS} }): Promise<MJExecuteViewResult<Record<string, MJRunViewCellValue>>>;`,
     ];
@@ -1473,6 +1518,12 @@ function buildExecuteViewMembers(entities: readonly ResolvedEntityContract[]): s
     (e) =>
       `  ExecuteView(params: { entityName: '${escapeStringLiteral(e.EntityName)}'; ${EXECUTE_VIEW_COMMON_PARAMS} }): Promise<MJExecuteViewResult<${e.InterfaceName}>>;`,
   );
+  // Also accept entities declared solely under `dataRequirements.views`
+  for (const viewEntity of viewOnlyEntities) {
+    overloads.push(
+      `  ExecuteView(params: { entityName: '${escapeStringLiteral(viewEntity)}'; ${EXECUTE_VIEW_COMMON_PARAMS} }): Promise<MJExecuteViewResult<Record<string, MJRunViewCellValue>>>;`,
+    );
+  }
   // Allow viewId / viewName-only execution without repeating entityName while still rejecting undeclared entityName literals
   overloads.push(
     `  ExecuteView(params: { entityName?: undefined; ${EXECUTE_VIEW_COMMON_PARAMS} }): Promise<MJExecuteViewResult<Record<string, MJRunViewCellValue>>>;`,
@@ -1505,10 +1556,11 @@ function emitUtilitiesDeclarations(
   entities: readonly ResolvedEntityContract[],
   queries: readonly ResolvedQueryContract[],
   operations: readonly ComponentOperationDataRequirement[],
+  allowedViews: readonly ComponentViewDataRequirement[],
   usedNames: Set<string>,
 ): string {
   const rvOverloads = buildRunViewMembers(entities);
-  const executeViewOverloads = buildExecuteViewMembers(entities);
+  const executeViewOverloads = buildExecuteViewMembers(entities, allowedViews);
   const executeQueryOverloads = buildExecuteQueryMembers(queries);
   const entityTypes = buildEntityLookupTypes(entities);
 
@@ -2099,7 +2151,7 @@ export function GenerateComponentSpecDeclarations(
     typeDefResult.declarations,
     emitEntityDeclarations(entities),
     emitQueryDeclarations(queries),
-    emitUtilitiesDeclarations(entities, queries, operations, usedNames),
+    emitUtilitiesDeclarations(entities, queries, operations, allowedViews, usedNames),
     depResult.declarations,
     depResult.ambientVars,
     rootPropsBlock,

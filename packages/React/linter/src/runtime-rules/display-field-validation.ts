@@ -214,6 +214,293 @@ function resolveDisplayWidgetName(
 }
 
 /**
+ * Checks whether a TypeScript type annotation describes a spec row array (`EntityRow_*[]`,
+ * `Array<EntityRow_*>`, `readonly QueryRow_*[]`, etc.).
+ * Returns `'entity'` for `EntityRow_*`, `'query'` for `QueryRow_*`, or `null` otherwise.
+ */
+function classifySpecRowTypeNode(typeNode: t.TSType | null | undefined): 'entity' | 'query' | null {
+  if (!typeNode) return null;
+  if (t.isTSTypeOperator(typeNode)) {
+    return classifySpecRowTypeNode(typeNode.typeAnnotation);
+  }
+  if (t.isTSParenthesizedType(typeNode)) {
+    return classifySpecRowTypeNode(typeNode.typeAnnotation);
+  }
+  if (t.isTSArrayType(typeNode)) {
+    return classifySpecRowTypeNode(typeNode.elementType);
+  }
+  if (t.isTSUnionType(typeNode)) {
+    let found: 'entity' | 'query' | null = null;
+    for (const member of typeNode.types) {
+      if (t.isTSNullKeyword(member) || t.isTSUndefinedKeyword(member)) continue;
+      const c = classifySpecRowTypeNode(member);
+      if (!c) return null;
+      if (found && found !== c) return null;
+      found = c;
+    }
+    return found;
+  }
+  if (t.isTSTypeReference(typeNode) && t.isIdentifier(typeNode.typeName)) {
+    const name = typeNode.typeName.name;
+    if (name.startsWith('EntityRow_')) return 'entity';
+    if (name.startsWith('QueryRow_')) return 'query';
+    if ((name === 'Array' || name === 'ReadonlyArray') && typeNode.typeParameters?.params.length === 1) {
+      return classifySpecRowTypeNode(typeNode.typeParameters.params[0]);
+    }
+  }
+  return null;
+}
+
+function getMemberPropName(node: t.MemberExpression | t.OptionalMemberExpression): string | null {
+  if (!node.computed && t.isIdentifier(node.property)) return node.property.name;
+  if (t.isStringLiteral(node.property)) return node.property.value;
+  return null;
+}
+
+/**
+ * Classifies an AST call node as returning RunView/ExecuteView (`'entity'`) or
+ * RunQuery/ExecuteQuery (`'query'`) result object, or `null`.
+ */
+function classifyDataFetchCall(node: t.Node | null | undefined): 'entity' | 'query' | null {
+  const unwrapped = Unwrap(node);
+  if (!unwrapped) return null;
+  if (t.isAwaitExpression(unwrapped)) {
+    return classifyDataFetchCall(unwrapped.argument);
+  }
+  if (!t.isCallExpression(unwrapped) && !t.isOptionalCallExpression(unwrapped)) {
+    return null;
+  }
+  const callee = Unwrap(unwrapped.callee);
+  if (!callee || (!t.isMemberExpression(callee) && !t.isOptionalMemberExpression(callee))) {
+    return null;
+  }
+  const method = getMemberPropName(callee);
+  if (method === 'RunView' || method === 'RunViews' || method === 'ExecuteView') return 'entity';
+  if (method === 'RunQuery' || method === 'ExecuteQuery') return 'query';
+  return null;
+}
+
+const NON_RESHAPING_ARRAY_METHODS = new Set(['filter', 'slice', 'sort', 'toSorted', 'reverse', 'toReversed', 'concat']);
+
+/**
+ * Determines whether `node` evaluates directly to unmodified spec rows (not computed `.map(...)`
+ * aggregations or static inline object arrays), returning `'entity'`, `'query'`, or `null`.
+ */
+function classifySpecRowExpression(
+  node: t.Node | null | undefined,
+  rowBindings: ReadonlyMap<string, 'entity' | 'query'>,
+  resultBindings: ReadonlyMap<string, 'entity' | 'query'>,
+): 'entity' | 'query' | null {
+  const unwrapped = Unwrap(node);
+  if (!unwrapped) return null;
+
+  if (t.isIdentifier(unwrapped)) {
+    return rowBindings.get(unwrapped.name) ?? null;
+  }
+
+  // res.Results / ev.RunViewResult.Results / eq.RunQueryResult.Results
+  if (t.isMemberExpression(unwrapped) || t.isOptionalMemberExpression(unwrapped)) {
+    const prop = getMemberPropName(unwrapped);
+    if (prop === 'Results') {
+      const obj = Unwrap(unwrapped.object);
+      if (t.isIdentifier(obj) && resultBindings.has(obj.name)) {
+        return resultBindings.get(obj.name)!;
+      }
+      if (obj && (t.isMemberExpression(obj) || t.isOptionalMemberExpression(obj))) {
+        const innerProp = getMemberPropName(obj);
+        if (innerProp === 'RunViewResult') return 'entity';
+        if (innerProp === 'RunQueryResult') return 'query';
+      }
+      const directCall = classifyDataFetchCall(obj);
+      if (directCall) return directCall;
+    }
+    return null;
+  }
+
+  // rows ?? [] / rows || []
+  if (t.isLogicalExpression(unwrapped) && (unwrapped.operator === '??' || unwrapped.operator === '||')) {
+    return classifySpecRowExpression(unwrapped.left, rowBindings, resultBindings);
+  }
+
+  // cond ? rows : []
+  if (t.isConditionalExpression(unwrapped)) {
+    const a = classifySpecRowExpression(unwrapped.consequent, rowBindings, resultBindings);
+    const b = classifySpecRowExpression(unwrapped.alternate, rowBindings, resultBindings);
+    if (a && (!b || a === b)) return a;
+    if (b && !a) return b;
+    return null;
+  }
+
+  // [...rows] (spread of spec rows only; static inline [{ ... }] is NOT a spec row array)
+  if (t.isArrayExpression(unwrapped) && unwrapped.elements.length > 0) {
+    let kind: 'entity' | 'query' | null = null;
+    for (const el of unwrapped.elements) {
+      if (!el || !t.isSpreadElement(el)) return null;
+      const spreadKind = classifySpecRowExpression(el.argument, rowBindings, resultBindings);
+      if (!spreadKind) return null;
+      if (kind && kind !== spreadKind) return null;
+      kind = spreadKind;
+    }
+    return kind;
+  }
+
+  // Non-reshaping array methods (filter, slice, sort, ...) or useMemo(() => <spec-row expr>, deps)
+  if (t.isCallExpression(unwrapped) || t.isOptionalCallExpression(unwrapped)) {
+    const callee = Unwrap(unwrapped.callee);
+    if (callee && (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee))) {
+      const method = getMemberPropName(callee);
+      if (method && NON_RESHAPING_ARRAY_METHODS.has(method)) {
+        return classifySpecRowExpression(callee.object, rowBindings, resultBindings);
+      }
+      if (method === 'useMemo' && unwrapped.arguments[0]) {
+        return classifyMemoReturn(unwrapped.arguments[0], rowBindings, resultBindings);
+      }
+    }
+    if (t.isIdentifier(callee) && callee.name === 'useMemo' && unwrapped.arguments[0]) {
+      return classifyMemoReturn(unwrapped.arguments[0], rowBindings, resultBindings);
+    }
+  }
+
+  return null;
+}
+
+function classifyMemoReturn(
+  fnNode: t.Node,
+  rowBindings: ReadonlyMap<string, 'entity' | 'query'>,
+  resultBindings: ReadonlyMap<string, 'entity' | 'query'>,
+): 'entity' | 'query' | null {
+  const fn = Unwrap(fnNode);
+  if (!fn || (!t.isArrowFunctionExpression(fn) && !t.isFunctionExpression(fn))) return null;
+  if (!t.isBlockStatement(fn.body)) {
+    return classifySpecRowExpression(fn.body, rowBindings, resultBindings);
+  }
+  const returnKinds = new Set<'entity' | 'query'>();
+  let sawNonEmptyUnknownReturn = false;
+  for (const stmt of fn.body.body) {
+    if (t.isReturnStatement(stmt) && stmt.argument) {
+      const arg = Unwrap(stmt.argument);
+      if (t.isArrayExpression(arg) && arg.elements.length === 0) continue;
+      const k = classifySpecRowExpression(arg, rowBindings, resultBindings);
+      if (k) returnKinds.add(k);
+      else sawNonEmptyUnknownReturn = true;
+    }
+  }
+  if (sawNonEmptyUnknownReturn || returnKinds.size !== 1) return null;
+  return Array.from(returnKinds)[0]!;
+}
+
+/**
+ * Collects variable bindings known to hold unmodified spec rows (`EntityRow_*` / `QueryRow_*`
+ * or `RunView`/`RunQuery`/`ExecuteView`/`ExecuteQuery` `.Results`), deliberately excluding
+ * `.map(...)` aggregations, computed objects, and static inline row arrays.
+ */
+function collectSpecRowBindings(ast: t.File): {
+  rowBindings: Map<string, 'entity' | 'query'>;
+  resultBindings: Map<string, 'entity' | 'query'>;
+} {
+  const rowBindings = new Map<string, 'entity' | 'query'>();
+  const resultBindings = new Map<string, 'entity' | 'query'>();
+  const setterToStateVar = new Map<string, string>();
+  const taintedStateVars = new Set<string>();
+
+  // Pass 1: type annotations, useState<EntityRow_*[]>, and data-fetch result variables
+  Traverse(ast, {
+    VariableDeclarator(path: NodePath<t.VariableDeclarator>) {
+      const id = path.node.id;
+      const init = path.node.init ? Unwrap(path.node.init) : null;
+
+      // const rows: EntityRow_Deals[] = ...
+      if (t.isIdentifier(id) && t.isTSTypeAnnotation(id.typeAnnotation)) {
+        const kind = classifySpecRowTypeNode(id.typeAnnotation.typeAnnotation);
+        if (kind) rowBindings.set(id.name, kind);
+      }
+
+      // const res = await utilities.rv.RunView(...)
+      if (t.isIdentifier(id) && init) {
+        const fetchKind = classifyDataFetchCall(init);
+        if (fetchKind) resultBindings.set(id.name, fetchKind);
+      }
+
+      // const [resA, resB] = await utilities.rv.RunViews(...)
+      if (t.isArrayPattern(id) && init) {
+        const fetchKind = classifyDataFetchCall(init);
+        if (fetchKind) {
+          for (const el of id.elements) {
+            if (t.isIdentifier(el)) resultBindings.set(el.name, fetchKind);
+          }
+        }
+      }
+
+      // const [rows, setRows] = useState<EntityRow_Deals[]>([])
+      if (
+        t.isArrayPattern(id) &&
+        id.elements.length >= 2 &&
+        t.isIdentifier(id.elements[0]) &&
+        t.isIdentifier(id.elements[1]) &&
+        init &&
+        t.isCallExpression(init)
+      ) {
+        const callee = Unwrap(init.callee);
+        const isUseState =
+          (t.isIdentifier(callee) && callee.name === 'useState') ||
+          (callee &&
+            (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) &&
+            getMemberPropName(callee) === 'useState');
+        if (isUseState) {
+          const stateName = id.elements[0].name;
+          const setterName = id.elements[1].name;
+          setterToStateVar.set(setterName, stateName);
+          if (init.typeParameters?.params.length === 1) {
+            const kind = classifySpecRowTypeNode(init.typeParameters.params[0]);
+            if (kind) rowBindings.set(stateName, kind);
+          }
+        }
+      }
+    },
+  });
+
+  // Pass 2 (fixed point): propagate non-reshaping derivations & setRows(res.Results) calls
+  for (let iter = 0; iter < 3; iter++) {
+    let changed = false;
+    Traverse(ast, {
+      VariableDeclarator(path: NodePath<t.VariableDeclarator>) {
+        if (!t.isIdentifier(path.node.id) || !path.node.init) return;
+        const name = path.node.id.name;
+        if (rowBindings.has(name)) return;
+        const kind = classifySpecRowExpression(path.node.init, rowBindings, resultBindings);
+        if (kind) {
+          rowBindings.set(name, kind);
+          changed = true;
+        }
+      },
+      CallExpression(path: NodePath<t.CallExpression>) {
+        const callee = Unwrap(path.node.callee);
+        if (!t.isIdentifier(callee) || !setterToStateVar.has(callee.name)) return;
+        const stateName = setterToStateVar.get(callee.name)!;
+        const arg = path.node.arguments[0] ? Unwrap(path.node.arguments[0]) : null;
+        if (!arg || (t.isArrayExpression(arg) && arg.elements.length === 0)) return;
+        const kind = classifySpecRowExpression(arg, rowBindings, resultBindings);
+        if (kind) {
+          if (!taintedStateVars.has(stateName) && !rowBindings.has(stateName)) {
+            rowBindings.set(stateName, kind);
+            changed = true;
+          }
+        } else {
+          // State setter received computed/custom rows -> do not treat as raw spec rows
+          taintedStateVars.add(stateName);
+          if (rowBindings.delete(stateName)) {
+            changed = true;
+          }
+        }
+      },
+    });
+    if (!changed) break;
+  }
+
+  return { rowBindings, resultBindings };
+}
+
+/**
  * Rule: display-field-validation
  *
  * Schema-driven field-reference validation for host-injected `props.displays` widgets.
@@ -267,6 +554,14 @@ export class DisplayFieldValidationRule extends BaseLintRule {
     }
 
     const displayBindings = collectDisplayBindings(ast);
+    const { rowBindings, resultBindings } = collectSpecRowBindings(ast);
+    const hasQueryWithoutDeclaredFields =
+      Boolean(componentSpec?.dataRequirements?.queries?.some((q) => !q.fields || q.fields.length === 0)) ||
+      Boolean(
+        componentSpec?.dependencies?.some((d) =>
+          d.dataRequirements?.queries?.some((q) => !q.fields || q.fields.length === 0),
+        ),
+      );
 
     const checkFieldRef = (
       fieldName: string,
@@ -326,6 +621,27 @@ export class DisplayFieldValidationRule extends BaseLintRule {
       JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
         const widgetName = resolveDisplayWidgetName(path.node.name, displayBindings);
         if (!widgetName) return;
+
+        // Only validate field references when `Data` is known to hold raw spec rows
+        // (`EntityRow_*`, `QueryRow_*`, `RunView`/`RunQuery`/`ExecuteView`/`ExecuteQuery` `.Results`,
+        // or non-reshaping derivations like `.filter()`/`.slice()`). Computed/aggregated rows
+        // (e.g. `.map(...)` chart rollups) and static arrays have their own schema and are skipped.
+        let dataAttrValue: t.Node | null = null;
+        for (const attr of path.node.attributes) {
+          if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name) && attr.name.name === 'Data') {
+            dataAttrValue = extractJsxAttributeValue(attr);
+            break;
+          }
+        }
+        const dataKind = classifySpecRowExpression(dataAttrValue, rowBindings, resultBindings);
+        if (!dataKind) {
+          return;
+        }
+        // When a spec declares a query with no `fields` list, query rows have an unknown schema;
+        // only entity-typed bindings can still be checked reliably.
+        if (dataKind === 'query' && hasQueryWithoutDeclaredFields) {
+          return;
+        }
 
         // Resolve target L0 ViewType schema (for DataViewer, read literal ViewType prop if present)
         let viewType: BuiltInViewTypeName | undefined = DISPLAY_WIDGET_TO_VIEW_TYPE[widgetName];

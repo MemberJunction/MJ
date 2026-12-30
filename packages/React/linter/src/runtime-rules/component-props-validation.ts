@@ -10,7 +10,7 @@ import type { LinterOptions } from '../linter-options';
  * Rule: component-props-validation
  *
  * Validates that components only accept declared props from:
- * - Standard props (utilities, styles, components, callbacks, savedUserSettings, onSaveUserSettings)
+ * - Standard props (utilities, styles, components, callbacks, primitives, displays, savedUserSettings, onSaveUserSettings)
  * - React special props (children)
  * - Spec-defined properties
  * - Spec-defined events (with 'on' prefix convention)
@@ -27,7 +27,16 @@ export class ComponentPropsValidationRule extends BaseLintRule {
 
   Test(ast: t.File, componentName: string, componentSpec?: ComponentSpec, _options?: LinterOptions): Violation[] {
     const violations: Violation[] = [];
-    const standardProps = new Set(['utilities', 'styles', 'components', 'callbacks', 'savedUserSettings', 'onSaveUserSettings']);
+    const standardProps = new Set([
+      'utilities',
+      'styles',
+      'components',
+      'callbacks',
+      'primitives',
+      'displays',
+      'savedUserSettings',
+      'onSaveUserSettings',
+    ]);
 
     // React special props that are automatically provided by React
     const reactSpecialProps = new Set(['children']);

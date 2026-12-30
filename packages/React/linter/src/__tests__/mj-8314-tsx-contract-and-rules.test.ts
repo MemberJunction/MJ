@@ -109,21 +109,69 @@ describe('MJ#8314 — TSX Type Contract Hardening (B1, B2, B3, B5, B7, N2)', () 
     expect(result.passed).toBe(true);
   });
 
-  it('B2 + Check 1B: translates inline object types, nested objects, quoted commas, and Record<K, any> without collapsing to MJJsonValue or emitting any', () => {
+  it('B2 + Check 1B: translates inline objects, readonly/intersection/newline/comment types, and context-scoped Record<K, any> without emitting any', () => {
+    const childComp: ComponentSpec = {
+      name: 'RowConsumer',
+      title: 'Row Consumer',
+      description: 'Child accepting rows via array, Record<string, any>, and complex inline object props',
+      type: 'table',
+      language: 'tsx',
+      location: 'embedded',
+      functionalRequirements: 'Consumes rows',
+      technicalDesign: 'Child',
+      exampleUsage: '<RowConsumer />',
+      code: 'function RowConsumer(_props: RowConsumerProps) { return <div />; }',
+      properties: [
+        { name: 'rows', type: 'array', description: 'Rows including Date cells', required: true },
+        { name: 'record', type: 'Record<string, any>', description: 'Single row including Date cells', required: true },
+        { name: 'readonlyItem', type: '{ readonly id: string }', description: 'Readonly inline object', required: true },
+        { name: 'combined', type: '{ a: string } & { b: number }', description: 'Intersection type', required: true },
+        {
+          name: 'multiline',
+          type: `{
+            // label: shown in header
+            title: string
+            count?: number
+          }`,
+          description: 'Newline-separated inline object with comment',
+          required: true,
+        },
+      ],
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+    };
+
     const spec = makeTsxSpec(
       `
-        function DealsBoard({ onFilterChanged, meta }: DealsBoardProps) {
+        function DealsBoard({ onFilterChanged, meta, utilities, displays, onSaveUserSettings, components }: DealsBoardProps) {
           const label: string = meta['tag'] ? String(meta['tag']) : '';
           onFilterChanged?.({ filterValue: label, matchingData: [{ ID: '1' }], mode: 'a,b' });
-          return <div>{label}</div>;
+          onSaveUserSettings?.(meta);
+          const pills = utilities.views.BuildFilterPills(meta);
+          const dealRows: EntityRow_Deals[] = [{ ID: '1', Name: 'Alpha', Stage: 'Open', Amount: 10, CloseDate: new Date() }];
+          const { RowConsumer } = components;
+          const { QueryViewer } = displays;
+          return (
+            <div>
+              <span>{pills.length}</span>
+              <QueryViewer QueryName="Pipeline Summary" Parameters={meta} Utilities={utilities} />
+              <RowConsumer
+                rows={dealRows}
+                record={dealRows[0]}
+                readonlyItem={{ id: 'r1' }}
+                combined={{ a: 'hi', b: 42 }}
+                multiline={{ title: 'Summary', count: 3 }}
+              />
+            </div>
+          );
         }
       `,
       {
+        dependencies: [childComp],
         properties: [
           {
             name: 'meta',
             type: 'Record<string, any>',
-            description: 'Arbitrary metadata map',
+            description: 'Arbitrary JSON metadata map',
             required: true,
           },
         ],
@@ -145,9 +193,15 @@ describe('MJ#8314 — TSX Type Contract Hardening (B1, B2, B3, B5, B7, N2)', () 
 
     const generated = GenerateComponentSpecDeclarations(spec);
     expect(generated.declarations).not.toMatch(/:\s*any\b/);
-    expect(generated.declarations).toContain('meta: Record<string, MJRunViewCellValue>;');
+    // Root prop Record<string, any> keeps MJJsonValue so it passes cleanly to QueryViewer.Parameters, BuildFilterPills, onSaveUserSettings
+    expect(generated.declarations).toContain('meta: Record<string, MJJsonValue>;');
+    // Dependency prop Record<string, any> widens to MJRunViewCellValue so EntityRow_* with Date passes cleanly
+    expect(generated.declarations).toContain('record: Record<string, MJRunViewCellValue>;');
+    // Complex inline object constructs parsed accurately via TS AST
+    expect(generated.declarations).toContain('readonlyItem: { readonly id: string };');
+    expect(generated.declarations).toContain('combined: { a: string } & { b: number };');
+    expect(generated.declarations).toContain('multiline: { title: string; count?: number };');
     expect(generated.declarations).toContain("mode: 'a,b' | 'c'");
-    expect(generated.declarations).toContain('filterValue: string');
 
     const ok = TypeCheckTsxComponentSpec(spec);
     expect(ok.diagnostics).toEqual([]);
@@ -357,6 +411,37 @@ describe('MJ#8314 — TSX Type Contract Hardening (B1, B2, B3, B5, B7, N2)', () 
     );
     expect(typedHelpers.diagnostics).toEqual([]);
     expect(typedHelpers.passed).toBe(true);
+
+    // 6. ExecuteView accepts entities declared ONLY under dataRequirements.views
+    const viewOnlyEntityCheck = TypeCheckTsxComponentSpec(
+      makeTsxSpec(
+        `
+          function DealsBoard({ utilities }: DealsBoardProps) {
+            const load = async () => {
+              const ev = await utilities.views.ExecuteView({
+                entityName: 'Contacts',
+                viewName: 'My Contacts',
+              });
+              return ev.TotalRowCount;
+            };
+            return <div onClick={() => { void load(); }} />;
+          }
+        `,
+        {
+          dataRequirements: {
+            mode: 'views',
+            entities: makeTsxSpec('').dataRequirements!.entities,
+            views: [
+              { entityName: 'Deals', viewName: 'Active Deals' },
+              { entityName: 'Contacts', viewName: 'My Contacts' },
+            ],
+            queries: [],
+          },
+        },
+      ),
+    );
+    expect(viewOnlyEntityCheck.diagnostics).toEqual([]);
+    expect(viewOnlyEntityCheck.passed).toBe(true);
   });
 });
 
@@ -408,11 +493,11 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
     expect(goodLint.violations.filter((v) => v.rule === 'display-field-validation')).toEqual([]);
   });
 
-  it('N1 (display-field-validation): accepts fields resolved through entityMetadataResolver', async () => {
+  it('N1 (display-field-validation): accepts fields resolved through entityMetadataResolver and rejects unknown fields on spec rows', async () => {
     const code = `
       function DealsBoard({ displays }: DealsBoardProps) {
         const { DataGrid } = displays;
-        const rows: MJDisplayRecord[] = [];
+        const rows: EntityRow_Deals[] = [];
         return <DataGrid Data={rows} Sort={[{ field: 'OwnerName', direction: 'asc' }]} />;
       }
     `;
@@ -423,8 +508,8 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
         queries: [],
       },
     });
-    const lint = await ComponentLinter.LintComponent(code, 'DealsBoard', spec, true, undefined, false, {
-      entityMetadataResolver: (entityName) =>
+    const resolverOptions = {
+      entityMetadataResolver: (entityName: string) =>
         entityName === 'Deals'
           ? new SimpleEntityInfo({
               Name: 'Deals',
@@ -434,8 +519,118 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
               ],
             })
           : undefined,
-    });
+    };
+    const lint = await ComponentLinter.LintComponent(code, 'DealsBoard', spec, true, undefined, false, resolverOptions);
     expect(lint.violations.filter((v) => v.rule === 'display-field-validation')).toEqual([]);
+
+    const badCode = `
+      function DealsBoard({ displays }: DealsBoardProps) {
+        const { DataGrid } = displays;
+        const rows: EntityRow_Deals[] = [];
+        return <DataGrid Data={rows} Sort={[{ field: 'NotOnDeals', direction: 'asc' }]} />;
+      }
+    `;
+    const badLint = await ComponentLinter.LintComponent(
+      badCode,
+      'DealsBoard',
+      makeTsxSpec(badCode, { dataRequirements: spec.dataRequirements }),
+      true,
+      undefined,
+      false,
+      resolverOptions,
+    );
+    expect(
+      badLint.violations.some((v) => v.rule === 'display-field-validation' && v.message.includes('NotOnDeals')),
+    ).toBe(true);
+  });
+
+  it('N1 (display-field-validation): skips computed/aggregated/static rows and queries without declared fields while still validating raw spec rows', async () => {
+    const code = `
+      function DealsBoard({ displays, utilities }: DealsBoardProps) {
+        const { ChartDisplay, KanbanBoard, PivotTable, TreeView, DataGrid } = displays;
+        const [deals, setDeals] = React.useState<EntityRow_Deals[]>([]);
+        const [queryRows, setQueryRows] = React.useState<QueryRow_Adhoc_Query[]>([]);
+
+        React.useEffect(() => {
+          const load = async () => {
+            const rv = await utilities.rv.RunView({ EntityName: 'Deals' });
+            if (rv.Success) setDeals(rv.Results);
+            const rq = await utilities.rq.RunQuery({ QueryName: 'Adhoc Query', CategoryPath: 'Sales' });
+            if (rq.Success) setQueryRows(rq.Results);
+          };
+          void load();
+        }, [utilities]);
+
+        const chartRollup = React.useMemo(() => {
+          const byStage = new Map<string, number>();
+          for (const d of deals) {
+            byStage.set(d.Stage, (byStage.get(d.Stage) ?? 0) + (d.Amount ?? 0));
+          }
+          return Array.from(byStage.entries()).map(([stageLabel, totalRevenue]) => ({
+            stageLabel,
+            totalRevenue,
+          }));
+        }, [deals]);
+
+        const kanbanComputed = deals.map((d) => ({
+          ...d,
+          priorityBucket: (d.Amount ?? 0) > 1000 ? 'High' : 'Standard',
+        }));
+
+        const pivotComputed = deals.map((d) => ({
+          quarterLabel: d.Stage,
+          weightedValue: d.Amount ?? 0,
+        }));
+
+        const staticTree = [
+          { nodeId: '1', parentNode: null, label: 'Root' },
+          { nodeId: '2', parentNode: '1', label: 'Child' },
+        ];
+
+        const filteredDeals = deals.filter((d) => d.Stage === 'Open');
+
+        return (
+          <div>
+            <ChartDisplay Data={chartRollup} Config={{ categoryField: 'stageLabel', valueField: 'totalRevenue' }} />
+            <KanbanBoard Data={kanbanComputed} Config={{ groupByField: 'priorityBucket' }} />
+            <PivotTable Data={pivotComputed} Config={{ rowFields: ['quarterLabel'], values: [{ field: 'weightedValue', aggregate: 'sum' }] }} />
+            <TreeView Data={staticTree} KeyField="nodeId" ParentField="parentNode" NameField="label" />
+            <DataGrid Data={queryRows} Sort={[{ field: 'UnlistedQueryCol', direction: 'asc' }]} />
+            <DataGrid Data={filteredDeals} Sort={[{ field: 'Stage', direction: 'asc' }]} />
+          </div>
+        );
+      }
+    `;
+    const spec = makeTsxSpec(code, {
+      dataRequirements: {
+        mode: 'hybrid',
+        entities: makeTsxSpec('').dataRequirements!.entities,
+        queries: [{ name: 'Adhoc Query', categoryPath: 'Sales', entityNames: ['Deals'], fields: [] }],
+      },
+    });
+    const lint = await ComponentLinter.LintComponent(code, 'DealsBoard', spec, true);
+    expect(lint.violations.filter((v) => v.rule === 'display-field-validation')).toEqual([]);
+
+    // Non-reshaping derivation (.filter()) on raw entity rows still catches typos
+    const badFilteredCode = `
+      function DealsBoard({ displays }: DealsBoardProps) {
+        const { DataGrid } = displays;
+        const deals: EntityRow_Deals[] = [];
+        const filtered = deals.filter((d) => d.Stage === 'Open');
+        return <DataGrid Data={filtered} Sort={[{ field: 'BogusDerivedField', direction: 'asc' }]} />;
+      }
+    `;
+    const badFilteredLint = await ComponentLinter.LintComponent(
+      badFilteredCode,
+      'DealsBoard',
+      makeTsxSpec(badFilteredCode, { dataRequirements: spec.dataRequirements }),
+      true,
+    );
+    expect(
+      badFilteredLint.violations.some(
+        (v) => v.rule === 'display-field-validation' && v.message.includes('BogusDerivedField'),
+      ),
+    ).toBe(true);
   });
 
   it('N3 (viewer-requires-utilities): flags UserViewViewer/QueryViewer missing Utilities prop and allows explicit or spread props', async () => {
@@ -458,10 +653,11 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
     const validCode = `
       function DealsBoard({ displays, utilities }: DealsBoardProps) {
         const { UserViewViewer, QueryViewer } = displays;
+        const sharedProps = { Utilities: utilities, Parameters: { SinceDate: '2026-01-01' } };
         return (
           <div>
             <UserViewViewer EntityName="Deals" Utilities={utilities} />
-            <QueryViewer QueryName="Pipeline Summary" Utilities={utilities} />
+            <QueryViewer QueryName="Pipeline Summary" {...sharedProps} />
           </div>
         );
       }
@@ -471,12 +667,75 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
     expect(validLint.violations.filter((v) => v.rule === 'viewer-requires-utilities')).toEqual([]);
   });
 
+  it('missing-parameters-object & queries-only validateDataRequirements: skips spread props/objects and validates queries-only specs', async () => {
+    const requiredQuerySpec = {
+      mode: 'queries' as const,
+      entities: [],
+      queries: [
+        {
+          name: 'Pipeline Summary',
+          categoryPath: 'Sales',
+          entityNames: ['Deals'],
+          fields: makeTsxSpec('').dataRequirements!.queries![0].fields,
+          parameters: [{ name: 'SinceDate', type: 'datetime', isRequired: true }],
+        },
+      ],
+    };
+
+    // Spread on QueryViewer and RunQuery config object should not trigger missing-parameters-object
+    const spreadCode = `
+      function DealsBoard({ displays, utilities }: DealsBoardProps) {
+        const viewerProps = { Parameters: { SinceDate: '2026-01-01' }, Utilities: utilities };
+        const run = async () => {
+          const rest = { CategoryPath: 'Sales', Parameters: { SinceDate: '2026-01-01' } };
+          await utilities.rq.RunQuery({ QueryName: 'Pipeline Summary', ...rest });
+        };
+        return (
+          <div onClick={() => { void run(); }}>
+            <displays.QueryViewer QueryName="Pipeline Summary" {...viewerProps} />
+          </div>
+        );
+      }
+    `;
+    const spreadLint = await ComponentLinter.LintComponent(
+      spreadCode,
+      'DealsBoard',
+      makeTsxSpec(spreadCode, { dataRequirements: requiredQuerySpec }),
+      true,
+    );
+    expect(spreadLint.violations.filter((v) => v.rule === 'missing-parameters-object')).toEqual([]);
+    expect(spreadLint.violations.filter((v) => v.rule === 'viewer-requires-utilities')).toEqual([]);
+
+    // Queries-only spec still catches undeclared queries and missing required Parameters
+    const badQueryCode = `
+      function DealsBoard({ displays, utilities }: DealsBoardProps) {
+        const load = async () => {
+          await utilities.rq.RunQuery({ QueryName: 'Undeclared Query', CategoryPath: 'Sales' });
+        };
+        return (
+          <div onClick={() => { void load(); }}>
+            <displays.QueryViewer QueryName="Pipeline Summary" CategoryPath="Sales" Utilities={utilities} />
+          </div>
+        );
+      }
+    `;
+    const badQueryLint = await ComponentLinter.LintComponent(
+      badQueryCode,
+      'DealsBoard',
+      makeTsxSpec(badQueryCode, { dataRequirements: requiredQuerySpec }),
+      true,
+    );
+    expect(badQueryLint.violations.some((v) => v.rule === 'query-name-mismatch')).toBe(true);
+    expect(badQueryLint.violations.some((v) => v.rule === 'missing-parameters-object')).toBe(true);
+  });
+
   it('runquery-call-validation & required-queries-not-called: validates ExecuteQuery date literals (including rollover and TS casts) and recognizes ExecuteQuery/QueryViewer as query usage', async () => {
     const badDateCode = `
       function DealsBoard({ utilities }: DealsBoardProps) {
         const load = async () => {
           await utilities.queries.ExecuteQuery({
             queryName: 'Pipeline Summary',
+            categoryPath: 'Sales',
             parameters: { SinceDate: '2025-02-30' as const },
           });
         };
@@ -491,7 +750,11 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
       },
     });
     const badDateLint = await ComponentLinter.LintComponent(badDateCode, 'DealsBoard', badDateSpec, true);
-    expect(badDateLint.violations.some((v) => v.rule === 'runquery-call-validation')).toBe(true);
+    const rqViolations = badDateLint.violations.filter((v) => v.rule === 'runquery-call-validation');
+    expect(rqViolations.length).toBeGreaterThanOrEqual(1);
+    expect(
+      rqViolations.some((v) => v.message.includes('2025-02-30') || v.message.toLowerCase().includes('invalid date')),
+    ).toBe(true);
     // ExecuteQuery counts as calling the declared query
     expect(badDateLint.violations.some((v) => v.rule === 'required-queries-not-called')).toBe(false);
 
@@ -502,6 +765,7 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
         return (
           <QueryViewer
             QueryName="Pipeline Summary"
+            CategoryPath="Sales"
             Parameters={{ SinceDate: '2024-02-29' }}
             Utilities={utilities}
           />
@@ -518,6 +782,67 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
     const viewerLint = await ComponentLinter.LintComponent(viewerCode, 'DealsBoard', viewerSpec, true);
     expect(viewerLint.violations.some((v) => v.rule === 'required-queries-not-called')).toBe(false);
     expect(viewerLint.violations.some((v) => v.rule === 'runquery-call-validation')).toBe(false);
+  });
+
+  it('useeffect-unstable-dependencies & component-prop-rule: flags primitives/displays in effect deps and validates <components.ChildDep /> JSXMemberExpression props', async () => {
+    const childDep: ComponentSpec = {
+      name: 'ChildSummary',
+      title: 'Child Summary',
+      description: 'Child component',
+      type: 'card',
+      language: 'jsx',
+      location: 'embedded',
+      functionalRequirements: 'Shows summary',
+      technicalDesign: 'Renders heading',
+      exampleUsage: '<ChildSummary heading="Deals" />',
+      properties: [{ name: 'heading', type: 'string', required: true, description: 'Card heading' }],
+      code: `
+        function ChildSummary({ heading }) {
+          return <h3>{heading}</h3>;
+        }
+      `,
+    };
+
+    const jsxCode = `
+      function DealsBoard({ primitives, displays, components }) {
+        const [count, setCount] = useState(0);
+        useEffect(() => {
+          setCount((c) => c + 1);
+        }, [primitives, displays]);
+        const { Button } = primitives;
+        return (
+          <div>
+            <Button onClick={() => setCount(0)}>{count}</Button>
+            <components.ChildSummary
+              heading="Pipeline"
+              primitives={primitives}
+              displays={displays}
+              unknownExtraProp="oops"
+            />
+          </div>
+        );
+      }
+    `;
+    const jsxSpec = makeTsxSpec(jsxCode, {
+      language: 'jsx',
+      erasableSyntaxOnly: undefined,
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+      dependencies: [childDep],
+    });
+    const lint = await ComponentLinter.LintComponent(jsxCode, 'DealsBoard', jsxSpec, true);
+    const unstableDeps = lint.violations.filter((v) => v.rule === 'useeffect-unstable-dependencies');
+    expect(unstableDeps.some((v) => v.message.includes('primitives'))).toBe(true);
+    expect(unstableDeps.some((v) => v.message.includes('displays'))).toBe(true);
+
+    // component-prop-rule flags unknownExtraProp on <components.ChildSummary />, and allows primitives/displays
+    const propViolations = lint.violations.filter((v) => v.rule === 'component-props');
+    expect(propViolations.some((v) => v.message.includes('unknownExtraProp'))).toBe(true);
+    expect(propViolations.some((v) => v.message.includes('primitives') || v.message.includes('displays'))).toBe(false);
+    // component-props-validation also accepts primitives/displays as standard root destructured props
+    const rootPropViolations = lint.violations.filter((v) => v.rule === 'component-props-validation');
+    expect(rootPropViolations.some((v) => v.message.includes('primitives') || v.message.includes('displays'))).toBe(
+      false,
+    );
   });
 
   it('TSX AST unwrapping & dead-rule removal: unwraps TS casts in overflow-hidden and noisy-settings-updates, removes prop-state-sync & saved-user-settings-pattern', async () => {
