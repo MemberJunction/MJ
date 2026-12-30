@@ -339,7 +339,10 @@ function createTestProvider(
       RollbackEntityTransaction?: () => Promise<void>;
     };
   Object.defineProperty(providerDouble, 'Entities', { value: [], writable: true });
-  providerDouble.EntityByName = () => undefined;
+  providerDouble.EntityByName = (name: string) =>
+    name.trim().toLowerCase() === 'mj: conversations'
+      ? ({ ID: '00000000-0000-4000-8000-00000000c001', Name: 'MJ: Conversations', FieldLevelSecurityApplies: false } as unknown as ReturnType<IMetadataProvider['EntityByName']>)
+      : undefined;
   providerDouble.RunView = executeRunView as IRunViewProvider['RunView'];
   providerDouble.RunViews = (async (paramsList: RunViewParams[]) => {
     options?.OnRunViews?.(paramsList);
@@ -1160,7 +1163,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           IsActive: true,
         },
       ],
-      'MJ: Conversations': [{ ID: convId, UserID: USER_ID, Name: 'Launch Room', IsArchived: false }],
+      'MJ: Conversations': [{ ID: convId, UserID: USER_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Launch Room', IsArchived: false }],
       'MJ: Resource Permissions': [
         {
           ID: '92000000-0000-4000-8000-000000000001',
@@ -2274,6 +2277,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           {
             ID: convId.toUpperCase(),
             UserID: USER_ID,
+            ApplicationScope: 'Global',
+            ApplicationID: null,
             ParentID: null,
             ProjectID: projId,
             AdditionalData: JSON.stringify({ inheritFolderAccess: true }),
@@ -3135,6 +3140,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             {
               ID: convIdMixed,
               UserID: USER_ID,
+              ApplicationScope: 'Global',
+              ApplicationID: null,
               ParentID: null,
               ProjectID: projId,
               AdditionalData: JSON.stringify({ inheritFolderAccess: true }),
@@ -3617,7 +3624,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           { ID: cOrigId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-1', Direction: 'Inbound', MessageKind: 'Original', SourceChannelKind: 'MJ', SenderName: 'Sam', SenderAddress: 'sam@bluecypress.io', RecipientsJSON: '[]', Subject: 'R6 Collab', BodyPlainText: 'Hi', ReceivedAt: new Date('2026-12-28T10:00:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:00:00Z'), IsDraft: false, OutboxState: 'None' },
           { ID: cDraftId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-draft', Direction: 'Outbound', MessageKind: 'Reply', SourceChannelKind: 'MJ', SenderName: 'Alex', SenderAddress: 'alex@bluecypress.io', RecipientsJSON: JSON.stringify([{ Name: 'Sam', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }]), Subject: 'Re: R6 Collab', BodyPlainText: 'Draft', ReceivedAt: new Date('2026-12-28T10:05:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:05:00Z'), IsDraft: true, OutboxState: 'None' },
         ],
-        'MJ: Conversations': [{ ID: convId, UserID: USER_ID, ParentID: null, ProjectID: null, Name: 'R6 Collab', IsArchived: false }],
+        'MJ: Conversations': [{ ID: convId, UserID: USER_ID, ApplicationScope: 'Global', ApplicationID: null, ParentID: null, ProjectID: null, Name: 'R6 Collab', IsArchived: false }],
         'MJ: Resource Permissions': [
           { ID: 'rp-6-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: convId, Type: 'User', UserID: samId, Status: 'Approved' },
           { ID: 'rp-6-2', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: convId, Type: 'User', UserID: bobId, Status: 'Approved' },
