@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT264 - Record Digests and Record Processes (Security Allowlists Hashing Queue)",
+    "Name": "IT265 - Record Digests and Record Processes (Security Allowlists Hashing Queue)",
     "Description": "Exercises live 7-step Record Digest builds on SQL Server and PostgreSQL, SourceHash unchanged skipping, low-confidence namesake disambiguation holds, fail-closed epoch and role revocation, ArtifactGraphIndexer no-index exclusion, explicit FK edge allowlists, claim entailment validation, and QueueProcessRunDispatcher cost caps and evenly-spread scheduling.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

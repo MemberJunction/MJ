@@ -12,7 +12,7 @@ function flushMicrotasks(): Promise<void> {
 }
 
 function createWorkspaceProvider(
-  routeOperation?: (key: string) => Promise<RemoteOpResult<unknown>>,
+  routeOperation?: (key: string, input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>,
 ): IMetadataProvider {
   return {
     Entities: [],
@@ -20,9 +20,9 @@ function createWorkspaceProvider(
     CurrentUser: { ID: 'u-1', Name: 'Test User', Email: 'test@acme.internal' },
     RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
     RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
-    RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+    RouteOperation: vi.fn(async (key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
       if (routeOperation) {
-        return routeOperation(key);
+        return routeOperation(key, input);
       }
       if (key === 'Inbox.ListThreads') {
         return {
@@ -2637,5 +2637,69 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(syncCalls).toHaveLength(2);
     expect(notifications.some((n) => n.Style === 'success' && n.Message.includes('Outlook Email & Microsoft Teams'))).toBe(true);
     fixture.destroy();
+  });
+
+  it('routes Inbox.GetAttachmentContent thumbnail & media variants through InboxRemoteAdapter in L3A connected workspace', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const remoteCalls: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+    const provider = createWorkspaceProvider(async (key, rawInput) => {
+      const input = rawInput ?? {};
+      remoteCalls.push({ Key: key, Input: input });
+      if (key === 'Inbox.GetAttachmentContent') {
+        if (input['Variant'] === 'thumbnail') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              Name: 'teams-image-1.png',
+              ContentType: 'image/png',
+              Base64Content: tinyPng,
+              SizeBytes: 68,
+            },
+          };
+        }
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            Name: 'sommelier-brief.mp3',
+            ContentType: 'audio/mpeg',
+            Base64Content: btoa('ID3-icf-l3a'),
+            SizeBytes: 11,
+          },
+        };
+      }
+      if (key === 'Inbox.GetEffectiveGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      const comp = fixture.componentInstance;
+      comp.Provider = provider;
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      const thumbRes = await comp.WorkspaceCallbacks.OnGetAttachmentThumbnail!('msg-l3a-1', 'hosted:hc-1');
+      expect(thumbRes.Success).toBe(true);
+      expect(thumbRes.ContentType).toBe('image/png');
+      expect(thumbRes.Base64Content).toBe(tinyPng);
+
+      const audioRes = await comp.WorkspaceCallbacks.OnGetAttachmentContent!('msg-l3a-1', 'att-aud-1');
+      expect(audioRes.Success).toBe(true);
+      expect(audioRes.ContentType).toBe('audio/mpeg');
+      expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && c.Input['Variant'] === 'thumbnail')).toBe(true);
+      expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && (c.Input['Variant'] === undefined || c.Input['Variant'] === 'full'))).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
   });
 });

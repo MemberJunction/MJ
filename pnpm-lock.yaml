@@ -17137,6 +17137,9 @@ importers:
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.7
         version: link:../GraphQLDataProvider
+      '@memberjunction/inbox-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/inbox-core
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.7
         version: link:../InteractiveComponents

@@ -3,12 +3,14 @@
  * (`MobileInboxStore` and `MobileApprovalsStore`), isolated from UI/Expo provider imports.
  */
 
+import { MobileCalendarStore } from '@/calendar/calendar-store';
 import { MobileApprovalsStore } from '@/components/home/approvals-store';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 
 const INBOX_MODULE_KEY_LOWER = 'mjinbox';
 const APPROVALS_MODULE_KEY_LOWER = 'mjapprovals';
+const CALENDAR_MODULE_KEY_LOWER = 'mjcalendar';
 
 /**
  * Refreshes enabled companion stores (`MobileInboxStore` and `MobileApprovalsStore`) in
@@ -28,6 +30,9 @@ export async function RefreshEnabledCompanionStores(
     }
     if (enabledKeys.has(APPROVALS_MODULE_KEY_LOWER)) {
         tasks.push(MobileApprovalsStore.Instance.Refresh());
+    }
+    if (enabledKeys.has(CALENDAR_MODULE_KEY_LOWER) || enabledKeys.has(INBOX_MODULE_KEY_LOWER)) {
+        tasks.push(MobileCalendarStore.Instance.Refresh().catch(() => undefined));
     }
     if (tasks.length > 0) {
         await Promise.all(tasks);

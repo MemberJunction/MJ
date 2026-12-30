@@ -40,6 +40,7 @@ import {
 } from '@/brand/tier1-server-persistence';
 import { MobileApprovalsStore } from '@/components/home/approvals-store';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
+import { MobileCalendarStore } from '@/calendar/calendar-store';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 import { UseTheme } from '@/theme/ThemeContext';
 import { EndAuth0Session } from '@/auth/auth0-session';
@@ -468,6 +469,7 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
     ResetMentionCaches();
     ResetModalityCache();
     MobileInboxStore.Instance.Reset();
+    MobileCalendarStore.Instance.Reset();
     MobileApprovalsStore.Instance.Reset();
     try {
         ConversationsRuntime.Instance.Dispose();

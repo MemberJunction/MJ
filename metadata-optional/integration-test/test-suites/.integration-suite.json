@@ -3388,7 +3388,18 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT264 - Record Digests and Record Processes (Security Allowlists Hashing Queue)",
+            "TestID": "@lookup:MJ: Tests.Name=IT264 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B1E159A2-1A18-43AC-907B-913C1061F62C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT265 - Record Digests and Record Processes (Security Allowlists Hashing Queue)",
             "Sequence": 49,
             "Status": "Active"
           },
