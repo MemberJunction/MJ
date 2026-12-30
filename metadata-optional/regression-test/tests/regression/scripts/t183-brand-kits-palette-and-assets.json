@@ -12,7 +12,7 @@
   "Steps": [
     {
       "Instruction": "A welcome tour modal is currently open over the Video Studio page. I will click 'Not now' to dismiss it so I can navigate to 'Brand Kits'.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Productions",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -33,12 +33,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Productions"
       }
     },
     {
       "Instruction": "The welcome tour modal is dismissed. Now I will click 'Brand Kits' in the top navigation bar.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Productions",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -58,15 +58,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Productions"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "The Brand Kits page header is visible with the '+ New brand kit' button. I will click it as the only action of this step.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -86,12 +86,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "The 'New brand kit' dialog is now open. I will type 'Northstar Labs' into the Name field as instructed.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "type",
         "Text": "Northstar Labs",
@@ -112,12 +112,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "The Name field now shows 'Northstar Labs' and the live preview updated. Now I will click the hex text field for the Primary swatch (#1e3a8a), select all text, and delete it as instructed.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -138,12 +138,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "The Name field now shows 'Northstar Labs' and the live preview updated. Now I will click the hex text field for the Primary swatch (#1e3a8a), select all text, and delete it as instructed.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "keypress",
         "Key": "ControlOrMeta+a"
@@ -155,7 +155,7 @@
     },
     {
       "Instruction": "The Name field now shows 'Northstar Labs' and the live preview updated. Now I will click the hex text field for the Primary swatch (#1e3a8a), select all text, and delete it as instructed.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "keypress",
         "Key": "Backspace"
@@ -167,7 +167,7 @@
     },
     {
       "Instruction": "The Primary hex text field is now cleared and focused (showing only the placeholder '#1e3a8a'). I will type '#0f4c81' into it as instructed.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "type",
         "Text": "#0f4c81",
@@ -188,12 +188,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "The Primary hex field now shows '#0f4c81'. Next, I will click the '+ Add color' button once as instructed.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -214,12 +214,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "Clicking 'Add color' added a new swatch row ('Color 5'). Now I will click 'Save' at the bottom of the dialog as the only action of this step.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -240,12 +240,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "The brand kit is saved (the background grid now shows '2 of 2 Brand kits' with the 'Northstar Labs' card, and the dialog now shows 'Done'). I will click 'Done' to close the dialog.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -266,12 +266,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     },
     {
       "Instruction": "The 'New brand kit' dialog is closed and the 'Northstar Labs' card is visible in the grid with an Active badge. I will click the 'Northstar Labs' card as the only action of this step to open its recor",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -291,15 +291,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
       }
     },
     {
       "Instruction": "Following the judge's feedback, I will click 'Not now' to dismiss the 'Working with a Record' guided tour modal, then scroll down on the record form to reveal the 'Brand kit assets' and 'AI generation",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "UrlBefore": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -320,12 +320,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
       }
     },
     {
       "Instruction": "Following the judge's feedback, I will click 'Not now' to dismiss the 'Working with a Record' guided tour modal, then scroll down on the record form to reveal the 'Brand kit assets' and 'AI generation",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "UrlBefore": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
@@ -340,7 +340,7 @@
     },
     {
       "Instruction": "The guided tour modal is dismissed and the page has scrolled down to 'Logo assets'. I will scroll down further to reveal the rest of the panels including 'Brand kit assets' and 'AI generation policy'.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "UrlBefore": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
@@ -351,12 +351,12 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
       }
     },
     {
       "Instruction": "Following the judge's feedback, I will click 'Details' in the left sidebar of the record form to check if the 'Brand kit assets' and 'AI generation policy' panels are located there.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "UrlBefore": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -377,12 +377,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
       }
     },
     {
       "Instruction": "I am on the Details tab of the 'Northstar Labs' Brand Kits record form. In the left sidebar, there is a 'Show 5 empty sections' button (eye icon). Clicking it should reveal hidden/empty sections like ",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "UrlBefore": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -403,12 +403,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
       }
     },
     {
       "Instruction": "Clicking 'Show 5 empty sections' revealed the 'Brand Kit Assets' section in the left sidebar. On the right pane under Details, the AI generation policy checkboxes ('Allow generated images', 'Allow gen",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "UrlBefore": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
@@ -419,14 +419,14 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "UrlPattern": "http://localhost:4200/app/media-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Description": "final URL of the passing run"
     }
   ]

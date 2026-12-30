@@ -15,13 +15,17 @@ import {
 } from '@memberjunction/core';
 import {
     AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
+    AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
     AIAgentNoteCanonMemberAdapter,
     type MJAIAgentNoteEntity,
 } from '@memberjunction/core-entities';
+import { AIEngine } from '@memberjunction/aiengine';
 
 const { vectorOps } = vi.hoisted(() => ({
     vectorOps: {
         added: [] as string[],
+        addedNotes: [] as string[],
+        addedRecords: [] as Array<Record<string, unknown>>,
         removed: [] as string[],
     },
 }));
@@ -35,8 +39,10 @@ vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: {
         Instance: {
             EnsureLoaded: vi.fn(async () => undefined),
-            AddOrUpdateSingleNoteEmbedding: vi.fn((note: { ID: string }) => {
+            AddOrUpdateSingleNoteEmbedding: vi.fn((note: Record<string, unknown> & { ID: string; Note?: string | null }) => {
                 vectorOps.added.push(note.ID);
+                vectorOps.addedNotes.push(note.Note ?? '');
+                vectorOps.addedRecords.push({ ...note });
             }),
             RemoveSingleNoteEmbedding: vi.fn((id: string) => {
                 vectorOps.removed.push(id);
@@ -61,6 +67,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public IsCanonical = false;
         public CanonApprovedByUserID: string | null = null;
         public CanonApprovedAt: Date | null = null;
+        public OriginProposalID: string | null = null;
         public EmbeddingVector: string | null = '[1,0]';
         public EmbeddingVectorBinary: string | null = null;
         public EmbeddingModelID: string | null = 'local-embed';
@@ -528,5 +535,376 @@ describe('MJAIAgentNoteEntityServer — personal note ownership write/delete gua
         ownNote.UserID = regularUser.ID;
         expect(await ownNote.Save()).toBe(true);
         expect(await ownNote.Delete()).toBe(true);
+    });
+
+    it('Astra R5-H1 / Opus R5-M6: governs OriginProposalID as server-only initial link and immutable once set', async () => {
+        const propA = '77770000-0000-4000-8000-00000000p001';
+        const propB = '77770000-0000-4000-8000-00000000p002';
+
+        // 1. Direct client create with OriginProposalID -> REFUSED
+        const clientCreate = makeNote({ IsSaved: false, User: ownerAdmin });
+        clientCreate.OriginProposalID = propA;
+        expect((await clientCreate.ValidateAsync()).Success).toBe(false);
+        expect(await clientCreate.Save({ SkipAsyncValidation: true })).toBe(false);
+
+        // 2. Transaction variable binding on OriginProposalID -> REFUSED
+        const tvNote = makeNote({ IsSaved: true, User: ownerAdmin });
+        asInternals(tvNote).TransactionGroup = {
+            Variables: [{ EntityObject: tvNote, Type: 'Use', FieldName: 'OriginProposalID' }],
+        };
+        expect((await tvNote.ValidateAsync()).Success).toBe(false);
+
+        // 3. Initial link inside AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION -> ALLOWED
+        const serverLink = makeNote({
+            IsSaved: true,
+            User: ownerAdmin,
+            FieldState: { OriginProposalID: { Dirty: true, OldValue: null } },
+        });
+        serverLink.OriginProposalID = propA;
+        // Outside scope -> REFUSED
+        expect((await serverLink.ValidateAsync()).Success).toBe(false);
+        // Inside record-scoped AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION -> ALLOWED
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Notes'],
+                userId: ownerAdmin.ID,
+                targetRecordId: serverLink.ID,
+            },
+            async () => {
+                expect((await serverLink.ValidateAsync()).Success).toBe(true);
+                expect(await serverLink.Save()).toBe(true);
+            },
+        );
+
+        // 4. Overwriting or clearing an already-linked OriginProposalID -> REFUSED even inside scope!
+        const overwriteNote = makeNote({
+            IsSaved: true,
+            User: ownerAdmin,
+            FieldState: { OriginProposalID: { Dirty: true, OldValue: propA } },
+        });
+        overwriteNote.OriginProposalID = propB;
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Notes'],
+                userId: ownerAdmin.ID,
+                targetRecordId: overwriteNote.ID,
+            },
+            async () => {
+                const v = await overwriteNote.ValidateAsync();
+                expect(v.Success).toBe(false);
+                expect(v.Errors[0].Source).toBe('OriginProposalID');
+                expect(await overwriteNote.Save()).toBe(false);
+            },
+        );
+    });
+
+    it('Astra R6-H1 / Opus R6-M5: blocks direct activation or content tampering on proposal-owned Pending drafts outside proposal scope', async () => {
+        const propId = '22222222-2222-4222-8222-222222222222';
+        const directActivate = makeNote({
+            IsSaved: true,
+            Status: 'Active',
+            IsCanonical: false,
+            User: ownerAdmin,
+            FieldState: {
+                OriginProposalID: { Dirty: false, OldValue: propId },
+                Status: { Dirty: true, OldValue: 'Pending' },
+                IsCanonical: { Dirty: false, OldValue: false },
+            },
+        });
+        directActivate.OriginProposalID = propId;
+        expect((await directActivate.ValidateAsync()).Success).toBe(false);
+        expect(await directActivate.Save({ SkipAsyncValidation: true })).toBe(false);
+        expect(await directActivate.Save({ ReplayOnly: true })).toBe(false);
+
+        // Editing Note text on a proposal-owned Pending draft directly is also refused.
+        const directContentEdit = makeNote({
+            IsSaved: true,
+            Status: 'Pending',
+            IsCanonical: false,
+            User: ownerAdmin,
+            FieldState: {
+                OriginProposalID: { Dirty: false, OldValue: propId },
+                Status: { Dirty: false, OldValue: 'Pending' },
+                Note: { Dirty: true, OldValue: 'Original draft text' },
+            },
+        });
+        directContentEdit.OriginProposalID = propId;
+        directContentEdit.Note = 'Tampered draft text';
+        expect((await directContentEdit.ValidateAsync()).Success).toBe(false);
+
+        // Authorized server settlement inside AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION succeeds.
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Notes'],
+                userId: ownerAdmin.ID,
+                targetRecordId: directActivate.ID,
+            },
+            async () => {
+                expect((await directActivate.ValidateAsync()).Success).toBe(true);
+                expect(await directActivate.Save()).toBe(true);
+            },
+        );
+    });
+
+    it('Astra R6-H2: defers vector index mutations via RunAfterCommit inside an open transaction and discards them on rollback', async () => {
+        const queued: Array<() => Promise<void> | void> = [];
+        const txProvider = {
+            TransactionDepth: 1,
+            CapturePostCommitToken: () => ({ id: 'tx-1' }),
+            RunAfterCommit: (task: () => Promise<void> | void) => {
+                queued.push(task);
+            },
+        };
+
+        const replacement = makeNote({
+            IsSaved: false,
+            Status: 'Active',
+            User: ownerAdmin,
+        });
+        replacement.ID = 'note-replacement-tx';
+        (replacement as unknown as { ProviderToUse: unknown }).ProviderToUse = txProvider;
+        expect(await replacement.Save()).toBe(true);
+
+        // Before commit, the singleton vector store MUST NOT have been mutated!
+        expect(vectorOps.added).toEqual([]);
+        expect(queued).toHaveLength(1);
+
+        // Simulate rollback: queued tasks discarded -> vector store stays completely clean!
+        queued.length = 0;
+        expect(vectorOps.added).toEqual([]);
+
+        // Now simulate a committed transaction: mutating `replacement.Note` AFTER save but BEFORE commit
+        // MUST NOT leak unsaved text into the vector store (Astra R7-M3)!
+        vectorOps.addedNotes.length = 0;
+        replacement.Note = 'Committed ICF procedure v1';
+        expect(await replacement.Save()).toBe(true);
+        replacement.Note = 'Unsaved post-save tamper v2';
+        expect(vectorOps.added).toEqual([]);
+        for (const task of queued.splice(0)) {
+            await task();
+        }
+        expect(vectorOps.added).toEqual(['note-replacement-tx']);
+        expect(vectorOps.addedNotes).toEqual(['Committed ICF procedure v1']);
+
+        // Opus R7-L4: Outside a transaction (`Epoch: null`, `TransactionDepth: 0`), vector sync is awaited directly!
+        const nonTxProvider = {
+            TransactionDepth: 0,
+            CapturePostCommitToken: () => ({ Epoch: null, Frames: [] }),
+            RunAfterCommit: () => {
+                throw new Error('Must NOT defer vector sync when Epoch is null and TransactionDepth is 0');
+            },
+        };
+        const nonTxNote = makeNote({ IsSaved: false, Status: 'Active', User: ownerAdmin });
+        nonTxNote.ID = 'note-non-tx-direct';
+        (nonTxNote as unknown as { ProviderToUse: unknown }).ProviderToUse = nonTxProvider;
+        expect(await nonTxNote.Save()).toBe(true);
+        expect(vectorOps.added).toContain('note-non-tx-direct');
+    });
+
+    it('Astra R7-M2: blocks partial-load bypasses when OriginProposalID or prior Status is omitted', async () => {
+        const propId = '22222222-2222-4222-8222-222222222222';
+        // 1. Saved Pending note loaded WITHOUT OriginProposalID -> material Note edit refused fail-closed!
+        const unloadedOriginEdit = makeNote({
+            IsSaved: true,
+            Status: 'Pending',
+            IsCanonical: false,
+            User: ownerAdmin,
+            FieldState: {
+                OriginProposalID: { Dirty: false, NotLoaded: true, OldValue: undefined },
+                Status: { Dirty: false, OldValue: 'Pending' },
+                Note: { Dirty: true, OldValue: 'Original' },
+            },
+        });
+        unloadedOriginEdit.Note = 'Tampered without loading OriginProposalID';
+        expect((await unloadedOriginEdit.ValidateAsync()).Success).toBe(false);
+
+        // 2. Saved note with OriginProposalID where Status was omitted on load and then assigned directly
+        //    (clearing NotLoaded while leaving OldValue undefined) -> refused fail-closed!
+        const omittedStatusActivate = makeNote({
+            IsSaved: true,
+            Status: 'Active',
+            IsCanonical: false,
+            User: ownerAdmin,
+            FieldState: {
+                OriginProposalID: { Dirty: false, OldValue: propId },
+                Status: { Dirty: true, NotLoaded: false, OldValue: undefined },
+            },
+        });
+        omittedStatusActivate.OriginProposalID = propId;
+        expect((await omittedStatusActivate.ValidateAsync()).Success).toBe(false);
+    });
+
+    it('Astra R9-H5 & H6 / Opus R8-M5: provider-mismatch skips global AIEngine vector sync, same-provider reload failure evicts instead of indexing stripped fallback, and minimal stub preserves EntityInfo + scope fields', async () => {
+        // 1. Astra R9-H5: Secondary provider Save & Delete MUST NOT touch Primary AIEngine.Instance vector store!
+        const origLoaded = (AIEngine.Instance as unknown as Record<string, unknown>).Loaded;
+        const origBase = (AIEngine.Instance as unknown as Record<string, unknown>).Base;
+        Object.assign(AIEngine.Instance, {
+            Loaded: true,
+            Base: { ProviderToUse: { InstanceConnectionString: 'primary-A' } },
+        });
+        try {
+            const queuedMismatch: Array<() => Promise<void>> = [];
+            const mismatchProvider = {
+                Entities: [],
+                InstanceConnectionString: 'secondary-B',
+                TransactionDepth: 1,
+                CapturePostCommitToken: () => ({ Epoch: 2, Frames: [] }),
+                RunAfterCommit: (fn: () => Promise<void>) => { queuedMismatch.push(fn); },
+                GetEntityObject: vi.fn(async () => { throw new Error('should not even reload on mismatch'); }),
+            };
+            vectorOps.addedRecords.length = 0;
+            vectorOps.removed.length = 0;
+            const noteB = makeNote({ IsSaved: false, Status: 'Active', User: ownerAdmin });
+            noteB.ID = 'note-provider-b-isolated';
+            (noteB as unknown as { ProviderToUse: unknown }).ProviderToUse = mismatchProvider;
+            expect(await noteB.Save()).toBe(true);
+            for (const task of queuedMismatch.splice(0)) await task();
+            expect(vectorOps.addedRecords).toHaveLength(0);
+            expect(vectorOps.removed).toHaveLength(0);
+
+            expect(await noteB.Delete()).toBe(true);
+            for (const task of queuedMismatch.splice(0)) await task();
+            expect(vectorOps.removed).toHaveLength(0);
+        } finally {
+            (AIEngine.Instance as unknown as Record<string, unknown>).Loaded = origLoaded;
+            (AIEngine.Instance as unknown as Record<string, unknown>).Base = origBase;
+        }
+
+        // 2. Astra R9-H6: Same-provider deferred reload failure evicts stale vector entry instead of indexing a stripped snapshot!
+        const queuedReloadFail: Array<() => Promise<void>> = [];
+        const reloadFailProvider = {
+            Entities: [],
+            TransactionDepth: 1,
+            CapturePostCommitToken: () => ({ Epoch: 3, Frames: [] }),
+            RunAfterCommit: (fn: () => Promise<void>) => { queuedReloadFail.push(fn); },
+            GetEntityObject: vi.fn(async () => {
+                throw new Error('Simulated transient post-commit reload failure');
+            }),
+        };
+        vectorOps.addedRecords.length = 0;
+        vectorOps.removed.length = 0;
+        const reloadFailNote = makeNote({ IsSaved: false, Status: 'Active', User: ownerAdmin });
+        reloadFailNote.ID = 'note-reload-fail-evicted';
+        (reloadFailNote as unknown as { ProviderToUse: unknown }).ProviderToUse = reloadFailProvider;
+        expect(await reloadFailNote.Save()).toBe(true);
+        for (const task of queuedReloadFail.splice(0)) await task();
+        expect(reloadFailProvider.GetEntityObject).toHaveBeenCalled();
+        expect(vectorOps.addedRecords).toHaveLength(0);
+        expect(vectorOps.removed).toContain('note-reload-fail-evicted');
+
+        // 3. Opus R8-M5 + H6: Minimal non-reloading test stub preserves full EntityInfo, canonical & scope fields.
+        const queuedStub: Array<() => Promise<void>> = [];
+        const nonReloadingStub = {
+            TransactionDepth: 1,
+            CapturePostCommitToken: () => ({ Epoch: 4, Frames: [] }),
+            RunAfterCommit: (fn: () => Promise<void>) => { queuedStub.push(fn); },
+        };
+        vectorOps.addedRecords.length = 0;
+        const scopedNote = makeNote({ IsSaved: false, Status: 'Active', User: ownerAdmin });
+        scopedNote.ID = 'note-tenant-a-scoped';
+        (scopedNote as unknown as Record<string, unknown>).EntityInfo = { Name: 'MJ: AI Agent Notes' };
+        (scopedNote as unknown as Record<string, unknown>).PrimaryScopeEntityID = 'ent-tenant-1';
+        (scopedNote as unknown as Record<string, unknown>).PrimaryScopeRecordID = 'tenant-alpha-id';
+        (scopedNote as unknown as Record<string, unknown>).SecondaryScopes = '{"region":"eu"}';
+        (scopedNote as unknown as { ProviderToUse: unknown }).ProviderToUse = nonReloadingStub;
+        expect(await scopedNote.Save()).toBe(true);
+        for (const task of queuedStub.splice(0)) await task();
+        expect(vectorOps.addedRecords).toHaveLength(1);
+        expect(vectorOps.addedRecords[0]).toMatchObject({
+            ID: 'note-tenant-a-scoped',
+            EntityInfo: { Name: 'MJ: AI Agent Notes' },
+            PrimaryScopeEntityID: 'ent-tenant-1',
+            PrimaryScopeRecordID: 'tenant-alpha-id',
+            SecondaryScopes: '{"region":"eu"}',
+        });
+    });
+
+    it('Astra R14-H7: blocks direct Provisional -> Active activation, material edit, and deletion of proposal-owned Provisional notes outside settlement scope', async () => {
+        const proposalId = 'c1400000-0000-4000-8000-000000008801';
+
+        // 1. Direct Provisional -> Active transition by otherwise authorized owner MUST fail!
+        const activateNote = makeNote({
+            IsSaved: true,
+            Status: 'Active',
+            User: ownerAdmin,
+            FieldState: {
+                Status: { Dirty: true, OldValue: 'Provisional' },
+                OriginProposalID: { Dirty: false, OldValue: proposalId },
+                UserID: { Dirty: false, OldValue: ownerAdmin.ID },
+            },
+        });
+        activateNote.OriginProposalID = proposalId;
+        activateNote.UserID = ownerAdmin.ID;
+        const activateVal = await activateNote.ValidateAsync();
+        expect(activateVal.Success).toBe(false);
+        expect(activateVal.Errors.map((e) => e.Message).join(' ')).toMatch(/proposal-owned|Provisional|settlement/i);
+        expect(await activateNote.Save()).toBe(false);
+        expect(asInternals(activateNote).SaveCalls).toBe(0);
+
+        // 2. Direct material content edit on proposal-owned Provisional note MUST fail!
+        const editNote = makeNote({
+            IsSaved: true,
+            Status: 'Provisional',
+            User: ownerAdmin,
+            FieldState: {
+                Status: { Dirty: false, OldValue: 'Provisional' },
+                OriginProposalID: { Dirty: false, OldValue: proposalId },
+                Note: { Dirty: true, OldValue: 'Original provisional cheese aging rule' },
+                UserID: { Dirty: false, OldValue: ownerAdmin.ID },
+            },
+        });
+        editNote.OriginProposalID = proposalId;
+        editNote.UserID = ownerAdmin.ID;
+        editNote.Note = 'Tampered provisional content';
+        const editVal = await editNote.ValidateAsync();
+        expect(editVal.Success).toBe(false);
+        expect(await editNote.Save()).toBe(false);
+        expect(asInternals(editNote).SaveCalls).toBe(0);
+
+        // 3. Direct Delete() on proposal-owned Provisional note outside settlement scope MUST fail!
+        const delNote = makeNote({
+            IsSaved: true,
+            Status: 'Provisional',
+            User: ownerAdmin,
+            FieldState: {
+                Status: { Dirty: false, OldValue: 'Provisional' },
+                OriginProposalID: { Dirty: false, OldValue: proposalId },
+                UserID: { Dirty: false, OldValue: ownerAdmin.ID },
+            },
+        });
+        delNote.OriginProposalID = proposalId;
+        delNote.UserID = ownerAdmin.ID;
+        expect(await delNote.Delete()).toBe(false);
+    });
+
+    it('Opus R15-M11: blocks direct client reactivation of Archived or Revoked proposal-owned notes back to Active or Provisional outside settlement scope', async () => {
+        const proposalId = 'c1500000-0000-4000-8000-000000008802';
+        for (const fromStatus of ['Archived', 'Revoked'] as const) {
+            for (const toStatus of ['Active', 'Provisional'] as const) {
+                const resurrectNote = makeNote({
+                    IsSaved: true,
+                    Status: toStatus,
+                    User: ownerAdmin,
+                    FieldState: {
+                        Status: { Dirty: true, OldValue: fromStatus },
+                        OriginProposalID: { Dirty: false, OldValue: proposalId },
+                        UserID: { Dirty: false, OldValue: ownerAdmin.ID },
+                    },
+                });
+                resurrectNote.OriginProposalID = proposalId;
+                resurrectNote.UserID = ownerAdmin.ID;
+                const val = await resurrectNote.ValidateAsync();
+                expect(val.Success).toBe(false);
+                expect(val.Errors.map((e) => e.Message).join(' ')).toMatch(/proposal-owned|Archived|Revoked|reactivat|settlement/i);
+                expect(await resurrectNote.Save()).toBe(false);
+                expect(asInternals(resurrectNote).SaveCalls).toBe(0);
+            }
+        }
     });
 });

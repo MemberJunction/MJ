@@ -188,9 +188,16 @@ import { EvalTrialsParetoCalibrationChecks } from '../checks/eval-trials-pareto-
 import { EvalArchitectChecks } from '../checks/eval-architect.checks';
 import { HarborSubstrateDriverChecks } from '../checks/harbor-substrate-driver.checks';
 import { WorkflowArtifactStudioChecks } from '../checks/workflow-artifact-studio.checks';
+import { MediaArtifactSuiteChecks } from '../checks/media-artifact-suite.checks';
+import { EditableErdLiveDiagramsChecks } from '../checks/editable-erd-live-diagrams.checks';
 import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.checks';
 import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
+import { MJCoreWorkflowsDogfoodChecks } from '../checks/mj-core-workflows-dogfood.checks';
+import { InboxManagementSkillChecks } from '../checks/inbox-management-skill.checks';
+import { InboxSemanticMentionChecks } from '../checks/inbox-semantic-mentions.checks.js';
+import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mentions-live.checks.js';
+import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -394,7 +401,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['graph-runtime', GraphRuntimeChecks, 9], // GR1-GR9 MJ Canon traversal, per-caller query visibility, edge & concept approval gates on a real Save, Get Graph Context, JoinEntity and QueryEdgeProvider fixtures, FindPath + Find Graph Path, Propose Canon Domains dry run, and live concept gate lifecycle (IT167)
         ['task-graph-security', TaskGraphSecurityChecks, 10], // TGS1-TGS10 envelope on every row and immutable, one compensation per step, A2A store row boundary, dispatcher taint gate & compensation, the real action runner's taint gate, a person's review clears taint, a server-answered request clears nothing, an early settle clears nothing, only the service makes workflows, REST edits ordinary tasks (IT168)
         ['docs-slides-sheets-library', DocsSlidesSheetsLibraryChecks, 13], // DSL1-DSL13 Collaborative Docs, Slides, Sheets, Yjs working states, delegated OLE permissions, NW-2/NW-5 ACL & synthesis, engine security guards, Comment Mention notifications, collaborator resolve auth, and Office/ODF round-trip + Library transfer (IT170)
-        ['docs-slides-sheets-library-client', DocsSlidesSheetsLibraryClientChecks, 15], // DSLC1-DSLC15 Client-transport GraphQL, Remote Ops, Pre-auth Guest Share, Collaboration Resolver, WS meta/lock rejection, API-key scope, ClientClauseScreen, Collection ACL, Realtime IDOR, B4 default-off guest share refusal, R1/R2 count_only + stored queries, and InvokeAgentInCommentThread + A19 gate (IT171)
+        ['docs-slides-sheets-library-client', DocsSlidesSheetsLibraryClientChecks, 16], // DSLC1-DSLC16 Client-transport GraphQL, Remote Ops, Pre-auth Guest Share, Collaboration Resolver, WS meta/lock rejection, API-key scope, ClientClauseScreen, Collection ACL, Realtime IDOR, B4 default-off guest share refusal, R1/R2 count_only + stored queries, InvokeAgentInCommentThread + A19 gate, and guest media grants (IT171)
         ['docs-semantic-graph', DocsSemanticGraphChecks, 6], // DSG1-DSG6 MJ Docs in the semantic graph: seeded source and graph, artifact indexing, durable record links, artifact-ACL agreement, shared concepts and redaction, evidence retraction (IT185)
         ['runview-features', RunViewFeatureChecks, 12], // RVF1-RVF12 RunView cross-feature edges and RunViewParams.Parameters wire binding (IT32)
         ['work-bus-core', WorkBusCoreChecks, 10], // WBC1-WBC10 Conversation Types, Comments IS-A Conversation, Comment Types, Field Suggestions IS-A Comment, SubtypeSelector AutoEnsureOnSave/Refuse, PostSaveHook superseding, and Workstream wakes (IT164)
@@ -442,9 +449,16 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 3], // WAS1-WAS3 draft tools, preview isolation and publication guards (IT250)
+        ['media-artifact-suite', MediaArtifactSuiteChecks, 5],
+        ['editable-erd-live-diagrams', EditableErdLiveDiagramsChecks, 2], // ELD1-ELD2 Editable ERD & Live Data-Bound Diagrams (IT261)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
         ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
+        ['mj-core-workflows-dogfood', MJCoreWorkflowsDogfoodChecks, 6], // WF1-WF6 MJ Core Workflows Dogfood (C1 Inbox Triage + C2 Agent Learning Canon Cycle, Memory Manager coordination, Smart-ON $0 no-op guards, security, LogValue:false redaction & live Inbox Flow contract) (IT251)
+        ['inbox-management-skill', InboxManagementSkillChecks, 8], // IMS1-IMS8 Governed Unified Inbox Management Skill & all 12 actions end-to-end, cross-user RLS isolation, and fail-closed OAuth AGENT_NOT_BOUND gate (IT252)
+        ['inbox-semantic-mentions', InboxSemanticMentionChecks, 2],
+        ['inbox-semantic-mentions-live', InboxSemanticMentionLiveChecks, 1],
+        ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -596,10 +610,11 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
         'conversation-read-hardening': 13,
+        'cos-inbox-skill-live': 3,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 13,
-        'docs-slides-sheets-library-client': 15,
+        'docs-slides-sheets-library-client': 16,
         'docs-semantic-graph': 6,
         'encrypted-read-client': 4,
         'entity-actions': 8,
@@ -638,6 +653,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'guided-tours': 6,
         'ai-canary-scoring': 4,
         'harbor-substrate-driver': 6,
+        'inbox-semantic-mentions': 2,
+        'inbox-semantic-mentions-live': 1,
+        'inbox-management-skill': 8,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
@@ -660,6 +678,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'metadata-sync': 9,
         'metadata-sync-push': 13,
         'metadata-sync-queries': 11,
+        'mj-core-workflows-dogfood': 6,
         'native-rls-proof-slice': 11,
         'native-tool-calling-live': 4,
         'native-tool-loop': 14,
@@ -863,6 +882,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'widget-guest-isolation': 6,
         'work-bus-core': 10,
         'work-queue-runtime': 24,
+        'media-artifact-suite': 5,
+        'editable-erd-live-diagrams': 2,
         'workflow-artifact-studio': 3,
         'workflow-demo-agents': 5,
     };
@@ -888,7 +909,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(365);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(372);
     });
 });
 
@@ -1044,6 +1065,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'docs-semantic-graph.DSG4',
         'docs-semantic-graph.DSG5',
         'docs-semantic-graph.DSG6',
+        'docs-slides-sheets-library-client.DSLC16',
         'docs-slides-sheets-library.DSL11',
         'docs-slides-sheets-library.DSL12',
         'docs-slides-sheets-library.DSL3',
@@ -1617,8 +1639,12 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'chief-of-staff-live.COSL3',
         'chief-of-staff-live.COSL4',
         'content-pipeline.CP26',
+        'cos-inbox-skill-live.COSIB1',
+        'cos-inbox-skill-live.COSIB2',
+        'cos-inbox-skill-live.COSIB3',
         'document-structure.DS8',
         'fp-live-jobtitle.L1',
+        'inbox-semantic-mentions-live.SML1',
         'native-tool-calling-live.NTC1',
         'native-tool-calling-live.NTC2',
         'native-tool-calling-live.NTC3',

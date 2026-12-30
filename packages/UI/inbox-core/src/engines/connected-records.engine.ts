@@ -32,7 +32,7 @@ export function CollectInboxRecordLinks(thread: InboxThreadModel): InboxEntityLi
 }
 
 /** Prefer a confirmed anchor, then the highest confidence match for the same entity and record. */
-export function SelectInboxConnectedRecords(links: readonly InboxEntityLinkModel[]): InboxEntityLinkModel[] {
+function bestPerTarget(links: readonly InboxEntityLinkModel[]): InboxEntityLinkModel[] {
   const unique = new Map<string, InboxEntityLinkModel>();
   for (const link of links) {
     const key = InboxRecordKey(link);
@@ -49,6 +49,57 @@ export function SelectInboxConnectedRecords(links: readonly InboxEntityLinkModel
     unique.set(key, summary ? { ...best, Preview: summary } : best);
   }
   return [...unique.values()];
+}
+
+export function SelectInboxConnectedRecords(links: readonly InboxEntityLinkModel[]): InboxEntityLinkModel[] {
+  return ExcludeInboxRailDuplicates(
+    bestPerTarget(links.filter(link => link.SourceOrigin !== 'SemanticSpan' || link.State === 'Confirmed')), [],
+  );
+}
+
+interface TargetIdentity {
+  EntityID?: string;
+  EntityName: string;
+  RecordID: string;
+  StorageAccountID?: string | null;
+  StorageObjectID?: string | null;
+  StoragePath?: string | null;
+  TargetKind?: string;
+}
+
+/** A storage result can use an object key where the Inbox uses a Graph Concept pointer. */
+export function InboxTargetAliases(target: TargetIdentity): string[] {
+  const record = NormalizeInboxRecordKey(target.RecordID);
+  const aliases: string[] = [];
+  const account = target.StorageAccountID?.trim().toLowerCase();
+  for (const coordinate of [target.StorageObjectID, target.StoragePath]) {
+    if (account && coordinate?.trim()) aliases.push(JSON.stringify(['storage', account, coordinate.trim().toLowerCase()]));
+  }
+  // External search rows may reuse an object key across accounts.
+  if (target.TargetKind !== 'ExternalStorageFile' || InboxIdsEqual(target.EntityName, 'MJ: Graph Concepts') || !aliases.length) {
+    aliases.push(JSON.stringify(['name', target.EntityName.trim().toLowerCase(), record]));
+    if (target.EntityID) aliases.push(JSON.stringify(['id', target.EntityID.trim().toLowerCase(), record]));
+  }
+  return aliases;
+}
+
+export function ExcludeInboxRailDuplicates<T extends TargetIdentity>(
+  items: readonly T[], occupied: readonly TargetIdentity[],
+): T[] {
+  const seen = new Set(occupied.flatMap(InboxTargetAliases));
+  return items.filter(item => {
+    const aliases = InboxTargetAliases(item);
+    const duplicate = aliases.some(key => seen.has(key));
+    for (const alias of aliases) seen.add(alias);
+    return !duplicate;
+  });
+}
+
+export function SelectInboxRelatedMentions(links: readonly InboxEntityLinkModel[]): InboxEntityLinkModel[] {
+  return ExcludeInboxRailDuplicates(
+    bestPerTarget(links.filter(link => link.SourceOrigin === 'SemanticSpan' && link.State === 'Active')),
+    SelectInboxConnectedRecords(links),
+  );
 }
 
 const EMAIL_EXTRACT_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;

@@ -16,6 +16,10 @@ import type {
   InboxThreadActionKind,
   InboxViewKey,
 } from '../types/inbox-models.js';
+import type {
+  InboxBulkActionExecutionResult,
+  InboxBulkActionKind,
+} from '../engines/multi-select.engine.js';
 
 /** Base cancelable event args class for all Inbox actions. */
 export class CancellableInboxEventArgs {
@@ -60,6 +64,31 @@ export class AfterThreadActionEventArgs {
     public readonly Success: boolean,
     public readonly ErrorMessage?: string | null,
   ) {}
+}
+
+/** Fired BEFORE executing a bulk action across multiple selected threads; set `Cancel = true` to veto. */
+export class BeforeBulkThreadActionEventArgs extends CancellableInboxEventArgs {
+  constructor(
+    public readonly ThreadIDs: ReadonlyArray<string>,
+    public readonly Action: InboxBulkActionKind,
+    public readonly SnoozedUntil?: string | null,
+    public readonly Tag?: string | null,
+  ) {
+    super();
+  }
+}
+
+/** Fired AFTER a bulk thread action completes across one or more threads (not fired when canceled). */
+export class AfterBulkThreadActionEventArgs {
+  constructor(
+    public readonly ThreadIDs: ReadonlyArray<string>,
+    public readonly Result: InboxBulkActionExecutionResult,
+  ) {}
+}
+
+/** Informational event emitted whenever the thread list multi-selection changes. */
+export class InboxMultiSelectChangedEventArgs {
+  constructor(public readonly SelectedThreadIDs: ReadonlyArray<string>) {}
 }
 
 /** Fired BEFORE queuing a brand-new outbound Compose message. */
@@ -204,9 +233,13 @@ export class OpenConnectedAccountsRequestedEventArgs {
 
 /** Informational event emitted when navigation state changes (so L4A syncs `?view=&channel=&thread=`). */
 export class InboxViewStateChangedEventArgs {
+  public readonly HasAttachmentsOnly?: boolean;
   constructor(
     public readonly View: InboxViewKey,
     public readonly ChannelID: string | null,
     public readonly SelectedThreadID: string | null,
-  ) {}
+    hasAttachmentsOnly = false,
+  ) {
+    this.HasAttachmentsOnly = hasAttachmentsOnly;
+  }
 }

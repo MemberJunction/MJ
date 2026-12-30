@@ -123,10 +123,11 @@ vi.mock('@memberjunction/ai', () => {
     GeneratedImage: MockGeneratedImage,
     BaseRealtimeModel: MockBaseRealtimeModel,
     BaseEmbeddings: class {},
-    // GeminiDecision and GeminiSpeechToText (re-exported from ../index) extend these; this suite never calls them.
+    // GeminiDecision, GeminiSpeechToText, and GeminiAudioGenerator (re-exported from ../index) extend these; this suite never calls them.
     BaseDecision: class {},
     BaseHostedSystemOneDecision: class {},
     BaseSpeechToText: class {},
+    BaseTextToSpeech: class {},
     NormalizeFinishReason: actualChatTypes.NormalizeFinishReason,
   };
 });

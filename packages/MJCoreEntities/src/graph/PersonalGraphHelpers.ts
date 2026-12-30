@@ -38,10 +38,10 @@ export const PERSONAL_GRAPH_TYPE_NAME = 'Personal';
 export const PERSONAL_GRAPH_NAME_PREFIX = 'Personal Graph';
 
 /**
- * Inherently user-private entities whose records may NEVER be targeted by edges in shared/org
- * graphs or another user's Personal Graph (one-way outbound-only boundary).
+ * Built-in inherently user-private entities whose records may NEVER be targeted by edges in
+ * shared/org graphs or another user's Personal Graph (one-way outbound-only boundary).
  */
-export const PERSONAL_PRIVATE_ENTITY_NAMES: ReadonlySet<string> = new Set([
+export const BUILTIN_PERSONAL_PRIVATE_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'mj: inbox threads',
     'mj: inbox messages',
     'mj: inbox entity links',
@@ -49,6 +49,99 @@ export const PERSONAL_PRIVATE_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'mj: inbox rules',
     'mj: user settings',
 ]);
+
+const GLOBAL_PERSONAL_PRIVATE_ENTITIES_KEY = '__MJ_PERSONAL_PRIVATE_ENTITY_NAMES__';
+const GLOBAL_PRIVATE_ENTITY_DISCOVERY_HOOK_KEY = '__MJ_PERSONAL_PRIVATE_ENTITY_DISCOVERY_HOOK__';
+
+/** Module-local fallback when `GetGlobalObjectStore()` is unavailable (prevents discarded registrations). */
+const FALLBACK_PERSONAL_PRIVATE_ENTITIES = new Set<string>(BUILTIN_PERSONAL_PRIVATE_ENTITY_NAMES);
+let fallbackDiscoveryHook: (() => void) | null = null;
+
+function getMutablePersonalPrivateEntitySet(): Set<string> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_PERSONAL_PRIVATE_ENTITIES_KEY];
+        if (existing instanceof Set) {
+            return existing as Set<string>;
+        }
+        const created = new Set<string>(BUILTIN_PERSONAL_PRIVATE_ENTITY_NAMES);
+        store[GLOBAL_PERSONAL_PRIVATE_ENTITIES_KEY] = created;
+        return created;
+    }
+    return FALLBACK_PERSONAL_PRIVATE_ENTITIES;
+}
+
+/**
+ * Registers a synchronous discovery callback invoked before reading the private-entity set so
+ * `@RegisterClass(BaseGraphContributor, ...)` contributors register their `PrivateEntityNames`
+ * before the first boundary check without introducing circular module imports.
+ */
+export function RegisterPersonalPrivateEntityDiscoveryHook(hook: (() => void) | null): void {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        if (hook) {
+            store[GLOBAL_PRIVATE_ENTITY_DISCOVERY_HOOK_KEY] = hook;
+        } else {
+            delete store[GLOBAL_PRIVATE_ENTITY_DISCOVERY_HOOK_KEY];
+        }
+        return;
+    }
+    fallbackDiscoveryHook = hook;
+}
+
+function runPersonalPrivateEntityDiscoveryHook(): void {
+    const store = GetGlobalObjectStore();
+    const hook = store ? store[GLOBAL_PRIVATE_ENTITY_DISCOVERY_HOOK_KEY] : fallbackDiscoveryHook;
+    if (typeof hook === 'function') {
+        (hook as () => void)();
+    }
+}
+
+/**
+ * Live set of inherently user-private entity names (lowercased) protected by the one-way
+ * outbound-only Personal Graph boundary. Extensible via {@link RegisterPersonalPrivateEntity}.
+ */
+export const PERSONAL_PRIVATE_ENTITY_NAMES: ReadonlySet<string> = getMutablePersonalPrivateEntitySet();
+
+/**
+ * Registers an entity name as inherently user-private so MJ's generalized Graph Engine enforces
+ * the one-way outbound-only boundary (never targeted by shared/org graphs or another user's
+ * user-scoped graph). Case-insensitive and idempotent.
+ */
+export function RegisterPersonalPrivateEntity(entityName: string): void {
+    const normalized = entityName?.trim().toLowerCase();
+    if (!normalized) {
+        return;
+    }
+    getMutablePersonalPrivateEntitySet().add(normalized);
+}
+
+/**
+ * Registers multiple entity names as inherently user-private in one call.
+ */
+export function RegisterPersonalPrivateEntities(entityNames: readonly string[]): void {
+    for (const name of entityNames) {
+        RegisterPersonalPrivateEntity(name);
+    }
+}
+
+/**
+ * Removes a dynamically registered private entity name. Built-in core private entities
+ * ({@link BUILTIN_PERSONAL_PRIVATE_ENTITY_NAMES}) cannot be unregistered.
+ */
+export function UnregisterPersonalPrivateEntity(entityName: string): boolean {
+    const normalized = entityName?.trim().toLowerCase();
+    if (!normalized || BUILTIN_PERSONAL_PRIVATE_ENTITY_NAMES.has(normalized)) {
+        return false;
+    }
+    return getMutablePersonalPrivateEntitySet().delete(normalized);
+}
+
+/** Returns a live read-only snapshot of all registered user-private entity names (lowercased). */
+export function GetPersonalPrivateEntityNames(): ReadonlySet<string> {
+    runPersonalPrivateEntityDiscoveryHook();
+    return getMutablePersonalPrivateEntitySet();
+}
 
 /** Access level requested against a Personal Graph. */
 export type PersonalGraphAccessMode = 'read' | 'write';
@@ -213,12 +306,13 @@ export function IsPersonalGraphOwner(
     return UUIDsEqual(user.ID, ownerId);
 }
 
-/** Returns `true` when `entityName` is an inherently user-private entity (Inbox / User Settings). */
+/** Returns `true` when `entityName` is a built-in or dynamically registered inherently user-private entity. */
 export function IsPrivatePersonalEntityName(entityName: string | null | undefined): boolean {
     if (!entityName) {
         return false;
     }
-    return PERSONAL_PRIVATE_ENTITY_NAMES.has(entityName.trim().toLowerCase());
+    runPersonalPrivateEntityDiscoveryHook();
+    return getMutablePersonalPrivateEntitySet().has(entityName.trim().toLowerCase());
 }
 
 /**
@@ -426,4 +520,20 @@ export function IsCrossPersonalGraphBoundaryEdge(
         return true;
     }
     return false;
+}
+
+/** Legacy semantic dismissals carry only SourceOrigin. All other Inbox feedback defaults to one thread. */
+export function IsInboxGlobalDismissal(attributes: string | null): boolean {
+    if (!attributes) return false;
+    try {
+        const scope: { SourceOrigin?: string; DismissalScope?: string } | null = JSON.parse(attributes);
+        return scope?.SourceOrigin === 'SemanticSpan' || scope?.DismissalScope === 'InboxGlobal';
+    } catch {
+        return false;
+    }
+}
+
+/** Caller restricts to rejected Inbox-thread edges in this reader's own graph. */
+export function InboxRejectionApplies(edge: { SourceRecordID: string; Attributes: string | null }, sourceThreadId: string): boolean {
+    return UUIDsEqual(edge.SourceRecordID, sourceThreadId) || IsInboxGlobalDismissal(edge.Attributes);
 }

@@ -15,11 +15,17 @@ Framework-agnostic **L0 headless engines & models** (`@memberjunction/inbox-core
 ## Extensible Triage & Workflow Surfaces
 
 - **Triage Provenance Popover (`MJInboxThreadDetailController`):** Clicking the `AI Triage` / `Rule` or Priority chip opens a calm popover displaying `Reasoning`, `Confidence %`, `Matched Rules`, `Smart Override` badge, inline & detailed `Follow-Up` deadlines, clickable `Recommended Actions` (with inline 2-step `Confirm` LEFT / `Cancel` RIGHT confirmation for confirmation-required actions), and `Tune in Settings`.
+- **Meeting Invite Scheduling Card (`BuildMeetingInviteCard` + `meeting-invite.engine.ts`):** Renders provider-agnostic Outlook-caliber scheduling cards above message bodies (and compact scheduling previews in `MJInboxThreadListController`) with local timezone/duration formatting, strictly `https:`-validated 1-click Join buttons (`Teams`, `Zoom`, `Google Meet`, `Webex`), optimistic `Accept` / `Tentative` / `Decline` segmented RSVP controls (`OnRespondToMeetingInvite`) with error rollback, and collapsible attendee RSVP lists — 100% semantic `--mj-*` tokens.
 - **Settings Drawer → `AI & Categories` (`MJInboxRulesController`):**
   - **Personal AI Triage Steering** persisted into unified `InboxUserSettings` (`Inbox/UserSettings`).
   - **Test & Dry-Run Triage Plan:** `Preview on Last 20 Threads` calls `OnSimulateTriagePlan` (read-only) and renders a `Before → After` diff table, `Skips AI ($0)` indicators, and `Undo Last Plan Change` (`OnRollbackTriagePlan`).
   - **Source Tag & Correlation Sync:** Two clean global toggles (`Sync MJ tags back to source` and `Write MJ correlation ID to source metadata`) updating all active supported accounts and saving user defaults.
   - **Connected Provider Capabilities:** Lists active connected accounts formatted cleanly as `Provider — address` (e.g. `Outlook — claire@cheese-federation.org`) with their declared action badges (`Move to Folder`, `Flag for Follow-Up`, `Sync Categories`, `Emoji Reactions`).
+- **Composer, Reading & Document Preview Surfaces:**
+  - **Live Inline Markdown Shortcuts (`TryApplyInlineMarkdownShortcut`) & Outbound Normalization (`NormalizeOutboundInboxHtml`):** Converts `` `code` ``, ```` ```code``` ````, `**bold**`, and `*italic*` as you type and normalizes remaining literal backticks on send.
+  - **Outlook-Style Linger Before Marking Read (`AutoMarkReadDelaySeconds`):** Cancellable dwell timer (default `2s`; presets `Instant`, `1s`, `2s`, `3s`, `5s`, `10s`) persisted in `InboxUserSettings.Reading`.
+  - **Teams-Style Document Thumbnail Cards & Slide-In Side-by-Side Preview Pane:** Rich `.mj-inbox-att-doc-card` attachment cards with lazy `OnGetAttachmentThumbnail` thumbnails and a resizable side-by-side preview pane (`Presentation: 'pane'`, persisted `PreviewPaneWidthPx`).
+  - **Per-Account Sync Lookback Window & Backfill:** Configurable `7d` / `30d` / `90d` / `1 year` presets bounded by `MaxSyncLookbackDays` plus `Load older history` (`OnLoadOlderHistory`).
 
 ## Unified `InboxUserSettings` Usage
 

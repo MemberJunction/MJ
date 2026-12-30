@@ -4,11 +4,17 @@
  */
 
 import type {
+  InboxBumpOnOwnReplyMode,
+  InboxChannelTypeModel,
   InboxDensity,
   InboxMessageModel,
   InboxThreadModel,
   InboxViewKey,
 } from '../types/inbox-models.js';
+import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+} from './channel-capabilities.engine.js';
 
 /**
  * Return `true` when `message` represents a real received or sent message — excluding
@@ -48,6 +54,38 @@ export function GetLatestRealInboxMessage(
   return null;
 }
 
+/**
+ * Resolve the visible non-inline attachment count for a thread.
+ * Prefers the authoritative server-computed `AttachmentCount` when present, and falls back to
+ * counting non-inline attachments across committed messages when hydrated or constructed locally.
+ */
+export function ResolveThreadAttachmentCount(
+  thread: Pick<InboxThreadModel, 'AttachmentCount' | 'Messages'> | null | undefined,
+): number {
+  if (!thread) return 0;
+  if (typeof thread.AttachmentCount === 'number' && Number.isFinite(thread.AttachmentCount)) {
+    return Math.max(0, Math.floor(thread.AttachmentCount));
+  }
+  if (!Array.isArray(thread.Messages) || thread.Messages.length === 0) {
+    return 0;
+  }
+  let count = 0;
+  for (const msg of thread.Messages) {
+    if (!msg || msg.IsDraft || msg.MessageKind === 'Draft' || msg.OutboxState === 'Cancelled') {
+      continue;
+    }
+    if (msg.OutboxState === 'Failed' || msg.OutboxState === 'Pending Approval') {
+      continue;
+    }
+    for (const att of msg.Attachments ?? []) {
+      if (att && att.IsInline !== true) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
 /** Default messages/hour threshold above which unmentioned busy chats collapse. */
 export const DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD = 5; // aligns with governance policy BusyChatCollapseThreshold default
 
@@ -68,6 +106,7 @@ export interface InboxStreamFilterState {
   ChannelTypeID: string | null;
   AccountID: string | null;
   UnreadOnly: boolean;
+  HasAttachmentsOnly?: boolean;
   Density: InboxDensity;
   SelectedThreadID: string | null;
   BusyChatCollapseThreshold: number;
@@ -81,6 +120,7 @@ export interface InboxViewCounts {
   Snoozed: number;
   Archive: number;
   Sent: number;
+  Attachments: number;
 }
 
 /** Human-readable display labels for every Inbox view. */
@@ -91,6 +131,7 @@ export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
   snoozed: 'Snoozed',
   archive: 'Archive',
   sent: 'Sent',
+  attachments: 'Attachments',
 };
 
 /** Ordered list of views displayed in the left navigation rail. */
@@ -101,6 +142,7 @@ export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
   'snoozed',
   'archive',
   'sent',
+  'attachments',
 ];
 
 /** Create a default initial stream filter state. */
@@ -114,6 +156,7 @@ export function CreateInitialStreamState(
     ChannelTypeID: overrides?.ChannelTypeID ?? null,
     AccountID: overrides?.AccountID ?? null,
     UnreadOnly: overrides?.UnreadOnly ?? false,
+    HasAttachmentsOnly: overrides?.HasAttachmentsOnly ?? false,
     Density: overrides?.Density ?? 'comfortable',
     SelectedThreadID: overrides?.SelectedThreadID ?? null,
     BusyChatCollapseThreshold:
@@ -168,15 +211,62 @@ export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey):
       return thread.Status === 'Archived';
     case 'sent':
       return thread.HasSentMessage && thread.Status !== 'Trash';
+    case 'attachments':
+      return ResolveThreadAttachmentCount(thread) > 0 && thread.Status !== 'Trash';
     default:
       return false;
   }
+}
+
+/**
+ * Resolve the effective sort timestamp (epoch ms) for a thread honoring `BumpOnOwnReply`
+ * strictly via provider `ConversationModel` metadata (zero hardcoded vendor checks).
+ */
+export function ResolveThreadSortTimestampMs(
+  thread: InboxThreadModel,
+  bumpOnOwnReply: InboxBumpOnOwnReplyMode = 'chat-only',
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+): number {
+  const lastActivityMs = Date.parse(thread.LastActivityAt);
+  const safeActivityMs = Number.isFinite(lastActivityMs) ? lastActivityMs : 0;
+
+  if (bumpOnOwnReply === 'always') {
+    return safeActivityMs;
+  }
+
+  if (bumpOnOwnReply === 'chat-only') {
+    const caps = ResolveThreadCapabilities(thread, channelTypes);
+    if (IsChatConversationModel(caps)) {
+      return safeActivityMs;
+    }
+  }
+
+  // Prefer authoritative server LastInboundAt, else scan hydrated inbound non-draft messages.
+  if (thread.LastInboundAt) {
+    const inboundMs = Date.parse(thread.LastInboundAt);
+    if (Number.isFinite(inboundMs)) {
+      return inboundMs;
+    }
+  }
+  let latestInboundMs = Number.NaN;
+  for (const msg of thread.Messages ?? []) {
+    if (!IsRealInboxMessage(msg) || msg.Direction !== 'Inbound') continue;
+    const ms = Date.parse(msg.SentOrReceivedAt);
+    if (Number.isFinite(ms) && (Number.isNaN(latestInboundMs) || ms > latestInboundMs)) {
+      latestInboundMs = ms;
+    }
+  }
+  return Number.isFinite(latestInboundMs) ? latestInboundMs : safeActivityMs;
 }
 
 /** Filter and sort threads for the current stream state. */
 export function SelectVisibleThreads(
   threads: ReadonlyArray<InboxThreadModel>,
   state: InboxStreamFilterState,
+  options?: {
+    BumpOnOwnReply?: InboxBumpOnOwnReplyMode;
+    ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+  },
 ): InboxThreadModel[] {
   const isCustomServerView = Boolean(state.ActiveUserViewID && state.ActiveUserViewIsCustom);
   const filtered = threads.filter((thread) => {
@@ -192,13 +282,22 @@ export function SelectVisibleThreads(
     if (state.UnreadOnly && thread.IsRead) {
       return false;
     }
+    if (state.HasAttachmentsOnly && ResolveThreadAttachmentCount(thread) <= 0) {
+      return false;
+    }
     return true;
   });
   // Custom MJ: User Views preserve exact server-evaluated SortState order (R1-H10).
   if (isCustomServerView) {
     return filtered;
   }
-  return filtered.sort((a, b) => Date.parse(b.LastActivityAt) - Date.parse(a.LastActivityAt));
+  const bumpMode = options?.BumpOnOwnReply ?? 'chat-only';
+  const channelTypes = options?.ChannelTypes;
+  return filtered.sort(
+    (a, b) =>
+      ResolveThreadSortTimestampMs(b, bumpMode, channelTypes) -
+      ResolveThreadSortTimestampMs(a, bumpMode, channelTypes),
+  );
 }
 
 /** Compute per-view badge counts for the left navigation rail. */
@@ -210,6 +309,7 @@ export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): Inb
     Snoozed: 0,
     Archive: 0,
     Sent: 0,
+    Attachments: 0,
   };
   for (const thread of threads) {
     if (ThreadMatchesView(thread, 'inbox')) counts.Inbox++;
@@ -218,8 +318,35 @@ export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): Inb
     if (ThreadMatchesView(thread, 'snoozed')) counts.Snoozed++;
     if (ThreadMatchesView(thread, 'archive')) counts.Archive++;
     if (ThreadMatchesView(thread, 'sent')) counts.Sent++;
+    if (ThreadMatchesView(thread, 'attachments')) counts.Attachments++;
   }
   return counts;
+}
+
+/**
+ * Incrementally update authoritative per-view badge counts when a single thread transitions
+ * from `prevThread` to `nextThread` (e.g. Archive, Reopen, Snooze, Star, Unstar, Triage, Reply).
+ * Preserves counts of all other views independently of which view slice is currently displayed.
+ */
+export function ApplyThreadMutationToViewCounts(
+  counts: InboxViewCounts,
+  prevThread: InboxThreadModel | null | undefined,
+  nextThread: InboxThreadModel | null | undefined,
+): InboxViewCounts {
+  const delta = (view: InboxViewKey): number => {
+    const before = prevThread ? (ThreadMatchesView(prevThread, view) ? 1 : 0) : 0;
+    const after = nextThread ? (ThreadMatchesView(nextThread, view) ? 1 : 0) : 0;
+    return after - before;
+  };
+  return {
+    Inbox: Math.max(0, counts.Inbox + delta('inbox')),
+    NeedsReply: Math.max(0, counts.NeedsReply + delta('needsReply')),
+    Starred: Math.max(0, counts.Starred + delta('starred')),
+    Snoozed: Math.max(0, counts.Snoozed + delta('snoozed')),
+    Archive: Math.max(0, counts.Archive + delta('archive')),
+    Sent: Math.max(0, counts.Sent + delta('sent')),
+    Attachments: Math.max(0, (counts.Attachments ?? 0) + delta('attachments')),
+  };
 }
 
 /** Resolve next or previous thread ID for `j` / `k` keyboard navigation. */
@@ -357,6 +484,7 @@ export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey 
     case 'snoozed':
     case 'archive':
     case 'sent':
+    case 'attachments':
       return raw;
     default:
       return 'inbox';

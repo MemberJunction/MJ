@@ -2,13 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /** Every transcription request the mocked SDK received. */
 const transcribe = vi.hoisted(() => vi.fn());
+/** Every TTS request the mocked SDK received. */
+const speechCreate = vi.hoisted(() => vi.fn());
 
 /** What `toFile` was handed, so tests can assert on the bytes and the file name. */
 const toFileCalls = vi.hoisted(() => [] as Array<{ bytes: Buffer; name: string }>);
 
 const MockOpenAI = vi.hoisted(() =>
     vi.fn().mockImplementation(function (this: Record<string, unknown>) {
-        this.audio = { transcriptions: { create: transcribe }, speech: { create: vi.fn() } };
+        this.audio = { transcriptions: { create: transcribe }, speech: { create: speechCreate } };
     }),
 );
 
@@ -60,6 +62,8 @@ let errorSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
     transcribe.mockReset();
     transcribe.mockResolvedValue({ text: 'hello world', duration: 12 });
+    speechCreate.mockReset();
+    speechCreate.mockResolvedValue({ arrayBuffer: async () => Buffer.from('FAKE-MP3').buffer });
     toFileCalls.length = 0;
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
@@ -244,5 +248,59 @@ describe('OpenAIAudioGenerator — capability reporting', () => {
     it('keeps the TTS model first, since CreateSpeech defaults to GetModels()[0]', async () => {
         const models = await makeGenerator().GetModels();
         expect(models[0].supportsTextToSpeech).toBe(true);
+    });
+
+    it('forwards voice_settings.speed to OpenAI audio.speech.create when finite and positive (F-10)', async () => {
+        const res = await makeGenerator().CreateSpeech({
+            text: 'Speaking faster now.',
+            voice: 'alloy',
+            model_id: 'tts-1',
+            voice_settings: { speed: 1.25 },
+        });
+        expect(res.success).toBe(true);
+        expect(speechCreate).toHaveBeenCalledWith(
+            expect.objectContaining({
+                model: 'tts-1',
+                voice: 'alloy',
+                input: 'Speaking faster now.',
+                speed: 1.25,
+            }),
+            expect.anything(),
+        );
+        // tts-1 does not support instructions and must not receive a hardcoded cheerful override.
+        const sent = speechCreate.mock.calls[0][0] as Record<string, unknown>;
+        expect(sent['instructions']).toBeUndefined();
+    });
+
+    it('forwards instructions on gpt-4o-mini-tts when explicitly supplied and omits them when unset', async () => {
+        await makeGenerator().CreateSpeech({
+            text: 'Quarterly revenue grew twelve percent.',
+            voice: 'coral',
+            model_id: 'gpt-4o-mini-tts',
+            instructions: 'Warm, authoritative executive briefing',
+        });
+        expect(speechCreate.mock.calls[0][0]).toEqual(
+            expect.objectContaining({
+                model: 'gpt-4o-mini-tts',
+                voice: 'coral',
+                instructions: 'Warm, authoritative executive briefing',
+            }),
+        );
+
+        speechCreate.mockClear();
+        await makeGenerator().CreateSpeech({
+            text: 'Neutral delivery without explicit instructions.',
+            voice: 'sage',
+            model_id: 'gpt-4o-mini-tts',
+        });
+        const sentWithoutInstructions = speechCreate.mock.calls[0][0] as Record<string, unknown>;
+        expect(sentWithoutInstructions['instructions']).toBeUndefined();
+    });
+
+    it('lists the full modern OpenAI TTS voice catalog including coral, sage, and marin', async () => {
+        const voices = await makeGenerator().GetVoices();
+        const ids = voices.map((v) => v.id);
+        expect(ids).toEqual(expect.arrayContaining(['alloy', 'coral', 'sage', 'onyx', 'marin', 'cedar']));
+        expect(voices.length).toBeGreaterThanOrEqual(13);
     });
 });

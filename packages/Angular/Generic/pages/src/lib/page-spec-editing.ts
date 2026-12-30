@@ -140,14 +140,28 @@ export function CollectBlockIDs(blocks: IPageBlock[], into: Set<string> = new Se
 
 /** A unique, validator-compliant block ID derived from the block type (`hero-1`, `hero-2`, …). */
 export function GenerateBlockID(type: string, spec: IPageSpec): string {
-    const used = CollectBlockIDs(spec.Blocks);
+    return allocateBlockID(type, reservedBlockIDs(spec));
+}
+
+function reservedBlockIDs(spec: IPageSpec): Set<string> {
+    const ids = CollectBlockIDs(spec.Blocks);
+    for (const variant of Object.values(spec.VariantOverrides ?? {})) {
+        CollectBlockIDs(variant.ReplaceBlocks ?? [], ids);
+    }
+    // Signed artifact recipe keys are case insensitive across the complete authored spec.
+    return new Set([...ids].map(id => id.toLowerCase()));
+}
+
+function allocateBlockID(type: string, used: Set<string>): string {
     const slug = type.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[^A-Za-z]+/, '').slice(0, 48) || 'block';
     let counter = 1;
-    while (used.has(`${slug}-${counter}`)) {
+    while (used.has(`${slug.toLowerCase()}-${counter}`)) {
         counter++;
     }
-    const id = `${slug}-${counter}`;
-    return BLOCK_ID_PATTERN.test(id) ? id : `block-${counter}`;
+    const candidate = `${slug}-${counter}`;
+    const id = BLOCK_ID_PATTERN.test(candidate) ? candidate : `block-${counter}`;
+    used.add(id.toLowerCase());
+    return id;
 }
 
 /** Finds a block (at any depth) by ID. */
@@ -175,8 +189,28 @@ export function AddBlockToSpec(spec: IPageSpec, registry: BlockRegistry, type: s
     }
     const next = ClonePageSpec(spec);
     const id = GenerateBlockID(canonical, next);
-    next.Blocks.push({ ID: id, Type: canonical, Props: registry.CreateDefaultProps(canonical) });
+    // A newly selected artifact stays private until the author explicitly opts into public disclosure.
+    const props = canonical === 'artifact-embed'
+        ? { ArtifactID: '', VersionID: '', Audience: 'Authenticated', EmbedChrome: 'content-only' }
+        : registry.CreateDefaultProps(canonical);
+    next.Blocks.push({ ID: id, Type: canonical, Props: props });
     return { Spec: next, BlockID: id };
+}
+
+/** Duplicate a top-level block and assign each nested occurrence its own new ID. */
+export function DuplicateBlockInSpec(spec: IPageSpec, blockID: string): { Spec: IPageSpec; BlockID: string } | null {
+    const index = spec.Blocks.findIndex(block => IsSameBlockID(block.ID, blockID));
+    if (index < 0) return null;
+    const next = ClonePageSpec(spec);
+    const used = reservedBlockIDs(spec);
+    const copy = JSON.parse(JSON.stringify(spec.Blocks[index])) as IPageBlock;
+    next.Blocks.splice(index + 1, 0, copy);
+    function renew(block: IPageBlock): void {
+        block.ID = allocateBlockID(block.Type, used);
+        block.Children?.forEach(renew);
+    }
+    renew(copy);
+    return { Spec: next, BlockID: copy.ID };
 }
 
 /** Moves a top-level block up (`delta < 0`) or down (`delta > 0`). Out-of-range moves are no-ops. */

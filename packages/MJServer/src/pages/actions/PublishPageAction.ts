@@ -41,6 +41,9 @@
  *
  * @module @memberjunction/server/pages
  */
+import { SnapshotDigest } from '../../artifactHosting/ArtifactSnapshotSigner.js';
+import { ArtifactSnapshotService } from '../../artifactHosting/ArtifactSnapshotService.js';
+import { PageEmbeds } from '../../artifactHosting/PageEmbeds.js';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { LogError, RunView, type UserInfo } from '@memberjunction/core';
@@ -185,6 +188,8 @@ export class PublishPageAction extends BasePagesAction {
     private async publishUnderLock(params: RunActionParams, provider: PagesDataProvider, data: PagesDataAccess): Promise<ActionResultSimple> {
         const target = await this.resolveTarget(params, data);
         if ('Result' in target) return target.Result;
+        const expected = this.GetStringParam(params, 'ExpectedSpecDigest');
+        if (expected && SnapshotDigest(target.Version.SpecJSON) !== expected) return this.Fail(STALE_PUBLICATION, 'Draft changed before publication.');
         const registry = await data.BuildHydratedBlockRegistry(undefined, { IncludeDeprecated: true });
         const parsed = ParseAndSanitizePageSpec(target.Version.SpecJSON, { Registry: registry });
         if (!parsed.Validation.Valid || !parsed.Spec) return this.SpecValidationFailed(params, parsed.Validation.Errors);
@@ -193,6 +198,9 @@ export class PublishPageAction extends BasePagesAction {
         const pin = await this.ResolveBrandKitPin(target.Page, provider, params.ContextUser);
         if ((branding.BrandKitID || branding.BrandID) && !pin.BrandKitVersionID) {
             return this.Fail(BRANDKIT_PIN_FAILED, `Page '${target.Page.Name}' has a BrandKit/Brand but no immutable BrandKit version could be pinned; publication was aborted.`);
+        }
+        if (PageEmbeds(parsed.Spec).length) {
+            await new ArtifactSnapshotService().CapturePageVersionSnapshots(provider, target.Version, parsed.Spec, params.ContextUser);
         }
         const changes: PublishChanges = { PinnedBrandKitVersionID: pin.BrandKitVersionID, SpecJSON: JSON.stringify(parsed.Spec) };
         const outcome = await this.publishReportingReconciliation(params, provider, data, target, branding, changes);

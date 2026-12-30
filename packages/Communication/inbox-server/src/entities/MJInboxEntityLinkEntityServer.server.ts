@@ -1,3 +1,4 @@
+import { SEMANTIC_SPAN_RESOLVER_ID } from '../registries/semantic-span-types.js';
 import {
   BaseEntity,
   BaseEntityResult,
@@ -15,6 +16,7 @@ import {
   EnforceAgentInboxDirectLoad,
   EnforceAgentInboxDirectWrite,
 } from './inbox-agent-binding-entity-guard.js';
+import { EnforceInboxZeroBypassDirectLoad } from '@memberjunction/core-entities-server';
 
 /**
  * Promotion, snapshot, anchor, and identity fields on `MJ: Inbox Entity Links` that may only
@@ -58,7 +60,9 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
     EntityRelationshipsToLoad?: string[],
   ): Promise<boolean> {
     return EnforceAgentInboxDirectLoad(this, 'MJ: Inbox Entity Links', () =>
-      super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      EnforceInboxZeroBypassDirectLoad(this, 'MJ: Inbox Entity Links', () =>
+        super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      ),
     );
   }
 
@@ -90,6 +94,8 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
 
   public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
     await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Entity Links');
+    if (!IsInboxServerWriteAuthorized('MJ: Inbox Entity Links', this.ContextCurrentUser) &&
+        (this.LinkKind === 'Inline T0' || this.TextQuoteAnchorJSON)) return false;
     return super.Delete(options);
   }
 
@@ -99,13 +105,18 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
       return null;
     }
 
+    if (!this.IsSaved && this.LinkKind === 'Shared Snapshot') {
+      return this.failField(
+        'LinkKind',
+        'Direct creation of Shared Snapshot links is forbidden; invoke Inbox.AttachToRecord so preflight and redaction run.',
+      );
+    }
+    // A caller can supply a resolver ID without its joined name. Protect the entire inline
+    // tier, including deletion and state changes, even when the anchor was omitted.
+    if (this.LinkKind === 'Inline T0' || this.TextQuoteAnchorJSON || UUIDsEqual(this.ResolverID, SEMANTIC_SPAN_RESOLVER_ID)) {
+      return this.failField('TextQuoteAnchorJSON', 'Inline links are managed by Inbox ingestion and feedback.');
+    }
     if (!this.IsSaved) {
-      if (this.LinkKind === 'Shared Snapshot') {
-        return this.failField(
-          'LinkKind',
-          'Direct creation of Shared Snapshot links is forbidden; invoke Inbox.AttachToRecord so preflight and redaction run.',
-        );
-      }
       if (this.RedactedSnapshotText || this.PromotionSinkID || this.SinkRecordID || this.PromotedAt) {
         return this.failField(
           'RedactedSnapshotText',

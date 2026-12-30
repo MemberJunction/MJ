@@ -38,6 +38,7 @@ import { MJEnvironmentEntityExtended, type MJAIAgentRelationshipEntity } from '@
 import { AgentAudienceReaderIDs } from '../../agent-audience';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
+import { GetProviderScopedAIEngine } from '../../learning/CanonProviderCatalogCache';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
@@ -130,14 +131,16 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
     ): Promise<BaseAgentNextStep<SR, SC>> {
         // The row that dispatched a related sub-agent; otherwise the active row for the pair, if any,
         // so the option matches what the prompt advertised for this sub-agent.
-        const chatRelationship = relationship ?? FindChatHandlingRelationship(params.agent, subAgentEntity);
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
+        const chatRelationship = relationship ?? FindChatHandlingRelationship(params.agent, subAgentEntity, catalog);
         const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(params.agent, chatRelationship);
 
         if (subAgentHelper.IsSubAgentConsultActive(ctx, resolvedOption, params)) {
             const round = (ctx.SubAgentConsultRounds.get(subAgentEntity.ID) ?? 0) + 1;
             ctx.SubAgentConsultRounds.set(subAgentEntity.ID, round);
             const maxRounds =
-                SafeResolveEffectiveAgentProperties(params.agent)?.MaxSubAgentConsultRounds ??
+                SafeResolveEffectiveAgentProperties(params.agent, false, effectiveProvider, params.contextUser)?.MaxSubAgentConsultRounds ??
                 params.agent.MaxSubAgentConsultRounds ??
                 GetMaxSubAgentConsultRounds();
 
@@ -243,25 +246,60 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             effectiveOption
         );
 
+        const rolledBackPayload =
+            (validatedStep.step === 'Retry' || validatedStep.step === 'Failed') &&
+            validatedStep.newPayload !== undefined &&
+            validatedStep.newPayload !== mergedPayload
+                ? validatedStep.newPayload
+                : undefined;
+
+        if (stepEntity && (stepEntity.FinalPayloadValidationResult || rolledBackPayload !== undefined)) {
+            const valResult = stepEntity.FinalPayloadValidationResult;
+            const valMessages = stepEntity.FinalPayloadValidationMessages;
+            const serializedRollbackEnd =
+                rolledBackPayload !== undefined ? ctx.Hooks.SerializePayloadAtEnd(rolledBackPayload) : undefined;
+            if (serializedRollbackEnd !== undefined) {
+                stepEntity.PayloadAtEnd = serializedRollbackEnd;
+                stepEntity.PayloadAtEndSourceStepID = null;
+            }
+            ctx.Hooks.QueueStepSave(stepEntity, (s) => {
+                if (valResult) {
+                    s.FinalPayloadValidationResult = valResult;
+                    s.FinalPayloadValidationMessages = valMessages;
+                }
+                if (serializedRollbackEnd !== undefined) {
+                    s.PayloadAtEnd = serializedRollbackEnd;
+                    s.PayloadAtEndSourceStepID = null;
+                }
+            });
+        }
+
         if (validatedStep.step === 'Chat' && ctx.Depth === 0) {
             await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, validatedStep);
         } else if (validatedStep.step === 'Retry') {
+            const resolvedPayload = validatedStep.newPayload ?? mergedPayload;
+            validatedStep.newPayload = resolvedPayload;
             validatedStep.artifactDirective = previousDecision?.artifactDirective;
             validatedStep.payloadArtifactTypeID = previousDecision?.payloadArtifactTypeID;
-            const resultMessage = ctx.Hooks.FormatSubAgentResultAsMarkdown(subAgentRequest.name, subAgentResult);
+            const baseResultMessage = ctx.Hooks.FormatSubAgentResultAsMarkdown(subAgentRequest.name, subAgentResult);
+            const fullResultMessage = validatedStep.retryInstructions
+                ? `${baseResultMessage}\n\n${validatedStep.retryInstructions}`
+                : baseResultMessage;
             this.PushSubAgentConversationMessage(
                 ctx,
                 params,
                 previousDecision,
                 subAgentRequest,
                 subAgentEntity,
-                resultMessage,
+                fullResultMessage,
                 'sub-agent-result',
-                !subAgentResult.success
+                !subAgentResult.success || Boolean(validatedStep.discardHeldCompletionChange)
             );
             if (ctx.AgentRun) {
-                ctx.AgentRun.FinalPayloadObject = mergedPayload;
+                ctx.AgentRun.FinalPayloadObject = resolvedPayload;
             }
+        } else if (validatedStep.step === 'Failed' && ctx.AgentRun && validatedStep.newPayload !== undefined) {
+            ctx.AgentRun.FinalPayloadObject = validatedStep.newPayload;
         }
 
         return validatedStep;

@@ -6,6 +6,7 @@ export const PACKAGE_NAME = '@memberjunction/video-studio' as const;
 export * from './storage.js';
 export * from './narration/narration-timeline.js';
 export * from './narration/captions.js';
+export * from './narration/narration-stem-cache.js';
 export * from './narration/narration-pipeline.js';
 export * from './narration/pronunciation.js';
 export * from './data/data-snapshot.js';
@@ -146,12 +147,14 @@ export {
 } from './agents/video-studio-agent-base.js';
 
 export {
+    ApplySlottedBeatEditsWithoutLlm,
     FormatLintIssue,
     LoadVideoStudioMotionEngineerAgent,
     MAX_LINT_ATTEMPTS,
     MOTION_ENGINEER_LINT_FIX_PROMPT_NAME,
     VideoStudioMotionEngineerAgent,
     type MotionEngineerLintFixOutput,
+    type SlottedBeatEditWithoutLlmResult,
 } from './agents/motion-engineer-agent.js';
 
 export {
@@ -201,6 +204,9 @@ export {
 export * from './generation/generation-policy.js';
 export * from './generation/generation-screen.js';
 export * from './generation/generate-assets.js';
+export * from './image/image-production-engine.js';
+export * from './media/media-restricted-data.js';
+export * from './media/media-tool-runtime-host.js';
 
 export {
     DEFAULT_SETUP_HEALTH_RENDER_TIMEOUT_MS,
@@ -216,3 +222,12 @@ export {
     VideoStudioSetupHealthServerOperation,
     type SetupHealthPromptPreviewRunner,
 } from './operations/setup-health.operation.js';
+
+export {
+    DEFAULT_TTS_PREVIEW_TEXT,
+    LoadMediaStudioTTSOperations,
+    MAX_TTS_PREVIEW_TEXT_CHARS,
+    MediaStudioGetTTSCatalogServerOperation,
+    MediaStudioPreviewTTSVoiceServerOperation,
+    ResetMediaStudioTTSVoiceCache,
+} from './operations/tts-catalog.operation.js';

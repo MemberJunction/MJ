@@ -61,6 +61,8 @@ export interface ArtifactToolExecutionContext {
     resolveArtifactId?: (idOrAlpha: string) => string | undefined;
     /** Resolves a session-scoped alpha short-ID (e.g. `"E"`) or UUID string to its real `MJ: Artifact Versions` UUID. */
     resolveVersionId?: (idOrAlpha: string) => string | undefined;
+    /** Optional cancellation signal propagated from the owning agent run or host request. */
+    cancellationToken?: AbortSignal;
 }
 
 export interface ArtifactToolDefinition {
@@ -76,6 +78,15 @@ export interface ArtifactToolResult {
 }
 
 export abstract class BaseArtifactToolLibrary {
+    /**
+     * When `true`, stops artifact-type inheritance chain traversal at this library so generic
+     * ancestor libraries (such as `JSONToolLibrary` on the `JSON` parent type) are not merged
+     * alongside domain-specific semantic tools. Defaults to `false`.
+     */
+    public get OverridesInheritedToolLibraries(): boolean {
+        return false;
+    }
+
     /**
      * Returns the full tool list for this library — the base `get_full` plus
      * whatever subclass-specific tools the subclass declares. Final: subclasses

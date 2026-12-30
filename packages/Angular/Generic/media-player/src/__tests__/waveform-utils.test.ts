@@ -4,6 +4,7 @@ import {
   DEFAULT_WAVEFORM_BARS,
   DownsamplePeaks,
   NormalizePeaks,
+  ParseWaveformPeaksJson,
 } from '../lib/media-player/waveform-utils';
 
 describe('downsamplePeaks', () => {
@@ -131,5 +132,21 @@ describe('clamp01', () => {
   it('treats non-finite as 0', () => {
     expect(Clamp01(NaN)).toBe(0);
     expect(Clamp01(Infinity)).toBe(0);
+  });
+});
+
+describe('ParseWaveformPeaksJson', () => {
+  it('parses normalized number arrays and { peaks } / { Peaks } / { data } objects', () => {
+    expect(ParseWaveformPeaksJson('[0.2, 0.4, 0.8]')).toEqual([0.25, 0.5, 1]);
+    expect(ParseWaveformPeaksJson({ peaks: [0.1, 0.5, 1.0] })).toEqual([0.1, 0.5, 1]);
+    expect(ParseWaveformPeaksJson({ Peaks: [0.25, 0.5] })).toEqual([0.5, 1]);
+    expect(ParseWaveformPeaksJson({ data: [0.2, 0.4] })).toEqual([0.5, 1]);
+  });
+
+  it('returns null for invalid JSON or empty payloads', () => {
+    expect(ParseWaveformPeaksJson('not-json')).toBeNull();
+    expect(ParseWaveformPeaksJson([])).toBeNull();
+    expect(ParseWaveformPeaksJson({ peaks: [] })).toBeNull();
+    expect(ParseWaveformPeaksJson(null)).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import { ConfiguredPIIPolicy } from './PIIEgressInterceptor.js';
 import { GetPIIAudit } from './PIIPromptMessages.js';
-import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
+import { LogError, LogStatus, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual, RegisterClass } from '@memberjunction/global';
 import { ChatResult, ChatMessageRole, ChatMessage, ErrorAnalyzer } from '@memberjunction/ai';
 import { MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from '@memberjunction/ai-core-plus';
@@ -20,6 +20,7 @@ import {
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, GetPromptRunLogEntityObject, ResolvePromptRunUserID, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from './AIPromptRunner';
+import { IsSecondaryProviderRelativeToEngine } from './SecondaryProviderTemplateHelper';
 
 /**
  * Helper class for tracking parallel execution progress
@@ -614,9 +615,17 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
 
     try {
       const omitRunLog = params.OmitResultAndMessagesInRunLog === true || !!ConfiguredPIIPolicy(params, task.prompt);
+      const effectiveProvider = this.resolveEffectiveProvider(params);
       // Create child prompt run log if parent ID is provided
       if (parentPromptRunId) {
-        childPromptRun = await this.createChildPromptRun(task, startTime, parentPromptRunId, executionOrder, omitRunLog);
+        childPromptRun = await this.createChildPromptRun(
+          task,
+          startTime,
+          parentPromptRunId,
+          executionOrder,
+          omitRunLog,
+          effectiveProvider,
+        );
       }
 
       // Delegate the actual model call to the inherited base executeModel — the SINGLE source of truth
@@ -810,6 +819,14 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
   ): Promise<ExecutionTaskResult> {
     try {
       const user = contextUser || results[0]?.task?.contextUser;
+      // Astra R13-M3: prefer explicit request-scoped provider over runner-level _provider (never let default this._metadata shadow executionScope.provider).
+      const effectiveProvider = executionScope?.provider ?? this._provider ?? undefined;
+      if (IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider)) {
+        LogError(
+          `ParallelExecutionCoordinator: refusing ResultSelector judge prompt '${selectorPromptId}' on secondary database provider to prevent unisolated global model/vendor dispatch; falling back to first arm result.`,
+        );
+        return results[0];
+      }
 
       // Load the judge prompt from AIEngine
       await AIEngine.Instance.Config(false, user);
@@ -849,7 +866,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
         data: judgeData,
         conversationMessages,
         contextUser: user,
-        provider: this.Provider ?? executionScope?.provider,
+        provider: effectiveProvider ?? this.Provider,
         parentPromptRunId,
         RunType: 'ResultSelector',
         ExecutionOrder: results.length,
@@ -1044,6 +1061,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
    */
   private buildPerTaskParams(params: AIPromptParams, task: ExecutionTask): AIPromptParams {
     const perTaskParams: AIPromptParams = Object.assign(Object.create(Object.getPrototypeOf(params)), params);
+    const effectiveProvider = this.resolveEffectiveProvider(params);
+    if (effectiveProvider && !perTaskParams.provider) {
+      perTaskParams.provider = effectiveProvider;
+    }
     // A failover inside the task re-renders the prompt for its own tool-calling path through this copy.
     this.ShareNativeRerender(params, perTaskParams);
 
@@ -1074,10 +1095,12 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     parentPromptRunId: string,
     executionOrder?: number,
     omitResultAndMessagesInRunLog: boolean = false,
+    provider?: IMetadataProvider,
   ): Promise<MJAIPromptRunEntityExtended> {
     try {
       // Written as the system user so the INSERT can read its row back under RLS (MJ#7634).
-      const promptRun = await GetPromptRunLogEntityObject(this.Provider, task.contextUser);
+      // Astra R13-M3: honor explicit per-request provider before falling back to coordinator.Provider.
+      const promptRun = await GetPromptRunLogEntityObject(provider ?? this._provider ?? this.Provider, task.contextUser);
       promptRun.NewRecord();
 
       promptRun.PromptID = task.prompt.ID;

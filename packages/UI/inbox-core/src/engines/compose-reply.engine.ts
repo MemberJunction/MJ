@@ -3,8 +3,22 @@
  * People/Org recipient autocomplete, and AI Draft gating engine.
  */
 
+import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+  type ResolvedInboxChannelCapabilities,
+} from './channel-capabilities.engine.js';
+import { NormalizeOutboundInboxHtml } from './message-format.engine.js';
+import {
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+  FormatAttachmentFileSize,
+  DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES,
+  ValidateClientOutboundAttachment,
+} from './outbound-attachments.engine.js';
 import type {
   InboxAttachmentModel,
+  InboxChannelTypeModel,
   InboxComposeMode,
   InboxComposeSubmission,
   InboxEffectiveGovernanceState,
@@ -140,16 +154,34 @@ export function IsUuidIdentifier(value: string | null | undefined): boolean {
 const EXPLICIT_CHAT_DRIVER_RE = /(?:teams|slack|sms|whatsapp|telegram|imessage|collab)/i;
 const GENERIC_CHAT_LABEL_RE = /(?:teams|slack|sms|\bchat\b|whatsapp|telegram|imessage)/i;
 
-/** Determine whether a thread belongs to a chat/conversation channel (Teams, Slack, SMS, Chat, MJ Collaboration). */
+/** Determine whether a thread belongs to a chat/conversation channel (metadata/capability-driven first). */
 export function IsChatChannelThread(
   thread:
-    | Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> & {
+    | (Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> & {
+        ChannelTypeID?: string | null;
         ChannelDisplayName?: string | null;
-      }
+        Capabilities?: InboxThreadModel['Capabilities'];
+      })
     | null
     | undefined,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+  resolvedCaps?: Pick<ResolvedInboxChannelCapabilities, 'ConversationModel'> | null,
 ): boolean {
   if (!thread) return false;
+  if (resolvedCaps) {
+    return IsChatConversationModel(resolvedCaps);
+  }
+  const matchedChannel =
+    channelTypes && thread.ChannelTypeID
+      ? channelTypes.find(
+          (c) => c.ID.trim().toLowerCase() === thread.ChannelTypeID!.trim().toLowerCase(),
+        )
+      : undefined;
+  // When thread or channel metadata declares capabilities (even shape-only Mail/Conversation),
+  // resolve strictly from metadata so driver-name regex heuristics never contradict capabilities.
+  if (thread.Capabilities || matchedChannel?.Capabilities) {
+    return IsChatConversationModel(ResolveThreadCapabilities(thread, channelTypes));
+  }
   if (thread.ChannelShape === 'Conversation') return true;
   if (
     thread.SourceChannelKind === 'Teams' ||
@@ -261,22 +293,147 @@ export function FilterRecipientCandidates(
   query: string,
   excludeAddresses: ReadonlyArray<string> = [],
 ): InboxRecipientCandidate[] {
+  return RankAndMergeRecipientCandidates(candidates, [], query, excludeAddresses, MAX_RECIPIENT_SUGGESTIONS);
+}
+
+/** Weight bonus added when a candidate is a frequent recent correspondent. */
+const RECENT_CANDIDATE_SOURCE_BONUS = 50; // prioritizes people the user actively emails on this account
+/** Weight multiplier per historical interaction (capped to avoid overshadowing exact prefix matches). */
+const RECENT_FREQUENCY_SCORE_STEP = 5; // smooth boost per prior exchange
+/** Maximum frequency boost points applied to a recent correspondent. */
+const MAX_RECENT_FREQUENCY_BONUS = 60; // prevents very old high-volume lists from outranking exact prefix hits
+/** Recency window in milliseconds (30 days) for recency decay bonus. */
+const RECENCY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30-day recency boost horizon
+/** Maximum recency bonus points for correspondents seen within the last 30 days. */
+const MAX_RECENCY_BONUS = 30; // rewards recently emailed colleagues
+/** Score bonus when candidate name or email starts directly with the user's typed prefix. */
+const EXACT_PREFIX_MATCH_BONUS = 80; // ensures direct prefix matches surface at the top of the listbox
+
+/**
+ * Merge, deduplicate (by normalized lowercase email/handle), filter, and rank local + remote
+ * recipient candidates so recent frequent correspondents and exact prefix matches surface first.
+ */
+export function RankAndMergeRecipientCandidates(
+  localCandidates: ReadonlyArray<InboxRecipientCandidate>,
+  remoteCandidates: ReadonlyArray<InboxRecipientCandidate>,
+  query: string,
+  excludeAddresses: ReadonlyArray<string> = [],
+  maxResults: number = MAX_RECIPIENT_SUGGESTIONS,
+  nowMs: number = Date.now(),
+): InboxRecipientCandidate[] {
+  const excluded = new Set(excludeAddresses.map((a) => a.trim().toLowerCase()).filter(Boolean));
+  const merged = new Map<string, InboxRecipientCandidate>();
+
+  const absorb = (item: InboxRecipientCandidate): void => {
+    const addrKey = item.Address.trim().toLowerCase();
+    if (!addrKey || excluded.has(addrKey)) {
+      return;
+    }
+    const existing = merged.get(addrKey);
+    if (!existing) {
+      merged.set(addrKey, { ...item });
+      return;
+    }
+    const existingNameIsEmail =
+      existing.Name.trim().toLowerCase() === addrKey || existing.Name.trim().length === 0;
+    const nextNameIsBetter =
+      existingNameIsEmail && item.Name.trim().length > 0 && item.Name.trim().toLowerCase() !== addrKey;
+    const resolvedSource =
+      existing.Source === 'Recent' || item.Source === 'Recent'
+        ? 'Recent'
+        : (existing.Source ?? item.Source);
+    const resolvedFreq = Math.max(existing.Frequency ?? 0, item.Frequency ?? 0);
+    const resolvedLast = pickNewerIso(existing.LastInteractionAt, item.LastInteractionAt);
+    merged.set(addrKey, {
+      ...existing,
+      Name: nextNameIsBetter ? item.Name : existing.Name,
+      Organization: existing.Organization || item.Organization || null,
+      EntityName: existing.EntityName || item.EntityName || null,
+      AvatarUrl: existing.AvatarUrl || item.AvatarUrl || null,
+      IsExternal: existing.IsExternal && item.IsExternal,
+      ...(resolvedSource ? { Source: resolvedSource } : {}),
+      ...(resolvedFreq > 0 ? { Frequency: resolvedFreq } : {}),
+      ...(resolvedLast ? { LastInteractionAt: resolvedLast } : {}),
+    });
+  };
+
+  for (const c of remoteCandidates) absorb(c);
+  for (const c of localCandidates) absorb(c);
+
   const needle = query.trim().toLowerCase();
-  const excluded = new Set(excludeAddresses.map((a) => a.trim().toLowerCase()));
-  const filtered = candidates.filter((c) => {
-    if (excluded.has(c.Address.trim().toLowerCase())) {
-      return false;
+  const scored: Array<{ Candidate: InboxRecipientCandidate; Score: number }> = [];
+  for (const c of merged.values()) {
+    const nameLower = c.Name.trim().toLowerCase();
+    const addrLower = c.Address.trim().toLowerCase();
+    const orgLower = (c.Organization ?? '').trim().toLowerCase();
+    if (
+      needle &&
+      !nameLower.includes(needle) &&
+      !addrLower.includes(needle) &&
+      !orgLower.includes(needle)
+    ) {
+      continue;
     }
-    if (!needle) {
-      return true;
+    let score = 0;
+    if (needle) {
+      if (addrLower.startsWith(needle) || nameLower.startsWith(needle)) {
+        score += EXACT_PREFIX_MATCH_BONUS;
+      } else if (nameLower.split(/\s+/).some((part) => part.startsWith(needle))) {
+        score += EXACT_PREFIX_MATCH_BONUS / 2;
+      }
     }
-    return (
-      c.Name.toLowerCase().includes(needle) ||
-      c.Address.toLowerCase().includes(needle) ||
-      (c.Organization ?? '').toLowerCase().includes(needle)
-    );
+    if (c.Source === 'Recent') {
+      score += RECENT_CANDIDATE_SOURCE_BONUS;
+    }
+    if (typeof c.Frequency === 'number' && c.Frequency > 0) {
+      score += Math.min(MAX_RECENT_FREQUENCY_BONUS, c.Frequency * RECENT_FREQUENCY_SCORE_STEP);
+    }
+    if (c.LastInteractionAt) {
+      const ts = Date.parse(c.LastInteractionAt);
+      if (Number.isFinite(ts) && ts <= nowMs) {
+        const ageMs = Math.max(0, nowMs - ts);
+        if (ageMs < RECENCY_WINDOW_MS) {
+          score += Math.round(MAX_RECENCY_BONUS * (1 - ageMs / RECENCY_WINDOW_MS));
+        }
+      }
+    }
+    scored.push({ Candidate: c, Score: score });
+  }
+
+  scored.sort((a, b) => {
+    if (b.Score !== a.Score) return b.Score - a.Score;
+    return a.Candidate.Name.localeCompare(b.Candidate.Name);
   });
-  return filtered.slice(0, MAX_RECIPIENT_SUGGESTIONS);
+
+  return scored.slice(0, Math.max(1, maxResults)).map((s) => s.Candidate);
+}
+
+/** Extract clean 1-2 character avatar initials from a recipient display name or email address. */
+export function ExtractRecipientInitials(name: string | null | undefined, address?: string | null): string {
+  const cleaned = (name ?? '').trim();
+  const base = cleaned && !cleaned.includes('@') ? cleaned : (address ?? cleaned).split('@')[0] ?? '';
+  const parts = base
+    .replace(/[^a-zA-Z0-9\s._-]/g, ' ')
+    .split(/[\s._-]+/)
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+  }
+  if (parts.length === 1 && parts[0]!.length > 0) {
+    return parts[0]!.slice(0, 2).toUpperCase();
+  }
+  return '?';
+}
+
+function pickNewerIso(a?: string | null, b?: string | null): string | null {
+  const aMs = a ? Date.parse(a) : Number.NaN;
+  const bMs = b ? Date.parse(b) : Number.NaN;
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    return bMs > aMs ? b! : a!;
+  }
+  if (Number.isFinite(aMs)) return a!;
+  if (Number.isFinite(bMs)) return b!;
+  return null;
 }
 
 /**
@@ -361,8 +518,10 @@ export function CreateThreadReplyDraft(
   mode: 'reply' | 'replyAll' | 'forward',
   currentUserAddress?: string | null,
   accountAddress?: string | null,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+  resolvedCaps?: Pick<ResolvedInboxChannelCapabilities, 'ConversationModel'> | null,
 ): InboxComposerDraftState {
-  if (IsChatChannelThread(thread)) {
+  if (IsChatChannelThread(thread, channelTypes, resolvedCaps)) {
     const hasAuthoritativeAudience =
       Array.isArray(thread.AudienceRecipients) && thread.AudienceRecipients.length > 0;
     if (hasAuthoritativeAudience) {
@@ -473,6 +632,7 @@ export function CreateThreadReplyDraft(
   if ((mode === 'reply' || mode === 'replyAll') && !hasOnlyUnsentMessages) {
     const unique = new Map<string, InboxParticipantModel>();
     const add = (p: InboxParticipantModel, role: 'To' | 'CC') => {
+      if (p.IsSelf) return;
       const addr = (p.Address ?? '').trim();
       const key = addr.toLowerCase();
       if (!addr || selfAddresses.has(key) || unique.has(key)) return;
@@ -661,12 +821,77 @@ export function FindUnbackedAttachments(draft: InboxComposerDraftState): InboxAt
   return draft.Attachments.filter((att) => !HasBackedAttachmentContent(att, draft));
 }
 
-/** Optional user-preference flags evaluated alongside governance in {@link ValidateComposerDraft}. */
+/** Optional user-preference and provider-capability flags evaluated alongside governance in {@link ValidateComposerDraft}. */
 export interface InboxComposerValidationOptions {
   /** Whether the user enabled external-recipient confirmation in Inbox Settings (default false). */
   RequireExternalConfirmation?: boolean;
   /** When true, the host can perform a live pre-send audience preview to satisfy `ServerRequiresAudienceVerification` (R5-H9). */
   CanRefreshAudiencePreview?: boolean;
+  /** Resolved provider capabilities for the active account/thread (enforces metadata-driven subject & outbound attachment rules). */
+  Capabilities?: Partial<
+    Pick<
+      ResolvedInboxChannelCapabilities,
+      | 'ConversationModel'
+      | 'SupportsSubjectEditing'
+      | 'SupportsOutboundAttachments'
+      | 'MaxAttachmentSizeBytes'
+      | 'MaxAttachmentCount'
+      | 'SupportsNewConversation'
+    >
+  > | null;
+}
+
+function validateStagedAttachmentsAgainstCapabilities(
+  attachments: ReadonlyArray<InboxAttachmentModel>,
+  caps: InboxComposerValidationOptions['Capabilities'],
+): string | null {
+  if (attachments.length === 0) {
+    return null;
+  }
+  const supportsOutbound = caps?.SupportsOutboundAttachments ?? true;
+  if (!supportsOutbound) {
+    return 'The selected account does not support outbound file attachments. Remove attached files or switch to an attachment-capable account.';
+  }
+  const maxCount =
+    typeof caps?.MaxAttachmentCount === 'number' &&
+    Number.isFinite(caps.MaxAttachmentCount) &&
+    caps.MaxAttachmentCount > 0
+      ? Math.floor(caps.MaxAttachmentCount)
+      : DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT;
+  if (attachments.length > maxCount) {
+    return `Too many attachments (${attachments.length}). This account allows up to ${maxCount} attachment${maxCount === 1 ? '' : 's'} per message — remove ${attachments.length - maxCount} file${attachments.length - maxCount === 1 ? '' : 's'} before sending.`;
+  }
+  const maxFileBytes =
+    typeof caps?.MaxAttachmentSizeBytes === 'number' &&
+    Number.isFinite(caps.MaxAttachmentSizeBytes) &&
+    caps.MaxAttachmentSizeBytes > 0
+      ? Math.floor(caps.MaxAttachmentSizeBytes)
+      : DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES;
+  let runningBytes = 0;
+  for (let i = 0; i < attachments.length; i++) {
+    const att = attachments[i]!;
+    const check = ValidateClientOutboundAttachment(
+      {
+        FileName: att.FileName,
+        ContentType: att.ContentType,
+        SizeBytes: att.SizeBytes,
+      },
+      attachments.slice(0, i),
+      {
+        MaxAttachmentSizeBytes: maxFileBytes,
+        MaxAttachmentCount: maxCount,
+        MaxTotalAttachmentBytes: DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES,
+      },
+    );
+    if (check.Valid === false) {
+      return check.ErrorMessage;
+    }
+    runningBytes += att.SizeBytes;
+    if (runningBytes > DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES) {
+      return `Total attachment size exceeds the ${FormatAttachmentFileSize(DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES)} limit.`;
+    }
+  }
+  return null;
 }
 
 /** Evaluate send readiness, external-audience guardrail, and AI drafting eligibility. */
@@ -706,16 +931,28 @@ export function ValidateComposerDraft(
 
   const unbackedAttachment = FindUnbackedAttachments(draft)[0] ?? null;
 
+  const supportsSubject = options?.Capabilities?.SupportsSubjectEditing ?? true;
+  const supportsNewConversation = options?.Capabilities?.SupportsNewConversation ?? true;
+  const attachmentLimitError = validateStagedAttachmentsAgainstCapabilities(
+    draft.Attachments,
+    options?.Capabilities,
+  );
+
   let blockingReason: string | null = null;
   if (!draft.AccountID.trim()) {
     blockingReason = 'Select a connected account before sending.';
+  } else if (draft.Mode === 'compose' && !supportsNewConversation) {
+    blockingReason =
+      'The selected account only supports replying inside existing conversations. Choose another account to start a new message.';
+  } else if (attachmentLimitError) {
+    blockingReason = attachmentLimitError;
   } else if (!isChatReply && allRecipients.length === 0) {
     blockingReason = 'Add at least one recipient before sending.';
   } else if (invalidRecipient) {
     blockingReason = invalidRecipient.Address.trim()
       ? `Invalid recipient address "${invalidRecipient.Address.trim()}".`
       : 'Recipient is missing a valid address.';
-  } else if (draft.Mode === 'compose' && !draft.Subject.trim()) {
+  } else if (draft.Mode === 'compose' && supportsSubject && !draft.Subject.trim()) {
     blockingReason = 'Enter a subject before sending.';
   } else if (!draft.BodyPlainText.trim()) {
     blockingReason = 'Write a message before sending.';
@@ -767,11 +1004,20 @@ function normalizeSubmittedRecipients(
   }));
 }
 
+function normalizeSubmittedBodyHtml(bodyHtml: string | null | undefined): string | undefined {
+  if (!bodyHtml || !bodyHtml.trim()) {
+    return undefined;
+  }
+  const normalized = NormalizeOutboundInboxHtml(bodyHtml);
+  return normalized.trim() ? normalized : undefined;
+}
+
 /** Convert a validated new-message draft into a submission payload. */
 export function BuildComposeSubmission(
   draft: InboxComposerDraftState,
   validation: InboxComposerValidation,
 ): InboxComposeSubmission {
+  const normalizedBodyHtml = normalizeSubmittedBodyHtml(draft.BodyHTML);
   return {
     AccountID: draft.AccountID,
     To: normalizeSubmittedRecipients(draft.To, validation),
@@ -779,7 +1025,7 @@ export function BuildComposeSubmission(
     BCC: normalizeSubmittedRecipients(draft.BCC, validation),
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
-    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
+    ...(normalizedBodyHtml ? { BodyHTML: normalizedBodyHtml } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: Boolean(draft.ExternalAcknowledged),
@@ -800,13 +1046,14 @@ export function BuildReplySubmission(
     draft.IsChatReply && draft.Mode !== 'forward'
       ? []
       : normalizeSubmittedRecipients([...draft.To, ...draft.CC, ...draft.BCC], validation);
+  const normalizedBodyHtml = normalizeSubmittedBodyHtml(draft.BodyHTML);
   return {
     ThreadID: draft.ThreadID ?? '',
     MessageKind: messageKind,
     Recipients: recipients,
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
-    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
+    ...(normalizedBodyHtml ? { BodyHTML: normalizedBodyHtml } : {}),
     ...(draft.Attachments.length > 0 ? { Attachments: [...draft.Attachments] } : {}),
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: Boolean(draft.ExternalAcknowledged),
@@ -832,6 +1079,7 @@ export function BuildSendDraftSubmission(
   const recipients = isChatDraftReply
     ? []
     : normalizeSubmittedRecipients([...draft.To, ...draft.CC, ...draft.BCC], validation);
+  const normalizedBodyHtml = normalizeSubmittedBodyHtml(draft.BodyHTML);
   return {
     MessageID: draft.SourceDraftMessageID ?? '',
     AccountID: draft.AccountID,
@@ -840,7 +1088,7 @@ export function BuildSendDraftSubmission(
     Recipients: recipients,
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
-    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
+    ...(normalizedBodyHtml ? { BodyHTML: normalizedBodyHtml } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: Boolean(draft.ExternalAcknowledged),

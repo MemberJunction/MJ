@@ -3368,7 +3368,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         rows: Record<string, unknown>[],
         entityInfo: EntityInfo,
         user: UserInfo,
-        options?: { preserveRestrictedApiCiphertext?: boolean },
+        options?: { preserveRestrictedApiCiphertext?: boolean; preserveAllCiphertext?: boolean },
     ): Promise<Record<string, unknown>[]> {
         if (!rows || rows.length === 0) return rows;
 
@@ -3395,6 +3395,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // Preserve ciphertext-bearing normalized rows for cache storage BEFORE decrypting any fields.
         const ciphertextRowsForCache = processedRows.map(r => ({ ...r }));
+        if (options?.preserveAllCiphertext) {
+            const rawCiphertextRows = processedRows.map(r => ({ ...r }));
+            GenericDatabaseProvider._preDecryptionRowsByResult.set(rawCiphertextRows, ciphertextRowsForCache);
+            return rawCiphertextRows;
+        }
         const decryptedRows = await this.decryptRowsForConsumer(
             processedRows,
             entityInfo,
@@ -6071,6 +6076,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     const rows = externalResult.Results as unknown as Record<string, unknown>[];
                     const processed = (await this.PostProcessRows(rows, entityInfo, user, {
                         preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                        preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                     })) as unknown as T[];
                     externalResult.Results = this.projectExternalRowsForCaller(processed, entityInfo, externalParams, user);
                 }
@@ -6578,6 +6584,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (retData.length > 0 && params.ResultType !== 'count_only') {
                 retData = await this.PostProcessRows(retData, entityInfo, user, {
                     preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                    preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                 });
             }
 
@@ -9514,6 +9521,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
     }
 
+    /**
+     * The user a saved query runs as, from `contextUser` or the ambient row-level security session.
+     * A run with neither is refused, as `RunView` refuses: every permission and field-level security
+     * check needs a user, and running unchecked would return rows and columns no caller may read.
+     * Server code running on its own behalf passes the system user explicitly.
+     *
+     * @throws Error when no user resolves
+     */
+    private requireQueryExecutionUser(contextUser?: UserInfo): UserInfo {
+        const user = this.resolveQueryExecutionUser(contextUser);
+        if (!user) {
+            throw new Error('User not found in metadata and no contextUser provided to RunQuery()');
+        }
+        return user;
+    }
+
     private enforceRecordChangesRowCeiling(
         rows: readonly Record<string, unknown>[],
         maxRows: number,
@@ -9852,58 +9875,56 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
-        const user = this.resolveQueryExecutionUser(contextUser);
-        if (user) {
-            if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
-                this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
+        const user = this.requireQueryExecutionUser(contextUser);
+        if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+            this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+            if (ClientClauseScreen.ContainsDynamicSQL(rawSql, this.Dialect)) {
+                this.logQueryRunRefusal(query, user, {
+                    deniedEntities: [],
+                    unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
-            if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
-                const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
-                if (ClientClauseScreen.ContainsDynamicSQL(rawSql, this.Dialect)) {
-                    this.logQueryRunRefusal(query, user, {
-                        deniedEntities: [],
-                        unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
-                    });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-                const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
-                if (systemOnlyEntities.length > 0) {
-                    this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-            }
-            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
-                const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
-                if (protectedEntities.length > 0) {
-                    this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-            }
-            if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
-                const actorUser = user.ImpersonationActorUser;
-                const rawSqlForImp = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
-                if (
-                    !actorUser ||
-                    actorUser.ImpersonationContext ||
-                    Boolean(query.ExternalDataSourceID) ||
-                    /\{\{\s*context\b/i.test(rawSqlForImp)
-                ) {
-                    this.logQueryRunRefusal(query, user, {
-                        deniedEntities: [],
-                        unrecognizedRelationRefusal:
-                            "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
-                    });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-            }
-            const result = query.UserCanRun(user);
-            if (!result.canRun) {
-                // This gate, not the rendered-SQL one, is where a role-list denial lands: it
-                // short-circuits before any SQL is rendered.
-                this.logQueryRunRefusal(query, user, result);
+            const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
+            if (systemOnlyEntities.length > 0) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
+        }
+        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
+            if (protectedEntities.length > 0) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
+                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+        }
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            const actorUser = user.ImpersonationActorUser;
+            const rawSqlForImp = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+            if (
+                !actorUser ||
+                actorUser.ImpersonationContext ||
+                Boolean(query.ExternalDataSourceID) ||
+                /\{\{\s*context\b/i.test(rawSqlForImp)
+            ) {
+                this.logQueryRunRefusal(query, user, {
+                    deniedEntities: [],
+                    unrecognizedRelationRefusal:
+                        "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
+                });
+                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+        }
+        const result = query.UserCanRun(user);
+        if (!result.canRun) {
+            // This gate, not the rendered-SQL one, is where a role-list denial lands: it
+            // short-circuits before any SQL is rendered.
+            this.logQueryRunRefusal(query, user, result);
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
         }
 
         if (query.Status !== 'Approved') {
@@ -10003,10 +10024,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         requestedLabel: string = query.ID,
     ): { NeedsColumnFiltering: boolean } {
-        const user = this.resolveQueryExecutionUser(contextUser);
-        if (!user) {
-            return { NeedsColumnFiltering: false };
-        }
+        const user = this.requireQueryExecutionUser(contextUser);
         const result = this.checkRenderedQuery(query, renderedSQL, user);
         if (!result.canRun) {
             throw new Error(this.queryRunRefusalMessage(requestedLabel));

@@ -733,4 +733,109 @@ describe('RunNarrationPipeline and ResolveNarrationModelID', () => {
             }),
         );
     });
+
+    it('stops synthesizing before the second narration line when CancellationToken aborts during line 1 (F-4)', async () => {
+        const spec = makeBaseSpec();
+        const controller = new AbortController();
+        mockRunTextToSpeech.mockImplementationOnce(async (params: { CancellationToken?: AbortSignal }) => {
+            expect(params.CancellationToken).toBe(controller.signal);
+            controller.abort();
+            return {
+                Success: true,
+                PromptRunID: 'pr-cancel-line-1',
+                SpeechResult: {
+                    success: true,
+                    content: '',
+                    data: Buffer.alloc(16_000),
+                } satisfies SpeechResult,
+            };
+        });
+
+        const result = await RunNarrationPipeline(spec, {
+            ContextUser: fakeUser,
+            ModelID: 'model-eleven-v4',
+            BindingText: { 'kpi.revenue': '$10M' },
+            CancellationToken: controller.signal,
+        });
+
+        expect(mockRunTextToSpeech).toHaveBeenCalledTimes(1);
+        expect(result.Issues).toContainEqual(
+            expect.objectContaining({
+                Code: 'Cancelled',
+                Severity: 'Error',
+            }),
+        );
+        expect(result.CaptionsFileID).toBeUndefined();
+    });
+
+    it('forwards spec Audio.Narration ModelID, VendorID, voice_settings, and instructions and fails closed on unknown ModelID', async () => {
+        const elevenModel = mockAiEngineState.Models.find((m) => m['ID'] === 'model-eleven-v4') as {
+            ModelVendors: Array<Record<string, unknown>>;
+        };
+        elevenModel.ModelVendors[0]['VendorID'] = 'vendor-eleven';
+        const spec = makeBaseSpec();
+        spec.Audio.Narration = {
+            ...spec.Audio.Narration!,
+            ModelID: 'model-eleven-v4',
+            VendorID: 'vendor-eleven',
+            Provider: 'ElevenLabs',
+            VoiceID: 'voice-rachel',
+            Speed: 1.08,
+            Stability: 0.55,
+            SimilarityBoost: 0.82,
+            Style: 0.2,
+            UseSpeakerBoost: true,
+            Instructions: 'Warm executive tone',
+        };
+
+        mockRunTextToSpeech.mockResolvedValue({
+            Success: true,
+            PromptRunID: 'pr-tts-settings',
+            SpeechResult: {
+                success: true,
+                content: '',
+                data: Buffer.alloc(16_000),
+            } satisfies SpeechResult,
+        });
+
+        const okResult = await RunNarrationPipeline(spec, {
+            ContextUser: fakeUser,
+            BindingText: { 'kpi.revenue': '$10M' },
+        });
+        expect(okResult.Issues.filter((i) => i.Severity === 'Error')).toEqual([]);
+        expect(mockRunTextToSpeech).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ModelID: 'model-eleven-v4',
+                VendorID: 'vendor-eleven',
+                voice: 'voice-rachel',
+                instructions: 'Warm executive tone',
+                voice_settings: expect.objectContaining({
+                    speed: 1.08,
+                    stability: 0.55,
+                    similarity_boost: 0.82,
+                    style: 0.2,
+                    use_speaker_boost: true,
+                }),
+            }),
+        );
+
+        // Explicit unknown ModelID must fail closed with NarrationModelNotFound instead of silently falling back
+        mockRunTextToSpeech.mockClear();
+        const missingModelSpec = makeBaseSpec();
+        missingModelSpec.Audio.Narration = {
+            ...missingModelSpec.Audio.Narration!,
+            ModelID: '00000000-0000-4000-8000-000000000999',
+        };
+        const missingResult = await RunNarrationPipeline(missingModelSpec, {
+            ContextUser: fakeUser,
+            BindingText: { 'kpi.revenue': '$10M' },
+        });
+        expect(mockRunTextToSpeech).not.toHaveBeenCalled();
+        expect(missingResult.Issues).toContainEqual(
+            expect.objectContaining({
+                Code: 'NarrationModelNotFound',
+                Severity: 'Error',
+            }),
+        );
+    });
 });

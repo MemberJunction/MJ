@@ -1,3 +1,6 @@
+import { LoadInboxDocumentPreview, type InboxDocumentUrlProvider } from './inbox-document-preview';
+import { InboxEngine } from './inbox-engine';
+import { ParseInboxHovercardFields, ParseInboxMention, type GraphMentionPresentation } from './inbox-mention-wire';
 import {
   BaseEntity,
   BaseRemotableOperation,
@@ -8,6 +11,9 @@ import {
   type IMetadataProvider,
 } from '@memberjunction/core';
 import {
+  GraphConfirmRelatedContextOperation,
+  GraphDismissRelatedContextOperation,
+  GraphGetRelatedContextOperation,
   InboxArchiveOrSnoozeOperation,
   InboxAttachToRecordOperation,
   InboxCancelUndoOutboxOperation,
@@ -46,7 +52,7 @@ import {
   type MJInboxThreadEntity,
   type MJUserEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, MJLruCache, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   BuildRecordPreviewData,
   CoercePreviewDraftValue,
@@ -56,7 +62,13 @@ import {
   ResolvePreviewFieldInputType,
   SelectPreviewCandidateFields,
   type RecordPreviewData,
+  type RelatedContextConfirmRequest,
+  type RelatedContextConfirmResult,
+  type RelatedContextDismissRequest,
+  type RelatedContextDismissResult,
+  type RelatedContextPanelItem,
 } from '@memberjunction/record-preview-core';
+import type { InboxRelatedContextLoadResult } from '@memberjunction/inbox-core/dom';
 import {
   BuildEffectiveInternalDomains,
   CreateFailClosedGovernancePolicy,
@@ -79,8 +91,11 @@ import {
   type InboxAudiencePreviewRequest,
   type InboxAudiencePreviewResult,
   type InboxChannelCategory,
+  type InboxChannelCapabilitiesModel,
   type InboxChannelType,
   type InboxChannelTypeModel,
+  type InboxConversationModel,
+  type InboxReplyCapabilityMode,
   type InboxComposeSubmission,
   type InboxConfirmSenderCandidateRequest,
   type InboxConfirmSenderCandidateResult,
@@ -110,6 +125,8 @@ import {
   type InboxRecordPreviewSaveRequest,
   type InboxRecordPreviewSaveResult,
   type InboxLinkFeedbackKind,
+  type InboxMeetingInviteModel,
+  type InboxMeetingRsvpAction,
   type InboxMessageModel,
   type InboxMessageReactionModel,
   type InboxOutboxState,
@@ -119,11 +136,13 @@ import {
   type InboxPromptOptionModel,
   type InboxProviderActionDescriptorModel,
   type InboxReactionCapabilities,
+  NormalizeMeetingInvite,
   NormalizeReactionCapabilities,
   UNSUPPORTED_REACTION_CAPABILITIES,
   type InboxRecipientCandidate,
   type InboxRecordTimelineItem,
   type InboxReplySubmission,
+  type InboxRespondToMeetingInviteResult,
   type InboxRollbackTriagePlanResult,
   type InboxRuleActionType,
   type InboxRuleConditionField,
@@ -139,6 +158,7 @@ import {
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
+  type InboxThreadActionOptions,
   type InboxThreadModel,
   type InboxThreadStatus,
   type InboxToggleReactionResult,
@@ -149,6 +169,7 @@ import {
   type InboxUpdateAccountSyncPolicyResult,
   type InboxViewKey,
   type InboxWorkspaceData,
+  type InboxWorkspaceViewCounts,
 } from '@memberjunction/inbox-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
@@ -206,7 +227,11 @@ export type InboxAccountRow = Omit<
     | 'ChannelType'
   >,
   'LastSyncedAt' | 'SyncPolicyJSON'
-> & { LastSyncedAt?: WireDate; SyncPolicyJSON?: string | null };
+> & {
+  LastSyncedAt?: WireDate;
+  SyncPolicyJSON?: string | null;
+  MaxSyncLookbackDays?: number;
+};
 
 /** JSON-serialized shape of `MJ: Inbox Threads` returned by `Inbox.ListThreads` / `Inbox.GetThread`. */
 export type InboxThreadRow = Omit<
@@ -248,6 +273,7 @@ export interface InboxThreadSummaryRow {
   ThreadID: string;
   SenderName: string;
   SenderAddress: string;
+  LastInboundAt?: string | null;
   LastMessageDirection?: 'Inbound' | 'Outbound';
   LastMessageSenderName?: string;
   LastMessageSenderAddress?: string;
@@ -255,10 +281,13 @@ export interface InboxThreadSummaryRow {
   Participants: Array<{
     Name?: string;
     Address: string;
+    ExternalUserID?: string | null;
+    IsSelf?: boolean;
     Role?: 'To' | 'CC' | 'BCC';
     IsExternal?: boolean;
   }>;
   HasSentMessage: boolean;
+  AttachmentCount?: number;
   MessagesPerHour: number;
   MentionsCurrentUser: boolean;
   Tags: string[];
@@ -269,6 +298,9 @@ export interface InboxThreadSummaryRow {
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   ReactionCapabilities?: InboxReactionCapabilities;
+  Capabilities?: Partial<InboxChannelCapabilitiesModel>;
+  ChannelIconUrl?: string | null;
+  MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
 /** JSON-serialized shape of `MJ: Inbox Messages` returned by `Inbox.GetThread`. */
@@ -320,7 +352,7 @@ export type InboxEntityLinkRow = Pick<
 >;
 
 /** Re-anchored link metadata returned in `InboxGetThreadOutput.ReanchoredLinksJSON`. */
-export interface ReanchoredInboxLinkRow {
+export interface ReanchoredInboxLinkRow extends GraphMentionPresentation {
   LinkID: string;
   MessageID: string | null;
   TargetEntityID: string;
@@ -398,9 +430,25 @@ interface ServerSlotContributionItem {
 
 interface ParsedCapabilities {
   Shape?: string;
+  ConversationModel?: InboxConversationModel;
+  SupportedReplyModes?: InboxReplyCapabilityMode[];
+  SupportsRecipientEditing?: boolean;
+  SupportsSubjectEditing?: boolean;
+  ReactionPalette?: string[];
+  SupportsQuoteReply?: boolean;
+  SupportsCalendar?: boolean;
   SupportsRichHtml?: boolean;
+  SupportsRichFormatting?: boolean;
+  SupportsArchive?: boolean;
+  SupportsSnooze?: boolean;
+  SupportsStar?: boolean;
+  SupportsTags?: boolean;
   SupportsThreads?: boolean;
   SupportsAttachments?: boolean;
+  SupportsOutboundAttachments?: boolean;
+  MaxAttachmentSizeBytes?: number;
+  MaxAttachmentCount?: number;
+  SupportsNewConversation?: boolean;
   ReadStateMode?: string;
   CachePolicy?: string;
   ExternalAudienceAware?: boolean;
@@ -413,6 +461,7 @@ interface ParsedCapabilities {
 }
 
 interface ParsedTextQuoteAnchor {
+  SemanticSpan?: object;
   Exact?: string;
   StartOffset?: number;
   EndOffset?: number;
@@ -934,7 +983,7 @@ function buildRowKeyString(
 
 /** Lightweight client proxy for `Inbox.GetAttachmentContent` server operation. */
 class InboxGetAttachmentContentClientOperation extends BaseRemotableOperation<
-  { MessageID: string; AttachmentID: string },
+  { MessageID: string; AttachmentID: string; Variant?: 'full' | 'thumbnail' },
   {
     Success: boolean;
     Name?: string;
@@ -942,10 +991,48 @@ class InboxGetAttachmentContentClientOperation extends BaseRemotableOperation<
     Base64Content?: string;
     SizeBytes?: number;
     ExternalUrl?: string;
+    FallbackReason?: string;
+    PreviewConvertedFrom?: string;
     ErrorMessage?: string;
   }
 > {
   public readonly OperationKey = 'Inbox.GetAttachmentContent';
+}
+
+/** Lightweight client proxy for `Inbox.GetViewCounts` server operation. */
+class InboxGetViewCountsClientOperation extends BaseRemotableOperation<
+  { AccountID?: string; ChannelTypeID?: string; IncludeInactiveAccounts?: boolean },
+  { Success: boolean; ViewCountsJSON: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.GetViewCounts';
+}
+
+/** Lightweight client proxy for `Inbox.SearchRecipients` provider-scoped smart autocomplete. */
+class InboxSearchRecipientsClientOperation extends BaseRemotableOperation<
+  { AccountID: string; Query: string; Limit?: number },
+  { Success: boolean; CandidatesJSON: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.SearchRecipients';
+}
+
+/** Client-side short-lived cache TTL for provider-scoped recipient autocomplete responses. */
+const CLIENT_RECIPIENT_SEARCH_CACHE_TTL_MS = 60_000; // matches server 60s TTL for instant keystroke hits
+
+/** Maximum entries cached client-side for recipient autocomplete queries. */
+const CLIENT_RECIPIENT_SEARCH_CACHE_MAX_ENTRIES = 120; // bounds browser memory across accounts and queries
+
+const clientRecipientSearchCache = new MJLruCache<string, InboxRecipientCandidate[]>({
+  maxSize: CLIENT_RECIPIENT_SEARCH_CACHE_MAX_ENTRIES,
+  ttlMs: CLIENT_RECIPIENT_SEARCH_CACHE_TTL_MS,
+});
+
+function escapeAdapterLikePattern(raw: string): string {
+  const escapedWildcards = raw
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_')
+    .replace(/\[/g, '\\[');
+  return EscapeSQLString(escapedWildcards);
 }
 
 /** Lightweight client proxy for `Inbox.ListAccountFolders` server operation. */
@@ -965,6 +1052,7 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     ResetCursor?: boolean;
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
+    SyncLookbackDays?: number;
   },
   {
     Success: boolean;
@@ -973,6 +1061,8 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     IncludedFoldersJSON?: string;
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
+    SyncLookbackDays?: number;
+    MaxSyncLookbackDays?: number;
     ErrorMessage?: string;
   }
 > {
@@ -1231,6 +1321,20 @@ class InboxToggleMessageReactionClientOperation extends BaseRemotableOperation<
   public readonly OperationKey = 'Inbox.ToggleMessageReaction';
 }
 
+class InboxRespondToMeetingInviteClientOperation extends BaseRemotableOperation<
+  { MessageID: string; Response: InboxMeetingRsvpAction; Comment?: string },
+  {
+    Success: boolean;
+    MessageID: string;
+    MeetingInviteJSON?: string;
+    PropagatedToSource?: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.RespondToMeetingInvite';
+}
+
 class InboxGetParticipantAvatarClientOperation extends BaseRemotableOperation<
   { AccountID: string; UserIdentifier: string },
   {
@@ -1307,6 +1411,7 @@ export function ScrubRevokedThreadState(
     TriagePriority: null,
     TriagePromptRunID: null,
     AudienceHash: null,
+    MeetingInvite: null,
     AudienceRecipients: null,
     FrontDoorContext: null,
     Messages: [],
@@ -1334,7 +1439,13 @@ export class InboxRemoteDataAdapter {
     Limit?: number;
   }): Promise<InboxWorkspaceData> {
     const view = options?.View ?? 'inbox';
-    const listInput = this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit);
+    const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
+      HasAttachmentsOnly?: boolean;
+      IncludeViewCounts?: boolean;
+    } = {
+      ...this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit),
+      IncludeViewCounts: true,
+    };
 
     const [
       channelsRes,
@@ -1413,11 +1524,15 @@ export class InboxRemoteDataAdapter {
       this.LoadUserViews(),
     ]);
 
+    const threadsOutputWithCounts = threadsRes.Output as { ViewCountsJSON?: string };
+    const parsedViewCounts = this.parseViewCountsJson(threadsOutputWithCounts.ViewCountsJSON);
+
     return {
       ChannelTypes: channelTypes,
       Accounts: accounts,
       Threads: threads,
       TotalThreadCount: threadsRes.Output.TotalCount ?? threads.length,
+      ...(parsedViewCounts ? { ViewCounts: parsedViewCounts } : {}),
       Rules: rules,
       Governance: governance,
       PromotionSinks: sinks,
@@ -1432,6 +1547,46 @@ export class InboxRemoteDataAdapter {
     };
   }
 
+  /** Fetch authoritative independent per-view counts scoped to the optional channel filter. */
+  public async GetViewCounts(
+    channelTypeID: string | null = null,
+  ): Promise<InboxWorkspaceViewCounts | null> {
+    try {
+      const res = await new InboxGetViewCountsClientOperation().Execute(
+        { ChannelTypeID: channelTypeID ?? undefined },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output?.Success) {
+        return null;
+      }
+      return this.parseViewCountsJson(res.Output.ViewCountsJSON);
+    } catch {
+      return null;
+    }
+  }
+
+  private parseViewCountsJson(raw: string | null | undefined): InboxWorkspaceViewCounts | null {
+    if (!raw || !raw.trim()) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<InboxWorkspaceViewCounts>;
+      if (!parsed || typeof parsed !== 'object') return null;
+      return {
+        Inbox: typeof parsed.Inbox === 'number' && Number.isFinite(parsed.Inbox) ? Math.max(0, parsed.Inbox) : 0,
+        NeedsReply: typeof parsed.NeedsReply === 'number' && Number.isFinite(parsed.NeedsReply) ? Math.max(0, parsed.NeedsReply) : 0,
+        Starred: typeof parsed.Starred === 'number' && Number.isFinite(parsed.Starred) ? Math.max(0, parsed.Starred) : 0,
+        Snoozed: typeof parsed.Snoozed === 'number' && Number.isFinite(parsed.Snoozed) ? Math.max(0, parsed.Snoozed) : 0,
+        Archive: typeof parsed.Archive === 'number' && Number.isFinite(parsed.Archive) ? Math.max(0, parsed.Archive) : 0,
+        Sent: typeof parsed.Sent === 'number' && Number.isFinite(parsed.Sent) ? Math.max(0, parsed.Sent) : 0,
+        Attachments:
+          typeof parsed.Attachments === 'number' && Number.isFinite(parsed.Attachments)
+            ? Math.max(0, parsed.Attachments)
+            : 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /** Fetch a page of threads for a specific view / channel filter via `Inbox.ListThreads`. */
   public async ListThreadsForView(
     view: InboxViewKey,
@@ -1440,11 +1595,17 @@ export class InboxRemoteDataAdapter {
     channelTypes: ReadonlyArray<InboxChannelTypeModel>,
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
-  ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number }> {
-    const res = await new InboxListThreadsOperation().Execute(
-      this.buildListThreadsInput(view, channelTypeID, startRow, limit),
-      { provider: this.provider },
-    );
+    includeViewCounts = false,
+    hasAttachmentsOnly = false,
+  ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number; ViewCounts?: InboxWorkspaceViewCounts | null }> {
+    const baseInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
+      HasAttachmentsOnly?: boolean;
+      IncludeViewCounts?: boolean;
+    } = {
+      ...this.buildListThreadsInput(view, channelTypeID, startRow, limit, hasAttachmentsOnly),
+      ...(includeViewCounts ? { IncludeViewCounts: true } : {}),
+    };
+    const res = await new InboxListThreadsOperation().Execute(baseInput, { provider: this.provider });
     if (!res.Success || !res.Output) {
       throw new Error(res.ErrorMessage ?? 'Failed to load Inbox threads.');
     }
@@ -1452,11 +1613,14 @@ export class InboxRemoteDataAdapter {
     const { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
     const summaryByThreadId = this.indexThreadSummaries(res.Output.ThreadSummariesJSON);
     const rawThreads = safeParseArray<InboxThreadRow>(res.Output.ThreadsJSON);
+    const viewCountsJson =
+      'ViewCountsJSON' in res.Output ? (res.Output as { ViewCountsJSON?: string }).ViewCountsJSON : undefined;
     return {
       Threads: rawThreads.map((row) =>
         this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
       ),
       TotalCount: res.Output.TotalCount ?? rawThreads.length,
+      ...(includeViewCounts ? { ViewCounts: this.parseViewCountsJson(viewCountsJson) } : {}),
     };
   }
 
@@ -1634,7 +1798,7 @@ export class InboxRemoteDataAdapter {
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
     channelTypeID?: string | null,
-  ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number }> {
+  ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number; ViewCounts?: InboxWorkspaceViewCounts | null }> {
     const res = await new InboxListThreadsByUserViewClientOperation().Execute(
       {
         UserViewID: userViewID,
@@ -1791,10 +1955,10 @@ export class InboxRemoteDataAdapter {
     };
   }
 
-  /** Trigger incremental sync on a connected Inbox account and return thread/message counts. */
-  public async SyncAccount(accountID: string): Promise<InboxSyncAccountResult> {
+  /** Trigger incremental or full lookback-bounded sync on a connected Inbox account and return thread/message counts. */
+  public async SyncAccount(accountID: string, forceFullSync = false): Promise<InboxSyncAccountResult> {
     const res = await new InboxSyncAccountOperation().Execute(
-      { AccountID: accountID, ForceFullSync: false },
+      { AccountID: accountID, ForceFullSync: forceFullSync },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
@@ -1815,13 +1979,18 @@ export class InboxRemoteDataAdapter {
     };
   }
 
-  /** Download attachment bytes on demand via `Inbox.GetAttachmentContent`. */
+  /** Download attachment bytes (or lightweight `'thumbnail'` preview) on demand via `Inbox.GetAttachmentContent`. */
   public async GetAttachmentContent(
     messageID: string,
     attachmentID: string,
+    variant: 'full' | 'thumbnail' = 'full',
   ): Promise<InboxAttachmentContentResult> {
     const res = await new InboxGetAttachmentContentClientOperation().Execute(
-      { MessageID: messageID, AttachmentID: attachmentID },
+      {
+        MessageID: messageID,
+        AttachmentID: attachmentID,
+        ...(variant !== 'full' ? { Variant: variant } : {}),
+      },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
@@ -1837,8 +2006,18 @@ export class InboxRemoteDataAdapter {
       Base64Content: res.Output.Base64Content,
       SizeBytes: res.Output.SizeBytes,
       ...(res.Output.ExternalUrl ? { ExternalUrl: ValidateSafeHttpsUrl(res.Output.ExternalUrl) } : {}),
+      ...(res.Output.FallbackReason ? { FallbackReason: res.Output.FallbackReason } : {}),
+      ...(res.Output.PreviewConvertedFrom ? { PreviewConvertedFrom: res.Output.PreviewConvertedFrom } : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
+  }
+
+  /** Fetch a lightweight per-user cached page-1/raster thumbnail via `Inbox.GetAttachmentContent` (`Variant: 'thumbnail'`). */
+  public async GetAttachmentThumbnail(
+    messageID: string,
+    attachmentID: string,
+  ): Promise<InboxAttachmentContentResult> {
+    return this.GetAttachmentContent(messageID, attachmentID, 'thumbnail');
   }
 
   /** List selectable mail folders for an account via `Inbox.ListAccountFolders`. */
@@ -1886,6 +2065,10 @@ export class InboxRemoteDataAdapter {
         : undefined,
       SyncTagsToSource: res.Output.SyncTagsToSource,
       WriteCorrelationIdToSource: res.Output.WriteCorrelationIdToSource,
+      ...(typeof res.Output.SyncLookbackDays === 'number' ? { SyncLookbackDays: res.Output.SyncLookbackDays } : {}),
+      ...(typeof res.Output.MaxSyncLookbackDays === 'number'
+        ? { MaxSyncLookbackDays: res.Output.MaxSyncLookbackDays }
+        : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
   }
@@ -1958,9 +2141,55 @@ export class InboxRemoteDataAdapter {
     }
   }
 
+  /** Submit a meeting invite RSVP via `Inbox.RespondToMeetingInvite`. */
+  public async RespondToMeetingInvite(
+    messageID: string,
+    response: InboxMeetingRsvpAction,
+    comment?: string,
+  ): Promise<InboxRespondToMeetingInviteResult> {
+    try {
+      const res = await new InboxRespondToMeetingInviteClientOperation().Execute(
+        {
+          MessageID: messageID,
+          Response: response,
+          ...(comment?.trim() ? { Comment: comment.trim() } : {}),
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          MessageID: messageID,
+          PropagatedToSource: false,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to send meeting response.',
+        };
+      }
+      const parsedInvite = res.Output.MeetingInviteJSON
+        ? NormalizeMeetingInvite(
+            safeParseRecord<Record<string, unknown> | null>(res.Output.MeetingInviteJSON, null),
+          )
+        : null;
+      return {
+        Success: Boolean(res.Output.Success),
+        MessageID: res.Output.MessageID || messageID,
+        MeetingInvite: parsedInvite,
+        PropagatedToSource: Boolean(res.Output.PropagatedToSource),
+        Warning: res.Output.Warning ?? null,
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        MessageID: messageID,
+        PropagatedToSource: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   /**
-   * Lazily resolve a cached external user profile avatar via `Inbox.GetParticipantAvatar`.
-   * Deduplicates concurrent in-flight requests and caches hits & misses per `(accountID, userIdentifier)`.
+   * Lazily resolve a cached external user profile avatar via `Inbox.GetParticipantAvatar`,
+   * backed by user-scoped {@link InboxEngine} caching (positive & negative TTL + in-flight dedupe).
    */
   public async GetParticipantAvatar(
     accountID: string,
@@ -1969,33 +2198,18 @@ export class InboxRemoteDataAdapter {
     const acct = accountID.trim();
     const ident = userIdentifier.trim();
     if (!acct || !ident) return null;
-    const key = `${acct.toLowerCase()}::${ident.toLowerCase()}`;
-    if (this.avatarCache.has(key)) {
-      return this.avatarCache.get(key) ?? null;
-    }
-    const existing = this.avatarInFlight.get(key);
-    if (existing) {
-      return existing;
-    }
-    const promise = new InboxGetParticipantAvatarClientOperation()
-      .Execute({ AccountID: acct, UserIdentifier: ident }, { provider: this.provider })
-      .then((res) => {
-        const ok = Boolean(res.Success && res.Output?.Success);
-        const dataUrl =
-          ok && typeof res.Output?.DataUrl === 'string' && res.Output.DataUrl.trim()
-            ? res.Output.DataUrl.trim()
-            : null;
-        if (ok) {
-          this.avatarCache.set(key, dataUrl);
-        }
-        return dataUrl;
-      })
-      .catch(() => null)
-      .finally(() => {
-        this.avatarInFlight.delete(key);
-      });
-    this.avatarInFlight.set(key, promise);
-    return promise;
+    return InboxEngine.GetOrFetchAvatar(this.provider, acct, ident, async () => {
+      const res = await new InboxGetParticipantAvatarClientOperation().Execute(
+        { AccountID: acct, UserIdentifier: ident },
+        { provider: this.provider },
+      );
+      const ok = Boolean(res.Success && res.Output?.Success);
+      const dataUrl =
+        ok && typeof res.Output?.DataUrl === 'string' && res.Output.DataUrl.trim()
+          ? res.Output.DataUrl.trim()
+          : null;
+      return { Ok: ok, DataUrl: dataUrl };
+    });
   }
 
   /** Load active Inbox triage categories for Settings -> AI & Categories (non-fatal). */
@@ -2403,6 +2617,7 @@ export class InboxRemoteDataAdapter {
   public async ApplyThreadAction(
     threadID: string,
     action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
   ): Promise<boolean> {
     if (action === 'MarkRead' || action === 'MarkUnread') {
       const res = await new InboxMarkReadOperation().Execute(
@@ -2414,7 +2629,7 @@ export class InboxRemoteDataAdapter {
     if (action === 'Archive' || action === 'Reopen' || action === 'Snooze') {
       const snoozedUntil =
         action === 'Snooze'
-          ? new Date(Date.now() + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString()
+          ? ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil)
           : undefined;
       const res = await new InboxArchiveOrSnoozeOperation().Execute(
         { ThreadID: threadID, Operation: action, SnoozedUntil: snoozedUntil },
@@ -2629,33 +2844,34 @@ export class InboxRemoteDataAdapter {
 
   /** Resolve live RLS/FLS-verified Hovercard preview and enrich with universal RecordPreviewData. */
   public async ResolveHovercard(link: InboxEntityLinkModel): Promise<InboxHovercardModel> {
-    const res = await new InboxResolveEntityHovercardOperation().Execute(
-      { TargetEntityID: link.EntityID, TargetRecordID: link.RecordID },
-      { provider: this.provider },
-    );
+    // Only semantic occurrences have a persisted anchor to verify. Other callers can be synthetic graph rows.
+    const input = {
+      TargetEntityID: link.EntityID, TargetRecordID: link.RecordID,
+      ...(link.SourceOrigin === 'SemanticSpan' ? { LinkID: link.ID } : {}),
+    };
+    const res = await new InboxResolveEntityHovercardOperation().Execute(input, { provider: this.provider });
     if (!res.Success || !res.Output) {
       return {
         Allowed: false,
         EntityID: link.EntityID,
         EntityName: link.EntityName,
         RecordID: link.RecordID,
-        DisplayName: link.DisplayName,
+        DisplayName: 'Restricted record',
         Fields: {},
         Reason: res.ErrorMessage ?? 'Unable to verify permissions.',
       };
     }
 
-    const fields = safeParseRecord<Record<string, string>>(res.Output.FieldsJSON, {});
     const returnedEntityName = res.Output.EntityName?.trim() || '';
     const recordID = res.Output.RecordID?.trim() || link.RecordID;
     const displayName = res.Output.DisplayName ?? link.DisplayName;
-    if (!res.Output.Allowed) {
+    if (!res.Output.Allowed || !InboxRecordKeysEqual(recordID, link.RecordID)) {
       return {
         Allowed: false,
         EntityID: link.EntityID,
         EntityName: returnedEntityName || link.EntityName,
         RecordID: recordID,
-        DisplayName: displayName,
+        DisplayName: 'Restricted record',
         Fields: {},
         Reason: res.Output.Reason ?? null,
       };
@@ -2670,7 +2886,7 @@ export class InboxRemoteDataAdapter {
           EntityID: link.EntityID,
           EntityName: link.EntityName,
           RecordID: link.RecordID,
-          DisplayName: link.DisplayName,
+          DisplayName: 'Restricted record',
           Fields: {},
           Reason: 'Preview entity mismatch.',
         };
@@ -2682,7 +2898,7 @@ export class InboxRemoteDataAdapter {
           EntityID: link.EntityID,
           EntityName: link.EntityName,
           RecordID: link.RecordID,
-          DisplayName: link.DisplayName,
+          DisplayName: 'Restricted record',
           Fields: {},
           Reason: 'Preview entity mismatch.',
         };
@@ -2690,7 +2906,13 @@ export class InboxRemoteDataAdapter {
     }
 
     const resolvedEntityName = targetEntityInfo?.Name ?? (returnedEntityName || link.EntityName);
-    const preview = targetEntityInfo
+    const projection = ParseInboxHovercardFields(
+      safeParseRecord<Parameters<typeof ParseInboxHovercardFields>[0]>(res.Output.FieldsJSON, {}),
+    );
+    // B1 deliberately omits pointer specifications and artifact content. A generic record
+    // enrichment would read those fields back into the card and expose Quick Edit.
+    const specialized = ['MJ: Artifacts', 'MJ: Files', 'MJ: Graph Concepts'].includes(resolvedEntityName);
+    const preview = targetEntityInfo && !specialized
       ? await this.buildPrincipalRecordPreview(targetEntityInfo, recordID, displayName)
       : null;
     return {
@@ -2699,10 +2921,23 @@ export class InboxRemoteDataAdapter {
       EntityName: resolvedEntityName,
       RecordID: recordID,
       DisplayName: preview?.Title || displayName,
-      Fields: fields,
+      ...projection,
       Reason: res.Output.Reason ?? null,
       Preview: preview,
     };
+  }
+
+  /** Recheck access on Open. A denied or indeterminate authorization consumes the request
+   * so callers never turn a permission failure into fallback navigation. */
+  public async ResolveSemanticDocument(link: InboxEntityLinkModel, urls?: InboxDocumentUrlProvider) {
+    const card = await this.ResolveHovercard(link);
+    if (!card.Allowed) return { Allowed: false, Item: null };
+    try {
+      return { Allowed: true, Item: await LoadInboxDocumentPreview(this.provider, card, urls) };
+    } catch {
+      // Unsupported formats, expired URLs and CORS limitations can use the authorized native viewer.
+      return { Allowed: true, Item: null };
+    }
   }
 
   /** Persist inline Quick Edit updates for a linked entity record under the signed-in principal. */
@@ -2929,6 +3164,138 @@ export class InboxRemoteDataAdapter {
     return Boolean(res.Success && res.Output?.Success);
   }
 
+  /** Load Stage 1 + Stage 2 Decision Model Related Context for an Inbox thread (`Graph.GetRelatedContext`). */
+  public async GetRelatedContextForThread(
+    threadID: string,
+    options?: { BypassCache?: boolean },
+  ): Promise<InboxRelatedContextLoadResult> {
+    const res = await new GraphGetRelatedContextOperation().Execute(
+      {
+        SourceEntityName: 'MJ: Inbox Threads',
+        SourceRecordID: threadID,
+        ContributorKey: 'Inbox',
+        BypassCache: options?.BypassCache ?? false,
+      },
+      { provider: this.provider },
+    );
+    const out = res.Output;
+    if (!res.Success || !out) {
+      return {
+        Success: false,
+        Items: [],
+        ErrorMessage: res.ErrorMessage || 'Failed to load related context.',
+      };
+    }
+    // Map server DTO items explicitly field-by-field so contract drift is caught at compile time (zero unsafe casts).
+    const mappedItems: RelatedContextPanelItem[] = (out.Items ?? []).map((item) => {
+      const resolvedEntityID =
+        item.TargetKind === 'ExternalStorageFile'
+          ? item.EntityID
+          : item.EntityID?.trim() || this.resolveEntityInfoById(item.EntityID, item.EntityName)?.ID;
+      return {
+        Key: item.Key,
+        EntityName: item.EntityName,
+        RecordID: item.RecordID,
+        EntityID: resolvedEntityID,
+        Title: item.Title,
+        Snippet: item.Snippet ?? '',
+        TargetKind: item.TargetKind,
+        RelationType: item.RelationType,
+        Section: item.Section,
+        EpistemicTier: item.EpistemicTier,
+        Confidence: item.Confidence,
+        Rationale: item.Rationale ?? '',
+        IsConfirmed: item.IsConfirmed,
+        IsPrivate: item.IsPrivate,
+        SourceLanes: Array.isArray(item.SourceLanes) ? [...item.SourceLanes] : [],
+        EntityIcon: item.EntityIcon ?? null,
+        EntityDisplayName: item.EntityDisplayName,
+        GraphID: item.GraphID ?? null,
+        GraphName: item.GraphName ?? null,
+        StorageAccountID: item.StorageAccountID ?? null,
+        StorageObjectID: item.StorageObjectID ?? null,
+        StoragePath: item.StoragePath ?? null,
+        StorageContentType: item.StorageContentType ?? null,
+        EdgeID: item.EdgeID ?? null,
+        EdgeTypeName: item.EdgeTypeName ?? null,
+        Weight: item.Weight ?? null,
+        ContributorKey: item.ContributorKey ?? null,
+      };
+    });
+    return {
+      Success: out.Success,
+      Items: mappedItems,
+      ClassifierModelUsed: out.ClassifierModelUsed,
+      FilteredNoiseCount: out.FilteredNoiseCount,
+      ErrorMessage: out.ErrorMessage,
+    };
+  }
+
+  /** Promote a Related Context item to a locked directed Approved edge (`Graph.ConfirmRelatedContext`). */
+  public async ConfirmRelatedContextForThread(
+    threadID: string,
+    request: RelatedContextConfirmRequest,
+  ): Promise<RelatedContextConfirmResult> {
+    const { Item, EdgeTypeName } = request;
+    const res = await new GraphConfirmRelatedContextOperation().Execute(
+      {
+        SourceEntityName: 'MJ: Inbox Threads',
+        SourceRecordID: threadID,
+        TargetEntityName: Item.EntityName,
+        TargetRecordID: Item.RecordID,
+        TargetKind: Item.TargetKind,
+        EdgeTypeName,
+        Title: Item.Title,
+        Rationale: Item.Rationale,
+        Confidence: Item.Confidence,
+        StorageAccountID: Item.StorageAccountID ?? undefined,
+        StorageObjectID: Item.StorageObjectID ?? undefined,
+        StoragePath: Item.StoragePath ?? undefined,
+        StorageContentType: Item.StorageContentType ?? undefined,
+        ContributorKey: Item.ContributorKey ?? 'Inbox',
+        SourceLanes: [...Item.SourceLanes],
+      },
+      { provider: this.provider },
+    );
+    const out = res.Output;
+    return {
+      Success: Boolean(res.Success && out?.Success),
+      EdgeID: out?.EdgeID ?? null,
+      EdgeTypeName: out?.EdgeTypeName ?? EdgeTypeName,
+      Weight: out?.Weight ?? 1.0,
+      ErrorMessage: out?.ErrorMessage ?? res.ErrorMessage,
+    };
+  }
+
+  /** Persist a Status = 'Rejected', Weight = 0.0 dismissal edge (`Graph.DismissRelatedContext`). */
+  public async DismissRelatedContextForThread(
+    threadID: string,
+    request: RelatedContextDismissRequest,
+  ): Promise<RelatedContextDismissResult> {
+    const { Item, Reason } = request;
+    const res = await new GraphDismissRelatedContextOperation().Execute(
+      {
+        SourceEntityName: 'MJ: Inbox Threads',
+        SourceRecordID: threadID,
+        TargetEntityName: Item.EntityName,
+        TargetRecordID: Item.RecordID,
+        TargetKind: Item.TargetKind,
+        Title: Item.Title,
+        Reason,
+        StorageAccountID: Item.StorageAccountID ?? undefined,
+        StorageObjectID: Item.StorageObjectID ?? undefined,
+        StoragePath: Item.StoragePath ?? undefined,
+        ContributorKey: Item.ContributorKey ?? 'Inbox',
+      },
+      { provider: this.provider },
+    );
+    const out = res.Output;
+    return {
+      Success: Boolean(res.Success && out?.Success),
+      ErrorMessage: out?.ErrorMessage ?? res.ErrorMessage,
+    };
+  }
+
   /** Attach thread/message as Private Link or redacted Shared Snapshot. */
   public async AttachToRecord(
     submission: InboxAttachSubmission,
@@ -3094,14 +3461,51 @@ export class InboxRemoteDataAdapter {
     return { Allowed: res.Output.Allowed, Items: items, Reason: res.Output.Reason };
   }
 
-  /** Search People, Employees, Users, and Organizations via `RunView.FromMetadataProvider` for To/CC/BCC type-ahead. */
+  /**
+   * Provider-scoped smart recipient autocomplete.
+   * When `accountID` is provided, invokes `Inbox.SearchRecipients` (recent frequent correspondents +
+   * provider directory + MJ Core Users/Contacts, strictly RLS+FLS scoped) with a short-lived client
+   * cache keyed by `(user, accountID, query)`, and falls back gracefully to local `RunView` search.
+   */
   public async SearchRecipientCandidates(
     query: string,
     internalDomains: ReadonlyArray<string>,
+    accountID?: string | null,
   ): Promise<InboxRecipientCandidate[]> {
     const trimmed = query.trim();
+    const cleanedAccountId = accountID?.trim() || null;
+
+    if (cleanedAccountId) {
+      const userId = this.provider.CurrentUser?.ID?.trim().toLowerCase() ?? 'anon';
+      const cacheKey = `${userId}::${cleanedAccountId.toLowerCase()}::${trimmed.toLowerCase()}`;
+      const cached = clientRecipientSearchCache.Get(cacheKey);
+      if (cached) {
+        return cached.map((c) => ({ ...c }));
+      }
+      try {
+        const res = await new InboxSearchRecipientsClientOperation().Execute(
+          {
+            AccountID: cleanedAccountId,
+            Query: trimmed,
+            Limit: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          },
+          { provider: this.provider },
+        );
+        if (res.Success && res.Output?.Success && res.Output.CandidatesJSON) {
+          const parsed = safeParseArray<InboxRecipientCandidate>(res.Output.CandidatesJSON);
+          clientRecipientSearchCache.Set(
+            cacheKey,
+            parsed.map((c) => ({ ...c })),
+          );
+          return parsed;
+        }
+      } catch {
+        // Fall through cleanly to local RunView fallback when remote op is unavailable.
+      }
+    }
+
     if (!trimmed) return [];
-    const escaped = EscapeSQLString(trimmed);
+    const escaped = escapeAdapterLikePattern(trimmed);
     const rv = RunView.FromMetadataProvider(this.provider);
     const out: InboxRecipientCandidate[] = [];
     const seen = new Set<string>();
@@ -3118,7 +3522,7 @@ export class InboxRemoteDataAdapter {
       const users = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>(
         {
           EntityName: 'MJ: Users',
-          ExtraFilter: `IsActive = 1 AND (Name LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          ExtraFilter: `IsActive = 1 AND (Name LIKE '%${escaped}%' ESCAPE '\\' OR Email LIKE '%${escaped}%' ESCAPE '\\')`,
           MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
           Fields: ['ID', 'Name', 'Email'],
           ResultType: 'simple',
@@ -3135,6 +3539,7 @@ export class InboxRemoteDataAdapter {
             Organization: 'MemberJunction Users',
             EntityName: 'MJ: Users',
             IsExternal: isExternalAddress(u.Email, internalDomains),
+            Source: 'Directory',
           });
         }
       }
@@ -3145,7 +3550,7 @@ export class InboxRemoteDataAdapter {
       const emps = await rv.RunView<Pick<MJEmployeeEntity, 'ID' | 'FirstName' | 'LastName' | 'Email' | 'Title'>>(
         {
           EntityName: 'MJ: Employees',
-          ExtraFilter: `Active = 1 AND (FirstName LIKE '%${escaped}%' OR LastName LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          ExtraFilter: `Active = 1 AND (FirstName LIKE '%${escaped}%' ESCAPE '\\' OR LastName LIKE '%${escaped}%' ESCAPE '\\' OR Email LIKE '%${escaped}%' ESCAPE '\\')`,
           MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
           Fields: ['ID', 'FirstName', 'LastName', 'Email', 'Title'],
           ResultType: 'simple',
@@ -3163,6 +3568,7 @@ export class InboxRemoteDataAdapter {
             Organization: e.Title || 'Employee Directory',
             EntityName: 'MJ: Employees',
             IsExternal: isExternalAddress(e.Email, internalDomains),
+            Source: 'Directory',
           });
         }
       }
@@ -3185,8 +3591,8 @@ export class InboxRemoteDataAdapter {
         entity.Fields.find((f) => f.Name === 'FirstName')?.Name;
       const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
       if (pkNames.length === 0) continue;
-      const filterParts = [`${emailField} LIKE '%${escaped}%'`];
-      if (nameField) filterParts.push(`${nameField} LIKE '%${escaped}%'`);
+      const filterParts = [`${emailField} LIKE '%${escaped}%' ESCAPE '\\'`];
+      if (nameField) filterParts.push(`${nameField} LIKE '%${escaped}%' ESCAPE '\\'`);
       const rows = await rv.RunView<Record<string, string | null>>(
         {
           EntityName: entity.Name,
@@ -3327,6 +3733,7 @@ export class InboxRemoteDataAdapter {
     channelTypeID: string | null,
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
+    hasAttachmentsOnly = false,
   ) {
     return {
       ChannelTypeID: channelTypeID ?? undefined,
@@ -3341,6 +3748,7 @@ export class InboxRemoteDataAdapter {
       NeedsReplyOnly: view === 'needsReply' ? true : undefined,
       StarredOnly: view === 'starred' ? true : undefined,
       HasSentOnly: view === 'sent' ? true : undefined,
+      HasAttachmentsOnly: view === 'attachments' || hasAttachmentsOnly ? true : undefined,
       StartRow: startRow > 0 ? startRow : undefined,
       Limit: limit,
     };
@@ -3522,8 +3930,11 @@ export class InboxRemoteDataAdapter {
       thread.ReactionCapabilities ??
       account?.ReactionCapabilities;
 
+    const latestMessageInvite = [...messages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
+
     return {
       ...thread,
+      ...(latestMessageInvite ? { MeetingInvite: latestMessageInvite } : {}),
       ChannelDisplayName: resolvedChannelDisplayName,
       SourceChannelKind: resolvedSourceKind,
       ...(effectiveReactionCaps
@@ -3563,6 +3974,7 @@ export class InboxRemoteDataAdapter {
       LastMessageIsCurrentUser: derived.LastMessageIsCurrentUser,
       Participants: persistedChatParticipants.length > 0 ? persistedChatParticipants : derived.Participants,
       HasSentMessage: derived.HasSentMessage,
+      AttachmentCount: derived.AttachmentCount,
       MessagesPerHour: derived.MessagesPerHour,
       MentionsCurrentUser: derived.MentionsCurrentUser,
       Messages: messages,
@@ -3594,6 +4006,7 @@ export class InboxRemoteDataAdapter {
     LastMessageIsCurrentUser: boolean | null;
     Participants: InboxParticipantModel[];
     HasSentMessage: boolean;
+    AttachmentCount: number;
     MessagesPerHour: number;
     MentionsCurrentUser: boolean;
   } {
@@ -3609,6 +4022,7 @@ export class InboxRemoteDataAdapter {
         // BCC-contaminated summary participants.
         Participants: [],
         HasSentMessage: fallback.HasSentMessage,
+        AttachmentCount: fallback.AttachmentCount ?? 0,
         MessagesPerHour: fallback.MessagesPerHour,
         MentionsCurrentUser: fallback.MentionsCurrentUser,
       };
@@ -3664,6 +4078,7 @@ export class InboxRemoteDataAdapter {
     };
 
     let hasSent = fallback.HasSentMessage;
+    let attachmentCount = 0;
     let mentionsSelf = fallback.MentionsCurrentUser;
     const userMentionTokens = buildCurrentUserMentionTokens(
       this.provider.CurrentUser?.Email,
@@ -3673,12 +4088,17 @@ export class InboxRemoteDataAdapter {
     let recentCount = 0;
 
     for (const msg of nonDrafts) {
-      if (
-        msg.Direction === 'Outbound' &&
-        msg.OutboxState !== 'Failed' &&
-        msg.OutboxState !== 'Pending Approval'
-      ) {
+      const isCommittedOrQueued =
+        msg.OutboxState !== 'Failed' && msg.OutboxState !== 'Pending Approval';
+      if (msg.Direction === 'Outbound' && isCommittedOrQueued) {
         hasSent = true;
+      }
+      if (isCommittedOrQueued) {
+        for (const att of msg.Attachments ?? []) {
+          if (att && att.IsInline !== true) {
+            attachmentCount++;
+          }
+        }
       }
       const msgTs = Date.parse(msg.SentOrReceivedAt);
       if (!Number.isNaN(msgTs) && nowMs - msgTs <= ONE_HOUR_MS) {
@@ -3729,6 +4149,7 @@ export class InboxRemoteDataAdapter {
           ? Array.from(participantMap.values())
           : [],
       HasSentMessage: hasSent,
+      AttachmentCount: attachmentCount,
       MessagesPerHour: Math.max(fallback.MessagesPerHour, recentCount || 1),
       MentionsCurrentUser: mentionsSelf,
     };
@@ -4014,9 +4435,55 @@ export class InboxRemoteDataAdapter {
       IsActive: Boolean(row.IsActive),
       Capabilities: {
         Shape: shape,
+        ...(caps.ConversationModel ? { ConversationModel: caps.ConversationModel } : {}),
+        ...(Array.isArray(caps.SupportedReplyModes) && caps.SupportedReplyModes.length > 0
+          ? { SupportedReplyModes: caps.SupportedReplyModes }
+          : {}),
+        ...(typeof caps.SupportsRecipientEditing === 'boolean'
+          ? { SupportsRecipientEditing: caps.SupportsRecipientEditing }
+          : {}),
+        ...(typeof caps.SupportsSubjectEditing === 'boolean'
+          ? { SupportsSubjectEditing: caps.SupportsSubjectEditing }
+          : {}),
+        ...(Array.isArray(caps.ReactionPalette)
+          ? { ReactionPalette: caps.ReactionPalette }
+          : {}),
+        ...(typeof caps.SupportsQuoteReply === 'boolean'
+          ? { SupportsQuoteReply: caps.SupportsQuoteReply }
+          : {}),
+        ...(typeof caps.SupportsCalendar === 'boolean'
+          ? { SupportsCalendar: caps.SupportsCalendar }
+          : {}),
         SupportsRichHtml: caps.SupportsRichHtml ?? true,
+        ...(typeof caps.SupportsRichFormatting === 'boolean'
+          ? { SupportsRichFormatting: caps.SupportsRichFormatting }
+          : {}),
+        ...(typeof caps.SupportsArchive === 'boolean'
+          ? { SupportsArchive: caps.SupportsArchive }
+          : {}),
+        ...(typeof caps.SupportsSnooze === 'boolean'
+          ? { SupportsSnooze: caps.SupportsSnooze }
+          : {}),
+        ...(typeof caps.SupportsStar === 'boolean'
+          ? { SupportsStar: caps.SupportsStar }
+          : {}),
+        ...(typeof caps.SupportsTags === 'boolean'
+          ? { SupportsTags: caps.SupportsTags }
+          : {}),
         SupportsThreads: caps.SupportsThreads ?? true,
         SupportsAttachments: caps.SupportsAttachments ?? true,
+        ...(typeof caps.SupportsOutboundAttachments === 'boolean'
+          ? { SupportsOutboundAttachments: caps.SupportsOutboundAttachments }
+          : {}),
+        ...(typeof caps.MaxAttachmentSizeBytes === 'number' && caps.MaxAttachmentSizeBytes > 0
+          ? { MaxAttachmentSizeBytes: caps.MaxAttachmentSizeBytes }
+          : {}),
+        ...(typeof caps.MaxAttachmentCount === 'number' && caps.MaxAttachmentCount > 0
+          ? { MaxAttachmentCount: caps.MaxAttachmentCount }
+          : {}),
+        ...(typeof caps.SupportsNewConversation === 'boolean'
+          ? { SupportsNewConversation: caps.SupportsNewConversation }
+          : {}),
         ReadStateMode: readStateMode,
         CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
         ExternalAudienceAware: caps.ExternalAudienceAware ?? true,
@@ -4061,10 +4528,22 @@ export class InboxRemoteDataAdapter {
       SyncTagsToSource?: unknown;
       writeCorrelationIdToSource?: unknown;
       WriteCorrelationIdToSource?: unknown;
+      syncLookbackDays?: unknown;
+      SyncLookbackDays?: unknown;
     }>(
       row.SyncPolicyJSON,
       {},
     );
+    const rawLookback =
+      typeof policy.syncLookbackDays === 'number' && Number.isFinite(policy.syncLookbackDays) && policy.syncLookbackDays > 0
+        ? Math.floor(policy.syncLookbackDays)
+        : typeof policy.SyncLookbackDays === 'number' && Number.isFinite(policy.SyncLookbackDays) && policy.SyncLookbackDays > 0
+          ? Math.floor(policy.SyncLookbackDays)
+          : undefined;
+    const rawMaxLookback =
+      typeof row.MaxSyncLookbackDays === 'number' && Number.isFinite(row.MaxSyncLookbackDays) && row.MaxSyncLookbackDays > 0
+        ? Math.floor(row.MaxSyncLookbackDays)
+        : undefined;
     const defaultSyncTags = ch?.Capabilities.SupportsSourceTags ?? false;
     const defaultWriteCorr = ch?.Capabilities.SupportsSourceCorrelationMetadata ?? false;
     const syncTagsToSource =
@@ -4121,6 +4600,8 @@ export class InboxRemoteDataAdapter {
         : {}),
       ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
+      ...(rawLookback !== undefined ? { SyncLookbackDays: rawLookback } : {}),
+      ...(rawMaxLookback !== undefined ? { MaxSyncLookbackDays: rawMaxLookback } : {}),
     };
   }
 
@@ -4151,6 +4632,8 @@ export class InboxRemoteDataAdapter {
     const participants: InboxParticipantModel[] = (summary?.Participants ?? []).map((p) => ({
       Name: p.Name || p.Address,
       Address: p.Address,
+      ...(p.ExternalUserID ? { ExternalUserID: p.ExternalUserID } : {}),
+      ...(p.IsSelf ? { IsSelf: true } : {}),
       Role: p.Role ?? 'To',
       IsExternal: Boolean(p.IsExternal),
     }));
@@ -4170,6 +4653,25 @@ export class InboxRemoteDataAdapter {
       Snippet: row.Snippet ?? '',
       SenderName: summary?.SenderName || summary?.SenderAddress || '(Sender loading...)',
       SenderAddress: summary?.SenderAddress ?? '',
+      ...(summary?.LastInboundAt ? { LastInboundAt: summary.LastInboundAt } : {}),
+      ...(summary?.Capabilities
+        ? {
+            Capabilities: {
+              ...(ch?.Capabilities ?? {
+                Shape: summary?.ChannelShape ?? 'Mail',
+                SupportsRichHtml: true,
+                SupportsThreads: true,
+                SupportsAttachments: true,
+                ReadStateMode: 'Bidirectional' as const,
+                CachePolicy: 'EncryptedBodyCache' as const,
+                ExternalAudienceAware: true,
+              }),
+              ...summary.Capabilities,
+              Shape: summary.Capabilities.Shape ?? ch?.Capabilities.Shape ?? summary?.ChannelShape ?? 'Mail',
+            },
+          }
+        : {}),
+      ...(summary?.ChannelIconUrl ? { ChannelIconUrl: summary.ChannelIconUrl } : {}),
       LastMessageDirection: summary?.LastMessageDirection ?? null,
       LastMessageSenderName: summary?.LastMessageSenderName ?? null,
       LastMessageSenderAddress: summary?.LastMessageSenderAddress ?? null,
@@ -4184,6 +4686,10 @@ export class InboxRemoteDataAdapter {
       NeedsReply: Boolean(row.NeedsReply),
       IsExternalAudience: Boolean(row.IsExternalAudience),
       HasSentMessage: Boolean(summary?.HasSentMessage),
+      AttachmentCount:
+        typeof summary?.AttachmentCount === 'number' && Number.isFinite(summary.AttachmentCount)
+          ? Math.max(0, Math.floor(summary.AttachmentCount))
+          : 0,
       MessageCount: typeof row.MessageCount === 'number' ? row.MessageCount : 1,
       MessagesPerHour: typeof summary?.MessagesPerHour === 'number' ? summary.MessagesPerHour : 1,
       MentionsCurrentUser: Boolean(summary?.MentionsCurrentUser),
@@ -4208,6 +4714,9 @@ export class InboxRemoteDataAdapter {
         };
       })(),
       PromotionState: row.PromotionState ?? 'None',
+      ...(summary?.MeetingInvite
+        ? { MeetingInvite: NormalizeMeetingInvite(summary.MeetingInvite) }
+        : {}),
       EntityLinks: [],
       Messages: [],
       IsHydrated: false,
@@ -4228,6 +4737,8 @@ export class InboxRemoteDataAdapter {
       size?: number;
       IsInline?: boolean;
       isInline?: boolean;
+      ContentID?: string | null;
+      contentId?: string | null;
       ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
       ExternalUrl?: string;
       contentUrl?: string;
@@ -4266,7 +4777,9 @@ export class InboxRemoteDataAdapter {
     const parsedMeta = safeParseRecord<{
       reactions?: InboxMessageReactionModel[];
       teamsSenderUserId?: string;
+      meetingInvite?: unknown;
     }>(row.MetadataJSON, {});
+    const meetingInvite = NormalizeMeetingInvite(parsedMeta.meetingInvite);
     const reactions = Array.isArray(parsedMeta.reactions)
       ? parsedMeta.reactions.filter((r) => Boolean(r && r.Emoji && typeof r.Count === 'number' && r.Count > 0))
       : [];
@@ -4305,9 +4818,12 @@ export class InboxRemoteDataAdapter {
       OutboxError: row.OutboxError ?? null,
       IsDraft: Boolean(row.IsDraft),
       Attachments: rawAttachments
-        .filter((a) => Boolean(a.FileName || a.Name || a.name) && a.IsInline !== true && a.isInline !== true)
+        .filter((a) => Boolean(a.FileName || a.Name || a.name || a.ContentID || a.contentId))
         .map((a, idx) => {
-          const fileName = (a.FileName ?? a.Name ?? a.name)!;
+          const isInline = a.IsInline === true || a.isInline === true;
+          const rawCid = typeof a.ContentID === 'string' ? a.ContentID : typeof a.contentId === 'string' ? a.contentId : null;
+          const normalizedCid = normalizeAdapterContentId(rawCid);
+          const fileName = a.FileName ?? a.Name ?? a.name ?? normalizedCid ?? 'inline-image';
           const safeExternalUrl = ValidateSafeHttpsUrl(a.ExternalUrl ?? a.contentUrl);
           const safeThumbnailUrl = ValidateSafeHttpsUrl(a.ThumbnailUrl ?? a.thumbnailUrl);
           const sourceLabel =
@@ -4323,8 +4839,9 @@ export class InboxRemoteDataAdapter {
                 : typeof a.size === 'number'
                   ? a.size
                   : 0,
-            IsInline: false,
-            ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
+            IsInline: isInline,
+            ...(normalizedCid ? { ContentID: normalizedCid } : {}),
+            ...(hasServerStoredDraftAttachments && !isInline ? { StoredOnDraftMessageID: row.ID } : {}),
             ScanStatus: a.ScanStatus,
             ...(safeExternalUrl ? { ExternalUrl: safeExternalUrl } : {}),
             ...(safeThumbnailUrl ? { ThumbnailUrl: safeThumbnailUrl } : {}),
@@ -4333,6 +4850,7 @@ export class InboxRemoteDataAdapter {
           };
         }),
       ...(reactions.length > 0 ? { Reactions: reactions } : {}),
+      ...(meetingInvite ? { MeetingInvite: meetingInvite } : {}),
     };
   }
 
@@ -4341,22 +4859,17 @@ export class InboxRemoteDataAdapter {
     reanchored: ReanchoredInboxLinkRow | undefined,
   ): InboxEntityLinkModel {
     const parsedAnchor = safeParseRecord<ParsedTextQuoteAnchor>(row.TextQuoteAnchorJSON, {});
-    const matchedText =
-      (reanchored?.MatchedText && reanchored.MatchedText.trim()) ||
-      (parsedAnchor.Exact && parsedAnchor.Exact.trim()) ||
-      '';
-    const startOffset =
-      reanchored?.Anchor?.Matched === true
-        ? reanchored.Anchor.StartOffset
-        : typeof parsedAnchor.StartOffset === 'number'
-          ? parsedAnchor.StartOffset
-          : null;
-    const endOffset =
-      reanchored?.Anchor?.Matched === true
-        ? reanchored.Anchor.EndOffset
-        : typeof parsedAnchor.EndOffset === 'number'
-          ? parsedAnchor.EndOffset
-          : null;
+    const presentation = ParseInboxMention(reanchored ?? {});
+    const semantic = presentation.SourceOrigin === 'SemanticSpan' || Boolean(parsedAnchor.SemanticSpan);
+    if (semantic) presentation.SourceOrigin = 'SemanticSpan';
+    // A semantic range is valid only in this server-authorized message projection.
+    // Keep exact UTF-16 whitespace. An old persisted quote cannot rescue an unmatched anchor.
+    const matchedText = semantic
+      ? (typeof reanchored?.MatchedText === 'string' ? reanchored.MatchedText : '')
+      : reanchored?.MatchedText?.trim() || parsedAnchor.Exact?.trim() || '';
+    const anchor = reanchored?.Anchor?.Matched === true ? reanchored.Anchor : semantic ? null : parsedAnchor;
+    const startOffset = typeof anchor?.StartOffset === 'number' ? anchor.StartOffset : null;
+    const endOffset = typeof anchor?.EndOffset === 'number' ? anchor.EndOffset : null;
 
     const reanchoredName =
       reanchored && reanchored.TargetDisplayName !== undefined
@@ -4371,6 +4884,7 @@ export class InboxRemoteDataAdapter {
       'Linked Record';
 
     return {
+      ...presentation,
       ID: row.ID,
       ThreadID: row.ThreadID,
       MessageID: reanchored?.MessageID ?? row.MessageID ?? null,
@@ -4382,7 +4896,7 @@ export class InboxRemoteDataAdapter {
       StartOffset: startOffset,
       EndOffset: endOffset,
       State: MapEntityLinkState(reanchored?.State ?? row.State),
-      Confidence: typeof row.Confidence === 'number' ? row.Confidence : null,
+      Confidence: reanchored?.Confidence ?? (typeof row.Confidence === 'number' ? row.Confidence : null),
     };
   }
 
@@ -4491,4 +5005,33 @@ function resolveFriendlyThreadChannelDisplayName(
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
   if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
   return rawDisplayName;
+}
+
+/**
+ * Normalize a custom `SnoozedUntil` timestamp into a validated future ISO string,
+ * falling back to `now + DEFAULT_QUICK_SNOOZE_HOURS` when omitted, unparseable, or in the past.
+ */
+export function ResolveEffectiveSnoozeUntilIso(rawCustomSnooze?: string | null): string {
+  const nowMs = Date.now();
+  const trimmed = rawCustomSnooze?.trim();
+  if (trimmed) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > nowMs) {
+      return parsed.toISOString();
+    }
+  }
+  return new Date(nowMs + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString();
+}
+
+function normalizeAdapterContentId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  const normalized = cleaned.toLowerCase();
+  return normalized || null;
 }

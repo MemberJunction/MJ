@@ -10,6 +10,7 @@ import {
   EnforceAgentInboxDirectLoad,
   EnforceAgentInboxDirectWrite,
 } from './inbox-agent-binding-entity-guard.js';
+import { EnforceInboxZeroBypassDirectLoad } from '@memberjunction/core-entities-server';
 
 /**
  * Server-side `MJ: Inbox Accounts` entity subclass enforcing the unbypassable Entity-Layer
@@ -31,7 +32,9 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
     EntityRelationshipsToLoad?: string[],
   ): Promise<boolean> {
     return EnforceAgentInboxDirectLoad(this, 'MJ: Inbox Accounts', () =>
-      super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      EnforceInboxZeroBypassDirectLoad(this, 'MJ: Inbox Accounts', () =>
+        super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      ),
     );
   }
 

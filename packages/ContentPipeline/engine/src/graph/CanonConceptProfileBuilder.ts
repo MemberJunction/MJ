@@ -575,6 +575,7 @@ export class CanonConceptProfileBuilder {
                         GeneratorMetadata: {
                             service: 'CanonConceptProfileBuilder',
                             promptName: CANON_CONCEPT_PROFILE_SYNTHESIS_PROMPT_NAME,
+                            ...(runSummary.PromptRunIDs[0] ? { proposingPromptRunId: runSummary.PromptRunIDs[0] } : {}),
                             promptRunIds: [...runSummary.PromptRunIDs],
                             totalCostUSD: conceptCostUSD,
                         },
