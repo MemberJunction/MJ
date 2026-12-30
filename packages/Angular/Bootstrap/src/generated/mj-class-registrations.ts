@@ -573,6 +573,8 @@ import {
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessScheduleStateEntity,
+    MJProcessRunItemEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -597,6 +599,13 @@ import {
     MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
+    MJRecordDigestTypeSourceEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestCitationEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
@@ -621,6 +630,7 @@ import {
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
     MJRubricCriterionLevelEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
     MJRubricEvaluationScoreEntity,
@@ -1822,6 +1832,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessScheduleStateEntity,
+    MJProcessRunItemEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -1846,6 +1858,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
+    MJRecordDigestTypeSourceEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestCitationEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
@@ -1870,6 +1889,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
     MJRubricCriterionLevelEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
     MJRubricEvaluationScoreEntity,
@@ -2448,7 +2468,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1138;
+export const CLASS_REGISTRATIONS_COUNT = 1148;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

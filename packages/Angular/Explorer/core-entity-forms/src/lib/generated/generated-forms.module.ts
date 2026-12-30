@@ -952,6 +952,7 @@ declarations: [
     MJMeetingChatMessageFormComponent,
     MJProcessRunFormComponent,
     MJRecordDigestRequestFormComponent,
+    MJRubricCriterionExampleFormComponent,
     MJTestRunFeedbackFormComponent,
     MJUserViewCategoryFormComponent,
     MJVideoArchetypeFormComponent

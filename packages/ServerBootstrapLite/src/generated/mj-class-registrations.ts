@@ -777,6 +777,8 @@ import {
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessScheduleStateEntity,
+    MJProcessRunItemEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -801,6 +803,13 @@ import {
     MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
+    MJRecordDigestTypeSourceEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestCitationEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
@@ -825,6 +834,7 @@ import {
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
     MJRubricCriterionLevelEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
     MJRubricEvaluationScoreEntity,
@@ -1743,6 +1753,7 @@ import {
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
+    MJRubricCriterionExampleEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
@@ -2906,6 +2917,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessScheduleStateEntity,
+    MJProcessRunItemEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -2934,6 +2947,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
+    MJRecordDigestTypeSourceEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestCitationEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
@@ -2958,6 +2978,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
     MJRubricCriterionLevelEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
     MJRubricEvaluationScoreEntity,
@@ -3712,6 +3733,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
+    MJRubricCriterionExampleEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
@@ -4248,7 +4270,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1894;
+export const CLASS_REGISTRATIONS_COUNT = 1905;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -1,4 +1,4 @@
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap } from '@memberjunction/global';
 import { CompareCodePoints } from './canonical.js';
 import type { RubricNodeSnapshot, RubricVersionSnapshot } from './types.js';
 
@@ -25,6 +25,22 @@ export function SnapshotFromRows(rows: SnapshotRows): RubricVersionSnapshot {
         const sequence = number(field(left, 'Sequence')) - number(field(right, 'Sequence'));
         return sequence !== 0 ? sequence : CompareCodePoints(String(field(left, 'ID') ?? ''), String(field(right, 'ID') ?? ''));
     });
+    const anchorsByCriterion = new UUIDMap<unknown[]>();
+    for (const anchor of anchors) {
+        const cid = String(field(anchor, 'CriterionID') ?? '');
+        if (!cid) continue;
+        const bucket = anchorsByCriterion.Get(cid) ?? [];
+        bucket.push(anchor);
+        anchorsByCriterion.Set(cid, bucket);
+    }
+    const examplesByCriterion = new UUIDMap<unknown[]>();
+    for (const example of examples) {
+        const cid = String(field(example, 'RubricCriterionID') ?? '');
+        if (!cid) continue;
+        const bucket = examplesByCriterion.Get(cid) ?? [];
+        bucket.push(example);
+        examplesByCriterion.Set(cid, bucket);
+    }
     return {
         id: String(field(version, 'ID') ?? ''),
         rubricId: rows.rubricId,
@@ -41,8 +57,8 @@ export function SnapshotFromRows(rows: SnapshotRows): RubricVersionSnapshot {
             const criterionId = String(field(row, 'ID') ?? '');
             return NodeSnapshotFromRecord(
                 row,
-                anchors.filter(anchor => UUIDsEqual(String(field(anchor, 'CriterionID') ?? ''), criterionId)),
-                examples.filter(example => UUIDsEqual(String(field(example, 'RubricCriterionID') ?? ''), criterionId)),
+                anchorsByCriterion.Get(criterionId) ?? [],
+                examplesByCriterion.Get(criterionId) ?? [],
             );
         }),
         scales: rows.scales.map(scale => ({

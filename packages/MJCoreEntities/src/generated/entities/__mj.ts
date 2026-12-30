@@ -124393,7 +124393,7 @@ export class MJProcessRunItemEntity extends BaseEntity<MJProcessRunItemEntityTyp
 
     /**
     * * Field Name: Entity
-    * * Display Name: Entity
+    * * Display Name: Entity Name
     * * SQL Data Type: nvarchar(255)
     */
     get Entity(): string | null {
@@ -132461,7 +132461,7 @@ export class MJRecordDigestTypeSourceEntity extends BaseEntity<MJRecordDigestTyp
 
     /**
     * * Field Name: RecordDigestType
-    * * Display Name: Record Digest Type
+    * * Display Name: Record Digest Type Name
     * * SQL Data Type: nvarchar(255)
     */
     get RecordDigestType(): string | null {
@@ -132470,7 +132470,7 @@ export class MJRecordDigestTypeSourceEntity extends BaseEntity<MJRecordDigestTyp
 
     /**
     * * Field Name: SourceEntity
-    * * Display Name: Source Entity
+    * * Display Name: Source Entity Name
     * * SQL Data Type: nvarchar(255)
     */
     get SourceEntity(): string | null {
@@ -132845,7 +132845,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: Entity
-    * * Display Name: Entity
+    * * Display Name: Entity Name
     * * SQL Data Type: nvarchar(255)
     */
     get Entity(): string | null {
@@ -132854,7 +132854,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: Agent
-    * * Display Name: Agent
+    * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
     */
     get Agent(): string | null {
@@ -132863,7 +132863,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: Prompt
-    * * Display Name: Prompt
+    * * Display Name: Prompt Name
     * * SQL Data Type: nvarchar(255)
     */
     get Prompt(): string | null {
@@ -132872,7 +132872,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: RunAsUser
-    * * Display Name: Run As User
+    * * Display Name: Run As User Name
     * * SQL Data Type: nvarchar(100)
     */
     get RunAsUser(): string | null {
@@ -132881,7 +132881,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: ReaderRole
-    * * Display Name: Reader Role
+    * * Display Name: Reader Role Name
     * * SQL Data Type: nvarchar(50)
     */
     get ReaderRole(): string | null {
@@ -132890,7 +132890,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: BuilderRole
-    * * Display Name: Builder Role
+    * * Display Name: Builder Role Name
     * * SQL Data Type: nvarchar(50)
     */
     get BuilderRole(): string | null {
@@ -135507,7 +135507,7 @@ export class MJRecordProcessEntity extends BaseEntity<MJRecordProcessEntityType>
 
     /**
     * * Field Name: RunAsUser
-    * * Display Name: Run As User
+    * * Display Name: Run As User Name
     * * SQL Data Type: nvarchar(100)
     */
     get RunAsUser(): string | null {
@@ -138247,7 +138247,7 @@ export class MJRubricCriterionExampleEntity extends BaseEntity<MJRubricCriterion
 
     /**
     * * Field Name: RubricCriterionID
-    * * Display Name: Rubric Criterion ID
+    * * Display Name: Rubric Criterion
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Rubric Criteria (vwRubricCriteria.ID)
     */
@@ -138260,7 +138260,7 @@ export class MJRubricCriterionExampleEntity extends BaseEntity<MJRubricCriterion
 
     /**
     * * Field Name: ScaleLevelID
-    * * Display Name: Scale Level ID
+    * * Display Name: Scale Level
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Rubric Scale Levels (vwRubricScaleLevels.ID)
     */
@@ -138346,7 +138346,7 @@ export class MJRubricCriterionExampleEntity extends BaseEntity<MJRubricCriterion
 
     /**
     * * Field Name: RubricCriterion
-    * * Display Name: Rubric Criterion
+    * * Display Name: Rubric Criterion Name
     * * SQL Data Type: nvarchar(255)
     */
     get RubricCriterion(): string | null {
@@ -138355,7 +138355,7 @@ export class MJRubricCriterionExampleEntity extends BaseEntity<MJRubricCriterion
 
     /**
     * * Field Name: ScaleLevel
-    * * Display Name: Scale Level
+    * * Display Name: Scale Level Name
     * * SQL Data Type: nvarchar(100)
     */
     get ScaleLevel(): string | null {

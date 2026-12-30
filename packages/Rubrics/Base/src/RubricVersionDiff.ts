@@ -1,4 +1,4 @@
-import { UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { CanonicalJson, CanonicalNumber, CompareCodePoints, ContentProjection, ScoringProjection } from './canonical.js';
 import type { RubricNodeSnapshot, RubricVersionSnapshot, VersionBump, VersionChange, VersionDiffResult } from './types.js';
 
@@ -162,12 +162,13 @@ export class RubricVersionDiff {
     private static canonicalExamples(version: RubricVersionSnapshot, node: RubricNodeSnapshot): string {
         const examples = node.examples ?? [];
         if (examples.length === 0) return '[]';
-        const scale = node.scaleId ? version.scales.find(item => UUIDsEqual(item.id, node.scaleId)) : undefined;
+        const scale = node.scaleId ? IndexByUUID(version.scales, item => item.id).Get(node.scaleId) : undefined;
+        const levelsById = scale ? IndexByUUID(scale.levels, item => item.id) : null;
         return CanonicalJson(
             [...examples]
                 .map(example => {
-                    const level = example.scaleLevelId
-                        ? scale?.levels.find(item => UUIDsEqual(item.id, example.scaleLevelId))
+                    const level = example.scaleLevelId && levelsById
+                        ? levelsById.Get(example.scaleLevelId)
                         : undefined;
                     return {
                         normalizedValue: level ? CanonicalNumber(level.normalizedValue) : null,

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID } from '@memberjunction/global';
 import type { NotApplicablePolicy, RubricNodeSnapshot, RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import type { RubricSubjectContent } from './content.js';
 import type { RubricPromptMode } from './evaluatorServices.js';
@@ -102,16 +102,17 @@ export function BuildRubricVersionPromptData(version: RubricVersionSnapshot): Ru
 
 /** One leaf as template data: its scale, its levels lowest first with their anchors, and its AI hints. */
 export function BuildCriterionPromptData(version: RubricVersionSnapshot, node: RubricNodeSnapshot): RubricCriterionPromptData {
-    const scale = version.scales.find(item => UUIDsEqual(item.id, node.scaleId));
+    const scale = node.scaleId ? IndexByUUID(version.scales, item => item.id).Get(node.scaleId) : undefined;
     const anchors = new Map((node.anchors ?? []).map(anchor => [anchor.scaleLevelId ?? '', anchor.descriptor]));
+    const levelsById = scale ? IndexByUUID(scale.levels, item => item.id) : null;
     const levels = [...(scale?.levels ?? [])]
         .sort((left, right) => left.normalizedValue - right.normalizedValue || left.sequence - right.sequence)
         .map(level => ({ Label: level.label, NormalizedValue: level.normalizedValue, Anchor: anchors.get(level.id) ?? null }));
     const examples: RubricExamplePromptData[] = [...(node.examples ?? [])]
         .sort((left, right) => left.sequence - right.sequence)
         .map(example => {
-            const level = example.scaleLevelId
-                ? scale?.levels.find(item => UUIDsEqual(item.id, example.scaleLevelId))
+            const level = example.scaleLevelId && levelsById
+                ? levelsById.Get(example.scaleLevelId)
                 : undefined;
             return {
                 Label: level?.label ?? null,
