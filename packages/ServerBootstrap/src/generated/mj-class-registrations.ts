@@ -1665,7 +1665,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (83 classes)
+// @memberjunction/ai-agents (87 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1674,6 +1674,7 @@ import {
     AgentActionsHelper,
     AgentCompactionHelper,
     AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
@@ -4018,6 +4019,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
     AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
@@ -4216,20 +4218,17 @@ const CLASS_REGISTRATIONS_6: any[] = [
     StoredFileArtifactFileExporter,
     SvgArtifactFileExporter,
     SvgArtifactPreviewer,
-    TeamsMessagingExtension,
-    VideoArtifactPreviewer,
-    VideoProductionArtifactPreviewer,
-    WhiteboardArtifactPreviewer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    TeamsMessagingExtension,
+    VideoArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
-];
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
     IntegrationDiscoveryScheduledJobDriver,
@@ -4423,20 +4422,17 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
-    EntityDataGridRelatedEntityGenerator,
-    JoinGridRelatedEntityGenerator,
-    PostgreSQLCodeGenProvider,
-    SQLServerCodeGenProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    EntityDataGridRelatedEntityGenerator,
+    JoinGridRelatedEntityGenerator,
+    PostgreSQLCodeGenProvider,
+    SQLServerCodeGenProvider,
     TimelineRelatedEntityGenerator,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
-];
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
     QueryScheduledJobsAction,
@@ -4630,20 +4626,17 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetArchitectureDiagramReferenceAction,
     GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
-    GetDocumentOutlineAction,
-    GetDownloadUrlAction,
-    GetEntityDetailsAction,
-    GetEntityListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetDocumentOutlineAction,
+    GetDownloadUrlAction,
+    GetEntityDetailsAction,
+    GetEntityListAction,
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
-];
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
@@ -4837,20 +4830,17 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CalendarSuggestTimesServerOperation,
     CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
-    CoreInboxSnapshotSink,
-    DeterministicT0Resolver,
-    DraftInboxReplyAction,
-    ExecuteInboxProviderActionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CoreInboxSnapshotSink,
+    DeterministicT0Resolver,
+    DraftInboxReplyAction,
+    ExecuteInboxProviderActionAction,
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
-];
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
@@ -5051,8 +5041,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2182;
-export const CLASS_REGISTRATIONS_COUNT = 2179;
+export const CLASS_REGISTRATIONS_COUNT = 2186;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

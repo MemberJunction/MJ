@@ -475,3 +475,215 @@
   color: var(--mj-status-error);
   border: 1px solid color-mix(in srgb, var(--mj-status-error) 35%, transparent);
 }
+
+.mj-aux-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mj-aux-section-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+
+.mj-aux-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--mj-text-primary);
+  cursor: pointer;
+}
+
+.mj-aux-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mj-aux-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.mj-aux-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  background: color-mix(in srgb, var(--mj-bg-overlay, var(--mj-text-primary)) 45%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.mj-aux-modal {
+  width: min(680px, 100%);
+  max-height: 88vh;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--mj-text-primary);
+}
+
+.mj-aux-modal__header,
+.mj-aux-modal__footer {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mj-aux-modal__footer {
+  border-bottom: none;
+  border-top: 1px solid var(--mj-border-subtle);
+}
+
+.mj-aux-modal__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--mj-text-primary);
+}
+
+.mj-aux-modal__subtitle {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--mj-text-muted);
+}
+
+.mj-aux-modal__body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.mj-aux-stepper {
+  display: flex;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-sunken);
+  flex-wrap: wrap;
+}
+
+.mj-aux-step-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mj-aux-step-pill--active {
+  background: var(--mj-brand-primary);
+  border-color: var(--mj-brand-primary);
+  color: var(--mj-text-inverse);
+}
+
+.mj-aux-drawer {
+  position: fixed;
+  top: 56px;
+  right: 0;
+  bottom: 0;
+  width: min(440px, 100vw);
+  z-index: 1040;
+  background: var(--mj-bg-surface);
+  border-left: 1px solid var(--mj-border-default);
+  display: flex;
+  flex-direction: column;
+  color: var(--mj-text-primary);
+}
+
+.mj-aux-drawer__header {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mj-aux-drawer__body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mj-aux-drawer__footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--mj-border-subtle);
+  display: flex;
+  gap: 8px;
+}
+
+.mj-aux-chat-msg {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mj-aux-chat-msg--user {
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  align-self: flex-end;
+}
+
+.mj-aux-chat-msg--assistant {
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+}
+
+.mj-aux-chat-msg__text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.mj-aux-turnkey-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+}
+
+.mj-aux-turnkey-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .mj-aux-turnkey-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mj-aux-turnkey-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mj-aux-banner--ok {
+  background: color-mix(in srgb, var(--mj-status-success) 12%, var(--mj-bg-surface));
+  color: var(--mj-status-success);
+  border: 1px solid color-mix(in srgb, var(--mj-status-success) 35%, transparent);
+}

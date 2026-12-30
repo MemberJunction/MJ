@@ -16,6 +16,7 @@ import {
     AGENT_CHANNEL_RULE_PRESETS,
     AGENT_INBOX_APPLY_PRESET_OP_KEY,
     AGENT_INBOX_GET_OVERVIEW_OP_KEY,
+    AGENT_INBOX_CREATE_PERSONAL_AGENT_OP_KEY,
     AGENT_INBOX_UPDATE_HANDLE_OP_KEY,
     FormatChannelPolicyRulesToPlainEnglish,
     ValidateAgentEmailLocalPart,
@@ -27,6 +28,8 @@ import {
     type AgentInboxOverviewAccountDTO,
     type AgentInboxOverviewRecentItemDTO,
     type AgentInboxUpdateHandleInput,
+    type AgentInboxCreatePersonalAgentInput,
+    type AgentInboxCreatePersonalAgentOutput,
     type AgentInboxUpdateHandleOutput,
 } from '@memberjunction/ai-core-plus';
 import {
@@ -570,6 +573,135 @@ export class AgentInboxApplyPolicyPresetServerOperation extends BaseRemotableOpe
             RuleID: ruleEntity.ID,
             PresetKey: preset.PresetKey,
             RuleName: ruleEntity.Name,
+        };
+    }
+}
+
+const E164_PHONE_PATTERN = /^\+[1-9]\d{7,14}$/;
+
+@RegisterClass(BaseRemotableOperation, AGENT_INBOX_CREATE_PERSONAL_AGENT_OP_KEY)
+export class AgentInboxCreatePersonalAgentServerOperation extends BaseRemotableOperation<
+    AgentInboxCreatePersonalAgentInput,
+    AgentInboxCreatePersonalAgentOutput
+> {
+    public readonly OperationKey = AGENT_INBOX_CREATE_PERSONAL_AGENT_OP_KEY;
+    public override readonly RequiredScope = 'entity:write';
+
+    public override get DisallowMagicLinkScope(): boolean {
+        return true;
+    }
+
+    protected override async Authorize(
+        _input: AgentInboxCreatePersonalAgentInput,
+        user: UserInfo,
+    ): Promise<boolean> {
+        return isAuthenticatedUser(user);
+    }
+
+    protected override async InternalExecute(
+        input: AgentInboxCreatePersonalAgentInput,
+        provider: IMetadataProvider,
+        user: UserInfo,
+        context: RemoteOpServerContext,
+    ): Promise<AgentInboxCreatePersonalAgentOutput> {
+        const cleanPhone = (input.PhoneNumber ?? '').trim() || null;
+        if (cleanPhone && !E164_PHONE_PATTERN.test(cleanPhone)) {
+            throw new RemoteOperationError('VALIDATION_ERROR', 'Phone number must be in E.164 format (e.g. +15555550199).');
+        }
+
+        let agent: MJAIAgentEntity;
+        if (input.AgentID && IsValidUUID(input.AgentID)) {
+            agent = await loadOwnedDerivedAgent(provider, user, input.AgentID);
+        } else {
+            const name = (input.AgentName ?? '').trim();
+            if (name.length < 2) {
+                throw new RemoteOperationError('VALIDATION_ERROR', 'Agent name must be at least 2 characters.');
+            }
+            agent = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', user);
+            agent.NewRecord();
+            agent.Name = name;
+            agent.OwnerUserID = user.ID;
+            agent.Status = 'Active';
+            if (!(await agent.Save())) {
+                throw new RemoteOperationError(
+                    'SAVE_FAILED',
+                    agent.LatestResult?.CompleteMessage || 'Failed to create personal agent.',
+                );
+            }
+        }
+
+        let normalizedEmail: string | null = agent.EmailAddress ?? null;
+        if (input.EmailLocalPart && input.EmailLocalPart.trim().length > 0 && input.EmailDomain) {
+            const handleOp = new AgentInboxUpdateAgentHandleServerOperation();
+            const handleRes = await handleOp.ExecuteServer(
+                {
+                    AgentID: agent.ID,
+                    LocalPart: input.EmailLocalPart.trim(),
+                    Domain: input.EmailDomain.trim(),
+                },
+                context,
+            );
+            if (!handleRes.Success || !handleRes.Output) {
+                throw new RemoteOperationError(
+                    handleRes.ResultCode || 'SAVE_FAILED',
+                    handleRes.ErrorMessage || 'Failed to assign agent email address.',
+                );
+            }
+            normalizedEmail = handleRes.Output.NormalizedAddress;
+        }
+
+        // Ensure user governance policy exists for this owned agent
+        const rv = RunView.FromMetadataProvider(provider);
+        const polRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: AI Agent User Policies',
+                ExtraFilter: `AgentID = '${EscapeSQLString(agent.ID)}' AND UserID = '${EscapeSQLString(user.ID)}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            user,
+        );
+        let policyId: string | null = polRes.Success ? (polRes.Results?.[0]?.ID ?? null) : null;
+        if (!policyId) {
+            const pol = await provider.GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', user);
+            pol.NewRecord();
+            pol.AgentID = agent.ID;
+            pol.UserID = user.ID;
+            pol.Status = 'Active';
+            if (await pol.Save()) {
+                policyId = pol.ID;
+            }
+        }
+
+        let appliedPreset: AgentInboxCreatePersonalAgentOutput['AppliedPresetKey'] = null;
+        if (policyId && input.StarterPresetKey) {
+            const presetOp = new AgentInboxApplyPolicyPresetServerOperation();
+            const presetRes = await presetOp.ExecuteServer(
+                {
+                    AgentID: agent.ID,
+                    PolicyID: policyId,
+                    PresetKey: input.StarterPresetKey,
+                },
+                context,
+            );
+            if (!presetRes.Success) {
+                throw new RemoteOperationError(
+                    presetRes.ResultCode || 'SAVE_FAILED',
+                    presetRes.ErrorMessage || 'Failed to apply starter safety preset.',
+                );
+            }
+            appliedPreset = input.StarterPresetKey;
+        }
+
+        return {
+            AgentID: agent.ID,
+            AgentName: agent.Name || '',
+            EmailAddress: normalizedEmail,
+            PhoneNumber: cleanPhone,
+            PhoneVerified: Boolean(cleanPhone && input.PhoneVerified),
+            PolicyID: policyId,
+            AppliedPresetKey: appliedPreset,
         };
     }
 }

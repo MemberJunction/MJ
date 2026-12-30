@@ -15,6 +15,9 @@ import { CreateAgentSlideInComponent } from './components/create-agent-slidein.c
 import { AgentInvocationsComponent } from './components/agent-invocations.component';
 import { AgentRubricsComponent } from './components/agent-rubrics.component';
 import { MJAgentSimpleOverviewComponent } from './components/agent-simple-overview.component';
+import { MJAgentGuidedSetupWizardComponent } from './components/agent-guided-setup-wizard.component';
+import { MJAgentSetupHelperComponent } from './components/agent-setup-helper.component';
+import { MJCommsTurnkeySetupComponent } from './components/comms-turnkey-setup.component';
 
 /**
  * Module providing reusable AI Agent UI components.
@@ -51,7 +54,10 @@ import { MJAgentSimpleOverviewComponent } from './components/agent-simple-overvi
         CreateAgentSlideInComponent,
         AgentInvocationsComponent,
         AgentRubricsComponent,
-        MJAgentSimpleOverviewComponent
+        MJAgentSimpleOverviewComponent,
+        MJAgentGuidedSetupWizardComponent,
+        MJAgentSetupHelperComponent,
+        MJCommsTurnkeySetupComponent
     ],
     imports: [
         CommonModule,
@@ -73,7 +79,10 @@ import { MJAgentSimpleOverviewComponent } from './components/agent-simple-overvi
         CreateAgentSlideInComponent,
         AgentInvocationsComponent,
         AgentRubricsComponent,
-        MJAgentSimpleOverviewComponent
+        MJAgentSimpleOverviewComponent,
+        MJAgentGuidedSetupWizardComponent,
+        MJAgentSetupHelperComponent,
+        MJCommsTurnkeySetupComponent
     ]
 })
 export class AgentsModule {}

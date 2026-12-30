@@ -90,3 +90,26 @@ export interface AgentInboxApplyPresetOutput {
     PresetKey: AgentChannelPresetKey;
     RuleName: string;
 }
+
+export const AGENT_INBOX_CREATE_PERSONAL_AGENT_OP_KEY = 'AgentInbox.CreatePersonalAgent' as const;
+
+export interface AgentInboxCreatePersonalAgentInput {
+    /** Existing owned derived agent ID to configure, OR null/undefined to create a new owned personal agent. */
+    AgentID?: string | null;
+    AgentName?: string | null;
+    EmailLocalPart?: string | null;
+    EmailDomain?: string | null;
+    PhoneNumber?: string | null;
+    PhoneVerified?: boolean;
+    StarterPresetKey?: AgentChannelPresetKey | null;
+}
+
+export interface AgentInboxCreatePersonalAgentOutput {
+    AgentID: string;
+    AgentName: string;
+    EmailAddress: string | null;
+    PhoneNumber: string | null;
+    PhoneVerified: boolean;
+    PolicyID: string | null;
+    AppliedPresetKey: AgentChannelPresetKey | null;
+}

@@ -1418,7 +1418,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (83 classes)
+// @memberjunction/ai-agents (87 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1427,6 +1427,7 @@ import {
     AgentActionsHelper,
     AgentCompactionHelper,
     AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
@@ -3476,6 +3477,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentActionsHelper,
     AgentCompactionHelper,
     AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxCreatePersonalAgentServerOperation,
     AgentInboxGetAgentOverviewServerOperation,
     AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
@@ -3569,14 +3571,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     StdioJsonAdapter,
     AgentArchitectAgent,
     AgentBuilderAgent,
-    PlanningDesignerAgent,
-    WorkflowAgentWriter,
-    FormBuilderAgent,
-    FormBuilderBuilderAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    PlanningDesignerAgent,
+    WorkflowAgentWriter,
+    FormBuilderAgent,
+    FormBuilderBuilderAgent,
     FormBuilderDesignerAgent,
     RecordProcessCancelRunServerOperation,
     RecordProcessGetRunStatusServerOperation,
@@ -3773,14 +3775,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
-    MJMaterializedResultEntityServer,
-    MJMetadataOverrideEntityServer,
-    MJNotetakerRecordingShardEntityServer,
-    MJNotetakerSessionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJMaterializedResultEntityServer,
+    MJMetadataOverrideEntityServer,
+    MJNotetakerRecordingShardEntityServer,
+    MJNotetakerSessionEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -3977,14 +3979,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubCreatePullRequestAction,
     GitHubGetPullRequestContextAction,
     GitHubGetRepositoryContextAction,
-    GitHubGetWorkflowRunAndLogsAction,
-    GitHubListRepositoryTreeAction,
-    GitHubMergePullRequestAction,
-    GitHubReadRepositoryFileAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubGetWorkflowRunAndLogsAction,
+    GitHubListRepositoryTreeAction,
+    GitHubMergePullRequestAction,
+    GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
@@ -4181,14 +4183,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
     InboxListMessageActionsServerOperation,
-    InboxListRulesServerOperation,
-    InboxListSnapshotsForRecordServerOperation,
-    InboxListThreadsByUserViewServerOperation,
-    InboxListThreadsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxListRulesServerOperation,
+    InboxListSnapshotsForRecordServerOperation,
+    InboxListThreadsByUserViewServerOperation,
+    InboxListThreadsServerOperation,
     InboxListUserViewsServerOperation,
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
@@ -4352,7 +4354,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1943;
+export const CLASS_REGISTRATIONS_COUNT = 1947;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
