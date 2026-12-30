@@ -1148,23 +1148,135 @@ describe('QueryViewerComponent (DOM)', () => {
       queryId: 'q1',
       ActiveViewType: 'Grid',
       HasRun: false,
+      PersistState: true,
     });
     const comp = f.componentInstance;
+    const notifSpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: notifSpy,
+    } as unknown as MJNotificationService);
+    const persistSpy = vi
+      .spyOn(comp as unknown as { persistDisplayState: (...args: unknown[]) => Promise<boolean> }, 'persistDisplayState')
+      .mockResolvedValue(true);
+
+    vi.useFakeTimers();
+    try {
+      comp.ActiveDisplayConfig = {
+        universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
+        viewTypeConfigs: [],
+      };
+      // Simulate a header click having scheduled a debounced persist of the refused sort 400ms later
+      const priv = comp as unknown as {
+        persistDebounceTimer: ReturnType<typeof setTimeout> | null;
+        persistDisplayState: (...args: unknown[]) => Promise<boolean>;
+      };
+      priv.persistDebounceTimer = setTimeout(() => {
+        void priv.persistDisplayState('Grid', {
+          universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
+          viewTypeConfigs: [],
+        }, false);
+      }, 400);
+
+      await comp.RunQuery({}, 1);
+      f.detectChanges();
+
+      expect(runQuerySpy).toHaveBeenCalledTimes(2);
+      expect(runQuerySpy.mock.calls[0][0].OrderBy).toEqual([{ Field: 'Name', Direction: 'ASC' }]);
+      expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
+      expect(comp.HasRun).toBe(true);
+      expect(comp.QueryData).toEqual([{ ID: '1', Name: 'Alpha' }]);
+      expect(comp.ActiveDisplayConfig?.universalSettings?.sort).toEqual([]);
+      expect(comp.LastError).toBeNull();
+      // User warning notification was emitted
+      expect(notifSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/Saved sort could not be applied/i),
+        'warning',
+        expect.any(Number),
+      );
+      // Cleared sort was persisted immediately AND pending debounce timer was cancelled so it never writes the refused sort back
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+      expect(persistSpy).toHaveBeenCalledWith(
+        'Grid',
+        expect.objectContaining({ universalSettings: expect.objectContaining({ sort: [] }) }),
+        false,
+      );
+      vi.advanceTimersByTime(500);
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores an outdated OrderBy refusal retry response when a newer RunQuery supersedes it', async () => {
+    let resolveStaleRetry!: (value: unknown) => void;
+    const staleRetryPromise = new Promise(resolve => {
+      resolveStaleRetry = resolve;
+    });
+
+    const runQuerySpy = vi
+      .fn()
+      // Run 1 attempt 1: refused OrderBy
+      .mockResolvedValueOnce({
+        Success: false,
+        Results: [],
+        TotalRowCount: 0,
+        RowCount: 0,
+        ErrorMessage: 'OrderBy cannot be applied to this query.',
+      })
+      // Run 1 retry (slow)
+      .mockReturnValueOnce(staleRetryPromise)
+      // Run 2 (newer run started while Run 1 retry is still in flight)
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: '99', Name: 'Fresh Winner' }],
+        TotalRowCount: 1,
+        RowCount: 1,
+        ErrorMessage: '',
+      });
+
+    const provider = {
+      RunQuery: runQuerySpy,
+      CurrentUser: { ID: 'u1' },
+      Entities: [],
+      Queries: [],
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: false,
+    });
+    const comp = f.componentInstance;
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: vi.fn(),
+    } as unknown as MJNotificationService);
     comp.ActiveDisplayConfig = {
       universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
       viewTypeConfigs: [],
     };
 
-    await comp.RunQuery({}, 1);
-    f.detectChanges();
-
+    const run1Promise = comp.RunQuery({}, 1);
+    // Let run 1 hit the refusal and launch the slow retry
+    await Promise.resolve();
+    await Promise.resolve();
     expect(runQuerySpy).toHaveBeenCalledTimes(2);
-    expect(runQuerySpy.mock.calls[0][0].OrderBy).toEqual([{ Field: 'Name', Direction: 'ASC' }]);
-    expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
-    expect(comp.HasRun).toBe(true);
-    expect(comp.QueryData).toEqual([{ ID: '1', Name: 'Alpha' }]);
-    expect(comp.ActiveDisplayConfig?.universalSettings?.sort).toEqual([]);
-    expect(comp.LastError).toBeNull();
+
+    // Start run 2 before run 1's retry finishes
+    await comp.RunQuery({}, 2);
+    expect(comp.QueryData).toEqual([{ ID: '99', Name: 'Fresh Winner' }]);
+
+    // Now resolve run 1's stale retry — must be discarded
+    resolveStaleRetry({
+      Success: true,
+      Results: [{ ID: '1', Name: 'Stale Retry' }],
+      TotalRowCount: 1,
+      RowCount: 1,
+      ErrorMessage: '',
+    });
+    await run1Promise;
+    expect(comp.QueryData).toEqual([{ ID: '99', Name: 'Fresh Winner' }]);
   });
 
   it('shows the execution error banner on first-run failure and allows clearing sort to re-run', async () => {

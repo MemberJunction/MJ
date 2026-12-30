@@ -314,7 +314,7 @@ export class QueryPagingEngine {
             return { Inner: statement.substring(shape.MainStart, shape.TailStart).trim(), OuterOrderBy: '' };
         }
         const body = statement.substring(shape.MainStart, orderBy.Start).trim();
-        const outerOrderBy = OuterOrderByText(shape)
+        const outerOrderBy = OuterOrderByText(shape, dialect)
             ?? QueryPagingEngine.unqualifyColumnReferences(statement.substring(orderBy.Start, orderBy.End).trim(), dialect);
         const ownClauseCap = statement.substring(orderBy.End, shape.TailStart).trim();
         const inner = ownClauseCap
@@ -594,7 +594,15 @@ export class QueryPagingEngine {
     private static countBody(shape: PagingLayout, dialect: SQLDialect): string {
         const statement = shape.Statement;
         if (QueryPagingEngine.hasSetOperationOwnClauseCap(shape)) {
-            return QueryPagingEngine.derivedTableParts(shape, dialect).Inner;
+            // Row count does not depend on row ordering, and on SQL Server a UNION's ORDER BY can
+            // reference source column names that are aliased out of scope once wrapped in `_mj_set`.
+            // Use the dialect's neutral paging ORDER BY (e.g. `ORDER BY (SELECT NULL)` on SQL Server)
+            // or omit ORDER BY when the dialect allows LIMIT/OFFSET without it (PostgreSQL).
+            const orderBy = shape.OrderBy!;
+            const body = statement.substring(shape.MainStart, orderBy.Start).trim();
+            const ownClauseCap = statement.substring(orderBy.End, shape.TailStart).trim();
+            const neutralOrderBy = dialect.PagingRequiresOrderBy ? `\nORDER BY ${dialect.DefaultPagingOrderBy}` : '';
+            return `SELECT * FROM (\n${body}\n) AS ${dialect.QuoteIdentifier('_mj_set')}${neutralOrderBy}\n${ownClauseCap}`;
         }
         const capped = shape.OwnCaps.length > 0;
         const keepsOrderBy = capped && !(shape.IsSetOperation && shape.OwnCaps.every(c => c.Form === 'top'));

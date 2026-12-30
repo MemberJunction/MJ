@@ -479,5 +479,47 @@ describe('GenericDatabaseProvider — RunQuery OrderBy validation, FLS parity, c
             [{ Field: 'Amount', Direction: 'DESC' }],
         );
         expect(rawDesc.map(r => r['Amount'])).toEqual(['49.50', '9.50', '8.50']);
+
+        // Negative numbers and differing decimal scales sort in exact numeric order
+        const negScaleRows = [
+            { Amount: '1.2' },
+            { Amount: '-2.5' },
+            { Amount: '1.05' },
+            { Amount: '-100' },
+            { Amount: '0' },
+            { Amount: '-2.05' },
+            { Amount: '1.10' },
+            { Amount: '-20' },
+            { Amount: '10' },
+        ];
+        const negScaleAsc = sortExternal(negScaleRows, rawQuery, [{ Field: 'Amount', Direction: 'ASC' }]);
+        expect(negScaleAsc.map(r => r['Amount'])).toEqual([
+            '-100',
+            '-20',
+            '-2.5',
+            '-2.05',
+            '0',
+            '1.05',
+            '1.10',
+            '1.2',
+            '10',
+        ]);
+
+        // Mixed numeric + alphanumeric text column sorts consistently (strict total order) regardless
+        // of driver row order — both with no declared type and with PostgreSQL `character varying`
+        const mixedValues = ['2', '7', '9', '10', '25', '30', '100', '12A', '1A', '3B'];
+        const forwardRows = mixedValues.map(Code => ({ Code }));
+        const reverseRows = [...mixedValues].reverse().map(Code => ({ Code }));
+        const expectedTextOrder = ['10', '100', '12A', '1A', '2', '25', '30', '3B', '7', '9'];
+
+        const undeclaredQuery = makeQuery('q-ext-mixed', 'ExtMixed', 'SELECT Code FROM ext_items');
+        expect(sortExternal(forwardRows, undeclaredQuery, [{ Field: 'Code', Direction: 'ASC' }]).map(r => r['Code'])).toEqual(expectedTextOrder);
+        expect(sortExternal(reverseRows, undeclaredQuery, [{ Field: 'Code', Direction: 'ASC' }]).map(r => r['Code'])).toEqual(expectedTextOrder);
+
+        const pgCharVaryingQuery = makeQuery('q-ext-pg-cv', 'ExtPgCV', 'SELECT Code FROM ext_items', {
+            QueryFields: [{ Name: 'Code', SQLBaseType: 'character varying' }],
+        });
+        expect(sortExternal(forwardRows, pgCharVaryingQuery, [{ Field: 'Code', Direction: 'ASC' }]).map(r => r['Code'])).toEqual(expectedTextOrder);
+        expect(sortExternal(reverseRows, pgCharVaryingQuery, [{ Field: 'Code', Direction: 'ASC' }]).map(r => r['Code'])).toEqual(expectedTextOrder);
     });
 });

@@ -1576,6 +1576,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     private clearActiveSortAndPersist(): void {
+        this.clearPersistDebounce();
         if (this.ActiveDisplayConfig) {
             this.ActiveDisplayConfig = {
                 ...this.ActiveDisplayConfig,

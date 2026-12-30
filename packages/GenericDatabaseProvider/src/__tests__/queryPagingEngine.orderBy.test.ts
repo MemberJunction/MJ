@@ -158,7 +158,23 @@ describe('QueryPagingEngine — OrderBy (uniform derived-table wrapping, MJ#8310
 
             const paged = QueryPagingEngine.WrapWithPaging(unionSQL, 0, 10, 'sqlserver', [{ Field: 'ID', Direction: 'ASC' }]);
             expect(paged.DataSQL).toContain(') AS [_mj_set]\nORDER BY Name\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
-            expect(paged.CountSQL).toContain(') AS [_mj_set]\nORDER BY Name\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+            expect(paged.CountSQL).toContain(') AS [_mj_set]\nORDER BY (SELECT NULL)\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+        });
+
+        it('maps aliased UNION ORDER BY source columns to output aliases when wrapping with OrderBy', () => {
+            const aliasedUnion =
+                'SELECT ID AS X, Name FROM T UNION ALL SELECT ID, Name FROM T ' +
+                'ORDER BY ID, Name OFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY';
+            const sorted = QueryPagingEngine.WrapWithOrderBy(aliasedUnion, [{ Field: 'X', Direction: 'DESC' }], 'sqlserver');
+            expect(sorted).toContain(
+                'SELECT * FROM (\nSELECT ID AS X, Name FROM T UNION ALL SELECT ID, Name FROM T\n) AS [_mj_set]\nORDER BY X, Name\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY',
+            );
+            expect(sorted).toContain(') AS [__mj_sorted]\nORDER BY [X] DESC');
+
+            const paged = QueryPagingEngine.WrapWithPaging(aliasedUnion, 0, 500, 'sqlserver', [{ Field: 'Name', Direction: 'ASC' }]);
+            expect(paged.DataSQL).toContain(') AS [_mj_set]\nORDER BY X, Name\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+            expect(paged.DataSQL).toContain(') AS [__mj_sorted]\nORDER BY [Name] ASC\nOFFSET 0 ROWS FETCH NEXT 500 ROWS ONLY');
+            expect(paged.CountSQL).toContain(') AS [_mj_set]\nORDER BY (SELECT NULL)\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
         });
 
         it('preserves PostgreSQL DISTINCT ON inner ORDER BY so row selection is unchanged under outer OrderBy', () => {

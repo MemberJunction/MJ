@@ -267,20 +267,36 @@ describe('#3778 — a set operation’s ORDER BY moved outside a derived table s
         expect(paged.DataSQL).toBe(`SELECT * FROM (\n${ownCapped}\n) AS [__mj_page]\nORDER BY Name\nOFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY`);
     });
 
-    it('the count query counts through the same second derived table, not the set operation as written', () => {
+    it('the count query counts through the same second derived table with neutral ORDER BY (SELECT NULL)', () => {
         const paged = QueryPagingEngine.WrapWithPaging(`${union} ORDER BY a.Name OFFSET 2 ROWS FETCH NEXT 4 ROWS ONLY`, 0, 10, 'sqlserver');
-        expect(paged.CountSQL).toBe(`WITH [__count] AS (\n${ownCapped}\n)\nSELECT COUNT(*) AS TotalRowCount FROM [__count]`);
+        const neutralCountBody = `SELECT * FROM (\n${union}\n) AS [_mj_set]\nORDER BY (SELECT NULL)\nOFFSET 2 ROWS FETCH NEXT 4 ROWS ONLY`;
+        expect(paged.CountSQL).toBe(`WITH [__count] AS (\n${neutralCountBody}\n)\nSELECT COUNT(*) AS TotalRowCount FROM [__count]`);
     });
 
-    it('a set operation with only its own OFFSET … FETCH wraps through _mj_set in CountSQL so SQL Server caps the combined set', () => {
+    it('a set operation with only its own OFFSET … FETCH wraps through _mj_set with neutral ORDER BY in CountSQL', () => {
         const own = 'SELECT a.Name FROM dbo.A a UNION ALL SELECT b.Name FROM dbo.B b ORDER BY Name OFFSET 2 ROWS FETCH NEXT 4 ROWS ONLY';
         const wrappedCountBody =
             'SELECT * FROM (\n' +
             'SELECT a.Name FROM dbo.A a UNION ALL SELECT b.Name FROM dbo.B b\n' +
             ') AS [_mj_set]\n' +
-            'ORDER BY Name\n' +
+            'ORDER BY (SELECT NULL)\n' +
             'OFFSET 2 ROWS FETCH NEXT 4 ROWS ONLY';
         expect(QueryPagingEngine.WrapWithPaging(own, 0, 10, 'sqlserver').CountSQL).toContain(`WITH [__count] AS (\n${wrappedCountBody}\n)`);
+    });
+
+    it('maps aliased UNION source column names to output aliases in OuterOrderBy and uses neutral ORDER BY in CountSQL', () => {
+        const aliasedUnion =
+            'SELECT ID AS X, Name FROM T UNION ALL SELECT ID, Name FROM T ' +
+            'ORDER BY ID, Name OFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY';
+        const paged = QueryPagingEngine.WrapWithPaging(aliasedUnion, 0, 500, 'sqlserver');
+        // CountSQL must use ORDER BY (SELECT NULL) so SQL Server never rejects original column name `ID` outside `_mj_set`
+        expect(paged.CountSQL).toContain(') AS [_mj_set]\nORDER BY (SELECT NULL)\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+        // PostgreSQL CountSQL omits ORDER BY entirely on `_mj_set`
+        const pgAliased =
+            'SELECT "ID" AS "X", "Name" FROM "T" UNION ALL SELECT "ID", "Name" FROM "T" ' +
+            'ORDER BY "X", "Name" LIMIT 6 OFFSET 1';
+        const pgPaged = QueryPagingEngine.WrapWithPaging(pgAliased, 0, 500, 'postgresql');
+        expect(pgPaged.CountSQL).toContain(') AS "_mj_set"\nLIMIT 6 OFFSET 1');
     });
 
     // Fixed (was pinned): #5592, a qualifier written with spaces or comments around the dot is dropped like `a.Name`;

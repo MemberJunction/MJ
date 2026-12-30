@@ -12766,15 +12766,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     private static readonly CANONICAL_NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
     private static readonly NUMERIC_SQL_TYPE_RE = /\b(?:int|bigint|smallint|tinyint|numeric|decimal|money|smallmoney|float|real|double|number)\b/i;
-    private static readonly TEXT_SQL_TYPE_RE = /\b(?:char|varchar|nchar|nvarchar|text|ntext|uniqueidentifier|uuid|xml)\b/i;
+    private static readonly TEXT_SQL_TYPE_RE = /\b(?:character(?:\s+varying)?|char|varchar|nchar|nvarchar|text|ntext|uniqueidentifier|uuid|xml)\b/i;
     private static readonly DATE_SQL_TYPE_RE = /\b(?:date|datetime|datetime2|datetimeoffset|smalldatetime|timestamp)\b/i;
 
     /**
      * Validates and sorts external-data-source rows in memory because remote drivers cannot be
      * described by the local database. Validates requested fields against declared `QueryFields`
      * (when present) or returned row keys (case-insensitive), deduplicates repeated fields, sorts
-     * nulls last regardless of direction, and compares numeric strings (PostgreSQL `numeric`/`bigint`,
-     * Snowflake `NUMBER`) numerically without IEEE-754 precision loss.
+     * nulls last regardless of direction, and chooses one comparison mode (`'numeric' | 'date' | 'text'`)
+     * per column up front so mixed text columns never produce non-transitive pairwise comparisons.
      */
     private static sortExternalQueryRows(
         rows: Record<string, unknown>[],
@@ -12796,7 +12796,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             knownLower.set(k.toLowerCase(), k);
         }
 
-        const resolvedSort: Array<{ Field: string; Direction: 'ASC' | 'DESC'; SqlType?: string }> = [];
+        const resolvedSort: Array<{ Field: string; Direction: 'ASC' | 'DESC'; Mode: 'numeric' | 'date' | 'text' }> = [];
         const seenLower = new Set<string>();
         for (const item of orderBy) {
             const lower = item.Field.toLowerCase();
@@ -12811,10 +12811,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const resolvedLower = matched.toLowerCase();
             if (!seenLower.has(resolvedLower)) {
                 seenLower.add(resolvedLower);
+                const sqlType = sqlTypeByLower.get(resolvedLower);
                 resolvedSort.push({
                     Field: matched,
                     Direction: item.Direction,
-                    SqlType: sqlTypeByLower.get(resolvedLower),
+                    Mode: GenericDatabaseProvider.resolveExternalSortMode(rows, matched, sqlType),
                 });
             }
         }
@@ -12832,7 +12833,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // Nulls always sort last regardless of ASC / DESC direction.
                 if (aNull) return 1;
                 if (bNull) return -1;
-                const cmp = GenericDatabaseProvider.compareNonNullSortValues(av, bv, spec.SqlType);
+                const cmp = GenericDatabaseProvider.compareNonNullSortValues(av, bv, spec.Mode);
                 if (cmp !== 0) {
                     return spec.Direction === 'DESC' ? -cmp : cmp;
                 }
@@ -12841,41 +12842,85 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         });
     }
 
-    private static compareNonNullSortValues(a: unknown, b: unknown, declaredSqlType?: string): number {
-        if (typeof a === 'number' && typeof b === 'number') {
-            return a < b ? -1 : a > b ? 1 : 0;
+    /**
+     * Resolves a single total-order comparison mode for a column before sorting:
+     * - declared numeric SQL type -> `'numeric'`
+     * - declared text SQL type (including PostgreSQL `character varying` / `character`) -> `'text'`
+     * - declared date/timestamp SQL type -> `'date'`
+     * - otherwise -> `'numeric'` ONLY when every non-null value in the column is numeric (number,
+     *   bigint, or canonical numeric string), `'date'` when every non-null value is a `Date`, else `'text'`.
+     */
+    private static resolveExternalSortMode(
+        rows: Record<string, unknown>[],
+        field: string,
+        declaredSqlType?: string,
+    ): 'numeric' | 'date' | 'text' {
+        if (declaredSqlType) {
+            if (GenericDatabaseProvider.NUMERIC_SQL_TYPE_RE.test(declaredSqlType)) return 'numeric';
+            if (GenericDatabaseProvider.TEXT_SQL_TYPE_RE.test(declaredSqlType)) return 'text';
+            if (GenericDatabaseProvider.DATE_SQL_TYPE_RE.test(declaredSqlType)) return 'date';
         }
-        if (typeof a === 'bigint' && typeof b === 'bigint') {
-            return a < b ? -1 : a > b ? 1 : 0;
+
+        let hasNonNull = false;
+        let allNumeric = true;
+        let allDates = true;
+        for (const row of rows) {
+            const v = row[field];
+            if (v === null || v === undefined) continue;
+            hasNonNull = true;
+            if (allNumeric) {
+                const isNum =
+                    typeof v === 'number' ||
+                    typeof v === 'bigint' ||
+                    (typeof v === 'string' && GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(v.trim()));
+                if (!isNum) allNumeric = false;
+            }
+            if (allDates && !(v instanceof Date)) {
+                allDates = false;
+            }
+            if (!allNumeric && !allDates) {
+                return 'text';
+            }
         }
-        if (a instanceof Date && b instanceof Date) {
-            return a.getTime() - b.getTime();
+        if (hasNonNull && allNumeric) return 'numeric';
+        if (hasNonNull && allDates) return 'date';
+        return 'text';
+    }
+
+    private static compareNonNullSortValues(a: unknown, b: unknown, mode: 'numeric' | 'date' | 'text'): number {
+        if (mode === 'numeric') {
+            if (typeof a === 'number' && typeof b === 'number') {
+                return a < b ? -1 : a > b ? 1 : 0;
+            }
+            if (typeof a === 'bigint' && typeof b === 'bigint') {
+                return a < b ? -1 : a > b ? 1 : 0;
+            }
+            const as = typeof a === 'string' ? a.trim() : typeof a === 'number' || typeof a === 'bigint' ? String(a) : null;
+            const bs = typeof b === 'string' ? b.trim() : typeof b === 'number' || typeof b === 'bigint' ? String(b) : null;
+            if (
+                as !== null &&
+                bs !== null &&
+                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(as) &&
+                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(bs)
+            ) {
+                return GenericDatabaseProvider.compareExactDecimalStrings(as, bs);
+            }
         }
+
+        if (mode === 'date') {
+            if (a instanceof Date && b instanceof Date) {
+                return a.getTime() - b.getTime();
+            }
+            const at = a instanceof Date ? a.getTime() : typeof a === 'string' ? Date.parse(a.trim()) : Number.NaN;
+            const bt = b instanceof Date ? b.getTime() : typeof b === 'string' ? Date.parse(b.trim()) : Number.NaN;
+            if (!Number.isNaN(at) && !Number.isNaN(bt)) {
+                return at < bt ? -1 : at > bt ? 1 : 0;
+            }
+        }
+
         if (typeof a === 'boolean' && typeof b === 'boolean') {
             return a === b ? 0 : a ? 1 : -1;
         }
-
-        const as = typeof a === 'string' ? a.trim() : typeof a === 'number' || typeof a === 'bigint' ? String(a) : null;
-        const bs = typeof b === 'string' ? b.trim() : typeof b === 'number' || typeof b === 'bigint' ? String(b) : null;
-
-        if (as !== null && bs !== null) {
-            const declaredText = Boolean(declaredSqlType && GenericDatabaseProvider.TEXT_SQL_TYPE_RE.test(declaredSqlType));
-            const declaredNumeric = Boolean(declaredSqlType && GenericDatabaseProvider.NUMERIC_SQL_TYPE_RE.test(declaredSqlType));
-            const bothNumeric =
-                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(as) &&
-                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(bs);
-            if (bothNumeric && (declaredNumeric || !declaredText)) {
-                return GenericDatabaseProvider.compareExactDecimalStrings(as, bs);
-            }
-            if (declaredSqlType && GenericDatabaseProvider.DATE_SQL_TYPE_RE.test(declaredSqlType)) {
-                const at = Date.parse(as);
-                const bt = Date.parse(bs);
-                if (!Number.isNaN(at) && !Number.isNaN(bt)) {
-                    return at < bt ? -1 : at > bt ? 1 : 0;
-                }
-            }
-        }
-
         return String(a).localeCompare(String(b));
     }
 

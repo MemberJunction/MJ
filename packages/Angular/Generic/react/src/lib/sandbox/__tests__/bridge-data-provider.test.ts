@@ -694,5 +694,60 @@ describe('BridgeDataProvider & BridgeHostDispatcher', () => {
       expect(failRes.Success).toBe(false);
       expect(failRes.ResultCode).toBe('UNKNOWN_OPERATION');
     });
+
+    it('forwards malformed RunQuery OrderBy entries faithfully across the sandbox bridge instead of silently dropping them', async () => {
+      const channel = new MessageChannel();
+      const hostTransport = new MessagePortSandboxTransport(channel.port1, 'ord-1');
+      const frameTransport = new MessagePortSandboxTransport(channel.port2, 'ord-1');
+
+      const receivedParams: Array<{ OrderBy?: Array<{ Field: string; Direction: string }> }> = [];
+      const runQueryRunner: SandboxHostRunQueryRunner = {
+        RunQuery: vi.fn().mockImplementation(async (params: { OrderBy?: Array<{ Field: string; Direction: string }> }) => {
+          receivedParams.push(params);
+          return {
+            Success: false,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: 'Invalid OrderBy entry',
+          };
+        }),
+      };
+
+      const policy = new ComponentAccessPolicy(SAMPLE_REQUIREMENTS);
+      const dispatcher = new BridgeHostDispatcher(hostTransport, policy, {
+        Provider: createMockMetadataProvider(),
+        RunViewRunner: { RunView: vi.fn(), RunViews: vi.fn() },
+        RunQueryRunner: runQueryRunner,
+      });
+      const bridge = new BridgeDataProvider(frameTransport, {
+        AccessPolicy: policy,
+        Entities: SAMPLE_ENTITIES,
+      });
+
+      const malformedOrderBy = [
+        { Field: 'ValidCol', Direction: 'ASC' },
+        { Field: '', Direction: 'BOGUS' },
+      ] as unknown as Array<{ Field: string; Direction: 'ASC' | 'DESC' }>;
+
+      const res = await bridge.RunQuery({
+        QueryName: 'TaskCompletionMetrics',
+        CategoryPath: '/Workspace/Analytics',
+        OrderBy: malformedOrderBy,
+      });
+      expect(res.Success).toBe(false);
+      expect(receivedParams).toHaveLength(1);
+      // Both valid AND malformed entries must reach host RunQuery intact so host validation rejects them
+      expect(receivedParams[0].OrderBy).toEqual([
+        { Field: 'ValidCol', Direction: 'ASC' },
+        { Field: '', Direction: 'BOGUS' },
+      ]);
+
+      bridge.Dispose();
+      dispatcher.Dispose();
+      hostTransport.Close();
+      frameTransport.Close();
+    });
   });
 });

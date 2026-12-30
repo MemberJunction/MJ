@@ -55,15 +55,117 @@ export function ReadPagingLayout(statement: string, dialect: SQLDialect): Paging
 
 /**
  * The ORDER BY to put outside a derived table that wraps the statement: the statement's ORDER BY
- * with every column qualifier dropped, since the derived table's alias replaces the inner ones.
+ * with every column qualifier dropped, since the derived table's alias replaces the inner ones,
+ * and with any reference to a source column that was aliased in the first SELECT branch mapped to
+ * its output alias (e.g., `SELECT ID AS X ... UNION ALL ... ORDER BY ID` → `ORDER BY X`).
  * Qualifiers are read as identifier paths, so `a . Name` and `[a] /*c*\/ . [Name]` lose theirs like
  * `a.Name`; a schema-qualified function name keeps its schema. `null` when the statement was read
  * from tokens or has no ORDER BY.
  */
-export function OuterOrderByText(layout: PagingLayout): string | null {
+export function OuterOrderByText(layout: PagingLayout, dialect?: SQLDialect): string | null {
     const parsed = layout.Parsed;
     if (parsed === null || parsed.Body.OrderBy === null) return null;
-    return OutputOrderBy(parsed.Document, parsed.Body.OrderBy).trim();
+    const { Document: doc, Body: body } = parsed;
+    const orderBy = parsed.Body.OrderBy;
+    const firstSelect = firstSelectCore(body);
+    if (firstSelect === null) {
+        return OutputOrderBy(doc, orderBy).trim();
+    }
+
+    const { QualifiedToAlias, UnqualifiedToAlias } = buildSourceToOutputAliasMaps(doc, firstSelect, dialect);
+    if (QualifiedToAlias.size === 0 && UnqualifiedToAlias.size === 0) {
+        return OutputOrderBy(doc, orderBy).trim();
+    }
+
+    let edits = doc.Edit();
+    for (const item of orderBy.Items) {
+        for (const path of item.Expression.Identifiers()) {
+            const lastPart = path.Parts[path.Parts.length - 1];
+            const colLower = lastPart.Value.toLowerCase();
+            if (path.Parts.length >= 2) {
+                const qualKey = path.Parts.slice(-2).map(p => p.Value.toLowerCase()).join('.');
+                const mapped = QualifiedToAlias.get(qualKey) ?? UnqualifiedToAlias.get(colLower) ?? doc.Text(lastPart);
+                edits = edits.Replace(path.Span, mapped);
+            } else {
+                const mapped = UnqualifiedToAlias.get(colLower);
+                if (mapped !== undefined && mapped !== null) {
+                    edits = edits.Replace(path.Span, mapped);
+                }
+            }
+        }
+    }
+    const applied = edits.Apply();
+    const span = applied.SpanMap.MapSpan(orderBy.Span) ?? orderBy.Span;
+    return applied.Text.substring(span.Start, span.End).trim();
+}
+
+/** Leftmost SELECT block of a query expression (determines output column names of a set operation). */
+function firstSelectCore(body: QueryExpression): SelectCore | null {
+    if (body.Kind === 'Select') return body;
+    if (body.Kind === 'SetOperation') return firstSelectCore(body.Left);
+    if (body.Kind === 'Parenthesized' && body.Query.Body.Kind !== 'Unknown') return firstSelectCore(body.Query.Body);
+    return null;
+}
+
+/**
+ * Maps simple aliased source column references in a SELECT list (`ID AS X`, `t.ID AS X`) to their
+ * output alias text so an outer ORDER BY referencing the original source column name remains valid
+ * outside a derived table. Source names that also appear as an output column name are never remapped.
+ */
+function buildSourceToOutputAliasMaps(
+    doc: SqlDocument,
+    select: SelectCore,
+    dialect?: SQLDialect,
+): { QualifiedToAlias: Map<string, string>; UnqualifiedToAlias: Map<string, string | null> } {
+    const outputNamesLower = new Set<string>();
+    const qualifiedToAlias = new Map<string, string>();
+    const unqualifiedToAlias = new Map<string, string | null>();
+
+    for (const item of select.SelectList) {
+        if (item.IsStar) continue;
+        if (item.Alias !== null) {
+            outputNamesLower.add(item.Alias.Value.toLowerCase());
+        } else {
+            const paths = item.Expression.Identifiers();
+            if (paths.length === 1 && paths[0].Span.Start === item.Expression.Span.Start && paths[0].Span.End === item.Expression.Span.End) {
+                const last = paths[0].Parts[paths[0].Parts.length - 1];
+                outputNamesLower.add(last.Value.toLowerCase());
+            }
+        }
+    }
+
+    for (const item of select.SelectList) {
+        if (item.IsStar || item.Alias === null) continue;
+        const paths = item.Expression.Identifiers();
+        if (paths.length !== 1 || paths[0].Span.Start !== item.Expression.Span.Start || paths[0].Span.End !== item.Expression.Span.End) {
+            continue;
+        }
+        const path = paths[0];
+        const aliasLower = item.Alias.Value.toLowerCase();
+        const aliasText = item.AliasForm === 'String' && dialect
+            ? dialect.QuoteIdentifier(item.Alias.Value)
+            : doc.Text(item.Alias);
+        const colLower = path.Parts[path.Parts.length - 1].Value.toLowerCase();
+        if (colLower === aliasLower) continue;
+
+        if (path.Parts.length >= 2) {
+            const qualKey = path.Parts.slice(-2).map(p => p.Value.toLowerCase()).join('.');
+            if (!qualifiedToAlias.has(qualKey)) {
+                qualifiedToAlias.set(qualKey, aliasText);
+            }
+        }
+
+        if (!outputNamesLower.has(colLower)) {
+            if (!unqualifiedToAlias.has(colLower)) {
+                unqualifiedToAlias.set(colLower, aliasText);
+            } else if (unqualifiedToAlias.get(colLower) !== aliasText) {
+                // Ambiguous: two different output aliases share the same source column name.
+                unqualifiedToAlias.set(colLower, null);
+            }
+        }
+    }
+
+    return { QualifiedToAlias: qualifiedToAlias, UnqualifiedToAlias: unqualifiedToAlias };
 }
 
 function parseStatement(statement: string, dialect: SQLDialect): PagingDocument | null {
