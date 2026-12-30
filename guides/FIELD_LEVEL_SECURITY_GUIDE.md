@@ -251,6 +251,7 @@ them, whether or not the declaring entity has field security on.
 | A related entity | the user has no read permission, can read only some of its records (row filter or server-side record check), or an impersonation session may not read it |
 | A field of a related entity | the field is denied |
 | An encrypted field, of any entity | `AllowDecryptInAPI` is off. The column is then hidden from everyone |
+| A server-only field (`RegisterServerOnlyEntityFields`), of any entity | always. The column is then hidden from everyone |
 
 - Sources are followed through any number of links.
 - A column is hidden from **everyone** when its record is missing or unreadable, a source names an

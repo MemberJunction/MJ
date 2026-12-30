@@ -386,6 +386,7 @@ It must have these tests:
 - A computed column's field is created with the `ID` and `Configuration` its declaration sets, like a view column's.
 - A condition used as a value is refused for SQL Server, and accepted inside `CASE WHEN` and `WHERE`.
 - A column that reads an encrypted field the API may not decrypt is hidden from everyone.
+- A column that reads a server-only field (`RegisterServerOnlyEntityFields`) is hidden from everyone.
 - One declaration gives the same names on both engines. Adding a name and the columns that point at it takes one run; a second run changes nothing.
 - SQL that parses but the database rejects leaves the old view, fields and permission rules in place.
 - A new database on both engines: migrate, CodeGen, push, CodeGen. For an entity with no released declaration, the column, its field ID and its permission rules survive each step. The same holds for settings made through `Fields`. One case has an entry for each database, with the PostgreSQL migration converted from the SQL Server one.

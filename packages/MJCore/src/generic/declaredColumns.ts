@@ -4,6 +4,7 @@ import { ImpersonationEntityPolicy } from './impersonationEntityPolicy';
 import { MetadataProviderFor } from './infoProviderResolution';
 import { IsEncryptedFieldHiddenFromAPI } from './encryptedFieldAccess';
 import type { IMetadataProvider } from './interfaces';
+import { GetAlwaysHiddenSnapshotFields } from './dataHooks';
 import { LogError } from './logging';
 import { UserReadsEveryRecord } from './recordReadability';
 import type { UserInfo } from './securityInfo';
@@ -240,8 +241,8 @@ export class DeclaredColumnGraph {
     }
 
     /**
-     * True when `user` is closed to something the column reads: a field they are denied, an encrypted
-     * field the API may not decrypt, or, across a join, an entity they cannot read every record of.
+     * True when `user` is closed to something the column reads: a field they are denied, a field hidden
+     * from everyone ({@link ReadsFieldHiddenFromEveryone}), or, across a join, an entity they cannot read every record of.
      * With no user there is nobody to check, so a column that reads anything is closed.
      */
     public static IsClosed(node: DeclaredColumnNode, user: UserInfo | null | undefined): boolean {
@@ -253,7 +254,7 @@ export class DeclaredColumnGraph {
     }
 
     private static isReadClosed(read: DeclaredColumnRead, user: UserInfo): boolean {
-        if (DeclaredColumnGraph.ReadsHiddenEncryptedField(read)) {
+        if (DeclaredColumnGraph.ReadsFieldHiddenFromEveryone(read)) {
             return true;
         }
         if (read.Joined && !DeclaredColumnGraph.UserMayReadEveryRecord(read.Entity, user)) {
@@ -263,12 +264,15 @@ export class DeclaredColumnGraph {
     }
 
     /**
-     * True for an encrypted field the API may not decrypt. The database calculates the column from what
-     * is stored, normally ciphertext but clear text in a row saved before the field was encrypted, and
-     * the API masks only the field itself. So the column is hidden, also when the field may send its ciphertext.
+     * True for a field no reader gets, whoever they are:
+     * - A server-only field (`RegisterServerOnlyEntityFields`), also inside a scope that may read the field itself.
+     * - An encrypted field the API may not decrypt. The database calculates the column from what is stored,
+     *   normally ciphertext but clear text in a row saved before the field was encrypted, and the API masks
+     *   only the field itself. So the column is hidden, also when the field may send its ciphertext.
      */
-    public static ReadsHiddenEncryptedField(read: DeclaredColumnRead): boolean {
-        return IsEncryptedFieldHiddenFromAPI(read.Entity, read.Field.Name);
+    public static ReadsFieldHiddenFromEveryone(read: DeclaredColumnRead): boolean {
+        return IsEncryptedFieldHiddenFromAPI(read.Entity, read.Field.Name)
+            || GetAlwaysHiddenSnapshotFields(read.Entity.Name).has(read.Field.Name.trim().toLowerCase());
     }
 
     /** {@link UserReadsEveryRecord}, and no impersonation session keeps the user out of the entity or an ancestor. */

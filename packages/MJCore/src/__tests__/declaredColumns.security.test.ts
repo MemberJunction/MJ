@@ -3,7 +3,7 @@
  * number of links, and from everyone when what it reads cannot be known.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ClearPostRunViewProtectedEntities, RegisterEntitySingleRecordReadChecker, ClearEntitySingleRecordReadCheckers, RegisterPostRunViewProtectedEntity } from '../generic/dataHooks';
+import { ClearPostRunViewProtectedEntities, ClearServerOnlyEntityFields, RegisterServerOnlyEntityFields, RegisterEntitySingleRecordReadChecker, ClearEntitySingleRecordReadCheckers, RegisterPostRunViewProtectedEntity } from '../generic/dataHooks';
 import { FieldSecuritySQLGate } from '../generic/fieldSecuritySQLGate';
 import { ImpersonationEntityPolicy } from '../generic/impersonationEntityPolicy';
 import { GetIndexRestrictedFieldNames } from '../generic/indexRestrictedFields';
@@ -31,6 +31,7 @@ function linked(w: World, user: UserInfo = sales): Record<string, string[]> {
 afterEach(() => {
     ClearPostRunViewProtectedEntities();
     ClearEntitySingleRecordReadCheckers();
+    ClearServerOnlyEntityFields();
     ImpersonationEntityPolicy.Instance.Clear();
     vi.restoreAllMocks();
 });
@@ -250,6 +251,26 @@ describe('declared columns that read an encrypted field', () => {
     it('stay out of shared indexes', () => {
         expect([...GetIndexRestrictedFieldNames(encrypted({}).Entity('Accounts'))]).toEqual(['label']);
         expect([...GetIndexRestrictedFieldNames(encrypted({ AllowDecryptInAPI: true }).Entity('Accounts'))]).toEqual([]);
+    });
+});
+
+describe('declared columns that read a server-only field', () => {
+    it.each([
+        ['outside', () => false],
+        ['inside', () => true],
+    ])('are hidden from everyone, through every link, %s a scope that may read the field itself', (_where, allowRead) => {
+        RegisterServerOnlyEntityFields('Accounts', ['City'], allowRead);
+        const w = world();
+
+        for (const user of [admin, sales]) {
+            expect(linked(w, user)).toEqual({ Accounts: ['label'], Contacts: ['account', 'card'], Deals: ['contact'] });
+        }
+    });
+
+    it('stay out of shared indexes', () => {
+        RegisterServerOnlyEntityFields('Accounts', ['City']);
+
+        expect([...GetIndexRestrictedFieldNames(world().Entity('Accounts'))]).toEqual(['label']);
     });
 });
 
