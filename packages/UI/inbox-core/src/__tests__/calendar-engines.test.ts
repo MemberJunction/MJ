@@ -7,6 +7,7 @@ import {
   ComputeCurrentTimePercent,
   ComputeMiniMonthGrid,
   ComputeMyDaySummary,
+  GetZonedDayBoundsMs,
   ComputeSuggestedTimeSlots,
   ComputeWeekDateKeys,
   CreateIcfCalendarFixtureEvents,
@@ -367,5 +368,53 @@ describe('L0 Calendar Engines (shared by Web and Mobile)', () => {
     expect(slotsChicago).toHaveLength(1);
     expect(slotsChicago[0]?.StartIso).toBe('2026-10-15T14:00:00.000Z');
     expect(slotsChicago[0]?.Label).toContain('9:00 AM');
+  });
+
+  it('H6: resolves all-day OOF bounds in caller IANA timezone (America/Los_Angeles) even on a UTC server', () => {
+    const laBounds = GetZonedDayBoundsMs('2027-01-12', 'America/Los_Angeles');
+    expect(new Date(laBounds.StartMs).toISOString()).toBe('2027-01-12T08:00:00.000Z');
+    expect(new Date(laBounds.EndMs).toISOString()).toBe('2027-01-13T08:00:00.000Z');
+
+    const oofEvent: CalendarEventModel = {
+      ID: 'acct-1::primary::oof-la',
+      SourceID: 'acct-1::primary',
+      AccountID: 'acct-1',
+      CalendarID: 'primary',
+      ExternalEventID: 'oof-la',
+      Subject: 'Out of Office (Los Angeles)',
+      StartIso: '2027-01-12T00:00:00.000Z',
+      EndIso: '2027-01-13T00:00:00.000Z',
+      IsAllDay: true,
+      IsOrganizer: true,
+      Attendees: [],
+      IsCancelled: false,
+      ShowAs: 'oof',
+      ResponseStatus: 'Accepted',
+      ColorSlot: 'brand',
+      ProviderLabel: 'Outlook',
+    };
+
+    // Jan 12 5:00 PM America/Los_Angeles = 2027-01-13T01:00:00Z
+    const eval5pm = DetectEventConflicts(
+      {
+        StartIso: '2027-01-13T01:00:00.000Z',
+        EndIso: '2027-01-13T01:30:00.000Z',
+        TimeZone: 'America/Los_Angeles',
+      },
+      [oofEvent],
+    );
+    expect(eval5pm.HasBlockingConflict).toBe(true);
+    expect(eval5pm.Conflicts).toHaveLength(1);
+
+    // Jan 13 9:00 AM America/Los_Angeles = 2027-01-13T17:00:00Z (after OOF ends at 08:00Z)
+    const evalNextMorning = DetectEventConflicts(
+      {
+        StartIso: '2027-01-13T17:00:00.000Z',
+        EndIso: '2027-01-13T17:30:00.000Z',
+        TimeZone: 'America/Los_Angeles',
+      },
+      [oofEvent],
+    );
+    expect(evalNextMorning.HasBlockingConflict).toBe(false);
   });
 });

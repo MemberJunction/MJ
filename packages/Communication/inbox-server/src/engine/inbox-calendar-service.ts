@@ -32,6 +32,8 @@ import {
   AnnotateEventsWithConflicts,
   ComputeSuggestedTimeSlots,
   DetectEventConflicts,
+  ExtractAllDayCivilDateKey,
+  NormalizeMeetingInvite,
   ResolveEventEffectiveBoundsMs,
   IntersectCalendarCapabilities,
   type CalendarCapabilitiesModel,
@@ -97,6 +99,8 @@ export interface CalendarListEventsInput {
   WindowEndIso: string;
   SourceIDs?: string[];
   IncludeCancelled?: boolean;
+  /** Caller IANA timezone (e.g. 'America/Los_Angeles') for civil-day all-day conflict bounds. */
+  TimeZone?: string;
 }
 
 /** Output for `InboxCalendarService.ListEvents`. */
@@ -121,6 +125,8 @@ export interface CalendarGetEventDossierInput {
   AccountID: string;
   CalendarID: string;
   ExternalEventID: string;
+  /** Caller IANA timezone for civil-day all-day conflict bounds. */
+  TimeZone?: string;
 }
 
 /** Output for `InboxCalendarService.GetEventDossier`. */
@@ -135,6 +141,8 @@ export interface CalendarGetFreeBusyInput {
   WindowStartIso: string;
   WindowEndIso: string;
   SourceIDs?: string[];
+  /** Caller IANA timezone for civil-day all-day conflict bounds. */
+  TimeZone?: string;
 }
 
 /** Output for `InboxCalendarService.GetFreeBusy`. */
@@ -367,6 +375,10 @@ export class InboxCalendarService {
             };
           }
           try {
+            const calCreds =
+              src.CalendarID && src.CalendarID !== 'primary'
+                ? ({ ...handle.Credentials, allowDelegatedSecondaryCalendar: true } as ProviderCredentialsBase)
+                : handle.Credentials;
             const res = await handle.Driver.GetEvents(
               {
                 Identifier: handle.Mailbox,
@@ -376,7 +388,7 @@ export class InboxCalendarService {
                 EndDateTime: boundedEnd,
                 IncludeCancelled: Boolean(input.IncludeCancelled),
               },
-              handle.Credentials,
+              calCreds,
             );
             if (!res.Success) {
               return {
@@ -431,6 +443,7 @@ export class InboxCalendarService {
       const withConflicts = AnnotateEventsWithConflicts(
         enrichedEvents,
         blockingSourceIds.size > 0 ? blockingSourceIds : undefined,
+        input.TimeZone,
       );
       withConflicts.sort((a, b) => new Date(a.StartIso).getTime() - new Date(b.StartIso).getTime());
 
@@ -478,6 +491,10 @@ export class InboxCalendarService {
         return { Success: false, ErrorMessage: 'Calendar source could not be resolved.' };
       }
 
+      const calAuth = await this.resolveAuthorizedCalendarCredentials(handle, calendarId, allowWriteback, sources);
+      if (!calAuth.Authorized) {
+        return { Success: false, ErrorMessage: calAuth.ErrorMessage };
+      }
       const eventRes = await handle.Driver.GetEvent(
         {
           Target: {
@@ -486,7 +503,7 @@ export class InboxCalendarService {
           },
           ExternalEventID: input.ExternalEventID,
         },
-        handle.Credentials,
+        calAuth.Credentials,
       );
       if (!eventRes.Success || !eventRes.Event) {
         return { Success: false, ErrorMessage: eventRes.ErrorMessage ?? 'Calendar event could not be loaded.' };
@@ -511,26 +528,8 @@ export class InboxCalendarService {
         Subject: ev.Subject || '(No title)',
         Body: ev.Body || '',
         BodyIsHTML: Boolean(ev.Body && /<\/?(div|p|br|span|table|html|body|a|ul|ol|li)\b/i.test(ev.Body)),
-        IsPrivate: (() => {
-          const raw = (eventRes as unknown as { RawEvent?: { sensitivity?: string; visibility?: string } }).RawEvent;
-          return (
-            raw?.sensitivity === 'private' ||
-            raw?.sensitivity === 'confidential' ||
-            raw?.visibility === 'private' ||
-            raw?.visibility === 'confidential' ||
-            ev.Subject === 'Private'
-          );
-        })(),
-        IsEditableComplete: (() => {
-          const raw = (eventRes as unknown as { RawEvent?: { sensitivity?: string; visibility?: string } }).RawEvent;
-          const priv =
-            raw?.sensitivity === 'private' ||
-            raw?.sensitivity === 'confidential' ||
-            raw?.visibility === 'private' ||
-            raw?.visibility === 'confidential' ||
-            ev.Subject === 'Private';
-          return !ev.IsCancelled && !priv;
-        })(),
+        IsPrivate: Boolean(ev.IsPrivate || ev.Subject === 'Private'),
+        IsEditableComplete: !ev.IsCancelled && !Boolean(ev.IsPrivate || ev.Subject === 'Private'),
         StartIso: ev.Start.toISOString(),
         EndIso: ev.End.toISOString(),
         IsAllDay: ev.IsAllDay,
@@ -559,18 +558,28 @@ export class InboxCalendarService {
         this.loadLinkedRecordsForEvent(provider, user, handle, calendarId, ev.ExternalEventID, ev.ICalUID),
         this.loadRelatedThreadsForEvent(provider, user, model),
         this.ListEvents(provider, user, {
-          WindowStartIso: new Date(ev.Start.getTime() - INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR).toISOString(),
-          WindowEndIso: new Date(ev.End.getTime() + INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR).toISOString(),
+          WindowStartIso: new Date(ev.Start.getTime() - MS_PER_DAY).toISOString(),
+          WindowEndIso: new Date(ev.End.getTime() + MS_PER_DAY).toISOString(),
+          TimeZone: input.TimeZone,
         }),
       ]);
 
+      const dossierBlockingSources = new Set(
+        nearbyEvents.Sources.filter((src) => src.BlocksAvailability).map((src) => src.SourceID),
+      );
       const conflictEval = DetectEventConflicts(
         {
           StartIso: model.StartIso,
           EndIso: model.EndIso,
+          IsAllDay: model.IsAllDay,
+          TimeZone: input.TimeZone,
           ExcludeEventID: model.ID,
+          ExcludeAccountID: model.AccountID,
+          ExcludeSourceID: model.SourceID,
           ExcludeExternalEventID: model.ExternalEventID,
           ExcludeICalUID: model.ICalUID,
+          ExcludeOccurrenceStartIso: model.StartIso,
+          BlockingSourceIDs: dossierBlockingSources.size > 0 ? dossierBlockingSources : undefined,
         },
         nearbyEvents.Events,
       );
@@ -606,11 +615,26 @@ export class InboxCalendarService {
     input: CalendarGetFreeBusyInput,
   ): Promise<CalendarGetFreeBusyOutput> {
     const checkedAtIso = new Date().toISOString();
+    const reqStartMs = new Date(input.WindowStartIso).getTime();
+    const reqEndMs = new Date(input.WindowEndIso).getTime();
+    // Pad provider fetch by +-1 day (without exceeding MAX_CALENDAR_WINDOW_DAYS) so UTC-midnight all-day events across UTC-12..UTC+14 are always fetched
+    const canPadWindow =
+      !Number.isNaN(reqStartMs) &&
+      !Number.isNaN(reqEndMs) &&
+      reqEndMs > reqStartMs &&
+      reqEndMs - reqStartMs <= (MAX_CALENDAR_WINDOW_DAYS - 2) * MS_PER_DAY;
+    const fetchStartIso = canPadWindow
+      ? new Date(reqStartMs - MS_PER_DAY).toISOString()
+      : input.WindowStartIso;
+    const fetchEndIso = canPadWindow
+      ? new Date(reqEndMs + MS_PER_DAY).toISOString()
+      : input.WindowEndIso;
     const listRes = await this.ListEvents(provider, user, {
-      WindowStartIso: input.WindowStartIso,
-      WindowEndIso: input.WindowEndIso,
+      WindowStartIso: fetchStartIso,
+      WindowEndIso: fetchEndIso,
       SourceIDs: input.SourceIDs,
       IncludeCancelled: false,
+      TimeZone: input.TimeZone,
     });
     if (!listRes.Success) {
       return {
@@ -631,8 +655,11 @@ export class InboxCalendarService {
       if (evt.IsCancelled || evt.ResponseStatus === 'Declined') continue;
       if (blockingSourceIds.size > 0 && !blockingSourceIds.has(evt.SourceID)) continue;
       if (evt.IsAllDay && evt.ShowAs !== 'busy' && evt.ShowAs !== 'oof') continue;
-      const bounds = ResolveEventEffectiveBoundsMs(evt);
+      const bounds = ResolveEventEffectiveBoundsMs(evt, input.TimeZone);
       if (!bounds) continue;
+      if (!Number.isNaN(reqStartMs) && !Number.isNaN(reqEndMs) && (bounds.EndMs <= reqStartMs || bounds.StartMs >= reqEndMs)) {
+        continue;
+      }
       intervals.push({
         SourceID: evt.SourceID,
         SourceLabel: evt.ProviderLabel,
@@ -664,6 +691,7 @@ export class InboxCalendarService {
       WindowStartIso: input.WindowStartIso,
       WindowEndIso: input.WindowEndIso,
       SourceIDs: input.SourceIDs,
+      TimeZone: input.TimeZone,
     });
     if (!fb.Success) {
       return {
@@ -752,12 +780,14 @@ export class InboxCalendarService {
       }
 
       const timelineStart = new Date(startMs - INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR);
-      const queryEnd = new Date(Math.max(endMs + INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR, startMs + INVITE_SUGGESTION_HORIZON_DAYS * MS_PER_DAY));
+      const fetchStart = new Date(startMs - MS_PER_DAY);
+      const queryEnd = new Date(Math.max(endMs + MS_PER_DAY, startMs + INVITE_SUGGESTION_HORIZON_DAYS * MS_PER_DAY));
       const listRes = await this.ListEvents(provider, user, {
-        WindowStartIso: timelineStart.toISOString(),
+        WindowStartIso: fetchStart.toISOString(),
         WindowEndIso: queryEnd.toISOString(),
         SourceIDs: input.SourceIDs,
         IncludeCancelled: false,
+        TimeZone: input.TimeZone,
       });
       if (!listRes.Success) {
         return { Success: false, CheckedSourceCount: 0, ErrorMessage: listRes.ErrorMessage };
@@ -771,6 +801,8 @@ export class InboxCalendarService {
         {
           StartIso: invite.StartIso,
           EndIso: invite.EndIso,
+          IsAllDay: invite.IsAllDay,
+          TimeZone: input.TimeZone,
           ExcludeAccountID: ownerThread.AccountID,
           ExcludeExternalEventID: invite.ExternalEventID,
           ExcludeICalUID: invite.ICalUID,
@@ -787,7 +819,7 @@ export class InboxCalendarService {
         if (evt.IsCancelled || evt.ResponseStatus === 'Declined') continue;
         if (blockingSourceIds.size > 0 && !blockingSourceIds.has(evt.SourceID)) continue;
         if (evt.IsAllDay && evt.ShowAs !== 'busy' && evt.ShowAs !== 'oof') continue;
-        const bounds = ResolveEventEffectiveBoundsMs(evt);
+        const bounds = ResolveEventEffectiveBoundsMs(evt, input.TimeZone);
         if (!bounds) continue;
         const interval: CalendarFreeBusyInterval = {
           SourceID: evt.SourceID,
@@ -871,6 +903,16 @@ export class InboxCalendarService {
       }
 
       const calendarId = draft.CalendarID?.trim() || 'primary';
+      const calAuth = await this.resolveAuthorizedCalendarCredentials(handle, calendarId, true);
+      if (!calAuth.Authorized) {
+        return { Success: false, ErrorMessage: calAuth.ErrorMessage };
+      }
+      const isAllDay = Boolean(draft.IsAllDay);
+      // H5: For all-day writes, preserve exact UTC-midnight civil dates with TimeZone='UTC' so
+      // Graph & Google CalendarWallClock never shift civil dates backward in negative-UTC zones.
+      const effectiveStart = isAllDay ? this.normalizeAllDayUtcMidnight(draft.StartIso, start) : start;
+      const effectiveEnd = isAllDay ? this.normalizeAllDayUtcMidnight(draft.EndIso, end) : end;
+      const effectiveTimeZone = isAllDay ? 'UTC' : (draft.TimeZone || 'UTC');
       const allowOnlineMeeting = Boolean(draft.IsOnlineMeeting && caps.SupportsOnlineMeetingCreation);
       const created = await handle.Driver.CreateEvent(
         {
@@ -882,10 +924,10 @@ export class InboxCalendarService {
             Subject: subject,
             Body: draft.Body,
             BodyType: 'Text',
-            Start: start,
-            End: end,
-            TimeZone: draft.TimeZone || 'UTC',
-            IsAllDay: Boolean(draft.IsAllDay),
+            Start: effectiveStart,
+            End: effectiveEnd,
+            TimeZone: effectiveTimeZone,
+            IsAllDay: isAllDay,
             Location: draft.Location?.trim() || undefined,
             Attendees: (draft.Attendees ?? [])
               .filter((a) => Boolean(a.Email?.trim()))
@@ -897,7 +939,7 @@ export class InboxCalendarService {
             IsOnlineMeeting: allowOnlineMeeting,
           },
         },
-        handle.Credentials,
+        calAuth.Credentials,
       );
 
       if (!created.Success || !created.Event) {
@@ -976,22 +1018,43 @@ export class InboxCalendarService {
       }
 
       const calendarId = draft.CalendarID?.trim() || 'primary';
+      const calAuth = await this.resolveAuthorizedCalendarCredentials(handle, calendarId, true);
+      if (!calAuth.Authorized) {
+        return { Success: false, ErrorMessage: calAuth.ErrorMessage };
+      }
+      const target = {
+        Identifier: handle.Mailbox,
+        CalendarID: calendarId === 'primary' ? undefined : calendarId,
+      };
+      // H2: Server-side guard refusing blind edits to private/confidential events
+      const existingCheck = await handle.Driver.GetEvent(
+        { Target: target, ExternalEventID: draft.ExternalEventID.trim() },
+        calAuth.Credentials,
+      );
+      if (existingCheck.Success && existingCheck.Event && (existingCheck.Event.IsPrivate || existingCheck.Event.Subject === 'Private')) {
+        return {
+          Success: false,
+          ErrorMessage: 'Private calendar events cannot be edited from Unified Inbox.',
+        };
+      }
+
+      const isAllDay = Boolean(draft.IsAllDay);
+      const effectiveStart = isAllDay ? this.normalizeAllDayUtcMidnight(draft.StartIso, start) : start;
+      const effectiveEnd = isAllDay ? this.normalizeAllDayUtcMidnight(draft.EndIso, end) : end;
+      const effectiveTimeZone = isAllDay ? 'UTC' : (draft.TimeZone || 'UTC');
       const updated = await handle.Driver.UpdateEvent(
         {
-          Target: {
-            Identifier: handle.Mailbox,
-            CalendarID: calendarId === 'primary' ? undefined : calendarId,
-          },
+          Target: target,
           ExternalEventID: draft.ExternalEventID.trim(),
           Changes: {
             Subject: draft.Subject?.trim(),
             ...(draft.BodyChanged !== false && draft.Body !== undefined
-              ? { Body: draft.Body, BodyType: draft.BodyIsHTML ? 'HTML' : 'Text' as const }
+              ? { Body: draft.Body, BodyType: draft.BodyIsHTML ? 'HTML' : ('Text' as const) }
               : {}),
-            Start: start,
-            End: end,
-            TimeZone: draft.TimeZone || 'UTC',
-            IsAllDay: Boolean(draft.IsAllDay),
+            Start: effectiveStart,
+            End: effectiveEnd,
+            TimeZone: effectiveTimeZone,
+            IsAllDay: isAllDay,
             Location: draft.Location?.trim() || undefined,
             ...(draft.AttendeesChanged !== false && draft.Attendees !== undefined
               ? {
@@ -1004,10 +1067,12 @@ export class InboxCalendarService {
                     })),
                 }
               : {}),
-            IsOnlineMeeting: Boolean(draft.IsOnlineMeeting && caps.SupportsOnlineMeetingCreation),
+            ...(draft.IsOnlineMeetingChanged === true && draft.IsOnlineMeeting !== undefined
+              ? { IsOnlineMeeting: Boolean(draft.IsOnlineMeeting && caps.SupportsOnlineMeetingCreation) }
+              : {}),
           },
         },
-        handle.Credentials,
+        calAuth.Credentials,
       );
 
       if (!updated.Success || !updated.Event) {
@@ -1076,6 +1141,10 @@ export class InboxCalendarService {
         return { Success: false, ErrorMessage: `${handle.ProviderName} does not support cancelling calendar events.` };
       }
       const calendarId = input.CalendarID?.trim() || 'primary';
+      const calAuth = await this.resolveAuthorizedCalendarCredentials(handle, calendarId, true);
+      if (!calAuth.Authorized) {
+        return { Success: false, ErrorMessage: calAuth.ErrorMessage };
+      }
       const res = await handle.Driver.CancelEvent(
         {
           Target: {
@@ -1085,7 +1154,7 @@ export class InboxCalendarService {
           ExternalEventID: input.ExternalEventID,
           Comment: input.Comment,
         },
-        handle.Credentials,
+        calAuth.Credentials,
       );
       return { Success: res.Success, ErrorMessage: res.ErrorMessage };
     } catch (err) {
@@ -1114,15 +1183,20 @@ export class InboxCalendarService {
         return { Success: false, ErrorMessage: `${handle.ProviderName} does not support calendar RSVP.` };
       }
 
+      const rsvpCalendarId = input.CalendarID?.trim() || 'primary';
+      const calAuth = await this.resolveAuthorizedCalendarCredentials(handle, rsvpCalendarId, true);
+      if (!calAuth.Authorized) {
+        return { Success: false, ErrorMessage: calAuth.ErrorMessage };
+      }
       const res = await handle.Driver.RespondToCalendarEvent(
         {
           Identifier: handle.Mailbox,
-          CalendarID: input.CalendarID?.trim() || undefined,
+          CalendarID: rsvpCalendarId === 'primary' ? undefined : rsvpCalendarId,
           EventID: input.ExternalEventID,
           Response: input.Response,
           Comment: input.Comment,
         },
-        handle.Credentials,
+        calAuth.Credentials,
       );
       return { Success: res.Success, ErrorMessage: res.ErrorMessage };
     } catch (err) {
@@ -1773,36 +1847,86 @@ export class InboxCalendarService {
     }
   }
 
+  /**
+   * Authorizes a target `calendarId` on `handle` by verifying non-primary calendars exist in the
+   * authenticated user's own `ListCalendars()` discovery before opting into delegated secondary
+   * calendar targeting (`allowDelegatedSecondaryCalendar: true`). Blocks cross-user IDOR attempts.
+   */
+  private async resolveAuthorizedCalendarCredentials(
+    handle: ResolvedCalendarAccountHandle,
+    calendarId: string,
+    allowWriteback: boolean,
+    discoveredSources?: CalendarSourceSummary[],
+  ): Promise<{ Authorized: boolean; Credentials: ProviderCredentialsBase; ErrorMessage?: string }> {
+    const cleanCalId = calendarId.trim() || 'primary';
+    if (cleanCalId === 'primary') {
+      return { Authorized: true, Credentials: handle.Credentials };
+    }
+    const sources = discoveredSources ?? (await this.expandHandleToSources(handle, allowWriteback));
+    const match = sources.find((s) => s.CalendarID === cleanCalId);
+    if (!match) {
+      return {
+        Authorized: false,
+        Credentials: handle.Credentials,
+        ErrorMessage: 'Requested calendar was not found or is not accessible to the current user.',
+      };
+    }
+    return {
+      Authorized: true,
+      Credentials: {
+        ...handle.Credentials,
+        allowDelegatedSecondaryCalendar: true,
+      } as ProviderCredentialsBase,
+    };
+  }
+
+  private normalizeAllDayUtcMidnight(iso: string, fallback: Date): Date {
+    const civil = ExtractAllDayCivilDateKey(iso);
+    if (!civil) return fallback;
+    const d = new Date(`${civil}T00:00:00.000Z`);
+    return Number.isNaN(d.getTime()) ? fallback : d;
+  }
+
   private extractInvitePayloadFromMetadata(metadataJson: string | null | undefined): {
     StartIso: string;
     EndIso: string;
+    IsAllDay: boolean;
     ExternalEventID: string | null;
     ICalUID: string | null;
   } | null {
     if (!metadataJson) return null;
     try {
       const parsed = JSON.parse(metadataJson) as {
-        meetingInvite?: {
-          startIso?: string;
-          endIso?: string;
-          StartIso?: string;
-          EndIso?: string;
-          eventId?: string;
-          EventID?: string;
-          icalUid?: string;
-          ICalUID?: string;
-        };
+        meetingInvite?: Record<string, unknown>;
+        MeetingInvite?: Record<string, unknown>;
       };
-      const inv = parsed.meetingInvite;
-      if (!inv) return null;
-      const startIso = inv.startIso ?? inv.StartIso;
-      const endIso = inv.endIso ?? inv.EndIso;
+      const rawInv = parsed.meetingInvite ?? parsed.MeetingInvite;
+      if (!rawInv || typeof rawInv !== 'object') return null;
+
+      // H1: Prefer canonical NormalizeMeetingInvite() (StartISO/EndISO/EventID/UID from Outlook & ICS parsers)
+      const normalized = NormalizeMeetingInvite(rawInv);
+      if (normalized && normalized.StartISO && normalized.EndISO) {
+        return {
+          StartIso: normalized.StartISO,
+          EndIso: normalized.EndISO,
+          IsAllDay: Boolean(normalized.IsAllDay),
+          ExternalEventID: normalized.EventID ?? null,
+          ICalUID: normalized.UID ?? null,
+        };
+      }
+
+      // Backward-compatible fallback for legacy camelCase invite metadata
+      const str = (key: string): string | null =>
+        typeof rawInv[key] === 'string' && (rawInv[key] as string).trim() ? (rawInv[key] as string).trim() : null;
+      const startIso = str('StartISO') ?? str('startIso') ?? str('StartIso');
+      const endIso = str('EndISO') ?? str('endIso') ?? str('EndIso');
       if (!startIso || !endIso) return null;
       return {
         StartIso: startIso,
         EndIso: endIso,
-        ExternalEventID: inv.eventId ?? inv.EventID ?? null,
-        ICalUID: inv.icalUid ?? inv.ICalUID ?? null,
+        IsAllDay: rawInv['IsAllDay'] === true || rawInv['isAllDay'] === true,
+        ExternalEventID: str('EventID') ?? str('eventId'),
+        ICalUID: str('UID') ?? str('uid') ?? str('ICalUID') ?? str('icalUid'),
       };
     } catch {
       return null;

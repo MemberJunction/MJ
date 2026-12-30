@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MSGraphProvider } from '../MSGraphProvider';
+import { BuildGraphEventBody, ToCalendarEvent } from '../calendar';
 
 describe('MSGraphProvider calendar capabilities, ListCalendars, and hardened GetFreeBusy', () => {
   it('declares Teams online meeting, rooms, recurrence, RSVP, and multi-calendar capabilities', () => {
@@ -116,5 +117,35 @@ describe('MSGraphProvider calendar capabilities, ListCalendars, and hardened Get
     expect(res.Success).toBe(true);
     expect(res.HasMore).toBe(false);
     expect(res.Calendars.map((c) => c.CalendarID)).toEqual(['cal-1', 'cal-2']);
+  });
+
+  it('H2 & H5: sets IsPrivate on private/confidential Graph events and preserves all-day civil dates with UTC TimeZone', () => {
+    const priv = ToCalendarEvent({
+      id: 'ev-priv-1',
+      subject: 'Doctor Appointment',
+      sensitivity: 'private',
+      start: { dateTime: '2027-01-12T10:00:00', timeZone: 'UTC' },
+      end: { dateTime: '2027-01-12T11:00:00', timeZone: 'UTC' },
+    });
+    expect(priv.IsPrivate).toBe(true);
+
+    const normal = ToCalendarEvent({
+      id: 'ev-norm-1',
+      subject: 'Team Sync',
+      sensitivity: 'normal',
+      start: { dateTime: '2027-01-12T10:00:00', timeZone: 'UTC' },
+      end: { dateTime: '2027-01-12T11:00:00', timeZone: 'UTC' },
+    });
+    expect(normal.IsPrivate).toBeUndefined();
+
+    const body = BuildGraphEventBody({
+      Subject: 'Board Offsite',
+      IsAllDay: true,
+      Start: new Date('2027-01-12T00:00:00.000Z'),
+      End: new Date('2027-01-13T00:00:00.000Z'),
+      TimeZone: 'UTC',
+    });
+    expect(body.start?.dateTime).toBe('2027-01-12T00:00:00');
+    expect(body.end?.dateTime).toBe('2027-01-13T00:00:00');
   });
 });

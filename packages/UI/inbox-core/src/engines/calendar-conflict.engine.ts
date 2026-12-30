@@ -15,7 +15,7 @@ import type {
   CalendarSuggestedTimeSlot,
 } from '../types/calendar-models.js';
 import { InboxIdsEqual } from './inbox-ids.js';
-import { ExtractAllDayCivilDateKey, GetLocalDayBoundsMs, AddCalendarDays } from './calendar-layout.engine.js';
+import { ExtractAllDayCivilDateKey, GetZonedDayBoundsMs, AddCalendarDays } from './calendar-layout.engine.js';
 
 /** Milliseconds in one minute. */
 const MS_PER_MINUTE = 60_000; // SI conversion constant
@@ -51,15 +51,18 @@ export function DoesShowAsWarnTentative(showAs: CalendarShowAsKind): boolean {
   return showAs === 'tentative';
 }
 
-/** Resolve effective epoch `[startMs, endMs)` for an event (using civil-day local bounds for blocking all-day events). */
-export function ResolveEventEffectiveBoundsMs(evt: CalendarEventModel): { StartMs: number; EndMs: number } | null {
+/** Resolve effective epoch `[startMs, endMs)` for an event (using civil-day bounds in `timeZone` for all-day events). */
+export function ResolveEventEffectiveBoundsMs(
+  evt: CalendarEventModel,
+  timeZone?: string,
+): { StartMs: number; EndMs: number } | null {
   if (evt.IsAllDay) {
     const startKey = ExtractAllDayCivilDateKey(evt.StartIso);
     if (!startKey) return null;
     const rawEndKey = ExtractAllDayCivilDateKey(evt.EndIso);
     const exclusiveEndKey = rawEndKey && rawEndKey > startKey ? rawEndKey : AddCalendarDays(startKey, 1);
-    const startBounds = GetLocalDayBoundsMs(startKey);
-    const endBounds = GetLocalDayBoundsMs(exclusiveEndKey);
+    const startBounds = GetZonedDayBoundsMs(startKey, timeZone);
+    const endBounds = GetZonedDayBoundsMs(exclusiveEndKey, timeZone);
     return { StartMs: startBounds.StartMs, EndMs: endBounds.StartMs };
   }
   const s = new Date(evt.StartIso).getTime();
@@ -83,6 +86,10 @@ export interface ConflictTargetSpec {
   ExcludeOccurrenceStartIso?: string | null;
   /** Optional set of blocking `SourceID` values (non-blocking shared calendars are ignored when provided). */
   BlockingSourceIDs?: ReadonlySet<string> | null;
+  /** Optional caller IANA timezone used to resolve civil-day all-day boundaries consistently across server/client. */
+  TimeZone?: string;
+  /** Set true when the target interval itself is an all-day civil range. */
+  IsAllDay?: boolean;
 }
 
 /** Result of evaluating a target window against a set of candidate calendar events. */
@@ -121,8 +128,17 @@ export function DetectEventConflicts(
   target: ConflictTargetSpec,
   candidates: ReadonlyArray<CalendarEventModel>,
 ): EventConflictEvaluation {
-  const targetStart = new Date(target.StartIso).getTime();
-  const targetEnd = new Date(target.EndIso).getTime();
+  let targetStart = new Date(target.StartIso).getTime();
+  let targetEnd = new Date(target.EndIso).getTime();
+  if (target.IsAllDay) {
+    const sk = ExtractAllDayCivilDateKey(target.StartIso);
+    if (sk) {
+      const ekRaw = ExtractAllDayCivilDateKey(target.EndIso);
+      const ek = ekRaw && ekRaw > sk ? ekRaw : AddCalendarDays(sk, 1);
+      targetStart = GetZonedDayBoundsMs(sk, target.TimeZone).StartMs;
+      targetEnd = GetZonedDayBoundsMs(ek, target.TimeZone).StartMs;
+    }
+  }
   if (Number.isNaN(targetStart) || Number.isNaN(targetEnd) || targetEnd <= targetStart) {
     return { Conflicts: [], TentativeWarnings: [], HasBlockingConflict: false };
   }
@@ -162,7 +178,7 @@ export function DetectEventConflicts(
       continue;
     }
 
-    const bounds = ResolveEventEffectiveBoundsMs(evt);
+    const bounds = ResolveEventEffectiveBoundsMs(evt, target.TimeZone);
     if (!bounds || !IntervalsOverlapHalfOpen(targetStart, targetEnd, bounds.StartMs, bounds.EndMs)) {
       continue;
     }
@@ -199,6 +215,7 @@ export function DetectEventConflicts(
 export function AnnotateEventsWithConflicts(
   events: ReadonlyArray<CalendarEventModel>,
   blockingSourceIDs?: ReadonlySet<string> | null,
+  timeZone?: string,
 ): CalendarEventModel[] {
   const activeBlocking = events.filter(
     (e) =>
@@ -211,7 +228,7 @@ export function AnnotateEventsWithConflicts(
 
   for (let i = 0; i < activeBlocking.length; i++) {
     const a = activeBlocking[i]!;
-    const aBounds = ResolveEventEffectiveBoundsMs(a);
+    const aBounds = ResolveEventEffectiveBoundsMs(a, timeZone);
     if (!aBounds) continue;
 
     for (let j = i + 1; j < activeBlocking.length; j++) {
@@ -219,7 +236,7 @@ export function AnnotateEventsWithConflicts(
       if (isSameOccurrenceIcal(a.ICalUID, a.StartIso, b.ICalUID, b.StartIso)) {
         continue; // Same occurrence mirrored across synced accounts is not a double-booking
       }
-      const bBounds = ResolveEventEffectiveBoundsMs(b);
+      const bBounds = ResolveEventEffectiveBoundsMs(b, timeZone);
       if (!bBounds) continue;
 
       if (IntervalsOverlapHalfOpen(aBounds.StartMs, aBounds.EndMs, bBounds.StartMs, bBounds.EndMs)) {

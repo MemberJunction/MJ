@@ -778,6 +778,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             IsCancelled: stored.IsCancelled,
             OnlineMeetingUrl: stored.OnlineMeetingUrl,
             LastModified: new Date(stored.LastModified),
+            ...(stored.IsPrivate ? { IsPrivate: true } : {}),
         };
     }
 

@@ -136,6 +136,12 @@ export interface GmailCredentials extends ProviderCredentialsBase {
    * preserve explicit `CalendarID` / `Identifier` targeting unless opting in.
    */
   useDelegatedMeEndpoint?: boolean;
+  /**
+   * Explicit opt-in allowing delegated tokens (`usePrimaryCalendar: true`) to target an explicit
+   * secondary `CalendarID` (after the caller verifies ownership via `ListCalendars`). Defaults to
+   * `false` so untrusted callers cannot target arbitrary calendars via `CalendarID`.
+   */
+  allowDelegatedSecondaryCalendar?: boolean;
 }
 
 /**
@@ -155,6 +161,8 @@ interface ResolvedGmailCredentials {
   usePrimaryCalendar?: boolean;
   /** Explicit opt-in required before delegated tokens may call send/reply/forward. */
   allowDelegatedSend?: boolean;
+  /** Explicit opt-in allowing delegated tokens to target an explicit secondary `CalendarID`. */
+  allowDelegatedSecondaryCalendar?: boolean;
 }
 
 /**
@@ -343,7 +351,8 @@ export class GmailProvider extends BaseCommunicationProvider {
         accessToken,
         isExplicitDelegatedToken: Boolean(delegatedToken),
         usePrimaryCalendar,
-        allowDelegatedSend: Boolean(credentials?.allowDelegatedSend)
+        allowDelegatedSend: Boolean(credentials?.allowDelegatedSend),
+        allowDelegatedSecondaryCalendar: Boolean(credentials?.allowDelegatedSecondaryCalendar)
       };
     }
 
@@ -1309,12 +1318,11 @@ export class GmailProvider extends BaseCommunicationProvider {
     try {
       const creds = this.resolveCredentials(credentials);
       const calendar = this.createCalendarClient(creds);
-      const explicitCalendarId = params.CalendarID?.trim();
-      const calendarId = explicitCalendarId
-        ? explicitCalendarId
-        : creds.usePrimaryCalendar
-          ? 'primary'
-          : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
+      const calendarId = this.resolveCalendarId(
+        creds,
+        params.CalendarID,
+        params.Identifier || (params.ContextData?.Email as string | undefined),
+      );
       const expand = Boolean(params.StartDateTime && params.EndDateTime);
 
       const maxEventPages = 5; // bounded pagination ceiling to cover busy windows predictably
@@ -1627,12 +1635,11 @@ export class GmailProvider extends BaseCommunicationProvider {
   ): Promise<RespondToCalendarEventResult> {
     try {
       const creds = this.resolveCredentials(credentials);
-      const rsvpCalId = params.CalendarID?.trim();
-      const calendarId = rsvpCalId
-        ? rsvpCalId
-        : creds.usePrimaryCalendar
-          ? 'primary'
-          : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
+      const calendarId = this.resolveCalendarId(
+        creds,
+        params.CalendarID,
+        params.Identifier || (params.ContextData?.Email as string | undefined),
+      );
 
       if (params.DryRun) {
         LogStatus(`[DryRun] Google Calendar: RespondToCalendarEvent (${params.Response}) '${params.EventID}' for ${calendarId} — external call skipped`);
@@ -1957,13 +1964,27 @@ export class GmailProvider extends BaseCommunicationProvider {
       const creds = this.resolveCredentials(credentials);
       const cached = this.getGmailClient(creds);
       cached.calendar ??= googleApis.google.calendar({ version: 'v3', auth: cached.auth });
-      const calendarId = creds.usePrimaryCalendar
-        ? 'primary'
-        : (target.CalendarID?.trim() || target.Identifier.trim());
+      const calendarId = this.resolveCalendarId(creds, target.CalendarID, target.Identifier);
       return await work(cached.calendar, calendarId);
     } catch (err) {
       return failure(`Google Calendar ${operation} failed for ${target.Identifier}: ${err instanceof Error ? err.message : String(err)}`, err);
     }
+  }
+
+  /**
+   * Resolves the Google Calendar ID while preserving delegated `'primary'` isolation by default.
+   * Secondary `CalendarID` targeting under delegated tokens requires explicit `allowDelegatedSecondaryCalendar: true`.
+   */
+  private resolveCalendarId(
+    creds: ResolvedGmailCredentials,
+    explicitCalendarId?: string,
+    fallbackIdentifier?: string,
+  ): string {
+    const cleanExplicit = explicitCalendarId?.trim();
+    if (creds.usePrimaryCalendar) {
+      return creds.allowDelegatedSecondaryCalendar && cleanExplicit ? cleanExplicit : 'primary';
+    }
+    return cleanExplicit || fallbackIdentifier?.trim() || 'primary';
   }
 
   /** The HTTP status on a googleapis (Gaxios) error: `.code`, `.status` or `.response.status`. */

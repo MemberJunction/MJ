@@ -484,4 +484,210 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
       RunView.FromMetadataProvider = origRunView;
     }
   });
+
+  it('H1, H2, H3, H5, H6 & H8: parses canonical StartISO/EndISO/UID invites, detects LA all-day OOF on UTC server, preserves all-day UTC dates, allows clearing notes, omits IsOnlineMeeting on ordinary edits, and blocks editing private events', async () => {
+    const owner = createUser(OWNER_ID, 'claire.dubois@icf-cheese.org');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cal-r3-'));
+    tempDirs.push(tmpDir);
+    const fixtureFile = path.join(tmpDir, 'cal.json');
+    const lj = new LocalJsonCommunicationProvider();
+    const creds = { FixtureFilePath: fixtureFile };
+
+    // Seed normal event, private event, and LA Jan 12 all-day OOF event
+    const normalCreated = await lj.CreateEvent(
+      {
+        Target: { Identifier: owner.Email, CalendarID: 'primary' },
+        Event: {
+          Subject: 'Meet Sync',
+          Body: 'Initial meeting notes',
+          Start: new Date('2027-01-12T15:00:00Z'),
+          End: new Date('2027-01-12T15:30:00Z'),
+          TimeZone: 'UTC',
+          IsOnlineMeeting: true,
+        },
+      },
+      creds,
+    );
+    expect(normalCreated.Success).toBe(true);
+
+    // Inject private event & Jan 12 all-day OOF directly into fixture JSON
+    const rawStore = JSON.parse(fs.readFileSync(fixtureFile, 'utf8')) as {
+      Events: Array<Record<string, unknown>>;
+    };
+    rawStore.Events.push(
+      {
+        ID: 'evt-priv-r3',
+        ICalUID: 'uid-priv-r3',
+        SeriesID: null,
+        Subject: 'Confidential Medical',
+        Body: 'Private details',
+        StartTime: '2027-01-14T15:00:00.000Z',
+        EndTime: '2027-01-14T15:30:00.000Z',
+        TimeZone: 'UTC',
+        IsAllDay: false,
+        Location: null,
+        Organizer: owner.Email,
+        Attendees: [],
+        IsCancelled: false,
+        OnlineMeetingUrl: null,
+        ShowAs: 'Busy',
+        CalendarID: 'primary',
+        IsPrivate: true,
+        LastModified: '2027-01-01T00:00:00.000Z',
+      },
+      {
+        ID: 'evt-oof-la-jan12',
+        ICalUID: 'uid-oof-la-jan12',
+        SeriesID: null,
+        Subject: 'OOF Travel Day',
+        Body: '',
+        StartTime: '2027-01-12T00:00:00.000Z',
+        EndTime: '2027-01-13T00:00:00.000Z',
+        TimeZone: 'UTC',
+        IsAllDay: true,
+        Location: null,
+        Organizer: owner.Email,
+        Attendees: [],
+        IsCancelled: false,
+        OnlineMeetingUrl: null,
+        ShowAs: 'OutOfOffice',
+        CalendarID: 'primary',
+        LastModified: '2027-01-01T00:00:00.000Z',
+      },
+    );
+    fs.writeFileSync(fixtureFile, JSON.stringify(rawStore, null, 2));
+
+    const capturedChanges: Array<Record<string, unknown>> = [];
+    const origUpdate = lj.UpdateEvent.bind(lj);
+    lj.UpdateEvent = async (p, c) => {
+      capturedChanges.push(p.Changes as unknown as Record<string, unknown>);
+      return origUpdate(p, c);
+    };
+
+    const provider = createFakeMetadataProvider({
+      allowWriteback: true,
+      inviteStartIso: '2027-01-13T01:00:00.000Z',
+    });
+    // Override canonical StartISO/EndISO/UID format (H1) + Jan 12 5 PM America/Los_Angeles (H6)
+    const origFromMd = RunView.FromMetadataProvider;
+    const baseRv = origFromMd.call(RunView, provider);
+    const svc = new InboxCalendarService(async (_p, _u, acct, ct): Promise<ResolvedCalendarAccountHandle> => ({
+      Account: acct,
+      ChannelType: ct,
+      DriverClass: 'LocalJson',
+      ProviderName: 'Local JSON',
+      ProviderLabel: 'Google',
+      ColorSlot: 'brand',
+      Driver: lj,
+      Credentials: creds,
+      Mailbox: owner.Email,
+      HealthStatus: 'Healthy',
+      RemediationHint: null,
+    }));
+
+    // H2: Dossier reports IsPrivate: true & IsEditableComplete: false, and UpdateEvent rejects private edit
+    const privDossier = await svc.GetEventDossier(provider, owner, {
+      AccountID: ACCOUNT_ID,
+      CalendarID: 'primary',
+      ExternalEventID: 'evt-priv-r3',
+    });
+    expect(privDossier.Success).toBe(true);
+    expect(privDossier.Dossier?.Event.IsPrivate).toBe(true);
+    expect(privDossier.Dossier?.Event.IsEditableComplete).toBe(false);
+
+    const privEditRes = await svc.UpdateEvent(provider, owner, {
+      ExistingEventID: `${ACCOUNT_ID}::primary::evt-priv-r3`,
+      ExternalEventID: 'evt-priv-r3',
+      SourceID: `${ACCOUNT_ID}::primary`,
+      AccountID: ACCOUNT_ID,
+      CalendarID: 'primary',
+      Subject: 'Attempted overwrite',
+      StartIso: '2027-01-14T15:00:00.000Z',
+      EndIso: '2027-01-14T15:30:00.000Z',
+      TimeZone: 'UTC',
+      IsAllDay: false,
+    });
+    expect(privEditRes.Success).toBe(false);
+    expect(privEditRes.ErrorMessage).toContain('Private');
+
+    // H3 + H5 + H8: Clearing notes sends Body="", all-day uses TimeZone='UTC', ordinary edit omits IsOnlineMeeting
+    const editRes = await svc.UpdateEvent(provider, owner, {
+      ExistingEventID: `${ACCOUNT_ID}::primary::${normalCreated.Event!.ExternalEventID}`,
+      ExternalEventID: normalCreated.Event!.ExternalEventID,
+      SourceID: `${ACCOUNT_ID}::primary`,
+      AccountID: ACCOUNT_ID,
+      CalendarID: 'primary',
+      Subject: 'All-Day Summit',
+      Body: '',
+      BodyChanged: true,
+      StartIso: '2027-01-15T00:00:00.000Z',
+      EndIso: '2027-01-16T00:00:00.000Z',
+      TimeZone: 'America/Chicago',
+      IsAllDay: true,
+      AttendeesChanged: false,
+      IsOnlineMeetingChanged: false,
+    });
+    expect(editRes.Success).toBe(true);
+    expect(capturedChanges[0]?.['Body']).toBe('');
+    expect(capturedChanges[0]?.['TimeZone']).toBe('UTC');
+    expect((capturedChanges[0]?.['Start'] as Date).toISOString()).toBe('2027-01-15T00:00:00.000Z');
+    expect('IsOnlineMeeting' in (capturedChanges[0] ?? {})).toBe(false);
+
+    // H1 + H6: Canonical Outlook/ICS metadata (StartISO/EndISO/UID) at Jan 12 5 PM LA detects LA Jan 12 all-day OOF!
+    RunView.FromMetadataProvider = (md) => {
+      const inner = origFromMd.call(RunView, md);
+      return {
+        RunView: async (params: { EntityName: string; ExtraFilter?: string }, u?: UserInfo) => {
+          if (params.EntityName === 'MJ: Inbox Messages') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'msg-canonical-la',
+                  ThreadID: 'thread-canonical-la',
+                  MetadataJSON: JSON.stringify({
+                    meetingInvite: {
+                      Title: 'Late Afternoon Sync',
+                      StartISO: '2027-01-13T01:00:00.000Z',
+                      EndISO: '2027-01-13T01:30:00.000Z',
+                      EventID: 'ext-inv-la',
+                      UID: 'uid-inv-la-999',
+                    },
+                  }),
+                },
+              ],
+            };
+          }
+          if (params.EntityName === 'MJ: Inbox Threads') {
+            return {
+              Success: true,
+              Results: [{ ID: 'thread-canonical-la', OwnerUserID: owner.ID, AccountID: ACCOUNT_ID }],
+            };
+          }
+          return inner.RunView(params as never, u);
+        },
+      } as never;
+    };
+    try {
+      const checkRes = await svc.CheckInviteConflicts(provider, owner, {
+        MessageID: 'msg-canonical-la',
+        TimeZone: 'America/Los_Angeles',
+      });
+      expect(checkRes.Success).toBe(true);
+      expect(checkRes.Result?.IsComplete).toBe(true);
+      expect(checkRes.Result?.Conflicts.length).toBeGreaterThan(0);
+      expect(checkRes.Result?.Conflicts.some((c) => c.Subject === 'OOF Travel Day')).toBe(true);
+      // Verify no suggested alternative slot falls inside Jan 12 America/Los_Angeles OOF [2027-01-12T08:00Z, 2027-01-13T08:00Z)
+      const oofStartMs = Date.parse('2027-01-12T08:00:00.000Z');
+      const oofEndMs = Date.parse('2027-01-13T08:00:00.000Z');
+      for (const slot of checkRes.Result?.SuggestedSlots ?? []) {
+        const sMs = Date.parse(slot.StartIso);
+        const eMs = Date.parse(slot.EndIso);
+        expect(sMs < oofEndMs && oofStartMs < eMs).toBe(false);
+      }
+    } finally {
+      RunView.FromMetadataProvider = origFromMd;
+      void baseRv;
+    }
+  });
 });

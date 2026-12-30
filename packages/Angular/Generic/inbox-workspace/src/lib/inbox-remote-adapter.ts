@@ -1449,7 +1449,7 @@ class CalendarListSourcesClientOperation extends BaseRemotableOperation<
 
 /** Lightweight client proxy for `Calendar.ListEvents` server operation. */
 class CalendarListEventsClientOperation extends BaseRemotableOperation<
-  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[]; IncludeCancelled?: boolean },
+  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[]; IncludeCancelled?: boolean; TimeZone?: string },
   {
     Success: boolean;
     Events: CalendarEventModel[];
@@ -1472,7 +1472,7 @@ class CalendarListEventsClientOperation extends BaseRemotableOperation<
 
 /** Lightweight client proxy for `Calendar.GetEventDossier` server operation. */
 class CalendarGetEventDossierClientOperation extends BaseRemotableOperation<
-  { AccountID: string; CalendarID: string; ExternalEventID: string },
+  { AccountID: string; CalendarID: string; ExternalEventID: string; TimeZone?: string },
   { Success: boolean; Dossier?: CalendarEventDossierModel; ErrorMessage?: string }
 > {
   public readonly OperationKey = 'Calendar.GetEventDossier';
@@ -1487,7 +1487,7 @@ class CalendarGetEventDossierClientOperation extends BaseRemotableOperation<
 
 /** Lightweight client proxy for `Calendar.GetFreeBusy` server operation. */
 class CalendarGetFreeBusyClientOperation extends BaseRemotableOperation<
-  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[] },
+  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[]; TimeZone?: string },
   {
     Success: boolean;
     Intervals: CalendarFreeBusyInterval[];
@@ -1519,6 +1519,7 @@ class CalendarSuggestTimesClientOperation extends BaseRemotableOperation<
     DurationMinutes?: number;
     BufferMinutes?: number;
     MaxSlots?: number;
+    TimeZone?: string;
   },
   {
     Success: boolean;
@@ -1615,7 +1616,7 @@ class CalendarAttachEventToRecordClientOperation extends BaseRemotableOperation<
 
 /** Lightweight client proxy for `Inbox.CheckInviteConflicts` server operation. */
 class InboxCheckInviteConflictsClientOperation extends BaseRemotableOperation<
-  { MessageID: string; SourceIDs?: string[] },
+  { MessageID: string; SourceIDs?: string[]; TimeZone?: string },
   { Success: boolean; Result?: CalendarConflictCheckResult; CheckedSourceCount: number; ErrorMessage?: string }
 > {
   public readonly OperationKey = 'Inbox.CheckInviteConflicts';
@@ -2432,7 +2433,12 @@ export class InboxRemoteDataAdapter {
   }> {
     try {
       const res = await new CalendarListEventsClientOperation().Execute(
-        { WindowStartIso: windowStartIso, WindowEndIso: windowEndIso, SourceIDs: sourceIDs },
+        {
+          WindowStartIso: windowStartIso,
+          WindowEndIso: windowEndIso,
+          SourceIDs: sourceIDs,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
         { provider: this.provider },
       );
       if (res.Success && res.Output?.Success) {
@@ -2468,7 +2474,12 @@ export class InboxRemoteDataAdapter {
   ): Promise<CalendarEventDossierModel | null> {
     try {
       const res = await new CalendarGetEventDossierClientOperation().Execute(
-        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID },
+        {
+          AccountID: accountID,
+          CalendarID: calendarID,
+          ExternalEventID: externalEventID,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
         { provider: this.provider },
       );
       return res.Success && res.Output?.Success ? (res.Output.Dossier ?? null) : null;
@@ -2484,7 +2495,12 @@ export class InboxRemoteDataAdapter {
   }> {
     try {
       const res = await new CalendarGetFreeBusyClientOperation().Execute(
-        { WindowStartIso: windowStartIso, WindowEndIso: windowEndIso, SourceIDs: sourceIDs },
+        {
+          WindowStartIso: windowStartIso,
+          WindowEndIso: windowEndIso,
+          SourceIDs: sourceIDs,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
         { provider: this.provider },
       );
       if (res.Success && res.Output?.Success) {
@@ -2507,7 +2523,12 @@ export class InboxRemoteDataAdapter {
   ): Promise<CalendarSuggestedTimeSlot[]> {
     try {
       const res = await new CalendarSuggestTimesClientOperation().Execute(
-        { WindowStartIso: windowStartIso, WindowEndIso: windowEndIso, DurationMinutes: durationMinutes },
+        {
+          WindowStartIso: windowStartIso,
+          WindowEndIso: windowEndIso,
+          DurationMinutes: durationMinutes,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
         { provider: this.provider },
       );
       return res.Success && res.Output?.Success ? (res.Output.Slots ?? []) : [];
@@ -2604,13 +2625,17 @@ export class InboxRemoteDataAdapter {
     }
   }
 
+  private resolveBrowserTimeZone(): string {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  }
+
   public async CheckInviteConflicts(
     messageID: string,
     sourceIDs?: string[],
   ): Promise<{ Result?: CalendarConflictCheckResult; CheckedSourceCount: number } | null> {
     try {
       const res = await new InboxCheckInviteConflictsClientOperation().Execute(
-        { MessageID: messageID, SourceIDs: sourceIDs },
+        { MessageID: messageID, SourceIDs: sourceIDs, TimeZone: this.resolveBrowserTimeZone() },
         { provider: this.provider },
       );
       if (res.Success && res.Output?.Success) {

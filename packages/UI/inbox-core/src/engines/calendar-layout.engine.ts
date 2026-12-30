@@ -112,6 +112,53 @@ export function GetLocalDayBoundsMs(dateKey: string): { StartMs: number; EndMs: 
   return { StartMs: d.getTime(), EndMs: next.getTime() };
 }
 
+function getZonedWallAsUtcMs(epochMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(epochMs));
+  const num = (t: Intl.DateTimeFormatPartTypes): number =>
+    Number.parseInt(parts.find((p) => p.type === t)?.value ?? '0', 10);
+  const hr = num('hour');
+  return Date.UTC(num('year'), num('month') - 1, num('day'), hr === 24 ? 0 : hr, num('minute'), num('second'));
+}
+
+function zonedMidnightToUtcMs(dateKey: string, timeZone: string): number | null {
+  const parts = dateKey.split('-').map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  const targetWallMs = Date.UTC(parts[0]!, parts[1]! - 1, parts[2]!, 0, 0, 0);
+  try {
+    const offset1 = getZonedWallAsUtcMs(targetWallMs, timeZone) - targetWallMs;
+    const candidate1 = targetWallMs - offset1;
+    const offset2 = getZonedWallAsUtcMs(candidate1, timeZone) - candidate1;
+    return targetWallMs - offset2;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Return exact midnight-to-midnight bounds `[StartMs, EndMs)` for `dateKey` in an explicit IANA
+ * `timeZone` (e.g., `'America/Los_Angeles'`), falling back to local midnight when omitted/invalid.
+ * Uses 2-pass offset convergence so DST transitions never shift civil-day all-day boundaries.
+ */
+export function GetZonedDayBoundsMs(dateKey: string, timeZone?: string): { StartMs: number; EndMs: number } {
+  const tz = timeZone?.trim();
+  if (!tz) return GetLocalDayBoundsMs(dateKey);
+  const startMs = zonedMidnightToUtcMs(dateKey, tz);
+  const endMs = zonedMidnightToUtcMs(AddCalendarDays(dateKey, 1), tz);
+  if (startMs !== null && endMs !== null && endMs > startMs) {
+    return { StartMs: startMs, EndMs: endMs };
+  }
+  return GetLocalDayBoundsMs(dateKey);
+}
+
 /** Add `deltaDays` calendar days to a `YYYY-MM-DD` date key (DST-safe). */
 export function AddCalendarDays(dateKey: string, deltaDays: number): string {
   const d = ParseCalendarDateKey(dateKey);

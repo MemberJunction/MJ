@@ -222,7 +222,10 @@ export interface CalendarEventDraftInput {
   Attendees?: Array<{ Email: string; DisplayName?: string; Type: 'Required' | 'Optional' }>;
   /** Set true on edits only when the user modified Attendees (omitted fields are preserved losslessly). */
   AttendeesChanged?: boolean;
-  IsOnlineMeeting: boolean;
+  /** Optional on edits when conferencing was not changed so providers never mint replacement links. */
+  IsOnlineMeeting?: boolean;
+  /** Set true on edits only when the user explicitly toggled online-meeting creation. */
+  IsOnlineMeetingChanged?: boolean;
 }
 
 /** Attendee autocomplete option returned from `Inbox.SearchRecipients` or calendar directory. */

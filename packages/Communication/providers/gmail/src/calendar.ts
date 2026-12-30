@@ -76,7 +76,8 @@ export function ToCalendarEvent(raw: GoogleEvent): CalendarEvent {
         Attendees: (raw.attendees ?? []).map(toAttendee).filter((a): a is CalendarEventAttendee => a !== null),
         IsCancelled: raw.status === 'cancelled',
         OnlineMeetingUrl: meetingUrl(raw),
-        LastModified: raw.updated ? new Date(raw.updated) : null
+        LastModified: raw.updated ? new Date(raw.updated) : null,
+        ...(raw.visibility === 'private' || raw.visibility === 'confidential' ? { IsPrivate: true } : {})
     };
 }
 

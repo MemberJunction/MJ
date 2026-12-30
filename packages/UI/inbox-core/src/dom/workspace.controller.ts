@@ -1512,8 +1512,7 @@ export class MJInboxWorkspaceController {
           if (!this.callbacks.OnCreateCalendarEvent) return { Success: true };
           const res = await this.callbacks.OnCreateCalendarEvent(draft);
           if (res.Success && res.Event) {
-            this.calendarEvents = [...this.calendarEvents, res.Event];
-            this.syncCalendarControllers();
+            this.reconcileCalendarMutation('create', res.Event);
           }
           return res;
         },
@@ -1521,8 +1520,7 @@ export class MJInboxWorkspaceController {
           if (!this.callbacks.OnUpdateCalendarEvent) return { Success: true };
           const res = await this.callbacks.OnUpdateCalendarEvent(draft);
           if (res.Success && res.Event) {
-            this.calendarEvents = this.calendarEvents.map((e) => (InboxIdsEqual(e.ID, res.Event!.ID) ? res.Event! : e));
-            this.syncCalendarControllers();
+            this.reconcileCalendarMutation('update', res.Event);
           }
           return res;
         },
@@ -1530,13 +1528,20 @@ export class MJInboxWorkspaceController {
           if (!this.callbacks.OnCancelCalendarEvent) return { Success: true };
           const res = await this.callbacks.OnCancelCalendarEvent(evt);
           if (res.Success) {
-            this.calendarEvents = this.calendarEvents.filter((e) => !InboxIdsEqual(e.ID, evt.ID));
-            this.syncCalendarControllers();
+            this.reconcileCalendarMutation('cancel', evt);
           }
           return res;
         },
-        OnRespondToEvent: (evt, response) =>
-          this.callbacks.OnRespondToCalendarEvent?.(evt, response) ?? Promise.resolve({ Success: true }),
+        OnRespondToEvent: async (evt, response) => {
+          if (!this.callbacks.OnRespondToCalendarEvent) return { Success: true };
+          const res = await this.callbacks.OnRespondToCalendarEvent(evt, response);
+          if (res.Success) {
+            const nextStatus =
+              response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
+            this.reconcileCalendarMutation('update', { ...evt, ResponseStatus: nextStatus });
+          }
+          return res;
+        },
         OnAttachEventToRecord: (evt) => this.callbacks.OnAttachCalendarEventToRecord?.(evt),
         OnOpenRecord: (entityName, recordId) => {
           this.callbacks.OnRecordOpenRequested?.(
@@ -6450,6 +6455,24 @@ export class MJInboxWorkspaceController {
       if (this.calendarEvents.length === 0) this.calendarLoadedOnce = false;
       this.pushToast(err instanceof Error ? err.message : 'Unable to load calendar events.', 'error');
     }
+  }
+
+  private reconcileCalendarMutation(kind: 'create' | 'update' | 'cancel', event: CalendarEventModel): void {
+    const applyTo = (list: CalendarEventModel[]): CalendarEventModel[] => {
+      if (kind === 'cancel') {
+        return list.filter((e) => !InboxIdsEqual(e.ID, event.ID));
+      }
+      const idx = list.findIndex((e) => InboxIdsEqual(e.ID, event.ID));
+      if (idx >= 0) {
+        return list.map((e) => (InboxIdsEqual(e.ID, event.ID) ? event : e));
+      }
+      return [...list, event];
+    };
+    this.calendarEvents = applyTo(this.calendarEvents);
+    this.myDayEvents = applyTo(this.myDayEvents);
+    this.calendarDataVersion++;
+    this.syncCalendarControllers();
+    this.threadDetailCtrl?.Update({ CalendarDataVersion: this.calendarDataVersion });
   }
 
   private syncCalendarControllers(): void {

@@ -115,20 +115,32 @@ export class MJInboxCalendarWorkspaceController {
         }
         const res = await handler(draft);
         if (res.Success && res.Event) {
-          const idx = this.events.findIndex((e) => InboxIdsEqual(e.ID, res.Event!.ID));
-          if (idx >= 0) this.events[idx] = res.Event;
-          else this.events.push(res.Event);
-          if (this.activeDossier && InboxIdsEqual(this.activeDossier.Event.ID, res.Event.ID)) {
+          // H4: invalidate any in-flight dossier fetch from before the mutation so it cannot overwrite freshly saved state
+          this.dossierRequestGen++;
+          this.isLoadingDossier = false;
+          const savedEvent = res.Event;
+          const idx = this.events.findIndex((e) => InboxIdsEqual(e.ID, savedEvent.ID));
+          if (idx >= 0) this.events[idx] = savedEvent;
+          else this.events.push(savedEvent);
+          this.selectedEventId = savedEvent.ID;
+          if (this.activeDossier && InboxIdsEqual(this.activeDossier.Event.ID, savedEvent.ID)) {
+            const isPriv = Boolean(savedEvent.IsPrivate || this.activeDossier.Event.IsPrivate);
             this.activeDossier = {
               ...this.activeDossier,
               Event: {
-                ...res.Event,
-                IsEditableComplete: res.Event.IsEditableComplete ?? this.activeDossier.Event.IsEditableComplete,
+                ...savedEvent,
+                IsPrivate: isPriv,
+                IsEditableComplete: isPriv ? false : (savedEvent.IsEditableComplete ?? true),
               },
             };
+            this.render();
+          } else if (this.callbacks.OnLoadEventDossier) {
+            this.activeDossier = null;
+            void this.selectEvent(savedEvent);
+          } else {
+            this.activeDossier = null;
+            this.render();
           }
-          this.selectedEventId = res.Event.ID;
-          this.render();
         }
         return { Success: res.Success, ErrorMessage: res.ErrorMessage };
       },
@@ -217,7 +229,19 @@ export class MJInboxCalendarWorkspaceController {
       try {
         const dossier = await this.callbacks.OnLoadEventDossier(evt);
         if (!this.isWorkspaceDestroyed && reqGen === this.dossierRequestGen && InboxIdsEqual(this.selectedEventId, evt.ID)) {
-          this.activeDossier = dossier;
+          if (dossier) {
+            const mergedPrivate = Boolean(dossier.Event.IsPrivate || evt.IsPrivate);
+            this.activeDossier = {
+              ...dossier,
+              Event: {
+                ...dossier.Event,
+                IsPrivate: mergedPrivate,
+                IsEditableComplete: mergedPrivate ? false : (dossier.Event.IsEditableComplete ?? !dossier.Event.IsCancelled),
+              },
+            };
+          } else {
+            this.activeDossier = null;
+          }
           this.isLoadingDossier = false;
           this.render();
         }
@@ -728,19 +752,29 @@ export class MJInboxCalendarWorkspaceController {
       });
       actionsRow.appendChild(joinBtn);
     }
-    const authoritativeEvent = dossier?.Event ?? event;
+    const hasAuthoritativeDossier = Boolean(dossier && InboxIdsEqual(dossier.Event.ID, event.ID));
+    const authoritativeEvent = hasAuthoritativeDossier ? dossier!.Event : event;
+    const isEffectivelyPrivate = Boolean(authoritativeEvent.IsPrivate || event.IsPrivate);
+    const awaitingAuthoritativeDossier =
+      Boolean(this.callbacks.OnLoadEventDossier) && (this.isLoadingDossier || !hasAuthoritativeDossier);
     const canSafelyEdit =
       vis.CanEditEvent &&
       Boolean(this.callbacks.OnUpdateEvent) &&
-      (!authoritativeEvent.IsPrivate || authoritativeEvent.IsEditableComplete === true);
+      !isEffectivelyPrivate &&
+      authoritativeEvent.IsEditableComplete !== false;
     if (canSafelyEdit) {
       const editBtn = CreateBtn(
         doc,
         safeJoin ? 'mj-cal-btn' : 'mj-cal-btn mj-cal-btn-primary',
-        'Edit Event',
+        awaitingAuthoritativeDossier ? 'Loading…' : 'Edit Event',
         'cal-dossier-edit-btn',
       );
+      editBtn.disabled = awaitingAuthoritativeDossier;
+      if (awaitingAuthoritativeDossier) {
+        editBtn.title = 'Loading full event details before editing';
+      }
       this.listeners.Add(editBtn, 'click', () => {
+        if (editBtn.disabled) return;
         this.eventModalCtrl.Open({
           Sources: this.sources,
           ExistingEvents: this.events,
@@ -755,6 +789,8 @@ export class MJInboxCalendarWorkspaceController {
         if (!this.callbacks.OnCancelEvent) return;
         void this.callbacks.OnCancelEvent(event).then((res) => {
           if (this.isWorkspaceDestroyed || !res.Success) return;
+          this.dossierRequestGen++;
+          this.isLoadingDossier = false;
           this.events = this.events.filter((e) => !InboxIdsEqual(e.ID, event.ID));
           if (InboxIdsEqual(this.selectedEventId, event.ID)) {
             this.selectedEventId = null;

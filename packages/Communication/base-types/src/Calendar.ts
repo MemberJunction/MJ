@@ -81,6 +81,8 @@ export type CalendarEvent = {
     IsCancelled: boolean;
     OnlineMeetingUrl: string | null;
     LastModified: Date | null;
+    /** True when the provider marks this event private or confidential (redacted/protected from blind edits). */
+    IsPrivate?: boolean;
 };
 
 export type CreateEventParams = {

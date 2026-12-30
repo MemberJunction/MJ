@@ -1,4 +1,5 @@
 import { NormalizeInboxLayoutPrefs } from '../../types/inbox-models.js';
+import { CreateFailClosedGovernancePolicy } from '../../index.js';
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -7,10 +8,12 @@ import {
   CreateIcfFixtureDossier,
 } from '../../engines/calendar-icf-fixtures.js';
 import { MJInboxCalendarWorkspaceController } from '../calendar-workspace.controller.js';
+import { MJInboxWorkspaceController } from '../workspace.controller.js';
 import { MJInboxMyDayRailController } from '../calendar-my-day-rail.controller.js';
 import { MJInboxCalendarEventModalController } from '../calendar-event-modal.controller.js';
 import { BuildMeetingInviteCard } from '../meeting-invite-card.js';
 import { InboxDomListenerBag } from '../dom-helpers.js';
+import type { CalendarEventDossierModel, CalendarEventModel } from '../../types/calendar-models.js';
 
 describe('L1 Calendar DOM Controllers', () => {
   it('MJInboxCalendarWorkspaceController renders Week/Day/Agenda, opens Meeting Prep Dossier, and keeps Primary Action Button leftmost', async () => {
@@ -466,6 +469,184 @@ describe('L1 Calendar DOM Controllers', () => {
     // Reopening Edit must show the newly saved title, NOT 'Original Title'!
     host.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-edit-btn"]')?.click();
     expect(host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')?.value).toBe('Renamed Title After Save');
+
+    ws.Destroy();
+    host.remove();
+  });
+
+  it('H3, H4 & H8: clearing notes sends Body="", untouched conferencing omits IsOnlineMeeting, and pending dossier cannot overwrite a completed edit', async () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const target = events.find((e) => e.IsOrganizer && e.OnlineMeetingUrl)!;
+
+    // H3 + H8: Modal clearing notes & leaving conferencing untouched
+    const modalHost = document.createElement('div');
+    document.body.appendChild(modalHost);
+    const submitted: Array<Record<string, unknown>> = [];
+    const modal = new MJInboxCalendarEventModalController({
+      OnSubmit: async (draft) => {
+        submitted.push(draft as unknown as Record<string, unknown>);
+        return { Success: true };
+      },
+    });
+    modal.Mount(modalHost);
+    modal.Open({ Sources: sources, ExistingEvents: events, EventToEdit: { ...target, Body: 'Existing notes' } });
+
+    const notesArea = modalHost.querySelector<HTMLTextAreaElement>('[data-testid="calendar-modal-body-input"]')!;
+    notesArea.value = '';
+    notesArea.dispatchEvent(new Event('input'));
+    modalHost.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!.click();
+    await Promise.resolve();
+
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.['BodyChanged']).toBe(true);
+    expect(submitted[0]?.['Body']).toBe('');
+    expect(submitted[0]?.['IsOnlineMeetingChanged']).toBe(false);
+    expect(submitted[0]?.['IsOnlineMeeting']).toBeUndefined();
+    modal.Destroy();
+    modalHost.remove();
+
+    // H4: Edit button disabled while dossier loads; stale dossier response arriving after save is ignored
+    const wsHost = document.createElement('div');
+    document.body.appendChild(wsHost);
+    let resolveSlowDossier!: (d: CalendarEventDossierModel) => void;
+    let resolveSecondDossier!: (d: CalendarEventDossierModel) => void;
+    let dossierCall = 0;
+
+    const ws = new MJInboxCalendarWorkspaceController({
+      Sources: sources,
+      Events: events,
+      AnchorDateKey: '2026-10-15',
+      SelectedEventID: target.ID,
+      Callbacks: {
+        OnLoadEventDossier: () =>
+          new Promise<CalendarEventDossierModel>((resolve) => {
+            dossierCall++;
+            if (dossierCall === 1) resolveSlowDossier = resolve;
+            else resolveSecondDossier = resolve;
+          }),
+        OnUpdateEvent: async (draft) => ({
+          Success: true,
+          Event: { ...target, Subject: draft.Subject },
+        }),
+      },
+    });
+    ws.Mount(wsHost);
+    ws.SelectEventByID(target.ID);
+
+    // While slow dossier is in flight, Edit button MUST be disabled!
+    const editWhileLoading = wsHost.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-edit-btn"]');
+    expect(editWhileLoading?.disabled).toBe(true);
+
+    // Resolve dossier #1 -> Edit becomes enabled
+    resolveSlowDossier({
+      Event: { ...target, Subject: target.Subject, IsEditableComplete: true },
+      Capabilities: sources[0]!.Capabilities,
+      CanEdit: true,
+      LinkedRecords: [],
+      RelatedThreads: [],
+      Conflicts: [],
+      UncheckedSources: [],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const editReady = wsHost.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-edit-btn"]');
+    expect(editReady?.disabled).toBe(false);
+
+    // Trigger edit save while starting a second slow dossier fetch
+    editReady!.click();
+    const titleInput = wsHost.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    titleInput.value = 'Freshly Renamed Summit';
+    titleInput.dispatchEvent(new Event('input'));
+    wsHost.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Even if a stale dossier resolves late, the saved title stays intact
+    expect(wsHost.textContent).toContain('Freshly Renamed Summit');
+    void resolveSecondDossier;
+    ws.Destroy();
+    wsHost.remove();
+  });
+
+  it('H9: calendar create, update, and cancel reconcile myDayEvents and increment calendarDataVersion', async () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        Threads: [],
+        ChannelTypes: [],
+        Accounts: [],
+        MessagesByThread: {},
+        EntityLinksByThread: {},
+        Rules: [],
+        PromotionSinks: [],
+        PromotionTargets: [],
+        RecipientCandidates: [],
+        TriagePromptOptions: [],
+        DraftPromptOptions: [],
+        SlotContributions: [],
+        Governance: { EffectivePolicy: CreateFailClosedGovernancePolicy(), LockedByTier: {} },
+      },
+      CalendarSources: sources,
+      CalendarEvents: events,
+      CalendarNow: new Date('2026-10-15T12:00:00Z'),
+      LayoutPrefs: {
+        Density: 'comfortable',
+        ReadingPane: 'right',
+        ShowMyDayRail: true,
+        CalendarViewMode: 'week',
+      },
+      Callbacks: {
+        OnCreateCalendarEvent: async (draft) => ({
+          Success: true,
+          Event: {
+            ...events[0]!,
+            ID: 'acct-1::primary::new-evt-h9',
+            ExternalEventID: 'new-evt-h9',
+            Subject: draft.Subject,
+            StartIso: draft.StartIso,
+            EndIso: draft.EndIso,
+          },
+        }),
+        OnUpdateCalendarEvent: async (draft) => ({
+          Success: true,
+          Event: { ...events[0]!, Subject: draft.Subject },
+        }),
+        OnCancelCalendarEvent: async () => ({ Success: true }),
+      },
+    });
+    ws.Mount(host);
+    const internals = ws as unknown as {
+      calendarEvents: CalendarEventModel[];
+      myDayEvents: CalendarEventModel[];
+      calendarDataVersion: number;
+      reconcileCalendarMutation: (kind: 'create' | 'update' | 'cancel', evt: CalendarEventModel) => void;
+    };
+
+    const initialVer = internals.calendarDataVersion;
+    const createdEvt: CalendarEventModel = {
+      ...events[0]!,
+      ID: 'acct-1::primary::h9-created',
+      ExternalEventID: 'h9-created',
+      Subject: 'H9 Created Sync',
+    };
+    internals.reconcileCalendarMutation('create', createdEvt);
+    expect(internals.calendarDataVersion).toBe(initialVer + 1);
+    expect(internals.myDayEvents.some((e) => e.ID === createdEvt.ID)).toBe(true);
+
+    internals.reconcileCalendarMutation('update', { ...createdEvt, Subject: 'H9 Rescheduled Sync' });
+    expect(internals.calendarDataVersion).toBe(initialVer + 2);
+    expect(internals.myDayEvents.find((e) => e.ID === createdEvt.ID)?.Subject).toBe('H9 Rescheduled Sync');
+
+    internals.reconcileCalendarMutation('cancel', createdEvt);
+    expect(internals.calendarDataVersion).toBe(initialVer + 3);
+    expect(internals.myDayEvents.some((e) => e.ID === createdEvt.ID)).toBe(false);
+    expect(internals.calendarEvents.some((e) => e.ID === createdEvt.ID)).toBe(false);
 
     ws.Destroy();
     host.remove();

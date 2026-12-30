@@ -56,6 +56,7 @@ export class MJInboxCalendarEventModalController {
   private bodyIsHtml = false;
   private bodyDirty = false;
   private attendeesDirty = false;
+  private onlineMeetingDirty = false;
   private modalSessionGen = 0;
   private attendeeSearchGen = 0;
   private isModalDestroyed = false;
@@ -82,6 +83,7 @@ export class MJInboxCalendarEventModalController {
     this.attendeeSearchGen++;
     this.bodyDirty = false;
     this.attendeesDirty = false;
+    this.onlineMeetingDirty = false;
 
     const writableSources = params.Sources.filter(
       (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
@@ -508,6 +510,7 @@ export class MJInboxCalendarEventModalController {
       onlineCheck.dataset['testid'] = 'calendar-modal-online-checkbox';
       this.listeners.Add(onlineCheck, 'change', () => {
         this.isOnlineMeeting = onlineCheck.checked;
+        this.onlineMeetingDirty = true;
       });
       onlineRow.append(onlineCheck, CreateEl(doc, 'span', 'mj-cal-label', vis.OnlineMeetingToggleLabel));
       bodyEl.appendChild(onlineRow);
@@ -608,7 +611,7 @@ export class MJInboxCalendarEventModalController {
       AccountID: source.AccountID,
       CalendarID: source.CalendarID,
       Subject: this.subject.trim(),
-      Body: !isEdit || this.bodyDirty ? (this.body.trim() || undefined) : undefined,
+      Body: !isEdit ? (this.body.trim() || undefined) : this.bodyDirty ? this.body : undefined,
       BodyIsHTML: !isEdit || this.bodyDirty ? false : this.bodyIsHtml,
       BodyChanged: !isEdit || this.bodyDirty,
       StartIso: interval.StartIso,
@@ -618,7 +621,11 @@ export class MJInboxCalendarEventModalController {
       Location: this.location.trim() || undefined,
       Attendees: !isEdit || this.attendeesDirty ? [...this.attendees] : undefined,
       AttendeesChanged: !isEdit || this.attendeesDirty,
-      IsOnlineMeeting: this.isOnlineMeeting && source.Capabilities.SupportsOnlineMeetingCreation,
+      IsOnlineMeeting:
+        !isEdit || this.onlineMeetingDirty
+          ? this.isOnlineMeeting && source.Capabilities.SupportsOnlineMeetingCreation
+          : undefined,
+      IsOnlineMeetingChanged: !isEdit || this.onlineMeetingDirty,
     };
 
     if (!this.callbacks.OnSubmit) {
