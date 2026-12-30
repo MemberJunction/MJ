@@ -1647,6 +1647,7 @@ export class InboxRemoteDataAdapter {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
     Limit?: number;
+    HasAttachmentsOnly?: boolean;
   }): Promise<InboxWorkspaceData> {
     const view = options?.View ?? 'inbox';
     const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
@@ -1654,6 +1655,7 @@ export class InboxRemoteDataAdapter {
       IncludeViewCounts?: boolean;
     } = {
       ...this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit),
+      ...(options?.HasAttachmentsOnly && view !== 'attachments' ? { HasAttachmentsOnly: true } : {}),
       IncludeViewCounts: true,
     };
 
@@ -1766,7 +1768,7 @@ export class InboxRemoteDataAdapter {
         { ChannelTypeID: channelTypeID ?? undefined },
         { provider: this.provider },
       );
-      if (!res.Success || !res.Output?.Success) {
+      if (!res.Success || !res.Output || res.Output.Success === false) {
         return null;
       }
       return this.parseViewCountsJson(res.Output.ViewCountsJSON);

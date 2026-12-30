@@ -988,13 +988,17 @@ describe('Inbox layout preferences', () => {
     expect(old).toEqual({
       NavCollapsed: true, NavMode: 'hidden', NavWidth: 222, ListWidth: 326, Density: 'compact',
       ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, PreviewPaneWidth: 480, ThreadViewMode: 'classic',
-      HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
+      HtmlEmailCanvasMode: 'match-theme',
+      UnreadOnly: false, HasAttachmentsOnly: false, ActiveView: 'inbox',
+      ActiveUserViewID: null, ChannelTypeID: null,
+      RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
       AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
       MirrorSnoozeToFolder: false,
       AutoMarkReadMode: 'on-open', AutoMarkReadDelaySeconds: 2, TrustedImageSenders: [],
       DefaultEmailReplyMode: 'reply', AlwaysShowEmailComposer: false,
       ReadingPaneWidth: 'full', BumpOnOwnReply: 'chat-only',
       ShowMyDayRail: false, CalendarViewMode: 'week',
+      HiddenCalendarSourceIDs: [], SchedulingOpen: false, SchedulingSubView: 'team',
     });
     const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 }, old);
     expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 });

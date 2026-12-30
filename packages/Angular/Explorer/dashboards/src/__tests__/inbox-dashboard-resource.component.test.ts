@@ -107,13 +107,28 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
   });
 
   it('reads initial query params on ngOnInit and calls NotifyLoadComplete()', () => {
+    initialQueryParams = {};
+    comp.ngOnInit();
+    expect(comp.ExplicitQueryParams).toEqual({
+      View: false,
+      Channel: false,
+      Thread: false,
+      Scheduling: false,
+    });
+
     initialQueryParams = { view: 'archive', channel: 'ch-outlook', thread: 'thr-42' };
     comp.ngOnInit();
 
     expect(comp.ActiveView).toBe('archive');
     expect(comp.ActiveChannelID).toBe('ch-outlook');
     expect(comp.SelectedThreadID).toBe('thr-42');
-    expect(notifyLoadCompleteSpy).toHaveBeenCalledTimes(1);
+    expect(comp.ExplicitQueryParams).toEqual({
+      View: true,
+      Channel: true,
+      Thread: true,
+      Scheduling: false,
+    });
+    expect(notifyLoadCompleteSpy).toHaveBeenCalledTimes(2);
   });
 
   it('round-trips query params on OnViewStateChanged and handles popstate/deeplink OnQueryParamsChanged', () => {

@@ -7,6 +7,12 @@ import {
   GetProviderScopedActions,
   IsEngineBoundToProvider,
 } from '@memberjunction/ai-agents';
+import {
+  DEFAULT_INBOX_USER_SETTINGS as CORE_DEFAULT_INBOX_USER_SETTINGS,
+  ParseInboxUserSettings as ParseCoreInboxUserSettings,
+  SerializeInboxUserSettings as SerializeCoreInboxUserSettings,
+  type InboxUserSettings as CoreInboxUserSettings,
+} from '@memberjunction/inbox-core';
 import type { MJInboxThreadEntity } from '@memberjunction/core-entities';
 import type { LockedByTierMap } from '../governance/governance-policy-engine.js';
 import type { InboxAgentBindingDenial } from './inbox-agent-binding-gate.js';
@@ -40,77 +46,15 @@ export const LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY = 'Inbox/TriageSteering';
 export const INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY = 'Inbox/TriagePlanSnapshots';
 
 /** Unified user-scoped Inbox preferences persisted as JSON under `MJ: User Settings` (`Inbox/UserSettings`). */
-export interface InboxUserSettings {
-  Version: 1;
-  Layout: {
-    RailMode: 'full' | 'slim' | 'hidden';
-    RailWidthPx: number;
-    ListWidthPx: number;
-    InspectorOpen: boolean;
-    InspectorWidthPx: number;
-    ThreadViewStyle: 'classic' | 'timeline';
-    Density: 'comfortable' | 'compact';
-    EmailBackground: 'theme' | 'light';
-  };
-  Sending: {
-    ConfirmExternalSend: boolean;
-    UndoSendDelaySeconds: number;
-  };
-  Sync: {
-    AutoSyncIntervalSeconds: number;
-    SyncTagsToSource: boolean;
-    WriteCorrelationIdToSource: boolean;
-    MirrorSnoozeToFolder: boolean;
-  };
-  Triage: {
-    SteeringInstructions: string;
-    EnableSmartModelOverride: boolean;
-    SmartOverrideInstructions?: string;
-    PreferredSmartPromptID?: string;
-  };
-}
-
-const DEFAULT_USER_SETTINGS_RAIL_WIDTH_PX = 248; // comfortable left rail width matching L0 UI default
-const DEFAULT_USER_SETTINGS_LIST_WIDTH_PX = 344; // comfortable thread list width matching L0 UI default
-const DEFAULT_USER_SETTINGS_INSPECTOR_WIDTH_PX = 304; // comfortable connected-records inspector width
-const DEFAULT_USER_SETTINGS_AUTO_SYNC_SECONDS = 90; // gentle 90s background sync interval
-const MAX_USER_SETTINGS_UNDO_DELAY_SECONDS = 120; // caps outbox hold window at 2 minutes
-const MIN_USER_SETTINGS_AUTO_SYNC_SECONDS = 15; // prevents aggressive polling loops
-const MAX_USER_SETTINGS_AUTO_SYNC_SECONDS = 3600; // caps auto-sync interval at 1 hour
-const MAX_USER_SETTINGS_STEERING_CHARS = 1500; // bounds prompt token cost for personal triage instructions
+export type InboxUserSettings = CoreInboxUserSettings;
 
 /** Default unified {@link InboxUserSettings} applied when no persisted settings exist yet. */
-export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.freeze({
-  Version: 1,
-  Layout: Object.freeze({
-    RailMode: 'full',
-    RailWidthPx: DEFAULT_USER_SETTINGS_RAIL_WIDTH_PX,
-    ListWidthPx: DEFAULT_USER_SETTINGS_LIST_WIDTH_PX,
-    InspectorOpen: true,
-    InspectorWidthPx: DEFAULT_USER_SETTINGS_INSPECTOR_WIDTH_PX,
-    ThreadViewStyle: 'classic',
-    Density: 'comfortable',
-    EmailBackground: 'theme',
-  }),
-  Sending: Object.freeze({
-    ConfirmExternalSend: false,
-    UndoSendDelaySeconds: 0,
-  }),
-  Sync: Object.freeze({
-    AutoSyncIntervalSeconds: DEFAULT_USER_SETTINGS_AUTO_SYNC_SECONDS,
-    SyncTagsToSource: true,
-    WriteCorrelationIdToSource: true,
-    MirrorSnoozeToFolder: false,
-  }),
-  Triage: Object.freeze({
-    SteeringInstructions: '',
-    EnableSmartModelOverride: false,
-  }),
-});
+export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = CORE_DEFAULT_INBOX_USER_SETTINGS;
 
 /**
  * Parse unified `Inbox/UserSettings` JSON with transparent backward-compatible fallback migration
  * from legacy `Inbox/LayoutState` and `Inbox/TriageSteering` keys when `Inbox/UserSettings` does not yet exist.
+ * Delegates to `@memberjunction/inbox-core` so server-side updates (e.g. Triage steering) never strip UI preferences.
  */
 export function ParseInboxUserSettings(
   raw: string | null | undefined,
@@ -118,196 +62,12 @@ export function ParseInboxUserSettings(
   legacySteeringRaw?: string | null,
   standaloneMirrorSnoozeRaw?: string | null,
 ): InboxUserSettings {
-  const base: InboxUserSettings = {
-    Version: 1,
-    Layout: { ...DEFAULT_INBOX_USER_SETTINGS.Layout },
-    Sending: { ...DEFAULT_INBOX_USER_SETTINGS.Sending },
-    Sync: { ...DEFAULT_INBOX_USER_SETTINGS.Sync },
-    Triage: { ...DEFAULT_INBOX_USER_SETTINGS.Triage },
-  };
-
-  if (raw && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const layout = parsed['Layout'] as Record<string, unknown> | undefined;
-        if (layout && typeof layout === 'object') {
-          if (layout['RailMode'] === 'full' || layout['RailMode'] === 'slim' || layout['RailMode'] === 'hidden') {
-            base.Layout.RailMode = layout['RailMode'];
-          }
-          if (typeof layout['RailWidthPx'] === 'number' && Number.isFinite(layout['RailWidthPx'])) {
-            base.Layout.RailWidthPx = Math.round(Math.max(180, Math.min(380, layout['RailWidthPx'])));
-          }
-          if (typeof layout['ListWidthPx'] === 'number' && Number.isFinite(layout['ListWidthPx'])) {
-            base.Layout.ListWidthPx = Math.round(Math.max(260, Math.min(560, layout['ListWidthPx'])));
-          }
-          if (typeof layout['InspectorOpen'] === 'boolean') {
-            base.Layout.InspectorOpen = layout['InspectorOpen'];
-          }
-          if (typeof layout['InspectorWidthPx'] === 'number' && Number.isFinite(layout['InspectorWidthPx'])) {
-            base.Layout.InspectorWidthPx = Math.round(Math.max(240, Math.min(420, layout['InspectorWidthPx'])));
-          }
-          if (layout['ThreadViewStyle'] === 'classic' || layout['ThreadViewStyle'] === 'timeline') {
-            base.Layout.ThreadViewStyle = layout['ThreadViewStyle'];
-          }
-          if (layout['Density'] === 'comfortable' || layout['Density'] === 'compact') {
-            base.Layout.Density = layout['Density'];
-          }
-          if (layout['EmailBackground'] === 'theme' || layout['EmailBackground'] === 'light') {
-            base.Layout.EmailBackground = layout['EmailBackground'];
-          }
-        }
-        const sending = parsed['Sending'] as Record<string, unknown> | undefined;
-        if (sending && typeof sending === 'object') {
-          if (typeof sending['ConfirmExternalSend'] === 'boolean') {
-            base.Sending.ConfirmExternalSend = sending['ConfirmExternalSend'];
-          }
-          if (typeof sending['UndoSendDelaySeconds'] === 'number' && Number.isFinite(sending['UndoSendDelaySeconds'])) {
-            base.Sending.UndoSendDelaySeconds = Math.round(
-              Math.max(0, Math.min(MAX_USER_SETTINGS_UNDO_DELAY_SECONDS, sending['UndoSendDelaySeconds'])),
-            );
-          }
-        }
-        const sync = parsed['Sync'] as Record<string, unknown> | undefined;
-        if (sync && typeof sync === 'object') {
-          if (typeof sync['AutoSyncIntervalSeconds'] === 'number' && Number.isFinite(sync['AutoSyncIntervalSeconds'])) {
-            const val = sync['AutoSyncIntervalSeconds'];
-            base.Sync.AutoSyncIntervalSeconds =
-              val <= 0
-                ? 0
-                : Math.round(Math.max(MIN_USER_SETTINGS_AUTO_SYNC_SECONDS, Math.min(MAX_USER_SETTINGS_AUTO_SYNC_SECONDS, val)));
-          }
-          if (typeof sync['SyncTagsToSource'] === 'boolean') {
-            base.Sync.SyncTagsToSource = sync['SyncTagsToSource'];
-          }
-          if (typeof sync['WriteCorrelationIdToSource'] === 'boolean') {
-            base.Sync.WriteCorrelationIdToSource = sync['WriteCorrelationIdToSource'];
-          }
-          if (typeof sync['MirrorSnoozeToFolder'] === 'boolean') {
-            base.Sync.MirrorSnoozeToFolder = sync['MirrorSnoozeToFolder'];
-          } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
-            const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
-            if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
-            else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
-          }
-        } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
-          const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
-          if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
-          else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
-        }
-        const triage = parsed['Triage'] as Record<string, unknown> | undefined;
-        if (triage && typeof triage === 'object') {
-          if (typeof triage['SteeringInstructions'] === 'string') {
-            base.Triage.SteeringInstructions = triage['SteeringInstructions'].trim().slice(0, MAX_USER_SETTINGS_STEERING_CHARS);
-          }
-          if (typeof triage['EnableSmartModelOverride'] === 'boolean') {
-            base.Triage.EnableSmartModelOverride = triage['EnableSmartModelOverride'];
-          }
-          if (typeof triage['SmartOverrideInstructions'] === 'string' && triage['SmartOverrideInstructions'].trim()) {
-            base.Triage.SmartOverrideInstructions = triage['SmartOverrideInstructions'].trim().slice(0, MAX_USER_SETTINGS_STEERING_CHARS);
-          }
-          if (typeof triage['PreferredSmartPromptID'] === 'string' && triage['PreferredSmartPromptID'].trim()) {
-            base.Triage.PreferredSmartPromptID = triage['PreferredSmartPromptID'].trim();
-          }
-        }
-        return base;
-      }
-    } catch {
-      // Fall through to legacy migration when Inbox/UserSettings JSON is malformed.
-    }
-  }
-
-  // Backward-compatible migration from legacy Inbox/LayoutState & Inbox/TriageSteering keys
-  if (legacyLayoutRaw && legacyLayoutRaw.trim()) {
-    try {
-      const leg = JSON.parse(legacyLayoutRaw) as Record<string, unknown>;
-      if (leg && typeof leg === 'object' && !Array.isArray(leg)) {
-        const navMode = leg['NavMode'] ?? leg['navMode'];
-        const navCollapsed = leg['NavCollapsed'] ?? leg['navCollapsed'];
-        if (navMode === 'full' || navMode === 'slim' || navMode === 'hidden') {
-          base.Layout.RailMode = navMode;
-        } else if (typeof navCollapsed === 'boolean') {
-          base.Layout.RailMode = navCollapsed ? 'hidden' : 'full';
-        }
-        const navW = leg['NavWidth'] ?? leg['navWidth'];
-        if (typeof navW === 'number' && Number.isFinite(navW)) {
-          base.Layout.RailWidthPx = Math.round(Math.max(180, Math.min(380, navW)));
-        }
-        const listW = leg['ListWidth'] ?? leg['listWidth'];
-        if (typeof listW === 'number' && Number.isFinite(listW)) {
-          base.Layout.ListWidthPx = Math.round(Math.max(260, Math.min(560, listW)));
-        }
-        const inspCollapsed = leg['InspectorCollapsed'] ?? leg['inspectorCollapsed'];
-        if (typeof inspCollapsed === 'boolean') {
-          base.Layout.InspectorOpen = !inspCollapsed;
-        }
-        const inspW = leg['InspectorWidth'] ?? leg['inspectorWidth'];
-        if (typeof inspW === 'number' && Number.isFinite(inspW)) {
-          base.Layout.InspectorWidthPx = Math.round(Math.max(240, Math.min(420, inspW)));
-        }
-        const view = leg['ThreadViewMode'] ?? leg['threadViewMode'];
-        if (view === 'classic' || view === 'timeline') {
-          base.Layout.ThreadViewStyle = view;
-        }
-        const density = leg['Density'] ?? leg['density'];
-        if (density === 'comfortable' || density === 'compact') {
-          base.Layout.Density = density;
-        }
-        const canvas = leg['HtmlEmailCanvasMode'] ?? leg['htmlEmailCanvasMode'];
-        if (canvas === 'light-paper') {
-          base.Layout.EmailBackground = 'light';
-        } else if (canvas === 'match-theme') {
-          base.Layout.EmailBackground = 'theme';
-        }
-        const reqExt = leg['RequireExternalConfirmation'] ?? leg['requireExternalConfirmation'];
-        if (typeof reqExt === 'boolean') {
-          base.Sending.ConfirmExternalSend = reqExt;
-        }
-        const undo = leg['UndoSendDelaySeconds'] ?? leg['undoSendDelaySeconds'];
-        if (typeof undo === 'number' && Number.isFinite(undo)) {
-          base.Sending.UndoSendDelaySeconds = Math.round(Math.max(0, Math.min(MAX_USER_SETTINGS_UNDO_DELAY_SECONDS, undo)));
-        }
-        const autoSync = leg['AutoSyncIntervalSeconds'] ?? leg['autoSyncIntervalSeconds'];
-        if (typeof autoSync === 'number' && Number.isFinite(autoSync)) {
-          base.Sync.AutoSyncIntervalSeconds =
-            autoSync <= 0
-              ? 0
-              : Math.round(Math.max(MIN_USER_SETTINGS_AUTO_SYNC_SECONDS, Math.min(MAX_USER_SETTINGS_AUTO_SYNC_SECONDS, autoSync)));
-        }
-        const syncTags = leg['SyncTagsToSourceDefault'] ?? leg['syncTagsToSourceDefault'];
-        if (typeof syncTags === 'boolean') {
-          base.Sync.SyncTagsToSource = syncTags;
-        }
-        const writeCorr = leg['WriteCorrelationIdToSourceDefault'] ?? leg['writeCorrelationIdToSourceDefault'];
-        if (typeof writeCorr === 'boolean') {
-          base.Sync.WriteCorrelationIdToSource = writeCorr;
-        }
-        const mirrorSnooze = leg['MirrorSnoozeToFolder'] ?? leg['mirrorSnoozeToFolder'];
-        if (typeof mirrorSnooze === 'boolean') {
-          base.Sync.MirrorSnoozeToFolder = mirrorSnooze;
-        }
-      }
-    } catch {
-      // Keep defaults on malformed legacy layout JSON.
-    }
-  }
-
-  if (typeof legacySteeringRaw === 'string' && legacySteeringRaw.trim()) {
-    base.Triage.SteeringInstructions = legacySteeringRaw.trim().slice(0, MAX_USER_SETTINGS_STEERING_CHARS);
-  }
-
-  if (typeof standaloneMirrorSnoozeRaw === 'string') {
-    const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
-    if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
-    else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
-  }
-
-  return base;
+  return ParseCoreInboxUserSettings(raw, legacyLayoutRaw, legacySteeringRaw, standaloneMirrorSnoozeRaw);
 }
 
 /** Serialize normalized {@link InboxUserSettings} to compact JSON for `MJ: User Settings`. */
 export function SerializeInboxUserSettings(settings: InboxUserSettings): string {
-  return JSON.stringify(ParseInboxUserSettings(JSON.stringify(settings)));
+  return SerializeCoreInboxUserSettings(settings);
 }
 
 /** Maximum rollback snapshots retained per user inside `MJ: User Settings`. */
