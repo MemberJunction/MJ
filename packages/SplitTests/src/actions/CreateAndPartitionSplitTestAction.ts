@@ -20,6 +20,7 @@ const ALLOWED_TARGET_KINDS: readonly MJSplitTestEntity['TargetKind'][] = [
   'Checkout',
   'Custom',
   'Email',
+  'Form',
   'Page',
   'Prompt',
   'Tour',

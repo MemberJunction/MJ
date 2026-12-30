@@ -1,5 +1,5 @@
 import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { BandFor, DraftProblems, EvidenceJson, NodeSnapshotFromRecord, RubricScoring, RubricVersionDiff, SnapshotFromRows, WeightShares, type NotApplicablePolicy, type RubricBandSnapshot, type RubricNodeSnapshot, type RubricScaleSnapshot, type RubricScoreResult, type RubricVersionSnapshot, type SnapshotRows, type VersionChange } from '@memberjunction/rubrics-base';
+import { BandFor, DraftProblems, EvidenceJson, NodeSnapshotFromRecord, RubricScoring, RubricVersionDiff, SnapshotFromRows, WeightShares, type NotApplicablePolicy, type RubricBandSnapshot, type RubricCriterionExampleSnapshot, type RubricNodeSnapshot, type RubricScaleSnapshot, type RubricScoreResult, type RubricVersionSnapshot, type SnapshotRows, type VersionChange } from '@memberjunction/rubrics-base';
 
 export { BandFor, DraftProblems, EvidenceJson, WeightShares };
 
@@ -69,6 +69,46 @@ export function SetAnchor(nodes: RubricNodeSnapshot[], id: string, scaleLevelId:
         if (node.id !== id) return node;
         const anchors = [...(node.anchors ?? []).filter(anchor => anchor.scaleLevelId !== scaleLevelId), { scaleLevelId, descriptor }];
         return { ...node, anchors };
+    });
+}
+
+export function AddCriterionExample(
+    nodes: RubricNodeSnapshot[],
+    id: string,
+    initial: Omit<RubricCriterionExampleSnapshot, 'sequence'>,
+): RubricNodeSnapshot[] {
+    return nodes.map(node => {
+        if (node.id !== id) return node;
+        const existing = node.examples ?? [];
+        const next: RubricCriterionExampleSnapshot = {
+            ...initial,
+            id: initial.id ?? crypto.randomUUID(),
+            sequence: existing.length,
+        };
+        return { ...node, examples: [...existing, next] };
+    });
+}
+
+export function UpdateCriterionExample(
+    nodes: RubricNodeSnapshot[],
+    nodeId: string,
+    exampleIndex: number,
+    patch: Partial<RubricCriterionExampleSnapshot>,
+): RubricNodeSnapshot[] {
+    return nodes.map(node => {
+        if (node.id !== nodeId) return node;
+        const examples = (node.examples ?? []).map((ex, idx) => idx === exampleIndex ? { ...ex, ...patch } : ex);
+        return { ...node, examples };
+    });
+}
+
+export function RemoveCriterionExample(nodes: RubricNodeSnapshot[], nodeId: string, exampleIndex: number): RubricNodeSnapshot[] {
+    return nodes.map(node => {
+        if (node.id !== nodeId) return node;
+        const examples = (node.examples ?? [])
+            .filter((_, idx) => idx !== exampleIndex)
+            .map((ex, idx) => ({ ...ex, sequence: idx }));
+        return { ...node, examples };
     });
 }
 
@@ -281,6 +321,15 @@ function snapshotRows(version: RubricVersionSnapshot): SnapshotRows {
             Descriptor: anchor.descriptor,
             Sequence: sequence,
         }))),
+        examples: version.nodes.flatMap(node => (node.examples ?? []).map((example, index) => ({
+            ID: example.id ?? `${node.id}:ex:${index}`,
+            RubricCriterionID: node.id,
+            ScaleLevelID: example.scaleLevelId ?? null,
+            NumericValue: example.numericValue ?? null,
+            SampleAnswer: example.sampleAnswer,
+            Rationale: example.rationale,
+            Sequence: example.sequence,
+        }))),
         bands: version.bands.map(band => ({
             ID: band.id,
             Label: band.label,
@@ -486,8 +535,12 @@ function meanOf(columns: MatrixColumn[]): number | null {
 }
 
 /** A criterion row from MJ: Rubric Criteria, as the author widget expects it. */
-export function NodeFromRow(row: Record<string, unknown>, anchors: RubricNodeSnapshot['anchors'] = []): RubricNodeSnapshot {
-    return { ...NodeSnapshotFromRecord(row), anchors };
+export function NodeFromRow(
+    row: Record<string, unknown>,
+    anchors: RubricNodeSnapshot['anchors'] = [],
+    examples: RubricNodeSnapshot['examples'] = [],
+): RubricNodeSnapshot {
+    return { ...NodeSnapshotFromRecord(row), anchors, examples };
 }
 
 /** How long the author waits after the last keystroke before writing criteria. */
@@ -505,7 +558,13 @@ export function QueueNodeSave(timer: ReturnType<typeof setTimeout> | null, run: 
  * Rows without `fields` are treated as dirty so a caller that only knows ids still writes them.
  */
 export function PlanNodeSave(
-    existing: { id: string; parentId: string | null; fields?: Record<string, unknown>; anchors?: RubricNodeSnapshot['anchors'] }[],
+    existing: {
+        id: string;
+        parentId: string | null;
+        fields?: Record<string, unknown>;
+        anchors?: RubricNodeSnapshot['anchors'];
+        examples?: RubricNodeSnapshot['examples'];
+    }[],
     nodes: RubricNodeSnapshot[],
 ): { upserts: { id: string; isNew: boolean; fields: Record<string, unknown> }[]; removedIds: string[] } {
     const storedId = (value: string | null | undefined): string | null => {
@@ -518,7 +577,12 @@ export function PlanNodeSave(
         const match = existing.find(row => UUIDsEqual(row.id, node.id));
         const id = match ? match.id : node.id;
         const fields = { ...NodeFields({ ...node, parentId: storedId(node.parentId ?? null) }), ID: id };
-        if (match?.fields && sameStoredFields(match.fields, fields) && sameAnchors(match.anchors, node.anchors)) continue;
+        if (
+            match?.fields
+            && sameStoredFields(match.fields, fields)
+            && sameAnchors(match.anchors, node.anchors)
+            && sameExamples(match.examples, node.examples)
+        ) continue;
         upserts.push({ id, isNew: !match, fields });
     }
     const removed = existing.filter(row => !nodes.some(node => UUIDsEqual(node.id, row.id))).map(row => row.id);
@@ -591,6 +655,14 @@ function sameStoredFields(stored: Record<string, unknown>, next: Record<string, 
 function sameAnchors(stored: RubricNodeSnapshot['anchors'] | undefined, next: RubricNodeSnapshot['anchors'] | undefined): boolean {
     const rank = (anchor: NonNullable<RubricNodeSnapshot['anchors']>[number]): string =>
         `${NormalizeUUID(anchor.scaleLevelId ?? '')}|${anchor.anchorValue ?? ''}|${anchor.descriptor}`;
+    const left = [...(stored ?? [])].map(rank).sort();
+    const right = [...(next ?? [])].map(rank).sort();
+    return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function sameExamples(stored: RubricNodeSnapshot['examples'] | undefined, next: RubricNodeSnapshot['examples'] | undefined): boolean {
+    const rank = (example: NonNullable<RubricNodeSnapshot['examples']>[number]): string =>
+        `${example.sequence}|${NormalizeUUID(example.scaleLevelId ?? '')}|${example.numericValue ?? ''}|${example.sampleAnswer}|${example.rationale}`;
     const left = [...(stored ?? [])].map(rank).sort();
     const right = [...(next ?? [])].map(rank).sort();
     return left.length === right.length && left.every((value, index) => value === right[index]);
