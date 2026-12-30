@@ -32,7 +32,6 @@ import {
     ExecuteWorkflowVisualTool,
     GetWorkflowVisualToolDefinitions,
     WORKFLOW_VISUAL_TOOL_NAMES,
-    type WorkflowDraftWithVisuals,
 } from './workflow-visual-tools';
 import {
     ApplyWorkflowVisualSuggestion,
@@ -134,7 +133,7 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
     /** Leaf-owned revision hash over canonical Workflow draft JSON including Revision and visual overlays (§4.3). */
     public ComputeRevisionHash(content: string): string {
         try {
-            const parsed = JSON.parse(content) as WorkflowDraftWithVisuals;
+            const parsed = JSON.parse(content) as WorkflowDraftDocument;
             const canonical = JSON.stringify({
                 Kind: parsed.Kind,
                 SchemaVersion: parsed.SchemaVersion,
@@ -200,7 +199,7 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
             }
 
             const contentStr = content.toString();
-            const draft: WorkflowDraftWithVisuals = JSON.parse(contentStr) as WorkflowDraftWithVisuals;
+            const draft: WorkflowDraftDocument = JSON.parse(contentStr) as WorkflowDraftDocument;
             if (draft.Kind !== 'Flow' || draft.SchemaVersion !== 1) throw new Error('Expected a v1 Flow draft.');
 
             if (name === 'list_suggestions') {

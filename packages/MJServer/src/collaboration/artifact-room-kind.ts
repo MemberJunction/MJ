@@ -134,20 +134,27 @@ export interface ValidateIncomingRoomUpdateParams {
     AllowLegacyContentMirror?: boolean;
 }
 
-function isNonEmptyVisualContainer(value: unknown): boolean {
+function isNonEmptyVisualContainer(value: unknown, key?: string): boolean {
     if (!value) return false;
-    if (value instanceof Y.Map) return value.size > 0;
+    if (value instanceof Y.Map) {
+        if (key === 'VisualSettings') {
+            for (const k of value.keys()) {
+                if (k !== 'SchemaVersion') return true;
+            }
+            return false;
+        }
+        return value.size > 0;
+    }
     if (typeof value === 'object' && !Array.isArray(value)) {
-        return Object.keys(value as Record<string, unknown>).length > 0;
+        const keys = Object.keys(value as Record<string, unknown>);
+        if (key === 'VisualSettings') {
+            return keys.some((k) => k !== 'SchemaVersion');
+        }
+        return keys.length > 0;
     }
     return false;
 }
 
-/**
- * Returns `true` when a Workflow draft JSON payload or live `Y.Doc` carries non-empty lifted
- * visual roots (`VisualNodesByID`, `VisualEdgesByID`, `VisualGroupsByID`, `VisualAnnotationsByID`,
- * `VisualSettings`) or an embedded `Agent.TypeConfiguration.diagram` overlay (§2.4.3).
- */
 export function HasWorkflowVisualRoots(contentOrDoc: string | Y.Doc | null | undefined): boolean {
     if (!contentOrDoc) return false;
     if (contentOrDoc instanceof Y.Doc) {
@@ -155,7 +162,7 @@ export function HasWorkflowVisualRoots(contentOrDoc: string | Y.Doc | null | und
         if (!wfRoot || !IsSharedRootPopulated(wfRoot)) return false;
         const wfMap = contentOrDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
         for (const key of WORKFLOW_VISUAL_ROOT_KEYS) {
-            if (isNonEmptyVisualContainer(wfMap.get(key))) return true;
+            if (isNonEmptyVisualContainer(wfMap.get(key), key)) return true;
         }
         const readContent = ReadWorkflowDraftMap(wfMap);
         return readContent ? HasWorkflowVisualRoots(readContent) : false;
@@ -166,7 +173,7 @@ export function HasWorkflowVisualRoots(contentOrDoc: string | Y.Doc | null | und
         const parsed = JSON.parse(trimmed) as Record<string, unknown>;
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
         for (const key of WORKFLOW_VISUAL_ROOT_KEYS) {
-            if (isNonEmptyVisualContainer(parsed[key])) return true;
+            if (isNonEmptyVisualContainer(parsed[key], key)) return true;
         }
         const agent = parsed['Agent'];
         if (agent && typeof agent === 'object' && !Array.isArray(agent)) {

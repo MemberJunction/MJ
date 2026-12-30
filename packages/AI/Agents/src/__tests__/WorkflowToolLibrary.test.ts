@@ -1,15 +1,15 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { BrandKitEngine, type MJBrandKitEntity, type ResolvedBrandKit } from '@memberjunction/core-entities';
-import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
+import {
+    CreateWorkflowDraft,
+    WORKFLOW_VISUAL_EDGE_ROUTINGS,
+    WORKFLOW_VISUAL_NODE_SHAPES,
+    type WorkflowDraftDocument,
+} from '@memberjunction/workflow-studio-core';
 import { ArtifactToolManager } from '../ArtifactToolManager';
 import { RegisterWorkflowToolRuntimeHost, WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
-import {
-    AGENT_MANAGER_METADATA_ID,
-    WORKFLOW_VISUAL_EDGE_ROUTINGS,
-    WORKFLOW_VISUAL_SHAPE_KINDS,
-    type WorkflowDraftWithVisuals,
-} from '../artifact-tools/workflow-visual-tools';
+import { AGENT_MANAGER_METADATA_ID } from '../artifact-tools/workflow-visual-tools';
 import { ExtractAgentTargetLocation, SetArtifactLiveContentReaderHook } from '../artifact-presence-locator';
 import { ClearStoredArtifactSuggestions } from '../artifact-tools/artifact-comment-suggestion-helper';
 
@@ -177,7 +177,7 @@ describe('WorkflowToolLibrary', () => {
         expect(acceptedGeom.success, acceptedGeom.errorMessage).toBe(true);
         const updatedJson = (acceptedGeom.data as { updatedContent: string }).updatedContent;
         expect(updatedJson).not.toBe(draftAfterAdd);
-        const parsedAfter = JSON.parse(updatedJson) as WorkflowDraftWithVisuals;
+        const parsedAfter = JSON.parse(updatedJson) as WorkflowDraftDocument;
         expect(parsedAfter.Revision).toBe(2);
         expect(parsedAfter.VisualNodesByID?.roast?.Position).toEqual({ X: 320, Y: 160 });
         expect(parsedAfter.StepsByID.roast.PositionX).toBe(320);
@@ -243,7 +243,7 @@ describe('WorkflowToolLibrary', () => {
         const edgeSchema = defs.find((d) => d.name === 'set_visual_edge')?.inputSchema as {
             properties?: { Routing?: { enum?: string[] }; LabelPlacement?: { enum?: string[] } };
         };
-        expect(geomSchema.properties?.Shape?.enum).toEqual([...WORKFLOW_VISUAL_SHAPE_KINDS]);
+        expect(geomSchema.properties?.Shape?.enum).toEqual([...WORKFLOW_VISUAL_NODE_SHAPES]);
         expect(geomSchema.properties?.Shape?.enum).toContain('decision');
         expect(geomSchema.properties?.Shape?.enum).not.toContain('rectangle');
         expect(geomSchema.properties?.Shape?.enum).not.toContain('diamond');
@@ -494,7 +494,7 @@ describe('WorkflowToolLibrary', () => {
         );
         expect(acceptGroupCurrentHash.success).toBe(false);
         expect(acceptGroupCurrentHash.data).toMatchObject({ code: 'stale-target', revisionHash: rev3 });
-        expect((JSON.parse(draft3) as WorkflowDraftWithVisuals).VisualGroupsByID?.['phase-intake']?.Label).toBe('Human Final Phase');
+        expect((JSON.parse(draft3) as WorkflowDraftDocument).VisualGroupsByID?.['phase-intake']?.Label).toBe('Human Final Phase');
 
         // 5. Propose visual command on step -> edit step position -> accept with current hash -> refused with stale-target
         const proposedStepMove = await library.InvokeTool(
@@ -610,7 +610,7 @@ describe('WorkflowToolLibrary', () => {
             context,
         );
         expect(applied.success, applied.errorMessage).toBe(true);
-        const updatedDraft = JSON.parse((applied.data as { updatedContent: string }).updatedContent) as WorkflowDraftWithVisuals;
+        const updatedDraft = JSON.parse((applied.data as { updatedContent: string }).updatedContent) as WorkflowDraftDocument;
         expect(updatedDraft.Revision).toBe(2);
         expect(updatedDraft.VisualSettings?.Theme?.BrandKitID).toBe(kitId);
         expect(updatedDraft.VisualSettings?.Theme?.BrandKitVersionID).toBe(verId);
@@ -626,5 +626,127 @@ describe('WorkflowToolLibrary', () => {
         );
         expect(presetOnly.success, presetOnly.errorMessage).toBe(true);
         expect(resolveSpy).not.toHaveBeenCalled();
+    });
+
+    it('delegates visual tools to the single canonical L0 writer: 1px rounding, no-op revision preservation, waypoint clearing, and group-resizing layout (F-9)', async () => {
+        const addedA = await library.InvokeTool('add_step', add, content, context);
+        expect(addedA.success).toBe(true);
+        let cur = (addedA.data as { updatedContent: string }).updatedContent;
+
+        const addedB = await library.InvokeTool(
+            'add_step',
+            { StepID: 'judge', ExpectedRevision: 1, Step: { Name: 'Judge', StartingStep: false, StepType: 'Human' } },
+            cur,
+            context,
+        );
+        expect(addedB.success).toBe(true);
+        cur = (addedB.data as { updatedContent: string }).updatedContent;
+
+        const connected = await library.InvokeTool(
+            'connect_steps',
+            { PathID: 'p-1', ExpectedRevision: 2, Path: { OriginStepID: 'roast', DestinationStepID: 'judge', Priority: 0 } },
+            cur,
+            context,
+        );
+        expect(connected.success).toBe(true);
+        cur = (connected.data as { updatedContent: string }).updatedContent;
+
+        // 1. 1px rounding (matches Studio, no 8px snap drift).
+        const moved = await library.InvokeTool(
+            'set_visual_geometry',
+            { ExpectedRevision: 3, StepID: 'roast', Position: { X: 123.4, Y: 77.6 } },
+            cur,
+            context,
+        );
+        expect(moved.success, moved.errorMessage).toBe(true);
+        cur = (moved.data as { updatedContent: string }).updatedContent;
+        const afterMove = JSON.parse(cur) as WorkflowDraftDocument;
+        expect(afterMove.Revision).toBe(4);
+        expect(afterMove.VisualNodesByID?.roast?.Position).toEqual({ X: 123, Y: 78 });
+        expect(afterMove.StepsByID.roast.PositionX).toBe(123);
+        expect(afterMove.StepsByID.roast.PositionY).toBe(78);
+
+        // 2. Re-applying identical geometry is a no-op with ZERO revision bump.
+        const noop = await library.InvokeTool(
+            'set_visual_geometry',
+            { ExpectedRevision: 4, StepID: 'roast', Position: { X: 123, Y: 78 } },
+            cur,
+            context,
+        );
+        expect(noop.success, noop.errorMessage).toBe(true);
+        expect((noop.data as { Revision: number }).Revision).toBe(4);
+
+        // 3. Clearing waypoints with [] deletes Waypoints AND legacy PathPoints (never stores '[]').
+        const setWp = await library.InvokeTool(
+            'set_visual_edge',
+            { ExpectedRevision: 4, PathID: 'p-1', Waypoints: [{ X: 500, Y: 300 }] },
+            cur,
+            context,
+        );
+        expect(setWp.success, setWp.errorMessage).toBe(true);
+        cur = (setWp.data as { updatedContent: string }).updatedContent;
+        expect((JSON.parse(cur) as WorkflowDraftDocument).PathsByID['p-1'].PathPoints).toBe('[{"X":500,"Y":300}]');
+
+        const clearWp = await library.InvokeTool(
+            'set_visual_edge',
+            { ExpectedRevision: 5, PathID: 'p-1', Waypoints: [] },
+            cur,
+            context,
+        );
+        expect(clearWp.success, clearWp.errorMessage).toBe(true);
+        cur = (clearWp.data as { updatedContent: string }).updatedContent;
+        const afterClear = JSON.parse(cur) as WorkflowDraftDocument;
+        expect(afterClear.VisualEdgesByID?.['p-1']?.Waypoints).toBeUndefined();
+        expect(afterClear.PathsByID['p-1'].PathPoints).toBeUndefined();
+
+        // 4. layout_workflow resizes member group bounds AND clears stale waypoints in ONE revision.
+        const grp = await library.InvokeTool(
+            'upsert_visual_group',
+            {
+                ExpectedRevision: afterClear.Revision,
+                GroupID: 'phase-main',
+                Group: { Kind: 'group', Label: 'Main Phase', Position: { X: 16, Y: 16 }, Size: { Width: 280, Height: 360 } },
+            },
+            cur,
+            context,
+        );
+        cur = (grp.data as { updatedContent: string }).updatedContent;
+        for (const stepId of ['roast', 'judge']) {
+            const parsed = JSON.parse(cur) as WorkflowDraftDocument;
+            const gRes = await library.InvokeTool(
+                'set_visual_geometry',
+                { ExpectedRevision: parsed.Revision, StepID: stepId, GroupID: 'phase-main' },
+                cur,
+                context,
+            );
+            cur = (gRes.data as { updatedContent: string }).updatedContent;
+        }
+        const wpBeforeLayout = JSON.parse(cur) as WorkflowDraftDocument;
+        const reWp = await library.InvokeTool(
+            'set_visual_edge',
+            { ExpectedRevision: wpBeforeLayout.Revision, PathID: 'p-1', Waypoints: [{ X: 620, Y: 440 }] },
+            cur,
+            context,
+        );
+        cur = (reWp.data as { updatedContent: string }).updatedContent;
+        const revBeforeLayout = (JSON.parse(cur) as WorkflowDraftDocument).Revision;
+
+        const lrRes = await library.InvokeTool(
+            'layout_workflow',
+            { ExpectedRevision: revBeforeLayout, Direction: 'LR' },
+            cur,
+            context,
+        );
+        expect(lrRes.success, lrRes.errorMessage).toBe(true);
+        const afterLR = JSON.parse((lrRes.data as { updatedContent: string }).updatedContent) as WorkflowDraftDocument;
+        expect(afterLR.Revision).toBe(revBeforeLayout + 1);
+        expect(afterLR.VisualEdgesByID?.['p-1']?.Waypoints).toBeUndefined();
+        expect(afterLR.PathsByID['p-1'].PathPoints).toBeUndefined();
+        const phase = afterLR.VisualGroupsByID!['phase-main']!;
+        for (const stepId of ['roast', 'judge']) {
+            const node = afterLR.VisualNodesByID![stepId]!;
+            expect(node.Position!.X).toBeGreaterThanOrEqual(phase.Position.X);
+            expect(node.Position!.X + node.Size!.Width).toBeLessThanOrEqual(phase.Position.X + phase.Size.Width);
+        }
     });
 });

@@ -22,10 +22,10 @@ import {
     type ArtifactToolResult,
 } from '@memberjunction/ai-core-plus';
 import { SerializeDiagramJson } from '@memberjunction/diagram-core';
+import type { WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
 import {
     CheckWorkflowAgentManagerAuthority,
     ProjectWorkflowDraftToDiagram,
-    type WorkflowDraftWithVisuals,
 } from './workflow-visual-tools';
 
 /** Extended library interface exposing leaf-owned canonical revision hashing. */
@@ -259,9 +259,9 @@ export class FilteredArtifactToolLibrary extends BaseArtifactToolLibrary {
             return { success: false, data: null, errorMessage: 'Diagram parent library unavailable for Workflow projection.' };
         }
         const rawStr = typeof artifactContent === 'string' ? artifactContent : artifactContent.toString('utf-8');
-        let draft: WorkflowDraftWithVisuals;
+        let draft: WorkflowDraftDocument;
         try {
-            draft = JSON.parse(rawStr) as WorkflowDraftWithVisuals;
+            draft = JSON.parse(rawStr) as WorkflowDraftDocument;
         } catch {
             return { success: false, data: null, errorMessage: 'Workflow artifact content is not valid JSON.' };
         }
