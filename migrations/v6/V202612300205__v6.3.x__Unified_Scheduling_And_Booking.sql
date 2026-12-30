@@ -533,6 +533,8 @@ EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'Asynchronous confe
 EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'Optional reason recorded when a booking is cancelled.', @level0type=N'SCHEMA', @level0name=N'${flyway:defaultSchema}', @level1type=N'TABLE', @level1name=N'SchedulingBooking', @level2type=N'COLUMN', @level2name=N'CancellationReason';
 EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'Monotonic booking revision incremented on every reschedule or cancel, automatically invalidating prior signed capability links.', @level0type=N'SCHEMA', @level0name=N'${flyway:defaultSchema}', @level1type=N'TABLE', @level1name=N'SchedulingBooking', @level2type=N'COLUMN', @level2name=N'Revision';
 
+GO
+
 -- Update spDeleteEntityWithCoreDependencies for SchedulingEventType.PublicEndpointID -> PublicEndpoint
 -- =============================================================================
 -- MemberJunction Unified Inbox v3: spDeleteEntityWithCoreDependencies FK Coverage
