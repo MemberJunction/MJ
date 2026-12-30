@@ -14,6 +14,7 @@ import { CreateAgentDialogComponent } from './components/create-agent-dialog.com
 import { CreateAgentSlideInComponent } from './components/create-agent-slidein.component';
 import { AgentInvocationsComponent } from './components/agent-invocations.component';
 import { AgentRubricsComponent } from './components/agent-rubrics.component';
+import { MJAgentSimpleOverviewComponent } from './components/agent-simple-overview.component';
 
 /**
  * Module providing reusable AI Agent UI components.
@@ -49,7 +50,8 @@ import { AgentRubricsComponent } from './components/agent-rubrics.component';
         CreateAgentDialogComponent,
         CreateAgentSlideInComponent,
         AgentInvocationsComponent,
-        AgentRubricsComponent
+        AgentRubricsComponent,
+        MJAgentSimpleOverviewComponent
     ],
     imports: [
         CommonModule,
@@ -70,7 +72,8 @@ import { AgentRubricsComponent } from './components/agent-rubrics.component';
         CreateAgentDialogComponent,
         CreateAgentSlideInComponent,
         AgentInvocationsComponent,
-        AgentRubricsComponent
+        AgentRubricsComponent,
+        MJAgentSimpleOverviewComponent
     ]
 })
 export class AgentsModule {}

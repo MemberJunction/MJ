@@ -1673,6 +1673,9 @@ import {
     AgentActionPolicyHelper,
     AgentActionsHelper,
     AgentCompactionHelper,
+    AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
@@ -4014,6 +4017,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
@@ -4221,6 +4227,9 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
+];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
     IntegrationDiscoveryScheduledJobDriver,
@@ -4425,6 +4434,9 @@ const CLASS_REGISTRATIONS_8: any[] = [
     TimelineRelatedEntityGenerator,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
+];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
     QueryScheduledJobsAction,
@@ -4629,6 +4641,9 @@ const CLASS_REGISTRATIONS_9: any[] = [
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
+];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
@@ -4833,6 +4848,9 @@ const CLASS_REGISTRATIONS_10: any[] = [
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
@@ -5034,6 +5052,7 @@ export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
 export const CLASS_REGISTRATIONS_COUNT = 2182;
+export const CLASS_REGISTRATIONS_COUNT = 2179;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

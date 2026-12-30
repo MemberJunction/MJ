@@ -32,6 +32,7 @@
     "@angular/platform-browser": "^21.2.22"
   },
   "dependencies": {
+    "@memberjunction/agent-ux-core": "6.3.0-edge.7",
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",
     "@memberjunction/ai-engine-base": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",

@@ -2,7 +2,7 @@ import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Subject } from 'rxjs';
 import { ChiefOfStaffGovernanceComponent } from '../ChiefOfStaff/chief-of-staff-governance.component';
-import { ChiefOfStaffSimpleAgentViewComponent } from '../ChiefOfStaff/chief-of-staff-simple-agent-view.component';
+import { CanSaveSimpleEmailDraft } from '@memberjunction/agent-ux-core';
 import { InboxDashboardResourceComponent } from '../Inbox/inbox-dashboard-resource.component';
 import { InboxViewStateChangedEventArgs } from '@memberjunction/inbox-core';
 
@@ -79,34 +79,8 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
   });
 
   it('ChiefOfStaffSimpleAgentViewComponent blocks reserved email names locally and previews presets with 0 auto-sends', () => {
-    const simple = Object.create(ChiefOfStaffSimpleAgentViewComponent.prototype) as ChiefOfStaffSimpleAgentViewComponent & {
-      cdr: { markForCheck: ReturnType<typeof vi.fn> };
-    };
-    simple.cdr = { markForCheck: vi.fn() };
-    simple.AgentName = 'Pepper';
-    simple.IsOwnedDerived = true;
-    simple.EmailDomainDraft = 'agents.icf.example.org';
-    simple.EmailLocalPartDraft = 'postmaster';
-    simple.SelectedPresetKey = 'owner-private-tasks';
-    Object.defineProperty(simple, 'Presets', {
-      value: ChiefOfStaffSimpleAgentViewComponent.prototype.constructor ? undefined : [],
-      writable: true,
-    });
-    simple.Provider = {
-      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex Rivera', Email: 'alex@icf.example.org' },
-    } as unknown as ChiefOfStaffSimpleAgentViewComponent['Provider'];
-
-    // Reserved local part is rejected immediately before saving
-    expect(simple.CanSaveEmailDraft).toBe(false);
-
-    simple.EmailLocalPartDraft = 'pepper-alex';
-    simple.EmailCheckResult = {
-      Available: true,
-      NormalizedAddress: 'pepper-alex@agents.icf.example.org',
-      Message: 'Available',
-      Suggestions: [],
-    };
-    expect(simple.CanSaveEmailDraft).toBe(true);
+    expect(CanSaveSimpleEmailDraft({ IsOwnedDerived: true, IsSavingEmail: false, LocalPartDraft: 'postmaster', DomainDraft: 'agents.icf.example.org', CheckResult: null })).toBe(false);
+    expect(CanSaveSimpleEmailDraft({ IsOwnedDerived: true, IsSavingEmail: false, LocalPartDraft: 'pepper-alex', DomainDraft: 'agents.icf.example.org', CheckResult: { Available: true, NormalizedAddress: 'pepper-alex@agents.icf.example.org', Message: 'Available', Suggestions: [] } })).toBe(true);
   });
 
   it('InboxDashboardResourceComponent round-trips ?account=<id> in URL query params', () => {
@@ -184,15 +158,6 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
     expect(failedSave).toHaveBeenCalledTimes(1);
 
     // Simple view email availability MUST fail closed when check result is missing or errored
-    const simple = Object.create(ChiefOfStaffSimpleAgentViewComponent.prototype) as ChiefOfStaffSimpleAgentViewComponent & {
-      cdr: { markForCheck: ReturnType<typeof vi.fn> };
-    };
-    simple.cdr = { markForCheck: vi.fn() };
-    simple.IsOwnedDerived = true;
-    simple.EmailLocalPartDraft = 'pepper-alex';
-    simple.EmailDomainDraft = 'agents.example.org';
-    simple.EmailCheckResult = null;
-    // Without confirmed server availability, saving MUST remain disabled!
-    expect(simple.CanSaveEmailDraft).toBe(false);
+    expect(CanSaveSimpleEmailDraft({ IsOwnedDerived: true, IsSavingEmail: false, LocalPartDraft: 'pepper-alex', DomainDraft: 'agents.example.org', CheckResult: null })).toBe(false);
   });
 });

@@ -103,3 +103,4 @@ export * from './workflow-draft/compile-workflow';
 export * from './agent-capability-envelope';
 export * from './agent-inbox-ui-helpers';
 export * from './agent-instance-setup.types';
+export * from './agent-inbox-remote-operations.types';
