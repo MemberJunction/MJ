@@ -1,4 +1,7 @@
 import {
+  NormalizeMeetingInvite,
+} from '@memberjunction/inbox-core';
+import {
   CompositeKey,
   LogError,
   RunView,
@@ -33,7 +36,6 @@ import {
   ComputeSuggestedTimeSlots,
   DetectEventConflicts,
   ExtractAllDayCivilDateKey,
-  NormalizeMeetingInvite,
   ResolveEventEffectiveBoundsMs,
   IntersectCalendarCapabilities,
   type CalendarCapabilitiesModel,
@@ -50,7 +52,7 @@ import {
   type CalendarShowAsKind,
   type CalendarSourceSummary,
   type CalendarSuggestedTimeSlot,
-} from '@memberjunction/inbox-core';
+} from '@memberjunction/calendar-core';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 
 /** Maximum calendar query window in days to prevent unbounded provider fetches. */

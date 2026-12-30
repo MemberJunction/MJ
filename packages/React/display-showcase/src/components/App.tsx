@@ -41,6 +41,7 @@ import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
 import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.js';
 import { HeaderBar, type ConnectionStatus, type ShowcaseSurfaceTab, type ShowcaseTheme } from './HeaderBar.js';
 import { HtmlEditorSection } from './HtmlEditorSection.js';
+import { CalendarShowcaseTab } from './CalendarShowcaseTab.js';
 import { InboxShowcaseTab } from './InboxShowcaseTab.js';
 import { MediaStudioShowcaseTab } from './MediaStudioShowcaseTab.js';
 import { RecordDigestsShowcaseTab } from './RecordDigestsShowcaseTab.js';
@@ -545,6 +546,10 @@ export function App(props: AppProps) {
 
       {showBindingRequestDemo ? (
         <BindingRequestShowcasePanel />
+      ) : activeSurfaceTab === 'calendar' ? (
+        <div className="showcase-workspace">
+          <CalendarShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
       ) : activeSurfaceTab === 'inbox' ? (
         <div className="showcase-workspace">
           <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />

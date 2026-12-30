@@ -203,8 +203,8 @@ import type {
   CalendarEventModel,
   CalendarSourceSummary,
   CalendarViewMode,
-} from '../types/calendar-models.js';
-import { ComputeMyDaySummary, FormatCalendarDateKey } from '../engines/calendar-layout.engine.js';
+} from '@memberjunction/calendar-core';
+import { ComputeMyDaySummary, FormatCalendarDateKey } from '@memberjunction/calendar-core';
 import { MJInboxCalendarWorkspaceController } from './calendar-workspace.controller.js';
 import { MJInboxMyDayRailController } from './calendar-my-day-rail.controller.js';
 import { MJInboxRulesController } from './rules.controller.js';
@@ -1538,43 +1538,47 @@ export class MJInboxWorkspaceController {
         OnDateRangeChanged: (startIso, endIso) => {
           void this.loadCalendarWindow(startIso, endIso);
         },
-        OnLoadEventDossier: (evt) => this.callbacks.OnLoadCalendarDossier?.(evt) ?? Promise.resolve(null),
-        OnCreateEvent: async (draft) => {
-          if (!this.callbacks.OnCreateCalendarEvent) {
-            return { Success: false, ErrorMessage: 'Calendar event creation is not configured for this workspace.' };
-          }
-          const res = await this.callbacks.OnCreateCalendarEvent(draft);
-          if (res.Success && res.Event) {
-            this.reconcileCalendarMutation('create', res.Event);
-          }
-          return res;
-        },
-        OnUpdateEvent: async (draft) => {
-          if (!this.callbacks.OnUpdateCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnUpdateCalendarEvent(draft);
-          if (res.Success && res.Event) {
-            this.reconcileCalendarMutation('update', res.Event);
-          }
-          return res;
-        },
-        OnCancelEvent: async (evt) => {
-          if (!this.callbacks.OnCancelCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnCancelCalendarEvent(evt);
-          if (res.Success) {
-            this.reconcileCalendarMutation('cancel', evt);
-          }
-          return res;
-        },
-        OnRespondToEvent: async (evt, response) => {
-          if (!this.callbacks.OnRespondToCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnRespondToCalendarEvent(evt, response);
-          if (res.Success) {
-            const nextStatus =
-              response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
-            this.reconcileCalendarMutation('update', { ...evt, ResponseStatus: nextStatus });
-          }
-          return res;
-        },
+        OnLoadEventDossier: this.callbacks.OnLoadCalendarDossier
+          ? (evt) => this.callbacks.OnLoadCalendarDossier!(evt)
+          : undefined,
+        OnCreateEvent: this.callbacks.OnCreateCalendarEvent
+          ? async (draft) => {
+              const res = await this.callbacks.OnCreateCalendarEvent!(draft);
+              if (res.Success && res.Event) {
+                this.reconcileCalendarMutation('create', res.Event);
+              }
+              return res;
+            }
+          : undefined,
+        OnUpdateEvent: this.callbacks.OnUpdateCalendarEvent
+          ? async (draft) => {
+              const res = await this.callbacks.OnUpdateCalendarEvent!(draft);
+              if (res.Success && res.Event) {
+                this.reconcileCalendarMutation('update', res.Event);
+              }
+              return res;
+            }
+          : undefined,
+        OnCancelEvent: this.callbacks.OnCancelCalendarEvent
+          ? async (evt) => {
+              const res = await this.callbacks.OnCancelCalendarEvent!(evt);
+              if (res.Success) {
+                this.reconcileCalendarMutation('cancel', evt);
+              }
+              return res;
+            }
+          : undefined,
+        OnRespondToEvent: this.callbacks.OnRespondToCalendarEvent
+          ? async (evt, response) => {
+              const res = await this.callbacks.OnRespondToCalendarEvent!(evt, response);
+              if (res.Success) {
+                const nextStatus =
+                  response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
+                this.reconcileCalendarMutation('update', { ...evt, ResponseStatus: nextStatus });
+              }
+              return res;
+            }
+          : undefined,
         OnAttachEventToRecord: (evt) => this.callbacks.OnAttachCalendarEventToRecord?.(evt),
         OnOpenRecord: (entityName, recordId) => {
           this.callbacks.OnRecordOpenRequested?.(
@@ -6596,9 +6600,20 @@ export class MJInboxWorkspaceController {
   private async ensureCalendarDataLoaded(): Promise<void> {
     if (this.calendarLoadedOnce) return;
     this.calendarLoadedOnce = true;
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 21);
+    const now = this.calendarNow ?? new Date();
+    const activeMode = this.layoutPrefs.CalendarViewMode ?? 'week';
+    let start: Date;
+    let end: Date;
+    if (activeMode === 'month') {
+      // Full 6-week visible month grid buffer (Mon..Sun inclusive + 1d exclusive)
+      const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+      const lastOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      start = new Date(firstOfMonth.getFullYear(), firstOfMonth.getMonth(), firstOfMonth.getDate() - 7);
+      end = new Date(lastOfMonth.getFullYear(), lastOfMonth.getMonth(), lastOfMonth.getDate() + 8);
+    } else {
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
+      end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 21);
+    }
     await this.loadCalendarWindow(start.toISOString(), end.toISOString());
   }
 

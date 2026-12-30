@@ -393,6 +393,19 @@ critical rule 5 in the app CLAUDE.md files and
 published package therefore *is* a breaking change — take the version bump rather
 than papering over it with re-exports.
 
+### Reuse & Lift Existing Primitives First (Never Reinvent the Wheel)
+
+> **Standing Engineering Rule:** Whenever an app or feature needs a UI primitive that already exists anywhere in MemberJunction (for example: Calendar, Data Grid, Timeline, Tree, Diagram, Kanban, Rich Editor, Record Preview, or Scheduling), **NEVER build a second app-local implementation**.
+
+Instead, follow the **Lift-and-Gate** pattern:
+
+1. **Search first** across `packages/UI/*-core`, `packages/Angular/Generic/**`, and `packages/UI/*-react`.
+2. **Lift to canonical L0/L1** if the existing primitive lives only at L2/Angular — move pure engines and framework-free DOM rendering into `packages/UI/<primitive>-core` (`L0` / `L1`), then wrap it in thin **Angular (`L1A` in `packages/Angular/Generic/<primitive>`)** and **React (`L1R` in `packages/UI/<primitive>-react`)** adapters.
+3. **Gate specialized capabilities cleanly via props, methods, and events (all OFF by default)** so simple surfaces (such as Data Viewing) stay clean and uncluttered while rich app surfaces (such as Unified Inbox multi-account calendars with source sidebars, conflict indicators, RSVP actions, and detail drawers) opt in cleanly through the exact same single component.
+4. **Consume one canonical source across Web and Native Mobile** — pure L0 engines in `packages/UI/<primitive>-core` must stay zero-DOM and zero-framework so React Native / Hermes consumes the identical math and state rules with zero duplication.
+
+**Canonical worked example:** `@memberjunction/calendar-core` (L0 engines + L1 `MJUnifiedCalendarController`) → `@memberjunction/ng-calendar` (L1A) & `@memberjunction/calendar-react` (L1R), powering Data Viewing, Unified Inbox, and Mobile App from one unified implementation with zero duplicated calendar code.
+
 ### Check MJ first
 
 The cheapest widget is the one you don't write. Before adding anything to a widgets

@@ -1,4 +1,4 @@
-import { InboxIdsEqual } from './inbox-ids.js';
+import { CalendarIdsEqual } from './calendar-ids.js';
 import type {
   CalendarEventDossierModel,
   CalendarEventModel,
@@ -433,7 +433,7 @@ export function CreateIcfFixtureDossier(
   allEvents: ReadonlyArray<CalendarEventModel>,
 ): CalendarEventDossierModel {
   const conflicts = allEvents
-    .filter((other) => (event.ConflictEventIDs ?? []).some((cid) => InboxIdsEqual(cid, other.ID)))
+    .filter((other) => (event.ConflictEventIDs ?? []).some((cid) => CalendarIdsEqual(cid, other.ID)))
     .map((other) => ({
       SourceID: other.SourceID,
       SourceLabel: other.ProviderLabel,
