@@ -716,7 +716,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         } | undefined;
         try {
             await client.query('BEGIN READ ONLY');
-            await client.query("SET LOCAL lock_timeout = '1500ms'");
+            // Must stay well below PostgreSQL's 1000ms default deadlock_timeout so a concurrent
+            // RLS policy DDL never triggers deadlock detection and rolls back the DDL instead.
+            await client.query("SET LOCAL lock_timeout = '100ms'");
             const result = await client.query<{
                 CatalogStamp?: string;
                 EdgesJson?: string;

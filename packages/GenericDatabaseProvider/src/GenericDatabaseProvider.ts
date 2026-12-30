@@ -1007,7 +1007,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this._verifiedNativeReadEntitiesRef = source._verifiedNativeReadEntitiesRef;
         this._verifiedViewReadEntities = new Set<string>(source._verifiedViewReadEntities);
         this._verifiedViewReadEntitiesRef = source._verifiedViewReadEntitiesRef;
-        this._rlsViewGraph = source._rlsViewGraph;
+        // Share the live-catalog view graph state (loaded graph, single-flight load promise, and
+        // failure backoff timestamp) by reference across all per-request providers cloned from the
+        // same root provider so every request reuses one load instead of querying the catalog per request.
+        this._rlsViewGraphState = source._rlsViewGraphState;
         const clonedOps = new Map<string, ReadonlySet<RLSOperationType>>();
         for (const [entityName, ops] of source._verifiedNativeOpsByEntity.entries()) {
             clonedOps.set(entityName, new Set<RLSOperationType>(ops));
@@ -1356,10 +1359,35 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private _rlsHealthVerificationAttempted = false;
     private _lastRLSBypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE;
     private _rlsViewGraphFullRefreshCount = 0;
-    private _rlsViewGraphLoadPromise: Promise<RLSViewGraph | null> | null = null;
     private _verifiedViewReadEntities: Set<string> = new Set<string>();
     private _verifiedViewReadEntitiesRef: readonly EntityInfo[] | null = null;
-    private _rlsViewGraph: RLSViewGraph | null = null;
+
+    /** Minimum pause after a failed live-catalog graph load before retrying on a request. */
+    private static readonly RLS_VIEW_GRAPH_RETRY_BACKOFF_MS = 10_000;
+
+    /**
+     * Mutable holder shared by reference between a root provider and every per-request provider
+     * configured from it via {@link CopyRLSSessionStampingConfigFrom}.
+     */
+    private _rlsViewGraphState: {
+        graph: RLSViewGraph | null;
+        loadPromise: Promise<RLSViewGraph | null> | null;
+        lastFailureAtMs: number;
+        generation: number;
+    } = {
+        graph: null,
+        loadPromise: null,
+        lastFailureAtMs: 0,
+        generation: 0,
+    };
+
+    /** Live-catalog view dependency and security policy graph (loaded lazily on first cached query). */
+    private get _rlsViewGraph(): RLSViewGraph | null {
+        return this._rlsViewGraphState.graph;
+    }
+    private set _rlsViewGraph(value: RLSViewGraph | null) {
+        this._rlsViewGraphState.graph = value;
+    }
 
     /** Returns the most recent runtime RLS health check report, if one has run. */
     public get LastRLSEnforcementHealthReport(): RLSEnforcementHealthReport | null {
@@ -2380,8 +2408,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             await this.RefreshDeclaredQueryRelationReferences();
             // Clear any prior RLS view graph so it lazy-loads on the next cached query rather
             // than running catalog queries during startup, migrations, or RLS reconciliation.
-            this._rlsViewGraph = null;
-            this._rlsViewGraphLoadPromise = null;
+            this._rlsViewGraphState.generation++;
+            this._rlsViewGraphState.graph = null;
+            this._rlsViewGraphState.loadPromise = null;
+            this._rlsViewGraphState.lastFailureAtMs = 0;
             this._rlsViewGraphFullRefreshCount++;
             this.validateRLSEnforcementRolloutIfChanged();
             if (this.EnableRLSSessionStamping && this._rlsHealthVerificationAttempted && this._verifiedNativeOpsByEntityRef !== this.Entities) {
@@ -2415,18 +2445,30 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /**
      * Lazy-loads the live-catalog RLS view graph on first cached query use when RLS session
-     * stamping is enabled. Single-flight so concurrent requests share one catalog load.
+     * stamping is enabled. Shares the loaded graph, single-flight load promise, and failure
+     * backoff across all per-request providers cloned from the same root provider.
      */
     protected override async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
-        if (!this.EnableRLSSessionStamping || this._rlsViewGraph !== null) {
+        const state = this._rlsViewGraphState;
+        if (!this.EnableRLSSessionStamping || state.graph !== null) {
             return;
         }
-        if (!this._rlsViewGraphLoadPromise) {
-            this._rlsViewGraphLoadPromise = this.RefreshRLSViewGraph().finally(() => {
-                this._rlsViewGraphLoadPromise = null;
-            });
+        if (
+            state.loadPromise === null &&
+            state.lastFailureAtMs > 0 &&
+            Date.now() - state.lastFailureAtMs < GenericDatabaseProvider.RLS_VIEW_GRAPH_RETRY_BACKOFF_MS
+        ) {
+            return;
         }
-        await this._rlsViewGraphLoadPromise;
+        if (!state.loadPromise) {
+            const promise = this.RefreshRLSViewGraph().finally(() => {
+                if (state.loadPromise === promise) {
+                    state.loadPromise = null;
+                }
+            });
+            state.loadPromise = promise;
+        }
+        await state.loadPromise;
     }
 
     /** Returns the currently loaded live-catalog RLS view graph, or null when unavailable. */
@@ -2444,16 +2486,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Never throws: on failure, clears the cached graph so callers fail closed to per-user keys.
      */
     public async RefreshRLSViewGraph(): Promise<RLSViewGraph | null> {
+        const state = this._rlsViewGraphState;
+        const generation = state.generation;
         try {
             const raw = await this.LoadRLSViewGraph();
             if (!raw) {
-                this._rlsViewGraph = null;
+                if (state.generation === generation) {
+                    state.graph = null;
+                    state.lastFailureAtMs = Date.now();
+                }
                 return null;
             }
-            this._rlsViewGraph = BuildRLSViewGraph(raw, this.Entities ?? []);
-            return this._rlsViewGraph;
+            const built = BuildRLSViewGraph(raw, this.Entities ?? []);
+            if (state.generation === generation) {
+                state.graph = built;
+                state.lastFailureAtMs = 0;
+            }
+            return built;
         } catch (err) {
-            this._rlsViewGraph = null;
+            if (state.generation === generation) {
+                state.graph = null;
+                state.lastFailureAtMs = Date.now();
+            }
             LogStatusEx({
                 message: `RefreshRLSViewGraph: catalog load failed (${err instanceof Error ? err.message : String(err)}) — falling back to per-user query cache keys.`,
                 verboseOnly: true,

@@ -41,6 +41,9 @@ class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
 
     public StampToReturn: string | null = 'stamp-v1';
     public GraphLoads = 0;
+    public GraphLoadDelayMs = 0;
+    public FailGraphLoad = false;
+    public SharedGraphLoadCounter?: { count: number };
     public StampProbes = 0;
     public HealthChecks = 0;
     public LastHealthCheckBypassRole: string | undefined;
@@ -58,6 +61,15 @@ class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
 
     protected override async LoadRLSViewGraph(): Promise<RLSViewGraphRawData | null> {
         this.GraphLoads++;
+        if (this.SharedGraphLoadCounter) {
+            this.SharedGraphLoadCounter.count++;
+        }
+        if (this.GraphLoadDelayMs > 0) {
+            await new Promise(r => setTimeout(r, this.GraphLoadDelayMs));
+        }
+        if (this.FailGraphLoad) {
+            throw new Error('simulated lock_timeout during graph load');
+        }
         return {
             Platform: 'sqlserver',
             CatalogStamp: this.StampToReturn ?? 'stamp-v1',
@@ -67,6 +79,10 @@ class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
             Policies: [],
             Annotations: [],
         };
+    }
+
+    public async CallPrepareQueryCache(): Promise<void> {
+        await this.PrepareQueryCache({ QueryID: 'q1' });
     }
 
     public override async CheckToSeeIfRefreshNeeded(): Promise<boolean> {
@@ -179,5 +195,65 @@ describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run',
 
         await provider.RefreshIfNeeded();
         expect(provider.StampProbes).toBe(0);
+    });
+
+    it('shares one RLS view graph and single-flight load across concurrent per-request providers copied from a root provider', async () => {
+        const counter = { count: 0 };
+        const root = new RefreshProbeProvider();
+        root.EnableRLSSessionStamping = true;
+        root.SharedGraphLoadCounter = counter;
+        root.GraphLoadDelayMs = 20;
+        root.SeedEntities([
+            new EntityInfo({ ID: 'e1', Name: 'MJ: Public', SchemaName: '__mj', BaseTable: 'Public', BaseView: 'vwPublic' }),
+        ]);
+
+        // Simulate 5 concurrent per-request providers built via CopyRLSSessionStampingConfigFrom(root)
+        const requestProviders = Array.from({ length: 5 }, () => {
+            const p = new RefreshProbeProvider();
+            p.SharedGraphLoadCounter = counter;
+            p.GraphLoadDelayMs = 20;
+            p.SeedEntities(root.Entities);
+            p.CopyRLSSessionStampingConfigFrom(root);
+            return p;
+        });
+
+        await Promise.all(requestProviders.map(p => p.CallPrepareQueryCache()));
+
+        // Exactly ONE load across all 5 concurrent requests, and root now holds the graph
+        expect(counter.count).toBe(1);
+        expect(root.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v1');
+
+        // A 6th per-request provider created afterward reuses the shared graph with 0 loads
+        const nextReq = new RefreshProbeProvider();
+        nextReq.SharedGraphLoadCounter = counter;
+        nextReq.SeedEntities(root.Entities);
+        nextReq.CopyRLSSessionStampingConfigFrom(root);
+        await nextReq.CallPrepareQueryCache();
+        expect(counter.count).toBe(1);
+        expect(nextReq.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v1');
+    });
+
+    it('backs off briefly after a failed RLS view graph load instead of retrying on every request', async () => {
+        const counter = { count: 0 };
+        const root = new RefreshProbeProvider();
+        root.EnableRLSSessionStamping = true;
+        root.SharedGraphLoadCounter = counter;
+        root.FailGraphLoad = true;
+
+        const req1 = new RefreshProbeProvider();
+        req1.SharedGraphLoadCounter = counter;
+        req1.FailGraphLoad = true;
+        req1.CopyRLSSessionStampingConfigFrom(root);
+
+        const req2 = new RefreshProbeProvider();
+        req2.SharedGraphLoadCounter = counter;
+        req2.FailGraphLoad = true;
+        req2.CopyRLSSessionStampingConfigFrom(root);
+
+        await req1.CallPrepareQueryCache();
+        await req2.CallPrepareQueryCache();
+
+        expect(counter.count).toBe(1);
+        expect(root.GetRLSViewGraph()).toBeNull();
     });
 });

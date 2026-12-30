@@ -94,7 +94,9 @@ export type RunQueryParams = {
      * After this time, cached results are considered stale and fresh data is fetched.
      * If not specified:
      * 1. The saved query's `CacheTTLMinutes` (converted to milliseconds) is used if configured (> 0)
-     * 2. Otherwise a 5-minute default TTL applies for shared RLS slots and `CacheEnabled = true` server runs
+     * 2. Otherwise a 5-minute default TTL applies for shared RLS slots and `CacheEnabled = true`
+     *    server runs (explicit `CacheLocal: true` runs on per-user slots without a TTL remain
+     *    governed by cache eviction and query definition invalidation)
      */
     CacheLocalTTL?: number
 
