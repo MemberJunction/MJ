@@ -550,7 +550,7 @@ class WorkflowInboxTestProvider extends ProviderBase {
       ]),
       makeEntityInfo('62000000-0000-4000-8000-000000000019', 'MJ: Inbox Entity Resolvers', ['ID', 'DriverClass', 'Priority', 'ConfigurationJSON', 'IsEnabled']),
       makeEntityInfo('62000000-0000-4000-8000-000000000020', 'MJ: Inbox Agent Extensions', ['ID', 'DriverClass', 'Priority', 'IsEnabled']),
-      makeEntityInfo('62000000-0000-4000-8000-000000000021', 'MJ: Inbox Channel Types', ['ID', 'Name', 'DisplayName', 'DriverClass', 'IsActive']),
+      makeEntityInfo('62000000-0000-4000-8000-000000000021', 'MJ: Inbox Channel Types', ['ID', 'Name', 'DisplayName', 'DriverClass', 'CapabilitiesJSON', 'IsActive']),
       makeEntityInfo('62000000-0000-4000-8000-000000000022', 'MJ: Inbox Thread Shares', ['ID', 'ThreadID', 'SharedWithUserID', 'PermissionLevel']),
       makeEntityInfo('62000000-0000-4000-8000-000000000023', 'MJ: Tags', ['ID', 'Name', 'DisplayName']),
       makeEntityInfo('62000000-0000-4000-8000-000000000024', 'MJ: Tagged Items', ['ID', 'TagID', 'EntityID', 'RecordID']),
@@ -1027,6 +1027,7 @@ class FakeInboxSyncDriver extends BaseInboxChannelProvider {
   public readonly DriverClass = 'FakeWorkflowSyncDriver';
   public readonly Capabilities = {
     Shape: 'Mail' as const,
+    CachePolicy: 'EncryptedBodyCache' as const,
     SupportsRichHtml: true,
     SupportsThreads: true,
     SupportsAttachments: false,
@@ -1494,6 +1495,7 @@ function createRealFlowRuntimeHarness(options?: {
         Name: 'Outlook',
         DisplayName: 'ICF Outlook',
         DriverClass: 'FakeWorkflowSyncDriver',
+        CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
         IsActive: true,
       },
       {
@@ -1501,6 +1503,7 @@ function createRealFlowRuntimeHarness(options?: {
         Name: 'Gmail',
         DisplayName: 'Claire Gmail',
         DriverClass: 'FakeWorkflowSyncDriver',
+        CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
         IsActive: true,
       },
     ],
