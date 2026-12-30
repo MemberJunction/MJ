@@ -31,8 +31,8 @@ import { randomUUID } from 'node:crypto';
 import { BaseEntity, CompositeKey, RunQuery, RunView, ServerOperationScopeManager, type IRunQueryProvider, type UserInfo } from '@memberjunction/core';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
-import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import type { AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-plus';
+import { AIPromptRunner, type ModelSelectionPreviewItem } from '@memberjunction/ai-prompts';
+import type { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import {
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
@@ -1240,10 +1240,23 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
 
     const tempEntities: Array<{ Delete(): Promise<boolean> }> = [];
     const origExecutePrompt = AIPromptRunner.prototype.ExecutePrompt;
+    const origPreviewModelSelection = AIPromptRunner.prototype.PreviewModelSelection;
     let primaryError: unknown = null;
     try {
         const reviewAction = await ensureW5P1ActionAndReviewerConfig(ctx, lookups, tempEntities);
         let observedBlindRedactionFlag: boolean | undefined;
+        // Deterministic CI runners ship zero AI_VENDOR_API_KEY__* env vars; preserve full real
+        // model/vendor selection from PreviewModelSelection while marking credentials present for
+        // the ExecutePrompt-stubbed run so ResolveIndependentReviewerModelSelection does not $0-skip.
+        AIPromptRunner.prototype.PreviewModelSelection = function (
+            prompt: MJAIPromptEntityExtended,
+            configurationId?: string,
+            params?: AIPromptParams,
+        ): ModelSelectionPreviewItem[] {
+            return origPreviewModelSelection
+                .call(this, prompt, configurationId, params)
+                .map((item) => ({ ...item, HasCredentials: true }));
+        };
         AIPromptRunner.prototype.ExecutePrompt = async function <T>(promptParams: AIPromptParams): Promise<AIPromptRunResult<T>> {
             observedBlindRedactionFlag = promptParams.OmitResultAndMessagesInRunLog;
             const chosenModelId = promptParams.override?.modelId ?? lookups.ModelBID;
@@ -1361,6 +1374,7 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
         throw err;
     } finally {
         AIPromptRunner.prototype.ExecutePrompt = origExecutePrompt;
+        AIPromptRunner.prototype.PreviewModelSelection = origPreviewModelSelection;
         const cleanupErrors: string[] = [];
         for (let i = tempEntities.length - 1; i >= 0; i--) {
             try {

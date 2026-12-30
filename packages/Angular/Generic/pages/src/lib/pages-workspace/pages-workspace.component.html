@@ -259,6 +259,9 @@
       <div class="pw-drawer" role="dialog" aria-label="Publish page version" data-testid="pw-publish-drawer">
         <h3 class="pw-heading">Publish v{{ candidate.VersionNumber }}?</h3>
         <p class="pw-muted">Publishing makes this version live for every visitor of /{{ SelectedPage?.Slug }}.</p>
+        @if (PublishCacheWindowSeconds; as seconds) {
+          <p class="pw-muted">Shared caches may keep static content visible for up to {{ seconds }} seconds after withdrawal.</p>
+        }
         @if (IsDirty && IsWorkingVersion(candidate)) {
           <p class="pw-muted">Unsaved changes are saved as a draft first.</p>
         }

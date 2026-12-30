@@ -1077,6 +1077,14 @@ mj migrate --schema __my_app --tag v1.0.0 --skip-cache-clear
 
 Request timeout defaults to 30 minutes per batch; override with `MJ_MIGRATION_REQUEST_TIMEOUT` (ms) or `dbRequestTimeout` in `mj.config.cjs`.
 
+When a pending migration creates a tour version that the database already has with another ID, `mj migrate` first gives the existing row the ID from the migration and moves the tour and its runs to it.
+
+After a successful run, also when nothing was pending, `mj migrate` rebuilds the field-level security rows and the native RLS policies that depend on entity permissions. It never drops a policy, and compiles none when `rlsEnforcement.mode` is `'off'`.
+
+- If a policy or a permission row cannot be rebuilt, the command exits non-zero. The migrations stay applied.
+- If the migration login is not in the RLS bypass role, the command prints a warning and exits zero. This is normal for the first migration of a SQL Server database: it creates `mj_rls_bypass` but adds no login to it. Add the login to the role, then run `mj migrate` again or `mj rls reconcile`.
+- If the migrations stop at an older version than the CLI (for example with `--tag`), the command rebuilds nothing, prints a warning and exits zero.
+
 #### mj migrate create
 
 Scaffold a timestamped migration file for SQL Server or PostgreSQL.
@@ -1251,6 +1259,9 @@ Reconcile database-level Row-Level Security enforcement policies (`sp_rls_*` on 
 # (Update mj.config.cjs to `rlsEnforcement: { mode: 'sensitive' }` first before enabling)
 mj rls reconcile
 
+# Run the RLS check that MJAPI runs at startup, without starting MJAPI (read-only)
+mj rls check
+
 # Explicitly drop all MJ-managed database RLS policies cleanly (allowed as a recovery tool)
 mj rls reconcile --mode off
 
@@ -1269,6 +1280,7 @@ mj rls reconcile --rebuild-grants --entity "MJ: Collections" --commit-model
 
 | Subcommand | Key Flags / Args |
 |------------|------------------|
+| `mj rls check` | None. Connects with the MJAPI login (`DB_USERNAME` / `DB_PASSWORD`), because MJAPI also refuses a login that can bypass the policies. Exits non-zero, with the MJAPI startup message, when MJAPI would refuse to start |
 | `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>`, `--check-grants`, `--check-rls-templates`, `--verify-anchor-cutover`, `--rebuild-grants`, `--entity <name>`, `--commit-model` |
 
 ---

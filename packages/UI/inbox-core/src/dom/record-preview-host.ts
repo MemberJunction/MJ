@@ -15,6 +15,7 @@ import {
   type RecordPreviewDrafts,
 } from '@memberjunction/record-preview-core';
 import {
+  IsPreviewNewTabClick,
   MJRecordPreviewPopoverController,
   type RecordPreviewFooterAction,
   type RecordPreviewPopoverOptions,
@@ -24,7 +25,6 @@ import {
   BuildLoadingInboxRecordPreview,
   BuildResolvedInboxRecordPreview,
   DoesInboxHovercardMatchLink,
-  FormatFriendlyInboxEntityDisplayName,
 } from '../engines/record-preview-adapter.engine.js';
 import { RecordOpenRequestedEventArgs } from '../events/inbox-events.js';
 import type {
@@ -50,7 +50,10 @@ interface InboxPreviewOpenRequest {
   SourceID: string;
   HoverDelayMs?: number;
   Link: InboxEntityLinkModel;
-  Trigger: HTMLButtonElement;
+  Trigger: HTMLButtonElement | null;
+  VirtualRect?: RecordPreviewAnchorRect;
+  RestoreFocus?: () => void;
+  FocusActions?: boolean;
   Kind: InboxPreviewTriggerKind;
 }
 
@@ -75,6 +78,7 @@ export interface InboxRecordPreviewHostConfig {
     linkID: string,
     feedback: InboxLinkFeedbackKind,
   ) => Promise<InboxLinkFeedbackExecutionResult>;
+  OnOpenSemanticDocumentPreview?: (link: InboxEntityLinkModel, hovercard?: InboxHovercardModel | null) => Promise<boolean> | boolean;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
 }
 
@@ -86,6 +90,9 @@ export class InboxRecordPreviewHost {
   private readonly hostListeners = new InboxDomListenerBag();
   private readonly triggerButtonsByLinkId = new Map<string, BoundPreviewTrigger[]>();
   private activeLink: InboxEntityLinkModel | null = null;
+  private restoreVirtualFocus?: () => void;
+  private focusActionsWhenReady = false;
+  private hovercard: InboxHovercardModel | null = null;
   private activeTrigger: HTMLButtonElement | null = null;
   private activeTriggerKind: InboxPreviewTriggerKind = 'pill';
   private activeAnchorRect: RecordPreviewAnchorRect | null = null;
@@ -144,6 +151,37 @@ export class InboxRecordPreviewHost {
 
   public GetActiveLinkID(): string | null {
     return this.activeLink?.ID ?? null;
+  }
+
+  /** Accept only viewport geometry validated and translated by the parent-side email bridge. */
+  public OpenVirtualAnchor(
+    link: InboxEntityLinkModel,
+    rect: RecordPreviewAnchorRect,
+    immediate = false,
+    restoreFocus?: () => void,
+    focusActions = false,
+  ): void {
+    if (this.isDestroyed || this.isEditing || this.isSaving) return;
+    if (this.activeLink && InboxIdsEqual(this.activeLink.ID, link.ID) && (this.isLoading || this.isAllowed)) {
+      this.hoverIntent?.CancelOpen();
+      this.hoverIntent?.CancelClose();
+      this.activeTrigger = null;
+      this.activeAnchorRect = rect;
+      this.restoreVirtualFocus = restoreFocus;
+      this.focusActionsWhenReady ||= focusActions;
+      this.syncPopover();
+      return;
+    }
+    this.hoverIntent?.RequestOpen({
+      SourceID: link.ID, Link: link, Trigger: null, Kind: 'inline', VirtualRect: rect,
+      HoverDelayMs: immediate ? 0 : this.config.GetHoverDelayMs(), RestoreFocus: restoreFocus, FocusActions: focusActions,
+    });
+  }
+
+  public LeaveVirtualAnchor(link: InboxEntityLinkModel): void {
+    if (!this.hostEl?.matches(':focus-within')) {
+      this.hoverIntent?.RequestClose(link.ID, this.config.GetCloseDelayMs());
+    }
   }
 
   public BindTrigger(
@@ -215,7 +253,10 @@ export class InboxRecordPreviewHost {
       return;
     }
     this.activeLink = liveLink;
-    const refreshed = this.findLiveTrigger(liveLink.ID, this.activeTriggerKind);
+    if (this.hovercard && this.summary && !this.isEditing && !this.isSaving) {
+      this.summary = BuildResolvedInboxRecordPreview(liveLink, { ...this.hovercard, Preview: this.summary }).Summary;
+    }
+    const refreshed = this.activeTrigger && this.findLiveTrigger(liveLink.ID, this.activeTriggerKind);
     if (refreshed) {
       this.activeTrigger = refreshed.Button;
       this.activeTriggerKind = refreshed.Kind;
@@ -265,6 +306,8 @@ export class InboxRecordPreviewHost {
     ) {
       this.hoverIntent?.CancelClose();
       if (trigger !== this.activeTrigger) {
+        this.restoreVirtualFocus = undefined;
+        this.focusActionsWhenReady = false;
         this.activeTrigger = trigger;
         this.activeTriggerKind = kind;
         this.activeAnchorRect = measureAnchorRect(trigger);
@@ -343,7 +386,7 @@ export class InboxRecordPreviewHost {
 
     let trigger: HTMLButtonElement | null = request.Trigger;
     let triggerKind: InboxPreviewTriggerKind = request.Kind;
-    if (!trigger.isConnected) {
+    if (trigger && !trigger.isConnected) {
       const replacement = this.findLiveTrigger(liveLink.ID, request.Kind);
       if (replacement && (replacement.Button.isConnected || !this.hostEl?.isConnected)) {
         trigger = replacement.Button;
@@ -360,7 +403,10 @@ export class InboxRecordPreviewHost {
     this.activeLink = liveLink;
     this.activeTrigger = trigger;
     this.activeTriggerKind = triggerKind;
-    this.activeAnchorRect = measureAnchorRect(trigger);
+    this.activeAnchorRect = trigger ? measureAnchorRect(trigger) : request.VirtualRect ?? null;
+    this.restoreVirtualFocus = request.RestoreFocus;
+    this.focusActionsWhenReady = !!request.FocusActions;
+    this.hovercard = null;
     this.summary = BuildLoadingInboxRecordPreview(liveLink);
     this.isLoading = true;
     this.isAllowed = false;
@@ -390,6 +436,7 @@ export class InboxRecordPreviewHost {
         return;
       }
       const resolved = BuildResolvedInboxRecordPreview(liveLink, data);
+      this.hovercard = resolved.Allowed ? data : null;
       this.summary = resolved.Summary;
       this.isAllowed = resolved.Allowed;
       this.config.OnSummary?.(liveLink, resolved.Summary, resolved.Allowed);
@@ -475,13 +522,8 @@ export class InboxRecordPreviewHost {
         this.syncPopover();
         return;
       }
-      this.summary = result.Preview
-        ? {
-            ...result.Preview,
-            EntityDisplayName: FormatFriendlyInboxEntityDisplayName(
-              result.Preview.EntityDisplayName || link.EntityName,
-            ),
-          }
+      this.summary = result.Preview && this.hovercard
+        ? BuildResolvedInboxRecordPreview(link, { ...this.hovercard, Preview: result.Preview }).Summary
         : ApplyQuickEditUpdatesToPreview(summary, updatedFields);
       this.config.OnSummary?.(link, this.summary, true);
       this.isEditing = false;
@@ -513,16 +555,18 @@ export class InboxRecordPreviewHost {
   }
 
   private buildFooterActions(link: InboxEntityLinkModel | null): RecordPreviewFooterAction[] | undefined {
-    if (!link || this.isEditing || this.isLoading) {
+    if (!link || !this.isAllowed || this.isEditing || this.isLoading) {
       return undefined;
     }
     const actions: RecordPreviewFooterAction[] = [];
-    if (link.State !== 'Confirmed') {
+    const suggested = this.summary?.VerificationState === 'suggested';
+    // Older adapters have no verification metadata and still support manual confirmation.
+    if (suggested || (!this.summary?.VerificationState && link.State !== 'Confirmed')) {
       actions.push({
         ID: 'confirm-link',
         Label: 'Confirm',
         Icon: 'fa-solid fa-check',
-        Variant: 'secondary',
+        Variant: 'primary',
         Disabled: this.isSubmittingFeedback,
         TestId: 'inbox-hc-confirm',
         OnClick: () => {
@@ -531,10 +575,23 @@ export class InboxRecordPreviewHost {
       });
     }
     actions.push({
+      ID: 'open-link', Label: 'Open', Icon: 'fa-solid fa-arrow-up-right-from-square',
+      Variant: actions.length ? 'secondary' : 'primary', TestId: 'inbox-hc-open',
+      Disabled: this.isSubmittingFeedback,
+      OnClick: event => void this.openTarget(link, IsPreviewNewTabClick(event)),
+    });
+    if (!suggested && this.summary?.VerificationState && this.summary.CanEditRecord && this.config.GetSavePreview()) {
+      actions.push({
+        ID: 'quick-edit', Label: 'Quick Edit', Icon: 'fa-solid fa-pen', Variant: 'secondary',
+        Disabled: this.isSubmittingFeedback, TestId: 'inbox-hc-quick-edit',
+        OnClick: () => this.startEdit(),
+      });
+    }
+    actions.push({
       ID: 'dismiss-link',
       Label: 'Dismiss',
       Icon: 'fa-solid fa-xmark',
-      Variant: 'secondary',
+      Variant: 'ghost',
       Disabled: this.isSubmittingFeedback,
       TestId: 'inbox-hc-dismiss',
       OnClick: () => {
@@ -542,6 +599,38 @@ export class InboxRecordPreviewHost {
       },
     });
     return actions;
+  }
+
+  private async openTarget(link: InboxEntityLinkModel, newTab: boolean): Promise<void> {
+    if (!this.isAllowed || !this.activeLink || !InboxIdsEqual(link.ID, this.activeLink.ID)) return;
+    const threadID = this.config.GetActiveThreadID();
+    const hovercard = this.hovercard;
+    const preview = this.summary?.BadgeTone === 'document' && !newTab
+      ? this.config.OnOpenSemanticDocumentPreview : undefined;
+    this.Close();
+    if (preview) {
+      try {
+        if (await preview(link, hovercard)) return;
+      } catch {
+        // A failed authorization or stream must not trigger an alternate navigation.
+        return;
+      }
+      if (this.isDestroyed || !InboxIdsEqual(this.config.GetActiveThreadID(), threadID) ||
+          !findVisibleLink(this.config.GetActiveLinks(), link.ID)) return;
+    }
+    this.config.OnRecordOpenRequested?.(
+      new RecordOpenRequestedEventArgs(link.EntityName, link.RecordID, link.EntityID, newTab),
+    );
+  }
+
+  private startEdit(): void {
+    if (!this.isAllowed || !this.summary?.CanEditRecord || !this.config.GetSavePreview()) return;
+    this.hoverIntent?.CancelClose();
+    this.isEditing = true;
+    this.isSaving = false;
+    this.errorMessage = null;
+    this.editDrafts = BuildInitialEditDrafts(this.summary);
+    this.syncPopover();
   }
 
   private buildPopoverOptions(): RecordPreviewPopoverOptions {
@@ -557,7 +646,8 @@ export class InboxRecordPreviewHost {
       AnchorRect: visible ? this.activeAnchorRect : null,
       Visible: visible,
       IsLoading: this.isLoading,
-      AllowQuickEdit: canQuickEdit,
+      AllowQuickEdit: canQuickEdit && !summary?.VerificationState,
+      PrimaryActionFirst: true,
       IsEditing: this.isEditing,
       IsSavingEdit: this.isSaving,
       EditDrafts: this.editDrafts,
@@ -571,30 +661,9 @@ export class InboxRecordPreviewHost {
           this.hoverIntent?.RequestClose(link?.ID, this.config.GetCloseDelayMs());
         }
       },
-      OnNavigate:
-        this.isAllowed && link
-          ? (event) => {
-              this.config.OnRecordOpenRequested?.(
-                new RecordOpenRequestedEventArgs(
-                  link.EntityName,
-                  link.RecordID,
-                  link.EntityID,
-                  event.OpenInNewTab,
-                ),
-              );
-              this.Close();
-            }
-          : undefined,
+      OnNavigate: this.isAllowed && link ? event => void this.openTarget(link, event.OpenInNewTab) : undefined,
       OnTitleClick: this.isAllowed ? undefined : () => {},
-      OnStartEdit: () => {
-        if (!canQuickEdit || !summary) return;
-        this.hoverIntent?.CancelClose();
-        this.isEditing = true;
-        this.isSaving = false;
-        this.errorMessage = null;
-        this.editDrafts = BuildInitialEditDrafts(summary);
-        this.syncPopover();
-      },
+      OnStartEdit: () => this.startEdit(),
       OnDraftChange: (name, value) => {
         this.editDrafts = { ...this.editDrafts, [name]: value };
         this.syncPopover();
@@ -613,7 +682,9 @@ export class InboxRecordPreviewHost {
         const doc = this.hostEl?.ownerDocument;
         const triggerToRestore =
           doc && this.hostEl?.contains(doc.activeElement) ? this.activeTrigger : null;
+        const restoreVirtual = this.restoreVirtualFocus;
         this.Close();
+        restoreVirtual?.();
         if (triggerToRestore?.isConnected) {
           this.suppressNextFocusOpen = true;
           try {
@@ -632,6 +703,12 @@ export class InboxRecordPreviewHost {
     this.isSyncingPopover = true;
     try {
       this.popoverController?.Update(this.buildPopoverOptions());
+      if (this.focusActionsWhenReady && !this.isLoading) {
+        this.focusActionsWhenReady = false;
+        const primary = this.hostEl?.querySelector<HTMLButtonElement>('.mj-record-preview-btn--primary:not(:disabled)');
+        const dialog = this.hostEl?.querySelector<HTMLElement>('[role="dialog"]');
+        (primary ?? dialog)?.focus({ preventScroll: true });
+      }
     } finally {
       this.isSyncingPopover = false;
     }
@@ -646,6 +723,9 @@ export class InboxRecordPreviewHost {
   private resetFields(): void {
     this.activeLink = null;
     this.activeTrigger = null;
+    this.restoreVirtualFocus = undefined;
+    this.focusActionsWhenReady = false;
+    this.hovercard = null;
     this.activeTriggerKind = 'pill';
     this.activeAnchorRect = null;
     this.summary = null;

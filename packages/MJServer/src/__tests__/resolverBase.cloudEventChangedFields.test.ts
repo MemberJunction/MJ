@@ -48,15 +48,14 @@ vi.mock('@memberjunction/core', async () => {
     return { ...actual, LogError: vi.fn(), LogStatus: vi.fn(), LogDebug: vi.fn() };
 });
 
-import { BaseEntity, CompositeKey, EntityInfo, IEntityDataProvider, UserInfo } from '@memberjunction/core';
+import { BaseEntity, BaseEntityEvent, CompositeKey, EntityInfo, IEntityDataProvider, UserInfo } from '@memberjunction/core';
 import type { PubSubEngine } from 'type-graphql';
 import { ResolverBase } from '../generic/ResolverBase';
 import type { UserPayload } from '../types.js';
-import { EmployeeEntityInit, FullWidthEmployeeRow, HRUser, SECRET_SALARY } from './fieldSecurityFixtures.js';
+import { EmployeeEntityInit, EncryptedNotesEntityInit, FullWidthEmployeeRow, HRUser, SECRET_SALARY } from './fieldSecurityFixtures.js';
 
 /** `Employees` with every field updatable through the API, so a real save can dirty them. */
-function updatableEmployees(withFls: boolean): EntityInfo {
-    const init = EmployeeEntityInit(withFls);
+function updatableEmployees(withFls: boolean, init = EmployeeEntityInit(withFls)): EntityInfo {
     const fields = (init.Fields as Record<string, unknown>[]).map(f => ({ ...f, AllowUpdateAPI: true, AllowsNull: true }));
     return new EntityInfo({ ...init, Fields: fields });
 }
@@ -88,6 +87,10 @@ class TestResolver extends ResolverBase {
     }
     public Payload(entity: BaseEntity, changed?: string[]): Record<string, unknown> {
         return this.EntityEventPayload(entity, changed);
+    }
+    public Status(entity: BaseEntity, payload: unknown): string {
+        const event = Object.assign(new BaseEntityEvent(), { type: 'save', baseEntity: entity, payload });
+        return this.EntityStatusMessage(event);
     }
 }
 
@@ -140,6 +143,30 @@ describe('ResolverBase CloudEvents: changed fields from a real save', () => {
         const data = await saveEventData(entity);
 
         expect(data).toMatchObject({ ID: 'emp-1', Notes: 'edited' });
+    });
+
+    it('an entity with an encrypted field the API may not decrypt emits field names, not its row', async () => {
+        const entity = await loadedEmployee(updatableEmployees(false, EncryptedNotesEntityInit()), HRUser());
+        entity.Set('Notes', 'sk-plaintext');
+
+        const data = await saveEventData(entity);
+
+        expect(data).toEqual({ PrimaryKey: [{ FieldName: 'ID', Value: 'emp-1' }], ChangedFields: ['Notes'] });
+        expect(JSON.stringify(cloudEventInits)).not.toContain('sk-plaintext');
+    });
+
+    it('an entity whose encrypted field the API may decrypt still emits its row', async () => {
+        const entity = await loadedEmployee(updatableEmployees(false, EncryptedNotesEntityInit(true)), HRUser());
+
+        expect(new TestResolver().Payload(entity)).toMatchObject({ ID: 'emp-1', Notes: 'n' });
+    });
+
+    it('the status message drops the event payload for an entity with a hidden encrypted field', async () => {
+        const hidden = await loadedEmployee(updatableEmployees(false, EncryptedNotesEntityInit()), HRUser());
+        const open = await loadedEmployee(updatableEmployees(false), HRUser());
+
+        expect(JSON.parse(new TestResolver().Status(hidden, { Notes: 'sk-plaintext' }))).not.toHaveProperty('message');
+        expect(JSON.parse(new TestResolver().Status(open, { Notes: 'n' })).message).toEqual({ Notes: 'n' });
     });
 
     it('a payload for a record still in raw mode does not build its field objects', async () => {

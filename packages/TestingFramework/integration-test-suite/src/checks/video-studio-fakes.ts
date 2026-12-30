@@ -835,6 +835,7 @@ interface MemoryStorageHandle {
  */
 export async function UseMemoryStorage(
     ctx: IntegrationCheckContext,
+    options: { VerifyVideoStudio?: boolean } = {},
 ): Promise<MemoryStorageHandle | string> {
     const storageEngine = FileStorageEngine.Instance;
     await storageEngine.Config(false, ctx.User, ctx.Provider);
@@ -926,6 +927,11 @@ export async function UseMemoryStorage(
             storageEngine as unknown as { _driverCache?: Map<string, FileStorageBase> }
         )._driverCache;
         driverCache?.set(fixture.Account.ID, memoryDriver);
+
+        // Other bundles share the isolated driver without requiring Video Studio to own the account.
+        if (options.VerifyVideoStudio === false) {
+            return { AccountID: fixture.Account.ID, Driver: memoryDriver, Fixture: fixture, Provider: provider, DriverKey: driverKey, restore };
+        }
 
         await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
         const videoStudioAgent = AIEngine.Instance.Agents.find((a) => a.Name === 'Video Studio');

@@ -1,4 +1,5 @@
 import type { AgentRunLifecycleOutcome } from './base-agent-types';
+import type { AgentBaseCatalogEngine } from '../learning/CanonLearningPromptUtils';
 /**
  * @fileoverview Shared per-run context and virtual-dispatch hook bridge passed to every
  * `BaseAgent*Helper` seam.
@@ -321,7 +322,7 @@ export interface AgentHelperSubclassHooks {
     MergeSkillIDs(explicit: readonly string[], persisted: readonly string[]): string[];
 
     // --- Limits, budgets, guardrails & pause hooks (Slice s7) ---
-    HasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended): Promise<GuardrailVerdict>;
+    HasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended, currentPayload?: unknown): Promise<GuardrailVerdict>;
     CheckTreeBudgetLimit(params?: ExecuteAgentParams): GuardrailVerdict;
     GetActionExecutionCount(agentRunId: string, actionId: string): Promise<number>;
     GetSubAgentExecutionCount(agentRunId: string, subAgentId: string): Promise<number>;
@@ -363,8 +364,8 @@ export interface AgentHelperSubclassHooks {
     BuildAgentTypePromptParams(agentType: MJAIAgentTypeEntity | undefined, agent: MJAIAgentEntityExtended, runtimeOverrides?: Record<string, unknown>): Record<string, unknown>;
     ApplyResponseTypeAutoAlignment(params: Record<string, unknown>, explicitResponseType?: Record<string, unknown>): void;
     ExtractSchemaDefaults(schemaJson: string | null | undefined): Record<string, unknown>;
-    BuildAgentBaseCatalog(agent: MJAIAgentEntityExtended, engine: AIEngine): AgentBaseCatalog;
-    ApplySubAgentChanges(baseSubAgents: MJAIAgentEntityExtended[], subAgentChanges: SubAgentChange[], agentId: string, isRoot: boolean, engine: AIEngine): MJAIAgentEntityExtended[];
+    BuildAgentBaseCatalog(agent: MJAIAgentEntityExtended, engine: AgentBaseCatalogEngine): AgentBaseCatalog;
+    ApplySubAgentChanges(baseSubAgents: MJAIAgentEntityExtended[], subAgentChanges: SubAgentChange[], agentId: string, isRoot: boolean, engine: AgentBaseCatalogEngine): MJAIAgentEntityExtended[];
     ApplyActionChanges(baseActions: MJActionEntityExtended[], actionChanges: ActionChange[], agentId: string, isRoot: boolean): { actions: MJActionEntityExtended[]; dynamicLimits: Record<string, number> };
     GetEffectiveSubAgentsForValidation(agentId: string): MJAIAgentEntityExtended[];
     IsSubAgentConsultEnabledForSubAgent(parentAgent: MJAIAgentEntityExtended, subAgent: MJAIAgentEntityExtended): boolean;

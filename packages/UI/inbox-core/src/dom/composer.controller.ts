@@ -12,19 +12,31 @@ import {
   PlainTextToHtml,
 } from '@memberjunction/html-editor-core/dom';
 import {
+  FromCapabilityReplyMode,
+  IsChatConversationModel,
+  IsReplyModeSupported,
+  ResolveThreadCapabilities,
+  type ResolvedInboxChannelCapabilities,
+} from '../engines/channel-capabilities.engine.js';
+import {
   BuildReplySubmission,
   BuildSendDraftSubmission,
   CreateThreadReplyDraft,
-  IsChatChannelThread,
   IsEligibleReplyAnchorMessage,
   IsExternalSendConfirmationError,
   IsUuidIdentifier,
   NormalizeRecipientClassification,
   ParseRecipientInput,
+  RankAndMergeRecipientCandidates,
   ValidateComposerDraft,
   type InboxComposerDraftState,
 } from '../engines/compose-reply.engine.js';
 import { EscapeInboxHtml } from '../engines/message-format.engine.js';
+import {
+  ExtractSafeClientFileName,
+  FormatAttachmentFileSize,
+  ValidateClientOutboundAttachment,
+} from '../engines/outbound-attachments.engine.js';
 import {
   AfterDraftReplyEventArgs,
   AfterReplySendEventArgs,
@@ -32,17 +44,28 @@ import {
   BeforeReplySendEventArgs,
 } from '../events/inbox-events.js';
 import type {
+  InboxAttachmentModel,
   InboxAudiencePreviewRequest,
   InboxAudiencePreviewResult,
+  InboxChannelTypeModel,
+  InboxDefaultEmailReplyMode,
   InboxDraftRequestModel,
   InboxDraftResultModel,
   InboxEffectiveGovernanceState,
   InboxParticipantModel,
+  InboxRecipientCandidate,
   InboxReplySubmission,
   InboxSendDraftSubmission,
   InboxSendResultModel,
   InboxThreadModel,
 } from '../types/inbox-models.js';
+import {
+  BuildAttachFileControl,
+  BuildComposerDropOverlay,
+  BuildOutboundAttachmentChip,
+  ReadFileToBase64,
+  WireComposerDropZone,
+} from './attachment-dropzone.js';
 import {
   ClearEl,
   CreateBtn,
@@ -54,9 +77,17 @@ import {
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 import {
+  BuildInboxFormatToggleButton,
   CreateInboxRichEditor,
   type InboxRichEditorHandle,
 } from './inbox-rich-editor.js';
+import {
+  CreateRecipientAutocompleteState,
+  HandleRecipientAutocompleteKeyDown,
+  RenderRecipientAutocompleteList,
+  ResetRecipientAutocompleteState,
+  type RecipientAutocompleteState,
+} from './recipient-autocomplete.js';
 
 /** Options controlling draft restoration into {@link MJInboxComposerController}. */
 export interface InboxRestoreDraftOptions {
@@ -78,7 +109,20 @@ export interface InboxComposerControllerOptions {
   Governance: InboxEffectiveGovernanceState;
   CurrentUserAddress?: string | null;
   AccountAddress?: string | null;
+  /** Connected channel type metadata used to resolve provider capabilities without hardcoded vendor checks. */
+  ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+  /** Local recipient autocomplete candidates for To/Cc/Forward inputs. */
+  RecipientCandidates?: ReadonlyArray<InboxRecipientCandidate>;
+  /** Async provider-scoped recipient autocomplete search handler. */
+  OnSearchRecipients?: (
+    query: string,
+    accountID?: string | null,
+  ) => Promise<InboxRecipientCandidate[]>;
   InitialMode?: 'reply' | 'replyAll' | 'forward';
+  /** User preference: default reply mode pre-selected on multi-recipient email-threaded messages (`'reply'` default). */
+  DefaultEmailReplyMode?: InboxDefaultEmailReplyMode;
+  /** User preference: keep the full email reply composer expanded by default (`false` default -> compact 44px bar). */
+  AlwaysShowEmailComposer?: boolean;
   OnBeforeReplySend?: (args: BeforeReplySendEventArgs) => void;
   OnAfterReplySend?: (args: AfterReplySendEventArgs) => void;
   OnSendReply?: (payload: InboxReplySubmission) => Promise<InboxSendResultModel>;
@@ -166,6 +210,7 @@ function computeThreadReplySourceKey(
   thread: InboxThreadModel,
   currentUserAddress?: string | null,
   accountAddress?: string | null,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
 ): string {
   const nonDraftMessages = thread.Messages.filter(IsEligibleReplyAnchorMessage);
   const latestInbound = [...nonDraftMessages].reverse().find((m) => m.Direction === 'Inbound');
@@ -184,7 +229,7 @@ function computeThreadReplySourceKey(
     thread.ChannelShape,
     thread.ChannelDriverClass,
     thread.SourceChannelKind ?? '',
-    IsChatChannelThread(thread) ? '1' : '0',
+    IsChatConversationModel(ResolveThreadCapabilities(thread, channelTypes)) ? '1' : '0',
     (currentUserAddress ?? '').trim().toLowerCase(),
     (accountAddress ?? '').trim().toLowerCase(),
     (thread.SenderAddress ?? '').trim().toLowerCase(),
@@ -207,26 +252,108 @@ export class MJInboxComposerController {
   private readonly modeMemoryByThread = new Map<string, ThreadModeMemory>();
   private readonly sourceDraftMessageIdByThread = new Map<string, string>();
   private readonly userEditedRecipientsByThread = new Set<string>();
+  private readonly openedEmailComposerByThread = new Set<string>();
   private readonly pendingRefusalRefreshByThread = new Map<string, PendingRefusalRefresh>();
   private draft: InboxComposerDraftState | null = null;
   private lastThreadId: string | null = null;
   private statusNotice: string | null = null;
   private statusNoticeKind: 'general' | 'audience' = 'general';
   private readonly sendingThreadKeys = new Set<string>();
+  private readonly pendingAttachmentReadsByThread = new Map<string, number>();
+  private readonly draftGenByThread = new Map<string, number>();
+  private readonly attachmentErrorByThread = new Map<string, string>();
   private readonly draftRequestSeqByThread = new Map<string, number>();
   private readonly previewSeqByThread = new Map<string, number>();
+  private readonly autocompleteListeners: Record<'To' | 'CC', InboxDomListenerBag> = {
+    To: new InboxDomListenerBag(),
+    CC: new InboxDomListenerBag(),
+  };
+  private readonly autocompleteState: Record<'To' | 'CC', RecipientAutocompleteState> = {
+    To: CreateRecipientAutocompleteState(),
+    CC: CreateRecipientAutocompleteState(),
+  };
+  private readonly remoteSuggestions: Record<'To' | 'CC', InboxRecipientCandidate[]> = {
+    To: [],
+    CC: [],
+  };
+  private readonly recipientSearchSeq: Record<'To' | 'CC', number> = { To: 0, CC: 0 };
+  private activeRecipientInputs: Record<'To' | 'CC', HTMLInputElement | null> = { To: null, CC: null };
+  private activeSuggestionHosts: Record<'To' | 'CC', HTMLElement | null> = { To: null, CC: null };
+  private renderGen = 0;
   private isPreviewingAudience = false;
-  private chatRosterExpanded = false;
   private editorHandle: InboxRichEditorHandle | null = null;
   private isDestroyed = false;
   private pendingToInputValue = '';
+  private pendingCcInputValue = '';
+  private pendingForwardRawValue: string | null = null;
+  private emailToolbarOpen = false;
   private chatToolbarOpen = false;
   private restoreFocusAfterSendThreadId: string | null = null;
   private endResizeDrag?: () => void;
 
   constructor(options: InboxComposerControllerOptions) {
     this.options = { ...options };
-    this.syncThread(options.Thread, options.InitialMode ?? 'reply');
+    this.syncThread(options.Thread, this.resolveInitialModeForThread(options.Thread, options.InitialMode));
+  }
+
+  private resolveInitialModeForThread(
+    thread: InboxThreadModel | null,
+    explicitMode?: 'reply' | 'replyAll' | 'forward',
+  ): 'reply' | 'replyAll' | 'forward' {
+    if (!thread) return explicitMode ?? 'reply';
+    const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    if (IsChatConversationModel(caps)) {
+      return 'reply';
+    }
+    if (explicitMode && IsReplyModeSupported(caps, explicitMode)) {
+      return explicitMode;
+    }
+    const pref = this.options.DefaultEmailReplyMode ?? 'reply';
+    if (pref === 'reply-all' && IsReplyModeSupported(caps, 'replyAll')) {
+      const replyAllDraft = CreateThreadReplyDraft(
+        thread,
+        'replyAll',
+        this.options.CurrentUserAddress,
+        this.options.AccountAddress,
+        this.options.ChannelTypes,
+        caps,
+      );
+      if (replyAllDraft.To.length + replyAllDraft.CC.length > 1) {
+        return 'replyAll';
+      }
+    }
+    const firstSupported = caps.SupportedReplyModes[0];
+    return firstSupported ? FromCapabilityReplyMode(firstSupported) : 'reply';
+  }
+
+  private isEmailComposerExpandedForThread(thread: InboxThreadModel): boolean {
+    const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    if (IsChatConversationModel(caps)) return true;
+    if (this.options.AlwaysShowEmailComposer || this.options.IsExpanded) return true;
+    const key = thread.ID.toLowerCase();
+    if (this.openedEmailComposerByThread.has(key)) return true;
+    if (this.sendingThreadKeys.has(key)) return true;
+    if (this.hasUserAuthoredDraftContent(key, this.draft, thread)) return true;
+    return false;
+  }
+
+  /** Smoothly expand a collapsed email composer into `mode` and focus the editor. */
+  public ExpandEmailComposer(mode?: 'reply' | 'replyAll' | 'forward'): void {
+    if (!this.options.Thread) return;
+    const thread = this.options.Thread;
+    const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const key = thread.ID.toLowerCase();
+    this.openedEmailComposerByThread.add(key);
+    const targetMode =
+      mode && IsReplyModeSupported(caps, mode)
+        ? mode
+        : this.resolveInitialModeForThread(thread);
+    if (this.draft && this.draft.Mode !== targetMode) {
+      this.SetMode(targetMode);
+    } else {
+      this.Render();
+    }
+    this.FocusEditor();
   }
 
   public Mount(container: HTMLElement): void {
@@ -237,8 +364,12 @@ export class MJInboxComposerController {
 
   public Update(next: Partial<InboxComposerControllerOptions>): void {
     const prevThread = this.options.Thread;
+    const prevChannelTypes = this.options.ChannelTypes;
+    const prevCaps = prevThread ? ResolveThreadCapabilities(prevThread, prevChannelTypes) : null;
     const prevGov = this.options.Governance;
     const prevExpanded = Boolean(this.options.IsExpanded);
+    const prevAlwaysShow = Boolean(this.options.AlwaysShowEmailComposer);
+    const prevDefaultReply = this.options.DefaultEmailReplyMode ?? 'reply';
     const prevReqExt = Boolean(this.options.RequireExternalConfirmation);
     const prevUndoDelay = this.options.UndoSendDelaySeconds ?? 0;
     this.options = { ...this.options, ...next };
@@ -252,10 +383,14 @@ export class MJInboxComposerController {
         this.draftsByThread.set(prevKey, this.draft);
       }
       this.pendingToInputValue = '';
+      this.pendingCcInputValue = '';
+      this.pendingForwardRawValue = null;
+      this.resetAllRecipientAutocompleteState();
+      this.emailToolbarOpen = false;
       this.chatToolbarOpen = false;
       const syncOutcome = this.syncThread(
         nextThread,
-        next.InitialMode ?? this.options.InitialMode ?? 'reply',
+        this.resolveInitialModeForThread(nextThread, next.InitialMode ?? this.options.InitialMode),
       );
       this.Render();
       if (syncOutcome.PendingRefusalRefresh && nextThread && this.draft) {
@@ -273,14 +408,44 @@ export class MJInboxComposerController {
     }
 
     const expandChanged =
-      next.IsExpanded !== undefined && next.IsExpanded !== prevExpanded;
+      (next.IsExpanded !== undefined && next.IsExpanded !== prevExpanded) ||
+      (next.AlwaysShowEmailComposer !== undefined && Boolean(next.AlwaysShowEmailComposer) !== prevAlwaysShow) ||
+      (next.DefaultEmailReplyMode !== undefined && next.DefaultEmailReplyMode !== prevDefaultReply);
 
-    // Same thread updated (e.g. Starred, Read, Hydrated, newer message arrived, Governance or self address updated):
+    // Same thread updated (e.g. Starred, Read, Hydrated, newer message arrived, Account, Governance or self address updated):
     // NEVER discard the user's typed draft, and NEVER adopt a new AudienceHash without its matching recipients!
     if (nextThread && this.draft) {
+      const nextCaps = ResolveThreadCapabilities(nextThread, this.options.ChannelTypes);
+      const capabilitiesChanged = Boolean(
+        prevCaps &&
+          (prevCaps.SupportsRichFormatting !== nextCaps.SupportsRichFormatting ||
+            prevCaps.SupportsOutboundAttachments !== nextCaps.SupportsOutboundAttachments ||
+            prevCaps.ConversationModel !== nextCaps.ConversationModel),
+      );
+      if (capabilitiesChanged && !nextCaps.SupportsRichFormatting) {
+        this.emailToolbarOpen = false;
+        this.chatToolbarOpen = false;
+        if (this.draft.BodyHTML) {
+          this.draft = { ...this.draft, BodyHTML: null };
+          this.saveActiveDraft();
+        }
+      }
+      const accountChangedOnSameThread =
+        Boolean(nextThread.AccountID) && !InboxIdsEqual(nextThread.AccountID, this.draft.AccountID);
+      if (accountChangedOnSameThread) {
+        this.draft = {
+          ...this.draft,
+          AccountID: nextThread.AccountID,
+          AccountAddress: this.options.AccountAddress ?? this.draft.AccountAddress,
+        };
+        this.saveActiveDraft();
+        this.resetAllRecipientAutocompleteState();
+      }
       const reconciled = this.reconcileDraftWithThread(nextThread, this.draft);
       if (reconciled.Changed) {
-        this.draft = reconciled.Draft;
+        this.draft = nextCaps.SupportsRichFormatting
+          ? reconciled.Draft
+          : { ...reconciled.Draft, BodyHTML: null };
         this.saveActiveDraft();
         this.Render();
         if (reconciled.NeedsPreview) {
@@ -300,11 +465,11 @@ export class MJInboxComposerController {
           Boolean(this.options.Governance.EffectivePolicy.RequireExternalSendConfirm) ||
         prevReqExt !== Boolean(this.options.RequireExternalConfirmation) ||
         prevUndoDelay !== (this.options.UndoSendDelaySeconds ?? 0);
-      if (isTyping && !govChanged && !expandChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
+      if (isTyping && !govChanged && !expandChanged && !capabilitiesChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
         this.updateSendButtonState();
         return;
       }
-      if (govChanged || expandChanged) {
+      if (govChanged || expandChanged || capabilitiesChanged) {
         this.Render();
       }
       return;
@@ -318,10 +483,12 @@ export class MJInboxComposerController {
 
   public SetMode(mode: 'reply' | 'replyAll' | 'forward'): void {
     if (!this.options.Thread || this.isActiveThreadSending()) return;
-    if (IsChatChannelThread(this.options.Thread) && mode !== 'reply') {
+    const caps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
+    if (!IsReplyModeSupported(caps, mode)) {
       return;
     }
     const activeKey = this.options.Thread.ID.toLowerCase();
+    this.openedEmailComposerByThread.add(activeKey);
     if (this.draft?.Mode === mode) {
       if (
         mode !== 'forward' &&
@@ -334,6 +501,10 @@ export class MJInboxComposerController {
     }
 
     this.invalidatePendingPreviews();
+    this.pendingToInputValue = '';
+    this.pendingCcInputValue = '';
+    this.pendingForwardRawValue = null;
+    this.resetAllRecipientAutocompleteState();
     this.userEditedRecipientsByThread.delete(activeKey);
     this.pendingRefusalRefreshByThread.delete(activeKey);
     this.draftRequestSeqByThread.set(
@@ -390,10 +561,11 @@ export class MJInboxComposerController {
         return false;
       }
     }
+    const caps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
     this.draft = {
       ...this.draft,
       BodyPlainText: plainText,
-      BodyHTML: html && html.trim() ? html : null,
+      BodyHTML: caps.SupportsRichFormatting && html && html.trim() ? html : null,
     };
     this.saveActiveDraft();
     this.Render();
@@ -402,7 +574,8 @@ export class MJInboxComposerController {
 
   /**
    * Insert a quoted-reply citation into the active composer, preserving any existing rich HTML
-   * formatting, and place the editing caret AFTER the quote block so typing goes into the reply.
+   * formatting when the provider supports rich formatting, and place the editing caret AFTER
+   * the quote block so typing goes into the reply.
    */
   public InsertQuotedMessage(senderName: string, snippet: string): void {
     if (!this.draft) return;
@@ -416,18 +589,21 @@ export class MJInboxComposerController {
     const existingPlain = this.draft.BodyPlainText.trim();
     const nextPlain = existingPlain ? `${quoteLine}\n\n${existingPlain}` : `${quoteLine}\n\n`;
 
-    const existingHtml = (this.draft.BodyHTML ?? '').trim();
+    const caps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
     let nextHtml: string | null = null;
-    if (existingHtml) {
-      const safeQuoteInner = cleanSender
-        ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
-        : EscapeInboxHtml(cleanSnippet);
-      nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote>${existingHtml}`;
-    } else if (!existingPlain) {
-      const safeQuoteInner = cleanSender
-        ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
-        : EscapeInboxHtml(cleanSnippet);
-      nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote><p><br></p>`;
+    if (caps.SupportsRichFormatting) {
+      const existingHtml = (this.draft.BodyHTML ?? '').trim();
+      if (existingHtml) {
+        const safeQuoteInner = cleanSender
+          ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
+          : EscapeInboxHtml(cleanSnippet);
+        nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote>${existingHtml}`;
+      } else if (!existingPlain) {
+        const safeQuoteInner = cleanSender
+          ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
+          : EscapeInboxHtml(cleanSnippet);
+        nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote><p><br></p>`;
+      }
     }
 
     this.SetDraftBody(nextPlain, nextHtml);
@@ -493,6 +669,12 @@ export class MJInboxComposerController {
     }
 
     const restoredDraft = cloneComposerDraft(draft);
+    if (
+      sourceThread &&
+      !ResolveThreadCapabilities(sourceThread, this.options.ChannelTypes).SupportsRichFormatting
+    ) {
+      restoredDraft.BodyHTML = null;
+    }
     const restoredIsChat = Boolean(restoredDraft.IsChatReply && restoredDraft.Mode !== 'forward');
     const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains ?? [];
     const restoredAccountAddress = restoredDraft.AccountAddress ?? this.options.AccountAddress ?? null;
@@ -532,6 +714,7 @@ export class MJInboxComposerController {
       targetKey,
       (this.draftRequestSeqByThread.get(targetKey) ?? 0) + 1,
     );
+    this.bumpDraftGen(targetKey);
     this.staleRecipientsByThread.delete(targetKey);
     // R4-H14: Preserve explicit recipient intent on restored non-chat drafts (especially BCC-only
     // or customized drafts) so unrelated thread updates (e.g. starring) never overwrite or add recipients.
@@ -551,6 +734,8 @@ export class MJInboxComposerController {
             defMode,
             this.options.CurrentUserAddress,
             this.options.AccountAddress,
+            this.options.ChannelTypes,
+            ResolveThreadCapabilities(sourceThread, this.options.ChannelTypes),
           );
           return !(
             areRecipientListsEqual(restoredDraft.To, def.To) &&
@@ -587,6 +772,10 @@ export class MJInboxComposerController {
 
     if (isActive) {
       this.draft = restoredDraft;
+      this.pendingToInputValue = '';
+      this.pendingCcInputValue = '';
+      this.pendingForwardRawValue = null;
+      this.resetAllRecipientAutocompleteState();
       this.setStatusNotice(
         options?.Notice !== undefined ? options.Notice : 'Send cancelled — draft restored.',
         'general',
@@ -637,11 +826,16 @@ export class MJInboxComposerController {
 
   public Render(): void {
     if (!this.container) return;
+    this.renderGen++;
     const doc = this.container.ownerDocument;
     const hadFocus = Boolean(this.editorHandle?.HasFocus());
 
     this.destroyEditor();
     this.listeners.Clear();
+    this.autocompleteListeners.To.Clear();
+    this.autocompleteListeners.CC.Clear();
+    this.activeRecipientInputs = { To: null, CC: null };
+    this.activeSuggestionHosts = { To: null, CC: null };
     ClearEl(this.container);
 
     if (!this.options.Thread || !this.draft) {
@@ -661,9 +855,20 @@ export class MJInboxComposerController {
       card.appendChild(this.buildResizeHandle(doc));
     }
 
-    const isChatThread = IsChatChannelThread(this.options.Thread);
+    const caps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
+    const isChatThread = IsChatConversationModel(caps);
     if (isChatThread && this.options.Thread) {
-      this.renderCompactChatComposer(doc, card, this.options.Thread, draft, validation);
+      this.renderCompactChatComposer(doc, card, this.options.Thread, draft, caps, validation);
+      if (caps.SupportsOutboundAttachments) {
+        card.appendChild(BuildComposerDropOverlay(doc, 'Drop files to attach'));
+        WireComposerDropZone(card, this.listeners, {
+          Enabled: true,
+          IsDisabled: () => this.isActiveThreadSending(),
+          OnFilesDropped: (files) => {
+            void this.addSelectedFiles(files);
+          },
+        });
+      }
       this.container.appendChild(card);
       if (hadFocus) {
         this.editorHandle?.Focus();
@@ -671,8 +876,19 @@ export class MJInboxComposerController {
       return;
     }
 
-    card.appendChild(this.buildRouteBar(doc, draft));
-    card.appendChild(this.buildEditableRecipientBar(doc, draft));
+    if (!this.isEmailComposerExpandedForThread(this.options.Thread)) {
+      this.renderCollapsedEmailActionBar(doc, card, this.options.Thread, caps, validation);
+      this.container.appendChild(card);
+      return;
+    }
+
+    card.appendChild(this.buildRouteBar(doc, draft, caps));
+    if (caps.SupportsRecipientEditing) {
+      card.appendChild(this.buildEditableRecipientBar(doc, draft));
+      if (draft.Mode === 'replyAll' || draft.CC.length > 0) {
+        card.appendChild(this.buildEditableCcBar(doc, draft));
+      }
+    }
 
     if (validation.RequiresExternalAck) {
       card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
@@ -688,6 +904,9 @@ export class MJInboxComposerController {
     const editorHost = CreateEl(doc, 'div', 'mj-inbox-composer-editor-slot');
     const ariaLabel = `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}`;
     const placeholder = `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
+    const supportsRichFormatting = caps.SupportsRichFormatting;
+    const showEmailToolbar = supportsRichFormatting && this.emailToolbarOpen;
+    card.dataset['toolbarOpen'] = String(showEmailToolbar);
 
     this.editorHandle = CreateInboxRichEditor({
       Document: doc,
@@ -697,20 +916,24 @@ export class MJInboxComposerController {
       Placeholder: placeholder,
       AriaLabel: ariaLabel,
       InitialPlainText: draft.BodyPlainText,
-      InitialHtml: draft.BodyHTML ?? null,
+      InitialHtml: supportsRichFormatting ? (draft.BodyHTML ?? null) : null,
       MinHeight: this.options.IsExpanded ? '12rem' : '4.5rem',
       MaxHeight: this.options.IsExpanded ? null : '14rem',
       Disabled: this.isActiveThreadSending(),
+      AllowRichFormatting: supportsRichFormatting,
+      InitialShowToolbar: showEmailToolbar,
       EnterToSubmit: false,
-      OnBodyChange: (nextPlain, nextHtml) => this.handleEditorBodyChange(nextPlain, nextHtml),
+      OnBodyChange: (nextPlain, nextHtml) =>
+        this.handleEditorBodyChange(nextPlain, supportsRichFormatting ? nextHtml : null),
       OnSendShortcut: () => {
         void this.handleSend();
       },
     });
     card.appendChild(editorHost);
 
-    if (draft.Attachments.length > 0) {
-      card.appendChild(this.buildAttachmentsBar(doc, draft));
+    const activeAttError = this.getActiveAttachmentError();
+    if (draft.Attachments.length > 0 || activeAttError || this.isActiveThreadReadingAttachments()) {
+      card.appendChild(this.buildAttachmentsBar(doc, draft, activeAttError));
     }
 
     if (this.statusNotice) {
@@ -719,7 +942,17 @@ export class MJInboxComposerController {
       card.appendChild(notice);
     }
 
-    card.appendChild(this.buildFooter(doc, validation));
+    card.appendChild(this.buildFooter(doc, validation, caps, card));
+    if (caps.SupportsOutboundAttachments) {
+      card.appendChild(BuildComposerDropOverlay(doc, 'Drop files to attach'));
+      WireComposerDropZone(card, this.listeners, {
+        Enabled: true,
+        IsDisabled: () => this.isActiveThreadSending(),
+        OnFilesDropped: (files) => {
+          void this.addSelectedFiles(files);
+        },
+      });
+    }
     this.container.appendChild(card);
 
     if (hadFocus) {
@@ -745,21 +978,91 @@ export class MJInboxComposerController {
     this.updateSendButtonState();
   }
 
+  private renderCollapsedEmailActionBar(
+    doc: Document,
+    card: HTMLElement,
+    thread: InboxThreadModel,
+    caps: ReturnType<typeof ResolveThreadCapabilities>,
+    validation: ReturnType<typeof ValidateComposerDraft>,
+  ): void {
+    card.dataset['collapsedEmailBar'] = 'true';
+    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-collapsed-bar');
+    bar.dataset['testid'] = 'inbox-composer-collapsed-bar';
+
+    const leftActions = CreateEl(doc, 'div', 'mj-inbox-composer-collapsed-actions');
+    const modeDefs: ReadonlyArray<{
+      Cap: 'reply' | 'reply-all' | 'forward';
+      Mode: 'reply' | 'replyAll' | 'forward';
+      Label: string;
+      Icon: string;
+      Primary?: boolean;
+    }> = [
+      { Cap: 'reply', Mode: 'reply', Label: 'Reply', Icon: 'fa-solid fa-reply', Primary: true },
+      { Cap: 'reply-all', Mode: 'replyAll', Label: 'Reply All', Icon: 'fa-solid fa-reply-all' },
+      { Cap: 'forward', Mode: 'forward', Label: 'Forward', Icon: 'fa-solid fa-share' },
+    ];
+    const defaultPref = this.options.DefaultEmailReplyMode ?? 'reply';
+    for (const def of modeDefs) {
+      if (!caps.SupportedReplyModes.includes(def.Cap)) continue;
+      const isPrimaryAction =
+        (defaultPref === 'reply-all' && def.Cap === 'reply-all') ||
+        (defaultPref !== 'reply-all' && def.Primary);
+      const btn = CreateBtn(
+        doc,
+        isPrimaryAction
+          ? 'mj-inbox-btn-primary mj-inbox-collapsed-reply-btn'
+          : 'mj-inbox-btn-secondary mj-inbox-collapsed-reply-btn',
+        '',
+        `inbox-composer-collapsed-${def.Mode}`,
+      );
+      const ic = CreateEl(doc, 'i', def.Icon);
+      ic.setAttribute('aria-hidden', 'true');
+      btn.append(ic, doc.createTextNode(def.Label));
+      this.listeners.Add(btn, 'click', () => {
+        this.ExpandEmailComposer(def.Mode);
+      });
+      leftActions.appendChild(btn);
+    }
+
+    bar.appendChild(leftActions);
+
+    if (validation.CanRequestAIDraft) {
+      const draftBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-collapsed-ai-btn',
+        '',
+        'inbox-composer-collapsed-draft',
+      );
+      const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
+      sparkIcon.setAttribute('aria-hidden', 'true');
+      draftBtn.append(sparkIcon, doc.createTextNode('Draft with AI'));
+      this.listeners.Add(draftBtn, 'click', () => {
+        this.ExpandEmailComposer(this.resolveInitialModeForThread(thread));
+        void this.handleDraftReply();
+      });
+      bar.appendChild(draftBtn);
+    }
+
+    card.appendChild(bar);
+  }
+
   private renderCompactChatComposer(
     doc: Document,
     card: HTMLElement,
     thread: InboxThreadModel,
     draft: InboxComposerDraftState,
+    caps: ResolvedInboxChannelCapabilities,
     validation: ReturnType<typeof ValidateComposerDraft>,
   ): void {
     const isExpanded = Boolean(this.options.IsExpanded);
-    const showToolbar = isExpanded || this.chatToolbarOpen;
+    const supportsRichFormatting = caps.SupportsRichFormatting;
+    const showToolbar = supportsRichFormatting && this.chatToolbarOpen;
     card.dataset['channelMode'] = 'chat';
     card.dataset['chatCompact'] = isExpanded ? 'false' : 'true';
     card.dataset['toolbarOpen'] = String(showToolbar);
 
-    card.appendChild(this.buildChatComposerHeader(doc, thread));
-
+    // Compact chat-stream composer: NO redundant participant banner or dead vertical expand row!
+    // Only render external guardrail or audience drift banner when explicitly required.
     if (validation.RequiresExternalAck) {
       card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
     }
@@ -786,30 +1089,39 @@ export class MJInboxComposerController {
       Placeholder: placeholder,
       AriaLabel: ariaLabel,
       InitialPlainText: draft.BodyPlainText,
-      InitialHtml: draft.BodyHTML ?? null,
+      InitialHtml: supportsRichFormatting ? (draft.BodyHTML ?? null) : null,
       MinHeight: isExpanded ? '12rem' : '1.45rem',
       MaxHeight: isExpanded ? null : '10rem',
       // Keep the chat editor enabled during in-flight sends so focus never drops to <body>
       // and single-key workspace shortcuts (`s` snooze, `e` archive) can never fire mid-typing.
       Disabled: false,
+      AllowRichFormatting: supportsRichFormatting,
       InitialShowToolbar: showToolbar,
       EnterToSubmit: true,
-      OnBodyChange: (nextPlain, nextHtml) => this.handleEditorBodyChange(nextPlain, nextHtml),
+      OnBodyChange: (nextPlain, nextHtml) =>
+        this.handleEditorBodyChange(nextPlain, supportsRichFormatting ? nextHtml : null),
       OnSendShortcut: () => {
         void this.handleSend();
       },
     });
     row.appendChild(editorHost);
-    row.appendChild(this.buildCompactChatActions(doc, card, validation, isExpanded));
+    row.appendChild(this.buildCompactChatActions(doc, card, caps, validation, isExpanded));
     card.appendChild(row);
 
-    if (draft.Attachments.length > 0) {
-      card.appendChild(this.buildAttachmentsBar(doc, draft));
+    const activeAttError = this.getActiveAttachmentError();
+    if (draft.Attachments.length > 0 || activeAttError || this.isActiveThreadReadingAttachments()) {
+      card.appendChild(this.buildAttachmentsBar(doc, draft, activeAttError));
     }
 
     if (this.statusNotice) {
       const notice = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-chat-status-bar', this.statusNotice);
       notice.dataset['testid'] = 'inbox-composer-status';
+      if (this.statusNoticeKind === 'audience') {
+        const verifiedRoster = this.buildChatAudienceNoticeRoster(doc, draft);
+        if (verifiedRoster) {
+          notice.appendChild(verifiedRoster);
+        }
+      }
       card.appendChild(notice);
     }
   }
@@ -817,35 +1129,67 @@ export class MJInboxComposerController {
   private buildCompactChatActions(
     doc: Document,
     card: HTMLElement,
+    caps: ResolvedInboxChannelCapabilities,
     validation: ReturnType<typeof ValidateComposerDraft>,
     isExpanded: boolean,
   ): HTMLElement {
     const actions = CreateEl(doc, 'div', 'mj-inbox-chat-composer-actions');
     const sending = this.isActiveThreadSending();
+    const readingAtts = this.isActiveThreadReadingAttachments();
     const undoSec = this.getEffectiveUndoSeconds();
 
-    if (!isExpanded) {
-      const formatBtn = CreateBtn(
-        doc,
-        'mj-inbox-icon-btn mj-inbox-chat-format-btn',
-        '',
-        'inbox-chat-format-toggle',
-      );
-      formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
-      formatBtn.setAttribute('aria-label', formatBtn.title);
-      formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
-      const fmtIcon = CreateEl(doc, 'i', 'fa-solid fa-font');
-      fmtIcon.setAttribute('aria-hidden', 'true');
-      formatBtn.appendChild(fmtIcon);
-      this.listeners.Add(formatBtn, 'click', () => {
-        this.chatToolbarOpen = !this.chatToolbarOpen;
-        const open = Boolean(this.options.IsExpanded) || this.chatToolbarOpen;
-        card.dataset['toolbarOpen'] = String(open);
-        this.editorHandle?.SetToolbarVisible(open);
-        formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
-        formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
-        formatBtn.setAttribute('aria-label', formatBtn.title);
-        this.editorHandle?.Focus();
+    const sendBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary mj-inbox-chat-send-btn',
+      '',
+      'inbox-composer-send-btn',
+    );
+    const sendIcon = CreateEl(doc, 'i', 'fa-solid fa-paper-plane');
+    sendIcon.setAttribute('aria-hidden', 'true');
+    const sendLabel = sending
+      ? undoSec > 0
+        ? 'Queueing...'
+        : 'Sending...'
+      : undoSec > 0
+        ? `Send (${undoSec}s)`
+        : 'Send';
+    sendBtn.append(sendIcon, CreateEl(doc, 'span', 'mj-inbox-chat-send-label', sendLabel));
+    sendBtn.title = 'Send message (Enter)';
+    sendBtn.disabled = sending || readingAtts || !validation.CanSend;
+    this.listeners.Add(sendBtn, 'click', () => {
+      void this.handleSend();
+    });
+
+    // MJ Convention: Primary action button ALWAYS leftmost
+    actions.appendChild(sendBtn);
+
+    if (caps.SupportsOutboundAttachments) {
+      const attachCtrl = BuildAttachFileControl(doc, this.listeners, {
+        ButtonTestId: 'inbox-composer-attach-btn',
+        InputTestId: 'inbox-composer-attachment-input',
+        Disabled: sending,
+        Compact: true,
+        Tooltip: `Attach files (max ${FormatAttachmentFileSize(caps.MaxAttachmentSizeBytes)} each, up to ${caps.MaxAttachmentCount})`,
+        OnFilesSelected: (files) => {
+          void this.addSelectedFiles(files);
+        },
+      });
+      actions.appendChild(attachCtrl.Wrapper);
+    }
+
+    if (caps.SupportsRichFormatting) {
+      const formatBtn = BuildInboxFormatToggleButton(doc, this.listeners, {
+        TestId: 'inbox-chat-format-toggle',
+        IsOpen: this.chatToolbarOpen,
+        ToolbarId: this.editorHandle?.ToolbarId,
+        Disabled: false,
+        Compact: true,
+        OnToggle: (nextOpen) => {
+          this.chatToolbarOpen = nextOpen;
+          card.dataset['toolbarOpen'] = String(nextOpen);
+          this.editorHandle?.SetToolbarVisible(nextOpen);
+          this.editorHandle?.Focus();
+        },
       });
       actions.appendChild(formatBtn);
     }
@@ -872,29 +1216,23 @@ export class MJInboxComposerController {
       void this.handleDraftReply();
     });
 
-    const sendBtn = CreateBtn(
-      doc,
-      'mj-inbox-btn-primary mj-inbox-chat-send-btn',
-      '',
-      'inbox-composer-send-btn',
-    );
-    const sendIcon = CreateEl(doc, 'i', 'fa-solid fa-paper-plane');
-    sendIcon.setAttribute('aria-hidden', 'true');
-    const sendLabel = sending
-      ? undoSec > 0
-        ? 'Queueing...'
-        : 'Sending...'
-      : undoSec > 0
-        ? `Send (${undoSec}s)`
-        : 'Send';
-    sendBtn.append(sendIcon, CreateEl(doc, 'span', 'mj-inbox-chat-send-label', sendLabel));
-    sendBtn.title = 'Send message (Enter)';
-    sendBtn.disabled = sending || !validation.CanSend;
-    this.listeners.Add(sendBtn, 'click', () => {
-      void this.handleSend();
-    });
-
-    actions.append(draftBtn, sendBtn);
+    actions.append(draftBtn);
+    if (this.options.OnToggleExpanded) {
+      const expandBtn = CreateInboxIconButton(
+        doc,
+        isExpanded
+          ? 'fa-solid fa-down-left-and-up-right-to-center'
+          : 'fa-solid fa-up-right-and-down-left-from-center',
+        isExpanded ? 'Restore composer height' : 'Expand composer to full pane',
+        'inbox-composer-expand-btn',
+      );
+      expandBtn.classList.add('mj-inbox-chat-expand-btn');
+      expandBtn.setAttribute('aria-pressed', String(isExpanded));
+      this.listeners.Add(expandBtn, 'click', () => {
+        this.options.OnToggleExpanded?.(!isExpanded);
+      });
+      actions.appendChild(expandBtn);
+    }
     return actions;
   }
 
@@ -903,6 +1241,8 @@ export class MJInboxComposerController {
     this.endResizeDrag?.();
     this.destroyEditor();
     this.listeners.Clear();
+    this.autocompleteListeners.To.Clear();
+    this.autocompleteListeners.CC.Clear();
     if (this.container) {
       ClearEl(this.container);
       this.container = null;
@@ -924,6 +1264,49 @@ export class MJInboxComposerController {
     return Boolean(this.lastThreadId && this.sendingThreadKeys.has(this.lastThreadId.toLowerCase()));
   }
 
+  private isActiveThreadReadingAttachments(): boolean {
+    return Boolean(
+      this.lastThreadId && (this.pendingAttachmentReadsByThread.get(this.lastThreadId.toLowerCase()) ?? 0) > 0,
+    );
+  }
+
+  private getDraftGen(threadKey: string): number {
+    return this.draftGenByThread.get(threadKey) ?? 0;
+  }
+
+  private bumpDraftGen(threadKey: string): number {
+    const next = this.getDraftGen(threadKey) + 1;
+    this.draftGenByThread.set(threadKey, next);
+    return next;
+  }
+
+  private resetAllRecipientAutocompleteState(): void {
+    this.recipientSearchSeq.To++;
+    this.recipientSearchSeq.CC++;
+    this.remoteSuggestions.To = [];
+    this.remoteSuggestions.CC = [];
+    ResetRecipientAutocompleteState(
+      this.autocompleteState.To,
+      this.activeRecipientInputs.To,
+      'mj-inbox-composer-listbox-to',
+      false,
+    );
+    ResetRecipientAutocompleteState(
+      this.autocompleteState.CC,
+      this.activeRecipientInputs.CC,
+      'mj-inbox-composer-listbox-cc',
+      false,
+    );
+    this.autocompleteListeners.To.Clear();
+    this.autocompleteListeners.CC.Clear();
+    if (this.activeSuggestionHosts.To) ClearEl(this.activeSuggestionHosts.To);
+    if (this.activeSuggestionHosts.CC) ClearEl(this.activeSuggestionHosts.CC);
+  }
+
+  private getActiveAttachmentError(): string | null {
+    return this.lastThreadId ? (this.attachmentErrorByThread.get(this.lastThreadId.toLowerCase()) ?? null) : null;
+  }
+
   private getDefaultForwardBody(
     threadId: string | null | undefined,
     referenceThread?: InboxThreadModel | null,
@@ -940,6 +1323,8 @@ export class MJInboxComposerController {
       'forward',
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
+      ResolveThreadCapabilities(resolvedThread, this.options.ChannelTypes),
     ).BodyPlainText.trim();
   }
 
@@ -948,6 +1333,9 @@ export class MJInboxComposerController {
     existingDraft: InboxComposerDraftState | null,
     referenceThread?: InboxThreadModel | null,
   ): boolean {
+    if ((this.pendingAttachmentReadsByThread.get(threadKey) ?? 0) > 0) {
+      return true;
+    }
     const defaultForwardBody = this.getDefaultForwardBody(
       existingDraft?.ThreadID ?? referenceThread?.ID ?? threadKey,
       referenceThread,
@@ -1003,34 +1391,167 @@ export class MJInboxComposerController {
     return false;
   }
 
-  private buildAttachmentsBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
-    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar');
-    bar.dataset['testid'] = 'inbox-composer-attachments';
-    const row = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
+  private buildAttachmentsBar(
+    doc: Document,
+    draft: InboxComposerDraftState,
+    attachmentError: string | null,
+  ): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-composer-att-bar');
     const sending = this.isActiveThreadSending();
-    for (const att of draft.Attachments) {
-      const kb = Math.max(1, Math.round(att.SizeBytes / 1024));
-      const chip = CreateBtn(
-        doc,
-        'mj-inbox-chip mj-inbox-chip-link',
-        `${att.FileName} (${kb} KB) ×`,
-        `inbox-composer-remove-att-${att.ID}`,
-      );
-      chip.setAttribute('aria-label', `Remove attachment ${att.FileName}`);
-      chip.disabled = sending;
-      this.listeners.Add(chip, 'click', () => {
-        if (!this.draft || this.isActiveThreadSending()) return;
-        this.draft = {
-          ...this.draft,
-          Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
-        };
-        this.saveActiveDraft();
-        this.Render();
-      });
-      row.appendChild(chip);
+
+    if (this.isActiveThreadReadingAttachments()) {
+      const progress = CreateEl(doc, 'div', 'mj-inbox-att-progress', 'Reading attachment...');
+      progress.dataset['testid'] = 'inbox-composer-attachment-progress';
+      bar.appendChild(progress);
     }
-    bar.appendChild(row);
+
+    if (attachmentError) {
+      const errEl = CreateEl(doc, 'div', 'mj-inbox-att-error', attachmentError);
+      errEl.dataset['testid'] = 'inbox-composer-attachment-error';
+      errEl.setAttribute('role', 'alert');
+      bar.appendChild(errEl);
+    }
+
+    if (draft.Attachments.length > 0) {
+      const row = CreateEl(doc, 'div', 'mj-inbox-compose-att-list');
+      row.dataset['testid'] = 'inbox-composer-attachments';
+      for (const att of draft.Attachments) {
+        const chip = BuildOutboundAttachmentChip(doc, this.listeners, att, {
+          Disabled: sending,
+          RemoveTestId: `inbox-composer-remove-att-${att.ID}`,
+          OnRemove: () => {
+            if (!this.draft || this.isActiveThreadSending()) return;
+            this.draft = {
+              ...this.draft,
+              Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
+            };
+            if (this.lastThreadId) {
+              this.attachmentErrorByThread.delete(this.lastThreadId.toLowerCase());
+            }
+            this.saveActiveDraft();
+            this.Render();
+          },
+        });
+        row.appendChild(chip);
+      }
+      bar.appendChild(row);
+    }
+
     return bar;
+  }
+
+  private async addSelectedFiles(fileList: FileList): Promise<void> {
+    if (!this.options.Thread || !this.draft || this.isActiveThreadSending()) return;
+    const targetThreadId = this.options.Thread.ID;
+    const targetKey = targetThreadId.toLowerCase();
+    const caps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
+    if (!caps.SupportsOutboundAttachments) {
+      this.attachmentErrorByThread.set(
+        targetKey,
+        'This channel does not support outbound file attachments.',
+      );
+      this.Render();
+      return;
+    }
+
+    const files: File[] = [];
+    for (let i = 0; i < fileList.length; i++) {
+      const f = fileList.item(i);
+      if (f) files.push(f);
+    }
+    if (files.length === 0) return;
+
+    const originDraftGen = this.getDraftGen(targetKey);
+    this.attachmentErrorByThread.delete(targetKey);
+    this.pendingAttachmentReadsByThread.set(
+      targetKey,
+      (this.pendingAttachmentReadsByThread.get(targetKey) ?? 0) + 1,
+    );
+    this.updateSendButtonState();
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]!;
+        if (
+          this.isDestroyed ||
+          this.sendingThreadKeys.has(targetKey) ||
+          originDraftGen !== this.getDraftGen(targetKey)
+        ) {
+          return;
+        }
+        const liveDraft = this.isThreadActive(targetThreadId)
+          ? this.draft
+          : (this.draftsByThread.get(targetKey) ?? null);
+        if (!liveDraft) return;
+
+        const safeName = ExtractSafeClientFileName(file.name);
+        const check = ValidateClientOutboundAttachment(
+          {
+            FileName: safeName,
+            ContentType: file.type || 'application/octet-stream',
+            SizeBytes: file.size,
+          },
+          liveDraft.Attachments,
+          {
+            MaxAttachmentSizeBytes: caps.MaxAttachmentSizeBytes,
+            MaxAttachmentCount: caps.MaxAttachmentCount,
+          },
+        );
+        if (check.Valid === false) {
+          this.attachmentErrorByThread.set(targetKey, check.ErrorMessage);
+          if (this.isThreadActive(targetThreadId)) {
+            this.Render();
+          }
+          continue;
+        }
+
+        try {
+          const base64 = await ReadFileToBase64(file);
+          if (
+            this.isDestroyed ||
+            this.sendingThreadKeys.has(targetKey) ||
+            originDraftGen !== this.getDraftGen(targetKey)
+          ) {
+            return;
+          }
+          const latestDraft = this.isThreadActive(targetThreadId)
+            ? this.draft
+            : (this.draftsByThread.get(targetKey) ?? null);
+          if (!latestDraft) return;
+          const newAttachment: InboxAttachmentModel = {
+            ID: `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            FileName: check.SafeFileName,
+            ContentType: check.SafeContentType,
+            SizeBytes: file.size,
+            ContentBase64: base64,
+          };
+          const updatedDraft: InboxComposerDraftState = {
+            ...latestDraft,
+            Attachments: [...latestDraft.Attachments, newAttachment],
+          };
+          this.draftsByThread.set(targetKey, updatedDraft);
+          if (this.isThreadActive(targetThreadId)) {
+            this.draft = updatedDraft;
+          }
+        } catch (err) {
+          if (this.isDestroyed) return;
+          this.attachmentErrorByThread.set(
+            targetKey,
+            `Failed to read "${safeName}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    } finally {
+      const remaining = (this.pendingAttachmentReadsByThread.get(targetKey) ?? 1) - 1;
+      if (remaining > 0) {
+        this.pendingAttachmentReadsByThread.set(targetKey, remaining);
+      } else {
+        this.pendingAttachmentReadsByThread.delete(targetKey);
+      }
+      if (!this.isDestroyed && this.isThreadActive(targetThreadId)) {
+        this.Render();
+      }
+    }
   }
 
   private captureCurrentModeIntoMemory(threadKey: string): ThreadModeMemory {
@@ -1077,6 +1598,8 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
+      ResolveThreadCapabilities(thread, this.options.ChannelTypes),
     );
     if (mode === 'forward') {
       const savedForward = memory.ForwardState;
@@ -1134,7 +1657,6 @@ export class MJInboxComposerController {
       }
     }
     this.isPreviewingAudience = false;
-    this.chatRosterExpanded = false;
     this.lastThreadId = thread?.ID ?? null;
     this.setStatusNotice(null);
     if (!thread) {
@@ -1175,6 +1697,8 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
+      ResolveThreadCapabilities(thread, this.options.ChannelTypes),
     );
     this.staleRecipientsByThread.delete(threadKey);
     this.userEditedRecipientsByThread.delete(threadKey);
@@ -1185,6 +1709,7 @@ export class MJInboxComposerController {
         thread,
         this.options.CurrentUserAddress,
         this.options.AccountAddress,
+        this.options.ChannelTypes,
       ),
     );
     this.saveActiveDraft();
@@ -1196,7 +1721,8 @@ export class MJInboxComposerController {
     draft: InboxComposerDraftState,
   ): DraftReconcileOutcome {
     const threadKey = thread.ID.toLowerCase();
-    const isThreadChat = IsChatChannelThread(thread);
+    const resolvedCaps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const isThreadChat = IsChatConversationModel(resolvedCaps);
     // R6-11: If thread hydration failed/revoked (HydrationError or scrubbed unhydrated thread),
     // immediately scrub any cached verified hash/participants even when user has an unsent body!
     const isRevokedOrScrubbed =
@@ -1255,6 +1781,8 @@ export class MJInboxComposerController {
         'reply',
         this.options.CurrentUserAddress,
         this.options.AccountAddress,
+        this.options.ChannelTypes,
+        resolvedCaps,
       );
       this.draftSourceKeyByThread.set(
         threadKey,
@@ -1311,6 +1839,8 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
+      resolvedCaps,
     );
     const sameRecipients =
       areRecipientListsEqual(draft.To, fresh.To) &&
@@ -1436,6 +1966,8 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
+      ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes),
     );
     const activeKey = this.options.Thread.ID.toLowerCase();
     this.invalidatePendingPreviews();
@@ -1782,161 +2314,70 @@ export class MJInboxComposerController {
     return handle;
   }
 
-  private buildChatComposerHeader(doc: Document, thread: InboxThreadModel): HTMLElement {
-    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-chat-composer-header');
-    bar.dataset['testid'] = 'inbox-chat-composer-header';
-
-    const left = CreateEl(doc, 'div', 'mj-inbox-chat-composer-target');
-    left.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(thread), 15));
-
-    const selfKeys = new Set(
-      [this.options.AccountAddress]
-        .map((a) => (a ?? '').trim().toLowerCase())
-        .filter(Boolean),
+  private buildChatAudienceNoticeRoster(
+    doc: Document,
+    draft: InboxComposerDraftState,
+  ): HTMLElement | null {
+    const peers = draft.To.filter(
+      (p) => !p.IsSelf && (Boolean(p.Name?.trim()) || Boolean(p.ExternalUserID?.trim()) || Boolean(p.Address?.trim())),
     );
-    if (selfKeys.size === 0 && this.options.CurrentUserAddress?.trim()) {
-      selfKeys.add(this.options.CurrentUserAddress.trim().toLowerCase());
-    }
-    const hasDraftParticipants = Boolean(this.draft && this.draft.To.length > 0);
-    const sourceParticipants = hasDraftParticipants ? this.draft!.To : (thread.Participants ?? []);
-    const participants = sourceParticipants.filter(
-      (p) =>
-        Boolean(p.Name?.trim()) ||
-        Boolean(p.ExternalUserID?.trim()) ||
-        (Boolean(p.Address?.trim()) && !IsUuidIdentifier(p.Address)),
-    );
-    // Deduplicate strictly by stable identity (never collapsing distinct people sharing a display name).
-    const othersById = new Map<string, InboxParticipantModel>();
-    for (const p of participants) {
-      if (p.IsSelf) continue;
-      const addr = (p.Address ?? '').trim().toLowerCase();
-      if (!hasDraftParticipants && addr && selfKeys.has(addr)) continue;
-      const stableKey =
-        addr ||
-        (p.ExternalUserID ?? '').trim().toLowerCase() ||
-        `name:${(p.Name ?? '').trim().toLowerCase()}:${othersById.size}`;
-      if (!othersById.has(stableKey)) {
-        othersById.set(stableKey, p);
-      }
-    }
-    const others = [...othersById.values()];
-
-    const isOneOnOne = others.length === 1 && (hasDraftParticipants || participants.length <= 2);
-    const formatPeerLabel = (p: InboxParticipantModel): string => {
-      const name = (p.Name ?? '').trim();
-      const addr = !IsUuidIdentifier(p.Address) ? (p.Address ?? '').trim() : '';
-      return name || addr || 'Teams Participant';
-    };
-    const otherNames = others.map(formatPeerLabel).filter(Boolean);
-    // When rendering from the verified/refreshed draft peer list, include the current user (+1)
-    // directly rather than relying on stale thread.Participants self-membership (R3-L2).
-    const totalCount = hasDraftParticipants ? others.length + 1 : participants.length;
-    // R5-L1: Respect the user's explicit Hide all toggle; audience notices perform a one-time
-    // auto-expansion inside setStatusNotice rather than pinning the roster permanently open.
-    const showFullInline = this.chatRosterExpanded;
-    const namesSummary =
-      otherNames.length > 0
-        ? ` (${otherNames.slice(0, 3).join(', ')}${otherNames.length > 3 ? ` +${otherNames.length - 3}` : ''})`
-        : '';
-    const labelText = isOneOnOne
-      ? `Reply to ${otherNames[0] || thread.Subject}`
-      : totalCount > 1
-        ? `Reply in ${thread.Subject} · ${totalCount} participants${namesSummary}`
-        : `Reply in ${thread.Subject}`;
-    left.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-composer-title', labelText));
-
-    // R5-M12: Expose the expandable verified roster for EVERY chat roster size (including 1-3
-    // peers) so colliding names or UUID-only participants can always be verified before sending.
-    if (others.length > 0) {
-      const toggleBtn = CreateBtn(
+    if (peers.length === 0) return null;
+    const rosterList = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
+    rosterList.dataset['testid'] = 'inbox-chat-roster-list';
+    for (const peer of peers) {
+      const cleanAddr = !IsUuidIdentifier(peer.Address) ? (peer.Address ?? '').trim() : '';
+      const displayName = (peer.Name ?? '').trim() || cleanAddr || 'Participant';
+      const extUid = (peer.ExternalUserID ?? '').trim() || (IsUuidIdentifier(peer.Address) ? peer.Address.trim() : '');
+      const detail =
+        cleanAddr && cleanAddr.toLowerCase() !== displayName.toLowerCase()
+          ? `${displayName} <${cleanAddr}>`
+          : extUid
+            ? `${displayName} [ID …${extUid.slice(-6)}]`
+            : displayName;
+      const chip = CreateEl(
         doc,
-        'mj-inbox-btn-subtle',
-        showFullInline
-          ? 'Hide all'
-          : others.length > 3
-            ? `Show all (${others.length})`
-            : `Show recipients (${others.length})`,
-        'inbox-chat-roster-toggle',
+        'span',
+        peer.IsExternal ? 'mj-inbox-chip mj-inbox-chip-ext' : 'mj-inbox-chip mj-inbox-chip-link',
+        peer.IsExternal ? `${detail} (External)` : detail,
       );
-      toggleBtn.setAttribute('aria-expanded', String(showFullInline));
-      this.listeners.Add(toggleBtn, 'click', () => {
-        this.chatRosterExpanded = !showFullInline;
-        this.Render();
-      });
-      left.appendChild(toggleBtn);
+      rosterList.appendChild(chip);
     }
-
-    const rightControls = CreateEl(doc, 'div', 'mj-inbox-composer-bar-right');
-    if (this.options.OnToggleExpanded) {
-      const expanded = Boolean(this.options.IsExpanded);
-      const expandBtn = CreateInboxIconButton(
-        doc,
-        expanded
-          ? 'fa-solid fa-down-left-and-up-right-to-center'
-          : 'fa-solid fa-up-right-and-down-left-from-center',
-        expanded ? 'Restore composer height' : 'Expand composer to full pane',
-        'inbox-composer-expand-btn',
-      );
-      expandBtn.setAttribute('aria-pressed', String(expanded));
-      this.listeners.Add(expandBtn, 'click', () => {
-        this.options.OnToggleExpanded?.(!expanded);
-      });
-      rightControls.appendChild(expandBtn);
-    }
-
-    bar.append(left, rightControls);
-
-    // R4-M9 + R5-M12: Render the full verified roster keyed by stable identity with
-    // disambiguating email or masked ExternalUserID + External badge for EVERY roster size.
-    if (others.length > 0 && showFullInline) {
-      const rosterList = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
-      rosterList.dataset['testid'] = 'inbox-chat-roster-list';
-      for (const peer of others) {
-        const displayName = formatPeerLabel(peer);
-        const cleanAddr = !IsUuidIdentifier(peer.Address) ? (peer.Address ?? '').trim() : '';
-        const extUid = (peer.ExternalUserID ?? '').trim() || (IsUuidIdentifier(peer.Address) ? peer.Address.trim() : '');
-        const detail =
-          cleanAddr && cleanAddr.toLowerCase() !== displayName.toLowerCase()
-            ? `${displayName} <${cleanAddr}>`
-            : extUid
-              ? `${displayName} [ID …${extUid.slice(-6)}]`
-              : displayName;
-        const chip = CreateEl(
-          doc,
-          'span',
-          peer.IsExternal ? 'mj-inbox-chip mj-inbox-chip-ext' : 'mj-inbox-chip mj-inbox-chip-link',
-          peer.IsExternal ? `${detail} (External)` : detail,
-        );
-        rosterList.appendChild(chip);
-      }
-      bar.appendChild(rosterList);
-    }
-    return bar;
+    return rosterList;
   }
 
-  private buildRouteBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
+  private buildRouteBar(
+    doc: Document,
+    draft: InboxComposerDraftState,
+    caps: ReturnType<typeof ResolveThreadCapabilities>,
+  ): HTMLElement {
     const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar');
     const modeTabs = CreateEl(doc, 'div', 'mj-inbox-mode-tabs');
-    const modes: ReadonlyArray<{ Key: 'reply' | 'replyAll' | 'forward'; Label: string }> = [
-      { Key: 'reply', Label: 'Reply' },
-      { Key: 'replyAll', Label: 'Reply All' },
-      { Key: 'forward', Label: 'Forward' },
+    const modes: ReadonlyArray<{
+      Cap: 'reply' | 'reply-all' | 'forward';
+      Key: 'reply' | 'replyAll' | 'forward';
+      Label: string;
+    }> = [
+      { Cap: 'reply', Key: 'reply', Label: 'Reply' },
+      { Cap: 'reply-all', Key: 'replyAll', Label: 'Reply All' },
+      { Cap: 'forward', Key: 'forward', Label: 'Forward' },
     ];
     const sending = this.isActiveThreadSending();
     for (const m of modes) {
+      if (!caps.SupportedReplyModes.includes(m.Cap)) continue;
       const btn = CreateBtn(doc, 'mj-inbox-mode-tab', m.Label, `inbox-composer-mode-${m.Key}`);
       btn.setAttribute('aria-pressed', String(draft.Mode === m.Key));
       btn.disabled = sending;
+      // Prevent blur->change on To:/Cc:/Forward inputs from synchronously tearing down the button before click completes.
+      this.listeners.Add(btn, 'mousedown', (evt) => {
+        if (!btn.disabled) {
+          evt.preventDefault();
+        }
+      });
       this.listeners.Add(btn, 'click', () => this.SetMode(m.Key));
       modeTabs.appendChild(btn);
     }
 
     const rightControls = CreateEl(doc, 'div', 'mj-inbox-composer-bar-right');
-    if (draft.CC.length > 0) {
-      rightControls.appendChild(
-        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', `CC: ${draft.CC.map((r) => r.Address).join(', ')}`),
-      );
-    }
     if (draft.BCC.length > 0) {
       rightControls.appendChild(
         CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', `BCC: ${draft.BCC.map((r) => r.Address).join(', ')}`),
@@ -1957,6 +2398,24 @@ export class MJInboxComposerController {
         this.options.OnToggleExpanded?.(!expanded);
       });
       rightControls.appendChild(expandBtn);
+    }
+    if (!this.options.AlwaysShowEmailComposer && this.options.Thread) {
+      const collapseBtn = CreateInboxIconButton(
+        doc,
+        'fa-solid fa-chevron-down',
+        'Collapse reply composer',
+        'inbox-composer-collapse-btn',
+      );
+      this.listeners.Add(collapseBtn, 'click', () => {
+        if (!this.options.Thread) return;
+        const key = this.options.Thread.ID.toLowerCase();
+        if (this.options.IsExpanded) {
+          this.options.OnToggleExpanded?.(false);
+        }
+        this.openedEmailComposerByThread.delete(key);
+        this.Render();
+      });
+      rightControls.appendChild(collapseBtn);
     }
 
     bar.append(modeTabs, rightControls);
@@ -2001,6 +2460,7 @@ export class MJInboxComposerController {
         chipsWrap.appendChild(chip);
       }
 
+      const inputWrap = CreateEl(doc, 'div', 'mj-inbox-composer-autocomplete-wrap');
       const input = doc.createElement('input');
       input.type = 'text';
       input.className = 'mj-inbox-to-input';
@@ -2009,9 +2469,13 @@ export class MJInboxComposerController {
       input.value = this.pendingToInputValue;
       input.disabled = sending;
 
+      const suggestionsHost = CreateEl(doc, 'div', 'mj-inbox-composer-suggestions-host');
+
       const commitReplyInput = (): void => {
         const raw = input.value.trim();
         this.pendingToInputValue = '';
+        this.autocompleteListeners.To.Clear();
+        ClearEl(suggestionsHost);
         if (!raw || !this.draft) return;
         const parsed = ParseRecipientInput(
           raw,
@@ -2039,11 +2503,34 @@ export class MJInboxComposerController {
         void this.refreshAudiencePreview();
       };
 
+      this.activeRecipientInputs.To = input;
+      this.activeSuggestionHosts.To = suggestionsHost;
       this.listeners.Add(input, 'input', () => {
         this.pendingToInputValue = input.value;
+        this.autocompleteState.To.IsDismissed = false;
+        this.autocompleteState.To.ActiveIndex = 0;
+        this.autocompleteState.To.HasExplicitSelection = false;
+        this.autocompleteState.To.SelectedAddressKey = null;
+        this.renderReplySuggestions(doc, 'To', input, suggestionsHost);
+        this.triggerReplyRecipientSearch(doc, 'To');
       });
       this.listeners.Add(input, 'keydown', (evt) => {
         const keyEvt = evt as KeyboardEvent;
+        const handled = HandleRecipientAutocompleteKeyDown(
+          keyEvt,
+          this.autocompleteState.To,
+          suggestionsHost,
+          input,
+          'mj-inbox-composer-listbox-to',
+          {
+            OnSelect: (candidate) => this.selectReplyAutocompleteCandidate('To', candidate),
+            OnDismiss: () => {
+              this.autocompleteListeners.To.Clear();
+              ClearEl(suggestionsHost);
+            },
+          },
+        );
+        if (handled) return;
         if (keyEvt.key === 'Enter' || keyEvt.key === ',' || keyEvt.key === ';') {
           if (input.value.trim()) {
             keyEvt.preventDefault();
@@ -2065,21 +2552,136 @@ export class MJInboxComposerController {
           }
         }
       });
+      this.listeners.Add(input, 'blur', (evt) => {
+        const focusEvt = evt as FocusEvent;
+        if (focusEvt.relatedTarget instanceof Node && suggestionsHost.contains(focusEvt.relatedTarget)) {
+          return;
+        }
+        ResetRecipientAutocompleteState(
+          this.autocompleteState.To,
+          input,
+          'mj-inbox-composer-listbox-to',
+          true,
+        );
+        this.autocompleteListeners.To.Clear();
+        ClearEl(suggestionsHost);
+      });
       this.listeners.Add(input, 'change', commitReplyInput);
-      chipsWrap.appendChild(input);
+      inputWrap.append(input, suggestionsHost);
+      chipsWrap.appendChild(inputWrap);
       bar.appendChild(chipsWrap);
       return bar;
     }
 
-    // Forward mode preserves exact `inbox-forward-to-input` value + change semantics.
+    // Forward mode preserves exact `inbox-forward-to-input` value + change semantics + smart autocomplete.
+    const fwdWrap = CreateEl(doc, 'div', 'mj-inbox-composer-autocomplete-wrap mj-inbox-forward-autocomplete-wrap');
     const input = doc.createElement('input');
     input.type = 'text';
     input.className = 'mj-inbox-input';
     input.style.flex = '1';
-    input.placeholder = 'Forward to (comma-separated emails)...';
+    input.placeholder = 'Forward to (search or type comma-separated emails)...';
     input.dataset['testid'] = 'inbox-forward-to-input';
-    input.value = draft.To.map((r) => r.Address).join(', ');
+    input.value =
+      this.pendingForwardRawValue !== null
+        ? this.pendingForwardRawValue
+        : draft.To.map((r) => r.Address).join(', ');
     input.disabled = sending;
+    const fwdSuggestionsHost = CreateEl(doc, 'div', 'mj-inbox-composer-suggestions-host');
+    this.activeRecipientInputs.To = input;
+    this.activeSuggestionHosts.To = fwdSuggestionsHost;
+
+    const applyForwardAutocomplete = (candidate: InboxRecipientCandidate): void => {
+      if (!this.draft) return;
+      const rawSegments = input.value.split(/[;,]/);
+      const prefixSegments = rawSegments.slice(0, -1).map((s) => s.trim()).filter(Boolean);
+      const prefixParsed = prefixSegments.length > 0
+        ? ParseRecipientInput(
+            prefixSegments.join(', '),
+            'To',
+            this.options.Governance.EffectivePolicy.InternalDomains,
+            this.draft.AccountAddress ?? this.options.AccountAddress,
+          )
+        : [];
+      const merged: InboxParticipantModel[] = [];
+      const seen = new Set<string>();
+      for (const p of prefixParsed) {
+        const key = p.Address.trim().toLowerCase();
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          merged.push(p);
+        }
+      }
+      const candKey = candidate.Address.trim().toLowerCase();
+      if (candKey && !seen.has(candKey)) {
+        seen.add(candKey);
+        merged.push({
+          Name: candidate.Name,
+          Address: candidate.Address,
+          Role: 'To',
+          IsExternal: candidate.IsExternal,
+        });
+      }
+      this.markActiveRecipientsEdited();
+      this.draft = {
+        ...this.draft,
+        To: merged,
+        ExternalAcknowledged: false,
+        ServerAudienceHash: null,
+        ServerRequiresExternalConfirmation: false,
+      };
+      this.saveActiveDraft();
+      this.pendingToInputValue = '';
+      this.pendingForwardRawValue = null;
+      this.recipientSearchSeq.To++;
+      this.remoteSuggestions.To = [];
+      ResetRecipientAutocompleteState(
+        this.autocompleteState.To,
+        input,
+        'mj-inbox-composer-listbox-to',
+        false,
+      );
+      this.Render();
+      void this.refreshAudiencePreview();
+    };
+
+    this.listeners.Add(input, 'input', () => {
+      this.pendingForwardRawValue = input.value;
+      const parts = input.value.split(/[;,]/);
+      const lastToken = (parts[parts.length - 1] ?? '').trim();
+      this.pendingToInputValue = lastToken;
+      this.autocompleteState.To.IsDismissed = false;
+      this.autocompleteState.To.ActiveIndex = 0;
+      this.autocompleteState.To.HasExplicitSelection = false;
+      this.autocompleteState.To.SelectedAddressKey = null;
+      this.renderReplySuggestions(doc, 'To', input, fwdSuggestionsHost, applyForwardAutocomplete);
+      this.triggerReplyRecipientSearch(doc, 'To', applyForwardAutocomplete);
+    });
+    this.listeners.Add(input, 'keydown', (evt) => {
+      const keyEvt = evt as KeyboardEvent;
+      HandleRecipientAutocompleteKeyDown(
+        keyEvt,
+        this.autocompleteState.To,
+        fwdSuggestionsHost,
+        input,
+        'mj-inbox-composer-listbox-to',
+        {
+          OnSelect: applyForwardAutocomplete,
+          OnDismiss: () => {
+            this.autocompleteListeners.To.Clear();
+            ClearEl(fwdSuggestionsHost);
+          },
+        },
+      );
+    });
+    this.listeners.Add(input, 'blur', (evt) => {
+      const focusEvt = evt as FocusEvent;
+      if (focusEvt.relatedTarget instanceof Node && fwdSuggestionsHost.contains(focusEvt.relatedTarget)) {
+        return;
+      }
+      this.autocompleteState.To.IsDismissed = true;
+      this.autocompleteListeners.To.Clear();
+      ClearEl(fwdSuggestionsHost);
+    });
     this.listeners.Add(input, 'change', () => {
       if (!this.draft) return;
       this.markActiveRecipientsEdited();
@@ -2089,6 +2691,8 @@ export class MJInboxComposerController {
         this.options.Governance.EffectivePolicy.InternalDomains,
         this.draft.AccountAddress ?? this.options.AccountAddress,
       );
+      this.pendingForwardRawValue = null;
+      this.pendingToInputValue = '';
       this.draft = {
         ...this.draft,
         To: parsed,
@@ -2102,8 +2706,301 @@ export class MJInboxComposerController {
         void this.refreshAudiencePreview();
       }
     });
-    bar.appendChild(input);
+    fwdWrap.append(input, fwdSuggestionsHost);
+    bar.appendChild(fwdWrap);
     return bar;
+  }
+
+  private buildEditableCcBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-to-editor mj-inbox-cc-editor');
+    bar.dataset['testid'] = 'inbox-composer-cc-editor';
+    bar.appendChild(CreateEl(doc, 'span', 'mj-inbox-to-label', 'Cc:'));
+
+    const sending = this.isActiveThreadSending();
+    const chipsWrap = CreateEl(doc, 'div', 'mj-inbox-to-chips');
+    for (const rec of draft.CC) {
+      const chip = CreateEl(doc, 'span', 'mj-inbox-recipient-chip');
+      chip.dataset['testid'] = `inbox-composer-cc-chip-${rec.Address.toLowerCase()}`;
+      chip.appendChild(CreateEl(doc, 'span', undefined, rec.Address));
+      const removeBtn = CreateBtn(doc, 'mj-inbox-recipient-chip-remove', '×');
+      removeBtn.setAttribute('aria-label', `Remove CC ${rec.Address}`);
+      removeBtn.disabled = sending;
+      this.listeners.Add(removeBtn, 'click', () => {
+        if (!this.draft) return;
+        this.markActiveRecipientsEdited();
+        this.draft = {
+          ...this.draft,
+          CC: this.draft.CC.filter(
+            (r) => r.Address.trim().toLowerCase() !== rec.Address.trim().toLowerCase(),
+          ),
+          ExternalAcknowledged: false,
+          ServerAudienceHash: null,
+          ServerRequiresExternalConfirmation: false,
+        };
+        this.saveActiveDraft();
+        this.Render();
+        if (this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0) {
+          void this.refreshAudiencePreview();
+        }
+      });
+      chip.appendChild(removeBtn);
+      chipsWrap.appendChild(chip);
+    }
+
+    const ccWrap = CreateEl(doc, 'div', 'mj-inbox-composer-autocomplete-wrap');
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'mj-inbox-to-input';
+    input.placeholder = draft.CC.length === 0 ? 'Add Cc recipient...' : 'Add Cc...';
+    input.dataset['testid'] = 'inbox-composer-cc-input';
+    input.value = this.pendingCcInputValue;
+    input.disabled = sending;
+    const ccSuggestionsHost = CreateEl(doc, 'div', 'mj-inbox-composer-suggestions-host');
+    this.activeRecipientInputs.CC = input;
+    this.activeSuggestionHosts.CC = ccSuggestionsHost;
+
+    const commitCcInput = (restoreFocus: boolean): void => {
+      const raw = input.value.trim();
+      this.pendingCcInputValue = '';
+      this.recipientSearchSeq.CC++;
+      this.remoteSuggestions.CC = [];
+      ResetRecipientAutocompleteState(
+        this.autocompleteState.CC,
+        input,
+        'mj-inbox-composer-listbox-cc',
+        false,
+      );
+      this.autocompleteListeners.CC.Clear();
+      ClearEl(ccSuggestionsHost);
+      if (!raw || !this.draft) return;
+      const parsed = ParseRecipientInput(
+        raw,
+        'CC',
+        this.options.Governance.EffectivePolicy.InternalDomains,
+        this.draft.AccountAddress ?? this.options.AccountAddress,
+      );
+      if (parsed.length === 0) return;
+      const existingKeys = new Set([
+        ...this.draft.To.map((r) => r.Address.trim().toLowerCase()),
+        ...this.draft.CC.map((r) => r.Address.trim().toLowerCase()),
+      ]);
+      const added: typeof parsed = [];
+      for (const r of parsed) {
+        const key = r.Address.trim().toLowerCase();
+        if (!key || existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        added.push(r);
+      }
+      if (added.length === 0) {
+        input.value = '';
+        return;
+      }
+      this.markActiveRecipientsEdited();
+      this.draft = {
+        ...this.draft,
+        CC: [...this.draft.CC, ...added],
+        ExternalAcknowledged: false,
+        ServerAudienceHash: null,
+        ServerRequiresExternalConfirmation: false,
+      };
+      this.saveActiveDraft();
+      this.Render();
+      if (restoreFocus) {
+        this.container
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-composer-cc-input"]')
+          ?.focus();
+      }
+      void this.refreshAudiencePreview();
+    };
+
+    this.listeners.Add(input, 'input', () => {
+      this.pendingCcInputValue = input.value;
+      this.autocompleteState.CC.IsDismissed = false;
+      this.autocompleteState.CC.ActiveIndex = 0;
+      this.autocompleteState.CC.HasExplicitSelection = false;
+      this.autocompleteState.CC.SelectedAddressKey = null;
+      this.renderReplySuggestions(doc, 'CC', input, ccSuggestionsHost);
+      this.triggerReplyRecipientSearch(doc, 'CC');
+    });
+    this.listeners.Add(input, 'keydown', (evt) => {
+      const keyEvt = evt as KeyboardEvent;
+      const handled = HandleRecipientAutocompleteKeyDown(
+        keyEvt,
+        this.autocompleteState.CC,
+        ccSuggestionsHost,
+        input,
+        'mj-inbox-composer-listbox-cc',
+        {
+          OnSelect: (candidate) => this.selectReplyAutocompleteCandidate('CC', candidate),
+          OnDismiss: () => {
+            this.autocompleteListeners.CC.Clear();
+            ClearEl(ccSuggestionsHost);
+          },
+        },
+      );
+      if (handled) return;
+      if (keyEvt.key === 'Enter' || keyEvt.key === ',' || keyEvt.key === ';') {
+        if (input.value.trim()) {
+          keyEvt.preventDefault();
+          commitCcInput(true);
+        }
+      } else if (keyEvt.key === 'Backspace' && !input.value && this.draft && this.draft.CC.length > 0) {
+        this.markActiveRecipientsEdited();
+        this.draft = {
+          ...this.draft,
+          CC: this.draft.CC.slice(0, -1),
+          ExternalAcknowledged: false,
+          ServerAudienceHash: null,
+          ServerRequiresExternalConfirmation: false,
+        };
+        this.saveActiveDraft();
+        this.Render();
+        this.container
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-composer-cc-input"]')
+          ?.focus();
+        if (this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0) {
+          void this.refreshAudiencePreview();
+        }
+      }
+    });
+    this.listeners.Add(input, 'blur', (evt) => {
+      const focusEvt = evt as FocusEvent;
+      if (focusEvt.relatedTarget instanceof Node && ccSuggestionsHost.contains(focusEvt.relatedTarget)) {
+        return;
+      }
+      this.autocompleteState.CC.IsDismissed = true;
+      ResetRecipientAutocompleteState(
+        this.autocompleteState.CC,
+        input,
+        'mj-inbox-composer-listbox-cc',
+        true,
+      );
+      this.autocompleteListeners.CC.Clear();
+      ClearEl(ccSuggestionsHost);
+    });
+    this.listeners.Add(input, 'change', () => commitCcInput(false));
+    ccWrap.append(input, ccSuggestionsHost);
+    chipsWrap.appendChild(ccWrap);
+    bar.appendChild(chipsWrap);
+    return bar;
+  }
+
+  private triggerReplyRecipientSearch(
+    doc: Document,
+    role: 'To' | 'CC',
+    onSelectOverride?: (candidate: InboxRecipientCandidate) => void,
+  ): void {
+    if (!this.options.OnSearchRecipients || !this.draft) return;
+    const rawQuery = role === 'To' ? this.pendingToInputValue : this.pendingCcInputValue;
+    const trimmed = rawQuery.trim();
+    const seq = ++this.recipientSearchSeq[role];
+    const originRenderGen = this.renderGen;
+    const originThreadId = this.lastThreadId;
+    const accountId = this.draft.AccountID || null;
+    if (trimmed.length < 2) {
+      this.remoteSuggestions[role] = [];
+      return;
+    }
+    void this.options
+      .OnSearchRecipients(trimmed, accountId)
+      .then((results) => {
+        if (this.isDestroyed || seq !== this.recipientSearchSeq[role]) return;
+        if (originRenderGen !== this.renderGen) return;
+        if (!this.draft || !InboxIdsEqual(this.lastThreadId, originThreadId)) return;
+        if (accountId && !InboxIdsEqual(this.draft.AccountID, accountId)) return;
+        const currentQuery = (role === 'To' ? this.pendingToInputValue : this.pendingCcInputValue).trim();
+        if (currentQuery !== trimmed) return;
+        const liveInput = this.activeRecipientInputs[role];
+        const liveHost = this.activeSuggestionHosts[role];
+        if (!liveInput || !liveHost || !liveHost.isConnected) return;
+        this.remoteSuggestions[role] = results;
+        this.renderReplySuggestions(doc, role, liveInput, liveHost, onSelectOverride);
+      })
+      .catch(() => {
+        // Non-fatal autocomplete error falls back to local candidates.
+      });
+  }
+
+  private renderReplySuggestions(
+    doc: Document,
+    role: 'To' | 'CC',
+    input: HTMLInputElement,
+    suggestionsHost: HTMLElement,
+    onSelectOverride?: (candidate: InboxRecipientCandidate) => void,
+  ): void {
+    if (!this.draft) return;
+    const query = (role === 'To' ? this.pendingToInputValue : this.pendingCcInputValue).trim();
+    if (!query) {
+      this.autocompleteState[role].VisibleMatches = [];
+      this.autocompleteState[role].ActiveIndex = -1;
+      this.autocompleteListeners[role].Clear();
+      ClearEl(suggestionsHost);
+      return;
+    }
+    const exclude =
+      this.draft.Mode === 'forward' && role === 'To'
+        ? input.value
+            .split(/[;,]/)
+            .slice(0, -1)
+            .map((seg) => seg.trim())
+            .filter(Boolean)
+            .concat([...this.draft.CC, ...this.draft.BCC].map((r) => r.Address))
+        : [...this.draft.To, ...this.draft.CC, ...this.draft.BCC].map((r) => r.Address);
+    const matches = RankAndMergeRecipientCandidates(
+      this.options.RecipientCandidates ?? [],
+      this.remoteSuggestions[role],
+      query,
+      exclude,
+    );
+    const roleLower = role.toLowerCase();
+    RenderRecipientAutocompleteList({
+      Document: doc,
+      Host: suggestionsHost,
+      InputEl: input,
+      Listeners: this.autocompleteListeners[role],
+      State: this.autocompleteState[role],
+      Matches: matches,
+      ListboxId: `mj-inbox-composer-listbox-${roleLower}`,
+      ListTestId: `inbox-composer-suggestions-${roleLower}`,
+      BuildItemTestId: (candidate) => `inbox-composer-suggest-${roleLower}-${candidate.ID}`,
+      OnSelect: onSelectOverride ?? ((candidate) => this.selectReplyAutocompleteCandidate(role, candidate)),
+    });
+  }
+
+  private selectReplyAutocompleteCandidate(role: 'To' | 'CC', candidate: InboxRecipientCandidate): void {
+    if (!this.draft || this.isActiveThreadSending()) return;
+    const addrLower = candidate.Address.trim().toLowerCase();
+    const existing = role === 'To' ? this.draft.To : this.draft.CC;
+    const alreadyPresent = existing.some((r) => r.Address.trim().toLowerCase() === addrLower);
+    if (role === 'To') {
+      this.pendingToInputValue = '';
+    } else {
+      this.pendingCcInputValue = '';
+    }
+    this.remoteSuggestions[role] = [];
+    this.autocompleteState[role] = CreateRecipientAutocompleteState();
+    this.recipientSearchSeq[role]++;
+    if (!alreadyPresent) {
+      this.markActiveRecipientsEdited();
+      const nextParticipant: InboxParticipantModel = {
+        Name: candidate.Name,
+        Address: candidate.Address,
+        Role: role,
+        IsExternal: candidate.IsExternal,
+      };
+      this.draft = {
+        ...this.draft,
+        [role]: [...existing, nextParticipant],
+        ExternalAcknowledged: false,
+        ServerAudienceHash: null,
+        ServerRequiresExternalConfirmation: false,
+      };
+      this.saveActiveDraft();
+    }
+    this.Render();
+    const focusTestId = role === 'To' ? 'inbox-composer-to-input' : 'inbox-composer-cc-input';
+    this.container?.querySelector<HTMLInputElement>(`[data-testid="${focusTestId}"]`)?.focus();
+    void this.refreshAudiencePreview();
   }
 
   private buildExternalGuardrail(
@@ -2144,9 +3041,25 @@ export class MJInboxComposerController {
   }
 
   private validateDraft(draft: InboxComposerDraftState): ReturnType<typeof ValidateComposerDraft> {
+    const thread = this.options.Thread;
+    const caps = thread ? ResolveThreadCapabilities(thread, this.options.ChannelTypes) : null;
+    const matchedChannel =
+      thread && !thread.Capabilities && this.options.ChannelTypes && thread.ChannelTypeID
+        ? this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, thread.ChannelTypeID))
+        : undefined;
+    const explicitOutboundFlag =
+      thread?.Capabilities?.SupportsOutboundAttachments ??
+      matchedChannel?.Capabilities?.SupportsOutboundAttachments;
     return ValidateComposerDraft(draft, this.options.Governance, {
       RequireExternalConfirmation: this.options.RequireExternalConfirmation,
       CanRefreshAudiencePreview: Boolean(this.options.OnPreviewAudience),
+      Capabilities: caps
+        ? {
+            ...caps,
+            SupportsOutboundAttachments:
+              explicitOutboundFlag !== undefined ? explicitOutboundFlag : true,
+          }
+        : null,
     });
   }
 
@@ -2161,10 +3074,13 @@ export class MJInboxComposerController {
   private buildFooter(
     doc: Document,
     validation: ReturnType<typeof ValidateComposerDraft>,
+    caps: ResolvedInboxChannelCapabilities,
+    card: HTMLElement,
   ): HTMLElement {
     const footer = CreateEl(doc, 'div', 'mj-inbox-composer-footer');
     const leftGroup = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
     const sending = this.isActiveThreadSending();
+    const readingAtts = this.isActiveThreadReadingAttachments();
     const undoSec = this.getEffectiveUndoSeconds();
 
     const sendBtn = CreateBtn(
@@ -2179,7 +3095,7 @@ export class MJInboxComposerController {
           : 'Send',
       'inbox-composer-send-btn',
     );
-    sendBtn.disabled = sending || !validation.CanSend;
+    sendBtn.disabled = sending || readingAtts || !validation.CanSend;
     this.listeners.Add(sendBtn, 'click', () => {
       void this.handleSend();
     });
@@ -2203,6 +3119,36 @@ export class MJInboxComposerController {
 
     leftGroup.append(sendBtn, draftBtn);
 
+    if (caps.SupportsOutboundAttachments) {
+      const attachCtrl = BuildAttachFileControl(doc, this.listeners, {
+        ButtonTestId: 'inbox-composer-attach-btn',
+        InputTestId: 'inbox-composer-attachment-input',
+        Disabled: sending,
+        Label: 'Attach',
+        Tooltip: `Attach files (max ${FormatAttachmentFileSize(caps.MaxAttachmentSizeBytes)} each, up to ${caps.MaxAttachmentCount} · drag & drop supported)`,
+        OnFilesSelected: (files) => {
+          void this.addSelectedFiles(files);
+        },
+      });
+      leftGroup.appendChild(attachCtrl.Wrapper);
+    }
+
+    if (caps.SupportsRichFormatting) {
+      const formatBtn = BuildInboxFormatToggleButton(doc, this.listeners, {
+        TestId: 'inbox-composer-format-toggle',
+        IsOpen: this.emailToolbarOpen,
+        ToolbarId: this.editorHandle?.ToolbarId,
+        Disabled: sending,
+        OnToggle: (nextOpen) => {
+          this.emailToolbarOpen = nextOpen;
+          card.dataset['toolbarOpen'] = String(nextOpen);
+          this.editorHandle?.SetToolbarVisible(nextOpen);
+          this.editorHandle?.Focus();
+        },
+      });
+      leftGroup.appendChild(formatBtn);
+    }
+
     const hint = CreateEl(doc, 'span', 'mj-inbox-verified-hint');
     const shieldIcon = CreateEl(doc, 'i', 'fa-solid fa-shield-halved');
     shieldIcon.setAttribute('aria-hidden', 'true');
@@ -2220,12 +3166,13 @@ export class MJInboxComposerController {
   private updateSendButtonState(): void {
     if (!this.container || !this.draft) return;
     const sending = this.isActiveThreadSending();
+    const readingAtts = this.isActiveThreadReadingAttachments();
     const validation = this.validateDraft(this.draft);
     const sendBtn = this.container.querySelector<HTMLButtonElement>(
       '[data-testid="inbox-composer-send-btn"]',
     );
     if (sendBtn) {
-      sendBtn.disabled = sending || !validation.CanSend;
+      sendBtn.disabled = sending || readingAtts || !validation.CanSend;
       const labelSpan = sendBtn.querySelector<HTMLElement>('.mj-inbox-chat-send-label');
       if (labelSpan) {
         const undoSec = this.getEffectiveUndoSeconds();
@@ -2337,11 +3284,6 @@ export class MJInboxComposerController {
   private setStatusNotice(message: string | null, kind: 'general' | 'audience' = 'general'): void {
     this.statusNotice = message;
     this.statusNoticeKind = message ? kind : 'general';
-    // R5-L1: Auto-expand the verified chat roster once when raising an audience-change notice so
-    // the user sees every participant immediately, while allowing Hide all to collapse it afterward.
-    if (message && kind === 'audience') {
-      this.chatRosterExpanded = true;
-    }
   }
 
   private async resolvePreSendAudiencePreview(
@@ -2453,8 +3395,51 @@ export class MJInboxComposerController {
         }
       }
     }
+    if (this.draft.Mode === 'forward' && this.pendingForwardRawValue !== null) {
+      const parsedForward = ParseRecipientInput(
+        this.pendingForwardRawValue,
+        'To',
+        this.options.Governance.EffectivePolicy.InternalDomains,
+        this.draft.AccountAddress ?? this.options.AccountAddress,
+      );
+      this.pendingForwardRawValue = null;
+      this.pendingToInputValue = '';
+      this.markActiveRecipientsEdited();
+      this.draft = {
+        ...this.draft,
+        To: parsedForward,
+        ExternalAcknowledged: false,
+        ServerAudienceHash: null,
+        ServerRequiresExternalConfirmation: false,
+      };
+      this.saveActiveDraft();
+    }
+    if (this.pendingCcInputValue.trim() && this.draft.Mode !== 'forward') {
+      const parsedCc = ParseRecipientInput(
+        this.pendingCcInputValue,
+        'CC',
+        this.options.Governance.EffectivePolicy.InternalDomains,
+        this.draft.AccountAddress ?? this.options.AccountAddress,
+      );
+      this.pendingCcInputValue = '';
+      if (parsedCc.length > 0) {
+        const existingCcKeys = new Set(this.draft.CC.map((r) => r.Address.trim().toLowerCase()));
+        const addedCc = parsedCc.filter((r) => !existingCcKeys.has(r.Address.trim().toLowerCase()));
+        if (addedCc.length > 0) {
+          this.markActiveRecipientsEdited();
+          this.draft = {
+            ...this.draft,
+            CC: [...this.draft.CC, ...addedCc],
+            ExternalAcknowledged: false,
+            ServerAudienceHash: null,
+            ServerRequiresExternalConfirmation: false,
+          };
+          this.saveActiveDraft();
+        }
+      }
+    }
     const targetKey = targetThreadId.toLowerCase();
-    if (this.sendingThreadKeys.has(targetKey)) return;
+    if (this.sendingThreadKeys.has(targetKey) || (this.pendingAttachmentReadsByThread.get(targetKey) ?? 0) > 0) return;
     const capturedSourceKey = this.draftSourceKeyByThread.get(targetKey) ?? null;
 
     const capturedThreadSourceKey =
@@ -2463,6 +3448,7 @@ export class MJInboxComposerController {
             this.options.Thread,
             this.options.CurrentUserAddress,
             this.options.AccountAddress,
+            this.options.ChannelTypes,
           )
         : null;
 
@@ -2474,7 +3460,12 @@ export class MJInboxComposerController {
       Attachments: [...this.draft.Attachments],
     };
 
-    const isChat = IsChatChannelThread(this.options.Thread);
+    const capturedThreadCaps = ResolveThreadCapabilities(
+      this.options.Thread,
+      this.options.ChannelTypes,
+    );
+    const isChat = IsChatConversationModel(capturedThreadCaps);
+    const capturedSupportsRichFormatting = capturedThreadCaps.SupportsRichFormatting;
     const shouldRestoreFocusAfterSend = Boolean(this.editorHandle?.HasFocus()) || isChat;
 
     let validation = this.validateDraft(capturedDraft);
@@ -2640,7 +3631,10 @@ export class MJInboxComposerController {
       }
     }
 
-    const payload = BuildReplySubmission(capturedDraft, validation);
+    const effectiveCapturedDraft: InboxComposerDraftState = capturedSupportsRichFormatting
+      ? capturedDraft
+      : { ...capturedDraft, BodyHTML: null };
+    const payload = BuildReplySubmission(effectiveCapturedDraft, validation);
     const before = new BeforeReplySendEventArgs(payload);
     this.options.OnBeforeReplySend?.(before);
     if (before.Cancel) {
@@ -2661,7 +3655,7 @@ export class MJInboxComposerController {
     try {
       if (canUseSendDraft && sourceDraftMessageId && this.options.OnSendDraft) {
         const sendDraftPayload = BuildSendDraftSubmission(
-          { ...capturedDraft, SourceDraftMessageID: sourceDraftMessageId },
+          { ...effectiveCapturedDraft, SourceDraftMessageID: sourceDraftMessageId },
           validation,
         );
         result = await this.options.OnSendDraft(sendDraftPayload);
@@ -2922,7 +3916,10 @@ export class MJInboxComposerController {
           'reply',
           this.options.CurrentUserAddress,
           this.options.AccountAddress,
+          this.options.ChannelTypes,
+          ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes),
         );
+        this.bumpDraftGen(targetKey);
         const threadUnchangedSinceSend =
           capturedThreadSourceKey !== null && currentSourceKey === capturedThreadSourceKey;
         const shouldCarryChatAudience =

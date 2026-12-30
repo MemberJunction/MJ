@@ -19,6 +19,7 @@ import { LoadGetBenchmarkLeaderboardOperation } from '../operations/GetBenchmark
 import { LoadEntityBulkUpdateFieldOperation } from '../operations/EntityBulkUpdateFieldOperation.js';
 import { LoadEntityBulkExecuteFieldRulesOperation } from '../operations/EntityBulkExecuteFieldRulesOperation.js';
 import { LoadBulkEditSuggestRulesOperation } from '../operations/BulkEditSuggestRulesOperation.js';
+import { LoadGraphRelatedContextOperations } from '../operations/GraphRelatedContextServerOperations.js';
 import { LoadNotetakerRemoteOperations } from '@memberjunction/ai-agents';
 
 LoadSynthesizeArtifactFromSourcesOperation();
@@ -32,6 +33,7 @@ LoadGetBenchmarkLeaderboardOperation();
 LoadEntityBulkUpdateFieldOperation();
 LoadEntityBulkExecuteFieldRulesOperation();
 LoadBulkEditSuggestRulesOperation();
+LoadGraphRelatedContextOperations();
 LoadNotetakerRemoteOperations();
 
 /** PubSub topic carrying RemoteOpProgress envelopes for attached over-the-wire callers (RO-3). */

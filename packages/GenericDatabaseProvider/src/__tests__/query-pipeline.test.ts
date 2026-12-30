@@ -261,7 +261,7 @@ describe('GenericDatabaseProvider Query Pipeline', () => {
             const query = makeQueryInfo({ ID: 'abc-123', Name: 'My Query' });
             provider.setMockQueries([query]);
 
-            const result = provider.testFindAndValidateQuery({ QueryID: 'abc-123' });
+            const result = provider.testFindAndValidateQuery({ QueryID: 'abc-123' }, mockUser);
             expect(result.ID).toBe('abc-123');
             expect(result.Name).toBe('My Query');
         });
@@ -270,7 +270,7 @@ describe('GenericDatabaseProvider Query Pipeline', () => {
             const query = makeQueryInfo({ ID: 'abc-123', Name: 'My Query' });
             provider.setMockQueries([query]);
 
-            const result = provider.testFindAndValidateQuery({ QueryName: 'My Query' });
+            const result = provider.testFindAndValidateQuery({ QueryName: 'My Query' }, mockUser);
             expect(result.Name).toBe('My Query');
         });
 

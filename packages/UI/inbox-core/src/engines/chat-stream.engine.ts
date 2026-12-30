@@ -100,7 +100,9 @@ export interface InboxChatStreamPlanOptions {
 /** Determine whether a thread should render in Chat Stream mode rather than Email Cards mode. */
 export function IsChatStreamThread(
   thread:
-    | Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind' | 'ChannelDisplayName'>
+    | (Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind' | 'ChannelDisplayName'> & {
+        Capabilities?: InboxThreadModel['Capabilities'];
+      })
     | null
     | undefined,
 ): boolean {

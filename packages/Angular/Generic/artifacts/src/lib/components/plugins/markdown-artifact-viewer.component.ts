@@ -40,9 +40,10 @@ import {
   QueryEngine,
 } from '@memberjunction/core-entities';
 import {
-  CompareSnapshotRows,
+  CompareSnapshotRows, IsValidEmbedChrome, type EmbedChrome,
   ComposeDocumentSegments,
   EditDocumentFence,
+  IsMediaArtifactTypeName,
   type SnapshotComparison,
 } from '@memberjunction/artifacts-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -55,7 +56,7 @@ import {
   IArtifactVersionDiffViewer,
   type ArtifactExportOption,
   type PreVerifiedFrozenSnapshotEntry,
-} from '../base-artifact-viewer.component';
+  type NavigationRequest } from '../base-artifact-viewer.component';
 import { ResolvePreVerifiedFrozenSnapshotState } from '../../utils/frozen-snapshot-verification.util';
 import {
   ApplyThreadResolvedState,
@@ -1536,6 +1537,30 @@ interface DocsInlineToken {
                     </div>
 
                     <div class="mj-docs-segment__body">
+                      @let chrome = seg.Descriptor?.EmbedChrome ?? 'full';
+                      @if (seg.Descriptor; as embed) {
+                        @if (CanEditSegment(seg)) {
+                          <select class="mj-input mj-docs-chrome-select" aria-label="Embed chrome"
+                                  [attr.data-testid]="'docs-embed-chrome-' + embed.BlockID"
+                                  [ngModel]="chrome" (ngModelChange)="OnBlockChromeChanged(embed, $event)">
+                            <option value="content-only">Content-Only</option>
+                            <option value="minimal">Minimal</option>
+                            <option value="full">Full</option>
+                          </select>
+                        }
+                        @if (chrome === 'minimal') {
+                          <div class="mj-docs-minimal-header">
+                            <strong>{{ embed.Title || embed.EntityName || embed.QueryName || embed.Kind }}</strong>
+                            <span class="mj-docs-badge">{{ embed.ArtifactType || embed.Kind }}</span>
+                            @if (!isGuestSnapshotMode && embed.Kind !== 'DashboardPart' && embed.Kind !== 'InteractiveComponent') {
+                              <button type="button" mjButton variant="icon" size="sm" aria-label="Open in Tab"
+                                      title="Open in Tab" (click)="OpenEmbeddedSource(embed)">
+                                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                              </button>
+                            }
+                          </div>
+                        }
+                      }
                       @if (seg.Kind === 'markdown') {
                         @let svg = IsSvgSegment(seg);
                         @if (svg && (!IsInteractiveCanvasMode || EditingSvgSegmentID !== seg.SegmentID || !CanEditSegment(seg))) {
@@ -1940,11 +1965,13 @@ interface DocsInlineToken {
                         <!-- Embedded Artifact Block (Whiteboard, Child Document, etc. per § 3.4.1 / D12) -->
                         <div
                           class="mj-docs-ole-block"
+                          [class.mj-docs-clean-embed]="chrome !== 'full'"
                           [class.mj-docs-ole-block--editing]="IsInlineEditingBlock(seg.Descriptor.BlockID)"
                           [class.mj-docs-ole-block--expanded]="ExpandedOleBlockID === seg.Descriptor.BlockID"
                           [class.mj-docs-ole-block--collapsed]="IsBlockCollapsed(seg.Descriptor)"
                           [attr.data-testid]="'ole-artifact-block-' + seg.Descriptor.BlockID"
                         >
+                          @if (chrome === 'full') {
                           <div class="mj-docs-ole-block__header">
                             <div class="mj-docs-ole-block__title">
                               <button
@@ -1961,15 +1988,13 @@ interface DocsInlineToken {
                               </button>
                               <i
                                 class="fa-solid"
-                                [ngClass]="
-                                  seg.Descriptor.ArtifactType === 'Whiteboard' ? 'fa-chalkboard' : 'fa-cube'
-                                "
+                                [ngClass]="GetEmbeddedArtifactIcon(seg.Descriptor)"
                               ></i>
                               <strong>{{
-                                seg.Descriptor.Title || seg.Descriptor.ArtifactType || 'Embedded Artifact'
+                                seg.Descriptor.Title || GetEmbeddedArtifactTypeName(seg.Descriptor) || 'Embedded Artifact'
                               }}</strong>
                               <span class="mj-docs-badge mj-docs-badge--brand">
-                                Embedded · {{ seg.Descriptor.ArtifactType || 'Artifact' }}
+                                {{ IsMediaEmbeddedArtifact(seg.Descriptor) ? 'Playable Media' : 'Embedded' }} · {{ GetEmbeddedArtifactTypeName(seg.Descriptor) }}
                               </span>
                               @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embHeaderVer) {
                                 <span class="mj-docs-badge">
@@ -2071,12 +2096,15 @@ interface DocsInlineToken {
                               </button>
                             </div>
                           </div>
+                          }
 
                           <div
                             class="mj-docs-ole-block__viewport"
-                            [hidden]="IsBlockCollapsed(seg.Descriptor)"
+                            [hidden]="chrome === 'full' && IsBlockCollapsed(seg.Descriptor)"
                             [style.height.px]="
-                              ExpandedOleBlockID === seg.Descriptor.BlockID ? 680 : seg.Descriptor.HeightPx || 420
+                              ExpandedOleBlockID === seg.Descriptor.BlockID
+                                ? 680
+                                : GetEmbeddedArtifactViewportHeight(seg.Descriptor)
                             "
                           >
                             @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embeddedVer) {
@@ -2087,6 +2115,8 @@ interface DocsInlineToken {
                                 [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
                                 [readonly]="!CanEditSegment(seg) || !IsInlineEditingBlock(seg.Descriptor.BlockID)"
                                 (ContentCommitted)="OnEmbeddedArtifactContentCommitted(seg.Descriptor, $event)"
+                                (navigationRequest)="navigationRequest.emit($event)"
+                                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
                               ></mj-artifact-type-plugin-viewer>
                             } @else {
                               <div
@@ -2106,10 +2136,12 @@ interface DocsInlineToken {
                         <!-- Live MJ Data Block (EntityView, SavedQuery, DashboardPart, InteractiveComponent) -->
                         <div
                           class="mj-docs-live-block"
+                          [class.mj-docs-clean-embed]="chrome !== 'full'"
                           [class.mj-docs-live-block--frozen]="seg.Descriptor.Mode === 'Frozen'"
                           [class.mj-docs-live-block--collapsed]="IsBlockCollapsed(seg.Descriptor)"
                           [attr.data-testid]="'live-mj-block-' + seg.Descriptor.BlockID"
                         >
+                          @if (chrome === 'full') {
                           <div class="mj-docs-live-block__header">
                             <div class="mj-docs-live-block__title">
                               <button
@@ -2196,6 +2228,7 @@ interface DocsInlineToken {
                               }
                             </div>
                           </div>
+                          }
 
                           @if (seg.Descriptor.Mode === 'Frozen' && seg.Descriptor.FrozenSnapshot) {
                             @if (OpenDriftPanelBlockID === seg.Descriptor.BlockID) {
@@ -2288,7 +2321,7 @@ interface DocsInlineToken {
                               </div>
                             }
 
-                            <div class="mj-docs-live-block__body" [hidden]="IsBlockCollapsed(seg.Descriptor)">
+                            <div class="mj-docs-live-block__body" [hidden]="chrome === 'full' && IsBlockCollapsed(seg.Descriptor)">
                               @if (!execResult.Success) {
                                 <div class="mj-docs-live-block__error">
                                   <i class="fa-solid fa-triangle-exclamation"></i>
@@ -2311,6 +2344,8 @@ interface DocsInlineToken {
                                   [SnapshotVerified]="IsSnapshotVerified(seg.Descriptor)"
                                   [Editable]="CanUserEdit && CanEditSegment(seg)"
                                   [ShowHeader]="false"
+                                  [EmbedChrome]="chrome"
+                                  (EmbedChromeChanged)="OnBlockChromeChanged(seg.Descriptor, $event)"
                                   [Compact]="true"
                                   [ShowSnapshotBar]="false"
                                   [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
@@ -2319,12 +2354,13 @@ interface DocsInlineToken {
                                   (ViewTypeOverrideChanged)="OnBlockViewTypeOverrideChanged(seg.Descriptor, $event)"
                                   (OpenInTabRequested)="OnDocsEmbedOpenInTab($event)"
                                   (OpenEntityRecord)="OpenEntityRecord.emit($event)"
-                                  (NavigationRequested)="navigationRequest?.emit($event)"
+                                  (NavigationRequested)="navigationRequest.emit($event)"
                                 ></mj-artifact-embed-frame>
                               }
                             </div>
                             @if (seg.Descriptor.Mode === 'Live') {
                               @let refreshed = LiveRefreshLabel(execResult);
+                              @if (chrome === 'full' || LiveRefreshError(execResult)) {
                               <footer class="mj-docs-live-block__provenance" data-testid="live-provenance-banner">
                                 <span>
                                   Source: {{ seg.Descriptor.EntityName || execResult.EntityName || seg.Descriptor.QueryName || seg.Descriptor.Kind }}
@@ -2340,7 +2376,9 @@ interface DocsInlineToken {
                                   <span class="mj-docs-badge mj-docs-badge--live"><i class="fa-solid fa-shield-halved"></i> FLS Verified</span>
                                 }
                               </footer>
+                              }
                             } @else if (execResult.FrozenMetadata?.SnapshotVerified) {
+                              @if (chrome === 'full') {
                               @let metadata = execResult.FrozenMetadata;
                               <footer class="mj-docs-live-block__provenance" data-testid="frozen-provenance-banner">
                                 <span>
@@ -2355,6 +2393,7 @@ interface DocsInlineToken {
                                   {{ HasZeroDrift(seg.Descriptor.BlockID) ? '0 Drift' : 'Verified' }}
                                 </span>
                               </footer>
+                              }
                             } @else {
                               <footer class="mj-docs-live-block__provenance mj-docs-live-block__provenance--warning"
                                 data-testid="unverified-snapshot-banner" [attr.data-block-id]="seg.Descriptor.BlockID">
@@ -5433,6 +5472,37 @@ interface DocsInlineToken {
         overflow-x: auto;
       }
 
+      .mj-docs-live-block.mj-docs-clean-embed,
+      .mj-docs-ole-block.mj-docs-clean-embed,
+      .mj-docs-clean-embed .mj-docs-live-block__body {
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+      .mj-docs-minimal-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--mj-text-secondary);
+        font-size: 13px;
+      }
+      .mj-docs-segment__body:has(.mj-docs-chrome-select) { position: relative; }
+      .mj-docs-chrome-select {
+        position: absolute;
+        top: 0;
+        right: 0;
+        z-index: 1;
+        width: auto;
+        pointer-events: none;
+        font-size: 12px;
+        opacity: 0;
+      }
+      .mj-docs-segment:is(:hover,:focus-within) .mj-docs-chrome-select { opacity: 1; pointer-events: auto; }
+      @media (hover: none) {
+        .mj-docs-chrome-select { position: static; opacity: 1; pointer-events: auto; }
+      }
+
       .mj-docs-ole-block__viewport {
         width: 100%;
         min-height: 320px;
@@ -7341,6 +7411,7 @@ export class MarkdownArtifactViewerComponent
    * Emitted when a user clicks a primary key, record name, or foreign key link inside an embedded Live View or Query block.
    * Picked up by `ArtifactTypePluginViewerComponent` and bubbled up to MJ Explorer to open the target entity record.
    */
+  @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() public OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
   @Output() public ToolbarPinChanged = new EventEmitter<{ Key: DocsToolbarItemKey; Pinned: boolean }>();
   @Output() public DraftContentChanged = new EventEmitter<string>();
@@ -14563,6 +14634,7 @@ export class MarkdownArtifactViewerComponent
       return;
     }
 
+    descriptor.EmbedChrome ??= 'minimal';
     const directiveText = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(descriptor);
     this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
     this.StatusBannerMessage = `Inserted ${descriptor.Title} block into document.`;
@@ -14650,6 +14722,10 @@ export class MarkdownArtifactViewerComponent
       throw new Error(`Unsupported embed source ${exhaustive}`);
     }
 
+    descriptor.EmbedChrome = spec.EmbedChrome ?? 'minimal';
+    descriptor.MediaPlayback = spec.MediaPlayback;
+    descriptor.RenditionID = spec.RenditionID;
+
     // P1 #5: Never write an unsigned/empty Mode:'Frozen' descriptor from the embed picker.
     // Route snapshot insertion through the acknowledged server freeze workflow first.
     if (targetDisplayMode === 'snapshot') {
@@ -14696,7 +14772,7 @@ export class MarkdownArtifactViewerComponent
             : sourceKind === 'component_spec'
               ? desc.ComponentID || desc.ComponentName || ''
               : sourceKind === 'dashboard_part' ? desc.DashboardID || desc.DashboardName || '' : desc.ArtifactID || '';
-    const cacheKey = `${sourceKind}|${targetId}|${desc.DashboardPartID ?? ''}|${desc.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${desc.Title ?? ''}|${desc.HeightPx ?? ''}`;
+    const cacheKey = `${sourceKind}|${targetId}|${desc.DashboardPartID ?? ''}|${desc.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${desc.Title ?? ''}|${desc.HeightPx ?? ''}|${desc.EmbedChrome ?? ''}`;
     const existing = this.embedSpecCache.get(desc.BlockID);
     if (existing && existing.key === cacheKey) {
       return existing.spec;
@@ -14706,6 +14782,7 @@ export class MarkdownArtifactViewerComponent
       TargetId: targetId,
       ...(sourceKind === 'dashboard_part' ? { DashboardID: desc.DashboardID, DashboardPartID: desc.DashboardPartID } : {}),
       VersionId: desc.VersionID ?? null,
+      EmbedChrome: desc.EmbedChrome,
       DisplayMode: displayMode,
       ViewTypeOverride: viewTypeOverride,
       TitleOverride: desc.Title ?? null,
@@ -14801,6 +14878,22 @@ export class MarkdownArtifactViewerComponent
       };
     }
     return null;
+  }
+
+  public OnBlockChromeChanged(desc: DocumentBlockSpec, chrome: EmbedChrome): void {
+    const segment = this.findSegmentForBlockId(desc.BlockID);
+    if (!IsValidEmbedChrome(chrome) || !segment?.Descriptor || !this.CanEditSegment(segment)) return;
+    const updated = { ...segment.Descriptor, EmbedChrome: chrome };
+    const result = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(this.MarkdownContent, desc.BlockID, updated);
+    if (result.Found) this.OnMarkdownChanged(result.Markdown);
+  }
+
+  public OpenEmbeddedSource(desc: DocumentBlockSpec): void {
+    if (this.isGuestSnapshotMode) return;
+    const spec = this.GetEmbedSpecForBlock(desc, this.GetBlockExecutionResult(desc));
+    if (spec.TargetId) this.OnDocsEmbedOpenInTab({
+      SourceKind: spec.SourceKind, TargetId: spec.TargetId, EntityName: desc.EntityName, ArtifactTypeName: desc.ArtifactType,
+    });
   }
 
   public OnBlockEmbedDisplayModeChanged(desc: DocumentBlockSpec, mode: EmbedDisplayMode): void {
@@ -15144,6 +15237,39 @@ export class MarkdownArtifactViewerComponent
       }
     }
     return 'Whiteboard';
+  }
+
+  public IsMediaEmbeddedArtifact(block: DocumentBlockSpec | null | undefined): boolean {
+    const typeName = this.GetEmbeddedArtifactTypeName(block);
+    const lower = typeName.trim().toLowerCase();
+    return IsMediaArtifactTypeName(typeName) || lower === 'image' || lower === 'video' || lower === 'audio';
+  }
+
+  public GetEmbeddedArtifactIcon(block: DocumentBlockSpec | null | undefined): string {
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'image production') return 'fa-wand-magic-sparkles';
+    if (lower === 'video production') return 'fa-clapperboard';
+    if (lower === 'audio production') return 'fa-microphone-lines';
+    if (lower === 'media') return 'fa-photo-film';
+    if (lower === 'image') return 'fa-image';
+    if (lower === 'video') return 'fa-video';
+    if (lower === 'audio') return 'fa-volume-high';
+    if (lower === 'whiteboard') return 'fa-chalkboard';
+    return 'fa-cube';
+  }
+
+  public GetEmbeddedArtifactViewportHeight(block: DocumentBlockSpec | null | undefined): number {
+    if (block?.HeightPx && block.HeightPx > 0) {
+      return block.HeightPx;
+    }
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'audio' || lower === 'audio production') {
+      return 340;
+    }
+    if (IsMediaArtifactTypeName(lower) || lower === 'video' || lower === 'image') {
+      return 480;
+    }
+    return 420;
   }
 
   private renderDocumentPrintableHtml(

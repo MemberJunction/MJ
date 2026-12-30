@@ -273,8 +273,20 @@ interface NarrationLine {
 
 interface VideoNarrationSpec {
     Enabled?: boolean;  // Whether voiceover narration is enabled for this production (defaults to true when omitted).
+    InheritFromBrandKit?: boolean;  // When `true`, inherits voice/provider/tuning from the active Brand Kit unless overridden below.
+    ModelID?: string;  // Optional `MJ: AI Models.ID` pinning the TTS model from the active catalog.
+    ModelName?: string;  // Optional human-readable TTS model display name matching `ModelID`.
+    VendorID?: string;  // Optional `MJ: AI Vendors.ID` pinning the preferred vendor when multiple vendors serve the model.
+    VendorName?: string;  // Optional vendor display name matching `VendorID`.
     VoiceID: string;  // Provider voice identifier (from brand kit `IBrandVoice` or brief override).
-    Provider: string;  // TTS provider name (e.g., 'ElevenLabs', 'OpenAI').
+    VoiceName?: string;  // Optional human-readable voice display name matching `VoiceID`.
+    Provider: string;  // TTS provider name (e.g., 'ElevenLabs', 'OpenAI', 'Google').
+    Speed?: number;  // Optional speaking rate multiplier (`0.5` to `2.0`).
+    Stability?: number;  // Optional provider stability setting (`0` to `1`, e.g., ElevenLabs).
+    SimilarityBoost?: number;  // Optional provider similarity boost setting (`0` to `1`, e.g., ElevenLabs).
+    Style?: number;  // Optional provider style exaggeration setting (`0` to `1`, e.g., ElevenLabs).
+    UseSpeakerBoost?: boolean;  // Optional provider speaker boost toggle (e.g., ElevenLabs).
+    Instructions?: string;  // Optional delivery/tone instructions for instruction-capable TTS models (e.g., `gpt-4o-mini-tts`,...
     Script: NarrationLine[];  // Ordered narration lines, typically one per beat.
 }
 
@@ -506,6 +518,96 @@ interface VideoProductionManifest {
     CriticRounds?: number;  // Total number of critic evaluation rounds executed before delivery.
 }
 
+type BeatSlotValue =
+    | string
+    | number
+    | boolean
+    | null
+    | Array<string | number>;
+
+type BeatSlotType =
+    | 'text'
+    | 'number'
+    | 'color'
+    | 'asset'
+    | 'data-binding'
+    | 'boolean'
+    | 'enum';
+
+interface BeatSlotDefinition {
+    Key: string;  // Stable slot identifier referenced in `SlotValues` and Suggesting View proposals.
+    Label: string;  // Human-readable inspector label for this slot.
+    Type: BeatSlotType;  // Data type controlling validation and UI editor rendering.
+    Required?: boolean;  // Whether a non-null, non-empty value must be supplied before rendering.
+    Description?: string;  // Optional editorial guidance explaining how this slot affects the beat frame.
+    DefaultValue?: BeatSlotValue;  // Optional fallback value used when `SlotValues[Key]` is omitted.
+    AllowedValues?: Array<string | number>;  // Allowed choices when `Type === 'enum'`.
+    Min?: number;  // Inclusive lower bound when `Type === 'number'`.
+    Max?: number;  // Inclusive upper bound when `Type === 'number'`.
+    MaxLength?: number;  // Maximum character count when `Type === 'text'`.
+}
+
+type BeatSlotValueMap = Record<string, BeatSlotValue>;
+
+type SlottedBeatTemplateKind =
+    | 'custom'
+    | 'title'
+    | 'statement'
+    | 'kpi-chart'
+    | 'slide';
+
+interface SlottedBeatModuleSpec {
+    ModuleID: string;  // Stable unique identifier for this module instance.
+    BeatKey: string;  // Owning beat identifier (`VideoBeat.Key` / `MediaBeatSpec.BeatID`).
+    Name: string;  // Human-readable name shown in the beat inspector.
+    Description?: string;  // Optional summary of the visual module's layout and animation behavior.
+    RuntimeHook?: 'MJVideo.OnFrame';  // Runtime animation hook contract (defaults to `'MJVideo.OnFrame'`).
+    TemplateKind?: SlottedBeatTemplateKind;  // Distinguishes custom Loop Agent modules from deterministic fast-path templates.
+    SlotSchema: BeatSlotDefinition[];  // Declarative list of editable slots exposed by this beat module.
+    SlotValues: BeatSlotValueMap;  // Current values assigned to the module's slots.
+    EntryFile?: string;  // Relative composition entry file path (never inline HTML source).
+}
+
+interface VideoMediaBeatSlotBinding {
+    SlotModuleID?: string;  // Referenced `SlottedBeatModuleSpec.ModuleID` bound to this beat.
+    SlotValues?: Record<string, unknown>;  // Per-beat slot overrides mapped by slot key.
+    Notes?: string;  // Optional editorial beat notes.
+}
+
+interface VideoMediaBrandConstraints {
+    PaletteHexes?: string[];
+    LogoAssetIDs?: string[];
+    LogoPlacementRules?: string;
+    TypographyMood?: string;
+    HeadingFont?: string;
+    BodyFont?: string;
+    ProhibitedVisualMotifs?: string[];
+    NeverInvent?: string[];
+    VoiceTone?: string;
+}
+
+interface VideoMediaRenditionExtension {
+    RenditionID: string;
+    FileID?: string;
+    OutputArtifactVersionID?: string;
+    RecipeKey?: string;
+    Format?: string;
+    Width?: number;
+    Height?: number;
+    DurationTicks?: number;
+    SizeBytes?: number;
+    Status?: string;
+    CreatedAt?: string;
+}
+
+interface VideoMediaExtensions {
+    BrandKitVersionID?: string;  // Optional `MJ: Brand Kit Versions` ID pinned on the parent `MediaProjectSpec`.
+    SlottedModulesById?: Record<string, SlottedBeatModuleSpec>;  // Per-beat slotted `MJVideo.OnFrame(t)` visual modules keyed by `ModuleID`.
+    BeatSlotsByKey?: Record<string, VideoMediaBeatSlotBinding>;  // Per-beat slot bindings and notes keyed by deterministic re-import BeatID (equals `VideoBeat.Key`...
+    BrandConstraints?: VideoMediaBrandConstraints;  // Brand Kit constraints attached to `Video.Brief.BrandConstraints`.
+    RenditionsById?: Record<string, VideoMediaRenditionExtension>;  // Lightweight `MJ: Artifact Renditions` pointers from `MediaProjectSpec.RenditionsById`.
+}
+
 interface VideoGenerationSpec {
     SpecVersion: '1.0';  // Schema version of the `VideoGenerationSpec` contract.
     Status: VideoProductionStatus;  // Current lifecycle stage of the production.
@@ -525,5 +627,6 @@ interface VideoGenerationSpec {
     Deliverables: VideoDeliverablesSpec;  // Target formats and deliverable flags (poster, contact sheets, source bundle, captions).
     Review: VideoReviewRecord;  // Evidence-based review record (gates G1–G6, critic rounds, rubric scores, human notes).
     Output?: VideoProductionManifest;  // Packaged output manifest populated when deliverables are rendered and stored.
+    MediaExtensions?: VideoMediaExtensions;  // Optional Media-suite extension envelope preserving slotted modules, beat slot values, and brand...
 }
 ```

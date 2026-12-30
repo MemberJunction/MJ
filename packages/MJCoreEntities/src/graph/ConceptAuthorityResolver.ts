@@ -165,7 +165,10 @@ export async function RankSourcesForConcepts(
     const effectiveAsOf = ResolveEffectiveAsOfDate(params.AsOfDate);
 
     const requestedIds = deduplicateUUIDs(params.ConceptIDs);
-    const explicitGraph = params.GraphNameOrID ? engine.GetGraph(params.GraphNameOrID) : undefined;
+    if (params.GraphNameOrID) {
+        await engine.EnsureProviderGraphMetadataLoaded(effectiveProvider, user);
+    }
+    const explicitGraph = params.GraphNameOrID ? engine.GetGraphForProvider(params.GraphNameOrID, effectiveProvider) : undefined;
     if (params.GraphNameOrID && !explicitGraph) {
         LogError(`ConceptAuthorityResolver: requested graph '${params.GraphNameOrID}' was not found or is not active.`);
         return [];
@@ -174,7 +177,8 @@ export async function RankSourcesForConcepts(
         await engine.EnsureGraphConceptsLoaded(explicitGraph.ID, user, effectiveProvider);
     } else if (requestedIds.length > 0) {
         // D38 lazy loading: resolve owning GraphIDs only for requested ConceptIDs that aren't cached yet
-        const missingIds = requestedIds.filter((id) => !engine.ConceptsByID.Has(id));
+        const preloadedConceptsById = engine.GetConceptsByIDForProvider(effectiveProvider);
+        const missingIds = requestedIds.filter((id) => !preloadedConceptsById.Has(id));
         if (missingIds.length > 0) {
             const probeRes = await RunView.FromMetadataProvider(dataProvider).RunView<{ ID: string; GraphID: string }>(
                 {
@@ -192,9 +196,11 @@ export async function RankSourcesForConcepts(
             }
         }
     }
-    const cachedConceptsById = engine.ConceptsByID;
+    const cachedConceptsById = engine.GetConceptsByIDForProvider(effectiveProvider);
+    // Astra R13-H6: Scope Graphs, GraphTypes, and AuthorityTiers strictly to the executing provider.
+    const providerMeta = await engine.EnsureProviderGraphMetadataLoaded(effectiveProvider, user);
 
-    const activeGraphsById = IndexByUUID(engine.Graphs.filter((g) => g.Status === 'Active'));
+    const activeGraphsById = IndexByUUID(providerMeta.Graphs.filter((g) => g.Status === 'Active'));
     const conceptsByGraph = new UUIDMap<{ Graph: MJGraphEntity; ConceptIDs: string[] }>();
     for (const conceptId of requestedIds) {
         const cached = cachedConceptsById.Get(conceptId);
@@ -219,7 +225,7 @@ export async function RankSourcesForConcepts(
     }
 
     const enrichedSources = await hydrateSourceInputsForPrincipals(params.Sources, principals, dataProvider);
-    const graphTypesById = IndexByUUID(engine.GraphTypes);
+    const graphTypesById = IndexByUUID(providerMeta.GraphTypes);
     const conceptEntity = dataProvider.EntityByName(GRAPH_CONCEPTS_ENTITY);
     const canReadParentId = conceptEntity != null && IsFieldReadableByAll(conceptEntity, 'ParentID', principals);
 
@@ -249,7 +255,7 @@ export async function RankSourcesForConcepts(
             Sources: enrichedSources,
             Concepts: collected.Concepts,
             Edges: collected.Edges,
-            AuthorityTiers: engine.AuthorityTiers,
+            AuthorityTiers: providerMeta.AuthorityTiers,
             GraphID: graph.ID,
             GraphTypeDefaultAuthorityTierID: graphType?.DefaultAuthorityTierID ?? null,
             IncludeProposed: includeProposed,

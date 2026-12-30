@@ -452,14 +452,16 @@ describe('Chat-Stream Mode vs Email-Cards Mode in MJInboxThreadDetailController'
     expect(host.querySelector('[data-testid="inbox-reaction-pill-msg-19-like"]')?.textContent).toContain('👍');
     expect(host.querySelector('[data-testid="inbox-msg-reactions-msg-1"]')).toBeNull();
 
-    // 7. Hover actions (Reply, Quote, View Raw) work cleanly
+    // 7. Hover actions (Reply, Quote, Overflow -> View Raw) work cleanly
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-reply-msg-19"]')!.click();
     expect(replySpy).toHaveBeenCalledTimes(1);
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-quote-msg-19"]')!.click();
     expect(quoteSpy).toHaveBeenCalledTimes(1);
 
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-more-msg-19"]')!.click();
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-raw-msg-19"]')!.click();
     expect(host.querySelector('[data-testid="inbox-chat-raw-msg-19"]')?.textContent).toContain('schema.skype.com/Reply');
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-more-msg-19"]')!.click();
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-raw-msg-19"]')!.click();
     expect(host.querySelector('[data-testid="inbox-chat-raw-msg-19"]')).toBeNull();
 
@@ -771,6 +773,7 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
       expect(dateSep.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0);
 
       // Copy action without clipboard MUST report failure via OnNotifyError and NEVER claim success
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-more-msg-wb-copy"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-copy-msg-wb-copy"]')!.click();
       expect(infoSpy).not.toHaveBeenCalled();
       expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/clipboard/i));
@@ -1014,10 +1017,12 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     const surfaceAfterFail = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
     expect(document.activeElement === surfaceAfterFail || surfaceAfterFail.contains(document.activeElement)).toBe(true);
 
-    // Expanded chat composer hides redundant Aa format toggle button (L3)
+    // Expanded chat composer keeps formatting toolbar collapsed by default with the Aa toggle accessible
     expect(host.querySelector('[data-testid="inbox-chat-format-toggle"]')).not.toBeNull();
     ctrl.Update({ IsExpanded: true });
-    expect(host.querySelector('[data-testid="inbox-chat-format-toggle"]')).toBeNull();
+    const expandedFmtToggle = host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-format-toggle"]');
+    expect(expandedFmtToggle).not.toBeNull();
+    expect(expandedFmtToggle?.getAttribute('aria-expanded')).toBe('false');
 
     ctrl.Destroy();
   });
@@ -1123,6 +1128,7 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
         Thread: makeTeamsThread({ Messages: [preMsg] }),
       });
       preCtrl.Mount(preHost);
+      preHost.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-more-msg-pre-copy"]')!.click();
       preHost.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-copy-msg-pre-copy"]')!.click();
       expect(writtenTexts).toEqual(['    if x:\n        return 1']);
       preCtrl.Destroy();

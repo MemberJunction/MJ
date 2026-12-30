@@ -7,6 +7,7 @@ import {
     DatabaseProviderBase,
     EMPTY_RLS_SESSION_STAMP,
     FormatRLSBooleanSessionValue,
+    IsSharedAnonymousUserID,
     RLS_SESSION_KEYS,
     RLSSessionContext,
     UserInfo,
@@ -374,5 +375,19 @@ describe('ComputeRLSSessionStampKey', () => {
         expect(ComputeRLSSessionStampKey(BuildRLSSessionStamp(supportUserA))).not.toBe(
             ComputeRLSSessionStampKey(BuildRLSSessionStamp(supportUserB))
         );
+    });
+});
+
+describe('IsSharedAnonymousUserID', () => {
+    it('recognises the shared Anonymous user in any letter case', () => {
+        expect(IsSharedAnonymousUserID('273910DF-28F1-45C1-A8F8-6E9AD8E5F008')).toBe(true);
+        expect(IsSharedAnonymousUserID('273910df-28f1-45c1-a8f8-6e9ad8e5f008')).toBe(true);
+    });
+
+    it('is false for any other user and for a missing ID', () => {
+        expect(IsSharedAnonymousUserID('ECAFCCEC-6A37-EF11-86D4-000D3A4E707E')).toBe(false);
+        expect(IsSharedAnonymousUserID('')).toBe(false);
+        expect(IsSharedAnonymousUserID(null)).toBe(false);
+        expect(IsSharedAnonymousUserID(undefined)).toBe(false);
     });
 });

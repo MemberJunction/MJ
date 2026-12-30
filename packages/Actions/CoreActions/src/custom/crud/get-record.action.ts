@@ -119,9 +119,10 @@ export class GetRecordAction extends BaseRecordMutationAction {
                     return conditionError;
                 }
             }
-            const recordData = policyOutcome.Allowed.Active
+            const permittedData = policyOutcome.Allowed.Active
                 ? AgentDataPolicyGuard.MaskRecord(rawRecordData, policyOutcome.Allowed.EvalResult.deniedFieldPatterns)
                 : rawRecordData;
+            const recordData = this.projectForCaller(permittedData, entityInfo!, params);
 
             // Add output parameter with the record data
             params.Params.push({

@@ -9,4 +9,5 @@ export * from './lib/binding-request-card.component';
 export * from './lib/binding-request-dialog.component';
 export * from './lib/binding-request-drawer.component';
 export * from './lib/binding-request-command-renderer';
+export * from './lib/connect-account-dialog/connect-account-dialog.component';
 export * from './lib/connected-accounts-widgets.module';

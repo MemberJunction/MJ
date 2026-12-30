@@ -36,6 +36,7 @@ import {
     PageWidgetTypeDefinition,
     ValidatePageSpec,
 } from '@memberjunction/public-pages-core';
+import { ArtifactBlockConfigComponent } from '../artifact-block-config/artifact-block-config.component';
 import { BasePageWidgetConfigComponent } from '../base-page-widget-config.component';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
@@ -48,6 +49,7 @@ import {
     ClonePageSpec,
     CreateEmptyPageSpec,
     CreateObjectListItem,
+    DuplicateBlockInSpec,
     FindBlock,
     FormatJsonValue,
     IsSameBlockID,
@@ -90,7 +92,7 @@ type WidgetConfigComponentInstance =
 @Component({
     standalone: true,
     selector: 'mj-page-block-editor',
-    imports: [MJButtonDirective],
+    imports: [MJButtonDirective, ArtifactBlockConfigComponent],
     templateUrl: './page-block-editor.component.html',
     styleUrls: ['./page-block-editor.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
@@ -288,6 +290,21 @@ export class PageBlockEditorComponent implements OnDestroy {
         if (result) {
             this.SelectedBlockID = result.BlockID;
             this.commit(result.Spec);
+        }
+    }
+
+    public DuplicateBlock(blockID: string): void {
+        if (this.Readonly) return;
+        const result = DuplicateBlockInSpec(this._spec, blockID);
+        if (result) {
+            this.SelectedBlockID = result.BlockID;
+            this.commit(result.Spec);
+        }
+    }
+
+    public OnArtifactPropsChange(blockID: string, props: PageJsonObject): void {
+        if (!this.Readonly && IsSameBlockID(this.SelectedBlockID, blockID)) {
+            this.commit(ReplaceBlockProps(this._spec, blockID, props));
         }
     }
 

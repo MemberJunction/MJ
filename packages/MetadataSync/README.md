@@ -1910,6 +1910,7 @@ mj sync pull --entity="AI Prompts" --no-validate
 - Field names exist on the entity
 - Virtual properties (getter/setter methods) are automatically detected
 - Fields are settable: a `__mj_` field or the primary key in `fields` is an error. Another read-only field (such as a joined display field that pull writes) is a warning, because push ignores it. For a virtual field, the warning says to set `pull.ignoreVirtualFields: true`; for another read-only field, it says to add the field to `pull.excludeFields`. Field names match the entity's fields without regard to case. A name that is not an entity field must match an entity property exactly (for example `TemplateText`); validation reports another spelling as an unknown field.
+- An `MJ: AI Agents` record does not contradict itself: some settings live both in a column and in `Configuration` (for example `AllowMemoryWrite` and `memory.allowMemoryWrite`). If a record sets both to different values, validation gives a warning, because push stores only one of them. Values that contain a reference are not compared.
 - Field values match expected data types
 - Required fields are checked intelligently (skips fields with defaults, computed fields, ReadOnly fields)
 - Foreign key relationships are valid

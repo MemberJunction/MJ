@@ -858,6 +858,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         });
 
         it('Findings 485 & 504: single host flag defaults OFF, honors Knowledge Hub setting and env override, and explicitOverride is opt-OUT only', async () => {
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
             expect(await IsCanonContextResolverEnabled()).toBe(false);
             // Finding 504: explicitOverride=true MUST NEVER force ON when host flag is OFF!
@@ -2009,6 +2010,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
 
         it('Finding 1173 & 1174: telemetry helpers log when provider is missing and rate=1.0 emits a no-control-arm warning', async () => {
             const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
             try {
                 const noProvUser = makeUser('99999999-0000-4000-8000-000000000098', 'NoProvTelemetry');
@@ -2046,6 +2048,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         });
 
         it('Finding 597: persists D34 random-holdout withholdings with WithholdReason/DecisionClass/Rate/Seed, uses per-call seed when run/session IDs absent, and honors configured rates > 0.5 without silent clamping', async () => {
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
             const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
             vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
@@ -2190,6 +2193,8 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         });
 
         it('Finding 597: generates a fresh per-call UUID holdout seed when AgentRunID and AgentSessionID are omitted', async () => {
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue(ApplicationSettingEngine.Instance);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
             vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
             getSettingSpy.mockImplementation((key) => {
@@ -2233,9 +2238,9 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             CanonGraphEngine.Instance.RegisterSemanticSearchProvider(null);
             const seedProvider = {
                 EntityByName: (name: string) =>
-                    name === 'MJ: Graph Concepts'
+                    name === 'MJ: Graph Concepts' || name === 'MJ: Application Settings'
                         ? {
-                              ID: CONCEPT_ENTITY_ID,
+                              ID: name === 'MJ: Graph Concepts' ? CONCEPT_ENTITY_ID : 'ent-app-settings',
                               Name: name,
                               Fields: [],
                               IsFieldReadableByUser: () => true,

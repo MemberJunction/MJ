@@ -7,17 +7,29 @@
  */
 import { AIEngine } from '@memberjunction/aiengine';
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import type { MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
+import type { MJAIAgentEntity, MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { ResolveProviderScopedAgentInheritanceChain } from './learning/CanonProviderAgentCascade';
+
+/** Minimal catalog slice needed for provider-scoped relationship lookups (Astra R13-H5). */
+export interface AgentRelationshipCatalog {
+    readonly Agents?: ReadonlyArray<MJAIAgentEntity>;
+    readonly AgentRelationships?: ReadonlyArray<MJAIAgentRelationshipEntity>;
+    GetAgentInheritanceChain?(agentId: string): ReadonlyArray<MJAIAgentEntity>;
+}
 
 /**
  * The parent's `BaseAgentID` inheritance chain as IDs, the parent itself first. An agent the engine
  * hasn't loaded has no chain, so it is just the parent.
  */
-function GetParentChainIDs(parentAgentId: string): string[] {
-    const engine = AIEngine.Instance;
+function GetParentChainIDs(parentAgentId: string, catalog?: AgentRelationshipCatalog): string[] {
+    const engine = catalog ?? AIEngine.Instance;
     const chain =
-        typeof engine.GetAgentInheritanceChain === 'function' ? engine.GetAgentInheritanceChain(parentAgentId) : [];
+        typeof engine.GetAgentInheritanceChain === 'function'
+            ? engine.GetAgentInheritanceChain(parentAgentId)
+            : catalog?.Agents
+              ? ResolveProviderScopedAgentInheritanceChain(parentAgentId, catalog.Agents)
+              : [];
     return chain.length > 0 ? chain.map((a) => a.ID).reverse() : [parentAgentId];
 }
 
@@ -28,16 +40,18 @@ function GetParentChainIDs(parentAgentId: string): string[] {
  */
 export function FindActiveAgentRelationship(
     parentAgentId: string,
-    subAgentId: string
+    subAgentId: string,
+    catalog?: AgentRelationshipCatalog
 ): MJAIAgentRelationshipEntity | undefined {
-    const candidates = (AIEngine.Instance.AgentRelationships ?? []).filter(
+    const relationships = catalog ? (catalog.AgentRelationships ?? []) : (AIEngine.Instance.AgentRelationships ?? []);
+    const candidates = relationships.filter(
         (r) => r.Status === 'Active' && UUIDsEqual(r.SubAgentID, subAgentId)
     );
     if (candidates.length === 0) {
         return undefined;
     }
     const rowsByParent = IndexByUUID(candidates, (r) => r.AgentID);
-    for (const agentId of GetParentChainIDs(parentAgentId)) {
+    for (const agentId of GetParentChainIDs(parentAgentId, catalog)) {
         const row = rowsByParent.Get(agentId);
         if (row) {
             return row;
@@ -55,11 +69,12 @@ export function FindActiveAgentRelationship(
  */
 export function FindChatHandlingRelationship(
     parentAgent: MJAIAgentEntityExtended,
-    subAgent: MJAIAgentEntityExtended
+    subAgent: MJAIAgentEntityExtended,
+    catalog?: AgentRelationshipCatalog
 ): MJAIAgentRelationshipEntity | undefined {
     const parentID = subAgent.ParentID;
-    if (parentID != null && new UUIDSet(GetParentChainIDs(parentAgent.ID)).Has(parentID)) {
+    if (parentID != null && new UUIDSet(GetParentChainIDs(parentAgent.ID, catalog)).Has(parentID)) {
         return undefined;
     }
-    return FindActiveAgentRelationship(parentAgent.ID, subAgent.ID);
+    return FindActiveAgentRelationship(parentAgent.ID, subAgent.ID, catalog);
 }
