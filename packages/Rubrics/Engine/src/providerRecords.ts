@@ -6,7 +6,7 @@ import { RUBRIC_JUDGE_PLACEHOLDER } from './LLMRubricEvaluator.js';
 import type { RubricCriterionTemplateData, RubricPromptData } from './promptData.js';
 import { LogError, RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
-import { ConversationEngine, MJAIPromptEntity, MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
+import { ConversationEngine, MJAIPromptEntity, MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionExampleEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
 import { EvidenceJson, HighestNonDraftVersion, type RubricNodeSnapshot, type ScoredNode } from '@memberjunction/rubrics-base';
 import { RubricEngine, type RubricEvaluationStore, type RubricRecords } from './RubricEngine.js';
 
@@ -17,6 +17,7 @@ interface RubricProvider {
     GetEntityObject(entityName: 'MJ: Rubric Versions', contextUser?: unknown): Promise<MJRubricVersionEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Criteria', contextUser?: unknown): Promise<MJRubricCriterionEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Criterion Levels', contextUser?: unknown): Promise<MJRubricCriterionLevelEntity>;
+    GetEntityObject(entityName: 'MJ: Rubric Criterion Examples', contextUser?: unknown): Promise<MJRubricCriterionExampleEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Bands', contextUser?: unknown): Promise<MJRubricBandEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Evaluations', contextUser?: unknown): Promise<MJRubricEvaluationEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Evaluation Scores', contextUser?: unknown): Promise<MJRubricEvaluationScoreEntity>;
@@ -106,7 +107,11 @@ export async function CreateDraftVersion(provider: RubricProvider, user: unknown
             id: storedIds.get(node.id) as string,
             parentId: node.parentId ? storedIds.get(node.parentId) ?? null : null,
         }));
-        if (base) await copyAnchorsAndBands(provider, user, base.id, versionId, stored);
+        if (base) {
+            await copyAnchorsAndBands(provider, user, base.id, versionId, stored);
+        } else {
+            await saveCallerSuppliedExamples(provider, user, stored);
+        }
         return { id: versionId, status: String(version.Status ?? '') };
     });
 }
@@ -204,17 +209,37 @@ async function copyAnchorsAndBands(
     const anchors = baseIds.length === 0
         ? []
         : await listRows(provider, user, 'MJ: Rubric Criterion Levels', `CriterionID IN (${baseIds.map(id => `'${id}'`).join(',')})`);
+    const baseExamples = baseIds.length === 0
+        ? []
+        : await listExamplesSafely(provider, user, baseIds);
     for (const node of nodes) {
         const sourceId = node.sourceCriterionId ?? byKey.get(node.key);
-        if (!sourceId) continue;
-        for (const anchor of anchors.filter(row => String(row.CriterionID) === sourceId)) {
-            const level = await provider.GetEntityObject('MJ: Rubric Criterion Levels', user);
-            level.NewRecord();
-            level.CriterionID = node.id;
-            level.ScaleLevelID = anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID);
-            if (anchor.AnchorValue != null && anchor.AnchorValue !== '') level.AnchorValue = Number(anchor.AnchorValue);
-            level.Descriptor = anchor.Descriptor == null ? '' : String(anchor.Descriptor);
-            if (!await level.Save()) throw new Error(level.LatestResult?.CompleteMessage || level.LatestResult?.Message || `Could not copy an anchor for ${node.key}.`);
+        if (sourceId) {
+            for (const anchor of anchors.filter(row => String(row.CriterionID) === sourceId)) {
+                const level = await provider.GetEntityObject('MJ: Rubric Criterion Levels', user);
+                level.NewRecord();
+                level.CriterionID = node.id;
+                level.ScaleLevelID = anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID);
+                if (anchor.AnchorValue != null && anchor.AnchorValue !== '') level.AnchorValue = Number(anchor.AnchorValue);
+                level.Descriptor = anchor.Descriptor == null ? '' : String(anchor.Descriptor);
+                if (!await level.Save()) throw new Error(level.LatestResult?.CompleteMessage || level.LatestResult?.Message || `Could not copy an anchor for ${node.key}.`);
+            }
+        }
+        const callerExamples = node.examples ?? [];
+        if (callerExamples.length > 0) {
+            await persistNodeExamples(provider, user, node.id, node.key, callerExamples);
+        } else if (sourceId) {
+            for (const ex of baseExamples.filter(row => String(row.RubricCriterionID) === sourceId)) {
+                const example = await provider.GetEntityObject('MJ: Rubric Criterion Examples', user);
+                example.NewRecord();
+                example.RubricCriterionID = node.id;
+                example.ScaleLevelID = ex.ScaleLevelID == null ? null : String(ex.ScaleLevelID);
+                example.NumericValue = ex.NumericValue == null || ex.NumericValue === '' ? null : Number(ex.NumericValue);
+                example.SampleAnswer = ex.SampleAnswer == null ? '' : String(ex.SampleAnswer);
+                example.Rationale = ex.Rationale == null ? '' : String(ex.Rationale);
+                example.Sequence = ex.Sequence == null ? 0 : Number(ex.Sequence);
+                if (!await example.Save()) throw new Error(example.LatestResult?.CompleteMessage || example.LatestResult?.Message || `Could not copy a graded example for ${node.key}.`);
+            }
         }
     }
     const bands = await listRows(provider, user, 'MJ: Rubric Bands', `RubricVersionID='${baseId}'`);
@@ -229,6 +254,58 @@ async function copyAnchorsAndBands(
         row.Sequence = band.Sequence == null ? 0 : Number(band.Sequence);
         if (band.Description !== undefined) row.Description = band.Description == null ? null : String(band.Description);
         if (!await row.Save()) throw new Error(row.LatestResult?.CompleteMessage || row.LatestResult?.Message || 'Could not copy a band.');
+    }
+}
+
+async function listExamplesSafely(
+    provider: RubricProvider,
+    user: unknown,
+    criterionIds: string[],
+): Promise<Record<string, unknown>[]> {
+    try {
+        return await listRows(
+            provider,
+            user,
+            'MJ: Rubric Criterion Examples',
+            `RubricCriterionID IN (${criterionIds.map(id => `'${id}'`).join(',')})`,
+        );
+    } catch {
+        return [];
+    }
+}
+
+async function saveCallerSuppliedExamples(
+    provider: RubricProvider,
+    user: unknown,
+    nodes: Array<RubricNodeSnapshot & { sourceCriterionId?: string }>,
+): Promise<void> {
+    for (const node of nodes) {
+        const callerExamples = node.examples ?? [];
+        if (callerExamples.length > 0) {
+            await persistNodeExamples(provider, user, node.id, node.key, callerExamples);
+        }
+    }
+}
+
+async function persistNodeExamples(
+    provider: RubricProvider,
+    user: unknown,
+    criterionId: string,
+    criterionKey: string,
+    examples: NonNullable<RubricNodeSnapshot['examples']>,
+): Promise<void> {
+    for (const ex of examples) {
+        const row = await provider.GetEntityObject('MJ: Rubric Criterion Examples', user);
+        row.NewRecord();
+        row.RubricCriterionID = criterionId;
+        row.ScaleLevelID = ex.scaleLevelId ?? null;
+        row.NumericValue = ex.numericValue ?? null;
+        row.SampleAnswer = ex.sampleAnswer;
+        row.Rationale = ex.rationale;
+        row.Sequence = ex.sequence;
+        if (!await row.Save()) {
+            throw new Error(row.LatestResult?.CompleteMessage || row.LatestResult?.Message || `Could not save a graded example for ${criterionKey}.`);
+        }
     }
 }
 
@@ -266,6 +343,7 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
             if (input.aiAgentRunId) row.AIAgentRunID = input.aiAgentRunId;
             if (input.aiPromptRunId) row.AIPromptRunID = input.aiPromptRunId;
             if (input.evaluatorName) row.EvaluatorName = input.evaluatorName;
+            if (input.supersedesEvaluationId) row.SupersedesEvaluationID = input.supersedesEvaluationId;
             if (input.metadata !== undefined) row.Metadata = typeof input.metadata === 'string' ? input.metadata : JSON.stringify(input.metadata);
             if (!await row.Save()) throw new Error(row.LatestResult?.CompleteMessage || row.LatestResult?.Message || 'Could not create the evaluation draft.');
             return { id: String(row.ID ?? ''), status: 'Draft' };

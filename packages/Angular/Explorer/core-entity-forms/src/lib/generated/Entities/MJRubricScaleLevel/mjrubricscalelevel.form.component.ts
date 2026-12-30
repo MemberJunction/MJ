@@ -18,7 +18,8 @@ export class MJRubricScaleLevelFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJRubricCriterionLevels', sectionName: 'Rubric Criterion Levels', isExpanded: false },
-            { sectionKey: 'mJRubricEvaluationScores', sectionName: 'Rubric Evaluation Scores', isExpanded: false }
+            { sectionKey: 'mJRubricEvaluationScores', sectionName: 'Rubric Evaluation Scores', isExpanded: false },
+            { sectionKey: 'mJRubricCriterionExamples', sectionName: 'Rubric Criterion Examples', isExpanded: false }
         ]);
     }
 }

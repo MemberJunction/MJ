@@ -1,4 +1,5 @@
-import { CanonicalJson, ContentProjection, ScoringProjection } from './canonical.js';
+import { UUIDsEqual } from '@memberjunction/global';
+import { CanonicalJson, CanonicalNumber, CompareCodePoints, ContentProjection, ScoringProjection } from './canonical.js';
 import type { RubricNodeSnapshot, RubricVersionSnapshot, VersionBump, VersionChange, VersionDiffResult } from './types.js';
 
 const RANK: Record<'Patch' | 'Minor' | 'Major', number> = { Patch: 1, Minor: 2, Major: 3 };
@@ -153,6 +154,36 @@ export class RubricVersionDiff {
         const previousDescriptors = (previous.anchors ?? []).map(anchor => anchor.descriptor).join('\n');
         const descriptors = (node.anchors ?? []).map(anchor => anchor.descriptor).join('\n');
         RubricVersionDiff.pushScalar(changes, 'Patch', subject, 'Descriptor', previousDescriptors, descriptors);
+        const previousExamples = RubricVersionDiff.canonicalExamples(base, previous);
+        const currentExamples = RubricVersionDiff.canonicalExamples(draft, node);
+        RubricVersionDiff.pushScalar(changes, 'Patch', subject, 'Examples', previousExamples, currentExamples);
+    }
+
+    private static canonicalExamples(version: RubricVersionSnapshot, node: RubricNodeSnapshot): string {
+        const examples = node.examples ?? [];
+        if (examples.length === 0) return '[]';
+        const scale = node.scaleId ? version.scales.find(item => UUIDsEqual(item.id, node.scaleId)) : undefined;
+        return CanonicalJson(
+            [...examples]
+                .map(example => {
+                    const level = example.scaleLevelId
+                        ? scale?.levels.find(item => UUIDsEqual(item.id, example.scaleLevelId))
+                        : undefined;
+                    return {
+                        normalizedValue: level ? CanonicalNumber(level.normalizedValue) : null,
+                        numericValue: example.numericValue != null ? CanonicalNumber(example.numericValue) : null,
+                        rationale: example.rationale,
+                        sampleAnswer: example.sampleAnswer,
+                        sequence: example.sequence,
+                    };
+                })
+                .sort((a, b) =>
+                    a.sequence - b.sequence
+                    || CompareCodePoints(a.normalizedValue ?? '', b.normalizedValue ?? '')
+                    || CompareCodePoints(a.numericValue ?? '', b.numericValue ?? '')
+                    || CompareCodePoints(a.sampleAnswer, b.sampleAnswer),
+                ),
+        );
     }
 
     private static diffBands(changes: VersionChange[], base: RubricVersionSnapshot, draft: RubricVersionSnapshot): void {

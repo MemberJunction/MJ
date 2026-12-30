@@ -48,6 +48,15 @@ export interface RubricLevelAnchorSnapshot {
     descriptor: string;
 }
 
+export interface RubricCriterionExampleSnapshot {
+    id?: string;
+    scaleLevelId?: string | null;
+    numericValue?: number | null;
+    sampleAnswer: string;
+    rationale: string;
+    sequence: number;
+}
+
 export interface RubricNodeSnapshot {
     id: string;
     /** Stable identity across versions. Diff and hashes match nodes by this, not by id. */
@@ -69,6 +78,7 @@ export interface RubricNodeSnapshot {
     sequence: number;
     evaluatorConfig?: unknown;
     anchors?: RubricLevelAnchorSnapshot[];
+    examples?: RubricCriterionExampleSnapshot[];
 }
 
 export interface RubricBandSnapshot {
