@@ -6,7 +6,7 @@
  * - Container / swimlane auto-sizing (`ComputeGroupBoundsForChildren`, `AutoSizeDiagramGroups`)
  */
 import dagre from '@dagrejs/dagre';
-import { CanonicalDiagramKey, CloneDiagramValue, DiagramIdMap, DiagramIdSet } from './ids.js';
+import { CanonicalDiagramKey, CloneDiagramValue, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
 import type { DiagramNodeSizeLookup } from './routing.js';
 import type {
     DiagramAlignment,
@@ -91,6 +91,23 @@ export interface DiagramHierarchicalLayoutOptions {
     DefaultNodeWidth?: number;
     DefaultNodeHeight?: number;
     Margin?: number;
+}
+
+/** Optional tuning overrides and v2 page/layer scope filters for `AutoLayoutDiagramDocument`. */
+export interface DiagramDocumentLayoutOptions extends DiagramHierarchicalLayoutOptions {
+    /** Optional page filter when laying out a multi-page v2 document. */
+    PageID?: string;
+    /** Optional layer filter when laying out a multi-layer v2 document. */
+    LayerID?: string;
+}
+
+/** Normalizes shorthand (`'TB'`, `'LR'`) and canonical layout directions to `DiagramLayoutDirection`. */
+export function NormalizeDiagramLayoutDirection(
+    direction: DiagramLayoutDirection | 'TB' | 'LR' | undefined,
+): DiagramLayoutDirection | undefined {
+    if (direction === 'TB' || direction === 'vertical') return 'vertical';
+    if (direction === 'LR' || direction === 'horizontal') return 'horizontal';
+    return undefined;
 }
 
 /** Result of `ComputeHierarchicalLayout`, preserving caller node IDs as keys. */
@@ -487,15 +504,18 @@ export function ComputeGroupBoundsForChildren(
 }
 
 /**
- * Auto-sizes all unlocked groups and swimlanes in a document bottom-up so nested
- * parent containers expand around resized child groups safely (with cycle guards),
- * honoring `measuredSizes` when provided.
+ * Auto-sizes unlocked groups/swimlanes bottom-up (cycle-safe), honoring
+ * `measuredSizes`, layer locks/visibility, and optional scope filters.
  */
 export function AutoSizeDiagramGroups(
-    doc: Pick<DiagramDocument, 'Nodes' | 'Groups'>,
+    doc: Pick<DiagramDocument, 'Nodes' | 'Groups'> & { Layers?: DiagramDocument['Layers'] },
     measuredSizes?: DiagramNodeSizeLookup,
+    scope?: { PageID?: string; LayerID?: string; GroupIDs?: DiagramIdSet },
 ): DiagramGroup[] {
     if (doc.Groups.length === 0) return [];
+    const editableLayers = doc.Layers?.length
+        ? new DiagramIdSet(doc.Layers.filter((l) => l.Visible && !l.Locked).map((l) => l.ID))
+        : null;
     const groupByID = new DiagramIdMap<DiagramGroup>();
     const updatedByID = new DiagramIdMap<DiagramGroup>();
     for (const g of doc.Groups) {
@@ -521,6 +541,10 @@ export function AutoSizeDiagramGroups(
 
     for (const group of ordered) {
         if (group.Locked || group.Collapsed) continue;
+        if (editableLayers && group.LayerID && !editableLayers.Has(group.LayerID)) continue;
+        if (scope?.PageID !== undefined && !DiagramIdsEqual(group.PageID, scope.PageID)) continue;
+        if (scope?.LayerID !== undefined && !DiagramIdsEqual(group.LayerID, scope.LayerID)) continue;
+        if (scope?.GroupIDs && !scope.GroupIDs.Has(group.ID)) continue;
         const groupKey = CanonicalDiagramKey(group.ID);
         const childRects: DiagramRect[] = [];
 
@@ -572,16 +596,86 @@ export function NormalizeNodePortsForDirection<T extends { Direction: 'input' | 
 }
 
 /**
- * Convenience helper applying hierarchical auto-layout and group auto-sizing to a full document.
- * Preserves locked node positions and ports intact while positioning movable nodes clear of them.
+ * Applies hierarchical auto-layout and group auto-sizing to a document.
+ * Preserves locked nodes/layers and lays out v2 pages independently.
  */
-export function AutoLayoutDiagramDocument(
+export function AutoLayoutDiagramDocument(doc: DiagramDocument, options?: DiagramDocumentLayoutOptions): DiagramDocument {
+    if (doc.Pages?.length && doc.Layers?.length) {
+        return autoLayoutPagedDocument(doc, options);
+    }
+    if (options?.PageID !== undefined || options?.LayerID !== undefined) {
+        return CloneDiagramValue(doc);
+    }
+    return autoLayoutSinglePage(doc, options);
+}
+
+function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramDocumentLayoutOptions): DiagramDocument {
+    const currentDirection = doc.Direction ?? 'horizontal';
+    const direction = options?.Direction ?? currentDirection;
+    const hasPageFilter = options?.PageID !== undefined;
+    const hasLayerFilter = options?.LayerID !== undefined;
+    const isScoped = hasPageFilter || hasLayerFilter;
+    const requestedLayer = hasLayerFilter ? doc.Layers!.find((l) => DiagramIdsEqual(l.ID, options!.LayerID)) : undefined;
+    const targetPageID = hasPageFilter ? options!.PageID : requestedLayer?.PageID;
+    const targetPages = isScoped
+        ? (targetPageID !== undefined ? doc.Pages!.filter((p) => DiagramIdsEqual(p.ID, targetPageID)) : [])
+        : doc.Pages!;
+    const { PageID: _pageID, LayerID: _layerID, ...singlePageOptions } = options ?? {};
+    const laidNodes = new DiagramIdMap<DiagramNode>(), laidEdges = new DiagramIdMap<DiagramEdge>(), laidGroups = new DiagramIdMap<DiagramGroup>();
+    const setOmittedEdgeSides = isScoped && direction !== currentDirection;
+    let hasEditableTargets = false;
+    for (const page of targetPages) {
+        const pageLayers = doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, page.ID));
+        const editable = new DiagramIdSet(
+            pageLayers
+                .filter((l) => l.Visible && !l.Locked && (!hasLayerFilter || DiagramIdsEqual(l.ID, options!.LayerID)))
+                .map((l) => l.ID),
+        );
+        if (editable.Size === 0) continue;
+        const obstacles = new DiagramIdSet(pageLayers.filter((l) => l.Visible && !editable.Has(l.ID)).map((l) => l.ID));
+        const subNodes = doc.Nodes.flatMap((n) => {
+            if (!DiagramIdsEqual(n.PageID, page.ID)) return [];
+            if (editable.Has(n.LayerID)) return [n];
+            return obstacles.Has(n.LayerID) ? [{ ...n, Locked: true }] : [];
+        });
+        const subGroups = doc.Groups.filter((g) => DiagramIdsEqual(g.PageID, page.ID) && editable.Has(g.LayerID));
+        if (!subNodes.some((n) => !n.Locked) && !subGroups.some((g) => !g.Locked && !g.Collapsed)) continue;
+        hasEditableTargets = true;
+        const laid = autoLayoutSinglePage(
+            {
+                ID: doc.ID, SchemaVersion: doc.SchemaVersion, Direction: direction, Nodes: subNodes,
+                Groups: subGroups,
+                Edges: doc.Edges.filter((e) => DiagramIdsEqual(e.PageID, page.ID)),
+            },
+            { ...singlePageOptions, Direction: direction },
+            setOmittedEdgeSides,
+        );
+        for (const n of laid.Nodes) if (editable.Has(n.LayerID)) laidNodes.Set(n.ID, n);
+        for (const e of laid.Edges) if (editable.Has(e.LayerID)) laidEdges.Set(e.ID, e);
+        for (const g of laid.Groups) laidGroups.Set(g.ID, g);
+    }
+    const cloned = CloneDiagramValue(doc);
+    const nextDirection = !isScoped && hasEditableTargets ? direction : cloned.Direction;
+    return {
+        ...cloned,
+        ...(nextDirection !== undefined ? { Direction: nextDirection } : {}),
+        Nodes: cloned.Nodes.map((n) => laidNodes.Get(n.ID) ?? n),
+        Edges: cloned.Edges.map((e) => laidEdges.Get(e.ID) ?? e),
+        Groups: cloned.Groups.map((g) => laidGroups.Get(g.ID) ?? g),
+    };
+}
+
+function autoLayoutSinglePage(
     doc: DiagramDocument,
     options?: DiagramHierarchicalLayoutOptions,
+    setOmittedEdgeSides = false,
 ): DiagramDocument {
     const direction = options?.Direction ?? doc.Direction ?? 'horizontal';
     const movableNodes = doc.Nodes.filter((n) => !n.Locked);
     const lockedNodes = doc.Nodes.filter((n) => n.Locked);
+    if (movableNodes.length === 0 && !doc.Groups.some((g) => !g.Locked && !g.Collapsed)) {
+        return CloneDiagramValue(doc);
+    }
 
     const movableIDs = new DiagramIdSet(movableNodes.map((n) => n.ID));
     const movableEdges = doc.Edges.filter((e) => movableIDs.Has(e.SourceNodeID) && movableIDs.Has(e.TargetNodeID));
@@ -659,14 +753,14 @@ export function AutoLayoutDiagramDocument(
         if (srcNode && !srcNode.Locked) {
             if (clonedEdge.SourcePortID) {
                 if (srcNode.Ports.length > 0) clonedEdge.SourceSide = undefined;
-            } else if (clonedEdge.SourceSide && clonedEdge.SourceSide !== 'auto') {
+            } else if ((clonedEdge.SourceSide && clonedEdge.SourceSide !== 'auto') || (setOmittedEdgeSides && !clonedEdge.SourceSide)) {
                 clonedEdge.SourceSide = defaultSrcSide;
             }
         }
         if (tgtNode && !tgtNode.Locked) {
             if (clonedEdge.TargetPortID) {
                 if (tgtNode.Ports.length > 0) clonedEdge.TargetSide = undefined;
-            } else if (clonedEdge.TargetSide && clonedEdge.TargetSide !== 'auto') {
+            } else if ((clonedEdge.TargetSide && clonedEdge.TargetSide !== 'auto') || (setOmittedEdgeSides && !clonedEdge.TargetSide)) {
                 clonedEdge.TargetSide = defaultTgtSide;
             }
         }

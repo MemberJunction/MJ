@@ -3428,6 +3428,7 @@ export type {
 } from './auth/magicLink/index.js';
 export * from './publicEdge/index.js';
 export * from './pages/index.js';
+export * from './booking/index.js';
 export { VerifyHostAssertion } from './realtimeWidget/host-identity.js';
 export type { HostAssertedIdentity, HostAssertionResult } from './realtimeWidget/host-identity.js';
 export { IsScopeLimitedPrincipal } from './auth/scopeLimitedPrincipal.js';

@@ -40,7 +40,9 @@ import {
     CompileFlowToTaskGraph,
     type FlowCompilerPath,
     type FlowCompilerStep,
+    type IFlowAgentTypeConfiguration,
 } from '@memberjunction/ai-core-plus';
+import { ValidateWorkflowDiagramOverlay } from '@memberjunction/workflow-studio-core';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
@@ -398,6 +400,49 @@ export const WorkflowDemoAgentChecks: NamedCheck[] = [
             AssertEqual(totals.PromptTokens, OWN_PROMPT_TOKENS, 'the settlement prompt-token total disagreed with the tree');
 
             console.log('      → tree reports own cost (not the rollup it feeds), with all four columns');
+        },
+    },
+
+    {
+        Id: 'workflow-demo-agents.WD6',
+        Name: 'WD6: shipped Flow demo agents carry valid TB TypeConfiguration.diagram overlays with mirrored geometry and exact compiler parity',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            for (const name of [SCHEMA_SWEEP, CONTENT_PIPELINE]) {
+                const agent = await loadFlowAgent(ctx, name);
+                Assert(typeof agent.TypeConfiguration === 'string' && agent.TypeConfiguration.trim().length > 0, `'${name}' must persist TypeConfiguration.diagram`);
+                const parsed = JSON.parse(agent.TypeConfiguration!) as IFlowAgentTypeConfiguration;
+                Assert(!!parsed.diagram, `'${name}' TypeConfiguration must include a diagram overlay`);
+                AssertEqual(parsed.diagram!.SchemaVersion, 1, `'${name}' overlay SchemaVersion`);
+                AssertEqual(parsed.diagram!.Direction, 'TB', `'${name}' overlay Direction must be TB`);
+
+                const [stepsRes, pathsRes] = await rv.RunViews(
+                    [
+                        { EntityName: 'MJ: AI Agent Steps', ExtraFilter: `AgentID='${agent.ID}'`, ResultType: 'entity_object' },
+                        { EntityName: 'MJ: AI Agent Step Paths', ResultType: 'entity_object' },
+                    ],
+                    ctx.User,
+                );
+                const stepRows = (stepsRes.Results ?? []) as unknown as FlowCompilerStep[];
+                const stepMap = Object.fromEntries(stepRows.map((s) => [s.ID.toLowerCase(), s]));
+                const pathRows = ((pathsRes.Results ?? []) as unknown as FlowCompilerPath[])
+                    .filter((p) => Object.hasOwn(stepMap, String(p.OriginStepID).toLowerCase()));
+                const pathMap = Object.fromEntries(pathRows.map((p) => [p.ID.toLowerCase(), p]));
+
+                const issues = ValidateWorkflowDiagramOverlay(parsed.diagram, stepMap, pathMap, { StrictReferences: true });
+                AssertEqual(issues.length, 0, `'${name}' overlay strict validation failed: ${JSON.stringify(issues)}`);
+                Assert(Object.keys(parsed.diagram!.GroupsByID).length >= 3, `'${name}' must include shaded phase groups`);
+                Assert(Object.keys(parsed.diagram!.AnnotationsByID).length >= 1, `'${name}' must include callout annotations`);
+
+                // Verify mirrored step coordinates
+                for (const step of stepRows) {
+                    const visual = parsed.diagram!.NodesByStepID[step.ID.toLowerCase()];
+                    Assert(!!visual?.Position && !!visual?.Size, `'${name}' step '${step.Name}' missing visual node geometry`);
+                    AssertEqual(step.PositionX, visual!.Position!.X, `'${name}' step '${step.Name}' PositionX mirror mismatch`);
+                    AssertEqual(step.PositionY, visual!.Position!.Y, `'${name}' step '${step.Name}' PositionY mirror mismatch`);
+                }
+            }
+            console.log('      → Schema Documentation Sweep & Content Pipeline TB overlays, phase zones, mirrors, and parity verified');
         },
     },
 ];

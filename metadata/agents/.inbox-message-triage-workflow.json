@@ -9,7 +9,230 @@
       "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-inbox"
+      "IconClass": "fa-solid fa-inbox",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "97cb300d-98dc-4f82-8b8c-c25ebc2bed1d": {
+              "Position": {
+                "X": 260,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "load-and-policy",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "a71749ad-3e6b-4489-b552-56ed1e037386": {
+              "Position": {
+                "X": 260,
+                "Y": 320
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 104
+              },
+              "GroupID": "load-and-policy",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "8e5c814e-10be-45e8-9116-d352d4fdab3f": {
+              "Position": {
+                "X": 260,
+                "Y": 596
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 104
+              },
+              "GroupID": "tiered-ai-triage",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "c94cf52d-fa0b-4f32-a01e-ee237175b4f9": {
+              "Position": {
+                "X": 448,
+                "Y": 824
+              },
+              "Size": {
+                "Width": 268,
+                "Height": 96
+              },
+              "GroupID": "tiered-ai-triage",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-text-violet)"
+            },
+            "3772e762-8f50-467b-83b4-79e8677493e3": {
+              "Position": {
+                "X": 260,
+                "Y": 1124
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "persist-and-escalate",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-success)"
+            },
+            "89915857-16f8-4b81-a01a-1d762c8714e8": {
+              "Position": {
+                "X": 260,
+                "Y": 1344
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "persist-and-escalate",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-warning)"
+            }
+          },
+          "EdgesByPathID": {
+            "821622c9-1529-46f3-b748-f17597f7e3a1": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Context Loaded"
+            },
+            "41988c25-420f-4e36-bdbf-39b35e96ab00": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Skip AI (Rule)"
+            },
+            "db0011e0-6781-4fcf-8ff0-d34b12af9c73": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Run AI Triage"
+            },
+            "c41b4d47-5fd9-4c5c-8d8e-f156d29c26ce": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "High Confidence"
+            },
+            "965553c3-4a96-4e57-8588-e772373ea486": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Escalate to LLM"
+            },
+            "1825632c-049d-4c87-99a4-77253a5c49a1": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Fallback / Persist"
+            },
+            "f3d41f86-76f5-4e4d-9a66-9548e1f366c9": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Urgent / VIP"
+            }
+          },
+          "GroupsByID": {
+            "load-and-policy": {
+              "ID": "load-and-policy",
+              "Kind": "group",
+              "Label": "1. Load & Policy Rules",
+              "Position": {
+                "X": 88,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 672,
+                "Height": 412
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "tiered-ai-triage": {
+              "ID": "tiered-ai-triage",
+              "Kind": "group",
+              "Label": "2. Tiered AI Triage",
+              "Position": {
+                "X": 88,
+                "Y": 540
+              },
+              "Size": {
+                "Width": 672,
+                "Height": 416
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "persist-and-escalate": {
+              "ID": "persist-and-escalate",
+              "Kind": "group",
+              "Label": "3. Persist Outcomes & VIP Escalation",
+              "Position": {
+                "X": 88,
+                "Y": 1068
+              },
+              "Size": {
+                "Width": 672,
+                "Height": 404
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "tier1-policy-note": {
+              "ID": "tier1-policy-note",
+              "Kind": "callout",
+              "Text": "Tier 1: Explicit MJ: Inbox Rules run first. Only SkipAITriage=true or disabled org policy bypasses AI.",
+              "Position": {
+                "X": 824,
+                "Y": 224
+              },
+              "Size": {
+                "Width": 328,
+                "Height": 120
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "load-and-policy"
+              },
+              "Tone": "brand"
+            },
+            "tier2-tier3-note": {
+              "ID": "tier2-tier3-note",
+              "Kind": "callout",
+              "Text": "Tier 2 -> Tier 3: Fast Decision model resolves routine threads; low confidence, VIP, or failover escalates to hardened Smart LLM.",
+              "Position": {
+                "X": 824,
+                "Y": 644
+              },
+              "Size": {
+                "Width": 328,
+                "Height": 136
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "tiered-ai-triage"
+              },
+              "Tone": "info"
+            },
+            "vip-guard-note": {
+              "ID": "vip-guard-note",
+              "Kind": "sticky",
+              "Text": "VIP / Urgent hook fires once per thread using durable completion markers to prevent duplicate alerts.",
+              "Position": {
+                "X": 824,
+                "Y": 1220
+              },
+              "Size": {
+                "Width": 328,
+                "Height": 120
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "89915857-16f8-4b81-a01a-1d762c8714e8"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -34,10 +257,10 @@
               "MessageID": "MessageID"
             },
             "Status": "Active",
-            "PositionX": 80,
-            "PositionY": 120,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 104,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "97CB300D-98DC-4F82-8B8C-C25EBC2BED1D"
@@ -79,10 +302,10 @@
               "MatchedRuleIDs": "MatchedRuleIDs"
             },
             "Status": "Active",
-            "PositionX": 360,
-            "PositionY": 120,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 320,
+            "Width": 264,
+            "Height": 104
           },
           "primaryKey": {
             "ID": "A71749AD-3E6B-4489-B552-56ED1E037386"
@@ -138,10 +361,10 @@
               "DecisionPromptRunID": "DecisionPromptRunID"
             },
             "Status": "Active",
-            "PositionX": 640,
-            "PositionY": 120,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 596,
+            "Width": 264,
+            "Height": 104
           },
           "primaryKey": {
             "ID": "8E5C814E-10BE-45E8-9116-D352D4FDAB3F"
@@ -194,10 +417,10 @@
               "PromptRunID": "PromptRunID"
             },
             "Status": "Active",
-            "PositionX": 920,
-            "PositionY": 220,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 448,
+            "PositionY": 824,
+            "Width": 268,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "C94CF52D-FA0B-4F32-A01E-EE237175B4F9"
@@ -242,10 +465,10 @@
               "PromptRunID": "PromptRunID"
             },
             "Status": "Active",
-            "PositionX": 1220,
-            "PositionY": 120,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 1124,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "3772E762-8F50-467B-83B4-79E8677493E3"
@@ -287,10 +510,10 @@
               "EscalationSummary": "EscalationSummary"
             },
             "Status": "Active",
-            "PositionX": 1520,
-            "PositionY": 120,
-            "Width": 220,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 1344,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "89915857-16F8-4B81-A01A-1D762C8714E8"

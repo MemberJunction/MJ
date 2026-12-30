@@ -266,7 +266,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                 inputSchema: {
                     type: 'object',
                     properties: {}
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'read_workbook',
@@ -274,7 +274,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                 inputSchema: {
                     type: 'object',
                     properties: {}
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'read_range',
@@ -293,7 +293,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['range']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'write_cells',
@@ -317,7 +317,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['cells']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'format_range',
@@ -358,7 +358,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['range']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'clear_range',
@@ -386,7 +386,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['range']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'insert_rows',
@@ -401,7 +401,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['atRowNumber']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_rows',
@@ -416,7 +416,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['atRowNumber']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'insert_columns',
@@ -434,7 +434,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['atColumnNumber']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_columns',
@@ -449,7 +449,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['atColumnNumber']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'add_sheet',
@@ -463,7 +463,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['name']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'rename_sheet',
@@ -476,7 +476,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['sheet', 'newName']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'duplicate_sheet',
@@ -490,7 +490,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['sheet']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'reorder_sheets',
@@ -506,7 +506,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['sheetIds']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_sheet',
@@ -518,7 +518,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['sheet']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'set_sheet_layout',
@@ -540,7 +540,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         },
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_live_table',
@@ -586,7 +586,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['sourceType']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'refresh_live_tables',
@@ -602,7 +602,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: []
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_chart',
@@ -660,7 +660,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['sourceRange']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_chart',
@@ -673,7 +673,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['chartId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_live_table',
@@ -690,7 +690,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['tableId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'embed_artifact',
@@ -721,7 +721,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['artifactId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_embedded_artifact',
@@ -734,7 +734,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
                     required: ['embedId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'sort_and_filter',
@@ -752,12 +752,12 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         },
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'get_sheets',
                 description: 'Returns sheet names, row counts, and column counts for every sheet in the workbook.',
-                inputSchema: { type: 'object', properties: {}, required: [] }
+                inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_sheet_data',
@@ -771,7 +771,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         rowCount: { type: 'number', description: 'Number of data rows to return (max 10,000). Default: 50' }
                     },
                     required: ['sheet']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'search_cells',
@@ -796,7 +796,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['query']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'aggregate_column',
@@ -809,7 +809,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         operation: { type: 'string', description: 'Aggregate operation: sum, avg, count, min, max' }
                     },
                     required: ['sheet', 'column', 'operation']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_formulas',
@@ -820,7 +820,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         sheet: { type: 'string', description: 'Sheet name or SheetID' }
                     },
                     required: ['sheet']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'merge_cells',
@@ -833,7 +833,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['range']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'unmerge_cells',
@@ -846,7 +846,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['range']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_conditional_format',
@@ -872,7 +872,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['range', 'operator', 'value1', 'highlightTone']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_conditional_format',
@@ -885,7 +885,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['ruleId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_validation_rule',
@@ -912,7 +912,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['range', 'ruleType']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_validation_rule',
@@ -925,7 +925,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['ruleId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_named_range',
@@ -941,7 +941,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['name', 'range']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_named_range',
@@ -954,7 +954,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['name']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'set_lock',
@@ -970,7 +970,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
                     required: ['range']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'release_lock',
@@ -983,7 +983,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         range: { type: 'string', description: 'Optional A1 range to match if rangeId is omitted.' },
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             ...GetSharedCommentAndSuggestionToolDefinitions('spreadsheet')
         ];

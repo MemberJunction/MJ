@@ -88,7 +88,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'When true, includes the full regions and speakerNotes for every slide.'
                         }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_deck_outline',
@@ -97,7 +97,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 inputSchema: {
                     type: 'object',
                     properties: {}
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_slide',
@@ -109,7 +109,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         slideId: { type: 'string', description: 'Stable SlideID of the slide to inspect.' },
                         slideNumber: { type: 'number', description: '1-based slide number if slideId is not provided.' }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'list_design_options',
@@ -118,7 +118,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 inputSchema: {
                     type: 'object',
                     properties: {}
-                }
+                }, Mutates: false, Permission: 'read'
             },
             ...SLIDE_DESIGN_TOOLS,
             {
@@ -153,7 +153,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['title']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_slide',
@@ -187,7 +187,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_slide',
@@ -202,7 +202,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'duplicate_slide',
@@ -218,7 +218,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'reorder_slides',
@@ -238,7 +238,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideIds']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_slide_element',
@@ -285,7 +285,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_slide_region',
@@ -325,7 +325,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_slide_element',
@@ -341,7 +341,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_speaker_notes',
@@ -357,7 +357,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'speakerNotes']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_deck_metadata',
@@ -383,7 +383,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Optional SHA-256 revision hash for optimistic concurrency protection.'
                         }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             ...GetSlideDeckThemeAndBrandKitToolDefinitions(VALID_THEME_PRESET_IDS),
             {
@@ -401,7 +401,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'generate_deck_from_markdown',
@@ -423,7 +423,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['markdown']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'duplicate_region',
@@ -437,7 +437,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'align_distribute_regions',
@@ -454,7 +454,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId', 'orderedRegionIds']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_speaker_notes',
@@ -468,7 +468,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId', 'speakerNotes']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'batch_mutate_slides',
@@ -496,7 +496,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['operations']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'set_lock',
@@ -510,7 +510,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'release_lock',
@@ -523,7 +523,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             ...GetSharedCommentAndSuggestionToolDefinitions('slides')
         ];

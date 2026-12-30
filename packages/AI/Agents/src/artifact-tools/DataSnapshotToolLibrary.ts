@@ -276,8 +276,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
             {
                 name: 'get_tables',
                 description: 'Returns table names, row counts, and column schemas for every table in the snapshot.',
-                inputSchema: { type: 'object', properties: {}, required: [] },
-            },
+                inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read'             },
             {
                 name: 'get_schema',
                 description: 'Returns column names, types, and descriptions for a specific table.',
@@ -285,8 +284,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
                     type: 'object',
                     properties: { table: { type: 'string', description: 'Table name (optional when the snapshot has only one table)' } },
                     required: [],
-                },
-            },
+                }, Mutates: false, Permission: 'read'             },
             {
                 name: 'get_rows',
                 description: 'Returns a slice of rows from a table as a JSON array.',
@@ -298,8 +296,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
                         count: { type: 'number', description: 'Number of rows to return' },
                     },
                     required: ['start', 'count'],
-                },
-            },
+                }, Mutates: false, Permission: 'read'             },
             {
                 name: 'search_rows',
                 description: 'Returns rows matching a SINGLE field condition (max 200 rows). Operators: eq, neq, gt, lt, gte, lte, contains, startsWith. For multiple conditions (AND/OR), use `filter`.',
@@ -313,8 +310,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
                         limit: { type: 'number', description: 'Max rows to return. Default: 200' },
                     },
                     required: ['field', 'operator', 'value'],
-                },
-            },
+                }, Mutates: false, Permission: 'read'             },
             {
                 name: 'aggregate',
                 description: 'Computes an aggregate over a field. Operations: ' +
@@ -335,8 +331,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
                         p: { type: 'number', description: 'Percentile 0-100. Required when operation is "percentile".' },
                     },
                     required: ['field', 'operation'],
-                },
-            },
+                }, Mutates: false, Permission: 'read'             },
             {
                 name: 'group_aggregate',
                 description: 'GROUP BY one or more fields and compute one or more aggregations per group (SQL "GROUP BY ... [HAVING] ... [ORDER BY] ... [LIMIT]"). ' +
@@ -382,8 +377,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
                         limit: { type: 'number', description: 'Optional max number of groups to return.' },
                     },
                     required: ['groupBy', 'aggregations'],
-                },
-            },
+                }, Mutates: false, Permission: 'read'             },
             {
                 name: 'compute',
                 description: 'Adds a derived column from a safe arithmetic expression over numeric fields, then optionally sorts by it and returns the top/bottom N rows. ' +
@@ -401,8 +395,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
                         limit: { type: 'number', description: 'Optional max rows to return (top/bottom N after sort).' },
                     },
                     required: ['expression', 'as'],
-                },
-            },
+                }, Mutates: false, Permission: 'read'             },
             {
                 name: 'filter',
                 description: 'Returns rows matching MULTIPLE field conditions combined with AND/OR (max 200 rows by default). ' +
@@ -428,8 +421,7 @@ export class DataSnapshotToolLibrary extends BaseArtifactToolLibrary {
                         limit: { type: 'number', description: 'Max rows to return. Default: 200' },
                     },
                     required: ['conditions'],
-                },
-            },
+                }, Mutates: false, Permission: 'read'             },
         ];
     }
 

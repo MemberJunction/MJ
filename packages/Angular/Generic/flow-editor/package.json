@@ -44,6 +44,7 @@
     "@foblex/platform": "1.0.4",
     "@foblex/utils": "1.1.1",
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/diagram-core": "6.3.0-edge.7",

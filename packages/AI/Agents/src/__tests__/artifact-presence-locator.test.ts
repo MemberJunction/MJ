@@ -6,12 +6,12 @@ import {
     GetArtifactAgentPresenceHook,
     GetArtifactLiveContentReaderHook,
     GetArtifactLiveMutationHook,
-    MUTATING_ARTIFACT_TOOL_NAMES,
     ResolvePresenceDomain,
     SetArtifactAgentPresenceHook,
     SetArtifactLiveContentReaderHook,
     SetArtifactLiveMutationHook,
 } from '../artifact-presence-locator';
+import { GovernedArtifactService } from '../GovernedArtifactService';
 import { SpreadsheetEngine } from '@memberjunction/core-entities';
 
 describe('artifact-presence-locator', () => {
@@ -49,17 +49,24 @@ describe('artifact-presence-locator', () => {
         expect(ResolvePresenceDomain('Spreadsheet')).toBe('spreadsheet');
         expect(ResolvePresenceDomain('Markdown Document')).toBe('document');
         expect(ResolvePresenceDomain('Presentation')).toBe('slides');
+        expect(ResolvePresenceDomain('Diagram')).toBe('diagram');
+        expect(ResolvePresenceDomain('Workflow')).toBe('workflow');
         expect(ResolvePresenceDomain('Whiteboard Diagram')).toBe('whiteboard');
         expect(ResolvePresenceDomain('Unknown')).toBe('generic');
     });
 
-    it('marks mutating domain tools accurately while excluding read-only tools', () => {
-        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('upsert_live_table')).toBe(true);
-        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('write_cells')).toBe(true);
-        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('insert_live_block')).toBe(true);
-        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('add_slide')).toBe(true);
-        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('read_range')).toBe(false);
-        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('get_outline')).toBe(false);
+    it('classifies mutating domain tools via typed definitions while excluding read-only tools', () => {
+        const gas = GovernedArtifactService.Instance;
+        expect(gas.IsMutatingTool('upsert_live_table', 'Excel Spreadsheet')).toBe(true);
+        expect(gas.IsMutatingTool('write_cells', 'Excel Spreadsheet')).toBe(true);
+        expect(gas.IsMutatingTool('insert_live_block', 'Markdown Document')).toBe(true);
+        expect(gas.IsMutatingTool('add_slide', 'Presentation')).toBe(true);
+        expect(gas.IsMutatingTool('add_node', 'Diagram')).toBe(true);
+        expect(gas.IsMutatingTool('read_range', 'Excel Spreadsheet')).toBe(false);
+        expect(gas.IsMutatingTool('get_outline', 'Markdown Document')).toBe(false);
+        expect(gas.IsMutatingTool('get_diagram_summary', 'Diagram')).toBe(false);
+        // Fail closed for unknown tools (§4.1)
+        expect(gas.IsMutatingTool('phantom_unknown_tool', 'Diagram')).toBe(true);
     });
 
     it('extracts spreadsheet bounding range from write_cells and upsert_live_table toolData', () => {
@@ -145,37 +152,48 @@ describe('artifact-presence-locator', () => {
         );
     });
 
-    it('includes clear_range and Slice B parity tools in MUTATING_ARTIFACT_TOOL_NAMES and omits phantom/deferred tools', () => {
-        const expectedMutating = [
-            'clear_range',
-            'move_block',
-            'duplicate_block',
-            'duplicate_slide',
-            'update_deck_metadata',
-            'format_range',
-            'delete_rows',
-            'delete_columns',
-            'delete_chart',
-            'delete_live_table',
-            'delete_embedded_artifact',
-            'set_sheet_layout',
-            'duplicate_sheet',
-            'reorder_sheets',
-            'propose_suggestion',
-            'review_suggestion',
-            'merge_cells',
-            'unmerge_cells',
-            'upsert_conditional_format',
-            'upsert_validation_rule',
-            'upsert_named_range',
+    it('classifies Slice B parity and diagram tools accurately via resolved tool definitions', () => {
+        const gas = GovernedArtifactService.Instance;
+        const mutatingChecks: Array<[string, string]> = [
+            ['clear_range', 'Excel Spreadsheet'],
+            ['move_block', 'Markdown Document'],
+            ['duplicate_block', 'Markdown Document'],
+            ['duplicate_slide', 'Presentation'],
+            ['update_deck_metadata', 'Presentation'],
+            ['format_range', 'Excel Spreadsheet'],
+            ['delete_rows', 'Excel Spreadsheet'],
+            ['delete_columns', 'Excel Spreadsheet'],
+            ['delete_chart', 'Excel Spreadsheet'],
+            ['delete_live_table', 'Excel Spreadsheet'],
+            ['delete_embedded_artifact', 'Excel Spreadsheet'],
+            ['set_sheet_layout', 'Excel Spreadsheet'],
+            ['duplicate_sheet', 'Excel Spreadsheet'],
+            ['reorder_sheets', 'Excel Spreadsheet'],
+            ['propose_suggestion', 'Diagram'],
+            ['review_suggestion', 'Diagram'],
+            ['merge_cells', 'Excel Spreadsheet'],
+            ['unmerge_cells', 'Excel Spreadsheet'],
+            ['upsert_conditional_format', 'Excel Spreadsheet'],
+            ['upsert_validation_rule', 'Excel Spreadsheet'],
+            ['upsert_named_range', 'Excel Spreadsheet'],
         ];
-        for (const name of expectedMutating) {
-            expect(MUTATING_ARTIFACT_TOOL_NAMES.has(name), `expected ${name} to be mutating`).toBe(true);
+        for (const [name, typeName] of mutatingChecks) {
+            expect(gas.IsMutatingTool(name, typeName), `expected ${name} on ${typeName} to be mutating`).toBe(true);
         }
 
-        const phantomTools = ['replace_section', 'insert_section', 'delete_section', 'set_cells'];
-        for (const name of phantomTools) {
-            expect(MUTATING_ARTIFACT_TOOL_NAMES.has(name), `expected ${name} to be absent`).toBe(false);
-        }
+        const diagramLoc = ExtractAgentTargetLocation(
+            'add_node',
+            { pageId: 'page-1', node: { ID: 'node-triage', Position: { X: 120, Y: 240 } } },
+            '{}',
+            'Diagram',
+        );
+        expect(diagramLoc).toEqual({
+            Domain: 'diagram',
+            PageID: 'page-1',
+            ElementKind: 'node',
+            ElementID: 'node-triage',
+            Point: { X: 120, Y: 240 },
+        });
+        expect(FormatAgentActionSummary('add_node', {}, diagramLoc)).toBe('Adding diagram node (page-1 / node:node-triage)');
     });
 });

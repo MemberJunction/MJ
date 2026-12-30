@@ -40,6 +40,8 @@ export const CORE_CONSTANT_RESERVED_SERVER_EXTENSION_ROOTS: readonly string[] = 
     '/widget',                // WIDGET_MOUNT_PATH
     '/engagement',            // ENGAGEMENT_BEACON_MOUNT_PATH
     '/pages',                 // PAGES_MOUNT_PATH
+    '/book',                  // BOOKING_PAGE_MOUNT_PATH
+    '/booking',               // BOOKING_API_MOUNT_PATH
 ];
 
 /**

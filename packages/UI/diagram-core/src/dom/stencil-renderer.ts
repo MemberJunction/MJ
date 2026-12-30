@@ -1,18 +1,40 @@
 /**
  * L1 Vanilla DOM + SVG stencil renderer for `@memberjunction/diagram-core/dom`.
- * Renders swimlanes/groups, all built-in Lucidchart/Visio stencil shapes
- * (`process`, `decision`, `start-end`, `database`, `note`, `custom`), badges,
- * and interactive connection ports.
+ * Renders shaded nested swimlanes/groups, all built-in diagram stencil shapes via
+ * shared L0 `BuildDiagramShapePaths`, badges, safe card slots, and interactive ports.
  */
-import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { ComputeDiagramPortPlacements } from '../routing.js';
 import { ResolveVisibleErdFields } from '../erd-layout.js';
-import type { DiagramAnnotation, DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
-import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
+import type { DiagramAnnotation, DiagramGroup, DiagramLayer, DiagramLayoutDirection, DiagramNode } from '../types.js';
+import { CreateHtmlElement } from './dom-helpers.js';
+import {
+    ComputeDiagramCardSignature,
+    IsRichStencilKind,
+    OrderDiagramDomElementsForPaint,
+    RenderDiagramCardSlot,
+    RenderDiagramNodeBadges,
+    RenderRichStencilBody,
+    RenderSceneBackedStencilBody,
+    type DiagramCardSlotRenderer,
+} from './rich-stencils.js';
 
 /** Stable identity tracker for custom node renderer callbacks so replacing a renderer invalidates cached DOM bodies. */
 const customRendererIds = new WeakMap<DiagramNodeCustomRenderer, number>();
 let nextCustomRendererId = 1;
+/** In-memory body signatures per node element so card identifiers never leak into DOM attributes. */
+const nodeBodySignatures = new WeakMap<HTMLElement, string>();
+/** Maximum nested group hierarchy depth walked when calculating group shading depth. */
+const MAX_GROUP_SHADING_DEPTH = 16; // Bounds ancestor lookup against malformed parent loops.
+/** Default header strip height (px) on scene groups and swimlanes matching L0 `BuildDiagramScene`. */
+const DEFAULT_GROUP_HEADER_PX = 36; // Matches L0 scene.ts DEFAULT_GROUP_HEADER_PX.
+/** Minimum group header strip height (px) matching L0 `BuildDiagramScene`. */
+const MIN_GROUP_HEADER_PX = 24; // Matches L0 scene.ts minimum header clamp.
+
+/** Computes the rendered/collapsed header strip height (px) for a DOM group or swimlane. */
+export function ComputeDiagramDomGroupHeaderHeight(group: Pick<DiagramGroup, 'Size' | 'HeaderHeight'>): number {
+    return Math.min(group.Size.Height, Math.max(MIN_GROUP_HEADER_PX, group.HeaderHeight ?? DEFAULT_GROUP_HEADER_PX));
+}
 
 function getCustomRendererSignature(renderer: DiagramNodeCustomRenderer | undefined): string {
     if (!renderer) return 'none';
@@ -31,52 +53,148 @@ export type DiagramNodeCustomRenderer = (node: DiagramNode, container: HTMLEleme
 export interface DiagramStencilRenderOptions {
     SelectedNodeIDs: DiagramIdSet;
     SelectedGroupIDs: DiagramIdSet;
+    LockedLayerIDs?: DiagramIdSet;
+    Layers?: readonly DiagramLayer[];
     ConnectSourceNodeID?: string | null;
     ReadOnly: boolean;
     LayoutDirection?: DiagramLayoutDirection;
     RenderCustomNode?: DiagramNodeCustomRenderer;
+    RenderCardSlot?: DiagramCardSlotRenderer;
 }
 
-/** Renders all swimlanes and group frames into `layer`. */
+/**
+ * Reconciles all swimlanes and group frames into `layer` in place by canonical ID,
+ * preserving keyboard focus and nesting depth shading across re-renders.
+ */
 export function RenderDiagramGroups(
     doc: Document,
     layer: HTMLElement,
     groups: readonly DiagramGroup[],
     options: DiagramStencilRenderOptions,
 ): void {
-    const frag = doc.createDocumentFragment();
-    for (const group of groups) {
-        frag.appendChild(createGroupElement(doc, group, options));
+    const existingByKey = new Map<string, HTMLElement>();
+    for (const child of Array.from(layer.children)) {
+        const el = child as HTMLElement;
+        const id = el.dataset['groupId'];
+        if (id) existingByKey.set(CanonicalDiagramKey(id), el);
     }
-    layer.replaceChildren(frag);
+
+    const groupById = new DiagramIdMap<DiagramGroup>();
+    for (const g of groups) groupById.Set(g.ID, g);
+
+    const paintOrdered = OrderDiagramDomElementsForPaint(groups, 0, options.Layers);
+    const activeKeys = new Set<string>();
+    const ordered: HTMLElement[] = [];
+    for (const { Item: group, ZIndex: paintZIndex } of paintOrdered) {
+        const key = CanonicalDiagramKey(group.ID);
+        activeKeys.add(key);
+        const depth = computeGroupNestingDepth(group, groupById);
+        const existing = existingByKey.get(key);
+        if (existing) {
+            updateGroupElement(doc, existing, group, depth, paintZIndex, options);
+            ordered.push(existing);
+        } else {
+            const el = CreateHtmlElement(doc, 'div', 'mj-diagram-group');
+            updateGroupElement(doc, el, group, depth, paintZIndex, options);
+            ordered.push(el);
+        }
+    }
+
+    for (const [key, el] of existingByKey.entries()) {
+        if (!activeKeys.has(key)) el.remove();
+    }
+    for (let i = 0; i < ordered.length; i++) {
+        const groupEl = ordered[i]!;
+        const currentAtIdx = layer.children[i];
+        if (currentAtIdx !== groupEl) {
+            layer.insertBefore(groupEl, currentAtIdx ?? null);
+        }
+    }
 }
 
-function createGroupElement(doc: Document, group: DiagramGroup, options: DiagramStencilRenderOptions): HTMLElement {
+function computeGroupNestingDepth(group: DiagramGroup, byId: DiagramIdMap<DiagramGroup>): number {
+    let depth = 0;
+    let current = group.ParentGroupID;
+    const seen = new DiagramIdSet([group.ID]);
+    while (current && depth < MAX_GROUP_SHADING_DEPTH && !seen.Has(current)) {
+        seen.Add(current);
+        const parent = byId.Get(current);
+        if (!parent) break;
+        depth++;
+        current = parent.ParentGroupID;
+    }
+    return depth;
+}
+
+function updateGroupElement(
+    doc: Document,
+    el: HTMLElement,
+    group: DiagramGroup,
+    depth: number,
+    paintZIndex: number | undefined,
+    options: DiagramStencilRenderOptions,
+): void {
     const selected = options.SelectedGroupIDs.Has(group.ID);
-    const el = CreateHtmlElement(
-        doc,
-        'div',
-        `mj-diagram-group mj-diagram-group--${group.Kind}${selected ? ' mj-diagram-group--selected' : ''}`,
-    );
+    const locked = Boolean(group.Locked || options.LockedLayerIDs?.Has(group.LayerID));
+    const collapsed = Boolean(group.Collapsed);
+    const orientation = group.Orientation ?? 'horizontal';
+    const headerHeight = ComputeDiagramDomGroupHeaderHeight(group);
+
+    el.className = [
+        'mj-diagram-group',
+        `mj-diagram-group--${group.Kind}`,
+        `mj-diagram-group--orientation-${orientation}`,
+        depth > 0 ? 'mj-diagram-group--nested' : '',
+        selected ? 'mj-diagram-group--selected' : '',
+        locked ? 'mj-diagram-group--locked' : '',
+        collapsed ? 'mj-diagram-group--collapsed' : '',
+    ]
+        .filter(Boolean)
+        .join(' ');
     el.dataset['groupId'] = group.ID;
+    el.dataset['groupDepth'] = String(depth);
+    el.dataset['groupCollapsed'] = String(collapsed);
+    if (group.ParentGroupID) el.dataset['parentGroupId'] = group.ParentGroupID;
+    else delete el.dataset['parentGroupId'];
+
+    el.tabIndex = 0;
     el.setAttribute('role', 'group');
+    el.setAttribute('aria-pressed', String(selected));
     el.setAttribute('aria-label', `${group.Kind === 'swimlane' ? 'Swimlane' : 'Group'}: ${group.Label}`);
     el.style.left = `${group.Position.X}px`;
     el.style.top = `${group.Position.Y}px`;
     el.style.width = `${group.Size.Width}px`;
-    el.style.height = `${group.Size.Height}px`;
-    if (group.AccentColor) {
-        el.style.setProperty('--mj-diagram-group-accent', group.AccentColor);
-    }
+    el.style.height = `${collapsed ? headerHeight : group.Size.Height}px`;
+    if (paintZIndex !== undefined) el.style.zIndex = String(paintZIndex);
+    else el.style.removeProperty('z-index');
+    if (group.AccentColor) el.style.setProperty('--mj-diagram-group-accent', group.AccentColor);
+    else el.style.removeProperty('--mj-diagram-group-accent');
 
-    const header = CreateHtmlElement(doc, 'div', 'mj-diagram-group-header');
-    header.dataset['groupDragHandle'] = group.ID;
-    header.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-group-title', group.Label));
-    if (group.Subtitle) {
-        header.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-group-subtitle', group.Subtitle));
+    const headerSig = JSON.stringify([group.Label, group.Subtitle ?? '', collapsed, locked, options.ReadOnly]);
+    if (el.dataset['groupHeaderSig'] !== headerSig) {
+        const activeEl = doc.activeElement as HTMLElement | null;
+        const hadCollapseFocus = Boolean(activeEl && el.contains(activeEl) && activeEl.closest('[data-group-collapse]'));
+        el.dataset['groupHeaderSig'] = headerSig;
+        const header = CreateHtmlElement(doc, 'div', 'mj-diagram-group-header');
+        header.dataset['groupDragHandle'] = group.ID;
+        header.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-group-title', group.Label));
+        if (group.Subtitle) {
+            header.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-group-subtitle', group.Subtitle));
+        }
+        let toggle: HTMLButtonElement | null = null;
+        if (!options.ReadOnly && !locked) {
+            toggle = CreateHtmlElement(doc, 'button', 'mj-diagram-group-collapse-btn', collapsed ? '+' : '−');
+            toggle.type = 'button';
+            toggle.dataset['groupCollapse'] = group.ID;
+            toggle.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${group.Label}`);
+            toggle.setAttribute('aria-expanded', String(!collapsed));
+            header.appendChild(toggle);
+        }
+        el.replaceChildren(header);
+        if (hadCollapseFocus) {
+            (toggle ?? el).focus();
+        }
     }
-    el.appendChild(header);
-    return el;
 }
 
 /**
@@ -96,18 +214,19 @@ export function RenderDiagramNodes(
         if (id) existingByKey.set(CanonicalDiagramKey(id), el);
     }
 
+    const paintOrdered = OrderDiagramDomElementsForPaint(nodes, 2, options.Layers);
     const activeKeys = new Set<string>();
     const ordered: HTMLElement[] = [];
-    for (const node of nodes) {
+    for (const { Item: node, ZIndex: paintZIndex } of paintOrdered) {
         if (node.BoundRecordHandle) continue;
         const key = CanonicalDiagramKey(node.ID);
         activeKeys.add(key);
         const existing = existingByKey.get(key);
         if (existing) {
-            updateNodeElement(doc, existing, node, options);
+            updateNodeElement(doc, existing, node, paintZIndex, options);
             ordered.push(existing);
         } else {
-            ordered.push(createNodeElement(doc, node, options));
+            ordered.push(createNodeElement(doc, node, paintZIndex, options));
         }
     }
 
@@ -124,9 +243,14 @@ export function RenderDiagramNodes(
     }
 }
 
-function createNodeElement(doc: Document, node: DiagramNode, options: DiagramStencilRenderOptions): HTMLElement {
+function createNodeElement(
+    doc: Document,
+    node: DiagramNode,
+    paintZIndex: number | undefined,
+    options: DiagramStencilRenderOptions,
+): HTMLElement {
     const el = CreateHtmlElement(doc, 'div', 'mj-diagram-node');
-    updateNodeElement(doc, el, node, options);
+    updateNodeElement(doc, el, node, paintZIndex, options);
     return el;
 }
 
@@ -134,9 +258,11 @@ function updateNodeElement(
     doc: Document,
     el: HTMLElement,
     node: DiagramNode,
+    paintZIndex: number | undefined,
     options: DiagramStencilRenderOptions,
 ): void {
     const selected = options.SelectedNodeIDs.Has(node.ID);
+    const locked = Boolean(node.Locked || options.LockedLayerIDs?.Has(node.LayerID));
     const isConnectSrc =
         options.ConnectSourceNodeID != null &&
         CanonicalDiagramKey(options.ConnectSourceNodeID) === CanonicalDiagramKey(node.ID);
@@ -145,7 +271,7 @@ function updateNodeElement(
         'mj-diagram-node',
         `mj-diagram-node--kind-${node.Kind}`,
         selected ? 'mj-diagram-node--selected' : '',
-        node.Locked ? 'mj-diagram-node--locked' : '',
+        locked ? 'mj-diagram-node--locked' : '',
         isConnectSrc ? 'mj-diagram-node--connect-source' : '',
         statusClass.trim(),
     ]
@@ -162,17 +288,17 @@ function updateNodeElement(
     el.style.top = `${node.Position.Y}px`;
     el.style.width = `${node.Size.Width}px`;
     el.style.height = `${node.Size.Height}px`;
-    if (node.ZIndex !== undefined) el.style.zIndex = String(node.ZIndex);
+    if (paintZIndex !== undefined) el.style.zIndex = String(paintZIndex);
     else el.style.removeProperty('z-index');
     if (node.AccentColor) el.style.setProperty('--mj-diagram-accent', node.AccentColor);
     else el.style.removeProperty('--mj-diagram-accent');
 
-    const bodySig = computeNodeBodySignature(node, options.RenderCustomNode);
+    const bodySig = computeNodeBodySignature(node, options.RenderCustomNode, options.RenderCardSlot);
     const existingBody = el.querySelector<HTMLElement>(':scope > [data-node-body]');
-    if (!existingBody || el.dataset['bodySig'] !== bodySig) {
-        const body = renderNodeStencilBody(doc, node, options.RenderCustomNode);
+    if (!existingBody || nodeBodySignatures.get(el) !== bodySig) {
+        const body = renderNodeStencilBody(doc, node, options.RenderCustomNode, options.RenderCardSlot);
         body.dataset['nodeBody'] = 'true';
-        el.dataset['bodySig'] = bodySig;
+        nodeBodySignatures.set(el, bodySig);
         if (existingBody) {
             existingBody.replaceWith(body);
         } else {
@@ -180,10 +306,14 @@ function updateNodeElement(
         }
     }
 
-    reconcilePortHandles(doc, el, node, options.ReadOnly, options.LayoutDirection ?? 'horizontal');
+    reconcilePortHandles(doc, el, node, options.ReadOnly || locked, options.LayoutDirection ?? 'horizontal');
 }
 
-function computeNodeBodySignature(node: DiagramNode, customRenderer?: DiagramNodeCustomRenderer): string {
+function computeNodeBodySignature(
+    node: DiagramNode,
+    customRenderer?: DiagramNodeCustomRenderer,
+    renderCardSlot?: DiagramCardSlotRenderer,
+): string {
     if (node.Kind === 'custom' && customRenderer) {
         const { Position: _pos, Ports: _ports, ...visualState } = node;
         try {
@@ -199,11 +329,12 @@ function computeNodeBodySignature(node: DiagramNode, customRenderer?: DiagramNod
         node.Subtitle ?? '',
         node.Size.Width,
         node.Size.Height,
+        node.TargetPageID ?? '',
         node.LayoutPin ?? '',
         node.Collapsed ?? false,
         node.ErdBinding?.FieldSignatureHash ?? '',
         node.ErdBinding?.VisibleFieldNames ?? [],
-        node.Card?.Kind ?? '',
+        ComputeDiagramCardSignature(node.Card, renderCardSlot),
         node.Badges?.map((b) => [b.Label, b.Value, b.Tone ?? '', b.Icon ?? '', b.Color ?? '']) ?? [],
     ]);
 }
@@ -212,6 +343,7 @@ function renderNodeStencilBody(
     doc: Document,
     node: DiagramNode,
     customRenderer?: DiagramNodeCustomRenderer,
+    renderCardSlot?: DiagramCardSlotRenderer,
 ): HTMLElement {
     if (node.Kind === 'custom' && customRenderer) {
         const container = CreateHtmlElement(doc, 'div', 'mj-diagram-stencil-process');
@@ -222,21 +354,31 @@ function renderNodeStencilBody(
         const pill = CreateHtmlElement(doc, 'div', 'mj-diagram-stencil-start-end');
         pill.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-title', node.Label));
         if (node.Subtitle) pill.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
+        const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
+        if (badgesRow) pill.appendChild(badgesRow);
+        if (node.Card) pill.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, renderCardSlot));
         return pill;
     }
     if (node.Kind === 'table' && node.ErdBinding) {
         return renderErdTableCard(doc, node);
     }
-    if (node.Kind === 'card' || node.Card) {
+    if (node.Card?.Kind === 'LiveEntityRecord' || (node.Kind === 'card' && !node.Card && !renderCardSlot)) {
         return renderLiveEntityCard(doc, node);
     }
     if (node.Kind === 'decision' || node.Kind === 'database' || node.Kind === 'note') {
-        return renderSvgBackedStencil(doc, node);
+        return renderSvgBackedStencil(doc, node, renderCardSlot);
     }
-    return renderProcessCard(doc, node);
+    if (IsRichStencilKind(node.Kind)) {
+        return RenderRichStencilBody(doc, node, renderCardSlot);
+    }
+    return renderProcessCard(doc, node, renderCardSlot);
 }
 
-function renderProcessCard(doc: Document, node: DiagramNode): HTMLElement {
+function renderProcessCard(
+    doc: Document,
+    node: DiagramNode,
+    renderCardSlot?: DiagramCardSlotRenderer,
+): HTMLElement {
     const card = CreateHtmlElement(doc, 'div', 'mj-diagram-stencil-process');
     const header = CreateHtmlElement(doc, 'div', 'mj-diagram-node-header');
     header.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-title', node.Label));
@@ -245,74 +387,26 @@ function renderProcessCard(doc: Document, node: DiagramNode): HTMLElement {
     if (node.Subtitle) {
         card.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
     }
-    if (node.Badges && node.Badges.length > 0) {
-        const badgesRow = CreateHtmlElement(doc, 'div', 'mj-diagram-node-badges');
-        for (const badge of node.Badges) {
-            const tone = badge.Tone ? ` mj-diagram-badge--${badge.Tone}` : '';
-            const badgeText = badge.Value ? (badge.Label ? `${badge.Label}: ${badge.Value}` : badge.Value) : badge.Label;
-            const chip = CreateHtmlElement(doc, 'span', `mj-diagram-badge${tone}`, badgeText);
-            badgesRow.appendChild(chip);
-        }
+    const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
+    if (badgesRow) {
         card.appendChild(badgesRow);
+    }
+    if (node.Card) {
+        card.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, renderCardSlot));
     }
     return card;
 }
 
-function renderSvgBackedStencil(doc: Document, node: DiagramNode): HTMLElement {
-    const wrap = CreateHtmlElement(doc, 'div', 'mj-diagram-stencil-svg-wrap');
-    const w = Math.max(40, node.Size.Width);
-    const h = Math.max(32, node.Size.Height);
-    const svg = CreateSvgElement(doc, 'svg', {
-        class: 'mj-diagram-stencil-bg',
-        viewBox: `0 0 ${w} ${h}`,
-        preserveAspectRatio: 'none',
-        'aria-hidden': 'true',
+function renderSvgBackedStencil(
+    doc: Document,
+    node: DiagramNode,
+    renderCardSlot?: DiagramCardSlotRenderer,
+): HTMLElement {
+    return RenderSceneBackedStencilBody(doc, node, {
+        FillToken: node.Kind === 'note' ? 'var(--mj-status-warning-bg)' : 'var(--mj-bg-surface)',
+        BorderToken: node.Kind === 'note' ? 'var(--mj-status-warning-border)' : 'var(--mj-border-strong)',
+        RenderCardSlot: renderCardSlot,
     });
-
-    if (node.Kind === 'decision') {
-        svg.appendChild(
-            CreateSvgElement(doc, 'polygon', {
-                class: 'mj-diagram-stencil-shape-fill',
-                points: `${w / 2},2 ${w - 2},${h / 2} ${w / 2},${h - 2} 2,${h / 2}`,
-            }),
-        );
-    } else if (node.Kind === 'database') {
-        const ry = Math.min(14, Math.max(8, Math.round(h * 0.14)));
-        const bodyD = `M 2 ${ry + 2} L 2 ${h - ry - 2} A ${w / 2 - 2} ${ry} 0 0 0 ${w - 2} ${h - ry - 2} L ${w - 2} ${ry + 2}`;
-        svg.appendChild(CreateSvgElement(doc, 'path', { class: 'mj-diagram-stencil-shape-fill', d: bodyD }));
-        svg.appendChild(
-            CreateSvgElement(doc, 'ellipse', {
-                class: 'mj-diagram-stencil-shape-fill',
-                cx: w / 2,
-                cy: ry + 2,
-                rx: w / 2 - 2,
-                ry,
-            }),
-        );
-    } else {
-        const fold = 16;
-        const bodyD = `M 2 2 L ${w - fold - 2} 2 L ${w - 2} ${fold + 2} L ${w - 2} ${h - 2} L 2 ${h - 2} Z`;
-        const foldD = `M ${w - fold - 2} 2 L ${w - fold - 2} ${fold + 2} L ${w - 2} ${fold + 2}`;
-        svg.appendChild(
-            CreateSvgElement(doc, 'path', { class: 'mj-diagram-stencil-shape-fill mj-diagram-stencil-shape-fill--note', d: bodyD }),
-        );
-        svg.appendChild(CreateSvgElement(doc, 'path', { class: 'mj-diagram-stencil-shape-fill', d: foldD, fill: 'none' }));
-    }
-
-    const contentClass =
-        node.Kind === 'database'
-            ? 'mj-diagram-stencil-content mj-diagram-stencil-content--database'
-            : node.Kind === 'note'
-              ? 'mj-diagram-stencil-content mj-diagram-stencil-content--note'
-              : 'mj-diagram-stencil-content';
-    const content = CreateHtmlElement(doc, 'div', contentClass);
-    content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-title', node.Label));
-    if (node.Subtitle) {
-        content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
-    }
-
-    wrap.append(svg, content);
-    return wrap;
 }
 
 function reconcilePortHandles(
@@ -341,7 +435,6 @@ function reconcilePortHandles(
         const port = placement.Port;
         const key = CanonicalDiagramKey(port.ID);
         activeKeys.add(key);
-        const pct = `${Math.round(placement.Ratio * 10000) / 100}%`;
         const handle = existingByKey.get(key) ?? CreateHtmlElement(doc, 'div', 'mj-diagram-port');
         handle.className = `mj-diagram-port${port.Disabled ? ' mj-diagram-port--disabled' : ''}`;
         handle.dataset['portId'] = port.ID;
@@ -350,52 +443,26 @@ function reconcilePortHandles(
         handle.dataset['portDir'] = port.Direction;
         handle.setAttribute('aria-label', port.Label ?? `${port.Direction} port (${placement.Side})`);
 
-        if (placement.Side === 'left') {
-            handle.style.left = '0%';
-            handle.style.top = pct;
-        } else if (placement.Side === 'right') {
-            handle.style.left = '100%';
-            handle.style.top = pct;
-        } else if (placement.Side === 'top') {
-            handle.style.left = pct;
-            handle.style.top = '0%';
-        } else {
-            handle.style.left = pct;
-            handle.style.top = '100%';
-        }
+        const leftPct =
+            node.Size.Width > 0
+                ? `${Math.round(((placement.Point.X - node.Position.X) / node.Size.Width) * 10000) / 100}%`
+                : placement.Side === 'right'
+                  ? '100%'
+                  : '0%';
+        const topPct =
+            node.Size.Height > 0
+                ? `${Math.round(((placement.Point.Y - node.Position.Y) / node.Size.Height) * 10000) / 100}%`
+                : placement.Side === 'bottom'
+                  ? '100%'
+                  : '0%';
+        handle.style.left = leftPct;
+        handle.style.top = topPct;
         if (!handle.parentElement) nodeEl.appendChild(handle);
     }
 
     for (const [key, el] of existingByKey.entries()) {
         if (!activeKeys.has(key)) el.remove();
     }
-}
-
-/** Renders all sticky notes and anchored callout annotations into `layer`. */
-export function RenderDiagramAnnotations(
-    doc: Document,
-    layer: HTMLElement,
-    annotations: readonly DiagramAnnotation[],
-): void {
-    const frag = doc.createDocumentFragment();
-    for (const ann of annotations) {
-        const tone = ann.Tone ? ` mj-diagram-annotation--tone-${ann.Tone}` : '';
-        const el = CreateHtmlElement(
-            doc,
-            'div',
-            `mj-diagram-annotation mj-diagram-annotation--${ann.Kind}${tone}`,
-        );
-        el.dataset['annotationId'] = ann.ID;
-        el.style.left = `${ann.Position.X}px`;
-        el.style.top = `${ann.Position.Y}px`;
-        el.style.width = `${ann.Size.Width}px`;
-        el.style.height = `${ann.Size.Height}px`;
-        el.setAttribute('role', 'note');
-        el.setAttribute('aria-label', `${ann.Kind}: ${ann.Text}`);
-        el.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-annotation-text', ann.Text));
-        frag.appendChild(el);
-    }
-    layer.replaceChildren(frag);
 }
 
 function renderErdTableCard(doc: Document, node: DiagramNode): HTMLElement {

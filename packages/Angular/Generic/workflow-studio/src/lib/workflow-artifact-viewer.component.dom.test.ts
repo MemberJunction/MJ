@@ -90,3 +90,44 @@ it('enables Clean Flow View by default and emits NavigationRequest for Open in W
         },
     ]);
 });
+
+it('binds persisted workflow visual suggestions from artifactVersion.Configuration into WorkflowStudioComponent and updates on review (F-6)', async () => {
+    TestBed.configureTestingModule({ imports: [WorkflowStudioModule] });
+    const fixture = TestBed.createComponent(WorkflowArtifactViewerComponent);
+    const draft = CreateWorkflowDraft({ Name: 'ICF Viewer Suggestions' });
+    draft.StepsByID = { intake: { Name: 'Intake', StepType: 'Human', StartingStep: true } };
+    const config = JSON.stringify({
+        suggestions: [
+            {
+                SuggestionID: 'viewer-sugg-1',
+                Domain: 'workflow',
+                Anchor: { domain: 'workflow', pageId: 'flow', elementKind: 'step', elementId: 'intake' },
+                OriginalSlice: '{"X":0,"Y":0}',
+                ProposedReplacement: JSON.stringify({
+                    tool: 'set_visual_direction',
+                    input: { Direction: 'LR', Relayout: true },
+                }),
+                Rationale: 'Switch embedded flow to LR',
+                AuthorName: 'Agent Manager',
+                Status: 'Pending',
+            },
+        ],
+    });
+    fixture.componentRef.setInput('artifactVersion', {
+        Content: JSON.stringify(draft),
+        Configuration: config,
+        ID: 'v1',
+        ArtifactID: 'art-sugg-1',
+    });
+    fixture.detectChanges();
+
+    const viewer = fixture.componentInstance;
+    const studio: WorkflowStudioComponent = fixture.debugElement.query(By.directive(WorkflowStudioComponent)).componentInstance;
+    await vi.waitFor(() => expect(studio.Busy).toBe(''));
+    expect(viewer.PendingSuggestions).toHaveLength(1);
+    expect(studio.EffectiveSuggestions).toHaveLength(1);
+    expect(studio.PendingVisualSuggestionsCount).toBe(1);
+
+    viewer.OnVisualSuggestionReviewed({ SuggestionID: 'viewer-sugg-1', Decision: 'reject' });
+    expect(viewer.PendingSuggestions[0]?.Status).toBe('Rejected');
+});
