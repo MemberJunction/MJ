@@ -301,6 +301,51 @@ describe('MJCollectionPermissionEntityExtended — share authorization gate (cre
         expect(mocks.superSave).toHaveBeenCalledTimes(1);
     });
 
+    it('invalidates cached collection ancestry permissions on leave even for an empty collection (H2)', async () => {
+        const engine = ArtifactPermissionEngine.Instance;
+        const share = makeCollectionShare(UUID_OWNER);
+        share.IsSaved = true;
+        share.ContextCurrentUser = makeCallerUser(UUID_GRANTEE);
+        share.OldValues = {
+            CollectionID: UUID_COLL,
+            UserID: UUID_GRANTEE,
+            SharedByUserID: UUID_OWNER,
+        };
+
+        const memo = new Map<string, never>();
+        engine.SetRequestMemoProvider(
+            () => memo,
+            () => memo.clear(),
+        );
+        let granted = true;
+
+        mocks.runView.mockImplementation(async ({ EntityName }: MockRunViewParams) => ({
+            Success: true,
+            Results:
+                EntityName === 'MJ: Collections'
+                    ? [{ ID: UUID_COLL, OwnerID: UUID_OWNER, ParentID: null }]
+                    : granted
+                      ? [{ CollectionID: UUID_COLL, CanRead: true }]
+                      : [],
+        }));
+
+        const read = () =>
+            engine.ResolveCollectionAncestryPermissions(
+                share.ProviderToUse as unknown as IMetadataProvider,
+                UUID_COLL,
+                makeCallerUser(UUID_GRANTEE),
+            );
+
+        try {
+            expect((await read()).CanRead).toBe(true);
+            expect(await share.Delete()).toBe(true);
+            granted = false;
+            expect((await read()).CanRead).toBe(false);
+        } finally {
+            engine.SetRequestMemoProvider(null);
+        }
+    });
+
     it('blocks a non-owner without a Share grant and records the reason on LatestResult', async () => {
         mocks.runView.mockImplementation(async (params: { EntityName: string }) => {
             if (params.EntityName === 'MJ: Collections') {
