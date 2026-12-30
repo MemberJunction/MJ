@@ -1159,14 +1159,6 @@ jobs:
             SHARDS+=(client)
             wait_for_first_run_jobs
             run_shard client test --transport=client
-            if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-              echo "::group::Integration Check Harness (db tier)"
-              node test-harnesses/integration.mjs --tier db
-              echo "::endgroup::"
-              echo "::group::Integration Check Harness (live-api tier)"
-              node test-harnesses/integration.mjs --tier live-api
-              echo "::endgroup::"
-            fi
           else
             # One matrix entry is the client. The CLI applies the same deterministic
             # LPT partition on every VM, then restores suite order within each shard.
@@ -1247,6 +1239,24 @@ jobs:
         run: node .github/scripts/check-fls-wire-bundles-ran.mjs /tmp/integration.log
 
       # Verify MJAPI itself observed zero unstamped SQL caller labels during the full deterministic run.
+
+      - name: Run DB & Live-API security check harness tiers
+        if: matrix.worker == 'client' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          DB_HOST: localhost
+          DB_PORT: 1433
+          DB_DATABASE: test
+          DB_USERNAME: mj_api_svc
+          DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          DB_TRUST_SERVER_CERTIFICATE: 'true'
+          MJAPI_URL: http://localhost:4000/
+        run: |
+          echo "::group::Integration Check Harness (db tier)"
+          node test-harnesses/integration.mjs --tier db
+          echo "::endgroup::"
+          echo "::group::Integration Check Harness (live-api tier)"
+          node test-harnesses/integration.mjs --tier live-api
+          echo "::endgroup::"
       - name: Verify MJAPI RLS unstamped-caller census (SQL Server)
         run: |
           UNSTAMPED=$(grep '\[RLS_STAMPING_CENSUS_UNSTAMPED\]' /tmp/mjapi.log || true)
@@ -2792,10 +2802,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TURBO_CACHE_DIR: .turbo/cache
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
       TURBO_TEAM: ${{ vars.TURBO_TEAM }}
       TURBO_API: ${{ vars.TURBO_API }}
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
