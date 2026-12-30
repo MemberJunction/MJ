@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { Component, Input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { CommonModule } from '@angular/common';
@@ -13,6 +13,16 @@ import {
 import { GraphViewComponent, SendToDiagramEventArgs, type GraphDiagramScopePreview } from '@memberjunction/ng-graph-view';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+@Component({
+    selector: 'mj-loading',
+    standalone: false,
+    template: '',
+})
+class StubLoadingComponent {
+    @Input() text = '';
+    @Input() size = '';
+}
+
 import {
     BuildLibraryDiagramQueryParams,
     GraphDiagramAuthorizationError,
@@ -267,8 +277,7 @@ describe('Knowledge Hub GraphDiagramCreationService & SemanticGraphExplorerCompo
 
         TestBed.configureTestingModule({
             imports: [CommonModule, FormsModule, GraphViewComponent, MJButtonDirective],
-            declarations: [SemanticGraphExplorerComponent],
-            schemas: [NO_ERRORS_SCHEMA],
+            declarations: [SemanticGraphExplorerComponent, StubLoadingComponent],
             providers: [
                 { provide: GraphDiagramCreationService, useValue: { CreateDiagramFromGraphSubset: createMock } },
                 {
@@ -338,8 +347,7 @@ describe('Knowledge Hub GraphDiagramCreationService & SemanticGraphExplorerCompo
     it('F-1: real SemanticGraphExplorerComponent template preserves Shift+Click (2 then 3 nodes) and Shift+Space multiselect across change detection', () => {
         TestBed.configureTestingModule({
             imports: [CommonModule, FormsModule, GraphViewComponent, MJButtonDirective],
-            declarations: [SemanticGraphExplorerComponent],
-            schemas: [NO_ERRORS_SCHEMA],
+            declarations: [SemanticGraphExplorerComponent, StubLoadingComponent],
             providers: [
                 { provide: GraphDiagramCreationService, useValue: { CreateDiagramFromGraphSubset: vi.fn() } },
                 { provide: NavigationService, useValue: { SwitchToApp: vi.fn().mockResolvedValue(true) } },
@@ -552,8 +560,7 @@ describe('Knowledge Hub GraphDiagramCreationService & SemanticGraphExplorerCompo
         TestBed.resetTestingModule();
         TestBed.configureTestingModule({
             imports: [CommonModule, FormsModule, GraphViewComponent, MJButtonDirective],
-            declarations: [SemanticGraphExplorerComponent],
-            schemas: [NO_ERRORS_SCHEMA],
+            declarations: [SemanticGraphExplorerComponent, StubLoadingComponent],
             providers: [
                 { provide: GraphDiagramCreationService, useValue: { CreateDiagramFromGraphSubset: vi.fn().mockResolvedValue(partialReceipt) } },
                 { provide: NavigationService, useValue: { SwitchToApp: vi.fn().mockResolvedValue(true) } },
