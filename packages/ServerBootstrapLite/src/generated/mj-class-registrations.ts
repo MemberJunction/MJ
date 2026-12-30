@@ -301,7 +301,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (689 classes)
+// @memberjunction/core-entities (691 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -350,6 +350,8 @@ import {
     MJAIAgentArtifactTypeEntity,
     MJAIAgentCategoryEntity,
     MJAIAgentChannelEntity,
+    MJAIAgentChannelPolicyRuleEntity,
+    MJAIAgentChannelRateLedgerEntity,
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
@@ -1627,7 +1629,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (174 classes)
+// @memberjunction/core-entities-server (175 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1636,6 +1638,7 @@ import {
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
+    MJAIAgentChannelPolicyRuleEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -2513,6 +2516,8 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentArtifactTypeEntity,
     MJAIAgentCategoryEntity,
     MJAIAgentChannelEntity,
+    MJAIAgentChannelPolicyRuleEntity,
+    MJAIAgentChannelRateLedgerEntity,
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
@@ -2538,12 +2543,12 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
     MJAIAgentRhythmTemplateEntity,
-    MJAIAgentRubricEntity,
-    MJAIAgentRunEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentRubricEntity,
+    MJAIAgentRunEntity,
     MJAIAgentRunMediaEntity,
     MJAIAgentRunStepEntity,
     MJAIAgentSearchScopeEntity,
@@ -2742,12 +2747,12 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJDashboardCategoryLinkEntity,
     MJDashboardCategoryPermissionEntity,
     MJDashboardEntity,
-    MJDashboardEntityExtended,
-    MJDashboardPartTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJDashboardEntityExtended,
+    MJDashboardPartTypeEntity,
     MJDashboardPermissionEntity,
     MJDashboardPermissionEntityExtended,
     MJDashboardUserPreferenceEntity,
@@ -2946,12 +2951,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageEntity,
     MJPageVersionEntity,
     MJPageWidgetTypeEntity,
-    MJPermissionDomainEntity,
-    MJPhoneNumberEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJPermissionDomainEntity,
+    MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
@@ -3150,12 +3155,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkQueueTransportEntity,
     MJWorkSurfaceTypeEntity,
     MJWorkflowEnrollmentEntity,
-    MJWorkspaceEntity,
-    MJWorkspaceItemEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJWorkspaceEntity,
+    MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
@@ -3354,12 +3359,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SchemaMigrationParityProbe,
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
-    ConnectorRunsTelemetryProvider,
-    MemberJunctionConnector,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ConnectorRunsTelemetryProvider,
+    MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
     CreateQuickBooksJournalEntryAction,
@@ -3558,12 +3563,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     FormBuilderDesignerAgent,
     RecordProcessCancelRunServerOperation,
     RecordProcessGetRunStatusServerOperation,
-    RecordProcessPauseRunServerOperation,
-    RecordProcessResumeRunServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    RecordProcessPauseRunServerOperation,
+    RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
     ArchiveExtractor,
     BrowserLoginAccessDriver,
@@ -3647,6 +3652,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
+    MJAIAgentChannelPolicyRuleEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -3761,13 +3767,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
-    MJQuerySQLEntityServer,
-    MJRecordArtifactEntityServer,
-    MJRecordChangeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJQuerySQLEntityServer,
+    MJRecordArtifactEntityServer,
+    MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
@@ -3965,13 +3971,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
-    GoogleCustomSearchAction,
-    GovernanceFinalizeArtifactApprovalWorkflowAction,
-    GovernanceLoadPendingArtifactAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GoogleCustomSearchAction,
+    GovernanceFinalizeArtifactApprovalWorkflowAction,
+    GovernanceLoadPendingArtifactAction,
     GovernanceRouteNonAuthorApprovalGateAction,
     GovernanceRunArtifactApprovalWorkflowAction,
     GovernanceRunArtifactPreReviewAction,
@@ -4169,13 +4175,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
     InboxNotifySpaceGrantRevokedServerOperation,
-    InboxPreviewAudienceServerOperation,
-    InboxPreviewPromotionServerOperation,
-    InboxReplyToThreadServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxPreviewAudienceServerOperation,
+    InboxPreviewPromotionServerOperation,
+    InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
     InboxRespondHostPoolConsentServerOperation,
     InboxRespondToMeetingInviteServerOperation,
@@ -4332,7 +4338,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1936;
+export const CLASS_REGISTRATIONS_COUNT = 1939;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

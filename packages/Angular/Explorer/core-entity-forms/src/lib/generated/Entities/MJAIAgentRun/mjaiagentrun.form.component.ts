@@ -23,7 +23,6 @@ export class MJAIAgentRunFormComponent extends BaseFormComponent {
             { sectionKey: 'configurationOverrides', sectionName: 'Configuration & Overrides', isExpanded: true },
             { sectionKey: 'testingValidation', sectionName: 'Testing & Validation', isExpanded: true },
             { sectionKey: 'scopeMultiTenant', sectionName: 'Scope & Multi-Tenant', isExpanded: true },
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAIAgentExamples', sectionName: 'AI Agent Examples', isExpanded: false },
             { sectionKey: 'mJAIAgentNotes', sectionName: 'AI Agent Notes', isExpanded: false },
@@ -51,7 +50,7 @@ export class MJAIAgentRunFormComponent extends BaseFormComponent {
             { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false },
             { sectionKey: 'mJInboxMessagesInitiatedByAgentRunID', sectionName: 'Inbox Messages (Initiated By Agent Run ID)', isExpanded: false },
             { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false },
-            { sectionKey: 'mJInboxMessagesAgentHandledByRunID', sectionName: 'Inbox Messages (Agent Handled By Run)', isExpanded: false }
+            { sectionKey: 'mJInboxMessagesAgentHandledByRunID', sectionName: 'Inbox Messages (Agent Handled By Run ID)', isExpanded: false }
         ]);
     }
 }

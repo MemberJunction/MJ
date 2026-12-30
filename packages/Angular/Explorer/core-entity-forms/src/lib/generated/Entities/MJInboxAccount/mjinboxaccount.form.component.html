@@ -10,17 +10,44 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Account Details Section -->
+    <!-- Account Configuration Section -->
     <mj-collapsible-panel
-        SectionKey="accountDetails"
-        SectionName="Account Details"
-        Icon="fa-solid fa-id-card"
+        SectionKey="accountConfiguration"
+        SectionName="Account Configuration"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
             FieldName="ChannelTypeID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="OwnerUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="UserConnectedAccountID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="CredentialID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
@@ -58,43 +85,6 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Ownership & Credentials Section -->
-    <mj-collapsible-panel
-        SectionKey="ownershipCredentials"
-        SectionName="Ownership & Credentials"
-        Icon="fa-solid fa-key"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="OwnerUserID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="UserConnectedAccountID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="CredentialID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -107,10 +97,10 @@
 
     </mj-collapsible-panel>
 
-    <!-- Sync & Operational State Section -->
+    <!-- Sync Status and Settings Section -->
     <mj-collapsible-panel
-        SectionKey="syncOperationalState"
-        SectionName="Sync & Operational State"
+        SectionKey="syncStatusAndSettings"
+        SectionName="Sync Status and Settings"
         Icon="fa-solid fa-sync"
         [Form]="this"
         [FormContext]="formContext">
@@ -218,7 +208,7 @@
     <mj-collapsible-panel
         SectionKey="mJInboxMessages"
         SectionName="Inbox Messages"
-        Icon="fa-solid fa-envelope"
+        Icon="fa-solid fa-inbox"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

@@ -38,7 +38,7 @@ import { EnsureCanonMiddlewareHooksLoaded } from '../../hooks/CanonD46GoverningP
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
-import type { AgentRunContext } from '../AgentRunContext';
+import type { AgentRunContext } from '../AgentRunContext'; import { CheckActionCapabilityEnvelope } from '../AgentCapabilityEnvelopeHelper';
 import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail, GuardToolPayloadOutcome } from '../limits/PayloadGuardrailHelper';
 import {
     CircuitBreakerActionResult,
@@ -69,6 +69,7 @@ export class AgentActionExecutionHelper {
         const policy = ctx.ActionPolicyHelper;
         const skipBreaker = options?.skipCircuitBreaker === true;
 
+        const capRefusal = CheckActionCapabilityEnvelope(ctx, params, actionEntity, contextUser); if (capRefusal) return capRefusal;
         const binding = policy.ApplyActionBindings(ctx, params, action, actionEntity, options);
         if (binding.Refusal) {
             return policy.RefuseBoundAction(ctx, params, action, actionEntity, binding.Refusal, options);

@@ -35,11 +35,17 @@ import {
     MJAIPromptEntityExtended,
     AIPromptParams,
     ConversationUtility,
+    CAPABILITY_ENVELOPE_VERSION,
+    ComputeCapabilityEnvelopeSignatureHash,
+    ParseCapabilityEnvelopeJSON,
+    ParseWakeCapabilityEnvelope,
     TASK_SECURITY_ENVELOPE_VERSION,
+    type AgentCapabilityEnvelope,
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import {
     AgentRunner,
+    EvaluateAgentChannelActivationGate,
     AgentWakeTriggerService,
     BuildPolicyPairKey,
     BuildUserAppWakeKey,
@@ -895,14 +901,32 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         if (routine.RoutineType !== 'AgentWake' || !routine.UserID || !routine.TargetID) {
             return null;
         }
+        const cfg = this.parseRoutineWakeConfig(routine);
+        const resume = (cfg.resumeState ?? {}) as Record<string, unknown>;
+        const rawTrust = typeof resume.senderTrustLevel === 'string' ? resume.senderTrustLevel.trim().toLowerCase() : '';
+        let rawSig =
+            typeof resume.matchedRuleSignatureHash === 'string'
+                ? resume.matchedRuleSignatureHash.trim().toLowerCase()
+                : '';
+        if (!rawSig && resume.capabilityEnvelope !== undefined && resume.capabilityEnvelope !== null) {
+            const parsedWakeEnv = ParseWakeCapabilityEnvelope(resume.capabilityEnvelope);
+            if (parsedWakeEnv.Ok && parsedWakeEnv.Envelope) {
+                rawSig = parsedWakeEnv.Envelope.MatchedRuleSignatureHash.trim().toLowerCase();
+            } else {
+                // Corrupt serialized envelope gets a unique per-routine bucket so it never coalesces with valid wakes.
+                rawSig = `invalid:${NormalizeUUID(routine.ID)}`;
+            }
+        }
+        const isolationSuffix =
+            rawTrust || rawSig ? `::trust:${rawTrust || 'default'}::sig:${rawSig || 'none'}` : '';
+
         const appID = this.extractRoutineApplicationID(routine);
         if (appID) {
-            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::app:${NormalizeApplicationKey(appID)}`;
+            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::app:${NormalizeApplicationKey(appID)}${isolationSuffix}`;
         }
-        const cfg = this.parseRoutineWakeConfig(routine);
         const ws = typeof cfg.workstreamKey === 'string' ? cfg.workstreamKey.trim().toLowerCase() : '';
         if (ws.length > 0) {
-            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::ws:${ws}`;
+            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::ws:${ws}${isolationSuffix}`;
         }
         return null;
     }
@@ -1573,14 +1597,67 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             metadataProvider: Metadata.Provider, // global-provider-ok: server-global scheduled task
         });
 
+        // Slice 1C: Pause switch & user-deactivation immediate kill-switch (mail stays stored; replies halt immediately).
+        const resumeObj = (wakeConfig?.resumeState ?? {}) as Record<string, unknown>;
+        const explicitPolicyStatus =
+            typeof resumeObj.agentUserPolicyStatus === 'string' ? resumeObj.agentUserPolicyStatus : undefined;
+        const effectiveAgentStatus =
+            typeof agent.Status === 'string' && agent.Status.trim().length > 0 ? agent.Status : 'Active';
+        const activationGate = EvaluateAgentChannelActivationGate({
+            AgentStatus: effectiveAgentStatus,
+            PolicyStatus: explicitPolicyStatus,
+            OwnerUserIsActive: contextUser.IsActive,
+        });
+        if (!activationGate.Allowed) {
+            return {
+                Success: true,
+                ResultContent: '',
+                Summary: activationGate.Message,
+                ErrorMessage: null,
+                AgentRunID: null,
+                PromptRunID: null,
+                ActionExecutionLogID: null,
+            };
+        }
+
+        // Slice 1C: Resolve CapabilityEnvelope from wake resume state (fail-closed on corrupt payload).
+        let capabilityEnvelope: AgentCapabilityEnvelope | undefined;
+        const rawEnvelopeVal = resumeObj.capabilityEnvelope;
+        if (rawEnvelopeVal !== undefined && rawEnvelopeVal !== null) {
+            const parsedEnv = ParseWakeCapabilityEnvelope(rawEnvelopeVal);
+            if (!parsedEnv.Ok || !parsedEnv.Envelope) {
+                throw new Error(`Refusing wake run fail-closed: invalid capabilityEnvelope in wake state: ${parsedEnv.Error ?? 'empty'}`);
+            }
+            capabilityEnvelope = parsedEnv.Envelope;
+        } else if (isUntrustedWake) {
+            const baseUntrusted = {
+                AllowedActionIDs: [] as string[],
+                AllowedSubAgentIDs: [] as string[],
+                AllowedSkillIDs: [] as string[],
+                RequiresApproval: true,
+                AllowExternalSend: false,
+                IsRunTainted: true,
+                IsolationMode: 'CleanContext' as const,
+                MatchedRuleIDs: [] as string[],
+            };
+            capabilityEnvelope = {
+                Version: CAPABILITY_ENVELOPE_VERSION,
+                ...baseUntrusted,
+                MatchedRuleSignatureHash: ComputeCapabilityEnvelopeSignatureHash(baseUntrusted),
+                EnforcedReason: 'Untrusted external wake enforced in CleanContext isolation.',
+            };
+        }
+
+        const isCleanContext = isUntrustedWake || capabilityEnvelope?.IsolationMode === 'CleanContext';
         const conversationId = await this.EnsureRoutineConversation(routine, contextUser);
 
-        // Master Plan §6.4: wake and routine runs receive the compaction summary plus a short tail
-        // (via AssembleContextWindow with a tail limit), never just the isolated wake prompt.
+        // Master Plan §6.4 + Slice 1C CleanContext Isolation:
+        // Trusted owner HomeThread runs receive compaction summary + tail via AssembleContextWindow;
+        // CleanContext / non-owner / untrusted wakes load ZERO prior Home Thread history!
         let conversationMessages: ConversationContextMessage[] = [
             { role: 'user', content: userMessage },
         ];
-        if (conversationId) {
+        if (conversationId && !isCleanContext) {
             try {
                 const windowRows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh(
                     conversationId,
@@ -1630,6 +1707,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             contextUser,
             compactAfterRun: conversationId || routine.RoutineType === 'AgentWake' ? true : undefined,
             ...(configurationId ? { configurationId } : {}),
+            ...(capabilityEnvelope ? { CapabilityEnvelope: capabilityEnvelope } : {}),
             ...(isUntrustedWake
                 ? {
                       UntrustedExternalSender: true,

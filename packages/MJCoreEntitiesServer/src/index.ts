@@ -272,3 +272,5 @@ RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
 LoadWorkSurfaceRemoteOperations();
 export * from './custom/MJRecordArtifactEntityServer.server';
+
+export * from './custom/MJAIAgentChannelPolicyRuleEntityServer.server';

@@ -6,6 +6,8 @@ import type {
   MJAIAgentActionEntityType,
   MJAIAgentArtifactTypeEntityType,
   MJAIAgentCategoryEntityType,
+  MJAIAgentChannelPolicyRuleEntityType,
+  MJAIAgentChannelRateLedgerEntityType,
   MJAIAgentChannelEntityType,
   MJAIAgentClientToolEntityType,
   MJAIAgentCoAgentEntityType,
@@ -2269,6 +2271,517 @@ export class MJAIAgentCategoryEntity extends BaseEntity<MJAIAgentCategoryEntityT
     */
     get ParentIDChildCount(): number | null {
         return this.Get('ParentIDChildCount');
+    }
+}
+
+
+/**
+ * MJ: AI Agent Channel Policy Rules - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: AIAgentChannelPolicyRule
+ * * Base View: vwAIAgentChannelPolicyRules
+ * * @description Explicit allowlist channel policy rules evaluated with strict intersection (weakest wins) to compute a run CapabilityEnvelope.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: AI Agent Channel Policy Rules')
+export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChannelPolicyRuleEntityType> {
+    /**
+    * Loads the MJ: AI Agent Channel Policy Rules record from the database
+    * @param ID: string - primary key value to load the MJ: AI Agent Channel Policy Rules record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJAIAgentChannelPolicyRuleEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: AgentUserPolicyCommunicationChannelID
+    * * Display Name: Agent User Policy Communication Channel
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
+    */
+    get AgentUserPolicyCommunicationChannelID(): string {
+        return this.Get('AgentUserPolicyCommunicationChannelID');
+    }
+    set AgentUserPolicyCommunicationChannelID(value: string) {
+        this.Set('AgentUserPolicyCommunicationChannelID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: RuleOrder
+    * * Display Name: Rule Order
+    * * SQL Data Type: int
+    * * Default Value: 100
+    */
+    get RuleOrder(): number {
+        return this.Get('RuleOrder');
+    }
+    set RuleOrder(value: number) {
+        this.Set('RuleOrder', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: FilterJSON
+    * * Display Name: Filter JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Allowlisted CompositeFilter JSON predicate evaluated against server-computed Sender.*, Thread.*, and Message.* attributes.
+    */
+    get FilterJSON(): string {
+        return this.Get('FilterJSON');
+    }
+    set FilterJSON(value: string) {
+        this.Set('FilterJSON', value);
+    }
+
+    /**
+    * * Field Name: AllowedActionIDsJSON
+    * * Display Name: Allowed Action IDs JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions.
+    */
+    get AllowedActionIDsJSON(): string | null {
+        return this.Get('AllowedActionIDsJSON');
+    }
+    set AllowedActionIDsJSON(value: string | null) {
+        this.Set('AllowedActionIDsJSON', value);
+    }
+
+    /**
+    * * Field Name: AllowedSubAgentIDsJSON
+    * * Display Name: Allowed Sub Agent IDs JSON
+    * * SQL Data Type: nvarchar(MAX)
+    */
+    get AllowedSubAgentIDsJSON(): string | null {
+        return this.Get('AllowedSubAgentIDsJSON');
+    }
+    set AllowedSubAgentIDsJSON(value: string | null) {
+        this.Set('AllowedSubAgentIDsJSON', value);
+    }
+
+    /**
+    * * Field Name: AllowedSkillIDsJSON
+    * * Display Name: Allowed Skill IDs JSON
+    * * SQL Data Type: nvarchar(MAX)
+    */
+    get AllowedSkillIDsJSON(): string | null {
+        return this.Get('AllowedSkillIDsJSON');
+    }
+    set AllowedSkillIDsJSON(value: string | null) {
+        this.Set('AllowedSkillIDsJSON', value);
+    }
+
+    /**
+    * * Field Name: BoundActionParamsJSON
+    * * Display Name: Bound Action Params JSON
+    * * SQL Data Type: nvarchar(MAX)
+    */
+    get BoundActionParamsJSON(): string | null {
+        return this.Get('BoundActionParamsJSON');
+    }
+    set BoundActionParamsJSON(value: string | null) {
+        this.Set('BoundActionParamsJSON', value);
+    }
+
+    /**
+    * * Field Name: RequiresApproval
+    * * Display Name: Requires Approval
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    */
+    get RequiresApproval(): boolean {
+        return this.Get('RequiresApproval');
+    }
+    set RequiresApproval(value: boolean) {
+        this.Set('RequiresApproval', value);
+    }
+
+    /**
+    * * Field Name: AllowExternalSend
+    * * Display Name: Allow External Send
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    */
+    get AllowExternalSend(): boolean {
+        return this.Get('AllowExternalSend');
+    }
+    set AllowExternalSend(value: boolean) {
+        this.Set('AllowExternalSend', value);
+    }
+
+    /**
+    * * Field Name: MaxAgentTurnsPerThread
+    * * Display Name: Max Agent Turns Per Thread
+    * * SQL Data Type: int
+    * * Default Value: 3
+    */
+    get MaxAgentTurnsPerThread(): number {
+        return this.Get('MaxAgentTurnsPerThread');
+    }
+    set MaxAgentTurnsPerThread(value: number) {
+        this.Set('MaxAgentTurnsPerThread', value);
+    }
+
+    /**
+    * * Field Name: MaxRepliesPerThreadPerHour
+    * * Display Name: Max Replies Per Thread Per Hour
+    * * SQL Data Type: int
+    * * Default Value: 5
+    */
+    get MaxRepliesPerThreadPerHour(): number {
+        return this.Get('MaxRepliesPerThreadPerHour');
+    }
+    set MaxRepliesPerThreadPerHour(value: number) {
+        this.Set('MaxRepliesPerThreadPerHour', value);
+    }
+
+    /**
+    * * Field Name: DailySpendCapUSD
+    * * Display Name: Daily Spend Cap USD
+    * * SQL Data Type: decimal(12, 4)
+    */
+    get DailySpendCapUSD(): number | null {
+        return this.Get('DailySpendCapUSD');
+    }
+    set DailySpendCapUSD(value: number | null) {
+        this.Set('DailySpendCapUSD', value);
+    }
+
+    /**
+    * * Field Name: PerSenderDailySpendCapUSD
+    * * Display Name: Per Sender Daily Spend Cap USD
+    * * SQL Data Type: decimal(12, 4)
+    */
+    get PerSenderDailySpendCapUSD(): number | null {
+        return this.Get('PerSenderDailySpendCapUSD');
+    }
+    set PerSenderDailySpendCapUSD(value: number | null) {
+        this.Set('PerSenderDailySpendCapUSD', value);
+    }
+
+    /**
+    * * Field Name: IsolationMode
+    * * Display Name: Isolation Mode
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: CleanContext
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CleanContext
+    *   * HomeThread
+    * * Description: Context isolation mode enforced for matching runs (CleanContext omits Home Thread, memory notes, Canon, and data sources; HomeThread is permitted only for private owner runs).
+    */
+    get IsolationMode(): 'CleanContext' | 'HomeThread' {
+        return this.Get('IsolationMode');
+    }
+    set IsolationMode(value: 'CleanContext' | 'HomeThread') {
+        this.Set('IsolationMode', value);
+    }
+
+    /**
+    * * Field Name: PresetKey
+    * * Display Name: Preset Key
+    * * SQL Data Type: nvarchar(60)
+    */
+    get PresetKey(): string | null {
+        return this.Get('PresetKey');
+    }
+    set PresetKey(value: string | null) {
+        this.Set('PresetKey', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
+ * MJ: AI Agent Channel Rate Ledgers - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: AIAgentChannelRateLedger
+ * * Base View: vwAIAgentChannelRateLedgers
+ * * @description Durable multi-pod ledger tracking agent channel turn loops, hourly thread reply counts, per-sender/agent/org daily spend ceilings, and polite-decline rate limits.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: AI Agent Channel Rate Ledgers')
+export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChannelRateLedgerEntityType> {
+    /**
+    * Loads the MJ: AI Agent Channel Rate Ledgers record from the database
+    * @param ID: string - primary key value to load the MJ: AI Agent Channel Rate Ledgers record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJAIAgentChannelRateLedgerEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: AgentID
+    * * Display Name: Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    */
+    get AgentID(): string {
+        return this.Get('AgentID');
+    }
+    set AgentID(value: string) {
+        this.Set('AgentID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: ChannelKey
+    * * Display Name: Channel Key
+    * * SQL Data Type: nvarchar(40)
+    */
+    get ChannelKey(): string {
+        return this.Get('ChannelKey');
+    }
+    set ChannelKey(value: string) {
+        this.Set('ChannelKey', value);
+    }
+
+    /**
+    * * Field Name: BucketType
+    * * Display Name: Bucket Type
+    * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AgentDailySpend
+    *   * OrgDailySpend
+    *   * PoliteDeclineDaily
+    *   * SenderDailySpend
+    *   * ThreadAgentTurns
+    *   * ThreadHourlyReplies
+    */
+    get BucketType(): 'AgentDailySpend' | 'OrgDailySpend' | 'PoliteDeclineDaily' | 'SenderDailySpend' | 'ThreadAgentTurns' | 'ThreadHourlyReplies' {
+        return this.Get('BucketType');
+    }
+    set BucketType(value: 'AgentDailySpend' | 'OrgDailySpend' | 'PoliteDeclineDaily' | 'SenderDailySpend' | 'ThreadAgentTurns' | 'ThreadHourlyReplies') {
+        this.Set('BucketType', value);
+    }
+
+    /**
+    * * Field Name: BucketKey
+    * * Display Name: Bucket Key
+    * * SQL Data Type: nvarchar(320)
+    */
+    get BucketKey(): string {
+        return this.Get('BucketKey');
+    }
+    set BucketKey(value: string) {
+        this.Set('BucketKey', value);
+    }
+
+    /**
+    * * Field Name: WindowStart
+    * * Display Name: Window Start
+    * * SQL Data Type: datetimeoffset
+    */
+    get WindowStart(): Date {
+        return this.Get('WindowStart');
+    }
+    set WindowStart(value: Date) {
+        this.Set('WindowStart', value);
+    }
+
+    /**
+    * * Field Name: WindowEnd
+    * * Display Name: Window End
+    * * SQL Data Type: datetimeoffset
+    */
+    get WindowEnd(): Date {
+        return this.Get('WindowEnd');
+    }
+    set WindowEnd(value: Date) {
+        this.Set('WindowEnd', value);
+    }
+
+    /**
+    * * Field Name: EventCount
+    * * Display Name: Event Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    */
+    get EventCount(): number {
+        return this.Get('EventCount');
+    }
+    set EventCount(value: number) {
+        this.Set('EventCount', value);
+    }
+
+    /**
+    * * Field Name: SpendUSD
+    * * Display Name: Spend (USD)
+    * * SQL Data Type: decimal(12, 6)
+    * * Default Value: 0
+    */
+    get SpendUSD(): number {
+        return this.Get('SpendUSD');
+    }
+    set SpendUSD(value: number) {
+        this.Set('SpendUSD', value);
+    }
+
+    /**
+    * * Field Name: AlertSentAt
+    * * Display Name: Alert Sent At
+    * * SQL Data Type: datetimeoffset
+    */
+    get AlertSentAt(): Date | null {
+        return this.Get('AlertSentAt');
+    }
+    set AlertSentAt(value: Date | null) {
+        this.Set('AlertSentAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Agent
+    * * Display Name: Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Agent(): string | null {
+        return this.Get('Agent');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
     }
 }
 
@@ -12687,6 +13200,19 @@ each time the agent processes a prompt step.
     }
     set TotalThinkingTokensUsed(value: number | null) {
         this.Set('TotalThinkingTokensUsed', value);
+    }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, taint, and isolation mode across resume, skill activation, and sub-agent delegation.
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
     }
 
     /**
@@ -24225,11 +24751,6 @@ export interface MJAIModelTypeEntity_RealtimeTurnDetectionSettings {
      */
     SilenceDurationMs?: number;
     /**
-     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
-     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
-     */
-    IdleTimeoutMs?: number;
-    /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
      */
@@ -25104,11 +25625,6 @@ export interface MJAIModelVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
-    /**
-     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
-     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
-     */
-    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -26176,11 +26692,6 @@ export interface MJAIModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
-    /**
-     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
-     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
-     */
-    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -27974,11 +28485,6 @@ export interface MJAIPromptModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
-    /**
-     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
-     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
-     */
-    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -31019,11 +31525,6 @@ export interface MJAIPromptEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
-    /**
-     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
-     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
-     */
-    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -34747,11 +35248,6 @@ export interface MJAIVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
-    /**
-     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
-     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
-     */
-    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -77558,23 +78054,6 @@ export interface MJEntityEntity_IEntitySubtypeSelectorConfig {
     AutoEnsureOnSave?: boolean;
 
     /**
-     * When `true`, marks this disjoint IS-A parent as a required-subtype ("kind-of-thing" / "Product-style")
-     * family:
-     * - Whenever the selector resolves to a subtype entity, `BaseEntity.Save()` requires that subtype row
-     *   to be attached before saving (records whose selector resolves to `null`, such as a plain Chat
-     *   conversation with no `ExtensionEntity`, remain valid bare parent rows unless a subclass overrides
-     *   `ValidateRequiredSubtype` to forbid `null`).
-     * - Deleting a child directly also deletes its parent in the same transaction (unlike the default
-     *   role model, where deleting a child leaves the parent intact).
-     * - When combined with {@link FoldIntoForm}, the folded subtype section flags a missing subtype
-     *   whenever the selector resolves to an entity that is not attached.
-     *
-     * Valid only on a disjoint parent (`IsParentType === true`, `AllowMultipleSubtypes === false`)
-     * with a non-empty {@link Path}. Defaults to `false`.
-     */
-    RequireResolvedSubtype?: boolean;
-
-    /**
      * Controls what happens when a saved record's selector resolves to a different child entity than
      * its existing child row (or resolves to `null` when a child row already exists).
      *
@@ -98247,7 +98726,7 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
 
     /**
     * * Field Name: AgentID
-    * * Display Name: Agent
+    * * Display Name: Agent ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
     * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).
@@ -100431,7 +100910,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: SanitizerSummaryJSON
-    * * Display Name: Sanitizer Summary
+    * * Display Name: Sanitizer Summary JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: Structured JSON summary of stripped hidden markup, Unicode control characters, or suspicious markers detected during sanitization.
     */
@@ -100457,7 +100936,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: AgentHandledByRunID
-    * * Display Name: Agent Handled By Run
+    * * Display Name: Agent Handled By Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
     */
@@ -100470,7 +100949,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: RuleEvaluationJSON
-    * * Display Name: Rule Evaluation
+    * * Display Name: Rule Evaluation JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling.
     */
@@ -100519,7 +100998,7 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
 
     /**
     * * Field Name: AgentHandledByRun
-    * * Display Name: Agent Handled By Run Details
+    * * Display Name: Agent Handled By Run
     * * SQL Data Type: nvarchar(255)
     */
     get AgentHandledByRun(): string | null {

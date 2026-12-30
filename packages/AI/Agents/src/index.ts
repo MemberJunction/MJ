@@ -260,3 +260,5 @@ export * from './artifact-tools/DiagramToolLibrary';
 export * from './artifact-tools/diagram-transfer-tools';
 export * from './artifact-tools/workflow-visual-tools';
 export * from './artifact-tools/MediaToolLibrary';
+
+export * from './AgentChannelSafetyGuard';

@@ -4899,7 +4899,7 @@
     <mj-collapsible-panel
         SectionKey="mJInboxMessagesOwnerUserID"
         SectionName="Inbox Messages (Owner User ID)"
-        Icon="fa-solid fa-envelope"
+        Icon="fa-solid fa-inbox"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -4924,7 +4924,7 @@
     <mj-collapsible-panel
         SectionKey="mJInboxMessagesSendAuthorizedByUserID"
         SectionName="Inbox Messages (Send Authorized By User ID)"
-        Icon="fa-solid fa-envelope"
+        Icon="fa-solid fa-inbox"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -5289,6 +5289,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJCalendarAvailabilityAccounts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent Channel Rate Ledgers Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentChannelRateLedgers"
+        SectionName="AI Agent Channel Rate Ledgers"
+        Icon="fa-solid fa-chart-line"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentChannelRateLedgers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Channel Rate Ledgers','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Channel Rate Ledgers','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentChannelRateLedgers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentChannelRateLedgers', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

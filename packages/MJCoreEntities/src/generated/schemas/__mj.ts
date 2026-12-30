@@ -327,6 +327,203 @@ export const MJAIAgentCategorySchema = /* @__PURE__ */ deferredEntitySchema(() =
 export type MJAIAgentCategoryEntityType = z.infer<typeof MJAIAgentCategorySchema>;
 
 /**
+ * zod schema definition for the entity MJ: AI Agent Channel Policy Rules
+ */
+export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgentUserPolicyCommunicationChannelID: z.string().describe(`
+        * * Field Name: AgentUserPolicyCommunicationChannelID
+        * * Display Name: Agent User Policy Communication Channel
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)`),
+    RuleOrder: z.number().describe(`
+        * * Field Name: RuleOrder
+        * * Display Name: Rule Order
+        * * SQL Data Type: int
+        * * Default Value: 100`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1`),
+    FilterJSON: z.string().describe(`
+        * * Field Name: FilterJSON
+        * * Display Name: Filter JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Allowlisted CompositeFilter JSON predicate evaluated against server-computed Sender.*, Thread.*, and Message.* attributes.`),
+    AllowedActionIDsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedActionIDsJSON
+        * * Display Name: Allowed Action IDs JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions.`),
+    AllowedSubAgentIDsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedSubAgentIDsJSON
+        * * Display Name: Allowed Sub Agent IDs JSON
+        * * SQL Data Type: nvarchar(MAX)`),
+    AllowedSkillIDsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedSkillIDsJSON
+        * * Display Name: Allowed Skill IDs JSON
+        * * SQL Data Type: nvarchar(MAX)`),
+    BoundActionParamsJSON: z.string().nullable().describe(`
+        * * Field Name: BoundActionParamsJSON
+        * * Display Name: Bound Action Params JSON
+        * * SQL Data Type: nvarchar(MAX)`),
+    RequiresApproval: z.boolean().describe(`
+        * * Field Name: RequiresApproval
+        * * Display Name: Requires Approval
+        * * SQL Data Type: bit
+        * * Default Value: 1`),
+    AllowExternalSend: z.boolean().describe(`
+        * * Field Name: AllowExternalSend
+        * * Display Name: Allow External Send
+        * * SQL Data Type: bit
+        * * Default Value: 0`),
+    MaxAgentTurnsPerThread: z.number().describe(`
+        * * Field Name: MaxAgentTurnsPerThread
+        * * Display Name: Max Agent Turns Per Thread
+        * * SQL Data Type: int
+        * * Default Value: 3`),
+    MaxRepliesPerThreadPerHour: z.number().describe(`
+        * * Field Name: MaxRepliesPerThreadPerHour
+        * * Display Name: Max Replies Per Thread Per Hour
+        * * SQL Data Type: int
+        * * Default Value: 5`),
+    DailySpendCapUSD: z.number().nullable().describe(`
+        * * Field Name: DailySpendCapUSD
+        * * Display Name: Daily Spend Cap USD
+        * * SQL Data Type: decimal(12, 4)`),
+    PerSenderDailySpendCapUSD: z.number().nullable().describe(`
+        * * Field Name: PerSenderDailySpendCapUSD
+        * * Display Name: Per Sender Daily Spend Cap USD
+        * * SQL Data Type: decimal(12, 4)`),
+    IsolationMode: z.union([z.literal('CleanContext'), z.literal('HomeThread')]).describe(`
+        * * Field Name: IsolationMode
+        * * Display Name: Isolation Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: CleanContext
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CleanContext
+    *   * HomeThread
+        * * Description: Context isolation mode enforced for matching runs (CleanContext omits Home Thread, memory notes, Canon, and data sources; HomeThread is permitted only for private owner runs).`),
+    PresetKey: z.string().nullable().describe(`
+        * * Field Name: PresetKey
+        * * Display Name: Preset Key
+        * * SQL Data Type: nvarchar(60)`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJAIAgentChannelPolicyRuleEntityType = z.infer<typeof MJAIAgentChannelPolicyRuleSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent Channel Rate Ledgers
+ */
+export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgentID: z.string().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    ChannelKey: z.string().describe(`
+        * * Field Name: ChannelKey
+        * * Display Name: Channel Key
+        * * SQL Data Type: nvarchar(40)`),
+    BucketType: z.union([z.literal('AgentDailySpend'), z.literal('OrgDailySpend'), z.literal('PoliteDeclineDaily'), z.literal('SenderDailySpend'), z.literal('ThreadAgentTurns'), z.literal('ThreadHourlyReplies')]).describe(`
+        * * Field Name: BucketType
+        * * Display Name: Bucket Type
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AgentDailySpend
+    *   * OrgDailySpend
+    *   * PoliteDeclineDaily
+    *   * SenderDailySpend
+    *   * ThreadAgentTurns
+    *   * ThreadHourlyReplies`),
+    BucketKey: z.string().describe(`
+        * * Field Name: BucketKey
+        * * Display Name: Bucket Key
+        * * SQL Data Type: nvarchar(320)`),
+    WindowStart: z.date().describe(`
+        * * Field Name: WindowStart
+        * * Display Name: Window Start
+        * * SQL Data Type: datetimeoffset`),
+    WindowEnd: z.date().describe(`
+        * * Field Name: WindowEnd
+        * * Display Name: Window End
+        * * SQL Data Type: datetimeoffset`),
+    EventCount: z.number().describe(`
+        * * Field Name: EventCount
+        * * Display Name: Event Count
+        * * SQL Data Type: int
+        * * Default Value: 0`),
+    SpendUSD: z.number().describe(`
+        * * Field Name: SpendUSD
+        * * Display Name: Spend (USD)
+        * * SQL Data Type: decimal(12, 6)
+        * * Default Value: 0`),
+    AlertSentAt: z.date().nullable().describe(`
+        * * Field Name: AlertSentAt
+        * * Display Name: Alert Sent At
+        * * SQL Data Type: datetimeoffset`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJAIAgentChannelRateLedgerEntityType = z.infer<typeof MJAIAgentChannelRateLedgerSchema>;
+
+/**
  * zod schema definition for the entity MJ: AI Agent Channels
  */
 export const MJAIAgentChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -4093,6 +4290,11 @@ each time the agent processes a prompt step.`),
         * * Display Name: Total Thinking Tokens Used
         * * SQL Data Type: int
         * * Description: Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately.`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, taint, and isolation mode across resume, skill activation, and sub-agent delegation.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -33931,7 +34133,7 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Default Value: getutcdate()`),
     AgentID: z.string().nullable().describe(`
         * * Field Name: AgentID
-        * * Display Name: Agent
+        * * Display Name: Agent ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
         * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).`),
@@ -34854,7 +35056,7 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Description: Deterministic sanitizer outcome applied to inbound message content (Clean, Sanitized, Flagged, Held).`),
     SanitizerSummaryJSON: z.string().nullable().describe(`
         * * Field Name: SanitizerSummaryJSON
-        * * Display Name: Sanitizer Summary
+        * * Display Name: Sanitizer Summary JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Structured JSON summary of stripped hidden markup, Unicode control characters, or suspicious markers detected during sanitization.`),
     AgentHandledAt: z.date().nullable().describe(`
@@ -34864,12 +35066,12 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Description: Timestamp when an AI Agent processed this message, kept strictly separate from human IsRead state.`),
     AgentHandledByRunID: z.string().nullable().describe(`
         * * Field Name: AgentHandledByRunID
-        * * Display Name: Agent Handled By Run
+        * * Display Name: Agent Handled By Run ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
     RuleEvaluationJSON: z.string().nullable().describe(`
         * * Field Name: RuleEvaluationJSON
-        * * Display Name: Rule Evaluation
+        * * Display Name: Rule Evaluation JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling.`),
     OwnerUser: z.string().nullable().describe(`
@@ -34890,7 +35092,7 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: nvarchar(100)`),
     AgentHandledByRun: z.string().nullable().describe(`
         * * Field Name: AgentHandledByRun
-        * * Display Name: Agent Handled By Run Details
+        * * Display Name: Agent Handled By Run
         * * SQL Data Type: nvarchar(255)`),
   });
 });
