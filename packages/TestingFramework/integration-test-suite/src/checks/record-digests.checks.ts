@@ -8,6 +8,7 @@ import 'reflect-metadata';
  * and deterministic evenly-spread / LastDay scheduling using synthetic ICF fixtures.
  */
 import crypto from 'node:crypto';
+import { UUIDSet } from '@memberjunction/global';
 import type { UserInfo } from '@memberjunction/core';
 import { RunView } from '@memberjunction/core';
 import {
@@ -174,8 +175,12 @@ async function cleanupFixture(ctx: IntegrationCheckContext, fx: LiveFixtureIds):
             { EntityName: 'MJ: Record Digests', ExtraFilter: `DocumentID='${doc.ID}'`, ResultType: 'entity_object' },
             ctx.User,
         );
+        const existingDigestIds = new UUIDSet(fx.DigestIDs);
         for (const d of allDocDigests.Results) {
-            if (!fx.DigestIDs.includes(d.ID)) fx.DigestIDs.push(d.ID);
+            if (!existingDigestIds.Has(d.ID)) {
+                existingDigestIds.Add(d.ID);
+                fx.DigestIDs.push(d.ID);
+            }
         }
         doc.LatestDigestID = null;
         await doc.Save();
@@ -366,7 +371,7 @@ async function checkLiveBuildSkipDisambiguationAndRevocation(ctx: IntegrationChe
         const resolved = await engine.ResolveDisambiguation(
             {
                 RecordDigestID: build1.RecordDigestID,
-                CandidateID: 'namesake-lyon-1',
+                CandidateID: got.PendingDisambiguations[0].CandidateID,
                 Decision: 'ConfirmDifferent',
                 Notes: 'Different Claire Dubois in Lyon',
             },

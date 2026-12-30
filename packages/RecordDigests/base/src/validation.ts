@@ -109,6 +109,20 @@ export function IsStatementGroundedInEvidence(
     }
 
     const claimLower = statementText.toLowerCase();
+    // Negation parity check (H13): reject positive claim when evidence explicitly negates the same verb/predicate
+    const negationTerms = ['approved', 'confirmed', 'verified', 'active', 'eligible', 'valid', 'renewed', 'completed', 'signed', 'passed'];
+    for (const term of negationTerms) {
+        const negRe = new RegExp(`\\b(?:not|never|no|cannot|failed to)\\s+(?:be\\s+|been\\s+)?${term}\\b`);
+        const posRe = new RegExp(`\\b${term}\\b`);
+        const evNegated = negRe.test(evidenceLower);
+        const claimNegated = negRe.test(claimLower);
+        if (evNegated && posRe.test(claimLower) && !claimNegated) {
+            return { Grounded: false, Reason: `Assertion affirms '${term}' while cited evidence explicitly negates it` };
+        }
+        if (claimNegated && posRe.test(evidenceLower) && !evNegated) {
+            return { Grounded: false, Reason: `Assertion negates '${term}' while cited evidence affirms it` };
+        }
+    }
     for (const [pos, neg] of CONTRADICTION_PAIRS) {
         const claimHasPos = new RegExp(`\\b${pos}\\b`).test(claimLower);
         const claimHasNeg = new RegExp(`\\b${neg}\\b`).test(claimLower);

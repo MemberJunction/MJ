@@ -278,6 +278,8 @@ describe('Astra H13/M1 regression guards (entailment contradiction + SourceHash 
         };
         expect(IsStatementGroundedInEvidence('Member application was rejected in 2022.', [ev]).Grounded).toBe(false);
         expect(IsStatementGroundedInEvidence('Member application was approved in 2024.', [ev]).Grounded).toBe(true);
+        const negEv = { ...ev, ExcerptText: 'Member application was not approved in 2024.' };
+        expect(IsStatementGroundedInEvidence('Member application was approved in 2024.', [negEv]).Grounded).toBe(false);
     });
 
     it('M1: changes CanonicalSourceHash when evidence Title or TrustTier changes', () => {

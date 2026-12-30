@@ -141,11 +141,21 @@ interface ParsedProcessorPayload {
 }
 
 function parseResultPayload(result: RecordResult): ParsedProcessorPayload {
-    const details = (result as { Details?: Record<string, unknown>; OutputJSON?: string }).Details;
-    if (!details || typeof details !== 'object') {
+    const raw = (result as { ResultPayload?: unknown; Details?: unknown }).ResultPayload
+        ?? (result as { Details?: unknown }).Details;
+    let obj: Record<string, unknown> | null = null;
+    if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+        try {
+            obj = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+            obj = null;
+        }
+    } else if (raw && typeof raw === 'object') {
+        obj = raw as Record<string, unknown>;
+    }
+    if (!obj) {
         return {};
     }
-    const obj = details;
     return {
         ActualCostUSD: typeof obj['ActualCostUSD'] === 'number' ? obj['ActualCostUSD'] : undefined,
         Unchanged: obj['Unchanged'] === true || obj['ReusedExisting'] === true,
@@ -196,6 +206,16 @@ export class QueueProcessRunDispatcher {
         const process = options.Process;
         const scheduleMode: RecordProcessScheduleMode = process.ScheduleMode ?? 'Cron';
         const periodInfo = ResolveSchedulePeriodInfo(scheduleMode, nowUtc);
+        if (scheduleMode === 'LastDay' && !periodInfo.IsLastDayOfMonth) {
+            // H19: LastDay cadence fires ONLY on the calendar last day of the month!
+            return {
+                ProcessRunID: '',
+                OccurrenceKey: periodInfo.OccurrenceKey,
+                EnqueuedCount: 0,
+                SkippedBySlotCount: options.RecordRefs.length,
+                AlreadyEnqueued: false,
+            };
+        }
         const spreadSeed = process.SpreadSlotSeed?.trim() || process.ID;
         const occurrenceLockKey = `sched:${process.ID}:${periodInfo.OccurrenceKey}`;
 
@@ -215,7 +235,7 @@ export class QueueProcessRunDispatcher {
             if (!existingOccRes.Success) {
                 throw new Error(`Failed querying schedule state: ${existingOccRes.ErrorMessage ?? 'unknown error'}`);
             }
-            if (existingOccRes.Results.length > 0 && existingOccRes.Results[0].ProcessRunID) {
+            if (!options.DryRun && existingOccRes.Results.length > 0 && existingOccRes.Results[0].ProcessRunID) {
                 return {
                     ProcessRunID: existingOccRes.Results[0].ProcessRunID,
                     OccurrenceKey: periodInfo.OccurrenceKey,
@@ -271,18 +291,20 @@ export class QueueProcessRunDispatcher {
                 throw new Error(`QueueProcessRunDispatcher: failed creating ProcessRun: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
             }
 
-            // H1: Claim unique schedule occurrence BEFORE materializing work items
-            const state = await md.GetEntityObject<MJProcessScheduleStateEntity>('MJ: Process Schedule States', options.ContextUser);
-            state.NewRecord();
-            state.RecordProcessID = process.ID;
-            state.OccurrenceKey = periodInfo.OccurrenceKey;
-            state.PeriodKey = periodInfo.PeriodKey;
-            state.SlotIndex = periodInfo.SlotIndex;
-            state.SlotCount = periodInfo.SlotCount;
-            state.ProcessRunID = run.ID;
-            state.ScheduledForAt = nowUtc;
-            state.Status = 'Running';
-            if (!(await state.Save())) {
+            // H1 & H16: Claim unique schedule occurrence BEFORE materializing work items — skipped for DryRun previews!
+            let state: MJProcessScheduleStateEntity | null = null;
+            if (!options.DryRun) {
+                state = await md.GetEntityObject<MJProcessScheduleStateEntity>('MJ: Process Schedule States', options.ContextUser);
+                state.NewRecord();
+                state.RecordProcessID = process.ID;
+                state.OccurrenceKey = periodInfo.OccurrenceKey;
+                state.PeriodKey = periodInfo.PeriodKey;
+                state.SlotIndex = periodInfo.SlotIndex;
+                state.SlotCount = periodInfo.SlotCount;
+                state.ProcessRunID = run.ID;
+                state.ScheduledForAt = nowUtc;
+                state.Status = 'Running';
+                if (!(await state.Save())) {
                 await run.Delete().catch(() => undefined);
                 const winnerRes = await rv.RunView<MJProcessScheduleStateEntity>(
                     {
@@ -303,7 +325,8 @@ export class QueueProcessRunDispatcher {
                         AlreadyEnqueued: true,
                     };
                 }
-                throw new Error(`QueueProcessRunDispatcher: failed claiming schedule occurrence '${periodInfo.OccurrenceKey}': ${state.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    throw new Error(`QueueProcessRunDispatcher: failed claiming schedule occurrence '${periodInfo.OccurrenceKey}': ${state.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
             }
 
             // H7: Materialize items with bounded 64-char SHA-256 LogicalItemKey; roll back on error
@@ -340,7 +363,7 @@ export class QueueProcessRunDispatcher {
                 for (const item of createdItems) {
                     await item.Delete().catch(() => undefined);
                 }
-                await state.Delete().catch(() => undefined);
+                if (state) await state.Delete().catch(() => undefined);
                 await run.Delete().catch(() => undefined);
                 throw error;
             }
@@ -403,7 +426,8 @@ export class QueueProcessRunDispatcher {
                     return { kind: 'stop' as const, intent: 'None' as const, status: run.Status, costCap: false };
                 }
                 if (run.Status === 'Pending') {
-                    run.Status = 'Running';
+                    // H1: Never drain a Pending run while EnqueueRun is still materializing items or rolling back!
+                    return { kind: 'stop' as const, intent: 'None' as const, status: 'Pending', costCap: false };
                 }
 
                 const admission = QueueProcessRunDispatcher.EvaluateCostCapAdmission(
@@ -475,6 +499,11 @@ export class QueueProcessRunDispatcher {
                 if (!(await claimable.Save())) {
                     return { kind: 'retry' as const, status: run.Status };
                 }
+                // H2: Confirm our LeaseToken actually persisted (defends against concurrent cross-process lease overwrites)
+                const verifyItem = await md.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
+                if (!(await verifyItem.Load(claimable.ID)) || verifyItem.LeaseToken !== leaseToken || verifyItem.FencedGeneration !== fencedGen) {
+                    return { kind: 'retry' as const, status: run.Status };
+                }
 
                 run.ReservedCostUSD = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem) + estimatedReserve;
                 await run.Save();
@@ -534,7 +563,7 @@ export class QueueProcessRunDispatcher {
                 }
 
                 // H2: Token + generation fencing — if lease was reclaimed by another worker, refuse stale settlement
-                if (freshItem.Status !== 'Leased' || freshItem.LeaseToken !== leased.leaseToken) {
+                if (freshItem.Status !== 'Leased' || freshItem.LeaseToken !== leased.leaseToken || freshItem.FencedGeneration !== leased.fencedGen) {
                     LogError(`QueueProcessRunDispatcher: stale worker '${options.WorkerID}' lease token mismatch on item '${freshItem.ID}'; skipping settlement`);
                     return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
                 }
@@ -609,6 +638,22 @@ export class QueueProcessRunDispatcher {
                     options.ContextUser,
                 );
                 const hasMore = !remRes.Success || remRes.Results.length > 0;
+                // H4: Reload latest run control intent AFTER outstanding-item check so late Cancel ALWAYS wins!
+                const finalRunCheck = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
+                const reloaded = await finalRunCheck.Load(freshRun.ID);
+                if (reloaded && (finalRunCheck.ControlIntent === 'Cancel' || finalRunCheck.Status === 'Cancelled')) {
+                    freshRun.ControlIntent = 'Cancel';
+                    freshRun.Status = 'Cancelled';
+                    freshRun.EndTime = new Date();
+                    await freshRun.Save();
+                    return { settled: true, status: 'Cancelled', intent: 'Cancel' as const, costCapHit: overCap, itemStatus: nextItemStatus };
+                }
+                if (reloaded && finalRunCheck.ControlIntent === 'Pause') {
+                    freshRun.ControlIntent = 'Pause';
+                    freshRun.Status = 'Paused';
+                    await freshRun.Save();
+                    return { settled: true, status: 'Paused', intent: 'Pause' as const, costCapHit: overCap, itemStatus: nextItemStatus };
+                }
                 if (!hasMore && !overCap) {
                     freshRun.Status = 'Completed';
                     freshRun.EndTime = new Date();

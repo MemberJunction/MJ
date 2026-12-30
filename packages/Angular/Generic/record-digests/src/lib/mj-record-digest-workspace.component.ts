@@ -100,6 +100,9 @@ export class MJRecordDigestWorkspaceComponent implements AfterViewInit, OnChange
 
     public ngOnChanges(changes: SimpleChanges): void {
         if (!this.controller) return;
+        if (changes['Mode'] && this.Mode) {
+            this.controller.SetMode(this.Mode);
+        }
         if (changes['State'] && this.State) {
             const nextState = this.ActiveTab
                 ? { ...this.State, ActiveTab: this.ActiveTab }

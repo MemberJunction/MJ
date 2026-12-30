@@ -54,6 +54,12 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
             if (meta.EntityID && run.EntityID && !UUIDsEqual(run.EntityID, meta.EntityID)) {
                 throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' belongs to a different Entity`);
             }
+            if (meta.DryRun !== undefined && Boolean(run.DryRun) !== Boolean(meta.DryRun)) {
+                throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' DryRun mode (${String(run.DryRun)}) does not match requested DryRun (${String(meta.DryRun)})`);
+            }
+            if (meta.Configuration !== undefined && run.Configuration && run.Configuration !== JSON.stringify(meta.Configuration)) {
+                throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' configuration does not match resume request`);
+            }
             const initialCounts: RunCounts = {
                 Processed: run.ProcessedItems ?? 0,
                 Success: run.SuccessCount ?? 0,

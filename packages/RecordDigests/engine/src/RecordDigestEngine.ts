@@ -238,7 +238,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if (existingReq?.RecordDigestID && existingReq.Status === 'Completed') {
                 const existingDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 if (await existingDigest.Load(existingReq.RecordDigestID)) {
-                    return this.toBuildOutput(existingDigest, document, true, 0);
+                    return { ...this.toBuildOutput(existingDigest, document, true, 0), ActualCostUSD: 0 };
                 }
             }
         }
@@ -250,7 +250,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 const ageOk = latest.CompletedAt && (Date.now() - new Date(latest.CompletedAt).getTime()) <= input.MaxAgeSeconds * 1000;
                 const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(latest.EpochVectorJSON, md, systemUser)).Authorized;
                 if (ageOk && epochOk && (latest.Status === 'Ready' || latest.Status === 'Limited')) {
-                    return this.toBuildOutput(latest, document, true, 0);
+                    return { ...this.toBuildOutput(latest, document, true, 0), ActualCostUSD: 0 };
                 }
             }
         }
@@ -409,7 +409,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if ((await req.Load(input.RequestID)) && (UUIDsEqual(req.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
                 if (req.Status === 'Pending' || req.Status === 'Joined') {
                     req.Status = 'Cancelled';
-                    req.CompletedAt = new Date();
+                    if (status !== 'Pending') { req.CompletedAt = new Date(); }
                     await req.Save();
                     return { Cancelled: true, Status: 'Cancelled' };
                 }
@@ -460,7 +460,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         const res = await rv.RunView<MJRecordDigestEntity>(
             {
                 EntityName: DIGESTS_ENTITY,
-                ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND VersionNumber >= 1${typeFilterClause}`,
+                ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND VersionNumber >= 1 AND Status IN ('Ready', 'Limited')${typeFilterClause}`,
                 OrderBy: 'VersionNumber DESC, Generation DESC',
                 MaxRows: maxVersions,
                 ResultType: 'entity_object',
@@ -667,6 +667,11 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         };
         const deadlineEpochMs = startedAt.getTime() + limits.MaxDurationSeconds * 1000;
 
+        // H8: Persist In Progress request row before expensive collection starts
+        if (input.IdempotencyKey?.trim()) {
+            await this.recordRequestOutcome(input, document.ID, null, caller, 'Pending', provider, systemUser);
+        }
+
         // Load enabled allowlisted sources ordered by Sequence
         const sources = await this.loadEnabledSources(digestType.ID, provider, systemUser);
         const recipeHash = ComputeRecipeHash({
@@ -734,7 +739,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 ReaderRoleID: digestType.ReaderRoleID,
                 Provider: provider,
                 Limits: limits,
-                RemainingCostUSD: remainingCost,
+                RemainingCostUSD: source.MaxCostUSD != null ? Math.min(remainingCost, Math.max(0, Number(source.MaxCostUSD))) : remainingCost,
                 RemainingRecords: remainingRecords,
                 DeadlineEpochMs: deadlineEpochMs,
                 Profile: profile,
@@ -751,7 +756,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 // H12: Enforce identity threshold centrally on EVERY provider (including direct plugins!)
                 if (rawItem.IdentityStatus !== 'Internal' && rawItem.ConfidenceScore < sourceThreshold) {
                     allHeld.push({
-                        CandidateID: rawItem.EvidenceID,
+                        CandidateID: `${source.OwnerApp}::${source.SourceKey}::${rawItem.EvidenceID}`,
                         DisplayName: rawItem.Title,
                         SourceKey: source.SourceKey,
                         SourceURI: rawItem.SourceURI ?? null,
@@ -777,7 +782,11 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     ExcerptText: sanitizedExcerpt,
                 });
             }
-            allHeld.push(...srcResult.HeldCandidates);
+            for (const cand of srcResult.HeldCandidates) {
+                const prefix = `${source.OwnerApp}::${source.SourceKey}::`;
+                const namespacedId = cand.CandidateID.startsWith(prefix) ? cand.CandidateID : `${prefix}${cand.CandidateID}`;
+                allHeld.push({ ...cand, CandidateID: namespacedId, SourceKey: source.SourceKey });
+            }
             totalCostUSD += Math.max(0, srcResult.CostUSD);
             recordsExamined += Math.max(0, srcResult.RecordsExamined, srcResult.Evidence.length + srcResult.HeldCandidates.length);
             revDeps.push(
@@ -935,8 +944,9 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         });
         totalCostUSD += Math.max(0, synth.CostUSD);
         if (totalCostUSD > limits.MaxCostUSD + 1e-9) {
+            // H9: Hard MaxCostUSD cap is ALWAYS non-negotiable — never publish over-budget spend!
             limitReason = 'Cost Cap';
-            if (!digestType.AllowPartialResults) {
+            if (true) {
                 const capExceeded = await this.recordNonPublishingRun({
                     document,
                     digestType,
@@ -1173,7 +1183,39 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         if (sys && UUIDsEqual(runAsUserId, sys.ID)) {
             return sys;
         }
-        return caller;
+        // H17: Resolve explicit RunAsUserID from MJ: Users; fail closed rather than escalating/substituting caller!
+        const rv = RunView.FromMetadataProvider(provider);
+        const userRes = await rv.RunView<{ ID: string; Name: string; Email: string; Type: string; IsActive: boolean }>(
+            {
+                EntityName: 'MJ: Users',
+                Fields: ['ID', 'Name', 'Email', 'Type', 'IsActive'],
+                ExtraFilter: `ID = '${EscapeSQLString(runAsUserId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            sys ?? caller,
+        );
+        const row = userRes.Success && userRes.Results.length > 0 ? userRes.Results[0] : null;
+        if (!row || !row.IsActive) {
+            throw new Error(`Configured RunAsUserID '${runAsUserId}' not found or inactive — failing closed`);
+        }
+        const roleRes = await rv.RunView<{ RoleID: string; Role: string }>(
+            {
+                EntityName: 'MJ: User Roles',
+                Fields: ['RoleID', 'Role'],
+                ExtraFilter: `UserID = '${EscapeSQLString(runAsUserId)}'`,
+                ResultType: 'simple',
+            },
+            sys ?? caller,
+        );
+        return new UserInfo(provider, {
+            ID: row.ID,
+            Name: row.Name,
+            Email: row.Email,
+            Type: row.Type,
+            IsActive: row.IsActive,
+            UserRoles: (roleRes.Success ? roleRes.Results : []).map((r) => ({ RoleID: r.RoleID, Role: r.Role })),
+        });
     }
 
     private buildProfile(digestType: MJRecordDigestTypeEntity, overrides?: Record<string, unknown>): RecordDigestProfileInput {
@@ -1427,7 +1469,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
     private async recordRequestOutcome(
         input: RecordDigestGetOrBuildInput,
         documentId: string,
-        digestId: string,
+        digestId: string | null,
         caller: UserInfo,
         status: MJRecordDigestRequestEntity['Status'],
         provider: IMetadataProvider,
@@ -1447,7 +1489,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         }
         req.RecordDigestID = digestId;
         req.Status = status;
-        req.CompletedAt = new Date();
+        if (status !== 'Pending') { req.CompletedAt = new Date(); }
         await req.Save();
     }
 

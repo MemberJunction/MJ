@@ -166,4 +166,19 @@ describe('Astra H3/H6/H7/M3 regression guards (queue cost cap, bounded logical k
             ),
         ).rejects.toThrow(/only Paused runs may be resumed/i);
     });
+
+    it('H19: LastDay schedule refuses to enqueue on April 1 and only fires on April 30', async () => {
+        const dispatcher = new QueueProcessRunDispatcher();
+        const mockProc = { ID: 'proc-ld', EntityID: 'ent-1', ScheduleMode: 'LastDay' } as never;
+        const res = await dispatcher.EnqueueRun({
+            Process: mockProc,
+            RecordRefs: [{ EntityID: 'ent-1', RecordID: 'r1' }],
+            ContextUser: { ID: 'u-1' } as never,
+            Provider: {} as never,
+            NowUtc: new Date('2026-04-01T12:00:00Z'),
+        });
+        expect(res.EnqueuedCount).toBe(0);
+        expect(res.ProcessRunID).toBe('');
+        expect(res.AlreadyEnqueued).toBe(false);
+    });
 });

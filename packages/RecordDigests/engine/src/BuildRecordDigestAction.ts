@@ -90,6 +90,19 @@ export class RecordDigestRecordProcessor implements IRecordProcessor {
         if (!entityInfo) {
             return { Status: 'Failed', ErrorMessage: `Entity '${record.EntityID}' not found` };
         }
+        if (context.DryRun) {
+            return {
+                Status: 'Succeeded',
+                ResultPayload: {
+                    DryRun: true,
+                    EntityName: entityInfo.Name,
+                    RecordID: record.RecordID,
+                    DigestTypeKey: this.digestTypeKey,
+                    ActualCostUSD: 0,
+                    Status: 'DryRun',
+                },
+            };
+        }
         try {
             const output = await RecordDigestEngine.Instance.GetOrBuild(
                 {

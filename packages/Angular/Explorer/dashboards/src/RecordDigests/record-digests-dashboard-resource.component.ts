@@ -18,7 +18,7 @@ import {
     RecordProcessResumeRunOperation,
     type ResourceData,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildSyntheticICFWorkspaceState,
     type RecordDigestWorkspaceState,
@@ -187,6 +187,21 @@ export class RecordDigestsDashboardResourceComponent
         if (!provider || !this.activeLiveDigestTypeId) return;
         const dtype = await provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types');
         if (await dtype.Load(this.activeLiveDigestTypeId)) {
+            const rv = new RunView(provider as unknown as IRunViewProvider);
+            const srcRes = await rv.RunView<MJRecordDigestTypeSourceEntity>({
+                EntityName: 'MJ: Record Digest Type Sources',
+                ExtraFilter: `RecordDigestTypeID = '${dtype.ID}'`,
+                ResultType: 'entity_object',
+            });
+            if (srcRes.Success) {
+                for (const srcEntity of srcRes.Results) {
+                    const uiRow = _studio.Sources.find((s) => s.SourceKey === srcEntity.SourceKey && s.OwnerApp === srcEntity.OwnerApp);
+                    if (uiRow && srcEntity.Enabled !== uiRow.Enabled) {
+                        srcEntity.Enabled = uiRow.Enabled;
+                        await srcEntity.Save();
+                    }
+                }
+            }
             dtype.Revision = Number(dtype.Revision ?? 1) + 1;
             if (await dtype.Save()) {
                 await this.hydrateLiveMetadata();
@@ -236,7 +251,8 @@ export class RecordDigestsDashboardResourceComponent
             const liveProcs = procsRes.Success ? (procsRes.Results as MJRecordProcessEntity[]) : [];
             const liveRuns = runsRes.Success ? (runsRes.Results as MJProcessRunEntity[]) : [];
 
-            const firstType = liveTypes.find((t) => liveSources.some((s) => UUIDsEqual(s.RecordDigestTypeID, t.ID)));
+            const typeIdsWithSources = new UUIDSet(liveSources.map((s) => s.RecordDigestTypeID));
+            const firstType = liveTypes.find((t) => typeIdsWithSources.Has(t.ID));
             const digestProcs = liveProcs.filter((p) => p.WorkType === 'Record Digest');
             const firstDigestProc = digestProcs[0];
             const firstRun = firstDigestProc

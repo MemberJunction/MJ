@@ -41,7 +41,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 export class RecordDigestWorkspaceController {
     private readonly container: HTMLElement;
     private readonly hideSubnav: boolean;
-    private readonly mode: 'live' | 'preview';
+    private mode: 'live' | 'preview';
     private readonly callbacks: RecordDigestWorkspaceCallbacks;
     private state: RecordDigestWorkspaceState;
     private rootEl: HTMLElement | null = null;
@@ -66,6 +66,12 @@ export class RecordDigestWorkspaceController {
     /** Returns the current workspace state snapshot. */
     public GetState(): RecordDigestWorkspaceState {
         return this.state;
+    }
+
+    /** Updates controller execution mode (`'live'` vs `'preview'`) dynamically after hydration (H15). */
+    public SetMode(mode: 'live' | 'preview'): void {
+        if (this.destroyed) return;
+        this.mode = mode;
     }
 
     /** Switches the active surface tab (`dossier` | `studio` | `queue`). */

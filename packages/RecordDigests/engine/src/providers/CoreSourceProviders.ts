@@ -129,7 +129,9 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
             {
                 EntityName: 'MJ: Record Links',
                 Fields: ['ID', 'LinkType', 'LinkText', 'TargetEntityID', 'TargetRecordID', '__mj_UpdatedAt'],
-                ExtraFilter: `SourceEntityID = '${EscapeSQLString(context.TargetEntityID)}' AND SourceRecordID = '${EscapeSQLString(context.TargetRecordID)}'`,
+                ExtraFilter: context.Source.FilterExpression?.trim()
+                    ? `(SourceEntityID = '${EscapeSQLString(context.TargetEntityID)}' AND SourceRecordID = '${EscapeSQLString(context.TargetRecordID)}') AND (${context.Source.FilterExpression.trim()})`
+                    : `SourceEntityID = '${EscapeSQLString(context.TargetEntityID)}' AND SourceRecordID = '${EscapeSQLString(context.TargetRecordID)}'`,
                 MaxRows: maxRecords,
                 ResultType: 'simple',
             },
@@ -141,9 +143,18 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
 
         const observedAtISO = new Date().toISOString();
         const evidence: RecordDigestEvidenceItem[] = [];
+        const excludedEntities = new Set((context.Profile.ExcludedEntityNames ?? []).map((e) => e.trim().toLowerCase()));
+        const excludedRecords = new Set((context.Profile.ExcludedRecordIDs ?? []).map((r) => r.trim().toLowerCase()));
         for (const row of res.Results) {
             const targetEntity = context.Provider.EntityByID(row.TargetEntityID);
             if (!targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead) {
+                continue;
+            }
+            if (excludedEntities.has(targetEntity.Name.toLowerCase())) {
+                continue;
+            }
+            const compositeRef = `${targetEntity.Name}:${row.TargetRecordID}`.toLowerCase();
+            if (excludedRecords.has(row.TargetRecordID.toLowerCase()) || excludedRecords.has(compositeRef)) {
                 continue;
             }
             const excerpt = SanitizeUntrustedEvidenceText(
