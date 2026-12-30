@@ -37,6 +37,7 @@ jobs:
           sparse-checkout: |
             .github
             .changeset
+            scripts/release/lib
             migrations
             packages/MJCoreEntities/src/generated
             packages/MJServer/src/generated
@@ -416,6 +417,14 @@ jobs:
         with:
           header: migration-id-determinism
           delete: true
+
+
+      - name: Check for mixed changesets (#8482) and invalid bump levels
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          node scripts/release/lib/mixed-changeset-guard.mjs --line "$BASE_REF"
 
       - name: Check for minor version change
         if: steps.check_migrations.outputs.has_migrations == 'true'

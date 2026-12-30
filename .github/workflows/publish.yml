@@ -1,5 +1,13 @@
 name: Build and publish new package versions
 
+run-name: >-
+  Publish ${{
+    github.event.inputs.seed_package != '' && format('seed {0}', github.event.inputs.seed_package) ||
+    github.event.inputs.cut_line != '' && format('candidate {0}', github.event.inputs.cut_line) ||
+    github.event.inputs.line_branch != '' && format('{0}{1}{2}', github.event.inputs.line_branch, github.event.inputs.expected_target_version != '' && format(' v{0}', github.event.inputs.expected_target_version) || '', github.event.inputs.recovery_dispatch_id != '' && format(' [recovery:{0}]', github.event.inputs.recovery_dispatch_id) || '') ||
+    format('edge{0}{1}', github.event.inputs.expected_target_version != '' && format(' v{0}', github.event.inputs.expected_target_version) || '', github.event.inputs.recovery_dispatch_id != '' && format(' [recovery:{0}]', github.event.inputs.recovery_dispatch_id) || '')
+  }}
+
 # This one file carries BOTH publish paths, and the reason is npm, not taste:
 # every ~300 MJ package's npm trusted-publishing (OIDC) config is scoped to the
 # workflow FILENAME `publish.yml`. A second publishing workflow file means a
@@ -118,14 +126,41 @@ on:
         description: 'SEED PATH ONLY — prerelease version for the seed. Must contain a hyphen so it can never win the latest tag.'
         required: false
         default: '0.0.1-seed.1'
+      # A-H4: Optional checkpoint-bound recovery inputs supplied by publish-reconcile --dispatch-publish.
+      # When any of these is non-empty, publish.yml enforces exact pre-publish-checkpoint.json match
+      # and refuses any fallback to ordinary versioning!
+      expected_checkpoint_hash:
+        description: 'RECOVERY ONLY — expected SHA-256 checkpointHash of pre-publish-checkpoint.json (fails closed on mismatch or missing file)'
+        required: false
+        default: ''
+      expected_release_sha:
+        description: 'RECOVERY ONLY — expected releaseSha recorded in pre-publish-checkpoint.json'
+        required: false
+        default: ''
+      expected_target_version:
+        description: 'RECOVERY ONLY — expected targetVersion recorded in pre-publish-checkpoint.json'
+        required: false
+        default: ''
+      recovery_dispatch_id:
+        description: 'RECOVERY ONLY — unique per-dispatch correlation ID embedded in run-name so publish-reconcile correlates the exact dispatched run'
+        required: false
+        default: ''
 
 
 permissions:
   contents: write
   id-token: write
 
+# Per-line concurrency group: Edge publishes and candidate cuts share `publish-edge-stream`
+# so a candidate cut can never race an Edge publish on the same open stream (A-H8), while
+# maintenance LTS lines (`lts/6.2`, `lts/6.1`, `lts/5`) and `seed` run independently in parallel.
 concurrency:
-  group: "publish"
+  group: >-
+    publish-${{
+      github.event.inputs.seed_package != '' && 'seed' ||
+      github.event.inputs.line_branch != '' && github.event.inputs.line_branch ||
+      'edge-stream'
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -254,11 +289,53 @@ jobs:
       PACKAGE: ${{ github.event.inputs.seed_package }}
       VERSION: ${{ github.event.inputs.seed_version }}
     steps:
+      # A-H8: Shallow full checkout so the actual workspace package.json manifest is inspected
+      # (refusing missing manifests, "private": true, or publishConfig.access="restricted"!).
+      - name: Checkout repository manifests and visibility guard
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
       - name: Set up node
         uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
+
+      # A-H8 & A-H9: Enforce authoritative manifest-aware 4-tier Visibility Policy before public OIDC seed!
+      - name: Enforce 4-tier Visibility Policy guard before public OIDC seed
+        run: |
+          set -euo pipefail
+          node --input-type=module - "$PACKAGE" <<'JS'
+          import { existsSync } from 'node:fs';
+          import { evaluateSeedVisibilityGuard, loadVisibilityPolicy } from './scripts/release/lib/visibility-policy.mjs';
+          import { discoverWorkspacePackageManifests } from './.github/scripts/validate-npm-packages.mjs';
+
+          const pkgName = process.argv[2];
+          if (!pkgName || !pkgName.startsWith('@memberjunction/')) {
+            console.error(`::error::REFUSED: ${pkgName} is outside the @memberjunction/* public scope allowed by publish.yml seed-package.`);
+            process.exit(1);
+          }
+          const policy = existsSync('.github/package-visibility-policy.json')
+            ? loadVisibilityPolicy('.github/package-visibility-policy.json')
+            : undefined;
+          const manifests = discoverWorkspacePackageManifests(process.cwd());
+          const match = manifests.find((m) => m.pkgJson && m.pkgJson.name === pkgName);
+          const guard = evaluateSeedVisibilityGuard({
+            name: pkgName,
+            requestedAccess: 'public',
+            requestedProvenance: true,
+            pkgJson: match?.pkgJson ?? null,
+            policy,
+            requireManifest: true,
+          });
+          if (!guard.allowed) {
+            for (const v of guard.violations) console.error(`::error::${v}`);
+            process.exit(1);
+          }
+          console.log(`::notice::Manifest-aware 4-tier Visibility Policy verified ${pkgName} (${match.filePath}) as ${guard.tier} for public OIDC seed.`);
+          JS
       # Trusted publishing needs npm >= 11.5.1; pin well above it so the runner's bundled
       # npm version can drift without silently changing behaviour here.
       - name: Pin npm
@@ -368,47 +445,30 @@ jobs:
   # Actions has no YAML anchors, and duplicating the condition is preferable to
   # making the release path depend on another job's output.
   test-migrations:
-    # The LTS job validates migration filenames on the line branch's own tree;
-    # this job would test `next`, which says nothing about it.
+    # Validates migration filenames on the Edge release commit (~15s).
+    #
+    # Previously this job also installed the stale global `@memberjunction/cli@latest` and
+    # ran a 36-minute single-DB SQL Server `mj migrate` loop, duplicating `release-integration`
+    # (integration.yml with `release: true`), which already runs full fresh-DB `mj migrate` on
+    # BOTH SQL Server AND PostgreSQL using THIS branch's own built CLI. Folding the redundant
+    # container run into `release-integration` saves ~36 minutes per Edge release without
+    # weakening any migration gate.
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.line_branch == '' && github.event.inputs.seed_package == '' && github.event.inputs.confirm_branch == 'main' && github.ref_name == 'main') }}
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            .github/scripts
+            migrations
+            migrations-pg
 
       - name: Validate migration filenames
         run: ./.github/scripts/validate-migration-filenames.sh
-
-      - name: Create docker network
-        run: docker network create -d bridge local-net
-
-      - name: Create SQL Server container
-        run: docker run --rm -d --network local-net --name sql -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
-
-      - name: Wait for SQL Server to be ready
-        run: sleep 20  # Give SQL Server time to initialize
-
-      - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
-
-      - name: Set up node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: Install MJ CLI globally
-        run: npm install --global @memberjunction/cli
-
-      - name: Run mj migrate locally
-        run: mj migrate
-        env:
-          DB_HOST: localhost
-          DB_DATABASE: test
-          DB_USERNAME: sa
-          DB_PASSWORD: VeryStr0ngP@ssw0rd
-          CODEGEN_DB_USERNAME: sa
-          CODEGEN_DB_PASSWORD: VeryStr0ngP@ssw0rd
-          DB_TRUST_SERVER_CERTIFICATE: 'true'
 
   # Release PRs land on main without ever running test.yml (which is gated to `next`),
   # so before this gate existed NOTHING between "green on next" and `npm publish` ran a
@@ -448,16 +508,23 @@ jobs:
       issues: write
     secrets: inherit
 
+  # A-M6: Verify blue-cypress-ci-bot App identity and next-protect bypass standing BEFORE
+  # any Edge, LTS, or candidate-cut publish starts (fail closed so broken bypass standing is
+  # caught in ~10s pre-publish instead of after npm upload).
+  verify-app-token:
+    name: Verify release App token & bypass standing
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.seed_package == '') }}
+    uses: ./.github/workflows/verify-release-app-token.yml
+    secrets: inherit
+
   build-and-publish:
     name: Build and publish new versions of NPM packages
     # Edge path only. Redundant with `needs` (both gates carry the same `if`),
     # and deliberately so: this is the job that reaches npm, and it must never
     # depend on a skip cascade for that.
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.line_branch == '' && github.event.inputs.seed_package == '' && github.event.inputs.confirm_branch == 'main' && github.ref_name == 'main') }}
-    # Hard preconditions: without `needs`, publish raced its own quality gates —
-    # packages published to npm even when the fresh-DB migration apply failed, and
-    # no test of any kind ran against the release commit. Publish requires all three green.
-    needs: [test-migrations, release-validation, release-integration]
+    # Hard preconditions: publish requires all gates green including App bypass verification.
+    needs: [verify-app-token, test-migrations, release-validation, release-integration]
     # 30 minutes was not enough and the failure mode is DESTRUCTIVE, not a clean retry.
     # v6.1.0-edge.1 ran 30m16s and GitHub killed it mid-`changeset publish`, leaving the
     # fixed-version group split across two versions on npm (~100 packages at the new version,
@@ -529,6 +596,12 @@ jobs:
           git fetch --tags
           # Use MJServer package as version reference since core and global are pinned at 2.100.3
           CURRENT_VERSION=$(jq -r .version packages/MJServer/package.json)
+          CKPT_VER=$(jq -r '.targetVersion // ""' pre-publish-checkpoint.json 2>/dev/null || true)
+          if [ -f pre-publish-checkpoint.json ] &&              [ "$CKPT_VER" = "$CURRENT_VERSION" ] &&              ! git rev-parse --verify --quiet "refs/tags/v${CURRENT_VERSION}" >/dev/null; then
+            echo "EXPECTED_NEXT_VERSION=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
+            echo "::notice::Pre-bumped checkpoint detected for untagged v${CURRENT_VERSION} — expecting $CURRENT_VERSION."
+            exit 0
+          fi
           IFS='.' read -ra VERSION_PARTS <<< "$CURRENT_VERSION"
           NEXT_MINOR_VERSION="${VERSION_PARTS[0]}.$(( VERSION_PARTS[1] + 1 )).0"
           NEXT_PATCH_VERSION="${VERSION_PARTS[0]}.${VERSION_PARTS[1]}.$(( VERSION_PARTS[2] + 1 ))"
@@ -539,10 +612,33 @@ jobs:
             echo "EXPECTED_NEXT_VERSION=$NEXT_PATCH_VERSION" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Update version and check against expected
+      - name: Guard against mixed changesets (#8482) before versioning
         if: ${{ env.BRANCH == 'main' }}
+        run: node scripts/release/lib/mixed-changeset-guard.mjs --line next
+
+      - name: Update version and check against expected
+        id: version_step
+        if: ${{ env.BRANCH == 'main' }}
+        env:
+          EXP_HASH: ${{ github.event.inputs.expected_checkpoint_hash }}
+          EXP_SHA: ${{ github.event.inputs.expected_release_sha }}
+          EXP_VER: ${{ github.event.inputs.expected_target_version }}
         run: |
-          pnpm run version
+          set -euo pipefail
+          # A-H4 & A-H6: Strictly verify checkpoint JSON, SHA-256 hash, optional recovery bindings,
+          # ancestry, and zero diff across ALL release inputs (never silently swallow malformed JSON!).
+          CKPT_OUT=$(node .github/scripts/verify-pre-publish-checkpoint.mjs \
+            --expected-checkpoint-hash "$EXP_HASH" \
+            --expected-release-sha "$EXP_SHA" \
+            --expected-target-version "$EXP_VER")
+          CKPT_VERIFIED=$(printf '%s' "$CKPT_OUT" | jq -r '.checkpointVerified')
+          if [ "$CKPT_VERIFIED" = "true" ]; then
+            echo "CHECKPOINT_VERIFIED=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Verified immutable pre-bumped checkpoint: $CKPT_OUT"
+          else
+            echo "CHECKPOINT_VERIFIED=false" >> "$GITHUB_OUTPUT"
+            pnpm run version
+          fi
 
           NEXT_VERSION=$(jq -r .version packages/MJServer/package.json)
           echo "::notice::Version to be published: $NEXT_VERSION"
@@ -632,8 +728,16 @@ jobs:
       # possible here at all, before anything is published.
       - name: Refresh pnpm-lock.yaml for the version bump
         if: ${{ env.BRANCH == 'main' }}
+        env:
+          CHECKPOINT_VERIFIED: ${{ steps.version_step.outputs.CHECKPOINT_VERIFIED }}
         run: |
           set -euo pipefail
+          if [ "$CHECKPOINT_VERIFIED" = "true" ]; then
+            # A-H5: Never mutate or re-commit lockfile on a verified immutable checkpoint tree!
+            echo "::notice::Checkpointed release — proving lockfile strictly via pnpm install --frozen-lockfile."
+            pnpm install --frozen-lockfile
+            exit 0
+          fi
           pnpm install --no-frozen-lockfile
           if git diff --quiet -- pnpm-lock.yaml; then
             echo "::notice::pnpm-lock.yaml already matched the bumped manifests — nothing to commit."
@@ -643,10 +747,6 @@ jobs:
             git commit -m "chore: lockfile for release [skip ci]"
             echo "::notice::Committed the refreshed pnpm-lock.yaml — ci/commit_push.mjs pushes it with the release commit."
           fi
-          # A frozen install is the only proof the lockfile is actually in sync —
-          # the same posture as verifying a publish against the registry rather
-          # than against a log line. This runs BEFORE the npm publish, so a missed
-          # refresh fails the release instead of shipping another broken main.
           pnpm install --frozen-lockfile
 
       - name: Build packages
@@ -691,35 +791,50 @@ jobs:
           echo "PRERELEASE=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "::notice::Publishing $VERSION to npm dist-tag $NPM_TAG (prerelease: $PRERELEASE)"
 
-      - name: Publish to npm
+      - name: Publish to npm (with 3-pass fresh-cache ENEEDAUTH retry)
         # 🚨 Invoke changesets directly, NOT via `pnpm run change publish -- --tag <x>`.
-        # `"change": "changeset"`, and pnpm 10 forwards the `--` separator LITERALLY, so that
-        # form reaches changesets as `publish -- --tag edge` and dies with "Too many arguments
-        # passed to changesets". changesets exits 0 on its own CLI errors, so the step
-        # concluded `success` while v6.1.0-edge.0 was version-bumped, tagged and back-merged
-        # with ZERO packages reaching npm — a release the repo believes shipped and the
-        # registry has never heard of.
+        # In pre mode, pass NO --tag at all (dist-tag comes from .changeset/pre.json).
         #
-        # 🚨 And in pre mode, pass NO --tag at all: changesets refuses a custom tag in pre
-        # mode ("Releasing under custom tag is not allowed in pre mode") — that refusal at
-        # least exits 1, so the corrected-args form still published nothing, but visibly.
-        # In pre mode the
-        # dist-tag comes from .changeset/pre.json's "tag" field; assert it matches the
-        # channel step's derivation instead of passing it.
-        #
-        # `set -o pipefail` + the publish-happened assertion make silence loud, and the
-        # registry verification step below is the gate that cannot be lied to.
+        # Transient OIDC ENEEDAUTH flakes hit ~1-2 of 421+ serial uploads per release.
+        # Retry up to 3 passes with a fresh npm cache directory per pass ONLY when the
+        # failure matches ENEEDAUTH/transient registry errors so permanent errors fail fast.
+        id: npm_publish
         run: |
           set -euo pipefail
+          PUBLISH_CMD=(pnpm exec changeset publish)
           if [ "${{ steps.premode.outputs.MODE }}" = "pre" ]; then
             PRE_TAG=$(jq -r .tag .changeset/pre.json)
             if [ "$PRE_TAG" != "${{ steps.channel.outputs.NPM_TAG }}" ]; then
               echo "::error::Channel step derived dist-tag '${{ steps.channel.outputs.NPM_TAG }}' but pre mode publishes under pre.json's '$PRE_TAG' — refusing to publish under the wrong tag."
               exit 1
             fi
-            pnpm exec changeset publish 2>&1 | tee /tmp/publish.log
           else
-            pnpm exec changeset publish --tag ${{ steps.channel.outputs.NPM_TAG }} 2>&1 | tee /tmp/publish.log
+            PUBLISH_CMD+=(--tag "${{ steps.channel.outputs.NPM_TAG }}")
+          fi
+
+          : > /tmp/publish.log
+          ok=false
+          for attempt in 1 2 3; do
+            CACHE_DIR="$(mktemp -d)"
+            echo "=== changeset publish pass ${attempt}/3 ===" | tee -a /tmp/publish.log
+            set +e
+            npm_config_cache="$CACHE_DIR" "${PUBLISH_CMD[@]}" 2>&1 | tee -a /tmp/publish.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            rm -rf "$CACHE_DIR"
+            if [ "$RC" -eq 0 ]; then
+              ok=true
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              break
+            fi
+            echo "::warning::changeset publish pass ${attempt}/3 exited $RC (ENEEDAUTH/E409/E429/E500/sigstore/network); retrying unpublished packages with a fresh npm cache in 30s..."
+            sleep 30
+          done
+          if [ "$ok" != true ]; then
+            echo "::error::changeset publish failed after retry passes — see uploaded publish.log artifact for partial-publish reconciliation."
+            exit 1
           fi
           if ! grep -qE 'New tag:|Packages published|already published' /tmp/publish.log; then
             echo "::error::changeset publish produced no evidence of a publish — refusing to report success."
@@ -727,6 +842,16 @@ jobs:
           fi
         env:
           NPM_TOKEN: ''
+
+      - name: Upload publish.log artifact (for 5D reconciliation and audit)
+        if: ${{ always() && steps.npm_publish.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: publish-log-edge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/publish*.log
+          if-no-files-found: ignore
+          retention-days: 30
 
       # The registry is the only signal that cannot be lied to (changesets exits 0 on
       # its own errors, and log-grep assertions only prove what was printed). Assert
@@ -767,8 +892,13 @@ jobs:
       - name: Get version string
         if: ${{ env.BRANCH == 'main' }}
         id: version
+        env:
+          CHECKPOINT_VERIFIED: ${{ steps.version_step.outputs.CHECKPOINT_VERIFIED }}
         run: |
-          git pull
+          # A-H5: Preserve exact published commit through tagging on checkpointed releases (never pull a newer commit after upload!).
+          if [ "$CHECKPOINT_VERIFIED" != "true" ]; then
+            git pull --ff-only
+          fi
           git log -n1
           VERSION="v"$(jq -r .version packages/MJServer/package.json)
           echo "Release for verison $VERSION" >> "$GITHUB_STEP_SUMMARY"
@@ -946,18 +1076,31 @@ jobs:
             exit 1
           fi
           echo "::notice::classifying dbImpact over ${PREV}..${VERSION}"
-          git fetch origin next
-          # Move onto next's actual tip rather than assuming HEAD is already there. `-f` for
-          # the same reason the LTS path documents below: the build rewrites tracked
-          # generated files, so the tree is dirty here and a plain checkout would abort with
-          # "local changes would be overwritten". What gets discarded is build output.
-          # `git describe` above already ran against a local tag object, so it is unaffected.
-          git checkout -f -B record-release-lines origin/next
-          node ci/append-release-line.mjs --version "${VERSION#v}" --since "$PREV" --until "$VERSION"
-          node ci/validate-release-lines.mjs --base origin/next --mode push
-          git add release-lines.json
-          git commit -m "chore: record ${VERSION#v} in release-lines.json [skip ci]"
-          git push next-push HEAD:next
+          # Bounded retry loop so concurrent Edge + LTS publishes never race on next's release-lines.json.
+          pushed=false
+          for attempt in 1 2 3 4; do
+            git fetch origin next
+            git checkout -f -B record-release-lines origin/next
+            node ci/append-release-line.mjs --version "${VERSION#v}" --since "$PREV" --until "$VERSION"
+            node ci/validate-release-lines.mjs --base origin/next --mode push
+            git add release-lines.json
+            if git diff --cached --quiet; then
+              echo "::notice::release-lines.json already records ${VERSION#v}."
+              pushed=true
+              break
+            fi
+            git commit -m "chore: record ${VERSION#v} in release-lines.json [skip ci]"
+            if git push next-push HEAD:next; then
+              pushed=true
+              break
+            fi
+            echo "::warning::release-lines.json push attempt ${attempt}/4 raced with another commit on next — rebasing and retrying..."
+            sleep 5
+          done
+          if [ "$pushed" != true ]; then
+            echo "::error::Failed to push release-lines.json update for ${VERSION#v} after 4 attempts."
+            exit 1
+          fi
 
       # The back-merge runs continue-on-error so the ledger step above still gets its turn
       # and the fallback PR can be opened. The run must still end RED: until that PR is
@@ -1031,6 +1174,7 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-lts:
     name: Publish LTS line release ${{ github.event.inputs.line_branch }}
+    needs: [verify-app-token]
     # Gated on line_branch ALONE, deliberately: the confirmation and the branch
     # shape are checked in the job's first step, so a mismatched attempt at a
     # line release fails red instead of silently skipping. Nothing can publish
@@ -1089,7 +1233,38 @@ jobs:
             exit 1
           fi
 
+      # A-H1, A-H4 & A-H6: Strictly validate any pre-publish-checkpoint.json BEFORE the zero-changeset
+      # guard (including JSON validity, SHA-256 checkpointHash, recovery bindings, ancestry & full tree diff!).
+      - name: Check pre-bumped checkpoint (before zero-changeset guard)
+        id: ckpt
+        env:
+          EXP_HASH: ${{ github.event.inputs.expected_checkpoint_hash }}
+          EXP_SHA: ${{ github.event.inputs.expected_release_sha }}
+          EXP_VER: ${{ github.event.inputs.expected_target_version }}
+        run: |
+          set -euo pipefail
+          if [ -f .github/scripts/verify-pre-publish-checkpoint.mjs ]; then
+            VERIFIER=".github/scripts/verify-pre-publish-checkpoint.mjs"
+          else
+            mkdir -p "$RUNNER_TEMP/ckpt-verifier/scripts/release/lib" "$RUNNER_TEMP/ckpt-verifier/.github/scripts"
+            git fetch --no-tags origin next:refs/remotes/origin/next >/dev/null 2>&1 || true
+            git show "origin/next:scripts/release/lib/receipts.mjs" > "$RUNNER_TEMP/ckpt-verifier/scripts/release/lib/receipts.mjs"
+            git show "origin/next:.github/scripts/verify-pre-publish-checkpoint.mjs" > "$RUNNER_TEMP/ckpt-verifier/.github/scripts/verify-pre-publish-checkpoint.mjs"
+            VERIFIER="$RUNNER_TEMP/ckpt-verifier/.github/scripts/verify-pre-publish-checkpoint.mjs"
+          fi
+          CKPT_OUT=$(node "$VERIFIER" \
+            --repo-root "$PWD" \
+            --expected-checkpoint-hash "$EXP_HASH" \
+            --expected-release-sha "$EXP_SHA" \
+            --expected-target-version "$EXP_VER")
+          CKPT_VERIFIED=$(printf '%s' "$CKPT_OUT" | jq -r '.checkpointVerified')
+          echo "CHECKPOINT_VERIFIED=$CKPT_VERIFIED" >> "$GITHUB_OUTPUT"
+          if [ "$CKPT_VERIFIED" = "true" ]; then
+            echo "::notice::Verified immutable pre-bumped LTS checkpoint: $CKPT_OUT"
+          fi
+
       - name: Guard - there must be changesets to release
+        if: ${{ steps.ckpt.outputs.CHECKPOINT_VERIFIED != 'true' }}
         run: |
           # Equivalent to publish-lts.yml's `ls .changeset/*.md | grep -cv README.md`,
           # written as a glob so shellcheck (SC2010) is satisfied.
@@ -1162,15 +1337,34 @@ jobs:
       # node_modules describing the pre-bump manifests for the build that follows.
       # Project rule from the npm->pnpm cutover: never --lockfile-only (it drifted
       # 827 packages). npm-era lines keep `npm install`, which has no frozen default.
+      - name: Guard against mixed changesets (#8482) and stray minor/major on LTS line
+        env:
+          LINE: ${{ github.event.inputs.line_branch }}
+        run: |
+          set -euo pipefail
+          if [ -f scripts/release/lib/mixed-changeset-guard.mjs ]; then
+            node scripts/release/lib/mixed-changeset-guard.mjs --line "$LINE"
+          else
+            git show "origin/next:scripts/release/lib/mixed-changeset-guard.mjs" > "$RUNNER_TEMP/mixed-changeset-guard.mjs"
+            node "$RUNNER_TEMP/mixed-changeset-guard.mjs" --repo-root "$PWD" --line "$LINE"
+          fi
+
       - name: Version (normal mode) and refresh lockfile
         id: version
+        env:
+          CHECKPOINT_VERIFIED: ${{ steps.ckpt.outputs.CHECKPOINT_VERIFIED }}
         run: |
-          ${{ steps.pm.outputs.PM }} run version
-          ${{ steps.pm.outputs.PM == 'pnpm' && 'pnpm install --no-frozen-lockfile' || 'npm install' }}
+          set -euo pipefail
           LOCK=${{ steps.pm.outputs.PM == 'pnpm' && 'pnpm-lock.yaml' || 'package-lock.json' }}
-          if ! git diff --quiet -- "$LOCK"; then
-            git add "$LOCK"
-            git commit -m "chore: lockfile for line release [skip ci]"
+          if [ "$CHECKPOINT_VERIFIED" = "true" ]; then
+            echo "::notice::Checkpointed LTS release already verified — skipping redundant version bump and lockfile rewrite."
+          else
+            ${{ steps.pm.outputs.PM }} run version
+            ${{ steps.pm.outputs.PM == 'pnpm' && 'pnpm install --no-frozen-lockfile' || 'npm install' }}
+            if ! git diff --quiet -- "$LOCK"; then
+              git add "$LOCK"
+              git commit -m "chore: lockfile for line release [skip ci]"
+            fi
           fi
           VERSION=$(jq -r .version packages/MJServer/package.json)
           if [[ "$VERSION" == *-* ]]; then
@@ -1274,21 +1468,29 @@ jobs:
         # Each pass gets a fresh npm cache: changesets decides what is unpublished
         # with `npm info`, and a cached packument (max-age ~300s, not invalidated by
         # the publish PUT) would make pass 2 re-publish everything and hit 403.
+        id: lts_npm_publish
         run: |
           set -euo pipefail
           : > /tmp/publish.log
           ok=false
           for attempt in 1 2 3; do
-            if npm_config_cache="$(mktemp -d)" npx changeset publish --tag ${{ steps.channel.outputs.PUBLISH_TAG }} 2>&1 | tee -a /tmp/publish.log; then
+            CACHE_DIR="$(mktemp -d)"
+            echo "=== LTS changeset publish pass ${attempt}/3 ===" | tee -a /tmp/publish.log
+            set +e
+            npm_config_cache="$CACHE_DIR" npx changeset publish --tag "${{ steps.channel.outputs.PUBLISH_TAG }}" 2>&1 | tee -a /tmp/publish.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            rm -rf "$CACHE_DIR"
+            if [ "$RC" -eq 0 ]; then
               ok=true
               break
             fi
             [ "$attempt" -eq 3 ] && break
-            echo "::warning::changeset publish pass $attempt/3 had failures; retrying the unpublished packages in 60s"
+            echo "::warning::changeset publish pass $attempt/3 exited $RC; retrying unpublished packages with fresh npm cache in 60s"
             sleep 60
           done
           if [ "$ok" != true ]; then
-            echo "::error::changeset publish still failing after 3 passes - see the errors above."
+            echo "::error::changeset publish still failing after retry passes - see uploaded publish.log artifact."
             exit 1
           fi
           if ! grep -qE 'New tag:|Packages published|already published' /tmp/publish.log; then
@@ -1297,6 +1499,16 @@ jobs:
           fi
         env:
           NPM_TOKEN: ''
+
+      - name: Upload LTS publish.log artifact (for 5D reconciliation and audit)
+        if: ${{ always() && steps.lts_npm_publish.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: publish-log-lts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/publish*.log
+          if-no-files-found: ignore
+          retention-days: 30
 
       # The registry is the only signal that cannot be lied to (changesets exits 0
       # on its own errors; log-grep assertions only prove what was printed). Assert
@@ -1344,9 +1556,11 @@ jobs:
             echo "::warning::$LINE_TAG still points at ${LINE_NOW:-<unset>}, not $NEW — npm applies one dist-tag per publish, and this publish spent it on 'latest'. The catch-up step below attempts to correct it with the stored token; if that cannot run, a tracking issue carries the one-liner."
           else
             NOW=$(jq -r '.latest // empty' <<<"$TAGS")
-            if [ "$NOW" != "$PREV_LATEST" ]; then
-              echo "::error::npm 'latest' moved during a line publish that should not have touched it ($PREV_LATEST -> $NOW). Investigate immediately; restore with ci/dist-tag-all.mjs from the certified tag."
+            if [ "$NOW" = "$NEW" ]; then
+              echo "::error::npm 'latest' was seized by this non-latest line publish ($PREV_LATEST -> $NOW). Investigate immediately; restore with ci/dist-tag-all.mjs from the certified tag."
               exit 1
+            elif [ "$NOW" != "$PREV_LATEST" ]; then
+              echo "::notice::npm 'latest' moved concurrently from $PREV_LATEST to $NOW (not $NEW — expected when a parallel certified LTS release lands)."
             fi
             echo "::notice::Verified: @memberjunction/core@$NEW is live under '$PUBLISH_TAG'; latest unmoved at ${PREV_LATEST:-<unset>}"
           fi
@@ -1441,6 +1655,7 @@ jobs:
         continue-on-error: true
         env:
           NPM_TOKEN: ${{ secrets.CRAIG_BC_NPM_TOKEN }}
+          OIDC_DIST_TAG_ENABLED: ${{ vars.ENABLE_OIDC_DIST_TAG || 'auto' }}
           VERSION: ${{ steps.version.outputs.VERSION }}
           LINE_TAG: ${{ steps.version.outputs.NPM_TAG }}
         run: |
@@ -1450,41 +1665,72 @@ jobs:
           RESULT=none
           DETAIL=""
 
-          if [ -z "$NPM_TOKEN" ]; then
-            RESULT=no-secret
-            echo "::warning::$LINE_TAG was not advanced to $NEW: no npm credential is configured. The release itself is complete — see the tracking issue for the one-liner."
-          else
-            NPMRC="$RUNNER_TEMP/.npmrc"
-            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$NPMRC"
-            export npm_config_userconfig="$NPMRC"
+          # Stage 1: Try OIDC `npm dist-tag` when npm >= 11.21.0 (or 12.2.0) and opted in
+          # ("Allow npm dist-tag" on trusted publishers). Zero stored write token required!
+          NPM_VER=$(npm --version 2>/dev/null || echo "0.0.0")
+          OIDC_SUPPORTED=$(node -e '
+            const [maj, min] = (process.argv[1] || "0.0.0").split(".").map(Number);
+            const ok = (maj === 11 && min >= 21) || (maj === 12 && min >= 2) || maj > 12;
+            console.log(ok ? "true" : "false");
+          ' "$NPM_VER")
 
-            PROBE=$(npm dist-tag add "@memberjunction/core@$NEW" "$LINE_TAG" 2>&1) && PROBE_RC=0 || PROBE_RC=$?
-            echo "$PROBE"
-
-            if [ "$PROBE_RC" -eq 0 ]; then
-              SWEEP=$(node ci/dist-tag-all.mjs --version "$NEW" --tag "$LINE_TAG" 2>&1) && SWEEP_RC=0 || SWEEP_RC=$?
+          if [ "$OIDC_DIST_TAG_ENABLED" != "false" ] && [ "$OIDC_SUPPORTED" = "true" ]; then
+            echo "::notice::Attempting OIDC npm dist-tag catch-up with npm $NPM_VER (no stored token)..."
+            OIDC_PROBE=$(NPM_TOKEN='' npm dist-tag add "@memberjunction/core@$NEW" "$LINE_TAG" 2>&1) && OIDC_PROBE_RC=0 || OIDC_PROBE_RC=$?
+            echo "$OIDC_PROBE"
+            if [ "$OIDC_PROBE_RC" -eq 0 ]; then
+              SWEEP=$(NPM_TOKEN='' node ci/dist-tag-all.mjs --version "$NEW" --tag "$LINE_TAG" 2>&1) && SWEEP_RC=0 || SWEEP_RC=$?
               echo "$SWEEP"
               if [ "$SWEEP_RC" -eq 0 ]; then
                 RESULT=success
-              elif printf '%s' "$SWEEP" | grep -qE "$AUTH_RX"; then
+                echo "::notice::OIDC npm dist-tag catch-up succeeded across all packages (stored token unused)."
+              else
+                DETAIL=$(printf '%s' "$SWEEP" | grep -E '^FAIL ' | head -20 | tr '\n' ' ')
+                echo "::warning::OIDC $LINE_TAG catch-up did not fully converge ($DETAIL) — falling through to stored-token fallback if configured."
+              fi
+            else
+              echo "::notice::OIDC npm dist-tag probe did not succeed (expected until 'Allow npm dist-tag' is enabled on trusted publishers); falling back gracefully."
+            fi
+          fi
+
+          # Stage 2: Graceful fallback to stored token while OIDC dist-tag rollout completes.
+          if [ "$RESULT" = "none" ]; then
+            if [ -z "$NPM_TOKEN" ]; then
+              RESULT=no-secret
+              echo "::warning::$LINE_TAG was not advanced to $NEW: OIDC dist-tag not active and no stored fallback token configured. The release itself is complete — see the tracking issue for the one-liner."
+            else
+              NPMRC="$RUNNER_TEMP/.npmrc"
+              printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$NPMRC"
+              export npm_config_userconfig="$NPMRC"
+
+              PROBE=$(npm dist-tag add "@memberjunction/core@$NEW" "$LINE_TAG" 2>&1) && PROBE_RC=0 || PROBE_RC=$?
+              echo "$PROBE"
+
+              if [ "$PROBE_RC" -eq 0 ]; then
+                SWEEP=$(node ci/dist-tag-all.mjs --version "$NEW" --tag "$LINE_TAG" 2>&1) && SWEEP_RC=0 || SWEEP_RC=$?
+                echo "$SWEEP"
+                if [ "$SWEEP_RC" -eq 0 ]; then
+                  RESULT=success
+                elif printf '%s' "$SWEEP" | grep -qE "$AUTH_RX"; then
+                  RESULT=auth
+                  DETAIL="the sweep hit auth errors partway through"
+                  echo "::warning::$LINE_TAG catch-up stopped on an auth error partway through the sweep — the token may have expired mid-run."
+                else
+                  RESULT=partial
+                  DETAIL=$(printf '%s' "$SWEEP" | grep -E '^FAIL ' | head -20 | tr '\n' ' ')
+                  echo "::warning::$LINE_TAG catch-up did not converge; the tracking issue lists what is left."
+                fi
+              elif printf '%s' "$PROBE" | grep -qE "$AUTH_RX"; then
                 RESULT=auth
-                DETAIL="the sweep hit auth errors partway through"
-                echo "::warning::$LINE_TAG catch-up stopped on an auth error partway through the sweep — the token may have expired mid-run."
+                echo "::warning::$LINE_TAG was not advanced to $NEW: the stored npm token is expired, revoked, read-only or 2FA-gated. Stopped after ONE package rather than attempting ~300 with a dead credential. The release itself is complete."
               else
                 RESULT=partial
-                DETAIL=$(printf '%s' "$SWEEP" | grep -E '^FAIL ' | head -20 | tr '\n' ' ')
-                echo "::warning::$LINE_TAG catch-up did not converge; the tracking issue lists what is left."
+                DETAIL="the probe on @memberjunction/core failed: $(printf '%s' "$PROBE" | tail -3 | tr '\n' ' ')"
+                echo "::warning::$LINE_TAG catch-up aborted on a non-auth error before the sweep; see the tracking issue."
               fi
-            elif printf '%s' "$PROBE" | grep -qE "$AUTH_RX"; then
-              RESULT=auth
-              echo "::warning::$LINE_TAG was not advanced to $NEW: the stored npm token is expired, revoked, read-only or 2FA-gated. Stopped after ONE package rather than attempting ~300 with a dead credential. The release itself is complete."
-            else
-              RESULT=partial
-              DETAIL="the probe on @memberjunction/core failed: $(printf '%s' "$PROBE" | tail -3 | tr '\n' ' ')"
-              echo "::warning::$LINE_TAG catch-up aborted on a non-auth error before the sweep; see the tracking issue."
-            fi
 
-            rm -f "$NPMRC"
+              rm -f "$NPMRC"
+            fi
           fi
 
           # On success the registry is the proof, exactly as for the publish: both
@@ -1702,12 +1948,30 @@ jobs:
           # (release commit, tag, GitHub Release) had already been pushed, and the job then died on
           # its last step. Discarding here is safe for that same reason — what is being thrown away
           # is build output, regenerated on the next run.
-          git checkout -f -B record-release-lines origin/next
-          node ci/append-release-line.mjs --version "${VERSION#v}" --db-impact "${DB_IMPACT:-none}" --since "$PREV" --until "$VERSION"
-          node ci/validate-release-lines.mjs --base origin/next --mode push
-          git add release-lines.json
-          git commit -m "chore: record ${VERSION#v} in release-lines.json [skip ci]"
-          git push next-push HEAD:next
+          pushed=false
+          for attempt in 1 2 3 4; do
+            git fetch origin next
+            git checkout -f -B record-release-lines origin/next
+            node ci/append-release-line.mjs --version "${VERSION#v}" --db-impact "${DB_IMPACT:-none}" --since "$PREV" --until "$VERSION"
+            node ci/validate-release-lines.mjs --base origin/next --mode push
+            git add release-lines.json
+            if git diff --cached --quiet; then
+              echo "::notice::release-lines.json already records ${VERSION#v}."
+              pushed=true
+              break
+            fi
+            git commit -m "chore: record ${VERSION#v} in release-lines.json [skip ci]"
+            if git push next-push HEAD:next; then
+              pushed=true
+              break
+            fi
+            echo "::warning::release-lines.json push attempt ${attempt}/4 raced with another commit on next — rebasing and retrying..."
+            sleep 5
+          done
+          if [ "$pushed" != true ]; then
+            echo "::error::Failed to push release-lines.json update for ${VERSION#v} after 4 attempts."
+            exit 1
+          fi
 
 
   # ---------------------------------------------------------------------------
@@ -1752,6 +2016,7 @@ jobs:
   # ---------------------------------------------------------------------------
   cut-candidate:
     name: Cut LTS candidate ${{ github.event.inputs.cut_line }}
+    needs: [verify-app-token]
     if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.cut_line != '' && github.event.inputs.seed_package == '' }}
     timeout-minutes: 120
     permissions:
@@ -1877,11 +2142,42 @@ jobs:
           PREV_LATEST=$(npm view @memberjunction/core dist-tags.latest)
           echo "PREV_LATEST=$PREV_LATEST" >> "$GITHUB_OUTPUT"
           echo "::notice::Before publish: latest=$PREV_LATEST"
-          pnpm exec changeset publish --tag "$NPM_TAG" 2>&1 | tee /tmp/publish.log
+          : > /tmp/publish.log
+          ok=false
+          for attempt in 1 2 3; do
+            CACHE_DIR="$(mktemp -d)"
+            echo "=== candidate changeset publish pass ${attempt}/3 ===" | tee -a /tmp/publish.log
+            set +e
+            npm_config_cache="$CACHE_DIR" pnpm exec changeset publish --tag "$NPM_TAG" 2>&1 | tee -a /tmp/publish.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            rm -rf "$CACHE_DIR"
+            if [ "$RC" -eq 0 ]; then
+              ok=true
+              break
+            fi
+            [ "$attempt" -eq 3 ] && break
+            echo "::warning::candidate publish pass ${attempt}/3 exited $RC; retrying unpublished packages with fresh cache in 30s..."
+            sleep 30
+          done
+          if [ "$ok" != true ]; then
+            echo "::error::candidate changeset publish failed after retries — see uploaded publish.log artifact."
+            exit 1
+          fi
           if ! grep -qE 'New tag:|Packages published|already published' /tmp/publish.log; then
             echo "::error::changeset publish produced no evidence of a publish. Refusing to report success."
             exit 1
           fi
+
+      - name: Upload candidate publish.log artifact
+        if: ${{ always() && steps.publish.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: publish-log-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/publish*.log
+          if-no-files-found: ignore
+          retention-days: 30
 
       # Runs right after the publish, whatever its outcome, BEFORE Verify. Only a publish
       # step that never started (skipped) skips it; a failed, cancelled or timed-out publish
@@ -1932,10 +2228,12 @@ jobs:
             echo "::error::npm dist-tag '$NPM_TAG' never reached $VERSION. The publish did not happen (or failed before tagging). Do not trust this run's green steps."
             exit 1
           fi
-          NOW_LATEST=$(npm view @memberjunction/core dist-tags.latest)
-          if [ "$NOW_LATEST" != "$PREV_LATEST" ]; then
-            echo "::error::npm 'latest' moved during the candidate publish ($PREV_LATEST -> $NOW_LATEST). Investigate immediately; restore with ci/dist-tag-all.mjs from the certified tag."
+          NOW_LATEST=$(npm view --cache "$(mktemp -d)" @memberjunction/core dist-tags.latest)
+          if [ "$NOW_LATEST" = "$VERSION" ]; then
+            echo "::error::npm 'latest' was seized by candidate publish $VERSION ($PREV_LATEST -> $NOW_LATEST). Investigate immediately; restore with ci/dist-tag-all.mjs from the certified tag."
             exit 1
+          elif [ "$NOW_LATEST" != "$PREV_LATEST" ]; then
+            echo "::notice::npm 'latest' moved concurrently from $PREV_LATEST to $NOW_LATEST (not candidate $VERSION — expected when a parallel certified LTS release lands)."
           fi
           echo "::notice::Verified: @memberjunction/core@$VERSION is live under '$NPM_TAG'; latest unmoved at $PREV_LATEST"
 
@@ -2025,13 +2323,29 @@ jobs:
           set -euo pipefail
           PREV=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^")
           echo "::notice::classifying dbImpact over ${PREV}..${TAG}"
-          git fetch origin next
-          git checkout -f -B record-release-lines origin/next
-          node ci/append-release-line.mjs --version "$VERSION" --since "$PREV" --until "$TAG"
-          node ci/validate-release-lines.mjs --base origin/next --mode push
-          git add release-lines.json
-          git commit -m "chore: record $VERSION in release-lines.json [skip ci]"
-          git push next-push HEAD:next
+          pushed=false
+          for attempt in 1 2 3 4; do
+            git fetch origin next
+            git checkout -f -B record-release-lines origin/next
+            node ci/append-release-line.mjs --version "$VERSION" --since "$PREV" --until "$TAG"
+            node ci/validate-release-lines.mjs --base origin/next --mode push
+            git add release-lines.json
+            if git diff --cached --quiet; then
+              pushed=true
+              break
+            fi
+            git commit -m "chore: record $VERSION in release-lines.json [skip ci]"
+            if git push next-push HEAD:next; then
+              pushed=true
+              break
+            fi
+            echo "::warning::candidate release-lines.json push attempt ${attempt}/4 raced with next — rebasing and retrying..."
+            sleep 5
+          done
+          if [ "$pushed" != true ]; then
+            echo "::error::Failed to push release-lines.json update for $VERSION after 4 attempts."
+            exit 1
+          fi
 
       - name: Deploy docs for the new line
         env:

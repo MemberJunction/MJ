@@ -9,7 +9,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzeManifestConflict,
+  analyzeMetadataJsonConflict,
   classifyMergeConflicts,
+  computeMetadataRecordChecksum,
+  isMetadataJsonPath,
   findStaleVersions,
   isManifestPath,
   mergeMainIntoNext,
@@ -59,21 +62,25 @@ test('classifyMergeConflicts: the lockfile is regenerable, manifests need a look
   assert.deepEqual(classifyMergeConflicts([]), {
     unresolvable: [],
     manifests: [],
+    metadataFiles: [],
     lockfileConflicted: false,
   });
   assert.deepEqual(classifyMergeConflicts([LOCKFILE]), {
     unresolvable: [],
     manifests: [],
+    metadataFiles: [],
     lockfileConflicted: true,
   });
   assert.deepEqual(classifyMergeConflicts(['packages/MJCore/src/index.ts']), {
     unresolvable: ['packages/MJCore/src/index.ts'],
     manifests: [],
+    metadataFiles: [],
     lockfileConflicted: false,
   });
-  assert.deepEqual(classifyMergeConflicts([LOCKFILE, 'turbo.json', 'packages/MJCore/package.json']), {
+  assert.deepEqual(classifyMergeConflicts([LOCKFILE, 'turbo.json', 'packages/MJCore/package.json', 'metadata/inbox-channel-types/.inbox-channel-types.json']), {
     unresolvable: ['turbo.json'],
     manifests: ['packages/MJCore/package.json'],
+    metadataFiles: ['metadata/inbox-channel-types/.inbox-channel-types.json'],
     lockfileConflicted: true,
   });
 });
@@ -82,6 +89,7 @@ test('classifyMergeConflicts: tolerates an absent conflict list', () => {
   assert.deepEqual(classifyMergeConflicts(), {
     unresolvable: [],
     manifests: [],
+    metadataFiles: [],
     lockfileConflicted: false,
   });
 });
@@ -99,6 +107,7 @@ test('mergeMainIntoNext: a clean merge needs no lockfile regeneration', async ()
   assert.deepEqual(await mergeMainIntoNext(client), {
     lockfileConflicted: false,
     manifestsResolved: [],
+    metadataResolved: [],
   });
   assert.deepEqual(names(calls), ['fetch origin main', 'merge --no-edit origin/main']);
 });
@@ -118,6 +127,7 @@ test('mergeMainIntoNext: a lockfile-only conflict resolves to a placeholder', as
   assert.deepEqual(await mergeMainIntoNext(client), {
     lockfileConflicted: true,
     manifestsResolved: [],
+    metadataResolved: [],
   });
   assert.deepEqual(names(calls), [
     'fetch origin main',
@@ -139,7 +149,7 @@ test('mergeMainIntoNext: a conflict outside the lockfile aborts rather than pick
   await assert.rejects(
     () => mergeMainIntoNext(client),
     (err) => {
-      assert.match(err.message, /not a lockfile or a version-only package\.json bump/);
+      assert.match(err.message, /not a lockfile, a version-only package\.json bump, or a clean 3-way metadata JSON merge/);
       assert.match(err.message, /packages\/MJCore\/src\/index\.ts/);
       assert.match(err.message, /already published/, 'must say the release itself is fine');
       return true;
@@ -378,7 +388,7 @@ test('mergeMainIntoNext: a version-only package.json conflict is resolved and co
 
   const result = await mergeMainIntoNext(client, { writeFile: (p, c) => written.set(p, c) });
 
-  assert.deepEqual(result, { lockfileConflicted: true, manifestsResolved: [PKG] });
+  assert.deepEqual(result, { lockfileConflicted: true, manifestsResolved: [PKG], metadataResolved: [] });
   const resolved = JSON.parse(written.get(PKG));
   assert.equal(resolved.version, NEW);
   assert.equal(resolved.dependencies['@memberjunction/feature-pipelines'], NEW);
@@ -412,7 +422,7 @@ test('mergeMainIntoNext: one real conflict aborts the merge with nothing written
   await assert.rejects(
     () => mergeMainIntoNext(client, { writeFile: (p, c) => written.set(p, c) }),
     (err) => {
-      assert.match(err.message, new RegExp(`${escapeRegExp(meta)}, ${escapeRegExp(ts)}`));
+      assert.ok(err.message.includes(meta) && err.message.includes(ts), "both unresolvable paths must be reported");
       assert.ok(!err.message.includes(PKG), 'the resolvable manifest is not blamed');
       return true;
     }
@@ -535,4 +545,298 @@ test('nextPushRemote treats an empty or blank override as unset', () => {
   }
   if (prior === undefined) delete process.env.MJ_NEXT_PUSH_REMOTE;
   else process.env.MJ_NEXT_PUSH_REMOTE = prior;
+});
+
+// --- Edge.8-style metadata/**/*.json 3-way record/key merge + MetadataSync checksum ---
+
+const INBOX_META_PATH = 'metadata/inbox-channel-types/.inbox-channel-types.json';
+
+function inboxBaseRecords() {
+  return [
+    {
+      fields: {
+        Name: 'OutlookGraph',
+        DisplayName: 'Outlook',
+        DriverClass: 'OutlookGraph',
+        CapabilitiesJSON: {
+          Shape: 'Mail',
+          SupportsThreads: true,
+          CachePolicy: 'EncryptedBodyCache',
+          MaxCacheDays: 180,
+        },
+        IsActive: true,
+      },
+      primaryKey: { ID: '2DBE890C-D677-4B0A-932A-80651EA6A669' },
+      sync: {
+        lastModified: '2026-12-28T10:00:00.000Z',
+        checksum: 'base-outlook-checksum',
+      },
+    },
+    {
+      fields: {
+        Name: 'GmailOAuth',
+        DisplayName: 'Gmail',
+        DriverClass: 'GmailOAuth',
+        CapabilitiesJSON: {
+          Shape: 'Mail',
+          SupportsThreads: true,
+          CachePolicy: 'EncryptedBodyCache',
+          MaxCacheDays: 180,
+        },
+        IsActive: true,
+      },
+      primaryKey: { ID: 'C260BFB6-136E-483A-AB12-48CEDFC22B3F' },
+      sync: {
+        lastModified: '2026-12-28T10:00:00.000Z',
+        checksum: 'base-gmail-checksum',
+      },
+    },
+  ];
+}
+
+test('isMetadataJsonPath matches metadata entity files and excludes sync config files', () => {
+  assert.equal(isMetadataJsonPath(INBOX_META_PATH), true);
+  assert.equal(isMetadataJsonPath('metadata/agents/.agent-manager.json'), true);
+  assert.equal(isMetadataJsonPath('metadata/.mj-sync.json'), false);
+  assert.equal(isMetadataJsonPath('metadata/agents/.mj-folder.json'), false);
+  assert.equal(isMetadataJsonPath('packages/MJCore/package.json'), false);
+});
+
+test('analyzeMetadataJsonConflict resolves edge.8-style sync + feature field conflict and regenerates checksums', () => {
+  const base = inboxBaseRecords();
+
+  // next (ours): added SupportsSnoozeFolderMirror on OutlookGraph & GmailOAuth after release cut
+  const ours = structuredClone(base);
+  ours[0].fields.CapabilitiesJSON.SupportsSnoozeFolderMirror = true;
+  ours[0].sync = { lastModified: '2026-12-29T18:02:17.000Z', checksum: 'ours-outlook-cs' };
+  ours[1].fields.CapabilitiesJSON.SupportsSnoozeFolderMirror = true;
+  ours[1].sync = { lastModified: '2026-12-29T18:02:17.000Z', checksum: 'ours-gmail-cs' };
+
+  // main (theirs): release-time mj sync push updated sync timestamps/checksums and a disjoint field (DisplayName)
+  const theirs = structuredClone(base);
+  theirs[0].fields.DisplayName = 'Microsoft Outlook';
+  theirs[0].sync = { lastModified: '2026-12-29T23:41:15.640Z', checksum: 'theirs-outlook-cs' };
+  theirs[1].sync = { lastModified: '2026-12-29T23:41:15.660Z', checksum: 'theirs-gmail-cs' };
+
+  const verdict = analyzeMetadataJsonConflict({
+    base: JSON.stringify(base, null, 2) + '\n',
+    ours: JSON.stringify(ours, null, 2) + '\n',
+    theirs: JSON.stringify(theirs, null, 2) + '\n',
+    filePath: INBOX_META_PATH,
+  });
+
+  assert.equal(verdict.resolvable, true);
+  assert.equal(verdict.recordsMerged, 2);
+  const merged = JSON.parse(verdict.content);
+
+  // Both next's feature field AND main's disjoint DisplayName edit survive
+  assert.equal(merged[0].fields.CapabilitiesJSON.SupportsSnoozeFolderMirror, true);
+  assert.equal(merged[0].fields.DisplayName, 'Microsoft Outlook');
+  assert.equal(merged[1].fields.CapabilitiesJSON.SupportsSnoozeFolderMirror, true);
+
+  // Preserve-dirty incremental safety: merged record 0 combines unpushed next edit + main edit,
+  // so sync stays at main's last-released DB checksum (ensuring mj sync push --incremental pushes it!).
+  assert.equal(merged[0].sync.checksum, 'theirs-outlook-cs');
+  assert.equal(merged[0].sync.lastModified, '2026-12-29T23:41:15.640Z');
+  // Record 1 only changed on next (main only bumped sync), so next's record is kept verbatim!
+  assert.equal(merged[1].sync.checksum, 'ours-gmail-cs');
+
+  // Explicit regenerate strategy still computes exact MetadataSync SHA-256 checksums!
+  const regen = analyzeMetadataJsonConflict({
+    base: JSON.stringify(base, null, 2) + '\n',
+    ours: JSON.stringify(ours, null, 2) + '\n',
+    theirs: JSON.stringify(theirs, null, 2) + '\n',
+    filePath: INBOX_META_PATH,
+    syncStrategy: 'regenerate',
+  });
+  assert.equal(regen.resolvable, true);
+  const regenMerged = JSON.parse(regen.content);
+  const expectedCs0 = computeMetadataRecordChecksum(regenMerged[0]);
+  assert.equal(expectedCs0.ok, true);
+  assert.equal(regenMerged[0].sync.checksum, expectedCs0.checksum);
+});
+
+test('analyzeMetadataJsonConflict preserves new records added independently on next and main', () => {
+  const base = inboxBaseRecords();
+  const ours = structuredClone(base);
+  ours.push({
+    fields: { Name: 'Slack', DisplayName: 'Slack', IsActive: true },
+    primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+    sync: { lastModified: '2026-12-29T19:00:00.000Z', checksum: 'old-slack' },
+  });
+  const theirs = structuredClone(base);
+  theirs.push({
+    fields: { Name: 'Teams', DisplayName: 'Teams', IsActive: true },
+    primaryKey: { ID: '22222222-2222-2222-2222-222222222222' },
+    sync: { lastModified: '2026-12-29T20:00:00.000Z', checksum: 'old-teams' },
+  });
+
+  const verdict = analyzeMetadataJsonConflict({
+    base: JSON.stringify(base, null, 2) + '\n',
+    ours: JSON.stringify(ours, null, 2) + '\n',
+    theirs: JSON.stringify(theirs, null, 2) + '\n',
+    filePath: INBOX_META_PATH,
+  });
+  assert.equal(verdict.resolvable, true);
+  const merged = JSON.parse(verdict.content);
+  assert.deepEqual(merged.map((r) => r.fields.Name), ['OutlookGraph', 'GmailOAuth', 'Slack', 'Teams']);
+});
+
+test('analyzeMetadataJsonConflict fails closed on concurrent conflicting edits to the same leaf key', () => {
+  const base = inboxBaseRecords();
+  const ours = structuredClone(base);
+  ours[0].fields.CapabilitiesJSON.CachePolicy = 'NoCache';
+  const theirs = structuredClone(base);
+  theirs[0].fields.CapabilitiesJSON.CachePolicy = 'MetadataOnly';
+
+  const verdict = analyzeMetadataJsonConflict({
+    base: JSON.stringify(base, null, 2) + '\n',
+    ours: JSON.stringify(ours, null, 2) + '\n',
+    theirs: JSON.stringify(theirs, null, 2) + '\n',
+    filePath: INBOX_META_PATH,
+  });
+  assert.equal(verdict.resolvable, false);
+  assert.match(verdict.reason, /concurrent conflicting edits.*CachePolicy/);
+});
+
+test('analyzeMetadataJsonConflict fails closed when one side deletes a record modified on the other', () => {
+  const base = inboxBaseRecords();
+  const ours = [structuredClone(base[0])]; // deleted GmailOAuth
+  const theirs = structuredClone(base);
+  theirs[1].fields.MaxCacheDays = 90; // modified GmailOAuth
+
+  const verdict = analyzeMetadataJsonConflict({
+    base: JSON.stringify(base, null, 2) + '\n',
+    ours: JSON.stringify(ours, null, 2) + '\n',
+    theirs: JSON.stringify(theirs, null, 2) + '\n',
+    filePath: INBOX_META_PATH,
+  });
+  assert.equal(verdict.resolvable, false);
+  assert.match(verdict.reason, /deleted on next but modified on main/);
+});
+
+test('mergeMainIntoNext resolves an edge.8 metadata JSON conflict cleanly alongside lockfile & manifest', async () => {
+  const base = inboxBaseRecords();
+  const ours = structuredClone(base);
+  ours[0].fields.CapabilitiesJSON.SupportsSnoozeFolderMirror = true;
+  const theirs = structuredClone(base);
+  theirs[0].sync.lastModified = '2026-12-30T01:00:00.000Z';
+
+  const written = new Map();
+  const { client, calls } = fakeGit({
+    mergeResults: [new Error('CONFLICTS: metadata/inbox-channel-types/.inbox-channel-types.json')],
+    status: { conflicted: [INBOX_META_PATH, LOCKFILE] },
+    blobs: stages(INBOX_META_PATH, {
+      base: JSON.stringify(base, null, 2) + '\n',
+      ours: JSON.stringify(ours, null, 2) + '\n',
+      theirs: JSON.stringify(theirs, null, 2) + '\n',
+    }),
+  });
+
+  const res = await mergeMainIntoNext(client, { writeFile: (p, c) => written.set(p, c) });
+  assert.deepEqual(res, {
+    lockfileConflicted: true,
+    manifestsResolved: [],
+    metadataResolved: [INBOX_META_PATH],
+  });
+  assert.equal(written.has(INBOX_META_PATH), true);
+  const parsed = JSON.parse(written.get(INBOX_META_PATH));
+  assert.equal(parsed[0].fields.CapabilitiesJSON.SupportsSnoozeFolderMirror, true);
+  assert.ok(names(calls).includes(`add ${INBOX_META_PATH}`));
+  assert.ok(names(calls).includes('raw commit --no-edit'));
+});
+
+test('analyzeMetadataJsonConflict preserves nested fields.sync and relatedEntities sync blocks (H2)', () => {
+  const base = [
+    {
+      fields: { Name: 'Conn', Config: { sync: { intervalMinutes: 15, enabled: true } } },
+      primaryKey: { ID: 'AAAA0000-0000-0000-0000-000000000001' },
+      relatedEntities: {
+        'MJ: Child Items': [
+          {
+            fields: { Name: 'Child1', Flag: false },
+            primaryKey: { ID: 'BBBB0000-0000-0000-0000-000000000001' },
+            sync: { lastModified: '2026-12-28T00:00:00.000Z', checksum: 'child-base-cs' },
+          },
+        ],
+      },
+      sync: { lastModified: '2026-12-28T00:00:00.000Z', checksum: 'parent-base-cs' },
+    },
+  ];
+  const ours = structuredClone(base);
+  ours[0].fields.Config.sync.intervalMinutes = 30;
+  const theirs = structuredClone(base);
+  theirs[0].fields.Description = 'Updated on main';
+  theirs[0].sync = { lastModified: '2026-12-29T00:00:00.000Z', checksum: 'parent-main-cs' };
+
+  const verdict = analyzeMetadataJsonConflict({
+    base: JSON.stringify(base, null, 2) + '\n',
+    ours: JSON.stringify(ours, null, 2) + '\n',
+    theirs: JSON.stringify(theirs, null, 2) + '\n',
+    filePath: INBOX_META_PATH,
+  });
+  assert.equal(verdict.resolvable, true);
+  const merged = JSON.parse(verdict.content);
+  assert.deepEqual(merged[0].fields.Config.sync, { intervalMinutes: 30, enabled: true }, 'fields.sync MUST NOT be deleted');
+  assert.equal(merged[0].fields.Description, 'Updated on main');
+  assert.deepEqual(merged[0].relatedEntities['MJ: Child Items'][0].sync, {
+    lastModified: '2026-12-28T00:00:00.000Z',
+    checksum: 'child-base-cs',
+  });
+});
+
+test('analyzeMetadataJsonConflict fails closed on duplicate fields.Name added under different keys on both sides (M5)', () => {
+  const base = inboxBaseRecords();
+  const ours = structuredClone(base);
+  ours.push({ fields: { Name: 'NewChannel' }, primaryKey: { ID: 'AAAA1111-1111-1111-1111-111111111111' } });
+  const theirs = structuredClone(base);
+  theirs.push({ fields: { Name: 'NewChannel' }, primaryKey: { ID: 'BBBB2222-2222-2222-2222-222222222222' } });
+
+  const verdict = analyzeMetadataJsonConflict({
+    base: JSON.stringify(base, null, 2) + '\n',
+    ours: JSON.stringify(ours, null, 2) + '\n',
+    theirs: JSON.stringify(theirs, null, 2) + '\n',
+    filePath: INBOX_META_PATH,
+  });
+  assert.equal(verdict.resolvable, false);
+  assert.match(verdict.reason, /duplicate record added on both sides.*NewChannel/);
+});
+
+test('R2-M4 & R2-M5: converged unpushed metadata edits preserve released sync block and preserve 2-space array indentation', () => {
+    const base = JSON.stringify([
+        {
+            fields: { Name: 'Email', Description: 'Original' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            sync: { lastModified: '2026-01-01T00:00:00.000Z', checksum: 'orig-db-checksum' },
+        },
+    ], null, 2) + '\n';
+
+    const ours = JSON.stringify([
+        {
+            fields: { Name: 'Email', Description: 'Same unpushed edit on both sides' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            sync: { lastModified: '2026-01-01T00:00:00.000Z', checksum: 'orig-db-checksum' },
+        },
+    ], null, 2) + '\n';
+
+    const theirs = JSON.stringify([
+        {
+            fields: { Name: 'Email', Description: 'Same unpushed edit on both sides' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            sync: { lastModified: '2026-01-02T00:00:00.000Z', checksum: 'main-db-checksum' },
+        },
+    ], null, 2) + '\n';
+
+    const res = analyzeMetadataJsonConflict({
+        base,
+        ours,
+        theirs,
+        filePath: 'metadata/channels/.channels.json',
+    });
+    assert.equal(res.resolvable, true);
+    const parsed = JSON.parse(res.content);
+    // R2-M4: Must preserve main's sync checksum (NOT regenerate a matching clean checksum that incremental push skips!)
+    assert.equal(parsed[0].sync.checksum, 'main-db-checksum');
+    // R2-M5: Must preserve 2-space indentation (`  {`), never re-indenting to 4 spaces (`    {`)
+    assert.match(res.content, /^\[\n  \{\n    "fields":/);
 });

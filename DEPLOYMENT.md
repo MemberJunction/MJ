@@ -9,6 +9,7 @@ This document is the **build-engineering guide**: the deep checklist that prepar
 > | You are… | Read |
 > |---|---|
 > | Running a routine Edge release (one button), an LTS candidate cut, a line patch release, or a certification flip | [`guides/RELEASE_ENGINEERING_RUNBOOK.md`](guides/RELEASE_ENGINEERING_RUNBOOK.md) — the operator manual |
+> | Running the automated deterministic release train, dry-run rehearsals, partial-publish `--resume`, or LTS-First Cyber Fast-Track | [`guides/RELEASE_ENGINEERING_RUNBOOK.md#automated-release-train-orchestrator-scriptsreleaserelease-trainmjs`](guides/RELEASE_ENGINEERING_RUNBOOK.md#automated-release-train-orchestrator-scriptsreleaserelease-trainmjs) |
 > | Looking for policy — channels, certification gates, support windows, backport rules | [`plans/lts-process.md`](plans/lts-process.md) (canon) |
 > | Decoding a version string or choosing a channel | [`VERSIONING.md`](VERSIONING.md); machine-readable release state in [`release-lines.json`](release-lines.json) |
 > | Preparing the release content itself — metadata sync, integration gate, PG migrations, new packages | **This document** (Steps 0–8) |

@@ -526,6 +526,131 @@ when arming it), and `.github/workflows/publish.yml` documents the `ESTATE_CERT_
 
 ---
 
+## Automated Release Train Orchestrator (`scripts/release/release-train.mjs`)
+
+The deterministic Node.js release train orchestrator (`scripts/release/release-train.mjs`, zero external
+dependencies) and its GitHub Actions control-plane workflows (`.github/workflows/release-train.yml` and
+`.github/workflows/estate-certify.yml`) codify the full release lifecycle into an auditable, resumable
+8-step state machine with SHA-256 hash-bound JSON receipts.
+
+### Dry-Run Rehearsal Commands
+
+Always rehearse locally or in CI with `--dry-run` (the default in `release-train.yml`) before executing
+any mutating step. Dry-run performs read-only live npm registry validation unless `--offline` is passed:
+
+```bash
+# Weekly Edge release train full dry-run rehearsal
+node scripts/release/release-train.mjs \
+  --mode weekly-edge \
+  --line next \
+  --dry-run \
+  --receipt-dir /tmp/mj-release-receipts
+
+# LTS-First Cyber Fast-Track dry-run (enforces certified production `latest` first;
+# Wave #1 owning `latest` executes under Private GitHub Security Advisory embargo)
+node scripts/release/release-train.mjs \
+  --mode lts-cyber-fast-track \
+  --line lts/6.2 \
+  --dry-run \
+  --receipt-dir /tmp/mj-release-receipts
+
+# Post-embargo Wave #2+ requires explicit prior-wave verification (--verified-prior-waves)
+node scripts/release/release-train.mjs \
+  --mode lts-cyber-fast-track \
+  --line lts/6.1 \
+  --verified-prior-waves \
+  --dry-run \
+  --receipt-dir /tmp/mj-release-receipts
+
+# Simulate a 200/421 mid-publish stall and verify deterministic --resume roll-forward recovery
+node scripts/release/release-train.mjs \
+  --mode weekly-edge \
+  --line next \
+  --dry-run \
+  --offline \
+  --simulate-partial-publish 200/421 \
+  --receipt-dir /tmp/mj-release-receipts
+
+node scripts/release/release-train.mjs \
+  --mode weekly-edge \
+  --line next \
+  --dry-run \
+  --offline \
+  --resume <run-id-from-above> \
+  --receipt-dir /tmp/mj-release-receipts
+```
+
+### Eight Deterministic Steps
+
+1. **`preflight`** — Verifies git tree/branch hygiene, GitHub App token readiness (fail-closed in
+   `.github/workflows/verify-release-app-token.yml`), fast parallel npm package inventory
+   (`.github/scripts/validate-npm-packages.sh --strict`, 20-way concurrency + 2-day unseeded
+   trusted-publisher expiry warning), the **4-tier Package Visibility Policy**, the `#8482`
+   mixed-changeset guard (`scripts/release/lib/mixed-changeset-guard.mjs`), and AI model metadata scans.
+2. **`cyber-fast-track-order`** — Runs **before** any branch or PR is created. In
+   `lts-cyber-fast-track` mode, enforces strict **LTS-First** release ordering from `release-lines.json`
+   (certified `latest` line first, e.g. `lts/6.2`, then maintenance LTS lines `lts/6.1` / `lts/5` in
+   parallel via per-line concurrency groups, and Edge cut from `main` + cherry-pick last), refuses
+   brand-new npm packages (guaranteed 0 interactive 2FA prompts), and fails closed on Wave #2+ unless
+   prior waves are verified via `--verified-prior-waves`.
+3. **`cut-and-draft-pr`** — For routine `weekly-edge` releases, cuts `release/vX.Y-edgeN-prep` with
+   `--no-track` from the pinned commit and opens the Draft Release PR immediately (via the CI bot GitHub
+   App token in `release-train.yml` so `changes.yml` fires at Minute 2 instead of merge time; on LTS
+   lines at 0 commits ahead of base, Draft PR creation defers until `prep-version-and-checkpoint` pushes
+   the version bump). For `lts-cyber-fast-track` Wave #1 (the line owning `latest`), enforces **Private
+   GitHub Security Advisory embargo** — halting live runs at `PRIVATE_PUBLICATION_HANDOFF` with zero
+   public branches, PRs, or public branch merges until npm `latest` is published from the private
+   publication channel and verified live (resuming post-publish with `--verified-embargo-published`).
+   Post-embargo waves use neutral maintenance branch/PR names. Public `release-train.yml` dispatch is
+   scoped to routine releases only so embargoed security releases never appear in public workflow logs.
+4. **`prep-version-and-checkpoint`** — Runs `changeset version` + lockfile refresh on the prep branch,
+   commits the versioned state, and freezes an immutable `pre-publish-checkpoint.json` inventory +
+   SHA-256 manifest before the first npm PUT. `publish.yml` verifies pre-bumped checkpoint ancestry so
+   protected branches do not need post-upload version commits.
+5. **`rehearse-back-merge`** — On `next` (Edge) releases, runs an isolated detached git worktree merge
+   rehearsal (`prep -> origin/next`, synthesizing a disposable bump commit in `--dry-run` and failing
+   closed on no-op live merges) invoking `ci/back-merge.mjs`, always pruning the temporary worktree.
+   Skipped cleanly on `lts/*` maintenance lines (which do not back-merge into `next`).
+6. **`publish-reconcile`** — Evaluates **5 orthogonal publish dimensions** (`execution`, `artifacts`,
+   `channels`, `git`, `postRelease`) against `pre-publish-checkpoint.json`, live GitHub Actions
+   `publish.yml` execution state (`--publish-run-id`, refusing re-publish while `ACTIVE` or `UNKNOWN`),
+   a 2-read npm registry quorum probe (verifying existence, dist-tag quorum, tarball `dist.integrity`, and
+   `gitHead` provenance), and uploaded `publish.log` artifacts. On a terminal partial publish (e.g.
+   200/421 packages uploaded before an `ENEEDAUTH` or runner timeout), `--resume <run-id> --dispatch-publish`
+   triggers checkpoint-bound recovery of the remaining unpublished packages from the immutable checkpoint
+   SHA — **never re-bumping versions or moving tags** and never permitting `--resume` across
+   `--dry-run` / live or mode / line / SHA boundaries.
+7. **`estate-matrix-plan`** — Replaces sequential multi-wave downstream cascades with **ONE parallel
+   registry-consumer certification matrix** (`.github/workflows/estate-certify.yml`), classifying each
+   downstream repository as `pass-through-consumer` (0 republish PRs), `selective-republish` (dirty
+   subset ordered topologically with cycle detection), `pinned-other-line` (explicitly accounted for),
+   or `template-non-publishable`. Supports `ESTATE_MANIFEST_JSON` secret injection (must be single-line minified JSON via `jq -c .` so GitHub secret masking never masks brace lines) with opaque IDs for
+   private downstream inventories.
+8. **`release-notes-and-comms`** — Extracts newly consumed changesets from the `.changeset/pre.json`
+   delta (zero truncation cap) to generate canonical `releases/v<version>.md` drafts (using neutral
+   titles during cyber fast-track) plus ready-to-post Release Chat and Dev Group summaries.
+
+### Key Phase 0 Hardening Controls
+
+- **Per-line `publish.yml` concurrency groups:** Edge publishes and candidate cuts serialize under
+  `publish-edge-stream` (preventing stream-close races), while `publish-lts/6.2`, `publish-lts/6.1`,
+  `publish-lts/5`, and `publish-seed` run independently in parallel, backed by a bounded rebase-and-retry
+  push loop on `release-lines.json`.
+- **Streaming `ci/append-release-line.mjs`:** Scans SQL migrations via an O(1)-memory streaming lexical
+  scanner (eliminating the 8 MiB buffer cap on large `Metadata_Sync` migrations, including dynamic SQL),
+  writes `release-lines.json` atomically, and advances `newest` monotonically.
+- **Deterministic `ci/back-merge.mjs`:** Performs 3-way record/key JSON merging on `metadata/**/*.json`
+  with `preserve-dirty` default (so `mj sync push --incremental` still pushes unpushed `next` edits on
+  the next release) and exact `MetadataSync` SHA-256 checksum computation when regenerating `sync` blocks.
+- **4-Tier Package Visibility Policy:** `.github/scripts/seed-new-npm-package.sh` and
+  `.github/scripts/validate-npm-packages.mjs` hard-refuse `--access public` and `--provenance` on
+  `restricted`, `public-private`, or `workspace-private` packages (with monotonic tier checks so CLI
+  flags can never loosen a restricted package).
+- **OIDC `npm dist-tag` catch-up:** On npm `>= 11.21.0` / `12.2.0`, `publish.yml` attempts OIDC
+  `npm dist-tag` catch-up first before gracefully falling back to the stored dist-tag token (including on
+  partial OIDC sweeps), enabling stored write tokens to be retired cleanly once trusted publishers opt
+  into `Allow npm dist-tag`.
+
 ## Related Guides & Package References
 
 - [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) — Remote build cache accelerating CI and publish workflows

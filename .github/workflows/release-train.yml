@@ -1,0 +1,435 @@
+name: Automated Release Train Orchestrator
+
+# Deterministic control-plane workflow driving `scripts/release/release-train.mjs`.
+#
+# Security & Safety Guarantees:
+#   - `dry_run` defaults to `true` (safe rehearsal by default; zero git/npm mutations).
+#   - Public workflow is scoped to routine `weekly-edge` releases ONLY (C2: embargoed
+#     `lts-cyber-fast-track` security releases MUST execute inside the private GitHub
+#     Security Advisory fork / local CLI until npm `latest` is live so zero CVE diffs
+#     or titles ever appear publicly before production is patched!).
+#   - Per-line concurrency group (`release-train-<line>`) so parallel trains never claim
+#     the same version on a line while allowing independent lines to proceed cleanly (L3).
+#   - Checks out the orchestrator code from the workflow ref into `orchestrator/` and
+#     the target release line into `line/` so `lts/*` branches without `scripts/release/`
+#     run identically to `next` (R2-H10).
+#   - Runs live read-only npm registry validation even during `--dry-run` rehearsal (H8/R2-H1).
+#   - Exports the rehearsed/resumed `pinnedSha` from the run receipt (R2-M3) so approval
+#     always binds to the exact SHA that was rehearsed.
+#   - Verifies that the `release-approval` GitHub Environment exists and has required
+#     reviewers configured before permitting mutating steps (M9).
+#   - Uses the scoped `blue-cypress-ci-bot` App token (contents:write, pull-requests:write)
+#     for Draft PR creation so `changes.yml` fires immediately (H10), with ZERO PR-merge
+#     calls (passing `check-app-token-no-merge.mjs` strictly).
+#   - Supports downloading prior run receipts via `resume_artifact_run_id` when resuming (H11).
+
+on:
+  workflow_dispatch:
+    inputs:
+      line:
+        description: 'Target release line branch (public workflow serves routine releases; embargoed cyber releases stay in private advisory fork)'
+        required: true
+        type: choice
+        default: 'next'
+        options:
+          - next
+          - lts/6.2
+          - lts/6.1
+          - lts/5
+      pinned_sha:
+        description: 'Optional commit SHA to pin the release cut to (defaults to HEAD of selected line)'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Run full deterministic rehearsal & receipt generation with zero mutations (default: true)'
+        required: false
+        type: boolean
+        default: true
+      resume_run_id:
+        description: 'Optional prior release-train rehearsal run ID to resume from'
+        required: false
+        default: ''
+      resume_artifact_run_id:
+        description: 'GitHub Actions run ID containing the rehearsal receipt artifact to download when resuming'
+        required: false
+        default: ''
+      live_resume_run_id:
+        description: 'Optional prior LIVE release-train run ID to resume in execute-mutating-prep'
+        required: false
+        default: ''
+      live_resume_artifact_run_id:
+        description: 'GitHub Actions run ID containing the live receipt artifact (release-train-live-receipts-*) when resuming live prep'
+        required: false
+        default: ''
+      estate_manifest:
+        description: 'Optional repo-relative path to a public estate manifest JSON'
+        required: false
+        default: ''
+      visibility_policy:
+        description: 'Optional repo-relative path to a 4-tier package visibility policy JSON'
+        required: false
+        default: ''
+
+# L3: Key concurrency strictly on line (never mode) so two runs on the same line cannot collide.
+concurrency:
+  group: release-train-${{ inputs.line }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan-and-rehearse:
+    name: Plan, preflight & rehearse (${{ inputs.line }})
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.orchestrate.outputs.run_id }}
+      target_version: ${{ steps.orchestrate.outputs.target_version }}
+      pinned_sha: ${{ steps.orchestrate.outputs.pinned_sha }}
+      final_state: ${{ steps.orchestrate.outputs.final_state }}
+      checkpoint_hash: ${{ steps.orchestrate.outputs.checkpoint_hash }}
+    steps:
+      # R2-H10: Checkout orchestrator from workflow ref into `orchestrator/` so LTS branches
+      # that predate `scripts/release/` still execute the latest orchestrator cleanly.
+      - name: Checkout orchestrator scripts
+        uses: actions/checkout@v7
+        with:
+          path: orchestrator
+          persist-credentials: false
+          fetch-depth: 1
+
+      # H6/R2-H10: Checkout the actual requested release line into `line/`.
+      - name: Checkout requested release line
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.line }}
+          path: line
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Fetch canonical origin/next ledger ref into line checkout
+        run: |
+          set -euo pipefail
+          git -C "$GITHUB_WORKSPACE/line" fetch --no-tags origin next:refs/remotes/origin/next
+
+      - name: Pin line checkout to explicit pinned_sha if supplied
+        if: ${{ inputs.pinned_sha != '' }}
+        env:
+          INPUT_PINNED_SHA: ${{ inputs.pinned_sha }}
+        run: |
+          set -euo pipefail
+          git -C "$GITHUB_WORKSPACE/line" checkout --detach "$INPUT_PINNED_SHA"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # H11: Download prior run receipts before invoking --resume
+      - name: Download prior receipts artifact when resuming
+        if: ${{ inputs.resume_run_id != '' && inputs.resume_artifact_run_id != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_artifact_run_id }}
+          pattern: release-train-receipts-*
+          path: ${{ runner.temp }}/downloaded-receipts
+          merge-multiple: true
+
+      - name: Run deterministic release train rehearsal & live read-only preflight
+        id: orchestrate
+        env:
+          INPUT_LINE: ${{ inputs.line }}
+          INPUT_PINNED_SHA: ${{ inputs.pinned_sha }}
+          INPUT_RESUME: ${{ inputs.resume_run_id }}
+          INPUT_ESTATE_MANIFEST: ${{ inputs.estate_manifest }}
+          INPUT_VISIBILITY_POLICY: ${{ inputs.visibility_policy }}
+          RECEIPT_DIR: ${{ runner.temp }}/release-receipts
+        run: |
+          set -euo pipefail
+          mkdir -p "$RECEIPT_DIR"
+          if [ -d "$RUNNER_TEMP/downloaded-receipts/release-receipts" ]; then
+            cp -R "$RUNNER_TEMP/downloaded-receipts/release-receipts/." "$RECEIPT_DIR/"
+          elif [ -d "$RUNNER_TEMP/downloaded-receipts" ]; then
+            cp -R "$RUNNER_TEMP/downloaded-receipts/." "$RECEIPT_DIR/"
+          fi
+
+          # H8/R2-H1: Does NOT pass --offline so read-only npm registry validation genuinely runs!
+          CMD=(node "$GITHUB_WORKSPACE/orchestrator/scripts/release/release-train.mjs"
+            --repo-root "$GITHUB_WORKSPACE/line"
+            --mode weekly-edge
+            --line "$INPUT_LINE"
+            --dry-run
+            --receipt-dir "$RECEIPT_DIR"
+            --json)
+          if [ -n "$INPUT_PINNED_SHA" ]; then
+            CMD+=(--pinned-sha "$INPUT_PINNED_SHA")
+          fi
+          if [ -n "$INPUT_RESUME" ]; then
+            CMD+=(--resume "$INPUT_RESUME")
+          fi
+          # R3-M1: Resolve repo-relative input paths against the orchestrator checkout (not empty $GITHUB_WORKSPACE)
+          if [ -n "$INPUT_ESTATE_MANIFEST" ]; then
+            case "$INPUT_ESTATE_MANIFEST" in
+              /*) CMD+=(--estate-manifest "$INPUT_ESTATE_MANIFEST") ;;
+              *)  CMD+=(--estate-manifest "$GITHUB_WORKSPACE/orchestrator/$INPUT_ESTATE_MANIFEST") ;;
+            esac
+          fi
+          if [ -n "$INPUT_VISIBILITY_POLICY" ]; then
+            case "$INPUT_VISIBILITY_POLICY" in
+              /*) CMD+=(--visibility-policy "$INPUT_VISIBILITY_POLICY") ;;
+              *)  CMD+=(--visibility-policy "$GITHUB_WORKSPACE/orchestrator/$INPUT_VISIBILITY_POLICY") ;;
+            esac
+          fi
+
+          "${CMD[@]}" | tee "$RUNNER_TEMP/release-train-plan.json"
+          RUN_ID=$(jq -r '.runId' "$RUNNER_TEMP/release-train-plan.json")
+          TARGET_VER=$(jq -r '.targetVersion // ""' "$RUNNER_TEMP/release-train-plan.json")
+          FINAL_STATE=$(jq -r '.state' "$RUNNER_TEMP/release-train-plan.json")
+          STATE_PATH=$(jq -r '.statePath // ""' "$RUNNER_TEMP/release-train-plan.json")
+          CHECKPOINT_PATH=$(jq -r '.checkpointPath // ""' "$RUNNER_TEMP/release-train-plan.json")
+          # R2-M3: Read pinnedSha from the run receipt so --resume exports the exact rehearsed SHA!
+          RESOLVED_SHA=$(jq -r '.pinnedSha' "$STATE_PATH")
+          CHECKPOINT_HASH=""
+          if [ -n "$CHECKPOINT_PATH" ] && [ -f "$CHECKPOINT_PATH" ]; then
+            CHECKPOINT_HASH=$(jq -r '.checkpointHash // ""' "$CHECKPOINT_PATH")
+          fi
+
+          {
+            echo "run_id=$RUN_ID"
+            echo "target_version=$TARGET_VER"
+            echo "pinned_sha=$RESOLVED_SHA"
+            echo "final_state=$FINAL_STATE"
+            echo "checkpoint_hash=$CHECKPOINT_HASH"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Release Train Rehearsal Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Run ID | \`$RUN_ID\` |"
+            echo "| Line | \`$INPUT_LINE\` |"
+            echo "| Pinned SHA | \`$RESOLVED_SHA\` |"
+            echo "| Target Version | \`${TARGET_VER:-<none>}\` |"
+            echo "| State | \`$FINAL_STATE\` |"
+            echo "| Checkpoint SHA-256 | \`${CHECKPOINT_HASH:-<none>}\` |"
+            echo "| Dry Run | \`${{ inputs.dry_run }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release train receipts & checkpoint artifact
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-train-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release-receipts
+            ${{ runner.temp }}/release-train-plan.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # M9: Verify the `release-approval` GitHub Environment exists AND enforces required reviewers
+  # BEFORE entering the environment gate (otherwise GitHub auto-creates an unprotected environment!).
+  verify-approval-environment:
+    name: Verify release-approval environment protection
+    needs: [plan-and-rehearse]
+    if: ${{ inputs.dry_run == false && needs.plan-and-rehearse.outputs.final_state == 'VERIFIED' }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assert release-approval environment enforces required_reviewers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ENV_JSON=$(gh api "repos/${REPO}/environments/release-approval" 2>/dev/null || true)
+          if [ -z "$ENV_JSON" ]; then
+            echo "::error::GitHub Environment 'release-approval' does not exist. Configure it with required reviewers before running live releases."
+            exit 1
+          fi
+          REVIEWER_RULE_COUNT=$(printf '%s' "$ENV_JSON" | jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')
+          if [ "$REVIEWER_RULE_COUNT" -lt 1 ]; then
+            echo "::error::GitHub Environment 'release-approval' has NO required_reviewers protection rule. Refusing to run live release without human approval enforcement."
+            exit 1
+          fi
+          echo "::notice::Verified 'release-approval' environment has $REVIEWER_RULE_COUNT required_reviewers protection rule(s)."
+
+  release-approval:
+    name: Human Release Approval Gate
+    needs: [plan-and-rehearse, verify-approval-environment]
+    if: ${{ inputs.dry_run == false && needs.plan-and-rehearse.outputs.final_state == 'VERIFIED' }}
+    environment: release-approval
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record signed human release approval envelope
+        env:
+          TRIGGER_ACTOR: ${{ github.actor }}
+          RUN_ID: ${{ needs.plan-and-rehearse.outputs.run_id }}
+          PINNED_SHA: ${{ needs.plan-and-rehearse.outputs.pinned_sha }}
+          TARGET_VERSION: ${{ needs.plan-and-rehearse.outputs.target_version }}
+          CHECKPOINT_HASH: ${{ needs.plan-and-rehearse.outputs.checkpoint_hash }}
+          INPUT_LINE: ${{ inputs.line }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Release Approval Envelope"
+            echo ""
+            echo "- **Triggering Actor:** \`$TRIGGER_ACTOR\` *(Environment reviewers recorded in GitHub Actions deployment audit log)*"
+            echo "- **Run ID:** \`$RUN_ID\`"
+            echo "- **Line:** \`$INPUT_LINE\`"
+            echo "- **Pinned SHA:** \`$PINNED_SHA\`"
+            echo "- **Target Version:** \`$TARGET_VERSION\`"
+            echo "- **Pre-Publish Checkpoint Hash:** \`$CHECKPOINT_HASH\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  execute-mutating-prep:
+    name: Execute approved release prep (${{ inputs.line }})
+    needs: [plan-and-rehearse, release-approval]
+    if: ${{ inputs.dry_run == false }}
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # H10: Mint the scoped release App token (contents:write + pull-requests:write) so
+      # pushing the prep branch, version bump, checkpoint, and Draft PR trigger `changes.yml`.
+      # Complies strictly with `check-app-token-no-merge.mjs` (never merges any PR).
+      - name: Mint release App token for live prep
+        id: app_token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # R2-H10: Checkout orchestrator separately from the target release line
+      - name: Checkout orchestrator scripts
+        uses: actions/checkout@v7
+        with:
+          path: orchestrator
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Checkout approved pinned SHA
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan-and-rehearse.outputs.pinned_sha }}
+          path: line
+          token: ${{ steps.app_token.outputs.token }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Detect package manager for target line
+        id: pm
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/line/pnpm-lock.yaml" ]; then
+            echo "PM=pnpm" >> "$GITHUB_OUTPUT"
+          elif [ -f "$GITHUB_WORKSPACE/line/package-lock.json" ]; then
+            echo "PM=npm" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::No pnpm-lock.yaml or package-lock.json found in target line checkout"
+            exit 1
+          fi
+
+      - name: Set up pnpm
+        if: ${{ steps.pm.outputs.PM == 'pnpm' }}
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: line/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # A-H2: Support resuming prior LIVE receipts independently of rehearsal receipts!
+      - name: Download prior LIVE receipts artifact when resuming live prep
+        if: ${{ inputs.live_resume_run_id != '' && inputs.live_resume_artifact_run_id != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.live_resume_artifact_run_id }}
+          pattern: release-train-live-receipts-*
+          path: ${{ runner.temp }}/downloaded-live-receipts
+          merge-multiple: true
+
+      - name: Configure git identity and fetch canonical origin/next ledger ref
+        run: |
+          set -euo pipefail
+          git -C "$GITHUB_WORKSPACE/line" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$GITHUB_WORKSPACE/line" config user.name "GitHub Actions"
+          git -C "$GITHUB_WORKSPACE/line" fetch --no-tags origin next:refs/remotes/origin/next
+
+      # A-H2: Complete FULL live prep end-to-end: preflight -> cut-and-draft-pr ->
+      # prep-version-and-checkpoint (bumps, refreshes lockfile, freezes & pushes checkpoint,
+      # opens deferred LTS Draft PR!) -> rehearse-back-merge — all chained under ONE live run ID!
+      - name: Run live preflight, cut, version/checkpoint & back-merge rehearsal
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          INPUT_LINE: ${{ inputs.line }}
+          APPROVED_SHA: ${{ needs.plan-and-rehearse.outputs.pinned_sha }}
+          INPUT_VISIBILITY_POLICY: ${{ inputs.visibility_policy }}
+          LIVE_RESUME_ID: ${{ inputs.live_resume_run_id }}
+          RECEIPT_DIR: ${{ runner.temp }}/live-receipts
+        run: |
+          set -euo pipefail
+          mkdir -p "$RECEIPT_DIR"
+          if [ -d "$RUNNER_TEMP/downloaded-live-receipts/live-receipts" ]; then
+            cp -R "$RUNNER_TEMP/downloaded-live-receipts/live-receipts/." "$RECEIPT_DIR/"
+          elif [ -d "$RUNNER_TEMP/downloaded-live-receipts" ]; then
+            cp -R "$RUNNER_TEMP/downloaded-live-receipts/." "$RECEIPT_DIR/"
+          fi
+
+          POLICY_ARGS=()
+          if [ -n "$INPUT_VISIBILITY_POLICY" ]; then
+            case "$INPUT_VISIBILITY_POLICY" in
+              /*) POLICY_ARGS=(--visibility-policy "$INPUT_VISIBILITY_POLICY") ;;
+              *)  POLICY_ARGS=(--visibility-policy "$GITHUB_WORKSPACE/orchestrator/$INPUT_VISIBILITY_POLICY") ;;
+            esac
+          fi
+
+          RESUME_ARGS=()
+          if [ -n "$LIVE_RESUME_ID" ]; then
+            RESUME_ARGS=(--resume "$LIVE_RESUME_ID")
+          fi
+
+          node "$GITHUB_WORKSPACE/orchestrator/scripts/release/release-train.mjs" \
+            --repo-root "$GITHUB_WORKSPACE/line" \
+            --mode weekly-edge \
+            --line "$INPUT_LINE" \
+            --pinned-sha "$APPROVED_SHA" \
+            "${RESUME_ARGS[@]}" \
+            "${POLICY_ARGS[@]}" \
+            --step preflight \
+            --receipt-dir "$RECEIPT_DIR" \
+            --json | tee "$RUNNER_TEMP/live-preflight.json"
+
+          LIVE_RUN_ID=$(jq -r '.runId' "$RUNNER_TEMP/live-preflight.json")
+
+          for STEP in cut-and-draft-pr prep-version-and-checkpoint rehearse-back-merge; do
+            node "$GITHUB_WORKSPACE/orchestrator/scripts/release/release-train.mjs" \
+              --repo-root "$GITHUB_WORKSPACE/line" \
+              --mode weekly-edge \
+              --line "$INPUT_LINE" \
+              --pinned-sha "$APPROVED_SHA" \
+              --resume "$LIVE_RUN_ID" \
+              "${POLICY_ARGS[@]}" \
+              --step "$STEP" \
+              --receipt-dir "$RECEIPT_DIR"
+          done
+
+      - name: Upload live execution receipts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-train-live-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/live-receipts
+          if-no-files-found: ignore
+          retention-days: 30
