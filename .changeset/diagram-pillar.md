@@ -12,6 +12,7 @@
 "@memberjunction/display-core": minor
 "@memberjunction/export-engine": minor
 "@memberjunction/messaging-adapters": minor
+"@memberjunction/mobile-app": minor
 "@memberjunction/ng-artifacts": minor
 "@memberjunction/ng-conversations": minor
 "@memberjunction/ng-core-entity-forms": minor

@@ -452,7 +452,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 5], // WAS1-WAS5 draft tools, preview isolation, publication guards, unbound flowchart import, and decorative palette / restricted reader checks (IT250)
-        ['diagram-collaboration', DiagramCollaborationChecks, 5], // DC1-DC5 MJ Diagrams pillar, multi-format codecs, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette (IT262)
+        ['diagram-collaboration', DiagramCollaborationChecks, 5], // DC1-DC5 MJ Diagrams pillar, multi-format codecs, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette (IT266)
         ['media-artifact-suite', MediaArtifactSuiteChecks, 6],
         ['editable-erd-live-diagrams', EditableErdLiveDiagramsChecks, 2], // ELD1-ELD2 Editable ERD & Live Data-Bound Diagrams (IT261)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
