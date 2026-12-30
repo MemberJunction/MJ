@@ -35,6 +35,14 @@ import {
   VerifySchedulingCapabilityToken,
 } from './scheduling-token.js';
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') {
+    end--;
+  }
+  return value.slice(0, end);
+}
+
 const DEFAULT_HOLD_TTL_MINUTES = 5; // 5-minute reservation hold while invitee completes intake or OTP
 const APPROVAL_HOLD_TTL_MINUTES = 48 * 60; // 48-hour hold window granted ONLY after email OTP verification for RequestOnly bookings (Opus 5.6 H9/N1)
 const MAX_PENDING_APPROVALS_PER_EMAIL = 3; // Caps active unapproved RequestOnly holds per invitee email against calendar stuffing (Opus 5.6 N1)
@@ -873,7 +881,7 @@ export class BookingTransactionService {
       BookingID: bk.ID,
       Revision: bk.Revision,
     });
-    const base = (manageBaseUrl ?? '/book').replace(/\/+$/, '');
+    const base = trimTrailingSlashes(manageBaseUrl ?? '/book');
     const neutralIcs = BuildNeutralBookingIcs({
       ICalUID: bk.ICalUID || `${bk.ID}@memberjunction.org`,
       StartAtIso: bk.StartAt.toISOString(),
@@ -1045,7 +1053,7 @@ export class BookingTransactionService {
       BookingID: bk.ID,
       Revision: bk.Revision,
     });
-    const base = (manageBaseUrl ?? '/book').replace(/\/+$/, '');
+    const base = trimTrailingSlashes(manageBaseUrl ?? '/book');
     const neutralIcs = BuildNeutralBookingIcs({
       ICalUID: bk.ICalUID || `${bk.ID}@memberjunction.org`,
       StartAtIso: bk.StartAt.toISOString(),

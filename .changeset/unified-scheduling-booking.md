@@ -1,4 +1,5 @@
 ---
+"@memberjunction/codegen-lib": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/scheduling-core": minor
 "@memberjunction/scheduling-react": minor

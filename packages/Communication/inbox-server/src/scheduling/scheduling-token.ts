@@ -34,7 +34,7 @@ function resolveSigningSecret(explicitSecret?: string): string {
 }
 
 function base64UrlEncode(buf: Buffer): string {
-  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return buf.toString('base64url');
 }
 
 function base64UrlDecode(str: string): Buffer {

@@ -416,7 +416,8 @@ describe('calibration against MJ core entity field names', () => {
         // send, not credentials; counted here rather than exempted).
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(99);
+        // Raised to 100 for `MJ: Scheduling Bookings.VerificationCodeHash` (appropriately refused HMAC OTP digest).
+        expect(refused.length).toBeLessThanOrEqual(100);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

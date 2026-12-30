@@ -1881,6 +1881,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a UserViewRun row this proc deletes; deleted first."
+    },
+    {
+      "table": "SchedulingEventType",
+      "column": "PublicEndpointID",
+      "references": "PublicEndpoint",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a PublicEndpoint row this proc deletes; cleared so the scheduling event type survives."
     }
   ]
 }

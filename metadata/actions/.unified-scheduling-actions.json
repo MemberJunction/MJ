@@ -21,7 +21,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "163d925f-97ed-4e54-afc3-826415bfdfb9"
+            "ID": "163D925F-97ED-4E54-AFC3-826415BFDFB9"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.805Z",
@@ -39,7 +39,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "abb00fb6-ce52-4e4e-bedb-e023a4f1a129"
+            "ID": "ABB00FB6-CE52-4E4E-BEDB-E023A4F1A129"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.816Z",
@@ -57,7 +57,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "7d6f1353-ebac-4553-9490-80b41f0b4c4d"
+            "ID": "7D6F1353-EBAC-4553-9490-80B41F0B4C4D"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.824Z",
@@ -75,7 +75,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "d2b34c08-191c-4e67-8806-90a6c6613a3a"
+            "ID": "D2B34C08-191C-4E67-8806-90A6C6613A3A"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.830Z",
@@ -93,7 +93,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "a1e1452a-3cc5-4530-946f-2c1a34ded8f9"
+            "ID": "A1E1452A-3CC5-4530-946F-2C1A34DED8F9"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.835Z",
@@ -111,7 +111,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "acc77da0-cfb1-4596-ad9f-e71310eec98b"
+            "ID": "ACC77DA0-CFB1-4596-AD9F-E71310EEC98B"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.841Z",
@@ -129,7 +129,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "17b7833b-9560-4d23-98ac-15e99fb2a631"
+            "ID": "17B7833B-9560-4D23-98AC-15E99FB2A631"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.846Z",
@@ -147,7 +147,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "83df159e-27a9-4158-8b41-b43352af3402"
+            "ID": "83DF159E-27A9-4158-8B41-B43352AF3402"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.851Z",
@@ -164,7 +164,7 @@
             "Description": "Unified availability computed cleanly."
           },
           "primaryKey": {
-            "ID": "00915a36-0ac1-4f70-a940-87f7d64b4b55"
+            "ID": "00915A36-0AC1-4F70-A940-87F7D64B4B55"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.855Z",
@@ -179,7 +179,7 @@
             "Description": "Refused because contextUser is required."
           },
           "primaryKey": {
-            "ID": "04ba6ab1-1ed4-4e0b-bc06-404d0647ddea"
+            "ID": "04BA6AB1-1ED4-4E0B-BC06-404D0647DDEA"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.858Z",
@@ -194,7 +194,7 @@
             "Description": "Refused because one or more target colleagues have not consented."
           },
           "primaryKey": {
-            "ID": "3198a9ef-2592-4f36-b876-b7228ba68c66"
+            "ID": "3198A9EF-2592-4F36-B876-B7228BA68C66"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.861Z",
@@ -209,7 +209,7 @@
             "Description": "Invalid date range or duration."
           },
           "primaryKey": {
-            "ID": "f65b8e74-1dfb-42a9-94f5-da356f984746"
+            "ID": "F65B8E74-1DFB-42A9-94F5-DA356F984746"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.867Z",
@@ -224,7 +224,7 @@
             "Description": "Unexpected error while computing unified availability."
           },
           "primaryKey": {
-            "ID": "cd8a23af-d83b-4554-a6c7-1d690e1a7e5e"
+            "ID": "CD8A23AF-D83B-4554-A6C7-1D690E1A7E5E"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.874Z",
@@ -234,7 +234,7 @@
       ]
     },
     "primaryKey": {
-      "ID": "81e2ce7e-3bb0-4f04-803b-11de2838aafa"
+      "ID": "81E2CE7E-3BB0-4F04-803B-11DE2838AAFA"
     },
     "sync": {
       "lastModified": "2026-12-30T03:04:36.741Z",
@@ -263,7 +263,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "ff556ec8-c71f-481a-a951-72b6c0fef908"
+            "ID": "FF556EC8-C71F-481A-A951-72B6C0FEF908"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.884Z",
@@ -281,7 +281,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "4bcb9d82-ca61-4ba7-a5b6-e395837f59b2"
+            "ID": "4BCB9D82-CA61-4BA7-A5B6-E395837F59B2"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.890Z",
@@ -299,7 +299,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "bc56bb38-e388-4cbd-83de-7d26faba805c"
+            "ID": "BC56BB38-E388-4CBD-83DE-7D26FABA805C"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.896Z",
@@ -317,7 +317,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "0c57983b-f110-40f4-b9d8-c51986fdf232"
+            "ID": "0C57983B-F110-40F4-B9D8-C51986FDF232"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.901Z",
@@ -335,7 +335,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "cb887353-c22d-4d12-979e-3115112ecfa3"
+            "ID": "CB887353-C22D-4D12-979E-3115112ECFA3"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.906Z",
@@ -353,7 +353,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "9cc2f7c3-e53b-493c-b3bc-141ca232a698"
+            "ID": "9CC2F7C3-E53B-493C-B3BC-141CA232A698"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.911Z",
@@ -371,7 +371,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "6fb8a970-12d1-4572-b94f-1a3416158191"
+            "ID": "6FB8A970-12D1-4572-B94F-1A3416158191"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.916Z",
@@ -389,7 +389,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "1d80c86f-801d-44c1-ab43-07878d9a89f1"
+            "ID": "1D80C86F-801D-44C1-AB43-07878D9A89F1"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.925Z",
@@ -406,7 +406,7 @@
             "Description": "Mutual meeting times computed cleanly."
           },
           "primaryKey": {
-            "ID": "0b62f637-448b-4601-a90c-37494b9639de"
+            "ID": "0B62F637-448B-4601-A90C-37494B9639DE"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.932Z",
@@ -421,7 +421,7 @@
             "Description": "Refused because contextUser is required."
           },
           "primaryKey": {
-            "ID": "e59bd4a6-ea14-4832-b148-11543f50a934"
+            "ID": "E59BD4A6-EA14-4832-B148-11543F50A934"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.937Z",
@@ -436,7 +436,7 @@
             "Description": "One or more internal participants lack active host consent."
           },
           "primaryKey": {
-            "ID": "3787a409-e2dd-4e02-b9c1-9fa3817d38e7"
+            "ID": "3787A409-E2DD-4E02-B9C1-9FA3817D38E7"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.941Z",
@@ -451,7 +451,7 @@
             "Description": "Invalid participant list or date window."
           },
           "primaryKey": {
-            "ID": "14199b4c-7bf9-4439-881a-00c97e198d8e"
+            "ID": "14199B4C-7BF9-4439-881A-00C97E198D8E"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.944Z",
@@ -466,7 +466,7 @@
             "Description": "Unexpected error computing mutual times."
           },
           "primaryKey": {
-            "ID": "89da63fd-a421-4e83-b89b-7e7ddc7a74b3"
+            "ID": "89DA63FD-A421-4E83-B89B-7E7DDC7A74B3"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.949Z",
@@ -476,7 +476,7 @@
       ]
     },
     "primaryKey": {
-      "ID": "181ae802-c4a8-4d9c-95bd-c6d18461436a"
+      "ID": "181AE802-C4A8-4D9C-95BD-C6D18461436A"
     },
     "sync": {
       "lastModified": "2026-12-30T03:04:36.760Z",
@@ -505,7 +505,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "03c0e55d-2c8b-4587-8899-9e2f2b5d85c9"
+            "ID": "03C0E55D-2C8B-4587-8899-9E2F2B5D85C9"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.955Z",
@@ -523,7 +523,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "3b6568da-53d6-41d2-be09-e1f151ec7901"
+            "ID": "3B6568DA-53D6-41D2-BE09-E1F151EC7901"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.960Z",
@@ -541,7 +541,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "4265ade0-e41d-4885-ac28-854199cc8a36"
+            "ID": "4265ADE0-E41D-4885-AC28-854199CC8A36"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.967Z",
@@ -559,7 +559,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "dd3cc6d7-a44a-4eec-ac2b-17c757943e62"
+            "ID": "DD3CC6D7-A44A-4EEC-AC2B-17C757943E62"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.973Z",
@@ -577,7 +577,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "e5e5a24d-4c0e-4193-86e9-22ad5a3b8a56"
+            "ID": "E5E5A24D-4C0E-4193-86E9-22AD5A3B8A56"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.978Z",
@@ -595,7 +595,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "4332a3f2-994f-41a2-b8be-b6d4728de6aa"
+            "ID": "4332A3F2-994F-41A2-B8BE-B6D4728DE6AA"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.982Z",
@@ -613,7 +613,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "61cf02b5-d51d-486c-a070-bcfdd366d2a9"
+            "ID": "61CF02B5-D51D-486C-A070-BCFDD366D2A9"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.988Z",
@@ -631,7 +631,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "470909c4-3003-492a-87f3-f5c39c7e5263"
+            "ID": "470909C4-3003-492A-87F3-F5C39C7E5263"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.993Z",
@@ -649,7 +649,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "589e704a-12ed-402a-ba44-83ff853c77b5"
+            "ID": "589E704A-12ED-402A-BA44-83FF853C77B5"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:36.999Z",
@@ -667,7 +667,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "faafa217-cf05-4903-b068-cc9fc8dc5595"
+            "ID": "FAAFA217-CF05-4903-B068-CC9FC8DC5595"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.006Z",
@@ -685,7 +685,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "a4c6bbdd-d53c-4adb-a5ab-459ab709b090"
+            "ID": "A4C6BBDD-D53C-4ADB-A5AB-459AB709B090"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.017Z",
@@ -703,7 +703,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "0e07ac3f-93ac-4e59-9fff-f3102387620e"
+            "ID": "0E07AC3F-93AC-4E59-9FFF-F3102387620E"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.023Z",
@@ -721,7 +721,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "85cd93bb-6015-4418-a3b9-67e7623a632b"
+            "ID": "85CD93BB-6015-4418-A3B9-67E7623A632B"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.029Z",
@@ -739,7 +739,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "80e8b723-378f-42e8-b547-8ba073bf11b8"
+            "ID": "80E8B723-378F-42E8-B547-8BA073BF11B8"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.034Z",
@@ -756,7 +756,7 @@
             "Description": "Calendar invite scheduled and committed atomically."
           },
           "primaryKey": {
-            "ID": "5155ee6e-5aba-4c89-8a88-899b9dfca748"
+            "ID": "5155EE6E-5ABA-4C89-8A88-899B9DFCA748"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.037Z",
@@ -771,7 +771,7 @@
             "Description": "Chosen slot conflicts with an existing booking or busy window."
           },
           "primaryKey": {
-            "ID": "28a1cabd-a80f-49d4-9602-72b28a74d38a"
+            "ID": "28A1CABD-A80F-49D4-9602-72B28A74D38A"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.040Z",
@@ -786,7 +786,7 @@
             "Description": "An internal host lacks active consent."
           },
           "primaryKey": {
-            "ID": "bb083707-f86f-4c70-a5c9-7d6ca46b0583"
+            "ID": "BB083707-F86F-4C70-A5C9-7D6CA46B0583"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.044Z",
@@ -801,7 +801,7 @@
             "Description": "Refused because contextUser is required."
           },
           "primaryKey": {
-            "ID": "85f86447-0303-4564-b702-e3c4ec8cca80"
+            "ID": "85F86447-0303-4564-B702-E3C4EC8CCA80"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.048Z",
@@ -816,7 +816,7 @@
             "Description": "Missing or invalid scheduling parameters."
           },
           "primaryKey": {
-            "ID": "68633f7e-c389-4b6c-b9d8-1d4aa2901c83"
+            "ID": "68633F7E-C389-4B6C-B9D8-1D4AA2901C83"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.051Z",
@@ -831,7 +831,7 @@
             "Description": "Unexpected error scheduling calendar invite."
           },
           "primaryKey": {
-            "ID": "9d3ea830-535f-4754-b82e-7521d58a0b23"
+            "ID": "9D3EA830-535F-4754-B82E-7521D58A0B23"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.057Z",
@@ -841,7 +841,7 @@
       ]
     },
     "primaryKey": {
-      "ID": "8a450aa8-93d4-477b-aa74-6fd2d447b2d8"
+      "ID": "8A450AA8-93D4-477B-AA74-6FD2D447B2D8"
     },
     "sync": {
       "lastModified": "2026-12-30T03:04:36.777Z",
@@ -870,7 +870,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "7f62d4cf-be53-49fd-af0f-9fe9ecb768f7"
+            "ID": "7F62D4CF-BE53-49FD-AF0F-9FE9ECB768F7"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.064Z",
@@ -888,7 +888,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "f35eb106-2a33-407b-9f6a-15c4d0b0d849"
+            "ID": "F35EB106-2A33-407B-9F6A-15C4D0B0D849"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.069Z",
@@ -906,7 +906,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "02ef80e8-9285-4460-9378-fa8d63bb6182"
+            "ID": "02EF80E8-9285-4460-9378-FA8D63BB6182"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.074Z",
@@ -924,7 +924,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "e029f2ad-a826-4e70-a861-940649f7e3d5"
+            "ID": "E029F2AD-A826-4E70-A861-940649F7E3D5"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.079Z",
@@ -942,7 +942,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "24d478f7-9051-4944-8228-9f2cc26ece4b"
+            "ID": "24D478F7-9051-4944-8228-9F2CC26ECE4B"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.084Z",
@@ -960,7 +960,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "bb9cd3e3-eeea-4235-aaad-307860bc0964"
+            "ID": "BB9CD3E3-EEEA-4235-AAAD-307860BC0964"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.089Z",
@@ -978,7 +978,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "340feba6-a80f-424e-a99b-91bb200a5596"
+            "ID": "340FEBA6-A80F-424E-A99B-91BB200A5596"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.094Z",
@@ -996,7 +996,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "76b627d6-aab6-48dc-bbdd-cd576ef66102"
+            "ID": "76B627D6-AAB6-48DC-BBDD-CD576EF66102"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.098Z",
@@ -1013,7 +1013,7 @@
             "Description": "Booking rescheduled or cancelled cleanly."
           },
           "primaryKey": {
-            "ID": "0517b7dc-c358-4100-b94f-c5aa6701b19f"
+            "ID": "0517B7DC-C358-4100-B94F-C5AA6701B19F"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.102Z",
@@ -1028,7 +1028,7 @@
             "Description": "Booking not found or caller is not authorized."
           },
           "primaryKey": {
-            "ID": "720dacc8-b646-4419-9d87-7088ed2bc63b"
+            "ID": "720DACC8-B646-4419-9D87-7088ED2BC63B"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.105Z",
@@ -1043,7 +1043,7 @@
             "Description": "Requested reschedule slot conflicts with another event."
           },
           "primaryKey": {
-            "ID": "d6ee10b0-feb2-47df-b8a9-b97b331a2133"
+            "ID": "D6EE10B0-FEB2-47DF-B8A9-B97B331A2133"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.109Z",
@@ -1058,7 +1058,7 @@
             "Description": "Refused because contextUser is required."
           },
           "primaryKey": {
-            "ID": "cca02eda-1837-4fb3-923e-3d34fb586262"
+            "ID": "CCA02EDA-1837-4FB3-923E-3D34FB586262"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.112Z",
@@ -1073,7 +1073,7 @@
             "Description": "Invalid operation or missing NewStartAt."
           },
           "primaryKey": {
-            "ID": "daea7377-bc4b-49d1-9049-b50cabc2f558"
+            "ID": "DAEA7377-BC4B-49D1-9049-B50CABC2F558"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.116Z",
@@ -1088,7 +1088,7 @@
             "Description": "Unexpected error updating booking."
           },
           "primaryKey": {
-            "ID": "c72f6990-702e-4359-a102-4da175921a71"
+            "ID": "C72F6990-702E-4359-A102-4DA175921A71"
           },
           "sync": {
             "lastModified": "2026-12-30T03:04:37.119Z",
@@ -1098,7 +1098,7 @@
       ]
     },
     "primaryKey": {
-      "ID": "6bb1a143-471c-45e6-ac3e-485535b42d12"
+      "ID": "6BB1A143-471C-45E6-AC3E-485535B42D12"
     },
     "sync": {
       "lastModified": "2026-12-30T03:04:36.794Z",
