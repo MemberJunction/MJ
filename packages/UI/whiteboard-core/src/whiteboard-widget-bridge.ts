@@ -46,7 +46,15 @@
  * events carry an optional `Author: 'agent'` when the helper claimed the agent caused them.
  */
 
-import type { WhiteboardAuthor } from './whiteboard-state.js';
+import type { WhiteboardAuthor, WhiteboardItem } from './whiteboard-state.js';
+
+/**
+ * Security boundary predicate (§5.7): native artifact items (`Kind: 'artifact'`) MUST NEVER
+ * enter the sandboxed HTML iframe `srcdoc` or `postMessage` input bridge.
+ */
+export function IsHtmlBridgeEligibleItem(item: WhiteboardItem | null | undefined): boolean {
+  return item?.Kind === 'html';
+}
 
 /** Marker property carried on every explicit-submit bridge postMessage payload. */
 export const WHITEBOARD_SUBMIT_MARKER = '__mjWhiteboardSubmit';

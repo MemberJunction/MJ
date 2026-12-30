@@ -727,8 +727,12 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
       Nodes: [
         { ID: 'n1', Label: 'Alpha', Category: 'Core' },
         { ID: 'n2', Label: 'Beta', Category: 'Edge' },
+        { ID: 'n3', Label: 'Gamma', Category: 'Edge' },
       ],
-      Edges: [{ SourceID: 'n1', TargetID: 'n2', Label: 'links' }],
+      Edges: [
+        { ID: 'edge-1', SourceID: 'n1', TargetID: 'n2', Label: 'links' },
+        { ID: 'edge-2', SourceID: 'n2', TargetID: 'n3', Label: 'feeds' },
+      ],
       AriaLabel: 'Dependency graph',
     });
     graph.Mount(graphHost);
@@ -736,6 +740,34 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
     const n1El = graphHost.querySelector('[data-node-id="n1"]');
     expect(n1El?.getAttribute('aria-pressed')).toBe('true');
     expect(n1El?.getAttribute('aria-selected')).toBeNull();
+
+    // F-7: Graph edges are keyboard focusable (roving tabindex) and activate via Enter / Space, clearing on Escape
+    const edge1El = graphHost.querySelector<SVGElement>('.mj-edge-path[data-edge-id="edge-1"]')!;
+    const edge2El = graphHost.querySelector<SVGElement>('.mj-edge-path[data-edge-id="edge-2"]')!;
+    expect(edge1El.getAttribute('role')).toBe('button');
+    expect(edge1El.getAttribute('tabindex')).toBe('0');
+    expect(edge2El.getAttribute('tabindex')).toBe('-1');
+
+    const selectedEdgeIds: string[] = [];
+    graph.On('AfterGraphEdgeSelect', (args) => selectedEdgeIds.push(args.EdgeId));
+
+    edge1El.focus();
+    edge1El.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(graph.SelectedEdgeId).toBe('edge-1');
+    expect(edge1El.getAttribute('aria-pressed')).toBe('true');
+    expect(selectedEdgeIds).toEqual(['edge-1']);
+
+    edge1El.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(edge2El.getAttribute('tabindex')).toBe('0');
+    edge2El.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(graph.SelectedEdgeId).toBe('edge-2');
+    expect(edge2El.getAttribute('aria-pressed')).toBe('true');
+    expect(edge1El.getAttribute('aria-pressed')).toBe('false');
+    expect(selectedEdgeIds).toEqual(['edge-1', 'edge-2']);
+
+    edge2El.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(graph.SelectedEdgeId).toBeNull();
+    expect(edge2El.getAttribute('aria-pressed')).toBe('false');
     graph.Destroy();
 
     // M8: Pivot MoveFieldToZone moving last value does not keep duplicate in values

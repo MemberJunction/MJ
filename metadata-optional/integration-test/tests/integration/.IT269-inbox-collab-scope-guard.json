@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT269 - Inbox Collaboration ApplicationScope Isolation Guard",
+    "Description": "Verifies MJCollaborationInboxProvider excludes Application-scoped, Both-scoped, ApplicationID-bound, and SystemUser-owned conversations at sync time, and fails closed across GetThread, ListThreads, Search, PreviewAudience, SendOrReply, ToggleMessageReaction, and direct DispatchMessage even for pre-existing legacy threads while preserving Global ad-hoc shared conversations.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Only unbound Global human-owned shared conversations sync and reply cleanly; Application-scoped, Both-scoped, and SystemUser-owned conversations are excluded on sync and blocked fail-closed on read-through, reaction, and dispatch."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-collab-scope-guard"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "05C3A769-FD7E-49B6-B63F-6A98C8AAB379"
+  }
+}

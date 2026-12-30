@@ -28,10 +28,11 @@ function makeItem(state: WhiteboardState, kind: WhiteboardItem['Kind'], author: 
     case 'highlight': return state.AddItem({ ...base, Kind: 'highlight', X: 0, Y: 0, W: 80, H: 40 }, author)!;
     case 'markdown': return state.AddItem({ ...base, Kind: 'markdown', X: 0, Y: 0, W: 280, Markdown: '## hi' }, author)!;
     case 'html': return state.AddItem({ ...base, Kind: 'html', X: 0, Y: 0, W: 360, H: 240, Html: '<p>w</p>', Title: 'W' }, author)!;
+    case 'artifact': return state.AddItem({ ...base, Kind: 'artifact', ArtifactID: '11111111-1111-4111-8111-111111111111', ArtifactType: 'Diagram', Mode: 'Live', Title: 'ICF Architecture', X: 0, Y: 0, W: 480, H: 320 }, author)!;
   }
 }
 
-const ALL_KINDS: WhiteboardItem['Kind'][] = ['sticky', 'shape', 'text', 'image', 'ink', 'connector', 'highlight', 'markdown', 'html'];
+const ALL_KINDS: WhiteboardItem['Kind'][] = ['sticky', 'shape', 'text', 'image', 'ink', 'connector', 'highlight', 'markdown', 'html', 'artifact'];
 
 describe('IsItemProtected / CanUserApply — matching', () => {
   let state: WhiteboardState;
