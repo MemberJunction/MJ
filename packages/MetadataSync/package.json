@@ -29,7 +29,11 @@
       "types": "./dist/plugins/index.d.ts",
       "default": "./dist/plugins/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./schema-placeholders": {
+      "types": "./dist/lib/schema-placeholders.d.ts",
+      "default": "./dist/lib/schema-placeholders.js"
+    }
   },
   "files": [
     "/dist"

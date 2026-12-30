@@ -10,7 +10,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import type { SqlSchemaPlaceholder } from '@memberjunction/generic-database-provider';
 import { SyncConfig } from '../config';
-import { ApplySchemaPlaceholders, DEFAULT_SCHEMA_PLACEHOLDER } from './schema-placeholders';
+import { ApplySchemaPlaceholders, DEFAULT_CORE_SCHEMA, DEFAULT_SCHEMA_PLACEHOLDER, OPEN_APP_SCHEMA_MARKER_PREFIX, RewriteOpenAppMigrationSql } from './schema-placeholders';
 
 export interface SQLLoggerOptions {
   enabled: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
@@ -18,11 +18,21 @@ export interface SQLLoggerOptions {
   formatAsMigration: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
+/** Optional Open App schema rewriting settings for {@link SQLLogger}. */
+export interface SQLLoggerAppSchemaOptions {
+  /** Target Open App schema name (e.g. `__mj_BizAppsCommon` or `acme_crm`). */
+  AppSchema?: string;
+  /** Core MemberJunction schema name (defaults to `__mj`). */
+  CoreSchema?: string;
+}
+
 export class SQLLogger {
   private options: SQLLoggerOptions;
   private statements: string[] = [];
   private isInitialized = false;
   private readonly schemaPlaceholders: SqlSchemaPlaceholder[];
+  private readonly appSchema?: string;
+  private readonly coreSchema: string;
   
   /**
    * `schemaPlaceholders` are the rules a migration-format log applies (see `ResolveSchemaPlaceholders`);
@@ -30,11 +40,17 @@ export class SQLLogger {
    * passes no rules here and writes its log through the provider's `SqlLoggingSessionImpl`, so the
    * tests of this parameter cover no production path.
    */
-  constructor(syncConfig: SyncConfig | null, schemaPlaceholders?: SqlSchemaPlaceholder[]) {
+  constructor(
+    syncConfig: SyncConfig | null,
+    schemaPlaceholders?: SqlSchemaPlaceholder[],
+    appSchemaOptions?: SQLLoggerAppSchemaOptions,
+  ) {
+    this.appSchema = appSchemaOptions?.AppSchema?.trim() || syncConfig?.sqlLogging?.appSchema?.trim() || undefined;
+    this.coreSchema = appSchemaOptions?.CoreSchema?.trim() || DEFAULT_CORE_SCHEMA;
     this.options = {
       enabled: syncConfig?.sqlLogging?.enabled ?? false,
       outputDirectory: syncConfig?.sqlLogging?.outputDirectory ?? './sql_logging',
-      formatAsMigration: syncConfig?.sqlLogging?.formatAsMigration ?? false
+      formatAsMigration: syncConfig?.sqlLogging?.formatAsMigration ?? false,
     };
     this.schemaPlaceholders = schemaPlaceholders && schemaPlaceholders.length > 0 ? schemaPlaceholders : [DEFAULT_SCHEMA_PLACEHOLDER];
   }
@@ -130,16 +146,25 @@ export class SQLLogger {
       const migrationTimestamp = timestamp.replace(/[-T]/g, '').substring(0, 14);
       filename = `V${migrationTimestamp}__MetadataSync_Push.sql`;
       
-      content = [
+      const coreSchema = this.coreSchema;
+      const appSchema = this.appSchema;
+      const isOpenApp = Boolean(appSchema && appSchema.toLowerCase() !== coreSchema.toLowerCase());
+      const headerLines = [
         '-- MemberJunction MetadataSync Push Migration',
         `-- Generated at: ${new Date().toISOString()}`,
         '-- Description: Metadata changes pushed via mj sync push command',
         '',
         '-- Note: schema names are written as Flyway placeholders',
-        '',
-        // One pass, brackets kept; `schema.` inside string data is rewritten too
-        ...this.statements.map(stmt => ApplySchemaPlaceholders(stmt, this.schemaPlaceholders))
-      ].join('\n');
+      ];
+      if (isOpenApp && appSchema) {
+        headerLines.push(`${OPEN_APP_SCHEMA_MARKER_PREFIX} ${appSchema}`);
+      }
+      headerLines.push('');
+      const transformedStatements =
+        isOpenApp && appSchema
+          ? this.statements.map((stmt) => RewriteOpenAppMigrationSql(stmt, appSchema, { CoreSchema: coreSchema }))
+          : this.statements.map((stmt) => ApplySchemaPlaceholders(stmt, this.schemaPlaceholders));
+      content = [...headerLines, ...transformedStatements].join('\n');
     } else {
       // Regular SQL log format
       filename = `metadatasync-push-${timestamp}.sql`;

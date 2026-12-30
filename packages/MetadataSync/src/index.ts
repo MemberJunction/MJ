@@ -10,7 +10,29 @@ export { BatchContextIndex } from './lib/batch-context-index';
 export type { BatchContextStub } from './lib/batch-context-index';
 export { ConfigManager, configManager } from './lib/config-manager';
 export { GetSyncEngine, getSyncEngine, ResetSyncEngine, resetSyncEngine } from './lib/singleton-manager';
-export { SQLLogger } from './lib/sql-logger';
+export { SQLLogger, type SQLLoggerAppSchemaOptions } from './lib/sql-logger';
+export {
+  DEFAULT_CORE_SCHEMA,
+  DEFAULT_SCHEMA_PLACEHOLDER,
+  DEFAULT_SCHEMA_PLACEHOLDER_TOKEN,
+  MJ_CORE_SCHEMA_PLACEHOLDER_TOKEN,
+  OPEN_APP_SCHEMA_MARKER_PREFIX,
+  MAX_SQL_SCHEMA_IDENTIFIER_LENGTH,
+  SQL_SCHEMA_IDENTIFIER_REGEX,
+  ValidateSqlSchemaIdentifier,
+  BuildAppSchemaPlaceholders,
+  DiscoverAppSchemaFromRepo,
+  ResolveSchemaPlaceholders,
+  ApplySchemaPlaceholders,
+  RewriteOpenAppMigrationSql,
+  VerifyMigrationSchemaTokens,
+} from './lib/schema-placeholders';
+export type {
+  DiscoveredRepoAppSchema,
+  ResolveSchemaPlaceholdersOptions,
+  RewriteOpenAppMigrationSqlOptions,
+  SchemaTokenVerificationReport,
+} from './lib/schema-placeholders';
 export { TransactionManager } from './lib/transaction-manager';
 export { JsonWriteHelper } from './lib/json-write-helper';
 export { FileWriteBatch } from './lib/file-write-batch';

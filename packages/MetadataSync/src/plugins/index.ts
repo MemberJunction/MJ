@@ -149,6 +149,24 @@ export class SyncPushPlugin extends BaseCLIPlugin {
       description: 'Write a detailed per-record change report (primary keys + field diffs) to a file',
       default: false,
     }),
+    'app-schema': Flags.string({
+      description:
+        'Open App database schema name for migration SQL logging (rewrites core __mj to ${mjSchema} and app schema to ${flyway:defaultSchema})',
+    }),
+    'auto-app-schema': Flags.boolean({
+      description: 'Auto-discover the Open App schema from mj-release.json or mj-app.json for migration SQL logging',
+      default: false,
+    }),
+    'core-schema': Flags.string({
+      description: 'Core MemberJunction SQL schema name for placeholder rewriting (defaults to mj.config.cjs coreSchema or __mj)',
+    }),
+    'log-sql': Flags.boolean({
+      description: 'Force migration-formatted SQL logging on even if .mj-sync.json omits sqlLogging.enabled / formatAsMigration',
+      default: false,
+    }),
+    'sql-log-dir': Flags.string({
+      description: 'Override output directory for captured SQL logs (implies --log-sql when set)',
+    }),
   };
 
   static Usage: PluginUsage = {
@@ -165,6 +183,10 @@ export class SyncPushPlugin extends BaseCLIPlugin {
       { name: '--incremental', type: 'boolean', description: 'Skip unchanged files using stored checksums' },
       { name: '--isolated-transactions', type: 'boolean', description: 'Per-graph connections; creates/updates commit as they go and are not rolled back' },
       { name: '--parallel-batch-size', type: 'number', description: 'Graphs at once in an isolated directory (default 10)' },
+      { name: '--app-schema', type: 'string', description: 'Open App schema name for migration SQL placeholder rewriting' },
+      { name: '--auto-app-schema', type: 'boolean', description: 'Auto-discover Open App schema from mj-release.json or mj-app.json' },
+      { name: '--log-sql', type: 'boolean', description: 'Force migration-formatted SQL logging on for this push' },
+      { name: '--sql-log-dir', type: 'string', description: 'Override output directory for captured SQL logs (implies --log-sql)' },
       { name: '--format', type: 'text|json|md', description: 'Output format (json for machine-readable result)' },
     ],
     examples: ['mj sync push --dir=ai-agents', 'mj sync push --ci --format=json'],
@@ -265,6 +287,11 @@ export class SyncPushPlugin extends BaseCLIPlugin {
         include: includeFilter,
         exclude: excludeFilter,
         incremental: flags.incremental,
+        appSchema: flags['app-schema'],
+        autoAppSchema: flags['auto-app-schema'],
+        coreSchema: flags['core-schema'],
+        forceSqlLogging: flags['log-sql'] || Boolean(flags['sql-log-dir']),
+        sqlLogOutputDir: flags['sql-log-dir'],
       },
       {
         onProgress: (message) => this.Host.StartStep(message),

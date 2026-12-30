@@ -1,0 +1,60 @@
+{
+  "$schema": "./schemas/mj-release.schema.json",
+  "schemaVersion": "1.0",
+  "repoType": "core",
+  "appName": "core-mj",
+  "schema": "__mj",
+  "topoDependencies": [],
+  "metadataSync": {
+    "enabled": true,
+    "includedDirs": [
+      "metadata"
+    ],
+    "excludedOptionalDirs": [
+      "metadata-optional/regression-test",
+      "metadata-optional/integration-test",
+      "metadata-optional/mj-bench"
+    ],
+    "holdbackUnreleasedGlob": "migrations/v6/V*__v6.*__Metadata_Sync*.sql",
+    "migrationsDir": "migrations/v6",
+    "pgMigrationsDir": "migrations-pg/v6",
+    "pgConvert": true,
+    "splitMaxLines": 15000,
+    "verifyCodeGenNoDrift": true,
+    "versionSource": "packages/MJCore/package.json"
+  },
+  "certification": {
+    "enabled": true,
+    "worldManifestPath": null,
+    "testSuites": {
+      "deterministic": "Integration Tests — Deterministic",
+      "liveModel": "Integration Tests — Live Model",
+      "uiRegression": "MJ Explorer Regression Suite",
+      "mjBench": true
+    }
+  },
+  "publish": {
+    "strategy": "changesets-npm",
+    "dryRunOnly": true,
+    "credentialRef": "NPM_OIDC_TRUSTED_PUBLISHER",
+    "hitlPolicy": {
+      "edge": "pr-approval",
+      "lts": "github-issue"
+    }
+  },
+  "backport": {
+    "enabled": true,
+    "ltsBranches": [
+      "lts/5"
+    ],
+    "labels": [
+      "backport/lts-5"
+    ],
+    "autoProposeCategories": [
+      "security",
+      "data-loss",
+      "critical-regression"
+    ]
+  },
+  "runbookPath": "guides/RELEASE_ENGINEERING_RUNBOOK.md"
+}

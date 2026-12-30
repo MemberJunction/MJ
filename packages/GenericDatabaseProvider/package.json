@@ -41,5 +41,16 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./sql-lexical": {
+      "types": "./dist/sqlLexicalTransform.d.ts",
+      "default": "./dist/sqlLexicalTransform.js"
+    },
+    "./package.json": "./package.json"
   }
 }
