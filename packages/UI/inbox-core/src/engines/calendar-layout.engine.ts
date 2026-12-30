@@ -112,21 +112,74 @@ export function GetLocalDayBoundsMs(dateKey: string): { StartMs: number; EndMs: 
   return { StartMs: d.getTime(), EndMs: next.getTime() };
 }
 
-function getZonedWallAsUtcMs(epochMs: number, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(epochMs));
-  const num = (t: Intl.DateTimeFormatPartTypes): number =>
-    Number.parseInt(parts.find((p) => p.type === t)?.value ?? '0', 10);
-  const hr = num('hour');
-  return Date.UTC(num('year'), num('month') - 1, num('day'), hr === 24 ? 0 : hr, num('minute'), num('second'));
+const MAX_CACHED_TZ_FORMATTERS = 64; // bounds cached Intl.DateTimeFormat instances across multi-tenant IANA zones
+const ZONED_PARTS_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const DST_SEARCH_WINDOW_MS = 3 * 3_600_000; // +-3h covers every IANA DST transition (including 2h shifts)
+const DST_SEARCH_RESOLUTION_MS = 1_000; // 1-second resolution for exact DST transition boundary
+
+function getCachedZonedPartsFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = ZONED_PARTS_FORMATTER_CACHE.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    if (ZONED_PARTS_FORMATTER_CACHE.size >= MAX_CACHED_TZ_FORMATTERS) {
+      const oldest = ZONED_PARTS_FORMATTER_CACHE.keys().next().value;
+      if (oldest !== undefined) ZONED_PARTS_FORMATTER_CACHE.delete(oldest);
+    }
+    ZONED_PARTS_FORMATTER_CACHE.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+function getZonedDateAndWallMs(epochMs: number, fmt: Intl.DateTimeFormat): { DateKey: string; WallUtcMs: number } {
+  const parts = fmt.formatToParts(new Date(epochMs));
+  let y = 0;
+  let m = 1;
+  let d = 1;
+  let hr = 0;
+  let min = 0;
+  let sec = 0;
+  let yStr = '0000';
+  let mStr = '01';
+  let dStr = '01';
+  for (const p of parts) {
+    switch (p.type) {
+      case 'year':
+        yStr = p.value;
+        y = Number.parseInt(p.value, 10);
+        break;
+      case 'month':
+        mStr = p.value;
+        m = Number.parseInt(p.value, 10);
+        break;
+      case 'day':
+        dStr = p.value;
+        d = Number.parseInt(p.value, 10);
+        break;
+      case 'hour':
+        hr = Number.parseInt(p.value, 10);
+        if (hr === 24) hr = 0;
+        break;
+      case 'minute':
+        min = Number.parseInt(p.value, 10);
+        break;
+      case 'second':
+        sec = Number.parseInt(p.value, 10);
+        break;
+    }
+  }
+  return {
+    DateKey: `${yStr}-${mStr}-${dStr}`,
+    WallUtcMs: Date.UTC(y, m - 1, d, hr, min, sec),
+  };
 }
 
 function zonedMidnightToUtcMs(dateKey: string, timeZone: string): number | null {
@@ -134,10 +187,33 @@ function zonedMidnightToUtcMs(dateKey: string, timeZone: string): number | null 
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
   const targetWallMs = Date.UTC(parts[0]!, parts[1]! - 1, parts[2]!, 0, 0, 0);
   try {
-    const offset1 = getZonedWallAsUtcMs(targetWallMs, timeZone) - targetWallMs;
-    const candidate1 = targetWallMs - offset1;
-    const offset2 = getZonedWallAsUtcMs(candidate1, timeZone) - candidate1;
-    return targetWallMs - offset2;
+    const fmt = getCachedZonedPartsFormatter(timeZone);
+    const pass1 = getZonedDateAndWallMs(targetWallMs, fmt);
+    const candidate1 = targetWallMs - (pass1.WallUtcMs - targetWallMs);
+    const pass2 = getZonedDateAndWallMs(candidate1, fmt);
+    let candidate = targetWallMs - (pass2.WallUtcMs - candidate1);
+
+    // Verify exact civil-day start: handles midnight DST spring-forward transitions where 00:00 does
+    // not exist (e.g., America/Santiago 2026-09-06 jumping from 23:59:59 -> 01:00:00) and fall-back.
+    const check = getZonedDateAndWallMs(candidate, fmt);
+    const prevCheck = getZonedDateAndWallMs(candidate - DST_SEARCH_RESOLUTION_MS, fmt);
+    if (check.DateKey === dateKey && prevCheck.DateKey < dateKey) {
+      return candidate;
+    }
+
+    // Binary-search exact first whole second whose zoned civil date >= dateKey within +-3h
+    let loSec = Math.floor((candidate - DST_SEARCH_WINDOW_MS) / DST_SEARCH_RESOLUTION_MS);
+    let hiSec = Math.ceil((candidate + DST_SEARCH_WINDOW_MS) / DST_SEARCH_RESOLUTION_MS);
+    while (loSec < hiSec) {
+      const midSec = loSec + Math.floor((hiSec - loSec) / 2);
+      const midDate = getZonedDateAndWallMs(midSec * DST_SEARCH_RESOLUTION_MS, fmt).DateKey;
+      if (midDate < dateKey) {
+        loSec = midSec + 1;
+      } else {
+        hiSec = midSec;
+      }
+    }
+    return loSec * DST_SEARCH_RESOLUTION_MS;
   } catch {
     return null;
   }

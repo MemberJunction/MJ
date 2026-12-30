@@ -617,25 +617,68 @@ export class InboxCalendarService {
     const checkedAtIso = new Date().toISOString();
     const reqStartMs = new Date(input.WindowStartIso).getTime();
     const reqEndMs = new Date(input.WindowEndIso).getTime();
-    // Pad provider fetch by +-1 day (without exceeding MAX_CALENDAR_WINDOW_DAYS) so UTC-midnight all-day events across UTC-12..UTC+14 are always fetched
-    const canPadWindow =
-      !Number.isNaN(reqStartMs) &&
-      !Number.isNaN(reqEndMs) &&
-      reqEndMs > reqStartMs &&
-      reqEndMs - reqStartMs <= (MAX_CALENDAR_WINDOW_DAYS - 2) * MS_PER_DAY;
-    const fetchStartIso = canPadWindow
-      ? new Date(reqStartMs - MS_PER_DAY).toISOString()
-      : input.WindowStartIso;
-    const fetchEndIso = canPadWindow
-      ? new Date(reqEndMs + MS_PER_DAY).toISOString()
-      : input.WindowEndIso;
-    const listRes = await this.ListEvents(provider, user, {
-      WindowStartIso: fetchStartIso,
-      WindowEndIso: fetchEndIso,
-      SourceIDs: input.SourceIDs,
-      IncludeCancelled: false,
-      TimeZone: input.TimeZone,
-    });
+    const validRange = !Number.isNaN(reqStartMs) && !Number.isNaN(reqEndMs) && reqEndMs > reqStartMs;
+    const maxCallerWindowMs = MAX_CALENDAR_WINDOW_DAYS * MS_PER_DAY;
+    const clampedEndMs = validRange ? Math.min(reqEndMs, reqStartMs + maxCallerWindowMs) : reqEndMs;
+    const callerWindowWasClamped = validRange && reqEndMs > reqStartMs + maxCallerWindowMs;
+
+    // Always pad provider fetch by +-1 day so UTC-midnight all-day events across UTC-12..UTC+14 are captured.
+    // If the padded span exceeds MAX_CALENDAR_WINDOW_DAYS (e.g. a 91-92 day request), split cleanly into two chunks.
+    let listRes: CalendarListEventsOutput;
+    if (validRange && clampedEndMs - reqStartMs + 2 * MS_PER_DAY > maxCallerWindowMs) {
+      const paddedStartMs = reqStartMs - MS_PER_DAY;
+      const paddedEndMs = clampedEndMs + MS_PER_DAY;
+      const midMs = Math.floor((paddedStartMs + paddedEndMs) / 2);
+      const [chunkA, chunkB] = await Promise.all([
+        this.ListEvents(provider, user, {
+          WindowStartIso: new Date(paddedStartMs).toISOString(),
+          WindowEndIso: new Date(midMs).toISOString(),
+          SourceIDs: input.SourceIDs,
+          IncludeCancelled: false,
+          TimeZone: input.TimeZone,
+        }),
+        this.ListEvents(provider, user, {
+          WindowStartIso: new Date(midMs).toISOString(),
+          WindowEndIso: new Date(paddedEndMs).toISOString(),
+          SourceIDs: input.SourceIDs,
+          IncludeCancelled: false,
+          TimeZone: input.TimeZone,
+        }),
+      ]);
+      if (!chunkA.Success || !chunkB.Success) {
+        return {
+          Success: false,
+          Intervals: [],
+          IsComplete: false,
+          UncheckedSources: [],
+          CheckedAtIso: checkedAtIso,
+          ErrorMessage: chunkA.ErrorMessage ?? chunkB.ErrorMessage,
+        };
+      }
+      const mergedEvents = new Map<string, CalendarEventModel>();
+      for (const e of chunkA.Events) mergedEvents.set(e.ID, e);
+      for (const e of chunkB.Events) mergedEvents.set(e.ID, e);
+      const mergedIncomplete = new Map<string, { SourceID: string; DisplayName: string; ErrorMessage: string }>();
+      for (const inc of [...chunkA.IncompleteSources, ...chunkB.IncompleteSources]) {
+        mergedIncomplete.set(inc.SourceID, inc);
+      }
+      listRes = {
+        Success: true,
+        Events: Array.from(mergedEvents.values()),
+        Sources: chunkA.Sources.length > 0 ? chunkA.Sources : chunkB.Sources,
+        IncompleteSources: Array.from(mergedIncomplete.values()),
+      };
+    } else {
+      const fetchStartIso = validRange ? new Date(reqStartMs - MS_PER_DAY).toISOString() : input.WindowStartIso;
+      const fetchEndIso = validRange ? new Date(clampedEndMs + MS_PER_DAY).toISOString() : input.WindowEndIso;
+      listRes = await this.ListEvents(provider, user, {
+        WindowStartIso: fetchStartIso,
+        WindowEndIso: fetchEndIso,
+        SourceIDs: input.SourceIDs,
+        IncludeCancelled: false,
+        TimeZone: input.TimeZone,
+      });
+    }
     if (!listRes.Success) {
       return {
         Success: false,
@@ -644,6 +687,19 @@ export class InboxCalendarService {
         UncheckedSources: [],
         CheckedAtIso: checkedAtIso,
         ErrorMessage: listRes.ErrorMessage,
+      };
+    }
+    if (callerWindowWasClamped) {
+      listRes = {
+        ...listRes,
+        IncompleteSources: [
+          ...listRes.IncompleteSources,
+          {
+            SourceID: 'window-clamped',
+            DisplayName: 'Requested window exceeded maximum span',
+            ErrorMessage: `Requested calendar window exceeded the ${MAX_CALENDAR_WINDOW_DAYS}-day maximum and was clamped.`,
+          },
+        ],
       };
     }
 
@@ -780,15 +836,52 @@ export class InboxCalendarService {
       }
 
       const timelineStart = new Date(startMs - INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR);
-      const fetchStart = new Date(startMs - MS_PER_DAY);
-      const queryEnd = new Date(Math.max(endMs + MS_PER_DAY, startMs + INVITE_SUGGESTION_HORIZON_DAYS * MS_PER_DAY));
-      const listRes = await this.ListEvents(provider, user, {
-        WindowStartIso: fetchStart.toISOString(),
-        WindowEndIso: queryEnd.toISOString(),
-        SourceIDs: input.SourceIDs,
-        IncludeCancelled: false,
-        TimeZone: input.TimeZone,
-      });
+      const logicalSuggestStartMs = Math.max(Date.now(), startMs);
+      const logicalSuggestEndMs = Math.max(
+        endMs + INVITE_CONFLICT_TIMELINE_PADDING_HOURS * MS_PER_HOUR,
+        logicalSuggestStartMs + INVITE_SUGGESTION_HORIZON_DAYS * MS_PER_DAY,
+      );
+      const combinedFetchStartMs = Math.min(startMs, logicalSuggestStartMs) - MS_PER_DAY;
+      const combinedFetchEndMs = Math.max(endMs, logicalSuggestEndMs) + MS_PER_DAY;
+      const maxWindowMs = MAX_CALENDAR_WINDOW_DAYS * MS_PER_DAY;
+
+      let listRes: CalendarListEventsOutput;
+      let extraSuggestBusy: CalendarFreeBusyInterval[] | null = null;
+      let extraUncheckedSources: string[] = [];
+      if (combinedFetchEndMs - combinedFetchStartMs <= maxWindowMs) {
+        listRes = await this.ListEvents(provider, user, {
+          WindowStartIso: new Date(combinedFetchStartMs).toISOString(),
+          WindowEndIso: new Date(combinedFetchEndMs).toISOString(),
+          SourceIDs: input.SourceIDs,
+          IncludeCancelled: false,
+          TimeZone: input.TimeZone,
+        });
+      } else {
+        const [conflictList, suggestFb] = await Promise.all([
+          this.ListEvents(provider, user, {
+            WindowStartIso: new Date(startMs - MS_PER_DAY).toISOString(),
+            WindowEndIso: new Date(endMs + MS_PER_DAY).toISOString(),
+            SourceIDs: input.SourceIDs,
+            IncludeCancelled: false,
+            TimeZone: input.TimeZone,
+          }),
+          this.GetFreeBusy(provider, user, {
+            WindowStartIso: new Date(logicalSuggestStartMs).toISOString(),
+            WindowEndIso: new Date(
+              Math.min(logicalSuggestEndMs, logicalSuggestStartMs + (MAX_CALENDAR_WINDOW_DAYS - 2) * MS_PER_DAY),
+            ).toISOString(),
+            SourceIDs: input.SourceIDs,
+            TimeZone: input.TimeZone,
+          }),
+        ]);
+        listRes = conflictList;
+        extraSuggestBusy = suggestFb.Success ? suggestFb.Intervals : [];
+        if (!suggestFb.Success) {
+          extraUncheckedSources.push(suggestFb.ErrorMessage ?? 'Calendar availability');
+        } else {
+          extraUncheckedSources.push(...suggestFb.UncheckedSources);
+        }
+      }
       if (!listRes.Success) {
         return { Success: false, CheckedSourceCount: 0, ErrorMessage: listRes.ErrorMessage };
       }
@@ -837,14 +930,18 @@ export class InboxCalendarService {
       }
 
       const durationMin = Math.max(15, Math.round((endMs - startMs) / 60_000));
-      const uncheckedSources = listRes.IncompleteSources.map((s) => s.DisplayName);
+      const uncheckedSources = Array.from(
+        new Set([...listRes.IncompleteSources.map((s) => s.DisplayName), ...extraUncheckedSources]),
+      );
       const isComplete = uncheckedSources.length === 0;
-      const maxSuggestEnd = new Date(timelineStart.getTime() + MAX_CALENDAR_WINDOW_DAYS * MS_PER_DAY);
-      const effectiveSuggestEnd = queryEnd > maxSuggestEnd ? maxSuggestEnd : queryEnd;
+      const cappedSuggestEndMs = Math.min(
+        logicalSuggestEndMs,
+        logicalSuggestStartMs + (MAX_CALENDAR_WINDOW_DAYS - 2) * MS_PER_DAY,
+      );
       const suggestedSlots = ComputeSuggestedTimeSlots({
-        WindowStartIso: new Date(Math.max(Date.now(), startMs)).toISOString(),
-        WindowEndIso: effectiveSuggestEnd.toISOString(),
-        BusyIntervals: busyForSuggest,
+        WindowStartIso: new Date(logicalSuggestStartMs).toISOString(),
+        WindowEndIso: new Date(cappedSuggestEndMs).toISOString(),
+        BusyIntervals: extraSuggestBusy ?? busyForSuggest,
         TimeZone: input.TimeZone,
         DurationMinutes: durationMin,
         MaxSlots: 4,
@@ -1026,12 +1123,20 @@ export class InboxCalendarService {
         Identifier: handle.Mailbox,
         CalendarID: calendarId === 'primary' ? undefined : calendarId,
       };
-      // H2: Server-side guard refusing blind edits to private/confidential events
+      // HIGH 1 (fail-closed): Require authoritative GetEvent verification before permitting any update
       const existingCheck = await handle.Driver.GetEvent(
         { Target: target, ExternalEventID: draft.ExternalEventID.trim() },
         calAuth.Credentials,
       );
-      if (existingCheck.Success && existingCheck.Event && (existingCheck.Event.IsPrivate || existingCheck.Event.Subject === 'Private')) {
+      if (!existingCheck.Success || !existingCheck.Event) {
+        return {
+          Success: false,
+          ErrorMessage:
+            existingCheck.ErrorMessage ??
+            'Unable to verify event details before updating.',
+        };
+      }
+      if (existingCheck.Event.IsPrivate || existingCheck.Event.Subject === 'Private') {
         return {
           Success: false,
           ErrorMessage: 'Private calendar events cannot be edited from Unified Inbox.',

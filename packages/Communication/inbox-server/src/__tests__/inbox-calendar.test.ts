@@ -690,4 +690,86 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
       void baseRv;
     }
   });
+
+  it('HIGH 1 & HIGH 2: UpdateEvent fails closed when GetEvent fails, and 91-day SuggestTimes preserves +-1 day padding for LA all-day OOF', async () => {
+    const owner = createUser(OWNER_ID, 'claire.dubois@icf-cheese.org');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cal-r4-'));
+    tempDirs.push(tmpDir);
+    const fixtureFile = path.join(tmpDir, 'cal.json');
+    const lj = new LocalJsonCommunicationProvider();
+    const creds = { FixtureFilePath: fixtureFile };
+    await lj.CreateEvent(
+      {
+        Target: { Identifier: owner.Email, CalendarID: 'primary' },
+        Event: {
+          Subject: 'Seed',
+          Start: new Date('2027-01-14T00:00:00Z'),
+          End: new Date('2027-01-15T00:00:00Z'),
+          IsAllDay: true,
+          TimeZone: 'UTC',
+        },
+      },
+      creds,
+    );
+    // Mark seeded Jan 14 all-day event as OutOfOffice
+    const store = JSON.parse(fs.readFileSync(fixtureFile, 'utf8')) as { Events: Array<Record<string, unknown>> };
+    store.Events[0]!['ShowAs'] = 'OutOfOffice';
+    fs.writeFileSync(fixtureFile, JSON.stringify(store, null, 2));
+
+    let updateCalls = 0;
+    lj.UpdateEvent = async () => {
+      updateCalls++;
+      return { Success: true };
+    };
+    const origGetEvent = lj.GetEvent.bind(lj);
+    lj.GetEvent = async () => ({ Success: false, ErrorMessage: 'Upstream read unavailable' });
+
+    const provider = createFakeMetadataProvider({ allowWriteback: true });
+    const svc = new InboxCalendarService(async (_p, _u, acct, ct): Promise<ResolvedCalendarAccountHandle> => ({
+      Account: acct,
+      ChannelType: ct,
+      DriverClass: 'LocalJson',
+      ProviderName: 'Local JSON',
+      ProviderLabel: 'Outlook',
+      ColorSlot: 'brand',
+      Driver: lj,
+      Credentials: creds,
+      Mailbox: owner.Email,
+      HealthStatus: 'Healthy',
+      RemediationHint: null,
+    }));
+
+    // HIGH 1: fail-closed when GetEvent fails -> Driver.UpdateEvent MUST NOT be called!
+    const failClosed = await svc.UpdateEvent(provider, owner, {
+      ExistingEventID: `${ACCOUNT_ID}::primary::evt-1`,
+      ExternalEventID: 'evt-1',
+      SourceID: `${ACCOUNT_ID}::primary`,
+      AccountID: ACCOUNT_ID,
+      CalendarID: 'primary',
+      Subject: 'Should fail closed',
+      StartIso: '2027-01-16T15:00:00.000Z',
+      EndIso: '2027-01-16T15:30:00.000Z',
+      TimeZone: 'UTC',
+      IsAllDay: false,
+    });
+    expect(failClosed.Success).toBe(false);
+    expect(updateCalls).toBe(0);
+    lj.GetEvent = origGetEvent;
+
+    // HIGH 2: 91-day window starting 2027-01-15T00:00:00Z (Jan 14 4 PM America/Los_Angeles) MUST still block Jan 14 LA OOF!
+    const start91 = new Date('2027-01-15T00:00:00.000Z');
+    const end91 = new Date(start91.getTime() + 91 * 86_400_000);
+    const suggest91 = await svc.SuggestTimes(provider, owner, {
+      TimeZone: 'America/Los_Angeles',
+      WindowStartIso: start91.toISOString(),
+      WindowEndIso: end91.toISOString(),
+      DurationMinutes: 30,
+    });
+    expect(suggest91.Success).toBe(true);
+    expect(suggest91.IsComplete).toBe(true);
+    const jan14LaEndMs = Date.parse('2027-01-15T08:00:00.000Z');
+    for (const slot of suggest91.Slots) {
+      expect(Date.parse(slot.StartIso)).toBeGreaterThanOrEqual(jan14LaEndMs);
+    }
+  });
 });

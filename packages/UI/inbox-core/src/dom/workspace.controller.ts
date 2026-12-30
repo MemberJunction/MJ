@@ -6468,6 +6468,7 @@ export class MJInboxWorkspaceController {
       }
       return [...list, event];
     };
+    this.calendarWindowRequestGen++;
     this.calendarEvents = applyTo(this.calendarEvents);
     this.myDayEvents = applyTo(this.myDayEvents);
     this.calendarDataVersion++;

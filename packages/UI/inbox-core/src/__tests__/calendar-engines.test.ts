@@ -417,4 +417,59 @@ describe('L0 Calendar Engines (shared by Web and Mobile)', () => {
     );
     expect(evalNextMorning.HasBlockingConflict).toBe(false);
   });
+
+  it('HIGH 3 & HIGH 4: handles nonexistent midnight DST (America/Santiago 2026-09-06) and annotates 250 all-day events in < 150ms', () => {
+    // America/Santiago springs forward from 2026-09-05 23:59:59 (-04) directly to 2026-09-06 01:00:00 (-03) at 2026-09-06T04:00:00Z!
+    const sep5Bounds = GetZonedDayBoundsMs('2026-09-05', 'America/Santiago');
+    const sep6Bounds = GetZonedDayBoundsMs('2026-09-06', 'America/Santiago');
+    expect(new Date(sep5Bounds.EndMs).toISOString()).toBe('2026-09-06T04:00:00.000Z');
+    expect(new Date(sep6Bounds.StartMs).toISOString()).toBe('2026-09-06T04:00:00.000Z');
+
+    // A Sept 5 11:15 PM Santiago meeting (2026-09-06T03:15:00Z) MUST be blocked by a Sept 5 all-day OOF!
+    const sep5Oof: CalendarEventModel = {
+      ID: 'acct-1::primary::santiago-oof',
+      SourceID: 'acct-1::primary',
+      AccountID: 'acct-1',
+      CalendarID: 'primary',
+      ExternalEventID: 'santiago-oof',
+      Subject: 'Santiago OOF',
+      StartIso: '2026-09-05T00:00:00.000Z',
+      EndIso: '2026-09-06T00:00:00.000Z',
+      IsAllDay: true,
+      IsOrganizer: true,
+      Attendees: [],
+      IsCancelled: false,
+      ShowAs: 'oof',
+      ResponseStatus: 'Accepted',
+      ColorSlot: 'brand',
+      ProviderLabel: 'Outlook',
+    };
+    const lateEval = DetectEventConflicts(
+      {
+        StartIso: '2026-09-06T03:15:00.000Z',
+        EndIso: '2026-09-06T03:45:00.000Z',
+        TimeZone: 'America/Santiago',
+      },
+      [sep5Oof],
+    );
+    expect(lateEval.HasBlockingConflict).toBe(true);
+
+    // HIGH 4 perf check: 250 all-day events annotated with IANA TimeZone must finish in well under 150ms (was ~5800ms before precompute+cache!)
+    const bulk: CalendarEventModel[] = Array.from({ length: 250 }, (_, idx) => {
+      const day = String((idx % 28) + 1).padStart(2, '0');
+      const nextDay = String(((idx % 28) + 2)).padStart(2, '0');
+      return {
+        ...sep5Oof,
+        ID: `acct-1::primary::bulk-${idx}`,
+        ExternalEventID: `bulk-${idx}`,
+        StartIso: `2027-01-${day}T00:00:00.000Z`,
+        EndIso: `2027-01-${nextDay}T00:00:00.000Z`,
+      };
+    });
+    const t0 = performance.now();
+    const annotated = AnnotateEventsWithConflicts(bulk, undefined, 'America/Los_Angeles');
+    const elapsedMs = performance.now() - t0;
+    expect(annotated).toHaveLength(250);
+    expect(elapsedMs).toBeLessThan(150);
+  });
 });

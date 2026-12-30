@@ -648,6 +648,15 @@ describe('L1 Calendar DOM Controllers', () => {
     expect(internals.myDayEvents.some((e) => e.ID === createdEvt.ID)).toBe(false);
     expect(internals.calendarEvents.some((e) => e.ID === createdEvt.ID)).toBe(false);
 
+    // HIGH 5: mutation invalidates calendarWindowRequestGen so an in-flight window load cannot overwrite it
+    const genInternals = ws as unknown as {
+      calendarWindowRequestGen: number;
+      loadCalendarWindow: (s: string, e: string) => Promise<void>;
+    };
+    const genBefore = genInternals.calendarWindowRequestGen;
+    internals.reconcileCalendarMutation('create', createdEvt);
+    expect(genInternals.calendarWindowRequestGen).toBe(genBefore + 1);
+
     ws.Destroy();
     host.remove();
   });

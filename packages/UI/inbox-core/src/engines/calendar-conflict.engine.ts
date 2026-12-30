@@ -225,19 +225,20 @@ export function AnnotateEventsWithConflicts(
       (!blockingSourceIDs || blockingSourceIDs.has(e.SourceID)),
   );
   const conflictMap = new Map<string, string[]>();
+  const precomputedBounds = activeBlocking.map((evt) => ResolveEventEffectiveBoundsMs(evt, timeZone));
 
   for (let i = 0; i < activeBlocking.length; i++) {
     const a = activeBlocking[i]!;
-    const aBounds = ResolveEventEffectiveBoundsMs(a, timeZone);
+    const aBounds = precomputedBounds[i];
     if (!aBounds) continue;
 
     for (let j = i + 1; j < activeBlocking.length; j++) {
       const b = activeBlocking[j]!;
+      const bBounds = precomputedBounds[j];
+      if (!bBounds) continue;
       if (isSameOccurrenceIcal(a.ICalUID, a.StartIso, b.ICalUID, b.StartIso)) {
         continue; // Same occurrence mirrored across synced accounts is not a double-booking
       }
-      const bBounds = ResolveEventEffectiveBoundsMs(b, timeZone);
-      if (!bBounds) continue;
 
       if (IntervalsOverlapHalfOpen(aBounds.StartMs, aBounds.EndMs, bBounds.StartMs, bBounds.EndMs)) {
         conflictMap.set(a.ID, [...(conflictMap.get(a.ID) ?? []), b.ID]);
