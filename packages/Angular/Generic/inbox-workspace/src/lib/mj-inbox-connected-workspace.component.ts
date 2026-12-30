@@ -24,6 +24,7 @@ import {
   ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
   DEFAULT_INBOX_USER_SETTINGS,
+  INBOX_MIRROR_SNOOZE_SETTING_KEY,
   INBOX_USER_SETTINGS_KEY,
   InboxMultiSelectChangedEventArgs,
   InboxRecordKeysEqual,
@@ -389,6 +390,7 @@ export class MJInboxConnectedWorkspaceComponent
       // An interaction while settings loaded wins over a stale response.
       if (this.isDestroyed || this.LayoutPrefs !== initial || provider !== this.resolveProvider()) return;
       const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
+      const rawMirrorSnooze = engine.GetSetting(INBOX_MIRROR_SNOOZE_SETTING_KEY, provider?.CurrentUser);
       const rawLegacyLayout = rawUnified?.trim()
         ? undefined
         : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
@@ -396,10 +398,15 @@ export class MJInboxConnectedWorkspaceComponent
         ? undefined
         : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
       const hasPersistedSettings = Boolean(
-        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim(),
+        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim() || rawMirrorSnooze?.trim(),
       );
       if (hasPersistedSettings) {
-        const parsedSettings = ParseInboxUserSettings(rawUnified, rawLegacyLayout, rawLegacySteering);
+        const parsedSettings = ParseInboxUserSettings(
+          rawUnified,
+          rawLegacyLayout,
+          rawLegacySteering,
+          rawMirrorSnooze,
+        );
         this.userSettings = parsedSettings;
         const legacyListCollapsed = extractLegacyListCollapsed(rawLegacyLayout);
         this.LayoutPrefs = InboxUserSettingsToLayoutPrefs(parsedSettings, legacyListCollapsed);
@@ -468,6 +475,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
     const normalized = NormalizeInboxLayoutPrefs(prefs);
+    const previousMirrorSnooze = this.userSettings.Sync.MirrorSnoozeToFolder;
     this.LayoutPrefs = normalized;
     this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
     this.configureAutoSyncTimer();
@@ -481,6 +489,13 @@ export class MJInboxConnectedWorkspaceComponent
         SerializeInboxUserSettings(this.userSettings),
         provider?.CurrentUser,
       );
+      if (this.userSettings.Sync.MirrorSnoozeToFolder !== previousMirrorSnooze) {
+        engine.SetSettingDebounced(
+          INBOX_MIRROR_SNOOZE_SETTING_KEY,
+          String(this.userSettings.Sync.MirrorSnoozeToFolder),
+          provider?.CurrentUser,
+        );
+      }
     } catch {
       // Non-fatal; layout remains active in memory.
     }

@@ -384,5 +384,6 @@ export * from './checks/inbox-management-skill.checks';
 export * from './checks/cos-inbox-skill-live.checks';
 export * from './checks/inbox-semantic-mentions.checks.js';
 export * from './checks/inbox-semantic-mentions-live.checks.js';
+export * from './checks/inbox-snooze-mirror.checks.js';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

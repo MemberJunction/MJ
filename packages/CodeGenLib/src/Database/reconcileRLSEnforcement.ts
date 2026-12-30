@@ -698,6 +698,7 @@ export async function ReconcileRLSEnforcement(
         entities.some(
             (e) =>
                 e.Name === 'MJ: Entity Access Policies' ||
+                e.Name === 'MJ: Record Access Grants' ||
                 (e.Fields ?? []).some((f) => f.ConfigurationObject?.Hierarchy?.MaintainClosure === true)
         );
     if (effectiveConfig && options?.ReconcileDeclarativeTriggers !== false && hasClosureOrPolicyMetadata) {
@@ -736,12 +737,14 @@ export async function ReconcileRLSEnforcement(
                 declarativeResult.TriggersApplied.length > 0 ||
                 declarativeResult.TriggersDropped.length > 0 ||
                 declarativeResult.TriggersSkippedUnchanged.length > 0 ||
-                declarativeResult.ContainmentEntitiesSynced.length > 0
+                declarativeResult.ContainmentEntitiesSynced.length > 0 ||
+                declarativeResult.DriftProbeHelperApplied
             ) {
                 logStatus(
                     `   RecordAccess declarative triggers [${activePlatform}]: applied ${declarativeResult.TriggersApplied.length}, ` +
                     `skipped ${declarativeResult.TriggersSkippedUnchanged.length} unchanged, dropped ${declarativeResult.TriggersDropped.length}` +
-                    `${declarativeResult.ContainmentEntitiesSynced.length > 0 ? `, synced HasContainmentClosure on ${declarativeResult.ContainmentEntitiesSynced.join(', ')}` : ''}`
+                    `${declarativeResult.ContainmentEntitiesSynced.length > 0 ? `, synced HasContainmentClosure on ${declarativeResult.ContainmentEntitiesSynced.join(', ')}` : ''}` +
+                    `${declarativeResult.DriftProbeHelperApplied ? ', applied count-only drift probe helper' : ''}`
                 );
             }
         }
