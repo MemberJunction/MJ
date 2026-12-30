@@ -1,6 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, RunView } from '@memberjunction/core';
+import {
+  BuildSnoozeMirrorCacheKey,
+  GetSnoozeMirrorProviderScope,
+  IsSnoozeMirrorFolderName,
+  MirrorGmailMessagesToSnoozeLabel,
+  ParseMessageSnoozeMirror,
+  RestoreGmailMirroredSnoozedMessages,
+  SNOOZE_MIRROR_HTTP_TIMEOUT_MS,
+  type GmailMessageLabelsProbe,
+  type GmailSnoozeLabelDescriptor,
+  type InboxSnoozeMirrorOutcome,
+  type InboxSnoozeMirrorTarget,
+} from './snooze-mirror-helpers.js';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
@@ -896,7 +909,7 @@ async function gmailFetchJson<T>(
   accessToken: string,
   pathAndQuery: string,
   operation: string,
-  init?: { method?: 'GET' | 'POST'; body?: unknown },
+  init?: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number },
 ): Promise<T> {
   const url = `${GMAIL_API_BASE_URL}${pathAndQuery}`;
   const method = init?.method ?? 'GET';
@@ -908,6 +921,14 @@ async function gmailFetchJson<T>(
   if (init?.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     fetchInit.body = JSON.stringify(init.body);
+  }
+  if (
+    typeof init?.timeoutMs === 'number' &&
+    init.timeoutMs > 0 &&
+    typeof AbortSignal !== 'undefined' &&
+    typeof AbortSignal.timeout === 'function'
+  ) {
+    fetchInit.signal = AbortSignal.timeout(init.timeoutMs);
   }
   const res = await fetch(url, fetchInit);
   if (!res.ok) {
@@ -1020,6 +1041,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: true,
   };
 
   /**
@@ -1082,8 +1104,13 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     return { AccessToken: accessToken, Mailbox: verifiedMailbox };
   }
 
-  private async fetchLabelCatalog(accessToken: string): Promise<GmailLabelCatalog> {
-    const resp = await gmailFetchJson<GmailLabelListResponse>(accessToken, '/labels', 'labels.list');
+  private async fetchLabelCatalog(accessToken: string, timeoutMs?: number): Promise<GmailLabelCatalog> {
+    const resp = await gmailFetchJson<GmailLabelListResponse>(
+      accessToken,
+      '/labels',
+      'labels.list',
+      timeoutMs ? { timeoutMs } : undefined,
+    );
     const labels = Array.isArray(resp.labels) ? resp.labels : [];
     const byId = new Map<string, GmailLabelResource>();
     const userByLowerName = new Map<string, GmailLabelResource>();
@@ -1328,6 +1355,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     internalDomains: ReadonlyArray<string>,
     extracted: ReturnType<typeof ExtractGmailMimeContent>,
     meetingInvite: InboxMeetingInviteModel | null,
+    knownMirroredProviderIds?: ReadonlySet<string>,
   ): NormalizedSyncItem {
     const headers = msg.payload?.headers ?? [];
     const labelIds = msg.labelIds ?? [];
@@ -1374,7 +1402,10 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       hasSentLabel ||
       (!isUnreadWithoutSent && senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
     const isRead = hasSentLabel ? true : !labelIds.includes('UNREAD');
-    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel;
+    const isKnownMirrored = Boolean(knownMirroredProviderIds?.has(msg.id));
+    const hasSnoozeMirrorLabel =
+      isKnownMirrored && labelIds.some((id) => IsSnoozeMirrorFolderName(catalog.ById.get(id)?.name));
+    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel && !hasSnoozeMirrorLabel;
 
     const sourceTags: string[] = [];
     const seenTags = new Set<string>();
@@ -1384,6 +1415,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         continue;
       }
       const displayName = (label?.name ?? labelId).trim();
+      if (IsSnoozeMirrorFolderName(displayName)) {
+        continue;
+      }
       if (displayName && !seenTags.has(displayName.toLowerCase())) {
         seenTags.add(displayName.toLowerCase());
         sourceTags.push(displayName);
@@ -1463,6 +1497,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     }
 
     const internalDomains = ctx.InternalDomains ?? [];
+    const knownMirroredProviderIds = await this.loadKnownMirroredProviderIds(ctx);
     const items: NormalizedSyncItem[] = [];
 
     for (const msgId of messageIds) {
@@ -1497,7 +1532,17 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
       const extracted = ExtractGmailMimeContent(fullMsg.payload);
       const meetingInvite = await this.resolveGmailMeetingInvite(AccessToken, fullMsg.id, Mailbox, extracted);
-      items.push(this.mapGmailMessageToSyncItem(fullMsg, Mailbox, catalog, internalDomains, extracted, meetingInvite));
+      items.push(
+        this.mapGmailMessageToSyncItem(
+          fullMsg,
+          Mailbox,
+          catalog,
+          internalDomains,
+          extracted,
+          meetingInvite,
+          knownMirroredProviderIds,
+        ),
+      );
     }
 
     items.sort((a, b) => (a.CursorTimestampMs ?? 0) - (b.CursorTimestampMs ?? 0));
@@ -1940,7 +1985,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           continue;
         }
         const name = (label?.name ?? labelId).trim();
-        if (!name || seen.has(name.toLowerCase())) {
+        if (!name || IsSnoozeMirrorFolderName(name) || seen.has(name.toLowerCase())) {
           continue;
         }
         seen.add(name.toLowerCase());
@@ -2004,14 +2049,20 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           if (isGmailSystemLabel(label, labelId)) {
             continue;
           }
+          const labelName = (label?.name ?? labelId).trim();
+          // Preserve MJ's reserved snooze-mirror label across ordinary tag mutations (M2).
+          if (IsSnoozeMirrorFolderName(labelName)) {
+            continue;
+          }
           currentUserLabels.push({
             Id: labelId,
-            Name: (label?.name ?? labelId).trim(),
+            Name: labelName,
           });
         }
 
+        const sanitizedInputTags = input.Tags.filter((tag) => !IsSnoozeMirrorFolderName(tag));
         const existingTagNames = currentUserLabels.map((l) => l.Name);
-        const targetTagNames = ComputeMergedSourceTags(existingTagNames, input.Tags, input.Mode);
+        const targetTagNames = ComputeMergedSourceTags(existingTagNames, sanitizedInputTags, input.Mode);
         const targetLabelIds = new Set<string>();
         for (const tagName of targetTagNames) {
           const ensured = await this.ensureUserLabelId(auth.AccessToken, catalog, tagName);
@@ -2058,7 +2109,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
       (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
     );
-    if (realIds.length === 0 || input.Action === 'Snooze') {
+    const mirrorTargets = (input.SnoozeMirrorTargets ?? []).filter(
+      (t) => t.ProviderMessageID.trim().length > 0 && !IsPlaceholderProviderMessageId(t.ProviderMessageID),
+    );
+    if (input.Action === 'Snooze') {
+      if (!input.MirrorSnoozeFolder || mirrorTargets.length === 0) {
+        return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+      }
+      return this.applyGmailSnoozeMirror(ctx, mirrorTargets);
+    }
+    if (realIds.length === 0 && mirrorTargets.length === 0) {
       return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
     }
 
@@ -2074,6 +2134,68 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       };
     }
 
+    const activeMirrorTargets =
+      (input.Action === 'Reopen' || input.Action === 'Archive') && input.MirrorSnoozeFolder !== false
+        ? mirrorTargets.filter((t) => Boolean(t.ExistingMirror))
+        : [];
+    const mirroredMsgIdSet = new Set<string>();
+    const snoozeMirrorOutcomes: InboxSnoozeMirrorOutcome[] = [];
+    let updatedCount = 0;
+    const errors: string[] = [];
+
+    if (activeMirrorTargets.length > 0) {
+      const restoreRes = await RestoreGmailMirroredSnoozedMessages({
+        Targets: activeMirrorTargets,
+        ArchiveInsteadOfInbox: input.Action === 'Archive',
+        GetMessageLabels: (providerMsgId) => this.probeGmailMessageLabels(auth.AccessToken, providerMsgId),
+        FindSnoozeLabelId: async () => {
+          const catalog = await this.fetchLabelCatalog(auth.AccessToken, SNOOZE_MIRROR_HTTP_TIMEOUT_MS);
+          return catalog.Labels.find((l) => IsSnoozeMirrorFolderName(l.name))?.id ?? null;
+        },
+        ModifyMessage: async (providerMsgId, body) => {
+          await gmailFetchJson<GmailMessageResource>(
+            auth.AccessToken,
+            `/messages/${encodeURIComponent(providerMsgId)}/modify`,
+            `messages.modify(${input.Action}:snoozeMirror)`,
+            { method: 'POST', body, timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS },
+          );
+        },
+      });
+      updatedCount += restoreRes.UpdatedCount;
+      snoozeMirrorOutcomes.push(...restoreRes.Outcomes);
+      if (restoreRes.ErrorMessage) {
+        errors.push(restoreRes.ErrorMessage);
+      }
+      for (const t of activeMirrorTargets) {
+        mirroredMsgIdSet.add(t.ProviderMessageID.trim());
+        if (t.ExistingMirror?.MirroredMessageID) {
+          mirroredMsgIdSet.add(t.ExistingMirror.MirroredMessageID.trim());
+        }
+      }
+    }
+
+    // On unsnooze/wake (IsUnsnoozeOnly), operate EXCLUSIVELY on recorded mirror targets so unmirrored
+    // or outbound SENT messages never gain INBOX (H1).
+    if (input.Action === 'Reopen' && input.IsUnsnoozeOnly) {
+      return {
+        Success: errors.length === 0,
+        PropagatedToSource: updatedCount > 0,
+        UpdatedCount: updatedCount,
+        ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+        ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+      };
+    }
+
+    const outboundProviderIds = new Set<string>(
+      mirrorTargets.filter((t) => t.Direction === 'Outbound').map((t) => t.ProviderMessageID.trim()),
+    );
+    const remainingIds = realIds.filter((id) => {
+      if (mirroredMsgIdSet.has(id)) return false;
+      if ((input.Action === 'Archive' || input.Action === 'Reopen') && outboundProviderIds.has(id)) {
+        return false;
+      }
+      return true;
+    });
     let modifyBody: { addLabelIds?: string[]; removeLabelIds?: string[] } | null = null;
     switch (input.Action) {
       case 'MarkRead':
@@ -2095,12 +2217,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         modifyBody = { removeLabelIds: ['STARRED'] };
         break;
       default:
-        return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+        return {
+          Success: errors.length === 0,
+          PropagatedToSource: updatedCount > 0,
+          UpdatedCount: updatedCount,
+          ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+          ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+        };
     }
 
-    let updatedCount = 0;
-    const errors: string[] = [];
-    for (const msgId of realIds) {
+    for (const msgId of remainingIds) {
       try {
         await gmailFetchJson<GmailMessageResource>(
           auth.AccessToken,
@@ -2120,8 +2246,120 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       Success: errors.length === 0,
       PropagatedToSource: updatedCount > 0,
       UpdatedCount: updatedCount,
+      ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
       ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
     };
+  }
+
+  private async applyGmailSnoozeMirror(
+    ctx: InboxChannelProviderContext,
+    targets: ReadonlyArray<InboxSnoozeMirrorTarget>,
+  ): Promise<InboxChannelActionResult> {
+    let auth: GmailResolvedAuth;
+    try {
+      auth = await this.resolveGmailAuth(ctx);
+    } catch (err) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        UpdatedCount: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const cacheKey = BuildSnoozeMirrorCacheKey(
+      'GmailOAuth',
+      ctx.Account.ID,
+      auth.Mailbox,
+      GetSnoozeMirrorProviderScope(ctx.Provider),
+    );
+    const res = await MirrorGmailMessagesToSnoozeLabel({
+      CacheKey: cacheKey,
+      Targets: targets,
+      ListLabels: async (): Promise<ReadonlyArray<GmailSnoozeLabelDescriptor>> => {
+        const catalog = await this.fetchLabelCatalog(auth.AccessToken, SNOOZE_MIRROR_HTTP_TIMEOUT_MS);
+        return catalog.Labels.map((l) => ({ ID: l.id, Name: l.name }));
+      },
+      CreateLabel: async (name: string): Promise<GmailSnoozeLabelDescriptor> => {
+        const created = await gmailFetchJson<GmailLabelResource>(auth.AccessToken, '/labels', 'labels.create', {
+          method: 'POST',
+          timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS,
+          body: {
+            name,
+            labelListVisibility: 'labelShow',
+            messageListVisibility: 'show',
+          },
+        });
+        return { ID: created.id, Name: created.name || name };
+      },
+      GetMessageLabels: (providerMsgId) => this.probeGmailMessageLabels(auth.AccessToken, providerMsgId),
+      ModifyMessage: async (providerMsgId, body) => {
+        await gmailFetchJson<GmailMessageResource>(
+          auth.AccessToken,
+          `/messages/${encodeURIComponent(providerMsgId)}/modify`,
+          'messages.modify(SnoozeMirror)',
+          { method: 'POST', body, timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS },
+        );
+      },
+    });
+    return {
+      Success: res.Success,
+      PropagatedToSource: res.PropagatedToSource,
+      UpdatedCount: res.UpdatedCount,
+      SnoozeMirrorOutcomes: res.Outcomes,
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+
+  private async probeGmailMessageLabels(
+    accessToken: string,
+    providerMsgId: string,
+  ): Promise<GmailMessageLabelsProbe> {
+    try {
+      const msg = await gmailFetchJson<GmailMessageResource>(
+        accessToken,
+        `/messages/${encodeURIComponent(providerMsgId)}?format=minimal`,
+        'messages.get(minimal:snoozeMirror)',
+        { timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS },
+      );
+      return { Exists: true, LabelIds: [...(msg.labelIds ?? [])] };
+    } catch (err) {
+      if (isGmailHttpError(err) && err.StatusCode === 404) {
+        return { Exists: false, LabelIds: [] };
+      }
+      throw err;
+    }
+  }
+
+  private async loadKnownMirroredProviderIds(ctx: InboxChannelProviderContext): Promise<ReadonlySet<string>> {
+    const out = new Set<string>();
+    try {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const res = await rv.RunView<{ ProviderMessageID?: string | null; MetadataJSON?: string | null }>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          Fields: ['ProviderMessageID', 'MetadataJSON'],
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND MetadataJSON LIKE '%snoozeMirror%'`,
+          IgnoreMaxRows: true,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!res.Success) {
+        return out;
+      }
+      for (const row of res.Results) {
+        const providerId = row.ProviderMessageID?.trim();
+        if (!providerId) continue;
+        if (ParseMessageSnoozeMirror(row.MetadataJSON)) {
+          out.add(providerId);
+        }
+      }
+    } catch {
+      // Non-fatal: fall back to empty set so sync still succeeds cleanly.
+    }
+    return out;
   }
 
   public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {

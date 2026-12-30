@@ -3406,8 +3406,63 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T196 - Record Digests Dossier Sources and Work Queue",
+          "TestID": "@lookup:MJ: Tests.Name=T196 - Media Studio Productions Brief Catalog TTS and Render CTA",
           "Sequence": 227,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "E7E65158-7F66-4694-9FC1-6571E24D903A"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T197 - Inbox Attachments View Rendered Preview and Compose Provider Selector",
+          "Sequence": 228,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "AFD96346-217A-4BC2-9317-2FBD7FE07F8E"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T198 - AI Skills Form and Agent Run Skill Hovercard",
+          "Sequence": 229,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "137411DA-2B52-4495-8C45-1926F807C8FC"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T199 - Library Editable Custom ERD and Live Diagram Viewer",
+          "Sequence": 230,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "7ABF61CB-2BAB-4E30-8C70-67BBDA4717E0"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T200 - MJ Pages Artifact Hosting and Embed Chrome Controls",
+          "Sequence": 231,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "D9D5B9D6-7849-435B-AD7B-B7F5C2522D24"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T201 - Record Digests Dossier Sources and Work Queue",
+          "Sequence": 232,
           "Status": "Active"
         },
         "primaryKey": {

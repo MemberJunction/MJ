@@ -1176,15 +1176,21 @@ export class MJInboxRulesController {
   private getActiveSourceSyncAccounts(): {
     TagCapable: InboxAccountModel[];
     CorrCapable: InboxAccountModel[];
+    SnoozeMirrorCapable: InboxAccountModel[];
   } {
     const activeAccounts = (this.options.Accounts ?? []).filter((acct) => acct.IsActive !== false);
     const tagCapable: InboxAccountModel[] = [];
     const corrCapable: InboxAccountModel[] = [];
+    const snoozeMirrorCapable: InboxAccountModel[] = [];
     for (const acct of activeAccounts) {
       const ch = this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, acct.ChannelTypeID));
       const fallbackCapable =
         acct.DriverClass === 'OutlookGraph' ||
         acct.DriverClass === 'SharedMailbox' ||
+        acct.DriverClass === 'LocalJsonMultiSource';
+      const fallbackSnoozeMirrorCapable =
+        acct.DriverClass === 'OutlookGraph' ||
+        acct.DriverClass === 'GmailOAuth' ||
         acct.DriverClass === 'LocalJsonMultiSource';
       if (ch?.Capabilities.SupportsSourceTags ?? fallbackCapable) {
         tagCapable.push(acct);
@@ -1192,13 +1198,16 @@ export class MJInboxRulesController {
       if (ch?.Capabilities.SupportsSourceCorrelationMetadata ?? fallbackCapable) {
         corrCapable.push(acct);
       }
+      if (ch?.Capabilities.SupportsSnoozeFolderMirror ?? fallbackSnoozeMirrorCapable) {
+        snoozeMirrorCapable.push(acct);
+      }
     }
-    return { TagCapable: tagCapable, CorrCapable: corrCapable };
+    return { TagCapable: tagCapable, CorrCapable: corrCapable, SnoozeMirrorCapable: snoozeMirrorCapable };
   }
 
   private buildSourceSyncSection(doc: Document): HTMLElement | null {
-    const { TagCapable, CorrCapable } = this.getActiveSourceSyncAccounts();
-    if (TagCapable.length === 0 && CorrCapable.length === 0) {
+    const { TagCapable, CorrCapable, SnoozeMirrorCapable } = this.getActiveSourceSyncAccounts();
+    if (TagCapable.length === 0 && CorrCapable.length === 0 && SnoozeMirrorCapable.length === 0) {
       return null;
     }
 
@@ -1255,6 +1264,23 @@ export class MJInboxRulesController {
           'inbox-pref-write-corr',
           (nextVal) => {
             void this.handleUpdateGlobalSourceSyncFlag({ WriteCorrelationIdToSource: nextVal });
+          },
+        ),
+      );
+    }
+
+    if (SnoozeMirrorCapable.length > 0) {
+      const mirrorEnabled = Boolean(prefs.MirrorSnoozeToFolder);
+      list.appendChild(
+        this.buildSourceSyncToggleRow(
+          doc,
+          'Mirror snooze to MJ Snoozed',
+          'Opt-in: move snoozed mail to MJ Snoozed (Outlook/Gmail) and restore on wake.',
+          mirrorEnabled,
+          this.isSavingGlobalSourceSync || !this.options.OnLayoutChange,
+          'inbox-pref-mirror-snooze',
+          (nextVal) => {
+            this.options.OnLayoutChange?.({ MirrorSnoozeToFolder: nextVal });
           },
         ),
       );

@@ -1,0 +1,28 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT262 - Inbox Optional Mirror Snooze to Mailbox Folder (MJ Snoozed)",
+    "Description": "Verifies SupportsSnoozeFolderMirror channel metadata, opt-in default false for Inbox.MirrorSnoozeToFolder, mirroring snoozed emails into MJ Snoozed, and restoring original folder on manual unsnooze, timer expiry, and inbound reply.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "SupportsSnoozeFolderMirror metadata is accurate, Inbox.MirrorSnoozeToFolder defaults to false, and opt-in snooze mirrors to MJ Snoozed and restores cleanly on all three wake-up triggers."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-snooze-mirror"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "51BC4EBB-DD36-4990-A8BB-09035AC95F47"
+  },
+  "sync": {
+    "lastModified": "2026-12-29T23:41:40.693Z",
+    "checksum": "e41594f9ac7b46a1033311a87ab6c61cd17ebe115b716dc05a6408ae700d0aa0"
+  }
+}
