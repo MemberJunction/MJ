@@ -70,10 +70,10 @@ describe('Explorer ERD Host Contracts & Previews (PR2-S07)', () => {
       EntityName: 'ICF_TastingFlightScores',
       Description: 'Anonymous flight tasting score sheet for World Cheese Cup judging.',
       Columns: [
-        { Name: 'ID', SqlType: 'UNIQUEIDENTIFIER', IsPrimaryKey: true, IsNullable: false },
-        { Name: 'CompetitionEntryID', SqlType: 'UNIQUEIDENTIFIER', IsPrimaryKey: false, IsNullable: false },
-        { Name: 'JudgeMemberID', SqlType: 'UNIQUEIDENTIFIER', IsPrimaryKey: false, IsNullable: true },
-        { Name: 'AromaScore', SqlType: 'DECIMAL(5,2)', IsPrimaryKey: false, IsNullable: false },
+        { Name: 'ID', RawSqlType: 'UNIQUEIDENTIFIER', IsNullable: false },
+        { Name: 'CompetitionEntryID', RawSqlType: 'UNIQUEIDENTIFIER', IsNullable: false },
+        { Name: 'JudgeMemberID', RawSqlType: 'UNIQUEIDENTIFIER', IsNullable: true },
+        { Name: 'AromaScore', RawSqlType: 'DECIMAL(5,2)', IsNullable: false },
       ],
       ForeignKeys: [
         {
@@ -81,12 +81,14 @@ describe('Explorer ERD Host Contracts & Previews (PR2-S07)', () => {
           ReferencedSchema: 'icf_competitions',
           ReferencedTable: 'CompetitionEntry',
           ReferencedColumn: 'ID',
+          IsSoft: false,
         },
         {
           ColumnName: 'JudgeMemberID',
           ReferencedSchema: 'icf_membership',
           ReferencedTable: 'ArtisanMember',
           ReferencedColumn: 'ID',
+          IsSoft: false,
         },
       ],
     };
