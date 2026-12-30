@@ -386,6 +386,7 @@ export * from './checks/inbox-semantic-mentions.checks.js';
 export * from './checks/inbox-semantic-mentions-live.checks.js';
 export * from './checks/inbox-snooze-mirror.checks.js';
 export * from './checks/inbox-user-calendars.checks.js';
+export * from './checks/inbox-media-preview-tiles.checks.js';
 export * from './checks/unified-scheduling-booking.checks.js';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

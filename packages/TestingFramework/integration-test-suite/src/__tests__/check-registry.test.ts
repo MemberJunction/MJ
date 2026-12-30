@@ -198,6 +198,7 @@ import { InboxManagementSkillChecks } from '../checks/inbox-management-skill.che
 import { InboxSemanticMentionChecks } from '../checks/inbox-semantic-mentions.checks.js';
 import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mentions-live.checks.js';
 import { InboxSnoozeMirrorChecks } from '../checks/inbox-snooze-mirror.checks.js';
+import { InboxMediaPreviewTilesChecks } from '../checks/inbox-media-preview-tiles.checks.js';
 import { UnifiedSchedulingBookingChecks } from '../checks/unified-scheduling-booking.checks.js';
 import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
@@ -461,6 +462,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['inbox-semantic-mentions', InboxSemanticMentionChecks, 2],
         ['inbox-semantic-mentions-live', InboxSemanticMentionLiveChecks, 1],
         ['inbox-snooze-mirror', InboxSnoozeMirrorChecks, 2],
+        ['inbox-media-preview-tiles', InboxMediaPreviewTilesChecks, 2],
         ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 4],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
@@ -662,6 +664,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-management-skill': 8,
         'inbox-snooze-mirror': 2,
         'inbox-user-calendars': 2,
+        'inbox-media-preview-tiles': 2,
         'unified-scheduling-booking': 4,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
@@ -916,7 +919,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(375);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(376);
     });
 });
 

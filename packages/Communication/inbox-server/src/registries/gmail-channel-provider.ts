@@ -19,6 +19,8 @@ import {
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   HasInboxRichFormattingOrLineBreaks,
+  InferAttachmentMimeType,
+  SniffSafeRasterImageMime,
   NormalizeOutboundInboxHtml,
   NormalizePlainTextBody,
   RenderInboxMarkdownToSafeHtml,
@@ -38,6 +40,8 @@ import {
   AudienceAwareChannelProviderBase,
   BaseInboxChannelProvider,
   ClassifyProviderFailureKind,
+  IsSafeAttachmentThumbnailMime,
+  MAX_ATTACHMENT_THUMBNAIL_BYTES,
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
   InboxChannelError,
@@ -1837,6 +1841,45 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         ErrorMessage: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  public override async GetAttachmentThumbnail(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ProviderMessageID: string;
+      AttachmentID: string;
+      Attachment?: { FileName?: string; ContentType?: string; SizeBytes?: number };
+      MetadataJSON?: string | null;
+    },
+  ): Promise<InboxAttachmentContentResult> {
+    const att = input.Attachment;
+    const fallbackName = att?.FileName || 'attachment';
+    const resolvedMime = InferAttachmentMimeType(fallbackName, att?.ContentType);
+    if (!IsSafeAttachmentThumbnailMime(resolvedMime)) {
+      return { Success: false, ErrorMessage: 'Thumbnail preview is not available for this Gmail attachment type.' };
+    }
+    if (typeof att?.SizeBytes === 'number' && att.SizeBytes > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      return { Success: false, ErrorMessage: 'Gmail image attachment exceeds thumbnail size limit.' };
+    }
+    const content = await this.GetAttachmentContent(ctx, input);
+    if (!content.Success || !content.Base64Content) {
+      return { Success: false, ErrorMessage: content.ErrorMessage || 'Failed to load Gmail image thumbnail.' };
+    }
+    const decodedBuf = Buffer.from(content.Base64Content, 'base64');
+    if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      return { Success: false, ErrorMessage: 'Gmail image attachment exceeds thumbnail size limit.' };
+    }
+    const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+    if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+      return { Success: false, ErrorMessage: 'Gmail attachment bytes are not a valid safe raster image.' };
+    }
+    return {
+      Success: true,
+      Name: content.Name || fallbackName,
+      ContentType: sniffedMime,
+      Base64Content: content.Base64Content,
+      SizeBytes: decodedBuf.byteLength,
+    };
   }
 
   public override async ResolveInlineAttachmentByContentID(
