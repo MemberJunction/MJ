@@ -659,6 +659,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-semantic-mentions-live': 1,
         'inbox-management-skill': 8,
         'inbox-snooze-mirror': 2,
+        'inbox-user-calendars': 2,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
@@ -913,7 +914,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(374);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(375);
     });
 });
 

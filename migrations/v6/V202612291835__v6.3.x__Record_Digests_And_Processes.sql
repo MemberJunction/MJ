@@ -19914,3 +19914,405 @@ BEGIN
     VALUES ('39E0BBA8-1BD1-4E1E-B627-E36887CB8D2F', '4E898B67-6DB6-4F44-A4DC-B77C5D3FD090', 'D372EE5D-E56D-472C-B2E7-3D26B81548C1', 1, 1, 1, 1);
 END
 GO
+
+-- Foreign-key indexes for Record Digest entities (MC4 compliance)
+
+-- Index for foreign key SourceEntityID in table RecordDigestTypeSource
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestTypeSource_SourceEntityID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestTypeSource]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestTypeSource]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'SourceEntityID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestTypeSource_SourceEntityID ON [${flyway:defaultSchema}].[RecordDigestTypeSource] ([SourceEntityID]);
+GO
+
+-- Index for foreign key AdvancedByUserID in table RecordDigestEpoch
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestEpoch_AdvancedByUserID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestEpoch]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestEpoch]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'AdvancedByUserID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestEpoch_AdvancedByUserID ON [${flyway:defaultSchema}].[RecordDigestEpoch] ([AdvancedByUserID]);
+GO
+
+-- Index for foreign key EntityID in table RecordDigestDocument
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestDocument_EntityID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'EntityID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestDocument_EntityID ON [${flyway:defaultSchema}].[RecordDigestDocument] ([EntityID]);
+GO
+
+-- Index for foreign key ArtifactID in table RecordDigestDocument
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestDocument_ArtifactID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'ArtifactID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestDocument_ArtifactID ON [${flyway:defaultSchema}].[RecordDigestDocument] ([ArtifactID]);
+GO
+
+-- Index for foreign key RecordArtifactID in table RecordDigestDocument
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestDocument_RecordArtifactID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'RecordArtifactID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestDocument_RecordArtifactID ON [${flyway:defaultSchema}].[RecordDigestDocument] ([RecordArtifactID]);
+GO
+
+-- Index for foreign key LatestArtifactVersionID in table RecordDigestDocument
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestDocument_LatestArtifactVersionID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestDocument]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'LatestArtifactVersionID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestDocument_LatestArtifactVersionID ON [${flyway:defaultSchema}].[RecordDigestDocument] ([LatestArtifactVersionID]);
+GO
+
+-- Index for foreign key RecordDigestTypeID in table RecordDigest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigest_RecordDigestTypeID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'RecordDigestTypeID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigest_RecordDigestTypeID ON [${flyway:defaultSchema}].[RecordDigest] ([RecordDigestTypeID]);
+GO
+
+-- Index for foreign key EntityID in table RecordDigest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigest_EntityID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'EntityID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigest_EntityID ON [${flyway:defaultSchema}].[RecordDigest] ([EntityID]);
+GO
+
+-- Index for foreign key RequestedByUserID in table RecordDigest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigest_RequestedByUserID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'RequestedByUserID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigest_RequestedByUserID ON [${flyway:defaultSchema}].[RecordDigest] ([RequestedByUserID]);
+GO
+
+-- Index for foreign key BuiltAsUserID in table RecordDigest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigest_BuiltAsUserID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'BuiltAsUserID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigest_BuiltAsUserID ON [${flyway:defaultSchema}].[RecordDigest] ([BuiltAsUserID]);
+GO
+
+-- Index for foreign key ProcessRunID in table RecordDigest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigest_ProcessRunID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'ProcessRunID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigest_ProcessRunID ON [${flyway:defaultSchema}].[RecordDigest] ([ProcessRunID]);
+GO
+
+-- Index for foreign key AgentRunID in table RecordDigest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigest_AgentRunID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'AgentRunID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigest_AgentRunID ON [${flyway:defaultSchema}].[RecordDigest] ([AgentRunID]);
+GO
+
+-- Index for foreign key ArtifactVersionID in table RecordDigest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigest_ArtifactVersionID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'ArtifactVersionID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigest_ArtifactVersionID ON [${flyway:defaultSchema}].[RecordDigest] ([ArtifactVersionID]);
+GO
+
+-- Index for foreign key SourceEntityID in table RecordDigestCitation
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestCitation_SourceEntityID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestCitation]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestCitation]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'SourceEntityID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestCitation_SourceEntityID ON [${flyway:defaultSchema}].[RecordDigestCitation] ([SourceEntityID]);
+GO
+
+-- Index for foreign key DocumentID in table RecordDigestRequest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestRequest_DocumentID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestRequest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestRequest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'DocumentID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestRequest_DocumentID ON [${flyway:defaultSchema}].[RecordDigestRequest] ([DocumentID]);
+GO
+
+-- Index for foreign key RecordDigestID in table RecordDigestRequest
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_RecordDigestRequest_RecordDigestID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestRequest]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[RecordDigestRequest]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'RecordDigestID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_RecordDigestRequest_RecordDigestID ON [${flyway:defaultSchema}].[RecordDigestRequest] ([RecordDigestID]);
+GO

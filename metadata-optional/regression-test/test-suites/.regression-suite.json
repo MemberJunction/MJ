@@ -3461,8 +3461,19 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T201 - Record Digests Dossier Sources and Work Queue",
+          "TestID": "@lookup:MJ: Tests.Name=T201 - Unified Inbox Calendar mode and My Day split rail",
           "Sequence": 232,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "4BB632DD-DC1B-4A9E-9930-1373DBE220C3"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T202 - Record Digests Dossier Sources and Work Queue",
+          "Sequence": 233,
           "Status": "Active"
         },
         "primaryKey": {

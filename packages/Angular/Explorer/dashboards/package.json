@@ -108,6 +108,10 @@
     "./inbox-dashboards.module": {
       "types": "./dist/inbox-dashboards.module.d.ts",
       "default": "./dist/inbox-dashboards.module.js"
+    },
+    "./record-digests-dashboards.module": {
+      "types": "./dist/record-digests-dashboards.module.d.ts",
+      "default": "./dist/record-digests-dashboards.module.js"
     }
   },
   "files": [

@@ -26,6 +26,85 @@ const CONFIRMED_IDENTITY_STATUSES: ReadonlySet<string> = new Set([
  * Strips active HTML/script markup, control characters, and unsafe prompt-injection delimiters
  * from external web or user-submitted evidence before presenting it to the writer or UI.
  */
+/** Linear-time removal of paired HTML blocks (<tag...>...</tag...>) handling arbitrary closing whitespace (CodeQL-safe). */
+function stripHtmlBlock(input: string, tagName: string): string {
+    const lower = input.toLowerCase();
+    const openPrefix = `<${tagName}`;
+    const closePrefix = `</${tagName}`;
+    let out = '';
+    let cursor = 0;
+    while (cursor < input.length) {
+        const start = lower.indexOf(openPrefix, cursor);
+        if (start === -1) {
+            out += input.slice(cursor);
+            break;
+        }
+        const afterOpen = lower[start + openPrefix.length] ?? '';
+        const isTagBoundary = afterOpen === '' || afterOpen === '>' || afterOpen === '/' || /\s/.test(afterOpen);
+        if (!isTagBoundary) {
+            out += input.slice(cursor, start + openPrefix.length);
+            cursor = start + openPrefix.length;
+            continue;
+        }
+        out += input.slice(cursor, start) + ' ';
+        const openEnd = lower.indexOf('>', start + openPrefix.length);
+        if (openEnd === -1) {
+            break;
+        }
+        let searchFrom = openEnd + 1;
+        let closeEnd = -1;
+        while (searchFrom < lower.length) {
+            const closeStart = lower.indexOf(closePrefix, searchFrom);
+            if (closeStart === -1) {
+                break;
+            }
+            const nextCh = lower[closeStart + closePrefix.length] ?? '';
+            if (nextCh === '>' || /\s/.test(nextCh)) {
+                const gt = lower.indexOf('>', closeStart + closePrefix.length);
+                closeEnd = gt === -1 ? lower.length : gt + 1;
+                break;
+            }
+            searchFrom = closeStart + closePrefix.length;
+        }
+        if (closeEnd === -1) {
+            break;
+        }
+        cursor = closeEnd;
+    }
+    return out;
+}
+
+/** Linear-time removal of remaining HTML tags without backtracking regexes. */
+function stripHtmlTagsLinear(input: string): string {
+    let out = '';
+    let insideTag = false;
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (!insideTag && ch === '<') {
+            insideTag = true;
+            out += ' ';
+        } else if (insideTag && ch === '>') {
+            insideTag = false;
+        } else if (!insideTag) {
+            out += ch;
+        }
+    }
+    return out;
+}
+
+/** Linear-time trim of leading/trailing dots and hyphens (eliminates polynomial ReDoS). */
+function trimEdgePunctuation(token: string): string {
+    let start = 0;
+    let end = token.length;
+    while (start < end && (token[start] === '.' || token[start] === '-')) {
+        start++;
+    }
+    while (end > start && (token[end - 1] === '.' || token[end - 1] === '-')) {
+        end--;
+    }
+    return token.slice(start, end);
+}
+
 export function SanitizeUntrustedEvidenceText(
     rawText: string,
     maxChars: number = DEFAULT_MAX_EXCERPT_CHARS,
@@ -33,11 +112,8 @@ export function SanitizeUntrustedEvidenceText(
     if (!rawText) {
         return '';
     }
-    const stripped = rawText
-        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ')
-        .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ')
-        .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
+    const withoutBlocks = stripHtmlBlock(stripHtmlBlock(stripHtmlBlock(rawText, 'script'), 'style'), 'iframe');
+    const stripped = stripHtmlTagsLinear(withoutBlocks)
         .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
         .replace(/\s+/g, ' ')
         .trim();
@@ -91,7 +167,7 @@ function tokenizeGroundingWords(text: string): string[] {
         .toLowerCase()
         .replace(/[^a-z0-9$%.-]+/g, ' ')
         .split(/\s+/)
-        .map((t) => t.replace(/^[.-]+|[.-]+$/g, ''))
+        .map((t) => trimEdgePunctuation(t))
         .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
 }
 

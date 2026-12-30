@@ -21823,3 +21823,325 @@ BEGIN
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."RecordProcess" TO "cdp_Integration"';
     END IF;
 END $$;
+
+-- Foreign-key indexes for Record Digest entities (MC4 compliance)
+
+-- Index for foreign key SourceEntityID in table RecordDigestTypeSource
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestTypeSource'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'SourceEntityID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_type_source_source_entity_id"
+            ON "__mj"."RecordDigestTypeSource" ("SourceEntityID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key AdvancedByUserID in table RecordDigestEpoch
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestEpoch'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'AdvancedByUserID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_epoch_advanced_by_user_id"
+            ON "__mj"."RecordDigestEpoch" ("AdvancedByUserID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key EntityID in table RecordDigestDocument
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestDocument'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'EntityID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_document_entity_id"
+            ON "__mj"."RecordDigestDocument" ("EntityID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key ArtifactID in table RecordDigestDocument
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestDocument'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'ArtifactID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_document_artifact_id"
+            ON "__mj"."RecordDigestDocument" ("ArtifactID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key RecordArtifactID in table RecordDigestDocument
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestDocument'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'RecordArtifactID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_document_record_artifact_id"
+            ON "__mj"."RecordDigestDocument" ("RecordArtifactID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key LatestArtifactVersionID in table RecordDigestDocument
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestDocument'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'LatestArtifactVersionID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_document_latest_artifact_version"
+            ON "__mj"."RecordDigestDocument" ("LatestArtifactVersionID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key RecordDigestTypeID in table RecordDigest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'RecordDigestTypeID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_record_digest_type_id"
+            ON "__mj"."RecordDigest" ("RecordDigestTypeID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key EntityID in table RecordDigest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'EntityID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_entity_id"
+            ON "__mj"."RecordDigest" ("EntityID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key RequestedByUserID in table RecordDigest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'RequestedByUserID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_requested_by_user_id"
+            ON "__mj"."RecordDigest" ("RequestedByUserID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key BuiltAsUserID in table RecordDigest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'BuiltAsUserID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_built_as_user_id"
+            ON "__mj"."RecordDigest" ("BuiltAsUserID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key ProcessRunID in table RecordDigest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'ProcessRunID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_process_run_id"
+            ON "__mj"."RecordDigest" ("ProcessRunID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key AgentRunID in table RecordDigest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'AgentRunID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_agent_run_id"
+            ON "__mj"."RecordDigest" ("AgentRunID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key ArtifactVersionID in table RecordDigest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'ArtifactVersionID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_artifact_version_id"
+            ON "__mj"."RecordDigest" ("ArtifactVersionID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key SourceEntityID in table RecordDigestCitation
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestCitation'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'SourceEntityID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_citation_source_entity_id"
+            ON "__mj"."RecordDigestCitation" ("SourceEntityID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key DocumentID in table RecordDigestRequest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestRequest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'DocumentID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_request_document_id"
+            ON "__mj"."RecordDigestRequest" ("DocumentID");
+    END IF;
+END
+$$;
+
+-- Index for foreign key RecordDigestID in table RecordDigestRequest
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'RecordDigestRequest'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+          AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'RecordDigestID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_record_digest_request_record_digest_id"
+            ON "__mj"."RecordDigestRequest" ("RecordDigestID");
+    END IF;
+END
+$$;

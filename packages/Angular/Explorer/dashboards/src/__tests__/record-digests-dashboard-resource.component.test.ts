@@ -6,19 +6,18 @@ import { RecordDigestsDashboardResourceComponent } from '../RecordDigests/record
 
 describe('RecordDigestsDashboardResourceComponent', () => {
     it('returns display name and icon, routes record open, and supports ?tab query-param round-trip', async () => {
-        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent & {
+        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent;
+        const priv = comp as unknown as {
             cdr: { markForCheck: () => void };
             navigationService: { OpenEntityRecord: (entityName: string, key: unknown) => void };
             UpdateQueryParams: (params: Record<string, string>) => void;
-            GetQueryParams: () => Record<string, string>;
-            NotifyLoadComplete: () => void;
             OnQueryParamsChanged: (params: Record<string, string>) => void;
         };
-        comp.cdr = { markForCheck: vi.fn() };
+        priv.cdr = { markForCheck: vi.fn() };
         const updateSpy = vi.fn();
         const openSpy = vi.fn();
-        comp.UpdateQueryParams = updateSpy;
-        comp.navigationService = { OpenEntityRecord: openSpy };
+        priv.UpdateQueryParams = updateSpy;
+        priv.navigationService = { OpenEntityRecord: openSpy };
         Object.defineProperty(comp, 'ProviderToUse', { get: () => ({ EntityByName: () => ({ PrimaryKeys: [{ Name: 'PersonKey' }], FirstPrimaryKey: { Name: 'PersonKey' } }) }) });
         comp.ActiveTab = 'dossier';
 
@@ -29,7 +28,7 @@ describe('RecordDigestsDashboardResourceComponent', () => {
         expect(comp.ActiveTab).toBe('queue');
         expect(updateSpy).toHaveBeenCalledWith({ tab: 'queue' });
 
-        comp.OnQueryParamsChanged({ tab: 'studio' });
+        priv.OnQueryParamsChanged({ tab: 'studio' });
         expect(comp.ActiveTab).toBe('studio');
 
         comp.OnRecordOpenRequested({ EntityName: 'Common: People', RecordID: 'rec-claire-1' });
@@ -37,12 +36,13 @@ describe('RecordDigestsDashboardResourceComponent', () => {
     });
 
     it('H15: does not advance digest type Revision when a source Save() fails and retains prior confirmed state', async () => {
-        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent & {
+        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent;
+        const priv = comp as unknown as {
             cdr: { markForCheck: () => void };
             activeLiveDigestTypeId: string | null;
         };
-        comp.cdr = { markForCheck: vi.fn() };
-        comp.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
+        priv.cdr = { markForCheck: vi.fn() };
+        priv.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
         const initialState = BuildSyntheticICFWorkspaceState();
         comp.WorkspaceState = initialState;
 
@@ -117,12 +117,13 @@ describe('RecordDigestsDashboardResourceComponent', () => {
     });
 
     it('H15: rejects stale snapshot save when server Revision advanced concurrently without overwriting concurrent source edits', async () => {
-        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent & {
+        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent;
+        const priv = comp as unknown as {
             cdr: { markForCheck: () => void };
             activeLiveDigestTypeId: string | null;
         };
-        comp.cdr = { markForCheck: vi.fn() };
-        comp.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
+        priv.cdr = { markForCheck: vi.fn() };
+        priv.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
         const initialState = BuildSyntheticICFWorkspaceState();
         comp.WorkspaceState = initialState;
 

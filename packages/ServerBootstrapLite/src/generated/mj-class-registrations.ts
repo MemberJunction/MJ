@@ -2080,12 +2080,22 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (87 classes)
+// @memberjunction/inbox-server (98 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
     BizAppsCollaborationSink,
+    CalendarAttachEventToRecordServerOperation,
+    CalendarCancelEventServerOperation,
+    CalendarCreateEventServerOperation,
+    CalendarGetEventDossierServerOperation,
+    CalendarGetFreeBusyServerOperation,
+    CalendarListEventsServerOperation,
+    CalendarListSourcesServerOperation,
+    CalendarRespondToEventServerOperation,
+    CalendarSuggestTimesServerOperation,
+    CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
     CoreInboxSnapshotSink,
     DeterministicT0Resolver,
@@ -2100,6 +2110,7 @@ import {
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
@@ -4064,6 +4075,16 @@ const CLASS_REGISTRATIONS_8: any[] = [
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
     BizAppsCollaborationSink,
+    CalendarAttachEventToRecordServerOperation,
+    CalendarCancelEventServerOperation,
+    CalendarCreateEventServerOperation,
+    CalendarGetEventDossierServerOperation,
+    CalendarGetFreeBusyServerOperation,
+    CalendarListEventsServerOperation,
+    CalendarListSourcesServerOperation,
+    CalendarRespondToEventServerOperation,
+    CalendarSuggestTimesServerOperation,
+    CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
     CoreInboxSnapshotSink,
     DeterministicT0Resolver,
@@ -4078,6 +4099,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
@@ -4128,6 +4150,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
@@ -4139,10 +4165,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
     RollbackInboxTriagePlanAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
     SendInboxMessageAction,
@@ -4266,7 +4288,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1903;
+export const CLASS_REGISTRATIONS_COUNT = 1914;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
