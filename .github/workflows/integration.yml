@@ -1605,10 +1605,13 @@ jobs:
       - name: Run live PostgreSQL RLS view-regeneration, catalog integrity & declared-column tests
         env:
           MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
+        # One file at a time: they share one database, and the metadata refresh locks its schema.
         run: >-
-          pnpm --filter @memberjunction/codegen-lib exec vitest run
+          pnpm --filter @memberjunction/codegen-lib exec vitest run --no-file-parallelism
           src/__tests__/integration/pg-rls-view-regen.integration.test.ts
           src/__tests__/declared-columns-change.integration.test.ts
+          src/__tests__/declared-columns-prune.integration.test.ts
+          src/__tests__/declared-columns-recompile.integration.test.ts
           src/__tests__/declared-columns-replay.integration.test.ts
           src/__tests__/declared-columns-stored-expression.integration.test.ts
 
@@ -2421,9 +2424,12 @@ jobs:
       - name: Run live SQL Server declared-column tests
         env:
           MJ_TEST_MSSQL_URL: Server=localhost,1433;Database=test;User Id=sa;Password=VeryStr0ngP@ssw0rd;Encrypt=true;TrustServerCertificate=true
+        # One file at a time: they share one database, and the metadata refresh locks its schema.
         run: >-
-          pnpm --filter @memberjunction/codegen-lib exec vitest run
+          pnpm --filter @memberjunction/codegen-lib exec vitest run --no-file-parallelism
           src/__tests__/declared-columns-change-sqlserver.integration.test.ts
+          src/__tests__/declared-columns-prune.integration.test.ts
+          src/__tests__/declared-columns-recompile.integration.test.ts
           src/__tests__/declared-columns-replay.integration.test.ts
           src/__tests__/declared-columns-stored-expression.integration.test.ts
 
