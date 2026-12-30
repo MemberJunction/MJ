@@ -18,7 +18,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentEntity,
     MJAIAgentSearchScopeEntity,
@@ -60,6 +60,8 @@ export interface AgentPreExecutionRAGParams {
     secondaryScopes?: Record<string, SecondaryScopeValue>;
     /** Calling user — threaded through to SearchEngine + Metadata. */
     contextUser: UserInfo;
+    /** Optional metadata provider — threaded through to template configuration and rendering. */
+    provider?: IMetadataProvider;
     /**
      * Phase 2C: when true, consume SearchEngine.streamSearch() instead of
      * the synchronous Search() per scope. The final aggregate is identical
@@ -368,10 +370,10 @@ export class AgentPreExecutionRAG {
         if (!row.QueryTemplateID) return params.lastUserMessage;
 
         try {
-            const tmpl = await this.loadTemplate(row.QueryTemplateID, params.contextUser);
+            const tmpl = await this.loadTemplate(row.QueryTemplateID, params.contextUser, params.provider);
             if (!tmpl) return params.lastUserMessage;
 
-            const content = tmpl.template.GetHighestPriorityContent?.() ?? tmpl.content;
+            const content = tmpl.content;
             if (!content) return params.lastUserMessage;
 
             const data = {
@@ -385,7 +387,7 @@ export class AgentPreExecutionRAG {
                 scopeDescription: scope.Description ?? ''
             };
 
-            const rendered = await TemplateEngineServer.Instance.RenderTemplate(tmpl.template, content, data);
+            const rendered = await TemplateEngineServer.Instance.RenderTemplate(tmpl.template, content, data, false, false, params.contextUser || params.provider ? { ContextUser: params.contextUser, Provider: params.provider } : undefined);
             if (rendered?.Success && rendered.Output) {
                 return rendered.Output.trim();
             }
@@ -405,37 +407,21 @@ export class AgentPreExecutionRAG {
      */
     private async loadTemplate(
         templateID: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<{ template: MJTemplateEntityExtended; content: MJTemplateContentEntity | null } | null> {
         try {
-            await TemplateEngineServer.Instance.Config(false, contextUser);
-            const t = TemplateEngineServer.Instance.FindTemplate?.(templateID);
-            if (t) {
-                const content = t.GetHighestPriorityContent?.() ?? null;
-                return { template: t, content };
-            }
+            await TemplateEngineServer.Instance.Config(false, contextUser, provider);
         } catch {
-            // fall through to RunView
+            // ResolveTemplate still handles explicit-provider RunView lookup if Config cannot run
         }
-
-        const rv = new RunView();
-        const tResult = await rv.RunView<MJTemplateEntityExtended>({
-            EntityName: 'Templates',
-            ExtraFilter: `ID='${templateID}'`,
-            ResultType: 'entity_object'
-        }, contextUser);
-        if (!tResult.Success || tResult.Results.length === 0) return null;
-        const template = tResult.Results[0];
-
-        const cResult = await rv.RunView<MJTemplateContentEntity>({
-            EntityName: 'Template Contents',
-            ExtraFilter: `TemplateID='${templateID}'`,
-            OrderBy: 'Priority DESC, __mj_CreatedAt ASC',
-            MaxRows: 1,
-            ResultType: 'entity_object'
-        }, contextUser);
-        const content = cResult.Success && cResult.Results.length > 0 ? cResult.Results[0] : null;
-
+        const template = await TemplateEngineServer.Instance.ResolveTemplate({ ID: templateID }, contextUser, provider);
+        if (!template) return null;
+        // Prefer active content with the lowest Priority number (matching SelectActiveContent / GetHighestPriorityContent)
+        const activeContents = (template.Content ?? [])
+            .filter((c: MJTemplateContentEntity) => c.IsActive !== false)
+            .sort((a: MJTemplateContentEntity, b: MJTemplateContentEntity) => (a.Priority ?? 0) - (b.Priority ?? 0));
+        const content = activeContents[0] ?? template.GetHighestPriorityContent?.() ?? null;
         return { template, content };
     }
 

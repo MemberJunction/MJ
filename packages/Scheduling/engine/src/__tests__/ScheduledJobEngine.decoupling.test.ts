@@ -45,10 +45,16 @@ const mockInvalidateEntityCaches = vi.fn(async (_entityName: string) => {
 });
 const logStatusMock = vi.fn();
 
+vi.mock('@memberjunction/actions', () => ({
+    RunAsActionRoot: <T>(fn: () => T): T => fn(),
+}));
+
 vi.mock('@memberjunction/core', () => {
     // The RunView mock is shared across tests; each test installs results
     // via `mockRunViewQueue.push(...)`. Calls consume from the queue head.
     return {
+        BaseEngine: class BaseEngine<T> { protected static getInstance<U>(): U { return {} as U; } },
+        GetSystemUserLookup: () => ({ IsSystemUser: () => false, GetSystemUser: () => undefined }),
         UserInfo: class UserInfo { ID = 'user-1' },
         // Class mock so it survives vi.clearAllMocks(). GetEntityObject returns
         // a fresh entity-like object each call.
@@ -189,7 +195,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
             }
         },
         RegisterClass: () => (target: unknown) => target,
-        UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase()
+        UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
+        IsValidUUID: (v: string) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
     };
 });
 
@@ -308,6 +315,7 @@ function makeJob(overrides: Partial<Record<string, unknown>> = {}): Record<strin
         Name: 'TestJob',
         Status: 'Active',
         JobTypeID: 'type-1',
+        OwnerUserID: mockUser.ID,
         ConcurrencyMode: 'Skip',
         NextRunAt: new Date(Date.now() - 1000),  // 1s in the past → due
         StartAt: null,
@@ -330,7 +338,7 @@ function makeJob(overrides: Partial<Record<string, unknown>> = {}): Record<strin
     };
 }
 
-const mockUser = { ID: 'user-1' };
+const mockUser = { ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', IsActive: true };
 const mockBase = SchedulingEngineBase.Instance as Record<string, unknown> & {
     ScheduledJobs: Array<Record<string, unknown>>;
     ProviderToUse: {

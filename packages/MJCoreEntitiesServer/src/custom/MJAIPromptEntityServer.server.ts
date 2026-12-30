@@ -1,4 +1,6 @@
-import { BaseEntity, BaseEntityResult, EntitySaveOptions, IMetadataProvider, IRunViewProvider, LogErrorEx, TransactionGroupBase } from "@memberjunction/core";
+import { CanWriteTemplateContent } from './MJTemplateContentEntityServer.server.js';
+import { RecordOwnerOnlyRefusal } from './ownerOnlyWrites.js';
+import { BaseEntity, DatabaseProviderBase, EntityPermissionType, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, LogErrorEx, TransactionGroupBase } from "@memberjunction/core";
 import { RegisterClass, uuidv4 } from "@memberjunction/global";
 import { MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
 import { MJTemplateCategoryEntity, MJTemplateContentEntity, MJTemplateContentTypeEntity, MJTemplateEntity } from "@memberjunction/core-entities";
@@ -26,6 +28,9 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
     }
 
     private static _rootTemplateCategoryID: string | null = null;
+    private static _explicitRootTemplateCategoryOverride: string | null = null;
+    private static _rootTemplateCategoryIDByProvider = new WeakMap<object, string>();
+    private _pendingRootTemplateCategoryID: string | null = null;
     /**
      * The root category ID in the Template Categories entity that will be used for creating new
      * templates linked to this AI Prompt. The way it works is we automatically create new sub-categories
@@ -42,6 +47,27 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
     }
     public static set RootTemplateCategoryID(value: string | null) {
         this._rootTemplateCategoryID = value;
+        this._explicitRootTemplateCategoryOverride = value;
+        if (value === null) {
+            this._rootTemplateCategoryIDByProvider = new WeakMap<object, string>();
+        }
+    }
+
+    private getCachedRootTemplateCategoryID(md: IMetadataProvider | IEntityDataProvider | null | undefined): string | null {
+        if (MJAIPromptEntityServer._explicitRootTemplateCategoryOverride) {
+            return MJAIPromptEntityServer._explicitRootTemplateCategoryOverride;
+        }
+        if (md && typeof md === 'object') {
+            return MJAIPromptEntityServer._rootTemplateCategoryIDByProvider.get(md) ?? null;
+        }
+        return MJAIPromptEntityServer._rootTemplateCategoryID;
+    }
+
+    private cacheRootTemplateCategoryID(md: IMetadataProvider | IEntityDataProvider | null | undefined, id: string): void {
+        if (md && typeof md === 'object') {
+            MJAIPromptEntityServer._rootTemplateCategoryIDByProvider.set(md, id);
+        }
+        MJAIPromptEntityServer._rootTemplateCategoryID = id;
     }
 
     /**
@@ -54,9 +80,17 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
      * @returns {string} The root template category ID.
      * @protected
      */ 
+    private isProviderInTransaction(md: IMetadataProvider | IEntityDataProvider | null | undefined): boolean {
+        if (this.TransactionGroup) return true;
+        if (!md) return false;
+        if ('IsInTransaction' in md && Boolean((md as { IsInTransaction?: boolean }).IsInTransaction)) return true;
+        return 'inTransaction' in md && Boolean((md as { inTransaction?: boolean }).inTransaction);
+    }
+
     protected async getOrCreateRootTemplateCategoryID(): Promise<string> {
-        if (MJAIPromptEntityServer.RootTemplateCategoryID) {
-            return MJAIPromptEntityServer.RootTemplateCategoryID;
+        const cachedID = this.getCachedRootTemplateCategoryID(this.ProviderToUse);
+        if (cachedID) {
+            return cachedID;
         }
 
         // look for an existing root level category with the name "MJ: AI Prompts"
@@ -70,9 +104,13 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
             OrderBy: "__mj_CreatedAt ASC" // first one
         }, this.ContextCurrentUser);
         if (result && result.Success && result.Results.length > 0) {
-            // we found an existing root category, cache it and return it
-            MJAIPromptEntityServer.RootTemplateCategoryID = result.Results[0].ID;
-            return MJAIPromptEntityServer.RootTemplateCategoryID;
+            const foundID = result.Results[0].ID;
+            if (this.isProviderInTransaction(this.ProviderToUse)) {
+                this._pendingRootTemplateCategoryID = foundID;
+            } else {
+                this.cacheRootTemplateCategoryID(this.ProviderToUse, foundID);
+            }
+            return foundID;
         }
         else {
             // we did not find an existing root category, so create one
@@ -88,17 +126,24 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
      * @protected
      */
     protected async createRootTemplateCategory(name: string): Promise<string> {
-        const md = this.ProviderToUse as any as IMetadataProvider;
+        const md = this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase;
         const rootCategory = await md.GetEntityObject<MJTemplateCategoryEntity>("MJ: Template Categories", this.ContextCurrentUser);
         rootCategory.NewRecord();
         rootCategory.Name = name;
         rootCategory.Description = "Root category for AI Prompts (Auto-Created by AI Prompts Entity)";
         rootCategory.UserID = this.ContextCurrentUser.ID;
 
-        // save the category
-        if (rootCategory.Save()) {
-            MJAIPromptEntityServer.RootTemplateCategoryID = rootCategory.ID;
-            return MJAIPromptEntityServer.RootTemplateCategoryID;
+        if (this.TransactionGroup) {
+            rootCategory.ID = uuidv4();
+            rootCategory.TransactionGroup = this.TransactionGroup;
+        }
+        if (await rootCategory.Save()) {
+            if (this.isProviderInTransaction(md)) {
+                this._pendingRootTemplateCategoryID = rootCategory.ID;
+            } else {
+                this.cacheRootTemplateCategoryID(md, rootCategory.ID);
+            }
+            return rootCategory.ID;
         }
         else {
             // this is an error state, we failed to create the root category
@@ -114,50 +159,63 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
      * 2. If the TemplateID is not null, the TemplateText changing will result in the linked Template Contents (via the TemplateID) being updated.
      * @param options 
      */
-    override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        const md = this.ProviderToUse as any as IMetadataProvider;
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const operation = this.IsSaved ? 'update' : 'create';
+        if (!this.ContextCurrentUser?.ID?.trim() || this.ContextCurrentUser.IsActive === false ||
+            !this.CheckPermissions(this.IsSaved ? EntityPermissionType.Update : EntityPermissionType.Create, false)) {
+            return RecordOwnerOnlyRefusal(this, operation, 'Prompt write permission required.');
+        }
 
-        // now do the work of creating or updating the Template and Template Contents
-        let success = true;
-        if (this.TemplateID === null && this.TemplateText?.trim().length > 0) {
-            const template = await this.CreateLinkedTemplateAndTemplateContents(md);
-            if (template) {
-                this.TemplateID = template.ID; // link the Template to this AI Prompt
+        const originalID = this.TemplateID;
+        const linkedWrite = Boolean(this.TemplateText?.trim()) && (originalID === null || Boolean(originalID && this.TemplateTextDirty));
+        if (!linkedWrite) {
+            const saved = await super.Save(options);
+            if (saved) this._originalTemplateText = this.TemplateText;
+            return saved;
+        }
+
+        const provider = this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase;
+        if (!CanWriteTemplateContent(this.ContextCurrentUser, provider)) {
+            return RecordOwnerOnlyRefusal(this, operation, 'Template content write permission required.');
+        }
+
+        const manageTransaction = !this.TransactionGroup && typeof provider.BeginTransaction === 'function';
+        if (manageTransaction) {
+            await provider.BeginTransaction();
+        }
+        let completed = false;
+        try {
+            if (!await this.saveLinkedContent(provider)) {
+                return RecordOwnerOnlyRefusal(this, operation, 'Failed to save linked template content.');
             }
-            else {
-                success = false; // if we failed to create the linked Template, we should not save the AI Prompt
-                // we need to push an error to the Results of the BaseEntity
-                const result = new BaseEntityResult();
-                result.Success = false;
-                result.Message = "Failed to create linked Template for the AI Prompt. Please check the logs for more details.";
-                this.RegisterResultHistoryEntry(result);
+            if (!await super.Save(options)) return false;
+            if (manageTransaction) {
+                await provider.CommitTransaction();
+            }
+            completed = true;
+            if (this._pendingRootTemplateCategoryID && !this.isProviderInTransaction(provider)) {
+                this.cacheRootTemplateCategoryID(provider, this._pendingRootTemplateCategoryID);
+            }
+            this._pendingRootTemplateCategoryID = null;
+            this._originalTemplateText = this.TemplateText;
+            return true;
+        } finally {
+            if (!completed) {
+                if (manageTransaction) {
+                    try { await provider.RollbackTransaction(); } catch { /* ignore */ }
+                }
+                this._pendingRootTemplateCategoryID = null;
+                this.TemplateID = originalID;
             }
         }
-        else if (this.TemplateID && this.TemplateText?.trim().length > 0 && this.TemplateTextDirty) {
-            // we have a linked Template, so update the Template Contents associated with it
-            if (! await this.UpdateLinkedTemplateContents(md)){
-                success = false; // if we failed to update the linked Template Contents, we should not save the AI Prompt
-                // we need to push an error to the Results of the BaseEntity
-                const result = new BaseEntityResult();
-                result.Success = false;
-                result.Message = "Failed to update linked Template Contents for the AI Prompt. Please check the logs for more details.";
-                this.RegisterResultHistoryEntry(result);
-            }
-        }
-        if (success) {
-            // now save the AI Prompt itself
-            if (await super.Save(options) ) {
-                this._originalTemplateText = this.TemplateText; // store the original text for comparison later
-                return true;
-            }
-            else {
-                return false;
-            }
-        }
-        else {
-            // if we failed to create or update the linked Template or Template Contents, we should not save the AI Prompt
-            return false;
-        }
+    }
+
+    private async saveLinkedContent(provider: IMetadataProvider): Promise<boolean> {
+        if (this.TemplateID) return this.UpdateLinkedTemplateContents(provider, this.TransactionGroup);
+        const template = await this.CreateLinkedTemplateAndTemplateContents(provider);
+        if (!template) return false;
+        this.TemplateID = template.ID;
+        return true;
     }
 
     /**
@@ -236,6 +294,7 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
             t.UserID = this.ContextCurrentUser.ID;
             t.CategoryID = await this.getOrCreateRootTemplateCategoryID();
             t.IsActive = true;
+            if (this.TransactionGroup) t.TransactionGroup = this.TransactionGroup;
             if (await t.Save()) {
                 // now create the template contents
                 const tc = await md.GetEntityObject<MJTemplateContentEntity>("MJ: Template Contents", this.ContextCurrentUser);
@@ -246,6 +305,7 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
                 tc.TemplateText = this.TemplateText;
                 tc.Priority = 1; // default priority
                 tc.IsActive = true;
+                if (this.TransactionGroup) tc.TransactionGroup = this.TransactionGroup;
                 if (await tc.Save()) {
                     return t;
                 } 
@@ -277,7 +337,7 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
             return MJAIPromptEntityServer.TemplateContentTypeID;
         }
         // we will use the MJTemplateEntityType for AI Prompts
-        const rv = this.ProviderToUse as any as IRunViewProvider;
+        const rv = this.RunViewProviderToUse;
         const result = await rv.RunView<MJTemplateContentTypeEntity>({
             EntityName: "MJ: Template Content Types",
             ExtraFilter: "Name='Text'",

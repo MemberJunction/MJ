@@ -5,4 +5,6 @@ export * from './generic/entityDocumentConfig';
 export * from './models/entityVectorSync';
 export * from './models/EntityDocumentTemplateData';
 export * from './models/EntityDocumentSuggester';
+export * from './generic/DocumentTemplatePlan';
+export * from './generic/EntityDocumenTemplateParserBase';
 export * from './generic/EntityDocumentTemplateParser';

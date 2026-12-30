@@ -263,6 +263,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             if (!sameConn) {
                 await cm.Initialize(configData.ConnectionConfig);
             }
+            if (cm.Pool) this.BindVerificationPool(cm.Pool);
 
             // Set the platform so RunQuerySQLFilterManager produces PG-appropriate
             // filters (e.g. boolean true/false instead of SQL Server 1/0)
@@ -295,6 +296,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
             this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+            this.BindVerificationPool(existingPool);
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
             return await super.Config(configData);
         } catch (err) {

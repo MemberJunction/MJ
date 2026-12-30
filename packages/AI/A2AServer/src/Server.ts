@@ -1,4 +1,4 @@
-import { EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, UserInfo } from "@memberjunction/core";
+import { EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, UserInfo , IsClientSafeRefusal, MarkClientSafeRefusal, ResolvePublicOperationError } from "@memberjunction/core";
 import { setupSQLServerClient, SQLServerProviderConfigData, UserCache } from "@memberjunction/sqlserver-dataprovider";
 import { GetAPIKeyEngine } from "@memberjunction/api-keys";
 import express, { Request, Response, NextFunction } from 'express';
@@ -147,7 +147,7 @@ async function authorizeOperation(
         return { allowed: true };
     } catch (error) {
         LogError('A2A Server: Authorization error', undefined, error);
-        return { allowed: false, error: error instanceof Error ? error.message : 'Authorization failed' };
+        return { allowed: false, error: 'Authorization failed' };
     }
 }
 
@@ -754,11 +754,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                     if (scopePath) {
                         const authResult = await authorizeOperation(authContext, scopePath, resource);
                         if (!authResult.allowed) {
-                            operationResult = {
-                                success: false,
-                                errorMessage: `Authorization denied: ${authResult.error}`
-                            };
-                            throw new Error(operationResult.errorMessage);
+                            throw MarkClientSafeRefusal(new Error('Access denied.'));
                         }
                     }
                 }
@@ -781,11 +777,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                     if (scopePath) {
                         const authResult = await authorizeOperation(authContext, scopePath, entityName);
                         if (!authResult.allowed) {
-                            operationResult = {
-                                success: false,
-                                errorMessage: `Authorization denied: ${authResult.error}`
-                            };
-                            throw new Error(operationResult.errorMessage);
+                            throw MarkClientSafeRefusal(new Error('Access denied.'));
                         }
                     }
                 }
@@ -796,10 +788,13 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                 }
                 operationResult = await entityOps.processOperation(operation, entityName, parameters);
             }
+            if (!operationResult.success && !IsClientSafeRefusal(operationResult)) {
+                operationResult = { success: false, errorMessage: ResolvePublicOperationError({ Operation: 'Other' }).Message };
+            }
         } catch (error) {
             operationResult = {
                 success: false,
-                errorMessage: error instanceof Error ? error.message : String(error)
+                errorMessage: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
             };
         }
         
@@ -833,7 +828,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                         success: operationResult.success,
                         operation,
                         entity: entityName,
-                        result: operationResult.result,
+                        result: operationResult.success ? operationResult.result : undefined,
                         error: operationResult.success ? undefined : operationResult.errorMessage,
                         timestamp: new Date().toISOString()
                     }
@@ -852,6 +847,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
         console.error("Error processing task:", error);
 
         // Create error response
+        const message = ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message;
         const errorMessage: Message = {
             id: generateId(),
             taskId: task.id,
@@ -860,7 +856,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                 {
                     id: generateId(),
                     type: 'text',
-                    content: `An error occurred while processing your request: ${error instanceof Error ? error.message : String(error)}`
+                    content: `An error occurred while processing your request: ${message}`
                 }
             ],
             created: new Date()
@@ -877,7 +873,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                     type: 'data',
                     content: {
                         success: false,
-                        error: error instanceof Error ? error.message : String(error),
+                        error: message,
                         timestamp: new Date().toISOString()
                     }
                 }

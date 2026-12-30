@@ -149,9 +149,14 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
    * @param processedMessage 
    * @param run 
    */
-   public async StartLog(processedMessage: ProcessedMessage, run?: MJCommunicationRunEntity): Promise<MJCommunicationLogEntity> {
-      const md = this.ProviderToUse;
-      const log = await md.GetEntityObject<MJCommunicationLogEntity>('MJ: Communication Logs', this.ContextUser);
+   public async StartLog(
+      processedMessage: ProcessedMessage,
+      run?: MJCommunicationRunEntity,
+      contextUser?: UserInfo,
+      provider?: IMetadataProvider
+   ): Promise<MJCommunicationLogEntity> {
+      const md = provider ?? this.ProviderToUse;
+      const log = await md.GetEntityObject<MJCommunicationLogEntity>('MJ: Communication Logs', contextUser ?? this.ContextUser);
       log.CommunicationRunID = run?.ID;
       log.Status = 'Pending';
       log.CommunicationProviderID = processedMessage.MessageType.CommunicationProviderID;

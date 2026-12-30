@@ -85,3 +85,6 @@ export {
   RerankObservabilityOptions,
   LLMReranker,
 } from '@memberjunction/ai-reranker';
+
+export * from './PromptUsagePolicy';
+export * from './ActiveAgentContext';

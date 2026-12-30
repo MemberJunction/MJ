@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass, SafeExpressionEvaluator } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { ActionEngineServer } from "@memberjunction/actions";
+import { ChildActionRequest, RunChildAction } from './ChildActionRequest';
 import { JSONParamHelper } from "../utilities/json-param-helper";
 
 /**
@@ -139,12 +139,12 @@ export class ConditionalAction extends BaseAction {
             }
 
             // Prepare action parameters
-            const actionConfig = this.prepareActionConfig(actionToRun, context, passthroughContext);
+            const actionConfig = await ChildActionRequest(params, actionToRun,
+                () => this.prepareActionConfig(actionToRun, context, passthroughContext));
 
             // Execute the action
             try {
-                const engine = ActionEngineServer.Instance;
-                const actionResult = await engine.RunAction(actionConfig);
+                const actionResult = await RunChildAction(actionConfig);
 
                 // Add output parameters from child action
                 params.Params.push({
@@ -160,7 +160,7 @@ export class ConditionalAction extends BaseAction {
                         Message: JSON.stringify({
                             message: `${conditionResult ? 'True' : 'False'} action executed successfully`,
                             conditionResult: conditionResult,
-                            actionName: actionConfig.ActionName,
+                            actionName: actionConfig.Action.Name,
                             actionResult: actionResult
                         }, null, 2)
                     };
@@ -171,7 +171,7 @@ export class ConditionalAction extends BaseAction {
                         Message: JSON.stringify({
                             message: `${conditionResult ? 'True' : 'False'} action failed`,
                             conditionResult: conditionResult,
-                            actionName: actionConfig.ActionName,
+                            actionName: actionConfig.Action.Name,
                             actionError: actionResult.Message
                         }, null, 2)
                     };
@@ -197,7 +197,11 @@ export class ConditionalAction extends BaseAction {
     /**
      * Prepare action configuration
      */
-    private prepareActionConfig(actionConfig: any, context: any, passthroughContext: boolean): any {
+    private prepareActionConfig(
+        actionConfig: { ActionName?: string; Params?: Record<string, unknown> | Array<{ Name: string; Value: unknown; Type?: string }> } | null | undefined,
+        context: Record<string, unknown>,
+        passthroughContext: boolean
+    ): { ActionName: string; Params?: Record<string, unknown> | Array<{ Name: string; Value: unknown; Type?: string }> } {
         // Validate action config
         if (!actionConfig || typeof actionConfig !== 'object') {
             throw new Error('Invalid action configuration');
@@ -231,7 +235,7 @@ export class ConditionalAction extends BaseAction {
             preparedConfig.Params = { ...preparedConfig.Params, ...context };
         }
 
-        return preparedConfig;
+        return { ...preparedConfig, ActionName: actionConfig.ActionName };
     }
 
     /**

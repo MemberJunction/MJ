@@ -19,8 +19,9 @@
  */
 
 import { IMetadataProvider, IStartupSink, LogStatusEx, Metadata, RegisterForStartup, UserInfo } from '@memberjunction/core';
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, NormalizeUUID } from '@memberjunction/global';
 import { EncryptionEngine } from './EncryptionEngine';
+import { EncryptionKeyUnavailableError, ReportEncryptionKeyUnavailable, ResetEncryptionKeyUnavailableDiagnostic } from './EncryptionKeyUnavailableError';
 
 /**
  * Validates encryption key configuration at server startup.
@@ -64,12 +65,18 @@ export class EncryptionStartupValidator extends BaseSingleton<EncryptionStartupV
         const activeKeys = engine.ActiveEncryptionKeys;
         if (activeKeys.length > 0) {
             const results = await engine.ValidateAllKeys(contextUser);
+            const fieldKeyIds = this.findFieldEncryptionKeyIds(provider);
             const failures = results.filter(r => !r.IsAccessible);
-
-            if (failures.length > 0) {
-                this.logKeyValidationFailures(failures, results.length);
+            for (const result of results) {
+                const diagnostic = new EncryptionKeyUnavailableError(
+                    result.KeyId, result.KeyName, result.SourceType, result.LookupValue, result.KeyVersion, 'Startup'
+                );
+                if (result.IsAccessible) ResetEncryptionKeyUnavailableDiagnostic(diagnostic);
+                else ReportEncryptionKeyUnavailable(diagnostic);
+            }
+            if (failures.some(r => fieldKeyIds.has(NormalizeUUID(r.KeyId)))) {
                 hasErrors = true;
-            } else {
+            } else if (failures.length === 0) {
                 LogStatusEx({ message: `  ✓ All ${results.length} encryption key(s) validated successfully`, verboseOnly: true });
             }
         }
@@ -81,6 +88,18 @@ export class EncryptionStartupValidator extends BaseSingleton<EncryptionStartupV
                 'The server will continue to start, but encrypted field operations may fail.'
             );
         }
+    }
+
+    /** IDs of the keys entity fields encrypt with. */
+    private findFieldEncryptionKeyIds(provider?: IMetadataProvider): Set<string> {
+        const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
+        const ids = new Set<string>();
+        for (const entity of md.Entities) {
+            for (const field of entity.Fields) {
+                if (field.Encrypt && field.EncryptionKeyID) ids.add(NormalizeUUID(field.EncryptionKeyID));
+            }
+        }
+        return ids;
     }
 
     /**
@@ -132,64 +151,4 @@ export class EncryptionStartupValidator extends BaseSingleton<EncryptionStartupV
         console.error(lines.join('\n'));
     }
 
-    /**
-     * Logs a prominent error about encryption keys that cannot access their key material.
-     */
-    private logKeyValidationFailures(
-        failures: Array<{ KeyName: string; KeyId: string; SourceType: string; LookupValue: string; Error?: string }>,
-        totalKeys: number
-    ): void {
-        const border = '═'.repeat(70);
-        const lines = [
-            '',
-            `╔${border}╗`,
-            `║  ENCRYPTION KEY VALIDATION FAILED`.padEnd(71) + `║`,
-            `║`.padEnd(71) + `║`,
-            `║  ${failures.length} of ${totalKeys} active encryption key(s) cannot access key material.`.padEnd(71) + `║`,
-            `║  Encrypted fields using these keys will FAIL on save/load.`.padEnd(71) + `║`,
-            `║`.padEnd(71) + `║`,
-        ];
-
-        for (const f of failures) {
-            lines.push(`║  Key: "${f.KeyName}"`.padEnd(71) + `║`);
-            lines.push(`║    Source: ${f.SourceType}`.padEnd(71) + `║`);
-            lines.push(`║    Lookup: ${f.LookupValue}`.padEnd(71) + `║`);
-            if (f.Error) {
-                // Wrap long error messages
-                const errorPrefix = '    Error: ';
-                const maxLineLen = 68 - errorPrefix.length;
-                const errorLines = this.wrapText(f.Error, maxLineLen);
-                for (let i = 0; i < errorLines.length; i++) {
-                    const prefix = i === 0 ? errorPrefix : ' '.repeat(errorPrefix.length);
-                    lines.push(`║  ${prefix}${errorLines[i]}`.padEnd(71) + `║`);
-                }
-            }
-            lines.push(`║`.padEnd(71) + `║`);
-        }
-
-        lines.push(`╚${border}╝`);
-        lines.push('');
-
-        console.error(lines.join('\n'));
-    }
-
-    /**
-     * Wraps text to the specified max line length, breaking at word boundaries.
-     */
-    private wrapText(text: string, maxLen: number): string[] {
-        const words = text.split(/\s+/);
-        const lines: string[] = [];
-        let current = '';
-
-        for (const word of words) {
-            if (current.length + word.length + 1 > maxLen && current.length > 0) {
-                lines.push(current);
-                current = word;
-            } else {
-                current = current ? `${current} ${word}` : word;
-            }
-        }
-        if (current) lines.push(current);
-        return lines.length > 0 ? lines : [''];
-    }
 }

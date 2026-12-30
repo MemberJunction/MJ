@@ -1,7 +1,7 @@
 import { Resolver, Mutation, Arg, Ctx } from "type-graphql";
 import { Field, InputType, ObjectType } from "type-graphql";
-import { IMetadataProvider, LogError, Metadata } from "@memberjunction/core";
-import { MJAPIKeyScopeEntity } from "@memberjunction/core-entities";
+import { IMetadataProvider, LogError, UserInfo } from "@memberjunction/core";
+import { MJAPIKeyEntity, MJAPIKeyScopeEntity } from "@memberjunction/core-entities";
 import { GetAPIKeyEngine } from "@memberjunction/api-keys";
 import { AppContext } from "../types.js";
 import { ResolverBase } from "../generic/ResolverBase.js";
@@ -35,6 +35,10 @@ export class CreateAPIKeyInput {
      */
     @Field(() => [String], { nullable: true })
     ScopeIDs?: string[];
+
+    /** Exact entity name applied to each requested scope. */
+    @Field(() => String, { nullable: true })
+    ResourcePattern?: string;
 }
 
 /**
@@ -116,12 +120,25 @@ export class APIKeyResolver extends ResolverBase {
 
         try {
             // Get the authenticated user
-            const user = ctx.userPayload.userRecord;
+            const user: UserInfo = ctx.userPayload.userRecord;
             if (!user) {
                 return {
                     Success: false,
                     Error: "User is not authenticated"
                 };
+            }
+
+            const pattern = input.ResourcePattern?.trim();
+            const owner = user.Type?.trim().toLowerCase() === 'owner';
+            if (!owner && (!input.ScopeIDs?.length || !pattern || /[*?,]/.test(pattern))) {
+                return { Success: false, Error: 'A scope and an exact resource name are required.' };
+            }
+            const provider = GetReadWriteProvider(ctx.providers);
+            if (input.ScopeIDs?.length && !provider) {
+                return { Success: false, Error: 'A writable provider is required to assign scopes.' };
+            }
+            if (!owner && provider?.EntityByName(pattern)?.Name !== pattern) {
+                return { Success: false, Error: 'An exact resource name is required.' };
             }
 
             // Use APIKeyEngine to create the API key with proper server-side crypto
@@ -133,7 +150,7 @@ export class APIKeyResolver extends ResolverBase {
                     Description: input.Description,
                     ExpiresAt: input.ExpiresAt
                 },
-                user
+                user, provider
             );
 
             if (!result.Success) {
@@ -143,10 +160,20 @@ export class APIKeyResolver extends ResolverBase {
                 };
             }
 
-            // Save scope associations if provided
-            if (input.ScopeIDs && input.ScopeIDs.length > 0 && result.APIKeyId) {
-                const writeProvider = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider;
-                await this.saveScopeAssociations(result.APIKeyId, input.ScopeIDs, user, writeProvider);
+            if (input.ScopeIDs?.length) {
+                if (!result.APIKeyId) return { Success: false, Error: 'Missing ID for newly created API key.' };
+                try {
+                    await this.saveScopeAssociations(result.APIKeyId, input.ScopeIDs, user, provider, pattern);
+                } catch {
+                    const revoked = await apiKeyEngine.RevokeAPIKey(result.APIKeyId, user, provider).catch(() => false)
+                        || await this.deleteUnscopedKey(result.APIKeyId, user, provider).catch(() => false);
+                    if (!revoked) LogError(`Failed to revoke API key ${result.APIKeyId} after scope assignment failed.`);
+                    return {
+                        Success: false,
+                        Error: revoked ? 'Scope assignment failed. The key was disabled.'
+                            : 'Scope assignment and key revocation failed. Contact an administrator.',
+                    };
+                }
             }
 
             return {
@@ -183,7 +210,7 @@ export class APIKeyResolver extends ResolverBase {
         await this.CheckAPIKeyScopeAuthorization('apikey:revoke', apiKeyId, ctx.userPayload);
 
         try {
-            const user = ctx.userPayload.userRecord;
+            const user: UserInfo = ctx.userPayload.userRecord;
             if (!user) {
                 return {
                     Success: false,
@@ -218,27 +245,24 @@ export class APIKeyResolver extends ResolverBase {
      * @param scopeIds Array of scope IDs to associate
      * @param user The context user
      */
+    private async deleteUnscopedKey(id: string, user: UserInfo, provider: IMetadataProvider): Promise<boolean> {
+        const key = await provider.GetEntityObject<MJAPIKeyEntity>('MJ: API Keys', user);
+        return await key.Load(id) && await key.Delete();
+    }
+
     private async saveScopeAssociations(
         apiKeyId: string,
         scopeIds: string[],
-        user: any,
-        provider?: IMetadataProvider
+        user: UserInfo,
+        provider: IMetadataProvider,
+        pattern?: string
     ): Promise<void> {
-        const md = provider ?? new Metadata();
-
         for (const scopeId of scopeIds) {
-            try {
-                const keyScope = await md.GetEntityObject<MJAPIKeyScopeEntity>(
-                    'MJ: API Key Scopes',
-                    user
-                );
-                keyScope.APIKeyID = apiKeyId;
-                keyScope.ScopeID = scopeId;
-                await keyScope.Save();
-            } catch (error) {
-                LogError(`Error saving scope association for API key ${apiKeyId}, scope ${scopeId}: ${error}`);
-                // Continue with other scopes even if one fails
-            }
+            const keyScope = await provider.GetEntityObject<MJAPIKeyScopeEntity>('MJ: API Key Scopes', user);
+            keyScope.APIKeyID = apiKeyId;
+            keyScope.ScopeID = scopeId;
+            if (pattern) keyScope.ResourcePattern = pattern;
+            if (!await keyScope.Save()) throw new Error('Scope assignment failed.');
         }
     }
 }

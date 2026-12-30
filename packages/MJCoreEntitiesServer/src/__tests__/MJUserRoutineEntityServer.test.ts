@@ -65,6 +65,8 @@ interface FieldState {
 
 // Settable base standing in for the generated `MJUserRoutineEntity`, with configurable
 // per-field Dirty/OldValue state so the subclass's GetFieldByName-driven logic is testable.
+vi.mock('@memberjunction/actions-base', () => ({ CheckActionRunAuthorization: vi.fn().mockResolvedValue(null) }));
+vi.mock('@memberjunction/sqlserver-dataprovider', () => ({ UserCache: { Instance: { GetSystemUser: () => undefined, Users: [] } } }));
 vi.mock('@memberjunction/core-entities', () => {
     class MockMJUserRoutineEntity {
         public UserID: string | null = null;
@@ -103,7 +105,8 @@ vi.mock('@memberjunction/core-entities', () => {
             return true;
         }
     }
-    return { MJUserRoutineEntity: MockMJUserRoutineEntity };
+    return { MJActionEntity: class {},
+        MJUserRoutineEntity: MockMJUserRoutineEntity };
 });
 
 import { RunView } from '@memberjunction/core';

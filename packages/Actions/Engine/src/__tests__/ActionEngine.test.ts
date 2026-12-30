@@ -170,6 +170,7 @@ vi.mock('@memberjunction/actions-base', () => {
     }
 
     return {
+        CheckActionRunAuthorization: async () => null,
         ActionEngineBase: MockActionEngineBase,
         SecretMaskedParamsToJSON: (params: unknown) => `masked:${JSON.stringify(params)}`,
         MJActionEntityExtended: class {
@@ -227,8 +228,10 @@ describe('ActionEngineServer', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        Object.defineProperty(Metadata, 'Provider', { configurable: true, get: () => new Metadata() });
         // Create a fresh instance by calling the constructor directly
         engine = new ActionEngineServer();
+        Object.defineProperty(engine, 'resolveExecutionAction', { configurable: true, value: async (action: object) => action });
         // Set up internal state
         (engine as Record<string, unknown>)['ContextUser'] = { ID: 'test-user-id', Name: 'Test User' };
     });
@@ -238,7 +241,7 @@ describe('ActionEngineServer', () => {
             const validateSpy = vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [{ Name: 'input1', Value: 'val', Type: 'Input' }],
@@ -249,7 +252,7 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(false);
             expect(result.Message).toContain('Input validation failed');
-            expect(validateSpy).toHaveBeenCalledWith(params);
+            expect(validateSpy).toHaveBeenCalledWith(expect.objectContaining(params));
         });
 
         it('should log when SkipActionLog is false and validation fails', async () => {
@@ -257,7 +260,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never).mockResolvedValue({} as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -275,7 +278,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -298,7 +301,7 @@ describe('ActionEngineServer', () => {
             } as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -307,7 +310,7 @@ describe('ActionEngineServer', () => {
 
             const result = await engine.RunAction(params as unknown as Record<string, Function>);
 
-            expect(internalSpy).toHaveBeenCalledWith(params);
+            expect(internalSpy).toHaveBeenCalledWith(expect.objectContaining(params));
             expect(result.Success).toBe(true);
         });
     });
@@ -1085,6 +1088,7 @@ describe('ActionEngineServer', () => {
                 Action: {
                     ID: 'action-1',
                     Name: overrides.Name ?? 'Slow Test Action',
+                    Status: 'Active',
                     DriverClass: 'TestDriver',
                     MaxExecutionTimeMS: overrides.MaxExecutionTimeMS ?? null
                 },

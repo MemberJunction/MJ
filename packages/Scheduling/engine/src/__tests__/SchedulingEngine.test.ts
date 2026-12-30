@@ -6,8 +6,14 @@ vi.mock('os', () => ({
     hostname: () => 'test-host'
 }));
 
+vi.mock('@memberjunction/actions', () => ({
+    RunAsActionRoot: <T>(fn: () => T): T => fn(),
+}));
+
 vi.mock('@memberjunction/core', () => ({
-    UserInfo: class UserInfo { ID = 'user-1' },
+    BaseEngine: class BaseEngine<T> { protected static getInstance<U>(): U { return {} as U; } },
+        GetSystemUserLookup: () => ({ IsSystemUser: () => false, GetSystemUser: () => undefined }),
+        UserInfo: class UserInfo { ID = 'user-1' },
     Metadata: vi.fn().mockImplementation(() => ({
         GetEntityObject: vi.fn().mockResolvedValue({
             ScheduledJobID: '',
@@ -108,7 +114,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
                 }
             }
         },
-        UUIDsEqual: (a: string, b: string) => a === b
+        UUIDsEqual: (a: string, b: string) => a === b,
+        IsValidUUID: (v: string) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
     };
 });
 

@@ -1,4 +1,4 @@
-import { DatabasePlatform, UserInfo, QueryDependencySpec, LogStatus } from '@memberjunction/core';
+import { DatabasePlatform, UserInfo, QueryDependencySpec, LogStatus , MarkClientSafeRefusal } from '@memberjunction/core';
 import { MJQueryParameterEntity } from '@memberjunction/core-entities';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import { SQLParser, IsReadOnlyQuery, FindForbiddenFunctionCalls } from '@memberjunction/sql-parser';
@@ -257,28 +257,28 @@ export class RenderPipeline {
         if (requireReadStatement) {
             const check = IsReadOnlyQuery(sql, dialect);
             if (!check.IsReadOnly) {
-                throw new Error(`RenderPipeline: only a single read query may be run here, and this SQL is not one: ${check.Reason}.`);
+                throw MarkClientSafeRefusal(new Error(`RenderPipeline: only a single read query may be run here, and this SQL is not one: ${check.Reason}.`));
             }
             const forbidden = FindForbiddenFunctionCalls(sql, dialect);
             if (forbidden.length > 0) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `RenderPipeline: SQL supplied here may not call ${forbidden.join(', ')}. These functions run SQL ` +
                     'given as a string, or read files or other databases, so what they read cannot be checked.',
-                );
+                ));
             }
         }
         const parsed = new SQLParser(sql, dialect);
         if (parsed.HasWriteStatement) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 'RenderPipeline: rendered SQL contains a write statement ' +
                 '(mutation / DDL) — only a read query may be rendered for execution.',
-            );
+            ));
         }
         if (SQLParser.HasStackedStatements(sql, dialect)) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 'RenderPipeline: rendered SQL contains multiple statements ' +
                 '(a stacked-statement injection) — only a single read query may be rendered.',
-            );
+            ));
         }
     }
 
@@ -361,6 +361,9 @@ export class RenderPipeline {
         );
 
         if (!result.success) {
+            if (result.error?.startsWith('Parameter validation failed: ')) {
+                throw MarkClientSafeRefusal(new Error(result.error));
+            }
             throw new Error(result.error);
         }
 

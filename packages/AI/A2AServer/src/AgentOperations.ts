@@ -1,4 +1,4 @@
-import { IMetadataProvider, UserInfo } from "@memberjunction/core";
+import { ResolvePublicOperationError, MarkClientSafeRefusal, IMetadataProvider, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { AIEngine } from "@memberjunction/aiengine";
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended } from "@memberjunction/ai-core-plus";
@@ -9,6 +9,11 @@ export interface OperationResult {
     success: boolean;
     result?: any;
     errorMessage?: string;
+}
+
+function agentFailure<T>(error: T): OperationResult {
+    const failure = ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined });
+    return MarkClientSafeRefusal({ success: false, errorMessage: failure.Message });
 }
 
 export interface OperationParameters {
@@ -77,10 +82,7 @@ export class AgentOperations {
                 }))
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 
@@ -100,15 +102,15 @@ export class AgentOperations {
             if (parameters.agentId) {
                 agent = aiEngine.Agents.find(a => UUIDsEqual(a.ID, parameters.agentId)) || null;
                 if (!agent) {
-                    throw new Error(`Agent not found with ID: ${parameters.agentId}`);
+                    return { success: false, errorMessage: `Agent not found with ID: ${parameters.agentId}` };
                 }
             } else if (parameters.agentName) {
                 agent = aiEngine.Agents.find(a => a.Name?.toLowerCase() === parameters.agentName.toLowerCase()) || null;
                 if (!agent) {
-                    throw new Error(`Agent not found with name: ${parameters.agentName}`);
+                    return { success: false, errorMessage: `Agent not found with name: ${parameters.agentName}` };
                 }
             } else {
-                throw new Error('Either agentId or agentName must be provided');
+                return { success: false, errorMessage: 'Either agentId or agentName must be provided' };
             }
             
             // Convert conversation history
@@ -123,24 +125,24 @@ export class AgentOperations {
                 data: parameters.data || {}
             });
             
-            return { 
-                success: result.success, 
+            if (!result.success) {
+                return { success: false, errorMessage: ResolvePublicOperationError({ Operation: 'Other' }).Message };
+            }
+            return {
+                success: true,
                 result: {
                     runId: result.agentRun?.ID,
                     agentName: agent.Name,
-                    status: result.agentRun?.Status || (result.success ? 'Completed' : 'Failed'),
+                    status: result.agentRun?.Status || 'Completed',
                     startTime: result.agentRun?.StartedAt,
                     endTime: result.agentRun?.CompletedAt,
-                    errorMessage: result.agentRun?.ErrorMessage,
+                    errorMessage: result.agentRun?.ErrorMessage ? ResolvePublicOperationError({ Operation: 'Other' }).Message : result.agentRun?.ErrorMessage,
                     finalStep: result.agentRun?.FinalStep,
                     result: result.payload
                 }
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 
@@ -179,15 +181,12 @@ export class AgentOperations {
                     status: agentRun.Status,
                     startTime: agentRun.StartedAt,
                     endTime: agentRun.CompletedAt,
-                    errorMessage: agentRun.ErrorMessage,
+                    errorMessage: agentRun.ErrorMessage ? ResolvePublicOperationError({ Operation: 'Other' }).Message : agentRun.ErrorMessage,
                     totalTokens: agentRun.TotalTokensUsed
                 }
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 
@@ -236,10 +235,7 @@ export class AgentOperations {
                 errorMessage: saved ? undefined : 'Failed to update run status'
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 

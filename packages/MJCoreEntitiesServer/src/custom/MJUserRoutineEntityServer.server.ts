@@ -1,3 +1,7 @@
+import { CheckActionRunAuthorization } from '@memberjunction/actions-base';
+import { UserCache } from '@memberjunction/sqlserver-dataprovider';
+import { DatabaseProviderBase } from '@memberjunction/core';
+import { MJActionEntity } from '@memberjunction/core-entities';
 import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJUserRoutineEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity } from '@memberjunction/core-entities';
@@ -37,7 +41,44 @@ export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
             this.UserID = this.ContextCurrentUser.ID;
         }
         this.applyNextRunAtIfNeeded();
+        if ((options?.ReplayOnly || options?.SkipAsyncValidation) && !(await this.ValidateAsync()).Success) {
+            return false;
+        }
         return super.Save(options);
+    }
+
+    public override get DefaultSkipAsyncValidation(): boolean {
+        return false;
+    }
+
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        if (this.TargetType !== 'Action' || !result.Success) return result;
+        if (this.IsSaved && !['TargetType', 'TargetID', 'UserID'].some(name => this.GetFieldByName(name)?.Dirty)) return result;
+        if (!await this.ownerCanRunAction()) {
+            result.Errors.push(new ValidationErrorInfo('TargetID', 'The routine owner cannot run this action.',
+                this.TargetID, ValidationErrorType.Failure));
+            result.Success = false;
+        }
+        return result;
+    }
+
+    private async ownerCanRunAction(): Promise<boolean> {
+        const caller = this.ContextCurrentUser;
+        const id = this.UserID || (!this.IsSaved && caller?.ID);
+        const provider = this.ProviderToUse;
+        if (!id || !caller || !this.TargetID || !(provider instanceof DatabaseProviderBase)) return false;
+        try {
+            const owner = UUIDsEqual(caller.ID, id) ? caller : UserCache.Instance.Users.find(u => UUIDsEqual(u.ID, id));
+            if (!owner || !UUIDsEqual(owner.ID, id) || owner.IsActive === false) return false;
+            const reader = UserCache.Instance.GetSystemUser();
+            if (!reader) return false;
+            const action = await provider.GetEntityObject<MJActionEntity>('MJ: Actions', reader);
+            return await action.Load(this.TargetID) && action.Status === 'Active' &&
+                !await CheckActionRunAuthorization([action.ID], owner, provider, reader);
+        } catch {
+            return false;
+        }
     }
 
     public override Validate(): ValidationResult {

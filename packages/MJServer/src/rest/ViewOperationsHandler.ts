@@ -1,10 +1,10 @@
-import { 
-    BaseEntity, EntityInfo, LogError, Metadata, ProjectEntityValueRowsForUser, RunView, RunViewParams, 
-    RunViewResult, UserInfo, type IRunViewProvider 
+import {
+    IsClientSafeRefusal, MarkClientSafeRefusal, BaseEntity, EntityInfo, LogError, Metadata, ProjectEntityValueRowsForUser, RunView, RunViewParams,
+    RunViewResult, UserInfo, type IRunViewProvider
 } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
-import { ClientSafeViewFailure, ClientSafeViewResult } from '../generic/viewQueryFailure.js';
+import { AssertReadBatchSize, ViewErrorMessage, ClientSafeViewFailure, ClientSafeViewResult } from '../generic/viewQueryFailure.js';
 
 /**
  * View Operations Implementation for REST endpoints
@@ -66,10 +66,10 @@ export class ViewOperationsHandler {
             // Check read permission
             const permissions = entity.GetUserPermisions(user);
             if (!permissions.CanRead) {
-                return { 
-                    success: false, 
-                    error: `User ${user.Name} does not have permission to read ${params.EntityName} records` 
-                };
+                return MarkClientSafeRefusal({
+                    success: false,
+                    error: `User ${user.Name} does not have permission to read ${params.EntityName} records`
+                });
             }
             
             // Sanitize and validate parameters against the provider that runs the view
@@ -83,7 +83,7 @@ export class ViewOperationsHandler {
             return { success: true, result: this.projectResult(result, entity, user, md) };
         } catch (error) {
             LogError(error);
-            return { success: false, error: (error as Error)?.message || 'Unknown error' };
+            return MarkClientSafeRefusal({ success: false, error: ViewErrorMessage(error) });
         }
     }
     
@@ -92,6 +92,7 @@ export class ViewOperationsHandler {
      */
     static async runViews(paramsArray: RunViewParams[], user: UserInfo): Promise<{ success: boolean, results?: RunViewResult[], error?: string }> {
         try {
+            AssertReadBatchSize(paramsArray.length);
             // Validate and sanitize each set of parameters against the provider that runs the views
             const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
             const runView = new RunView();
@@ -109,10 +110,10 @@ export class ViewOperationsHandler {
                 // Check read permission
                 const permissions = entity.GetUserPermisions(user);
                 if (!permissions.CanRead) {
-                    return { 
-                        success: false, 
-                        error: `User ${user.Name} does not have permission to read ${params.EntityName} records` 
-                    };
+                    return MarkClientSafeRefusal({
+                        success: false,
+                        error: `User ${user.Name} does not have permission to read ${params.EntityName} records`
+                });
                 }
                 
                 // Sanitize parameters
@@ -131,7 +132,7 @@ export class ViewOperationsHandler {
             return { success: true, results: projected?.some((r, i) => r !== results[i]) ? projected : results };
         } catch (error) {
             LogError(error);
-            return { success: false, error: (error as Error)?.message || 'Unknown error' };
+            return MarkClientSafeRefusal({ success: false, error: ViewErrorMessage(error) });
         }
     }
     
@@ -144,12 +145,12 @@ export class ViewOperationsHandler {
             const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
             const entity = md.Entities.find(e => e.Name === params.EntityName);
             if (!entity) {
-                throw new Error(`Entity '${params.EntityName}' not found`);
+                throw MarkClientSafeRefusal(new Error(`Entity '${params.EntityName}' not found`));
             }
             
             const permissions = entity.GetUserPermisions(user);
             if (!permissions.CanRead) {
-                throw new Error(`User ${user.Name} does not have permission to read ${params.EntityName} records`);
+                throw MarkClientSafeRefusal(new Error(`User ${user.Name} does not have permission to read ${params.EntityName} records`));
             }
             
             // Sanitize and validate parameters against the provider that runs the view
@@ -162,7 +163,7 @@ export class ViewOperationsHandler {
             return this.projectResult(result, entity, user, md);
         } catch (error) {
             LogError(error);
-            throw error;
+            throw MarkClientSafeRefusal(new Error(ViewErrorMessage(error)));
         }
     }
     
@@ -184,10 +185,10 @@ export class ViewOperationsHandler {
             // Check read permission
             const permissions = entity.GetUserPermisions(user);
             if (!permissions.CanRead) {
-                return { 
-                    success: false, 
-                    error: `User ${user.Name} does not have permission to read ${entityName} records` 
-                };
+                return MarkClientSafeRefusal({
+                    success: false,
+                    error: `User ${user.Name} does not have permission to read ${entityName} records`
+                });
             }
             
             // Run a view to get the available views
@@ -203,10 +204,8 @@ export class ViewOperationsHandler {
             );
             
             if (!result.Success) {
-                return { 
-                    success: false, 
-                    error: result.ErrorMessage || 'Failed to retrieve views' 
-                };
+                const failure = { success: false, error: result.ErrorMessage || 'Failed to retrieve views' };
+                return IsClientSafeRefusal(result) ? MarkClientSafeRefusal(failure) : failure;
             }
             
             // Format the view data
@@ -221,7 +220,7 @@ export class ViewOperationsHandler {
             return { success: true, views };
         } catch (error) {
             LogError(error);
-            return { success: false, error: (error as Error)?.message || 'Unknown error' };
+            return MarkClientSafeRefusal({ success: false, error: ViewErrorMessage(error) });
         }
     }
     
@@ -253,7 +252,7 @@ export class ViewOperationsHandler {
         // A loaded view entity cannot arrive over JSON; the provider would trust a plain object's
         // fields (its ID is spliced into view SQL). REST callers name a saved view by ViewID or ViewName.
         if (params.ViewEntity != null && !(params.ViewEntity instanceof BaseEntity)) {
-            throw new Error('ViewEntity is not accepted over REST; use ViewID or ViewName');
+            throw MarkClientSafeRefusal(new Error('ViewEntity is not accepted over REST. Use ViewID or ViewName.'));
         }
         
         // Convert string arrays if they came in as comma-separated strings
@@ -282,12 +281,19 @@ export class ViewOperationsHandler {
             params.ResultType = 'simple';
         }
 
-        ClientClauseScreen.ScreenViewClauses(
-            { ExtraFilter: params.ExtraFilter, OrderBy: params.OrderBy, OverrideExcludeFilter: params.OverrideExcludeFilter },
-            md.Entities,
-            ClientClauseScreen.DialectFor(provider),
-            user,
-            md.Entities.find((e) => e.Name.trim().toLowerCase() === params.EntityName.trim().toLowerCase()),
-        );
+        try {
+            ClientClauseScreen.ScreenViewClauses(
+                { ExtraFilter: params.ExtraFilter, OrderBy: params.OrderBy, OverrideExcludeFilter: params.OverrideExcludeFilter },
+                md.Entities,
+                ClientClauseScreen.DialectFor(provider),
+                user,
+                md.Entities.find((e) => e.Name.trim().toLowerCase() === params.EntityName.trim().toLowerCase()),
+            );
+        } catch (error) {
+            if (error instanceof Error && error.message.startsWith('Invalid ExtraFilter: multiple statements')) {
+                throw MarkClientSafeRefusal(new Error('Invalid ExtraFilter: multiple statements are not permitted.'));
+            }
+            throw error;
+        }
     }
 }

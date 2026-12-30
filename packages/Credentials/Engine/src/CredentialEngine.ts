@@ -8,7 +8,7 @@ import {
     Metadata,
     UserInfo
 } from "@memberjunction/core";
-import { UUIDsEqual } from "@memberjunction/global";
+import { IsValueEncrypted, UUIDsEqual } from "@memberjunction/global";
 
 import {
     MJAuditLogEntity,
@@ -20,7 +20,9 @@ import {
 import Ajv, { ValidateFunction, ErrorObject } from 'ajv';
 import addFormats from 'ajv-formats';
 import {
+    CredentialEncryptionDiagnosticResolver,
     CredentialResolutionOptions,
+    CredentialValuesUnreadableError,
     ResolvedCredential,
     StoreCredentialOptions,
     CredentialValidationResult,
@@ -65,6 +67,12 @@ const CREDENTIAL_ACCESS_AUDIT_LOG_TYPE_ID = '9375C9F9-1A58-44D6-9B09-8C6AF071438
  * ```
  */
 export class CredentialEngine extends BaseEngine<CredentialEngine> {
+    private encryptionDiagnosticResolver?: CredentialEncryptionDiagnosticResolver;
+
+    public SetEncryptionDiagnosticResolver(resolver: CredentialEncryptionDiagnosticResolver): void {
+        this.encryptionDiagnosticResolver = resolver;
+    }
+
     // Cached entity data
     private _credentials: MJCredentialEntity[] = [];
     private _credentialTypes: MJCredentialTypeEntity[] = [];
@@ -275,7 +283,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 credential = this.resolveCredential(credentialName, options);
                 if (credential) {
                     // Values field is already decrypted by BaseEntity via field-level encryption
-                    values = this.parseCredentialValues(credential.Values) as T;
+                    values = this.parseCredentialValues(credential.Values, credential) as T;
                     source = 'database';
                 } else {
                     throw new Error(`Credential not found: ${credentialName}`);
@@ -308,7 +316,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 operation: 'Decrypt',
                 subsystem: options.subsystem,
                 success: false,
-                errorMessage: error instanceof Error ? error.message : String(error),
+                errorMessage: error instanceof CredentialValuesUnreadableError
+                    ? (error.StillEncrypted ? 'ENCRYPTION_KEY_UNAVAILABLE' : 'CREDENTIAL_VALUES_UNREADABLE')
+                    : error instanceof Error ? error.message : String(error),
                 durationMs: Date.now() - startTime
             });
             throw error;
@@ -530,19 +540,30 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     /**
      * Parses JSON credential values, handling already-parsed objects.
      */
-    private parseCredentialValues(valuesField: string): Record<string, string> {
+    private parseCredentialValues(valuesField: string, credential?: MJCredentialEntity): Record<string, string> {
         if (!valuesField) return {};
-
-        try {
-            // Handle case where it's already an object
-            if (typeof valuesField === 'object') {
-                return valuesField as Record<string, string>;
-            }
-            return JSON.parse(valuesField);
-        } catch (e) {
-            LogError(`Failed to parse credential values: ${e}`);
-            return {};
+        if (typeof valuesField === 'object') {
+            return valuesField as Record<string, string>;
         }
+        const stillEncrypted = IsValueEncrypted(valuesField);
+        if (stillEncrypted) {
+            try {
+                if (credential) this.encryptionDiagnosticResolver?.ReportUnavailable(valuesField, credential.ID);
+            } catch {
+                // Diagnostic failures must never replace the safe credential error.
+            }
+            throw new CredentialValuesUnreadableError(credential?.Name ?? 'unknown', credential?.ID ?? '', true);
+        }
+        let parsed: unknown = null;
+        try {
+            parsed = JSON.parse(valuesField);
+        } catch {
+            parsed = null;
+        }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, string>;
+        }
+        throw new CredentialValuesUnreadableError(credential?.Name ?? 'unknown', credential?.ID ?? '', false);
     }
 
     /**

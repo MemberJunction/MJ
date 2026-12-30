@@ -1,28 +1,103 @@
-/**
- * @fileoverview The Apollo `formatError` hook: the last step every GraphQL error passes through
- * before it reaches a client.
- *
- * Entity saves and deletes already reach their callers without SQL (the data provider rewrites
- * those failures before any resolver sees them). Other resolvers can still throw an error that
- * came straight from a data provider, whose message carries the executed statement, its
- * parameters, and literal values. This hook removes that SQL from any error message, whatever
- * resolver threw it. It changes nothing else: the error's extensions and path are kept, and a
- * message that carries no provider SQL is returned as it was.
- */
 import type { GraphQLFormattedError } from 'graphql';
-import { ContainsExecutedSQL, StripExecutedSQL, UnwrapSQLExecutionError } from '@memberjunction/core';
+import {
+    ContainsExecutedSQL,
+    IsClientSafeRefusal,
+    ResolvePublicOperationError,
+    StripExecutedSQL,
+    UnwrapSQLExecutionError,
+} from '@memberjunction/core';
 
-/**
- * Removes provider-appended SQL (`Query:` / `Parameters:` blocks and a save error's inline SQL)
- * from a GraphQL error's message, together with the provider's `Error executing SQL` wrapper.
- *
- * @param formatted - The error as Apollo is about to send it.
- * @returns The same error object when its message carries no provider SQL; otherwise a copy with
- *   the SQL removed.
- */
-export function StripSQLFromGraphQLError(formatted: GraphQLFormattedError): GraphQLFormattedError {
-    if (!ContainsExecutedSQL(formatted.message)) {
-        return formatted;
+interface SerializedValidationError {
+    Source: string;
+    Message: string;
+    Value: null;
+    Type: string;
+}
+
+// Framework and policy codes carry stable client semantics. Never forward arbitrary extension values.
+const requestFailures = new Map<string, string>([
+    ['GRAPHQL_PARSE_FAILED', 'Malformed GraphQL document.'],
+    ['GRAPHQL_VALIDATION_FAILED', 'GraphQL validation failed.'],
+    ['BAD_USER_INPUT', 'Invalid input.'],
+    ['BAD_REQUEST', 'Invalid request.'],
+    ['FEATURE_DISABLED', 'This feature is disabled.'],
+    ['OPERATION_LIMIT_EXCEEDED', 'GraphQL operation limit exceeded.'],
+    ['CREATE_ENTITY_ERROR', 'The record could not be created.'],
+    ['SAVE_ENTITY_ERROR', 'The record could not be saved.'],
+    ['DELETE_ENTITY_ERROR', 'The record could not be deleted.'],
+]);
+
+const writeCodes = new Set(['SAVE_ENTITY_ERROR', 'CREATE_ENTITY_ERROR', 'DELETE_ENTITY_ERROR', 'CONCURRENT_MODIFICATION_CONFLICT']);
+
+function cleanMessage(message: string): string {
+    return UnwrapSQLExecutionError(StripExecutedSQL(message));
+}
+
+export function SafeValidationErrors(errors: readonly unknown[] | undefined): SerializedValidationError[] {
+    if (!Array.isArray(errors)) return [];
+    const safe: SerializedValidationError[] = [];
+    for (const raw of errors) {
+        if (!raw || typeof raw !== 'object') continue;
+        const entry = raw as Record<string, unknown>;
+        const message = typeof entry.Message === 'string' ? entry.Message :
+            typeof entry.message === 'string' ? entry.message : '';
+        if (!message.trim()) continue;
+        safe.push({
+            Source: typeof entry.Source === 'string' ? entry.Source : '',
+            Message: cleanMessage(message),
+            Value: null,
+            Type: typeof entry.Type === 'string' ? entry.Type : 'Failure',
+        });
     }
-    return { ...formatted, message: UnwrapSQLExecutionError(StripExecutedSQL(formatted.message)) };
+    return safe;
+}
+
+function writeExtensions(code: string, input: NonNullable<GraphQLFormattedError['extensions']>): Record<string, unknown> {
+    const validationErrors = SafeValidationErrors(Array.isArray(input.validationErrors) ? input.validationErrors : undefined);
+    return {
+        code,
+        ...(typeof input.entityName === 'string' && { entityName: input.entityName }),
+        ...(validationErrors.length && { validationErrors }),
+        ...(input.messageIncludesValidationErrors === true && { messageIncludesValidationErrors: true }),
+        ...(Array.isArray(input.conflictingFields) && { conflictingFields: input.conflictingFields.filter(field => typeof field === 'string') }),
+    };
+}
+
+/** Apollo supplies the original error separately. Preserve only location data and a public code. */
+export function StripSQLFromGraphQLError<T>(formatted: GraphQLFormattedError, original?: T): GraphQLFormattedError {
+    const source = original instanceof Error && 'originalError' in original && original.originalError instanceof Error
+        ? original.originalError : original;
+    // Apollo wraps validation errors and replaces their code.
+    const code = source instanceof Error && 'extensions' in source && source.extensions &&
+        typeof source.extensions === 'object' && 'code' in source.extensions && source.extensions.code === 'OPERATION_LIMIT_EXCEEDED'
+        ? 'OPERATION_LIMIT_EXCEEDED' : formatted.extensions?.code;
+    if (source instanceof Error && IsClientSafeRefusal(source) && typeof code === 'string' && writeCodes.has(code)) {
+        return {
+            message: cleanMessage(source.message),
+            path: formatted.path,
+            locations: formatted.locations,
+            extensions: writeExtensions(code, formatted.extensions ?? {}),
+        };
+    }
+    const authCode = code === 'UNAUTHORIZED' ? 'FORBIDDEN' : code;
+    const failure = ResolvePublicOperationError({
+        Operation: 'Other',
+        Error: source instanceof Error ? source : undefined,
+        Refusal: authCode === 'UNAUTHENTICATED' || authCode === 'FORBIDDEN'
+            ? { Code: authCode, Message: authCode === 'FORBIDDEN' ? 'Access denied.' : 'Authentication required.' }
+            : undefined,
+    });
+    const isSafeGraphQLProtocolMessage =
+        (code === 'GRAPHQL_VALIDATION_FAILED' || code === 'BAD_USER_INPUT') &&
+        !ContainsExecutedSQL(formatted.message) &&
+        /^(?:Cannot query field |Unknown type |Variable "|Field "|Expected type |Argument |Fragment |Syntax Error:)/.test(formatted.message);
+    const requestMessage = failure.Code === 'OPERATION_FAILED' && typeof code === 'string'
+        ? (isSafeGraphQLProtocolMessage ? formatted.message : requestFailures.get(code))
+        : undefined;
+    return {
+        message: requestMessage ?? failure.Message,
+        path: formatted.path,
+        locations: formatted.locations,
+        extensions: { code: requestMessage ? code : failure.Code },
+    };
 }

@@ -1,0 +1,68 @@
+import { describe, it, expect } from 'vitest';
+import { UserInfo, type ReadLimitPolicy } from '@memberjunction/core';
+import { GetOrCreateReadLimits, RunWithReadLimitsBudget, ReadLimits, ReadLimitError } from '../ReadLimits.js';
+import { SystemUserID } from '../systemUser.js';
+
+// Small fixtures exercise exact fits and overflow without allocating deployment-sized pages.
+const policy: ReadLimitPolicy = {
+    MaxViewRows: 4, MaxQueryRows: 3, MaxBatchItems: 2, MaxResultBytes: 6, MaxBatchBytes: 11, MaxVectorBatchSize: 1,
+};
+
+describe('ReadLimits', () => {
+    it('shares items and bytes across awaits and isolates parallel requests', async () => {
+        await Promise.all([1, 2].map(() => RunWithReadLimitsBudget(async () => {
+            const first = GetOrCreateReadLimits();
+            first.ChargeBatchItems(1);
+            first.Charge(['é'], 1);
+            await Promise.resolve();
+            const second = GetOrCreateReadLimits();
+            second.ChargeBatchItems(1);
+            expect(() => second.ChargeBatchItems(1)).toThrow(ReadLimitError);
+            expect(() => second.Charge(['é'], 1)).toThrow(ReadLimitError);
+        }, policy)));
+    });
+
+    it('uses entityMax as default, enforces deployment MaxViewRows ceiling, and only allows a system caller to lift it', () => {
+        const limits = new ReadLimits(policy);
+        const params = { IgnoreMaxRows: true };
+        expect(limits.ViewRows({}, undefined, 2)).toBe(2);
+        expect(limits.ViewRows({ MaxRows: 1 }, undefined, 2)).toBe(1);
+        expect(limits.ViewRows({ MaxRows: 3 }, undefined, 2)).toBe(3);
+        expect(() => limits.ViewRows({ ...params, MaxRows: 5 }, undefined, 2)).toThrow(ReadLimitError);
+        expect(() => limits.QueryRows(4)).toThrow(ReadLimitError);
+        expect(() => limits.QueryRows(1.5)).toThrow(ReadLimitError);
+        const user = new UserInfo();
+        user.ID = SystemUserID.toUpperCase();
+        expect(limits.QueryRows(undefined, user)).toBe(Infinity);
+        expect(limits.QueryRows(5, user)).toBe(5);
+        expect(limits.ViewRows(params, user, 2)).toBe(Infinity);
+        expect(limits.ViewRows({ MaxRows: 100_000 }, user, 2)).toBe(100_000);
+        expect(() => limits.ViewRows({ MaxRows: 100_000 }, undefined, 2)).toThrow(ReadLimitError);
+    });
+
+    it('skips the entity cap for complete reads and refuses deployment overflow', () => {
+        const limits = new ReadLimits();
+        const max = limits.ViewRows({ IgnoreMaxRows: true }, new UserInfo(), 2);
+        expect(max).toBe(limits.Policy.MaxViewRows);
+        const probe = ReadLimits.FetchRows(max);
+        expect(probe).toBe(10_001);
+        expect(() => limits.AssertRows(max, max)).not.toThrow();
+        expect(() => limits.AssertRows(probe, max)).toThrow(ReadLimitError);
+    });
+
+    it('probes for overflow on unpaged reads while preserving explicit page sizes', () => {
+        const limits = new ReadLimits(policy);
+        expect(ReadLimits.FetchRows(limits.QueryRows())).toBe(4);
+        expect(ReadLimits.FetchRows(limits.QueryRows(2), 2)).toBe(2);
+        expect(() => limits.AssertRows(4, limits.QueryRows())).toThrow(ReadLimitError);
+        expect(() => limits.AssertBatchSize(3)).toThrow(ReadLimitError);
+    });
+
+    it('counts UTF-8 and accumulates only admitted items across the batch', () => {
+        const limits = new ReadLimits(policy);
+        expect(() => limits.Charge(['€'], 1)).toThrow(ReadLimitError);
+        limits.Charge(['é'], 1);
+        expect(() => limits.Charge(['é'], 1)).toThrow(ReadLimitError);
+        limits.Charge(['a'], 1);
+    });
+});

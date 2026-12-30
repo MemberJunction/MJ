@@ -116,15 +116,51 @@ export function IssuerRequiresVerifiedEmail(issuer: string | undefined): boolean
  * @param claims the identity the provider extracted from the payload
  * @param requireVerifiedEmail the provider's `requireVerifiedEmail` setting
  */
-export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail: boolean): TokenEmailScreenResult {
+export interface VerifiedEmailPolicy {
+  readonly Required: boolean;
+  readonly AllowMissingClaim: boolean;
+  readonly VerifiedInternalIdentity: boolean;
+}
+
+export interface VerifiedEmailUserHandlingConfig {
+  readonly requireVerifiedEmail?: boolean;
+  readonly verifiedEmailOptionalProviders?: readonly string[];
+}
+
+export function IsVerifiedEmailRequired(userHandling?: VerifiedEmailUserHandlingConfig): boolean {
+  return userHandling?.requireVerifiedEmail !== false;
+}
+
+export function IsOptionalVerifiedProvider(
+  userHandling: VerifiedEmailUserHandlingConfig | undefined,
+  providerName?: string,
+  issuer?: string
+): boolean {
+  const allowed = userHandling?.verifiedEmailOptionalProviders ?? [];
+  if (!allowed.length) return false;
+  const targets = [providerName, issuer]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map(v => v.trim().toLowerCase());
+  return allowed.some(entry => targets.includes(entry.trim().toLowerCase()));
+}
+
+export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail = true): TokenEmailScreenResult {
+  return EvaluateTokenEmailPolicy(payload, claims, {
+    Required: requireVerifiedEmail,
+    AllowMissingClaim: false,
+    VerifiedInternalIdentity: false,
+  });
+}
+
+export function EvaluateTokenEmailPolicy(payload: JwtPayload, claims: LoginIdentityClaims, policy: VerifiedEmailPolicy): TokenEmailScreenResult {
   const emailVerified = ReadTokenEmailVerifiedStatus(payload);
   if (emailVerified === false) {
     return { Claims: null, Reason: 'the identity provider marks the email address as not verified' };
   }
-  if (!requireVerifiedEmail) {
+  if (!policy.Required) {
     return { Claims: claims };
   }
-  if (emailVerified !== true && payload['mj_magic_link'] !== true) {
+  if (emailVerified !== true && !policy.AllowMissingClaim && !policy.VerifiedInternalIdentity) {
     return { Claims: null, Reason: 'the provider requires email_verified to be true (or xms_edov) and the token does not assert it' };
   }
   const emailClaim = typeof payload.email === 'string' ? payload.email : undefined;

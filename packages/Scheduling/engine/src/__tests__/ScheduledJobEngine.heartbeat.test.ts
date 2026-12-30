@@ -30,8 +30,14 @@ vi.mock('os', () => ({
 const logErrorMock = vi.fn();
 const logStatusMock = vi.fn();
 
+vi.mock('@memberjunction/actions', () => ({
+    RunAsActionRoot: <T>(fn: () => T): T => fn(),
+}));
+
 vi.mock('@memberjunction/core', () => {
     return {
+        BaseEngine: class BaseEngine<T> { protected static getInstance<U>(): U { return {} as U; } },
+        GetSystemUserLookup: () => ({ IsSystemUser: () => false, GetSystemUser: () => undefined }),
         UserInfo: class UserInfo { ID = 'user-1' },
         Metadata: class MockMetadata {
             async GetEntityObject(): Promise<Record<string, unknown>> {
@@ -150,7 +156,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
             }
         },
         RegisterClass: () => (target: unknown) => target,
-        UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase()
+        UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
+        IsValidUUID: (v: string) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
     };
 });
 
@@ -225,7 +232,7 @@ import { SchedulingEngine } from '../ScheduledJobEngine';
 import type { ScheduledJobExecutionContext } from '../BaseScheduledJob';
 import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 
-const mockUser = { ID: 'user-1' };
+const mockUser = { ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', IsActive: true };
 const mockBase = SchedulingEngineBase.Instance as Record<string, unknown> & {
     ScheduledJobs: Array<Record<string, unknown>>;
     ProviderToUse: { ExecuteSQL: ReturnType<typeof vi.fn>; MJCoreSchemaName: string };
@@ -237,6 +244,7 @@ function makeJob(overrides: Partial<Record<string, unknown>> = {}): Record<strin
         Name: 'TestJob',
         Status: 'Active',
         JobTypeID: 'type-1',
+        OwnerUserID: mockUser.ID,
         ConcurrencyMode: 'Skip',
         NextRunAt: new Date(Date.now() - 1000),
         StartAt: null,

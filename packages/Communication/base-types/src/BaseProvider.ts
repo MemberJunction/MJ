@@ -211,6 +211,8 @@ export type GetMessagesParams<T = Record<string, any>> = {
 };
 
 export type GetMessageMessage = {
+    /** Provider response headers when IncludeHeaders is requested. */
+    Headers?: Record<string, string> | null;
     From: string;
     To: string,
     /**
@@ -1448,4 +1450,23 @@ export class MJCommunicationProviderEntityExtended extends MJCommunicationProvid
     public set MessageTypes(value: MJCommunicationProviderMessageTypeEntity[]) {
         this._ProviderMessageTypes = value;
     }
+}
+/** Ambiguous authentication evidence must fail closed, even with different header casing. */
+export function CollectInboundHeaders(entries: readonly { name?: string | null; value?: string | null }[]): Record<string, string> {
+    const headers: Record<string, string> = Object.create(null);
+    for (const entry of entries) {
+        const name = entry.name?.trim().toLowerCase();
+        if (!name) continue;
+        if (name === 'authentication-results' && name in headers) {
+            headers[name] = '';
+        } else if (!(name in headers)) {
+            headers[name] = entry.value ?? '';
+        }
+    }
+    return headers;
+}
+
+export interface InboundSenderAuthentication {
+    readonly Verified: boolean;
+    readonly Detail?: string;
 }

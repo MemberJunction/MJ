@@ -121,6 +121,7 @@ import {
 } from './pipeline';
 import { AgentPayloadChangeRequest } from '@memberjunction/ai-core-plus';
 import { AgentDataPreloader } from './AgentDataPreloader';
+import { RunWithActiveExecutingAgent } from './ActiveAgentContext';
 import { ClientToolRequestManager } from './ClientToolRequestManager';
 import { ConversationMessageResolver } from './utils/ConversationMessageResolver';
 import { ForEachOperation, WhileOperation } from '@memberjunction/ai-core-plus';
@@ -3188,7 +3189,8 @@ export class BaseAgent {
             secondaryScopes,
             payload,
             (message, verboseOnly) => this.logStatus(message, verboseOnly),
-            (error, options) => this.logError(error, options)
+            (error, options) => this.logError(error, options),
+            this._activeProvider
         );
 
         // Store for inclusion in result (externally observable behavior preserved)
@@ -6882,15 +6884,22 @@ The context is now within limits. Please retry your request with the recovered c
                 (actionContext as Record<string, unknown>).__resolvedStorageAccountId = this._resolvedStorageAccountId;
             }
 
-            // Execute the action and return the full ActionResult
-            const result = await actionEngine.RunAction({
+            // Execute the action via RunAgentAction so agent-level action authorization applies
+            const runParams = {
                 Action: actionEntity,
                 Params: actionParams,
-                ContextUser: contextUser,
+                ContextUser: contextUser ?? params.contextUser,
+                Provider: params.provider ?? this._activeProvider,
                 Filters: [],
                 SkipActionLog: false,
                 Context: actionContext
-            });
+            };
+            const agentID = params.agent?.ID ?? '';
+            const result = await RunWithActiveExecutingAgent(agentID, () =>
+                typeof actionEngine.RunAgentAction === 'function'
+                    ? actionEngine.RunAgentAction(runParams, agentID)
+                    : actionEngine.RunAction(runParams)
+            );
             
             if (result.Success) {
                 this.logStatus(`   ✅ Action '${action.name}' completed successfully`, true, params);

@@ -5,6 +5,7 @@
  * `formatError` removes that SQL from every error, whichever resolver threw it.
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { MarkClientSafeRefusal } from '@memberjunction/core';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 
@@ -62,30 +63,71 @@ describe('GraphQL error responses carry no executed SQL', () => {
         return errors[0].message;
     }
 
-    it('removes the executed statement, its parameters and the provider wrapper', async () => {
-        const message = await firstErrorMessage('providerFailure');
-        expect(message).toBe("Violation of UNIQUE KEY constraint 'UQ_User_Email'.");
-        expect(message).not.toContain('secret@example.com');
-    });
-
-    it("removes the SQL a save error carries inline", async () => {
-        const message = await firstErrorMessage('inlineSaveFailure');
-        expect(message).toBe('SQL Error: Error creating new record, no rows returned from SQL:');
-    });
-
-    it('leaves a message that carries no provider SQL as it was', async () => {
-        expect(await firstErrorMessage('plainFailure')).toBe('Agent failed\nQuery: what were sales last week?');
+    it.each(['providerFailure', 'inlineSaveFailure', 'plainFailure'])('redacts %s', async field => {
+        expect(await firstErrorMessage(field)).toBe('The operation failed.');
     });
 });
 
 describe('StripSQLFromGraphQLError', () => {
-    it('keeps the extensions and path of the error it rewrites', () => {
-        const out = StripSQLFromGraphQLError({ message: PROVIDER_ERROR, path: ['UpdateMJUser'], extensions: { code: 'SAVE_ENTITY_ERROR' } });
-        expect(out).toEqual({ message: "Violation of UNIQUE KEY constraint 'UQ_User_Email'.", path: ['UpdateMJUser'], extensions: { code: 'SAVE_ENTITY_ERROR' } });
+    it('preserves the path and omits diagnostics in extensions', () => {
+        const out = StripSQLFromGraphQLError({
+            message: PROVIDER_ERROR,
+            path: ['UpdateMJUser'],
+            extensions: { code: 'SAVE_ENTITY_ERROR', exception: { stack: PROVIDER_ERROR } },
+        });
+        expect(out).toEqual({ message: 'The record could not be saved.', path: ['UpdateMJUser'], extensions: { code: 'SAVE_ENTITY_ERROR' } });
     });
 
-    it('returns the same object when there is nothing to remove', () => {
-        const formatted = { message: 'Not found' };
-        expect(StripSQLFromGraphQLError(formatted)).toBe(formatted);
+    it.each(['GRAPHQL_PARSE_FAILED', 'GRAPHQL_VALIDATION_FAILED', 'BAD_USER_INPUT'])('preserves %s and locations', code => {
+        const locations = [{ line: 1, column: 1 }];
+        const result = StripSQLFromGraphQLError({ message: PROVIDER_ERROR, locations, extensions: { code, detail: PROVIDER_ERROR } });
+        expect(result.extensions).toEqual({ code });
+        expect(result.locations).toEqual(locations);
+        expect(JSON.stringify(result)).not.toContain('secret@example.com');
+    });
+
+    it('keeps the operation limit code through Apollo validation wrapping', async () => {
+        const server = buildApolloServer({ typeDefs: 'type Query { value: String }' },
+            { httpServer: createServer(), serverCleanup: { dispose: async () => undefined } });
+        await server.start();
+        try {
+            const query = '{ ' + Array.from({ length: 51 }, (_, index) => `v${index}: value`).join(' ') + ' }';
+            const response = await server.executeOperation({ query });
+            expect(response.body).toMatchObject({
+                kind: 'single', singleResult: { errors: [{ extensions: { code: 'OPERATION_LIMIT_EXCEEDED' } }] },
+            });
+        } finally {
+            await server.stop();
+        }
+    });
+
+    it('takes a refusal only from the original marked exception', () => {
+        const originalError = MarkClientSafeRefusal(new Error('Restricted field'));
+        const wrapper = Object.assign(new Error(PROVIDER_ERROR), { originalError });
+        expect(StripSQLFromGraphQLError({ message: PROVIDER_ERROR }, wrapper).message).toBe('Restricted field');
+    });
+
+    it.each(['CREATE_ENTITY_ERROR', 'SAVE_ENTITY_ERROR', 'DELETE_ENTITY_ERROR', 'CONCURRENT_MODIFICATION_CONFLICT'])(
+        'retains only public write details for %s', code => {
+            const original = MarkClientSafeRefusal(new Error(PROVIDER_ERROR));
+            const extensions = {
+                code, entityName: 'People', conflictingFields: ['Name'], messageIncludesValidationErrors: true,
+                validationErrors: [{ Source: 'Name', Message: 'Required', Value: PROVIDER_ERROR }],
+                exception: PROVIDER_ERROR, stacktrace: [PROVIDER_ERROR], sql: PROVIDER_ERROR,
+            };
+            const result = StripSQLFromGraphQLError({ message: PROVIDER_ERROR, extensions }, original);
+            expect(result.extensions).toEqual({
+                code, entityName: 'People', conflictingFields: ['Name'], messageIncludesValidationErrors: true,
+                validationErrors: [expect.objectContaining({ Source: 'Name', Message: 'Required' })],
+            });
+            expect(result.message).toMatch(/^Violation of UNIQUE KEY/);
+            expect(JSON.stringify(result)).not.toMatch(/secret@example|EXEC |Parameters:/);
+        }
+    );
+
+    it('retains an authentication code without echoing the token diagnostic', () => {
+        const result = StripSQLFromGraphQLError({ message: PROVIDER_ERROR, extensions: { code: 'UNAUTHENTICATED' } });
+        expect(result.extensions).toEqual({ code: 'UNAUTHENTICATED' });
+        expect(result.message).toBe('Authentication required.');
     });
 });

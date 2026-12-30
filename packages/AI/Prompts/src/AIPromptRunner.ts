@@ -258,6 +258,19 @@ export class AIPromptRunner {
     this._provider = value;
   }
 
+  /**
+   * Returns an explicit genuine IMetadataProvider (from params or runner.Provider),
+   * unwrapping any Metadata facade and returning undefined when neither was explicitly configured
+   * so default-constructed runners use the already-initialized singleton provider.
+   */
+  private getEffectiveProvider(explicitProvider?: IMetadataProvider | null): IMetadataProvider | undefined {
+    const candidate = explicitProvider ?? this._provider ?? undefined;
+    if (!candidate) {
+      return undefined;
+    }
+    return candidate instanceof Metadata ? Metadata.Provider : candidate; // global-provider-ok: unwrap Metadata facade when caller passed one
+  }
+
   constructor() {
     this._metadata = (this._provider as unknown as Metadata) ?? new Metadata();
     this._templateEngine = TemplateEngineServer.Instance;
@@ -815,10 +828,11 @@ export class AIPromptRunner {
         } else {
           // Regular template rendering mode
           // Initialize template engine
-          await this._templateEngine.Config(false, params.contextUser);
+          const templateProvider = this.getEffectiveProvider(params.provider);
+          await this._templateEngine.Config(false, params.contextUser, templateProvider);
 
           // Load the template for the prompt
-          const template = await this.loadTemplate(prompt.TemplateID, params.contextUser);
+          const template = await this.loadTemplate(prompt.TemplateID, params.contextUser, templateProvider);
           if (!template) {
             throw new Error(`Template with ID ${prompt.TemplateID} not found for prompt ${prompt.Name}`);
           }
@@ -1359,10 +1373,12 @@ export class AIPromptRunner {
   /**
    * Loads a template entity by ID
    */
-  private async loadTemplate(templateId: string, _contextUser?: UserInfo): Promise<MJTemplateEntityExtended | null> {
+  private async loadTemplate(templateId: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<MJTemplateEntityExtended | null> {
     try {
-      // Use the template engine to find the template
-      const template = this._templateEngine.Templates.find((t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, templateId));
+      const effectiveProvider = this.getEffectiveProvider(provider);
+      const template = typeof this._templateEngine.ResolveTemplate === 'function'
+        ? await this._templateEngine.ResolveTemplate({ ID: templateId }, contextUser, effectiveProvider)
+        : this._templateEngine.Templates.find((t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, templateId));
       return template || null;
     } catch (error) {
       this.logError(error, {
@@ -1463,10 +1479,11 @@ export class AIPromptRunner {
         
         if (childPrompt.TemplateID) {
           // Initialize template engine if not already done
-          await this._templateEngine.Config(false, params.contextUser);
+          const childTemplateProvider = this.getEffectiveProvider(params.provider);
+          await this._templateEngine.Config(false, params.contextUser, childTemplateProvider);
           
           // Load the template for the child prompt
-          const template = await this.loadTemplate(childPrompt.TemplateID, params.contextUser);
+          const template = await this.loadTemplate(childPrompt.TemplateID, params.contextUser, childTemplateProvider);
           if (!template) {
             throw new Error(`Template with ID ${childPrompt.TemplateID} not found for child prompt ${childPrompt.Name}`);
           }
@@ -1624,10 +1641,11 @@ export class AIPromptRunner {
 
     try {
       // Initialize template engine
-      await this._templateEngine.Config(false, params.contextUser);
+      const promptTemplateProvider = this.getEffectiveProvider(params.provider);
+      await this._templateEngine.Config(false, params.contextUser, promptTemplateProvider);
 
       // Load the template for the prompt
-      const template = await this.loadTemplate(prompt.TemplateID, params.contextUser);
+      const template = await this.loadTemplate(prompt.TemplateID, params.contextUser, promptTemplateProvider);
       if (!template) {
         throw new Error(`Template with ID ${prompt.TemplateID} not found for prompt ${prompt.Name}`);
       }
@@ -1656,7 +1674,10 @@ export class AIPromptRunner {
       const renderedPrompt = await this._templateEngine.RenderTemplate(
         template, 
         template.GetHighestPriorityContent()!, 
-        mergedData
+        mergedData,
+        false,
+        false,
+        { ContextUser: params.contextUser, Provider: this.getEffectiveProvider(params.provider) }
       );
       
       if (!renderedPrompt.Success) {
@@ -3046,7 +3067,14 @@ export class AIPromptRunner {
       // almost always what the author meant. If real param validation is
       // needed (e.g., catching typos at template-author time), it should
       // live in the authoring tools, not in the runtime render path.
-      return await this._templateEngine.RenderTemplate(template, templateContent, mergedData, true, false);
+      return await this._templateEngine.RenderTemplate(
+        template,
+        templateContent,
+        mergedData,
+        true,
+        false,
+        { ContextUser: params.contextUser, Provider: this.getEffectiveProvider(params.provider) }
+      );
     } catch (error) {
       this.logError(error, {
         category: 'TemplateRendering',

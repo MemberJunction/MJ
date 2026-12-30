@@ -40,12 +40,18 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
         const config = this.parseConfiguration<ActionJobConfiguration>(context.Schedule);
 
+        const ownerUser = await this.resolveScheduleOwnerUser(context.Schedule, context.ContextUser);
+        const executionProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: fallback when invoked outside engine
         // Load the action
-        await ActionEngineServer.Instance.Config(false, context.ContextUser);
+        await ActionEngineServer.Instance.Config(false, ownerUser, executionProvider);
         const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, config.ActionID));
 
         if (!action) {
             throw new Error(`Action with ID ${config.ActionID} not found`);
+        }
+
+        if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: ownerUser, Provider: executionProvider })) {
+            throw new Error('Action execution is not permitted.');
         }
 
         this.log(`Executing action: ${action.Name}`);
@@ -53,7 +59,7 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
         // Process parameters (static values or SQL queries). Heartbeat per param
         // so a config with several slow `SQL Statement` params keeps its lease
         // renewed during prep (GH #2749).
-        const params = await this.processParams(config.Params || [], context.ContextUser, context.heartbeat);
+        const params = await this.processParams(config.Params || [], ownerUser, context.heartbeat, executionProvider);
 
         // Beat once more right before the action runs. NOTE (documented caveat):
         // a single long-running action cannot beat mid-call — that is precisely
@@ -62,8 +68,9 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
 
         // Execute the action
         const actionResult = await ActionEngineServer.Instance.RunAction({
+            Provider: executionProvider,
             Action: action,
-            ContextUser: context.ContextUser,
+            ContextUser: ownerUser,
             Filters: [],
             Params: params
         });
@@ -171,7 +178,8 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
     private async processParams(
         params: ActionJobConfiguration['Params'],
         contextUser: UserInfo,
-        heartbeat?: () => Promise<void>
+        heartbeat?: () => Promise<void>,
+        provider?: IMetadataProvider
     ): Promise<ActionParam[]> {
         if (!params) {
             return [];
@@ -201,7 +209,7 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
                     break;
 
                 case 'SQL Statement':
-                    value = await this.executeSQL(param.Value);
+                    value = await this.executeSQL(param.Value, provider);
                     break;
             }
 
@@ -217,7 +225,7 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
 
     private async executeSQL(sql: string, provider?: IMetadataProvider): Promise<any> {
         try {
-            const sqlProvider = (provider ?? Metadata.Provider) as SQLServerDataProvider;
+            const sqlProvider = (provider ?? Metadata.Provider) as SQLServerDataProvider; // global-provider-ok: fallback when invoked outside engine
             const result = await sqlProvider.ExecuteSQL(sql);
             return result;
         } catch (error) {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createTenantPreRunViewHook, createTenantPreSaveHook } from '../multiTenancy/index.js';
 import type { MultiTenancyConfig } from '../config.js';
-import type { RunViewParams } from '@memberjunction/core';
+import { EntityField, EntityFieldInfo, EntityInfo, type BaseEntity, type RunViewParams } from '@memberjunction/core';
 
 // Mock @memberjunction/core Metadata for entity schema lookup.
 // Use a class-based mock so `new Metadata().Entities` works reliably.
@@ -15,6 +15,22 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
       { Name: 'AI Models', SchemaName: '__mj' },
       { Name: 'Users', SchemaName: '__mj' },
     ];
+    EntityByName(name: string) {
+      const entity = this.Entities.find(e => e.Name.trim().toLowerCase() === name.trim().toLowerCase());
+      if (!entity) return undefined;
+      return {
+        ...entity,
+        Fields: [
+          { Name: 'OrganizationID', IsVirtual: false },
+          { Name: 'TenantID', IsVirtual: false },
+          { Name: 'CompanyID', IsVirtual: false },
+        ],
+      };
+    }
+    static Provider = {
+      EntityByName: (name: string) => new MockMetadata().EntityByName(name),
+      QuoteIdentifier: (name: string) => `[${name}]`,
+    };
   }
 
   return {
@@ -78,13 +94,18 @@ describe('Multi-Tenancy Hooks', () => {
       expect((result as RunViewParams).ExtraFilter).toBe('');
     });
 
-    it('should not filter when user has no TenantContext', () => {
+    it('requires tenant context before granting administrative access', () => {
       const hook = createTenantPreRunViewHook(makeConfig());
       const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
-      const user = makeUser(undefined);
+      expect(() => hook(params, makeUser(undefined))).toThrow(/tenant context/);
+      expect(() => hook(params, makeUser(undefined, ['Admin']))).toThrow(/tenant context/);
+      expect(() => hook(params, undefined)).toThrow(/tenant context/);
+    });
 
-      const result = hook(params, user);
-      expect((result as RunViewParams).ExtraFilter).toBe('');
+    it('passes through without context when disabled', () => {
+      const config = makeConfig({ enabled: false });
+      const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
+      expect(createTenantPreRunViewHook(config)(params, undefined)).toBe(params);
     });
 
     it('should bypass filtering for admin users', () => {
@@ -146,12 +167,14 @@ describe('Multi-Tenancy Hooks', () => {
 
   describe('createTenantPreSaveHook', () => {
     function makeEntity(entityName: string, tenantValue: string | null, isSaved: boolean) {
-      return {
-        EntityInfo: { Name: entityName },
+      const field = new EntityField(new EntityFieldInfo({ Name: 'OrganizationID', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, IsVirtual: false }), tenantValue);
+      field.ResetOldValue();
+      const entity: Partial<BaseEntity> = {
+        EntityInfo: new EntityInfo({ Name: entityName, SchemaName: entityName === 'AI Models' ? '__mj' : 'dbo' }),
         IsSaved: isSaved,
-        Get: vi.fn((col: string) => col === 'OrganizationID' ? tenantValue : null),
-        Set: vi.fn(),
-      } as unknown as Parameters<ReturnType<typeof createTenantPreSaveHook>>[0];
+        GetFieldByName: column => column === 'OrganizationID' ? field : null,
+      };
+      return entity as BaseEntity;
     }
 
     it('should allow save when tenant matches', () => {
@@ -201,7 +224,7 @@ describe('Multi-Tenancy Hooks', () => {
 
       const result = hook(entity, user);
       expect(result).toBe(true);
-      expect(entity.Set).toHaveBeenCalledWith('OrganizationID', 'tenant-abc');
+      expect(entity.GetFieldByName('OrganizationID')?.Value).toBe('tenant-abc');
     });
 
     it('should bypass validation for admin users', () => {

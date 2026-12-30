@@ -1,12 +1,35 @@
 import { IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, LogError, Metadata, RunView } from "@memberjunction/core";
-import { ActionParam, ActionResult, EntityActionInvocationParams, EntityActionResult } from "@memberjunction/actions-base";
+import { LifecycleDispatches, SameActionProvider } from '../generic/ActionExecutionContext';
+import { BaseEntity, DatabaseProviderBase, type IMetadataProvider, LogError, Metadata, RunView } from "@memberjunction/core";
+import { ActionParam, ActionResult, EntityActionEngineBase, EntityActionInvocationParams, EntityActionResult, type RunActionParams } from "@memberjunction/actions-base";
 import { ActionEngineServer } from "../generic/ActionEngine";
 
 /**
  * Base class for invocation of any entity action invocation type
  */
+function isAutomaticHook(params: EntityActionInvocationParams): boolean {
+    const name = params.InvocationType?.Name;
+    if (!params.EntityObject || params.ViewID || params.ListID ||
+        !['Validate', 'BeforeSave', 'AfterSave', 'BeforeCreate', 'AfterCreate', 'BeforeUpdate', 'AfterUpdate',
+            'BeforeDelete', 'AfterDelete'].includes(name)) return false;
+    return EntityActionEngineBase.Instance.GetActionsByEntityNameAndInvocationType(
+        params.EntityObject.EntityInfo.Name, name, 'Active'
+    ).includes(params.EntityAction);
+}
+
+type ProviderInvocation = EntityActionInvocationParams & { Provider?: IMetadataProvider };
+
+function invocationProvider(params: ProviderInvocation): IMetadataProvider {
+    const bound = params.EntityObject?.ProviderToUse;
+    if (bound instanceof DatabaseProviderBase) {
+        if (params.Provider && !SameActionProvider(bound, params.Provider)) throw new Error('Entity action provider mismatch.');
+        return bound;
+    }
+    if (bound) throw new Error('Entity action provider is unavailable.');
+    return params.Provider ?? Metadata.Provider; // global-provider-ok: standalone invocation without a bound entity
+}
+
 export abstract class EntityActionInvocationBase {
     public abstract InvokeAction(params: EntityActionInvocationParams): Promise<EntityActionResult>
 
@@ -323,15 +346,18 @@ export class EntityActionInvocationValidate extends EntityActionInvocationSingle
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
             const internalParams = await this.MapParams(action.Params, params.EntityAction.Params, params.EntityObject);
             
-            const result = await ActionEngineServer.Instance.RunAction({
+            const runParams: RunActionParams = {
                 Action: action,
                 ContextUser: params.ContextUser,
+                Provider: invocationProvider(params),
                 Filters: params.EntityAction.Filters.map(f => {
                     const filter = ActionEngineServer.Instance.ActionFilters.find(fi => UUIDsEqual(fi.ID, f.ActionFilterID));
                     return filter;
                 }),
                 Params: internalParams
-            })
+            };
+            if (isAutomaticHook(params)) LifecycleDispatches.add(runParams);
+            const result = await ActionEngineServer.Instance.RunAction(runParams)
 
             return result 
         }

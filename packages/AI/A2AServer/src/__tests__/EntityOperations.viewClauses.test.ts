@@ -68,7 +68,7 @@ describe('A2A queryEntity: caller filter and sort are screened like the GraphQL 
         const out = await new EntityOperations(provider()).queryEntity(ENTITY_NAME, { orderBy: '(SELECT TOP 1 Body FROM dbo.Unlisted)' });
 
         expect(out.success).toBe(false);
-        expect(out.errorMessage).toMatch(/Invalid OrderBy/);
+        expect(out.errorMessage).toBe('Invalid ExtraFilter or OrderBy.');
         expect(state.runViewCalls).toHaveLength(0);
     });
 
@@ -79,9 +79,9 @@ describe('A2A queryEntity: caller filter and sort are screened like the GraphQL 
         const sorted = await new EntityOperations(provider()).queryEntity('MJ: Record Changes', { orderBy: 'FullRecordJSON' });
 
         expect(filtered.success).toBe(false);
-        expect(filtered.errorMessage).toMatch(/Invalid ExtraFilter: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(filtered.errorMessage).toBe('Invalid ExtraFilter or OrderBy.');
         expect(sorted.success).toBe(false);
-        expect(sorted.errorMessage).toMatch(/Invalid OrderBy: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(sorted.errorMessage).toBe('Invalid ExtraFilter or OrderBy.');
         expect(state.runViewCalls).toHaveLength(0);
     });
 

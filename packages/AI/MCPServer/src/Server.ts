@@ -13,7 +13,7 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, type IMetadataProvider, IsClientSafeRefusal, LoadRecordPassingReadHooks, MarkClientSafeRefusal, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, ResolvePublicOperationError, RunView, RunQuery, StripExecutedSQL, UnwrapSQLExecutionError, UserInfo } from "@memberjunction/core";
 import { RunViewForClient } from "./tools/viewQueryFailure.js";
 import { ClientClauseScreen } from "@memberjunction/generic-database-provider";
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
@@ -35,7 +35,7 @@ import { ChatMessage } from "@memberjunction/ai";
 import { CredentialEngine } from "@memberjunction/credentials";
 import { GetAPIKeyEngine } from "@memberjunction/api-keys";
 import * as http from 'http';
-import { MJActionEntityExtended, RunActionParams } from "@memberjunction/actions-base";
+import { type ActionParam, MJActionEntityExtended, RunActionParams } from "@memberjunction/actions-base";
 import { ActionEngineServer } from "@memberjunction/actions";
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
@@ -120,6 +120,8 @@ export interface MCPServerOptions {
  * Extended to support both API key and OAuth authentication.
  */
 export interface MCPSessionContext {
+    /** Connection captured for this session when the host uses multiple providers. */
+    provider?: IMetadataProvider;
     /** The raw API key used for authentication (present when authMethod='apiKey') */
     apiKey?: string;
     /** The database ID of the API key record (present when authMethod='apiKey') */
@@ -156,6 +158,120 @@ const registeredToolNames: string[] = [];
 
 /** Currently active filter options for tool registration */
 let activeFilterOptions: ToolFilterOptions = {};
+
+function failedOperation(result: { ErrorMessage?: string }, operation: 'View' | 'Query'): string {
+    return ResolvePublicOperationError({
+        Operation: operation,
+        Refusal: IsClientSafeRefusal(result) ? { Code: 'FORBIDDEN', Message: result.ErrorMessage } : undefined,
+    }).Message;
+}
+
+function publicFailure(error?: Error): string {
+    return JSON.stringify({ success: false, error: ResolvePublicOperationError({ Error: error, Operation: 'Other' }).Message });
+}
+
+async function firstDeniedScope(
+    session: MCPSessionContext,
+    scopes: readonly ToolScopeInfo[]
+): Promise<string | null> {
+    for (const scope of scopes) {
+        const result = await authorizeToolCall(session, scope);
+        if (!result.allowed) {
+            return result.error || 'Access denied.';
+        }
+    }
+    return null;
+}
+
+/** Both registration modes use the current session and resolve defaults only after authorization. */
+export async function DispatchActionTool(
+    action: MJActionEntityExtended,
+    session: MCPSessionContext,
+    values: Record<string, ActionParam['Value']>
+): Promise<string> {
+    try {
+        const engine = ActionEngineServer.Instance;
+        const provider = session.provider ?? Metadata.Provider; // global-provider-ok: single-provider MCP host
+        const denied = () => JSON.stringify({
+            success: false,
+            error: ResolvePublicOperationError({
+                Operation: 'Other',
+                Refusal: { Code: 'FORBIDDEN', Message: 'Action execution is not permitted.' },
+            }).Message,
+        });
+        if (!action.ID || !action.Name || await firstDeniedScope(session, [
+            { scopePath: 'action:execute', resource: [action.ID, action.Name] },
+        ])) {
+            return denied();
+        }
+        if (!session.user?.ID || await engine.CheckRunAuthorization(action, { User: session.user, Provider: provider })) {
+            return denied();
+        }
+        const request: RunActionParams = {
+            Action: action,
+            ContextUser: session.user,
+            Provider: provider,
+            Filters: [],
+            Params: engine.ActionParams.filter(p => UUIDsEqual(p.ActionID, action.ID)).map(p => ({
+                Name: p.Name,
+                Value: values[p.Name] ?? p.DefaultValue,
+                Type: (p.Type as 'Input' | 'Output' | 'Both') || 'Input',
+            })),
+        };
+        const result = await engine.RunAction(request);
+        if (!result.Success) {
+            return result.ResultCode === 'ACTION_NOT_AUTHORIZED' ? denied() : publicFailure();
+        }
+        return JSON.stringify({
+            success: true,
+            resultCode: result.Result?.ResultCode,
+            message: result.Message,
+            runId: result.LogEntry?.ID,
+        });
+    } catch (error) {
+        return publicFailure(error instanceof Error ? error : undefined);
+    }
+}
+
+function writeFailure(record: BaseEntity): { errorMessage: string; validationErrors?: Array<{ Source: string; Message: string; Value: null; Type: string }> } {
+    const rawErrors = record.LatestResult?.Errors;
+    const validationErrors: Array<{ Source: string; Message: string; Value: null; Type: string }> = [];
+    if (Array.isArray(rawErrors)) {
+        for (const raw of rawErrors) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Record<string, unknown>;
+            const msg = typeof entry.Message === 'string' ? entry.Message : typeof entry.message === 'string' ? entry.message : '';
+            if (!msg.trim()) continue;
+            validationErrors.push({
+                Source: typeof entry.Source === 'string' ? entry.Source : '',
+                Message: UnwrapSQLExecutionError(StripExecutedSQL(msg)),
+                Value: null,
+                Type: typeof entry.Type === 'string' ? entry.Type : 'Failure',
+            });
+        }
+    }
+    return validationErrors.length
+        ? { errorMessage: 'Validation failed', validationErrors }
+        : { errorMessage: ResolvePublicOperationError({ Operation: 'Other' }).Message };
+}
+
+function registerEntityTool(register: AddToolFn, tool: ToolConfig): void {
+    register({
+        ...tool,
+        async execute(props, session) {
+            try {
+                return await tool.execute(props, session);
+            } catch (error) {
+                const view = tool.name.endsWith('_View');
+                const failure = ResolvePublicOperationError({
+                    Operation: view ? 'View' : 'Other',
+                    Error: error instanceof Error ? error : undefined,
+                });
+                throw MarkClientSafeRefusal(new Error(failure.Message));
+            }
+        },
+    });
+}
 
 /** Custom tool providers registered via MCPServerOptions */
 let activeCustomToolProviders: CustomToolProvider[] = [];
@@ -390,7 +506,7 @@ async function validateApiKey(
     } catch (error) {
         return {
             valid: false,
-            error: error instanceof Error ? error.message : 'API key validation failed',
+            error: 'API key validation failed',
         };
     }
 }
@@ -445,7 +561,7 @@ export interface ToolScopeInfo {
     /** The scope path (e.g., 'action:execute', 'entity:read') */
     scopePath: string;
     /** The specific resource being accessed (e.g., action name, entity name) */
-    resource: string;
+    resource: string | readonly string[];
 }
 
 /**
@@ -528,7 +644,7 @@ async function authorizeApiKeyToolCall(
         return { allowed: true };
     } catch (error) {
         console.error('[Auth] Authorization error:', error);
-        return { allowed: false, error: error instanceof Error ? error.message : 'Authorization failed' };
+        return { allowed: false, error: 'Authorization failed' };
     }
 }
 
@@ -822,7 +938,9 @@ async function registerAllTools(
                     }
                 }
 
-                const result = await config.execute(params, sessionContext);
+                const result = await Promise.resolve()
+                    .then(() => config.execute(params, sessionContext))
+                    .catch(error => publicFailure(error instanceof Error ? error : undefined));
                 return {
                     content: [{ type: "text" as const, text: result }]
                 };
@@ -1310,7 +1428,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                 if (!res.headersSent) {
                     res.status(500).json({
                         error: 'internal_error',
-                        message: error instanceof Error ? error.message : 'Connection failed'
+                        message: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -1470,15 +1588,11 @@ async function loadActionTools(
                     actionId: z.string().optional().describe("ID of the action to execute"),
                     params: z.record(z.unknown()).optional().describe("Parameters for the action as key-value pairs")
                 }),
-                scopeInfo: (props) => ({
-                    scopePath: 'action:execute',
-                    resource: (props.actionName as string) || (props.actionId as string) || '*'
-                }),
                 async execute(props) {
                     const sessionUser = sessionContext.user;
                     try {
                         const actionEngine = ActionEngineServer.Instance;
-                        await actionEngine.Config(false, sessionUser);
+                        await actionEngine.Config(false, sessionUser, sessionContext.provider);
 
                         let action: MJActionEntityExtended | null = null;
 
@@ -1505,33 +1619,15 @@ async function loadActionTools(
                             });
                         }
 
-                        // Build action params
-                        const actionParams = actionEngine.ActionParams.filter((p: MJActionParamEntity) => UUIDsEqual(p.ActionID, action!.ID));
-                        const paramsRecord = props.params as Record<string, unknown> | undefined;
-                        const runParams: RunActionParams = {
-                            Action: action,
-                            ContextUser: sessionUser,
-                            Filters: [],
-                            Params: actionParams.map((p: MJActionParamEntity) => ({
-                                Name: p.Name,
-                                Value: paramsRecord?.[p.Name] ?? p.DefaultValue,
-                                Type: (p.Type as 'Input' | 'Output' | 'Both') || 'Input'
-                            }))
-                        };
-
-                        // Execute the action
-                        const result = await actionEngine.RunAction(runParams);
-
-                        return JSON.stringify({
-                            success: result.Success,
-                            resultCode: result.Result?.ResultCode,
-                            message: result.Message,
-                            runId: result.LogEntry?.ID
-                        });
+                        return await DispatchActionTool(
+                            action,
+                            sessionContext,
+                            (props.params as Record<string, ActionParam['Value']>) ?? {}
+                        );
                     } catch (error) {
                         return JSON.stringify({
                             success: false,
-                            error: error instanceof Error ? error.message : String(error)
+                            error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                         });
                     }
                 }
@@ -1545,7 +1641,7 @@ async function loadActionTools(
                     actionName: z.string().optional().describe("Name of the action"),
                     actionId: z.string().optional().describe("ID of the action")
                 }),
-                scopeInfo: (props) => ({ scopePath: 'action:read', resource: (props.actionName as string) || (props.actionId as string) || '*' }),
+                scopeInfo: (props) => ({ scopePath: 'action:read', resource: (props.actionId as string) || (props.actionName as string) || '*' }),
                 async execute(props) {
                     const sessionUser = sessionContext.user;
                     const actionEngine = ActionEngineServer.Instance;
@@ -1699,35 +1795,11 @@ function addActionExecuteTool(
         name: `Execute_${safeName}_Action`,
         description: `Execute the ${action.Name || 'Unknown'} action. ${action.Description || ''}`,
         parameters: z.object(paramSchema),
-        scopeInfo: { scopePath: 'action:execute', resource: action.Name || '*' },
         async execute(props) {
-            const sessionUser = sessionContext.user;
-            try {
-                const runParams: RunActionParams = {
-                    Action: action,
-                    ContextUser: sessionUser,
-                    Filters: [],
-                    Params: actionParams.map((p: MJActionParamEntity) => ({
-                        Name: p.Name,
-                        Value: props[p.Name] ?? p.DefaultValue,
-                        Type: (p.Type as 'Input' | 'Output' | 'Both') || 'Input'
-                    }))
-                };
-
-                const result = await ActionEngineServer.Instance.RunAction(runParams);
-
-                return JSON.stringify({
-                    success: result.Success,
-                    resultCode: result.Result?.ResultCode,
-                    message: result.Message,
-                    runId: result.LogEntry?.ID
-                });
-            } catch (error) {
-                return JSON.stringify({
-                    success: false,
-                    error: error instanceof Error ? error.message : String(error)
-                });
-            }
+            const engine = ActionEngineServer.Instance;
+            await engine.Config(false, sessionContext.user, sessionContext.provider);
+            const target = engine.Actions.find(candidate => UUIDsEqual(candidate.ID, action.ID));
+            return target ? DispatchActionTool(target, sessionContext, props as Record<string, ActionParam['Value']>) : publicFailure();
         }
     });
 }
@@ -1850,8 +1922,9 @@ async function loadAgentTools(
                             data: props.data as Record<string, unknown>
                         });
 
-                        if (props.waitForCompletion) {
-                            // Return the full result
+                        if (!result.success) return publicFailure();
+                            if (props.waitForCompletion) {
+                                // Return the full result
                             return JSON.stringify({
                                 success: result.success,
                                 runId: result.agentRun?.ID,
@@ -1872,7 +1945,7 @@ async function loadAgentTools(
                     } catch (error) {
                         return JSON.stringify({
                             success: false,
-                            error: error instanceof Error ? error.message : String(error)
+                            error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                         });
                     }
                 }
@@ -2033,7 +2106,7 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
             }, sessionUser), 'MJ: AI Agent Runs');
 
             if (!result.Success) {
-                return JSON.stringify({ error: result.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(result, 'View') });
             }
 
             return JSON.stringify(result.Results);
@@ -2073,7 +2146,7 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
             }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
-                return JSON.stringify({ error: stepsResult.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
             }
 
             const steps = stepsResult.Results || [];
@@ -2141,7 +2214,7 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
             }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
-                return JSON.stringify({ error: stepsResult.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
             }
 
             const steps = stepsResult.Results || [];
@@ -2206,7 +2279,7 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
             }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
-                return JSON.stringify({ error: stepsResult.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
             }
 
             const steps = stepsResult.Results || [];
@@ -2298,7 +2371,7 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                 } catch (error) {
                     return JSON.stringify({
                         success: false,
-                        error: error instanceof Error ? error.message : String(error)
+                        error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -2342,7 +2415,7 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                     if (!result.Success) {
                         return JSON.stringify({
                             success: false,
-                            error: result.ErrorMessage
+                            error: failedOperation(result, 'Query')
                         });
                     }
 
@@ -2354,7 +2427,7 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                 } catch (error) {
                     return JSON.stringify({
                         success: false,
-                        error: error instanceof Error ? error.message : String(error)
+                        error: ResolvePublicOperationError({ Operation: 'Query', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -2559,6 +2632,7 @@ async function loadPromptTools(
                         promptParams.contextUser = sessionUser;
 
                         const result = await runner.ExecutePrompt(promptParams);
+                        if (!result.success) return publicFailure();
 
                         return JSON.stringify({
                             success: result.success,
@@ -2569,7 +2643,7 @@ async function loadPromptTools(
                     } catch (error) {
                         return JSON.stringify({
                             success: false,
-                            error: error instanceof Error ? error.message : String(error)
+                            error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                         });
                     }
                 }
@@ -2619,7 +2693,7 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
                 } catch (error) {
                     return JSON.stringify({
                         success: false,
-                        error: error instanceof Error ? error.message : String(error)
+                        error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -2641,7 +2715,7 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
                 }, sessionUser), 'MJ: Communication Providers');
 
                 if (!result.Success) {
-                    return JSON.stringify({ error: result.ErrorMessage });
+                    return JSON.stringify({ error: failedOperation(result, 'View') });
                 }
 
                 return JSON.stringify(result.Results || []);
@@ -2742,8 +2816,9 @@ function addAgentExecuteTool(
                     data: props.data as Record<string, unknown>
                 });
 
-                if (props.waitForCompletion) {
-                    // Return the full result
+                if (!result.success) return publicFailure();
+                    if (props.waitForCompletion) {
+                        // Return the full result
                     return JSON.stringify({
                         success: result.success,
                         runId: result.agentRun?.ID,
@@ -2764,7 +2839,7 @@ function addAgentExecuteTool(
             } catch (error) {
                 return JSON.stringify({
                     success: false,
-                    error: error instanceof Error ? error.message : String(error)
+                    error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                 });
             }
         }
@@ -2833,7 +2908,7 @@ export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
         fields: z.array(z.string()).optional(),
     });
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Run_${entity.ClassName}_View`,
         description: `Returns data from the ${entity.Name} entity, optionally filtered by extraFilter and ordered by orderBy`,
         parameters: paramObject,
@@ -2854,6 +2929,7 @@ export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
                 Fields: props.fields ? props.fields as string[] : undefined,
             }, sessionUser), entity.Name);
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+            if (!result.Success) return JSON.stringify({ Success: false, Results: [], ErrorMessage: result.ErrorMessage });
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser) ?? result.Results;
             return JSON.stringify(rows === result.Results ? result : { ...result, Results: rows });
         }
@@ -2875,8 +2951,8 @@ function clientClauseRefusal(extraFilter: string | undefined, orderBy: string | 
             entity,
         );
         return null;
-    } catch (error) {
-        return error instanceof Error ? error.message : String(error);
+    } catch {
+        return 'Invalid ExtraFilter or OrderBy.';
     }
 }
 
@@ -2890,7 +2966,7 @@ function clientClauseRefusal(extraFilter: string | undefined, orderBy: string | 
 function addEntityCreateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const paramObject = getEntityParamObject(entity, true, false, false);
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Create_${entity.ClassName}_Record`,
         description: `Creates a new record in the ${entity.Name} entity`,
         parameters: z.object(paramObject),
@@ -2902,7 +2978,7 @@ function addEntityCreateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
             record.SetMany(props, true);
             const success = await record.Save();
             if (!success) {
-                return JSON.stringify({success, record: undefined, errorMessage: record.LatestResult.CompleteMessage });
+                return JSON.stringify({success, record: undefined, ...writeFailure(record) });
             }
             else {
                 return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser), errorMessage: undefined });
@@ -2921,7 +2997,7 @@ function addEntityCreateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
 export function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const paramObject = getEntityParamObject(entity, true, true, true);
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Update_${entity.ClassName}_Record`,
         description: `Updates the specified record in the ${entity.Name} entity`,
         parameters: z.object(paramObject),
@@ -2939,7 +3015,7 @@ export function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
                 });
                 record.SetMany(newProps, true);
                 const success = await record.Save();
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
+                return JSON.stringify({success, record: success ? await convertEntityObjectToJSON(record, sessionUser) : undefined, ...(!success && writeFailure(record)) });
             }
             else {
                 return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
@@ -2958,7 +3034,7 @@ export function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
 export function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Delete_${entity.ClassName}_Record`,
         description: `Deletes the specified record from the ${entity.Name} entity`,
         parameters: z.object(pkeyParams),
@@ -2971,7 +3047,7 @@ export function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
             if (loaded) {
                 const savedRecordJSON = await convertEntityObjectToJSON(record, sessionUser);
                 const success = await record.Delete();
-                return JSON.stringify({success, record: savedRecordJSON, errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
+                return JSON.stringify({success, record: success ? savedRecordJSON : undefined, ...(!success && writeFailure(record)) });
             }
             else {
                 return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
@@ -3132,7 +3208,7 @@ function getEntityPrimaryKeyParamsObject(entity: EntityInfo): Record<string, z.Z
 export function addEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Get_${entity.ClassName}_Record`,
         description: `Retrieves the specified record from the ${entity.Name} entity`,
         parameters: z.object(pkeyParams),

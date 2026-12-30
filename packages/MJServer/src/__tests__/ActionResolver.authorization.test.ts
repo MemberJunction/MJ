@@ -54,8 +54,8 @@ import {
 } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import { MJGlobal } from '@memberjunction/global';
-import { ActionEngineServer, BaseAction } from '@memberjunction/actions';
-import { MJActionEntityExtended, type ActionResult, type ActionResultSimple, type RunActionParams } from '@memberjunction/actions-base';
+import { ActionEngineServer, EntityActionEngineServer, BaseAction } from '@memberjunction/actions';
+import { MJEntityActionEntityExtended, MJActionEntityExtended, type ActionResult, type ActionResultSimple, type RunActionParams } from '@memberjunction/actions-base';
 import { ActionResolver, type RunActionInput } from '../resolvers/ActionResolver.js';
 import type { AppContext, ProviderInfo, UserPayload } from '../types.js';
 
@@ -63,7 +63,7 @@ import type { AppContext, ProviderInfo, UserPayload } from '../types.js';
 
 const ACTION_ENTITY = new EntityInfo({
   ID: 'entity-actions', Name: 'MJ: Actions', SchemaName: '__mj', BaseTable: 'Action', BaseView: 'vwActions',
-  Fields: ['ID', 'Name', 'Type', 'DriverClass'].map((field, index) => ({
+  Fields: ['ID', 'Name', 'Type', 'DriverClass', 'Status'].map((field, index) => ({
     ID: `entity-actions-${field}`, EntityID: 'entity-actions', Sequence: index + 1, Name: field, Entity: 'MJ: Actions',
     Type: field === 'ID' ? 'uniqueidentifier' : 'nvarchar', IsPrimaryKey: field === 'ID',
   })),
@@ -71,7 +71,7 @@ const ACTION_ENTITY = new EntityInfo({
 
 const makeAction = (fields: Pick<MJActionEntityExtended, 'ID' | 'Name'>): MJActionEntityExtended => {
   const action = new MJActionEntityExtended(ACTION_ENTITY);
-  action.Hydrate({ Type: 'Custom', DriverClass: null, ...fields });
+  action.Hydrate({ Status: 'Active', Type: 'Custom', DriverClass: null, ...fields });
   return action;
 };
 
@@ -174,11 +174,14 @@ beforeEach(() => {
   vi.spyOn(UserCache.prototype, 'GetSystemUser').mockReturnValue(SYSTEM_USER);
   globalProvider = vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(authorizationMetadata([AUDIENCE_AUTH, INACTIVE_AUTH], AUTHORIZATION_ROLES));
   // No database: answer the `MJ: Action Authorizations` lookup from the fixture above.
+  vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async function (this: RunView, requests: RunViewParams[]) {
+    return Promise.all(requests.map(request => this.RunView(request)));
+  });
   viewRun = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
     const actionID = Object.keys(ACTION_AUTHORIZATIONS).find((id) => typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(id));
     const rows = params.EntityName === 'MJ: Action Authorizations' && actionID
       ? ACTION_AUTHORIZATIONS[actionID].map((AuthorizationID) => ({ ActionID: actionID, AuthorizationID }))
-      : [];
+      : ActionEngineServer.Instance.Actions.filter(action => typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(action.ID));
     return { Success: true, Results: rows as T[], RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '' };
   });
 });
@@ -211,7 +214,7 @@ describe('RunAction: per-action authorization', () => {
     });
 
     expect(result.Success).toBe(false);
-    expect(result.Message).toMatch(/not authorized to run action/i);
+    expect(result.Message).toMatch(/execution is not permitted/i);
     expect(engineRun).not.toHaveBeenCalled();
   });
 
@@ -219,7 +222,7 @@ describe('RunAction: per-action authorization', () => {
     const result = await runAction(OTHER_USER, { ActionID: GRANTED_ACTION.ID });
 
     expect(result.Success).toBe(false);
-    expect(result.Message).toMatch(/not authorized to run action/i);
+    expect(result.Message).toMatch(/execution is not permitted/i);
     expect(engineRun).not.toHaveBeenCalled();
   });
 
@@ -258,7 +261,7 @@ describe('RunAction: per-action authorization', () => {
     const result = await runAction(DEVELOPER, { ActionID: UNGRANTED_ACTION.ID });
 
     expect(result.Success).toBe(false);
-    expect(result.Message).toMatch(/not authorized to run action/i);
+    expect(result.Message).toMatch(/execution is not permitted/i);
     expect(engineRun).not.toHaveBeenCalled();
   });
 
@@ -284,7 +287,7 @@ describe('RunAction: role grants come from the request provider, not the global 
     const result = await runAction(UI_USER, { ActionID: GRANTED_ACTION.ID }, [requestProvider([AUDIENCE_AUTH], [])]);
 
     expect(result.Success).toBe(false);
-    expect(result.Message).toMatch(/not authorized to run action/i);
+    expect(result.Message).toMatch(/execution is not permitted/i);
     expect(engineRun).not.toHaveBeenCalled();
   });
 
@@ -307,7 +310,7 @@ describe('RunAction: role grants come from the request provider, not the global 
     ]);
 
     expect(result.Success).toBe(false);
-    expect(result.Message).toMatch(/not authorized to run action/i);
+    expect(result.Message).toMatch(/execution is not permitted/i);
     expect(engineRun).not.toHaveBeenCalled();
   });
 
@@ -349,5 +352,36 @@ describe('RunAction: action execution log', () => {
 
     expect(result.Success).toBe(true);
     expect(sentParams().SkipActionLog).toBe(false);
+  });
+});
+
+const authorize = vi.hoisted(() => vi.fn());
+vi.mock('@memberjunction/api-keys', async importOriginal => ({
+  ...await importOriginal<typeof import('@memberjunction/api-keys')>(),
+  GetAPIKeyEngine: () => ({ Authorize: authorize }),
+}));
+
+describe.each(['direct', 'bound'])('%s action scope', mode => {
+  describe.each([GRANTED_ACTION.ID, GRANTED_ACTION.Name])('pattern %s', pattern => {
+    it.each(['Include', 'Exclude', 'Deny'])('evaluates %s against equivalent identifiers', async rule => {
+      const resolver = new ActionResolver();
+      const ctx = context(OWNER, []);
+      ctx.userPayload.apiKeyHash = 'test';
+      const binding = { ID: 'binding', ActionID: GRANTED_ACTION.ID } as MJEntityActionEntityExtended;
+      vi.spyOn(EntityActionEngineServer.prototype, 'Config').mockResolvedValue(undefined);
+      vi.spyOn(EntityActionEngineServer.prototype, 'EntityActions', 'get').mockReturnValue([binding]);
+      const boundRun = vi.spyOn(EntityActionEngineServer.prototype, 'RunEntityAction').mockResolvedValue(null);
+      authorize.mockReset().mockImplementation(async (_hash, _app, _scope, aliases: readonly string[]) => ({
+        Allowed: rule === 'Include' ? aliases.includes(pattern) : !aliases.includes(pattern),
+      }));
+      const result = mode === 'bound'
+        ? await resolver.RunEntityAction({ EntityActionID: binding.ID, InvocationType: 'SingleRecord' }, ctx)
+        : await resolver.RunAction({ ActionID: GRANTED_ACTION.ID, Params: [] }, ctx);
+      expect(result.Success).toBe(rule === 'Include');
+      const aliases = [GRANTED_ACTION.ID, GRANTED_ACTION.Name];
+      if (mode === 'bound') aliases.unshift(binding.ID);
+      expect(authorize.mock.calls.map(call => call[3])).toEqual([aliases]);
+      expect(mode === 'bound' ? boundRun : engineRun).toHaveBeenCalledTimes(rule === 'Include' ? 1 : 0);
+    });
   });
 });

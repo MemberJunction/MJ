@@ -24,7 +24,7 @@ import {
   type AuthorizationStateManager,
 } from './AuthorizationStateManager.js';
 import { createJWTIssuer, type JWTIssuer } from './JWTIssuer.js';
-import { LoadMJServerModule } from './TokenValidator.js';
+import { LoadMJServerModule, ScreenAdmittedEmail } from './TokenValidator.js';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { loadActiveScopes, getDefaultScopes } from './ScopeService.js';
 import { renderConsentPage, renderConsentDeniedPage } from './ConsentPage.js';
@@ -837,7 +837,7 @@ async function screenUpstreamEmail(
   decoded: UpstreamIdentityClaims,
   config: OAuthProxyConfig
 ): Promise<{ email?: string; error?: string }> {
-  const { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail } = await LoadMJServerModule();
+  const { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, IsVerifiedEmailRequired, IsOptionalVerifiedProvider, configInfo } = await LoadMJServerModule();
   const configuredProvider = config.upstream.providerName
     ? AuthProviderFactory.Instance.getByName(config.upstream.providerName)
     : undefined;
@@ -845,9 +845,19 @@ async function screenUpstreamEmail(
     email: decoded.email,
     preferredUsername: decoded.preferred_username ?? decoded.unique_name ?? decoded.upn,
   };
-  const requireVerifiedEmail =
+  const providerRequired =
     IssuerRequiresVerifiedEmail(configuredProvider?.issuer) || IssuerRequiresVerifiedEmail(decoded.iss);
-  const screened = ScreenTokenEmailClaims(decoded, claims, requireVerifiedEmail);
+  const allowMissingClaim = !providerRequired &&
+    (IsOptionalVerifiedProvider(configInfo.userHandling, configuredProvider?.name, configuredProvider?.issuer) ||
+     IsOptionalVerifiedProvider(configInfo.userHandling, undefined, decoded.iss));
+  const screened = ScreenAdmittedEmail(
+    ScreenTokenEmailClaims,
+    decoded,
+    claims,
+    IsVerifiedEmailRequired(configInfo.userHandling),
+    providerRequired,
+    allowMissingClaim
+  );
   if (!screened.Claims) {
     console.warn(`OAuth Proxy: Token refused: ${screened.Reason}`);
     return { error: 'The email address of this account is not verified' };

@@ -74,7 +74,7 @@ export class EntityVectorSyncer extends VectorBase {
     await EntityDocumentCache.Instance.Refresh(forceRefresh, contextUser);
     await AIEngine.Instance.Config(forceRefresh, contextUser);
     await KnowledgeHubMetadataEngine.Instance.Config(forceRefresh, contextUser);
-    await TemplateEngineServer.Instance.Config(forceRefresh, contextUser);
+    await TemplateEngineServer.Instance.Config(forceRefresh, contextUser, this.ProviderToUse);
   }
 
   public async VectorizeEntity(params: VectorizeEntityParams, contextUser?: UserInfo): Promise<VectorizeEntityResponse> {
@@ -86,7 +86,7 @@ export class EntityVectorSyncer extends VectorBase {
     super.CurrentUser = contextUser;
     this._renderErrors = []; // reset for each vectorization run
     this._upsertErrors = []; // reset for each vectorization run
-    await TemplateEngineServer.Instance.Config(false, contextUser);
+    await TemplateEngineServer.Instance.Config(false, contextUser, this.ProviderToUse);
 
     const entityDocument: MJEntityDocumentEntity = await this.GetEntityDocument(params.entityDocumentID);
     const vectorIndexEntity: MJVectorIndexEntity = this.GetVectorIndexForEntityDocument(entityDocument);
@@ -105,7 +105,8 @@ export class EntityVectorSyncer extends VectorBase {
 
     this.vlog(entityDocument.Name, `vectorizing entity "${entity.Name}" (model ${obj.embeddingModelAPIName || 'unknown'})`);
 
-    const template: MJTemplateEntityExtended | undefined = TemplateEngineServer.Instance.Templates.find((t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, entityDocument.TemplateID));
+    const template: MJTemplateEntityExtended | undefined =
+      await TemplateEngineServer.Instance.ResolveTemplate({ ID: entityDocument.TemplateID }, contextUser, md);
     if(!template){
       throw new Error(`Template not found with ID ${entityDocument.TemplateID}`);
     }
@@ -355,7 +356,7 @@ export class EntityVectorSyncer extends VectorBase {
       // No pre-validation — entity records commonly have null fields (e.g. Bio, State)
       // and the Nunjucks templates handle missing data gracefully via {% if Field %} conditionals.
       // Pass SuppressWarnings=true since entity doc vectorization doesn't need warnings for missing fields.
-      const result: TemplateRenderResult = await TemplateEngineServer.Instance.RenderTemplate(template, templateContent, entityData, true, true);
+      const result: TemplateRenderResult = await TemplateEngineServer.Instance.RenderTemplate(template, templateContent, entityData, true, true, { ContextUser: super.CurrentUser, Provider: this.ProviderToUse });
       if (result.Success) {
         validEntries.push({ text: result.Output, record: entityData });
       } else {

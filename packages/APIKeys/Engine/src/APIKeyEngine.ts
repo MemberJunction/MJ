@@ -23,11 +23,10 @@ import {
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { APIKeysEngineBase } from '@memberjunction/api-keys-base';
-import { ScopeEvaluator } from './ScopeEvaluator';
+import { ScopeEvaluator, ScopeRequest } from './ScopeEvaluator';
 import { UsageLogger } from './UsageLogger';
 import { PatternMatcher } from './PatternMatcher';
 import {
-    AuthorizationRequest,
     AuthorizationResult,
     APIKeyEngineConfig,
     APIKeyGenerationConfig,
@@ -568,7 +567,7 @@ export class APIKeyEngine {
         apiKeyHash: string,
         applicationName: string,
         scopePath: string,
-        resource: string,
+        resource: ScopeRequest['Resource'],
         contextUser: UserInfo,
         requestContext?: {
             endpoint?: string;
@@ -623,7 +622,7 @@ export class APIKeyEngine {
         }
 
         // 4. Evaluate scopes
-        const request: AuthorizationRequest = {
+        const request: ScopeRequest = {
             APIKeyId: keyValidation.APIKey.ID,
             UserId: keyValidation.APIKey.UserID,
             ApplicationId: app.ID,
@@ -641,7 +640,8 @@ export class APIKeyEngine {
             try {
                 const endpoint = requestContext?.endpoint || `/${applicationName.toLowerCase()}`;
                 const method = requestContext?.method || 'POST';
-                const operation = requestContext?.operation || `${scopePath}:${resource}`;
+                const resourceLabel = typeof resource === 'string' ? resource : resource.join(', ');
+                const operation = requestContext?.operation || `${scopePath}:${resourceLabel}`;
                 const statusCode = result.Allowed ? 200 : 403;
 
                 if (result.Allowed) {
@@ -653,7 +653,7 @@ export class APIKeyEngine {
                         method,
                         statusCode,
                         responseTimeMs,
-                        resource,
+                        resourceLabel,
                         result.EvaluatedRules,
                         requestContext?.ipAddress || null,
                         requestContext?.userAgent || null,
@@ -668,7 +668,7 @@ export class APIKeyEngine {
                         method,
                         statusCode,
                         responseTimeMs,
-                        resource,
+                        resourceLabel,
                         result.EvaluatedRules,
                         result.Reason,
                         requestContext?.ipAddress || null,
@@ -693,7 +693,7 @@ export class APIKeyEngine {
         apiKeyHash: string,
         applicationName: string,
         scopePath: string,
-        resource: string,
+        resource: ScopeRequest['Resource'],
         endpoint: string,
         method: string,
         operation: string | null,

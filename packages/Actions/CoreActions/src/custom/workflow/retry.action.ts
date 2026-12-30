@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { ActionEngineServer } from "@memberjunction/actions";
+import { ChildActionRequest, RunChildAction } from './ChildActionRequest';
 
 /**
  * Action that retries failed actions with exponential backoff
@@ -119,14 +119,7 @@ export class RetryAction extends BaseAction {
                 };
             }
 
-            // Prepare action configuration
-            const preparedAction = {
-                ...action,
-                Params: action.Params || []
-            };
-
-            // Create action engine
-            const engine = ActionEngineServer.Instance;
+            const preparedAction = await ChildActionRequest(params, action);
 
             // Track attempts
             const attempts: any[] = [];
@@ -141,16 +134,9 @@ export class RetryAction extends BaseAction {
 
                 try {
                     // Execute the action
-                    const result = await engine.RunAction(preparedAction);
+                    const simpleResult = await RunChildAction({ ...preparedAction, Params: preparedAction.Params.map(p => ({ ...p })) });
+                    if (simpleResult.PreDispatchAborted) return simpleResult;
                     const attemptDuration = Date.now() - attemptStart;
-
-                    // Convert ActionResult to ActionResultSimple
-                    const simpleResult: ActionResultSimple = {
-                        Success: result.Success,
-                        ResultCode: result.Result?.ResultCode || (result.Success ? "SUCCESS" : "FAILED"),
-                        Message: result.Message,
-                        Params: result.Params
-                    };
 
                     // Record attempt
                     attempts.push({

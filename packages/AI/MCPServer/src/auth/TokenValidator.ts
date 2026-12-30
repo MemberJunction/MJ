@@ -145,6 +145,28 @@ type ScreenTokenEmailClaimsFn = (
 ) => { Claims: { email?: string; preferredUsername?: string } | null; Reason?: string };
 type IssuerRequiresVerifiedEmailFn = (issuer: string | undefined) => boolean;
 
+/**
+ * Screens an admitted provider's email claims under the global and per-provider
+ * verified-email policy. An explicitly allowlisted optional provider may omit
+ * `email_verified`/`xms_edov`, but still requires an exact `email` claim.
+ */
+export function ScreenAdmittedEmail(
+  screen: ScreenTokenEmailClaimsFn,
+  payload: JwtPayload,
+  claims: Parameters<ScreenTokenEmailClaimsFn>[1],
+  globalRequired: boolean,
+  providerRequired: boolean,
+  allowMissingClaim = false
+) {
+  if (globalRequired && !providerRequired && allowMissingClaim && !('email_verified' in payload) && !('xms_edov' in payload)) {
+    if (!claims.email || typeof payload.email !== 'string' || claims.email.toLowerCase() !== payload.email.toLowerCase()) {
+      return { Claims: null, Reason: 'Missing email claim' };
+    }
+    return screen(payload, { email: claims.email }, false);
+  }
+  return screen(payload, claims, globalRequired || providerRequired);
+}
+
 // Dynamic imports to avoid initialization order issues with dotenv
 let getSigningKeys: GetSigningKeysFn;
 let extractUserInfoFromPayload: ExtractUserInfoFn;
@@ -431,7 +453,17 @@ export async function validateBearerToken(token: string): Promise<OAuthValidatio
 
   // 5. Extract user info from claims, keeping only an email address the provider accepts as verified
   const userInfo = extractUserInfoFromPayload(verifiedPayload);
-  const screened = screenTokenEmailClaims(verifiedPayload, userInfo, issuerRequiresVerifiedEmail(provider.issuer));
+  const { IsVerifiedEmailRequired, IsOptionalVerifiedProvider, configInfo } = await LoadMJServerModule();
+  const providerRequired = issuerRequiresVerifiedEmail(provider.issuer);
+  const allowMissingClaim = !providerRequired && IsOptionalVerifiedProvider(configInfo.userHandling, 'name' in provider && typeof provider.name === 'string' ? provider.name : undefined, provider.issuer);
+  const screened = ScreenAdmittedEmail(
+    screenTokenEmailClaims,
+    verifiedPayload,
+    userInfo,
+    IsVerifiedEmailRequired(configInfo.userHandling),
+    providerRequired,
+    allowMissingClaim
+  );
   if (!screened.Claims) {
     console.warn(`[TokenValidator] Token refused: ${screened.Reason}`);
     return createError('invalid_token', 'Email address not verified');

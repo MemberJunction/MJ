@@ -1,7 +1,9 @@
 import { UUIDsEqual } from "@memberjunction/global";
 import { GetDialect, type SQLDialect } from "@memberjunction/sql-dialect";
 import { SQLParser, AnalyzePagingShape, AnalyzeTopLevelOrderBy, IsKeyword, LexSQL, SignificantTokens, SplitLeadingCTEs } from "@memberjunction/sql-parser";
-import { DatabasePlatform, UserInfo, QueryDependencySpec } from "@memberjunction/core";
+import { DatabasePlatform, UserInfo, QueryDependencySpec,
+    MarkClientSafeRefusal,
+} from "@memberjunction/core";
 import { MJQueryEntityExtended, QueryEngine } from "@memberjunction/core-entities";
 import { SymbolTable } from "./symbolTable.js";
 
@@ -281,10 +283,10 @@ export class QueryCompositionEngine {
         inlineDependencies?: QueryDependencySpec[]
     ): string {
         if (depth > MAX_COMPOSITION_DEPTH) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Query composition depth exceeds maximum of ${MAX_COMPOSITION_DEPTH}. ` +
                 `This likely indicates an overly deep nesting chain.`
-            );
+            ));
         }
 
         const tokens = this.ParseCompositionTokens(sql, platform);
@@ -310,10 +312,10 @@ export class QueryCompositionEngine {
             // Cycle detection
             if (inProgressSet.has(referencedQuery.ID)) {
                 const cyclePath = [...inProgressSet, referencedQuery.ID].join(' → ');
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Circular query dependency detected: ${cyclePath}. ` +
                     `Query "${referencedQuery.Name}" is already being resolved.`
-                );
+                ));
             }
 
             // Resolve parameter values
@@ -502,17 +504,17 @@ export class QueryCompositionEngine {
         const matches = allQueries.filter(q => q.Name.toLowerCase() === queryName);
 
         if (matches.length === 0) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Referenced query not found: "${token.FullPath}". ` +
                 `Ensure the query exists and the category path is correct.`
-            );
+            ));
         }
 
         if (matches.length > 1) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Ambiguous query reference: "${token.FullPath}" matches ${matches.length} queries. ` +
                 `Use the full category path to disambiguate.`
-            );
+            ));
         }
 
         return matches[0];
@@ -527,17 +529,17 @@ export class QueryCompositionEngine {
         contextUser: UserInfo
     ): void {
         if (!query.Reusable) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Query "${token.FullPath}" (${query.Name}) is not marked as Reusable. ` +
                 `Set Reusable=true on the query to allow composition.`
-            );
+            ));
         }
 
         if (!query.IsApproved) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Query "${token.FullPath}" (${query.Name}) is not Approved (status: ${query.Status}). ` +
                 `Only Approved queries can be composed.`
-            );
+            ));
         }
 
         const runResult = query.UserCanRun(contextUser);
@@ -545,9 +547,9 @@ export class QueryCompositionEngine {
             const deniedMsg = runResult.deniedEntities.length > 0
                 ? ` Denied entities: ${runResult.deniedEntities.join(', ')}.`
                 : '';
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `User does not have permission to run referenced query "${token.FullPath}" (${query.Name}).${deniedMsg}`
-            );
+            ));
         }
     }
 
@@ -840,13 +842,13 @@ export class QueryCompositionEngine {
                 const categoryPath = entry?.Info.CategoryPath ?? '';
                 const position = analysis.Positions[analysis.Positions.length - 1];
 
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Composition error: dependency '${depName}'` +
                     (categoryPath ? ` (${categoryPath})` : '') +
                     ` has a trailing ORDER BY at position ${position} that could not be stripped. ` +
                     `SQL Server does not allow ORDER BY in CTEs without TOP, OFFSET, or FOR XML. ` +
                     `Either remove the ORDER BY from the dependency, or add TOP/OFFSET.`
-                );
+                ));
             }
         }
     }

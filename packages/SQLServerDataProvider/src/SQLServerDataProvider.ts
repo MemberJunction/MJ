@@ -487,6 +487,7 @@ export class SQLServerDataProvider
    */
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
     try {
+      this.BindVerificationPool(configData.ConnectionPool);
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
       // Initialize the instance queue processor

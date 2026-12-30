@@ -84,11 +84,11 @@ export class RunTemplateResolver extends ResolverBase {
                 };
             }
 
-            // Load template content (get the first/highest priority content)
-            const rv = new RunView();
+            // Load active template content (get the first/highest priority active content)
+            const rv = RunView.FromMetadataProvider(p);
             const templateContentResult = await rv.RunView<MJTemplateContentEntity>({
                 EntityName: 'MJ: Template Contents',
-                ExtraFilter: `TemplateID = '${EscapeSQLString(templateEntity.ID)}'`,
+                ExtraFilter: `TemplateID = '${EscapeSQLString(templateEntity.ID)}' AND IsActive = 1`,
                 OrderBy: 'Priority ASC',
                 MaxRows: 1,
                 ResultType: 'entity_object'
@@ -103,12 +103,14 @@ export class RunTemplateResolver extends ResolverBase {
             }
 
             // Configure and render the template
-            await TemplateEngineServer.Instance.Config(true /*always refresh to get latest templates*/, currentUser);
+            await TemplateEngineServer.Instance.Config(true /*always refresh to get latest templates*/, currentUser, p);
             const result = await TemplateEngineServer.Instance.RenderTemplate(
                 templateEntity, 
                 templateContentResult.Results[0], 
                 data, 
-                true // skip validation for execution
+                true, // skip validation for execution
+                false,
+                { ContextUser: currentUser, Provider: p }
             );
 
             const executionTime = Date.now() - startTime;
