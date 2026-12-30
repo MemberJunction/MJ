@@ -3384,6 +3384,17 @@
           "primaryKey": {
             "ID": "D9E41F82-3B7A-4C61-A5E8-2F9B7C1D4E60"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT264 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B1E159A2-1A18-43AC-907B-913C1061F62C"
+          }
         }
       ]
     },
