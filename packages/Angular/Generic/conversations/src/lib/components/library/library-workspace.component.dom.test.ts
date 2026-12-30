@@ -1887,7 +1887,6 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     comp.CurrentUser = TEST_USER;
     comp.AllItems = [];
     comp.IsLoading = false;
-    comp.ActiveSection = 'hub';
     comp.SearchQuery = '';
     comp.CategoryFilter = 'all';
     comp.OwnershipFilter = 'all';
