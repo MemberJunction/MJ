@@ -583,6 +583,8 @@ export class MJInboxWorkspaceController {
   private calendarLoadedOnce = false;
   private calendarNow?: Date;
   private lastNonCalendarView: InboxViewKey = 'inbox';
+  private lastNonCalendarThreadID: string | null = null;
+  private hasUserChangedView = false;
   private relatedContextBridge: InboxRelatedContextBridge | null = null;
   private toastRegionEl: HTMLElement | null = null;
 
@@ -607,16 +609,18 @@ export class MJInboxWorkspaceController {
       options.AutoMarkReadDelayMs >= 0
         ? options.AutoMarkReadDelayMs
         : null;
+    const initialView = options.Data.InitialView ?? 'inbox';
+    const initialThreadId = initialView === 'calendar' ? null : (options.Data.InitialThreadID ?? null);
     this.streamState = CreateInitialStreamState({
       Density: this.layoutPrefs.Density,
-      ActiveView: options.Data.InitialView ?? 'inbox',
+      ActiveView: initialView,
       ChannelTypeID: options.Data.InitialChannelID ?? null,
-      SelectedThreadID: options.Data.InitialThreadID ?? null,
+      SelectedThreadID: initialThreadId,
       BusyChatCollapseThreshold:
         options.Data.Governance.EffectivePolicy.BusyChatCollapseThreshold,
     });
-    if (options.Data.InitialThreadID) {
-      this.pendingScrollToThreadID = options.Data.InitialThreadID;
+    if (initialThreadId) {
+      this.pendingScrollToThreadID = initialThreadId;
     }
     this.clearHiddenChannelFilterIfNeeded();
     this.ensureValidSelection();
@@ -649,13 +653,17 @@ export class MJInboxWorkspaceController {
     };
 
     if (wasLoading && !nextData.IsLoading) {
-      if (nextData.InitialView) {
+      if (nextData.InitialView && !this.hasUserChangedView) {
         nextState = { ...nextState, ActiveView: nextData.InitialView };
       }
-      if (nextData.InitialChannelID !== undefined) {
+      if (nextData.InitialChannelID !== undefined && !this.hasUserChangedView) {
         nextState = { ...nextState, ChannelTypeID: nextData.InitialChannelID };
       }
-      if (nextData.InitialThreadID !== undefined && nextData.InitialThreadID !== null) {
+      if (
+        nextState.ActiveView !== 'calendar' &&
+        nextData.InitialThreadID !== undefined &&
+        nextData.InitialThreadID !== null
+      ) {
         nextState = { ...nextState, SelectedThreadID: nextData.InitialThreadID };
         this.pendingScrollToThreadID = nextData.InitialThreadID;
         const foundInitial = this.data.Threads.find((t) =>
@@ -672,7 +680,7 @@ export class MJInboxWorkspaceController {
     this.streamState = nextState;
     this.clearHiddenChannelFilterIfNeeded();
 
-    if (this.pendingSelectedThreadID) {
+    if (this.pendingSelectedThreadID && this.streamState.ActiveView !== 'calendar') {
       const pending = this.data.Threads.find((t) =>
         InboxIdsEqual(t.ID, this.pendingSelectedThreadID),
       );
@@ -881,6 +889,24 @@ export class MJInboxWorkspaceController {
     const nextView = state.View ?? this.streamState.ActiveView;
     const nextChannel =
       state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.streamState.ChannelTypeID;
+
+    if (nextView === 'calendar') {
+      if (this.streamState.ActiveView !== 'calendar') {
+        this.lastNonCalendarView = this.streamState.ActiveView;
+        this.lastNonCalendarThreadID = this.streamState.SelectedThreadID;
+      }
+      this.pendingSelectedThreadID = null;
+      this.pendingScrollToThreadID = null;
+      this.streamState = {
+        ...this.streamState,
+        ActiveView: 'calendar',
+        ChannelTypeID: nextChannel,
+        SelectedThreadID: null,
+      };
+      this.syncView(true);
+      return;
+    }
+
     const nextThread =
       state.SelectedThreadID !== undefined
         ? state.SelectedThreadID
@@ -2445,7 +2471,13 @@ export class MJInboxWorkspaceController {
         inboxModeBtn.append(mailIcon, inboxLabel, badge);
         this.topbarListeners.Add(inboxModeBtn, 'click', () => {
           if (this.streamState.ActiveView === 'calendar') {
-            this.streamState = { ...this.streamState, ActiveView: this.lastNonCalendarView };
+            this.hasUserChangedView = true;
+            this.streamState = {
+              ...this.streamState,
+              ActiveView: this.lastNonCalendarView,
+              SelectedThreadID: this.lastNonCalendarThreadID ?? this.streamState.SelectedThreadID,
+            };
+            this.ensureValidSelection();
             this.syncView(true);
           }
         });
@@ -2955,6 +2987,7 @@ export class MJInboxWorkspaceController {
         btn.appendChild(countEl);
       }
       this.railListeners.Add(btn, 'click', () => {
+        this.hasUserChangedView = true;
         this.pendingSelectedThreadID = null;
         this.streamState = {
           ...this.streamState,
@@ -3008,6 +3041,7 @@ export class MJInboxWorkspaceController {
   }
 
   private selectUserView(view: InboxUserViewModel): void {
+    this.hasUserChangedView = true;
     this.pendingSelectedThreadID = null;
     this.streamState = {
       ...this.streamState,
@@ -3137,6 +3171,7 @@ export class MJInboxWorkspaceController {
       return button;
     };
     const select = (view: InboxViewKey, unread: boolean) => {
+      this.hasUserChangedView = true;
       this.pendingSelectedThreadID = null;
       this.streamState = {
         ...this.streamState,
@@ -4007,6 +4042,7 @@ export class MJInboxWorkspaceController {
       btn.append(left, pip);
 
       this.railListeners.Add(btn, 'click', () => {
+        this.hasUserChangedView = true;
         this.pendingSelectedThreadID = null;
         this.streamState = {
           ...this.streamState,
@@ -6583,10 +6619,18 @@ export class MJInboxWorkspaceController {
     }
   }
   private openCalendarView(anchorDateKey?: string, selectEventId?: string): void {
+    this.hasUserChangedView = true;
     if (this.streamState.ActiveView !== 'calendar') {
       this.lastNonCalendarView = this.streamState.ActiveView;
+      this.lastNonCalendarThreadID = this.streamState.SelectedThreadID;
     }
-    this.streamState = { ...this.streamState, ActiveView: 'calendar' };
+    this.pendingSelectedThreadID = null;
+    this.pendingScrollToThreadID = null;
+    this.streamState = {
+      ...this.streamState,
+      ActiveView: 'calendar',
+      SelectedThreadID: null,
+    };
     if (anchorDateKey) {
       this.calendarWorkspaceCtrl?.Update({ AnchorDateKey: anchorDateKey });
     }
