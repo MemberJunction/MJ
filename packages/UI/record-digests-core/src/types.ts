@@ -136,6 +136,10 @@ export interface QueueSurfaceData {
     /** Optional measured queue health subtitle. */
     HealthSubLabel?: string | null;
     ControlGeneration: number;
+    /** Authoritative ProcessRun.ControlIntent ('None' | 'Pause' | 'Cancel') governing control eligibility (H19). */
+    ControlIntent?: 'None' | 'Pause' | 'Cancel';
+    /** Total planned/processed records across the entire selected schedule period, separate from single-run TotalCount (H18). */
+    PeriodTotalCount?: number;
     ScopeLabel: string;
     ScheduleLabel: string;
     MissedRunPolicy: string;

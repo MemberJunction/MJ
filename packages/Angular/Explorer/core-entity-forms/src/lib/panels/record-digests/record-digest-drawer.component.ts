@@ -33,6 +33,7 @@ import {
     type RecordDigestGetHistoryOutput,
     type RecordDigestGetOutput,
 } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { NavigationService } from '@memberjunction/ng-shared';
@@ -52,6 +53,8 @@ const TERMINAL_BUILD_STATUSES = new Set(['Ready', 'Limited', 'Unchanged', 'Faile
 /** Typed view model for one citation row in the Citations & Source Provenance rail. */
 export interface DrawerCitationItem {
     ID: string;
+    /** Distinct evidence marker number (`[1]`..`[N]`) matching inline Markdown markers (H8). */
+    MarkerNumber: number;
     ClaimNumber: number;
     SourceKey: string;
     SourceKind: string;
@@ -426,11 +429,11 @@ export interface DrawerVersionOption {
                                         @for (cit of Citations; track cit.ID) {
                                             <article
                                                 class="rdd-citation-card"
-                                                [attr.data-claim-number]="cit.ClaimNumber"
-                                                [class.is-highlighted]="HighlightedClaimNumber === cit.ClaimNumber"
-                                                (click)="HighlightClaim(cit.ClaimNumber)">
+                                                [attr.data-marker-number]="cit.MarkerNumber"
+                                                [class.is-highlighted]="HighlightedClaimNumber === cit.MarkerNumber"
+                                                (click)="HighlightClaim(cit.MarkerNumber)">
                                                 <div class="rdd-citation-top">
-                                                    <span class="rdd-claim-chip">[{{ cit.ClaimNumber }}]</span>
+                                                    <span class="rdd-claim-chip">[{{ cit.MarkerNumber }}]</span>
                                                     <span class="rdd-source-key">{{ cit.SourceKey }}</span>
                                                     <span class="rdd-app-pill">{{ cit.OwnerApp }}</span>
                                                 </div>
@@ -595,10 +598,13 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
     private pollConsecutiveErrors = 0;
     private destroyed = false;
 
-    // Independent monotonic request generations (H7)
+    // Independent monotonic request generations & cancellation reconciliation (H6, H7)
     private dossierLoadSeq = 0;
     private compareLoadSeq = 0;
     private buildSeq = 0;
+    private activeSelectionGen = 0;
+    private cancelRequestedForBuildSeq: number | null = null;
+    private cancelRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
     public get RecordDisplayTitle(): string {
         if (!this.Record || !this.EntityInfo) {
@@ -735,15 +741,18 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
     }
 
     public async OnDigestTypeChanged(typeKey: string): Promise<void> {
+        this.activeSelectionGen++;
         this.SelectedTypeKey = typeKey;
         this.resetDiffState();
         await this.loadDossierForType(typeKey);
     }
 
     public async OnVersionChanged(versionNumber: number): Promise<void> {
+        this.activeSelectionGen++;
         this.SelectedVersionNumber = versionNumber;
         this.resetDiffState();
-        await this.loadDossierForType(this.SelectedTypeKey, versionNumber);
+        const chosen = this.VersionOptions.find((v) => v.VersionNumber === versionNumber);
+        await this.loadDossierForType(this.SelectedTypeKey, versionNumber, chosen?.RecordDigestID);
     }
 
     public async RetryLoad(): Promise<void> {
@@ -812,19 +821,26 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         if (!target) {
             return;
         }
-        const text = (target.textContent ?? '').trim();
-        const match = text.match(/^\[(\d+)\]$/);
-        if (match) {
-            const claimNum = Number(match[1]);
-            if (Number.isFinite(claimNum)) {
-                this.HighlightedClaimNumber = claimNum;
-                this.cdr.markForCheck();
-                const card = this.drawerContainerRef?.nativeElement.querySelector(
-                    `[data-claim-number="${claimNum}"]`,
-                );
-                if (card instanceof HTMLElement) {
-                    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
+        const anchor = target.closest('a[href^="#rd-cite-"]');
+        let markerNum: number | null = null;
+        if (anchor) {
+            event.preventDefault();
+            const href = anchor.getAttribute('href') ?? '';
+            const m = href.match(/^#rd-cite-(\d+)$/);
+            if (m) markerNum = Number(m[1]);
+        } else {
+            const text = (target.textContent ?? '').trim();
+            const m = text.match(/^\[(\d+)\]$/);
+            if (m) markerNum = Number(m[1]);
+        }
+        if (markerNum != null && Number.isFinite(markerNum)) {
+            this.HighlightedClaimNumber = markerNum;
+            this.cdr.markForCheck();
+            const card = this.drawerContainerRef?.nativeElement.querySelector(
+                `[data-marker-number="${markerNum}"]`,
+            );
+            if (card instanceof HTMLElement) {
+                card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
         }
     }
@@ -855,90 +871,78 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         if (!this.Provider || !this.EntityInfo || !this.Record || !this.SelectedTypeKey || this.IsGenerating) {
             return;
         }
-        const seq = ++this.buildSeq;
-        const typeKey = this.SelectedTypeKey;
-        const requestKey = this.generateClientRequestId();
-        this.activeBuildRequestKey = requestKey;
-        this.activeBuildDigestId = null;
-
-        this.ErrorMessage = null;
-        this.IsGenerating = true;
-        this.BuildProgressPct = 15;
-        this.BuildStageText = 'Collecting authorized evidence across configured sources…';
-        this.cdr.markForCheck();
-
-        try {
-            const res = await new RecordDigestGetOrBuildOperation().Execute(
-                {
-                    EntityName: this.EntityInfo.Name,
-                    RecordID: this.Record.PrimaryKey.ToCompactURLSegment(),
-                    DigestTypeKey: typeKey,
-                    IdempotencyKey: requestKey,
-                },
-                { provider: this.Provider },
-            );
-            if (this.destroyed || seq !== this.buildSeq) {
-                return;
-            }
-            if (!res.Success || !res.Output) {
-                this.ErrorMessage = res.ErrorMessage || 'Failed to generate digest.';
-                this.clearActiveBuild();
-                return;
-            }
-            this.activeBuildDigestId = res.Output.RecordDigestID;
-            if (TERMINAL_BUILD_STATUSES.has(res.Output.Status)) {
-                await this.finishGenerationAndReload(seq, typeKey, res.Output.Status);
-            } else {
-                this.scheduleStatusPoll(seq, typeKey, res.Output.RecordDigestID);
-            }
-        } catch (err) {
-            if (this.destroyed || seq !== this.buildSeq) {
-                return;
-            }
-            this.ErrorMessage = err instanceof Error ? err.message : String(err);
-            this.clearActiveBuild();
-        }
+        await this.executeBuildOperation('generate', this.SelectedTypeKey);
     }
 
     public async OnRefreshDigest(digestTypeKey: string): Promise<void> {
         if (!this.Provider || !this.EntityInfo || !this.Record || this.IsGenerating) {
             return;
         }
+        await this.executeBuildOperation('refresh', digestTypeKey || this.SelectedTypeKey);
+    }
+
+    private async executeBuildOperation(kind: 'generate' | 'refresh', targetType: string): Promise<void> {
+        if (!this.Provider || !this.EntityInfo || !this.Record || !targetType) {
+            return;
+        }
         const seq = ++this.buildSeq;
-        const targetType = digestTypeKey || this.SelectedTypeKey;
+        const selGen = this.activeSelectionGen;
         const requestKey = this.generateClientRequestId();
         this.activeBuildRequestKey = requestKey;
         this.activeBuildDigestId = null;
+        this.cancelRequestedForBuildSeq = null;
 
         this.ErrorMessage = null;
         this.IsGenerating = true;
-        this.BuildProgressPct = 20;
-        this.BuildStageText = 'Re-evaluating SourceHash and refreshing digest…';
+        this.BuildProgressPct = kind === 'generate' ? 15 : 20;
+        this.BuildStageText =
+            kind === 'generate'
+                ? 'Collecting authorized evidence across configured sources…'
+                : 'Re-evaluating SourceHash and refreshing digest…';
         this.cdr.markForCheck();
 
         try {
-            const res = await new RecordDigestRefreshOperation().Execute(
-                {
-                    EntityName: this.EntityInfo.Name,
-                    RecordID: this.Record.PrimaryKey.ToCompactURLSegment(),
-                    DigestTypeKey: targetType,
-                    IdempotencyKey: requestKey,
-                },
-                { provider: this.Provider },
-            );
+            const payload = {
+                EntityName: this.EntityInfo.Name,
+                RecordID: this.Record.PrimaryKey.ToCompactURLSegment(),
+                DigestTypeKey: targetType,
+                IdempotencyKey: requestKey,
+            };
+            const res =
+                kind === 'generate'
+                    ? await new RecordDigestGetOrBuildOperation().Execute(payload, { provider: this.Provider })
+                    : await new RecordDigestRefreshOperation().Execute(payload, { provider: this.Provider });
+
             if (this.destroyed || seq !== this.buildSeq) {
                 return;
             }
             if (!res.Success || !res.Output) {
-                this.ErrorMessage = res.ErrorMessage || 'Failed to refresh digest.';
+                this.ErrorMessage = res.ErrorMessage || `Failed to ${kind} digest.`;
                 this.clearActiveBuild();
                 return;
             }
+
             this.activeBuildDigestId = res.Output.RecordDigestID;
+
+            // H6: Reconcile deferred cancellation intent if Cancel was clicked before the server reserved the request
+            if (this.cancelRequestedForBuildSeq === seq) {
+                if (!TERMINAL_BUILD_STATUSES.has(res.Output.Status) && res.Output.RecordDigestID) {
+                    await this.dispatchCancelToServer(seq, res.Output.RecordDigestID, requestKey, 0);
+                    return;
+                }
+                if (res.Output.Status === 'Ready' || res.Output.Status === 'Limited' || res.Output.Status === 'Unchanged') {
+                    this.ErrorMessage = `Digest build completed (${res.Output.Status}) before cancellation could take effect.`;
+                    await this.finishGenerationAndReload(seq, selGen, targetType, res.Output.Status);
+                    return;
+                }
+                this.clearActiveBuild();
+                return;
+            }
+
             if (TERMINAL_BUILD_STATUSES.has(res.Output.Status)) {
-                await this.finishGenerationAndReload(seq, targetType, res.Output.Status);
+                await this.finishGenerationAndReload(seq, selGen, targetType, res.Output.Status);
             } else {
-                this.scheduleStatusPoll(seq, targetType, res.Output.RecordDigestID);
+                this.scheduleStatusPoll(seq, selGen, targetType, res.Output.RecordDigestID);
             }
         } catch (err) {
             if (this.destroyed || seq !== this.buildSeq) {
@@ -950,19 +954,31 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
     }
 
     public async CancelGeneration(): Promise<void> {
-        // Invalidate current build generation immediately so stale responses cannot commit
-        this.buildSeq++;
+        if (!this.IsGenerating || !this.Provider) {
+            return;
+        }
+        const seq = this.buildSeq;
+        this.cancelRequestedForBuildSeq = seq;
         this.stopPolling();
-        const digestId = this.activeBuildDigestId;
-        const requestKey = this.activeBuildRequestKey;
-        this.activeBuildDigestId = null;
-        this.activeBuildRequestKey = null;
-        this.IsGenerating = false;
-        this.BuildProgressPct = 0;
         this.BuildStageText = 'Cancelling digest build…';
         this.cdr.markForCheck();
 
-        if (!this.Provider || (!digestId && !requestKey)) {
+        const digestId = this.activeBuildDigestId;
+        const requestKey = this.activeBuildRequestKey;
+        if (!digestId && !requestKey) {
+            this.clearActiveBuild();
+            return;
+        }
+        await this.dispatchCancelToServer(seq, digestId, requestKey, 0);
+    }
+
+    private async dispatchCancelToServer(
+        seq: number,
+        digestId: string | null,
+        requestKey: string | null,
+        attempt: number,
+    ): Promise<void> {
+        if (this.destroyed || seq !== this.buildSeq || !this.Provider) {
             return;
         }
         try {
@@ -973,45 +989,66 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
                 },
                 { provider: this.Provider },
             );
-            if (this.destroyed) {
+            if (this.destroyed || seq !== this.buildSeq) {
                 return;
             }
-            if (res.Success && res.Output && !res.Output.Cancelled && res.Output.Status && res.Output.Status !== 'NotFound') {
-                this.ErrorMessage = `Digest build already reached status: ${res.Output.Status}`;
-                this.cdr.markForCheck();
+            if (!res.Success) {
+                this.ErrorMessage = res.ErrorMessage || 'Failed to cancel digest build.';
+                this.clearActiveBuild();
+                return;
             }
+            const out = res.Output;
+            if (out?.Cancelled) {
+                this.clearActiveBuild();
+                return;
+            }
+            // H6: Early cancel arrived before server persisted the request row -> retry boundedly while build is still in flight
+            if (out?.Status === 'NotFound' && this.IsGenerating && attempt < 3) {
+                this.cancelRetryTimer = setTimeout(() => {
+                    void this.dispatchCancelToServer(seq, this.activeBuildDigestId, requestKey, attempt + 1);
+                }, 350);
+                return;
+            }
+            if (out?.Status && out.Status !== 'NotFound') {
+                this.ErrorMessage = `Digest build already reached status: ${out.Status}`;
+            }
+            this.clearActiveBuild();
         } catch (err) {
-            if (!this.destroyed) {
+            if (!this.destroyed && seq === this.buildSeq) {
                 this.ErrorMessage = `Cancel request failed: ${err instanceof Error ? err.message : String(err)}`;
-                this.cdr.markForCheck();
+                this.clearActiveBuild();
             }
         }
     }
 
     public async ResolveDisambiguation(candidateId: string, decision: 'ConfirmSame' | 'ConfirmDifferent'): Promise<void> {
-        if (!this.Provider || !this.ActiveDigest?.RecordDigestID) {
+        const targetDigestId = this.ActiveDigest?.RecordDigestID;
+        const targetTypeKey = this.SelectedTypeKey;
+        const targetVersion = this.SelectedVersionNumber;
+        if (!this.Provider || !targetDigestId) {
             return;
         }
+        const selGen = this.activeSelectionGen;
         try {
             const res = await new RecordDigestResolveDisambiguationOperation().Execute(
                 {
-                    RecordDigestID: this.ActiveDigest.RecordDigestID,
+                    RecordDigestID: targetDigestId,
                     CandidateID: candidateId,
                     Decision: decision,
                 },
                 { provider: this.Provider },
             );
-            if (this.destroyed) {
+            if (this.destroyed || selGen !== this.activeSelectionGen) {
                 return;
             }
             if (res.Success && res.Output?.Resolved) {
-                await this.loadDossierForType(this.SelectedTypeKey);
-                if (!this.destroyed) {
+                await this.loadDossierForType(targetTypeKey, targetVersion, targetDigestId);
+                if (!this.destroyed && selGen === this.activeSelectionGen) {
                     this.DigestUpdated.emit();
                 }
             }
         } catch (err) {
-            if (!this.destroyed) {
+            if (!this.destroyed && selGen === this.activeSelectionGen) {
                 this.ErrorMessage = err instanceof Error ? err.message : String(err);
                 this.cdr.markForCheck();
             }
@@ -1088,7 +1125,11 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         return this.EligibleTypes[0]?.TypeKey ?? '';
     }
 
-    private async loadDossierForType(typeKey: string, versionNumber?: number): Promise<void> {
+    private async loadDossierForType(
+        typeKey: string,
+        versionNumber?: number,
+        recordDigestId?: string,
+    ): Promise<void> {
         if (!this.Provider || !this.EntityInfo || !this.Record || !typeKey) {
             return;
         }
@@ -1107,6 +1148,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
                         RecordID: recordId,
                         DigestTypeKey: typeKey,
                         VersionNumber: versionNumber,
+                        RecordDigestID: recordDigestId,
                     },
                     { provider: this.Provider },
                 ),
@@ -1185,6 +1227,11 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         this.SelectedVersionNumber = out.VersionNumber ?? 1;
         this.HighlightedClaimNumber = null;
 
+        // H8: Linkify inline `[N]` citation markers into `#rd-cite-N` anchors so clicking any inline marker
+        // inside the real MJ Doc viewer highlights & scrolls the corresponding citation card in the rail.
+        const rawMarkdown = out.MarkdownContent ?? '';
+        const linkedMarkdown = rawMarkdown.replace(/(^|\s)\[(\d+)\](?!\()/g, '$1[[$2]](#rd-cite-$2)');
+
         // Build real MJArtifactVersionEntity populated with the authorized MJ Doc content
         const artVerInfo = this.Provider?.EntityByName('MJ: Artifact Versions');
         if (artVerInfo) {
@@ -1193,7 +1240,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             artVersion.ArtifactID = out.ArtifactID ?? '';
             artVersion.VersionNumber = this.SelectedVersionNumber;
             artVersion.Name = this.ActiveArtifactTitle;
-            artVersion.Content = out.MarkdownContent ?? '';
+            artVersion.Content = linkedMarkdown;
             artVersion.ContentMode = 'Text';
             artVersion.MimeType = 'text/markdown';
             this.ActiveArtifactVersion = artVersion;
@@ -1201,10 +1248,12 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             this.ActiveArtifactVersion = null;
         }
 
-        // Build immutable version selector options
+        // H9: Scope immutable version selector options strictly to the active DocumentID (same ProfileHash)
         const optionsMap = new Map<number, DrawerVersionOption>();
         for (const h of historyVersions) {
-            if (!h.IsRevoked) {
+            if (h.IsRevoked) continue;
+            if (out.DocumentID && h.DocumentID && !UUIDsEqual(h.DocumentID, out.DocumentID)) continue;
+            if (!optionsMap.has(h.VersionNumber)) {
                 optionsMap.set(h.VersionNumber, {
                     RecordDigestID: h.RecordDigestID,
                     VersionNumber: h.VersionNumber,
@@ -1227,12 +1276,25 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         }
         this.VersionOptions = Array.from(optionsMap.values()).sort((a, b) => b.VersionNumber - a.VersionNumber);
 
-        // Map authorized citations with resolved SourceEntityName (H8)
-        this.Citations = (out.Citations ?? []).map((c) => {
+        // H8: Number distinct evidence items in exact first-appearance order matching RenderCitedDigestMarkdown (`[1]`..`[N]`)
+        const markerByEvidenceKey = new Map<string, number>();
+        let nextMarker = 1;
+        const dedupedCitations: DrawerCitationItem[] = [];
+        const sortedRawCits = [...(out.Citations ?? [])].sort((a, b) =>
+            a.ClaimNumber !== b.ClaimNumber ? a.ClaimNumber - b.ClaimNumber : a.Sequence - b.Sequence,
+        );
+        for (const c of sortedRawCits) {
+            const evKey = `${c.SourceKey}::${c.EvidenceLocator ?? ''}::${c.ExcerptText}`;
+            if (markerByEvidenceKey.has(evKey)) {
+                continue;
+            }
+            const markerNumber = nextMarker++;
+            markerByEvidenceKey.set(evKey, markerNumber);
             const entityName =
                 c.SourceEntityID && this.Provider ? (this.Provider.EntityByID(c.SourceEntityID)?.Name ?? null) : null;
-            return {
+            dedupedCitations.push({
                 ID: c.ID,
+                MarkerNumber: markerNumber,
                 ClaimNumber: c.ClaimNumber,
                 SourceKey: c.SourceKey,
                 SourceKind: c.SourceKind,
@@ -1246,21 +1308,26 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
                 IdentityStatus: c.IdentityStatus,
                 ConfidenceScore: c.ConfidenceScore ?? null,
                 SourceDate: c.SourceDate ?? null,
-            };
-        });
+            });
+        }
+        this.Citations = dedupedCitations;
 
-        this.PendingDisambiguations = (out.PendingDisambiguations ?? []).map((d) => ({
-            CandidateID: d.CandidateID,
-            DisplayLabel: d.DisplayName,
-            SourceKey: d.SourceKey,
-            ConfidenceScore: d.MatchScore,
-            MatchReason: d.Reason,
-        }));
+        // H21: Only Pending candidates belong in the actionable Identity Disambiguation Hold banner
+        this.PendingDisambiguations = (out.PendingDisambiguations ?? [])
+            .filter((item) => item.Status === 'Pending')
+            .map((item) => ({
+                CandidateID: item.CandidateID,
+                DisplayLabel: item.DisplayName,
+                SourceKey: item.SourceKey,
+                ConfidenceScore: item.MatchScore,
+                MatchReason: item.Reason,
+            }));
     }
 
     private findPreviousVersion(): DrawerVersionOption | null {
         const curr = this.ActiveDigest?.VersionNumber ?? this.SelectedVersionNumber;
-        return this.VersionOptions.find((v) => v.VersionNumber < curr) ?? null;
+        // H9: Require exact vN-1 predecessor within the same DocumentID
+        return this.VersionOptions.find((v) => v.VersionNumber === curr - 1 && !v.IsRevoked) ?? null;
     }
 
     private resetDiffState(): void {
@@ -1272,7 +1339,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         this.CompareDiffLines = [];
     }
 
-    private scheduleStatusPoll(seq: number, typeKey: string, recordDigestId: string): void {
+    private scheduleStatusPoll(seq: number, selGen: number, typeKey: string, recordDigestId: string): void {
         this.stopPolling();
         this.pollConsecutiveErrors = 0;
         const pollOnce = async (): Promise<void> => {
@@ -1309,7 +1376,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
                 this.cdr.markForCheck();
 
                 if (TERMINAL_BUILD_STATUSES.has(status)) {
-                    await this.finishGenerationAndReload(seq, typeKey, status, res.Output.ErrorMessage ?? undefined);
+                    await this.finishGenerationAndReload(seq, selGen, typeKey, status, res.Output.ErrorMessage ?? undefined);
                     return;
                 }
                 this.pollTimer = setTimeout(() => void pollOnce(), STATUS_POLL_INTERVAL_MS);
@@ -1331,6 +1398,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
 
     private async finishGenerationAndReload(
         seq: number,
+        selGen: number,
         typeKey: string,
         status: string,
         errorMessage?: string,
@@ -1350,7 +1418,8 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             return;
         }
 
-        if (this.SelectedTypeKey === typeKey) {
+        // H7: Preserve any explicit newer type or version selection made while the build was running
+        if (selGen === this.activeSelectionGen && this.SelectedTypeKey === typeKey) {
             await this.loadDossierForType(typeKey);
         }
         if (!this.destroyed && seq === this.buildSeq) {
@@ -1365,6 +1434,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         this.BuildStageText = '';
         this.activeBuildDigestId = null;
         this.activeBuildRequestKey = null;
+        this.cancelRequestedForBuildSeq = null;
         this.cdr.markForCheck();
     }
 
@@ -1372,6 +1442,10 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         if (this.pollTimer !== null) {
             clearTimeout(this.pollTimer);
             this.pollTimer = null;
+        }
+        if (this.cancelRetryTimer !== null) {
+            clearTimeout(this.cancelRetryTimer);
+            this.cancelRetryTimer = null;
         }
     }
 

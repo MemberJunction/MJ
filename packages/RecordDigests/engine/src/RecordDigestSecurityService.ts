@@ -98,7 +98,33 @@ export class RecordDigestSecurityService {
             return null;
         }
         const buildProjected = ProjectEntityValuesForUser(provider, entityInfo, row, buildUser) ?? {};
-        return ProjectEntityValuesForUser(provider, entityInfo, buildProjected, audienceUser) ?? {};
+        const audienceProjected = ProjectEntityValuesForUser(provider, entityInfo, buildProjected, audienceUser) ?? {};
+        // Conservative multi-role Deny-wins protection (C1): exclude encrypted fields and any field
+        // carrying an explicit ReadAccess='Deny' rule on another role, because a reader holding
+        // ReaderRoleID plus that Deny role would aggregate to CanRead=false under MJ Deny-wins rules.
+        const restrictedKeys = new Set<string>();
+        for (const field of entityInfo.Fields ?? []) {
+            if (field.Encrypt) {
+                restrictedKeys.add(field.Name.trim().toLowerCase());
+                if (field.CodeName) restrictedKeys.add(field.CodeName.trim().toLowerCase());
+                continue;
+            }
+            const rules = field.FieldPermissions ?? [];
+            if (rules.some((r) => (r.ReadAccess ?? '').trim().toLowerCase() === 'deny')) {
+                restrictedKeys.add(field.Name.trim().toLowerCase());
+                if (field.CodeName) restrictedKeys.add(field.CodeName.trim().toLowerCase());
+            }
+        }
+        if (restrictedKeys.size === 0) {
+            return audienceProjected;
+        }
+        const safeOut: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(audienceProjected)) {
+            if (!restrictedKeys.has(k.trim().toLowerCase())) {
+                safeOut[k] = v;
+            }
+        }
+        return safeOut;
     }
 
     /** Verifies whether `user` holds the required role (or is an Owner/System principal). */
@@ -367,5 +393,70 @@ export class RecordDigestArtifactPermissionDelegate extends BaseArtifactPermissi
 
     public override async CanShare(_context: ArtifactDelegateContext, _user: UserInfo): Promise<DelegatePermissionDecision> {
         return false;
+    }
+
+    /**
+     * Enforces per-version digest authorization (C2) so an individually revoked historical version
+     * cannot be read or enumerated via MJ Docs even when a newer version is authorized.
+     */
+    public override async CanReadVersion(
+        context: ArtifactDelegateContext,
+        versionId: string,
+        user: UserInfo,
+    ): Promise<DelegatePermissionDecision> {
+        if (!IsValidUUID(context.DelegateRecordID) || !IsValidUUID(versionId) || !user || !user.ID) {
+            return false;
+        }
+        try {
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(context.Provider);
+            if (!systemUser) {
+                return false;
+            }
+            const doc = await context.Provider.GetEntityObject<MJRecordDigestDocumentEntity>(
+                DIGEST_DOCUMENTS_ENTITY,
+                systemUser,
+            );
+            if (!(await doc.Load(context.DelegateRecordID))) {
+                return false;
+            }
+            const rv = RunView.FromMetadataProvider(context.Provider);
+            const digestRes = await rv.RunView<MJRecordDigestEntity>(
+                {
+                    EntityName: DIGESTS_ENTITY,
+                    ExtraFilter: `DocumentID = '${EscapeSQLString(doc.ID)}' AND ArtifactVersionID = '${EscapeSQLString(versionId)}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            const digest = digestRes.Success && digestRes.Results?.length ? digestRes.Results[0] : null;
+            if (!digest) {
+                return false;
+            }
+            const digestType = await context.Provider.GetEntityObject<MJRecordDigestTypeEntity>(
+                DIGEST_TYPES_ENTITY,
+                systemUser,
+            );
+            if (!(await digestType.Load(digest.RecordDigestTypeID))) {
+                return false;
+            }
+            const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+                digest,
+                digestType,
+                doc,
+                user,
+                context.Provider,
+                systemUser,
+            );
+            return verdict.Authorized;
+        } catch (error) {
+            LogError(
+                `RecordDigestArtifactPermissionDelegate.CanReadVersion failed closed: ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+            return false;
+        }
     }
 }

@@ -149,10 +149,33 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
         const evidence: RecordDigestEvidenceItem[] = [];
         const excludedEntities = new Set((context.Profile.ExcludedEntityNames ?? []).map((e) => e.trim().toLowerCase()));
         const excludedRecords = new Set((context.Profile.ExcludedRecordIDs ?? []).map((r) => r.trim().toLowerCase()));
-        for (const row of res.Results) {
+        const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(context.ReaderRoleID, context.Provider);
+        if (!audienceUser) {
+            return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
+        }
+        const linksEntity = context.Provider.EntityByName('MJ: Record Links');
+        if (linksEntity && !linksEntity.GetUserPermisions(audienceUser).CanRead) {
+            return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
+        }
+        for (const rawRow of res.Results) {
+            const projectedLink = linksEntity
+                ? RecordDigestSecurityService.ProjectRowForBuildAndAudience(
+                      context.Provider,
+                      linksEntity,
+                      rawRow as unknown as Record<string, unknown>,
+                      context.BuildUser,
+                      audienceUser,
+                  )
+                : (rawRow as unknown as Record<string, unknown>);
+            if (!projectedLink) {
+                continue;
+            }
+            const row = {
+                ...rawRow,
+                LinkText: typeof projectedLink['LinkText'] === 'string' ? projectedLink['LinkText'] : null,
+            };
             const targetEntity = context.Provider.EntityByID(row.TargetEntityID);
-            const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(context.ReaderRoleID, context.Provider);
-            if (!audienceUser || !targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead || !targetEntity.GetUserPermisions(audienceUser).CanRead) {
+            if (!targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead || !targetEntity.GetUserPermisions(audienceUser).CanRead) {
                 continue;
             }
             if (excludedEntities.has(targetEntity.Name.toLowerCase())) {

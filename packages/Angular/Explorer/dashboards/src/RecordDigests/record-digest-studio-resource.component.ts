@@ -348,12 +348,15 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
     public override async ngOnInit(): Promise<void> {
         super.ngOnInit();
         const cfg = (this.Data?.Configuration ?? {}) as Record<string, unknown>;
+        const restoredQp = this.GetQueryParams();
         if (!this.hasLiveQueryParams) {
-            if (typeof cfg['typeId'] === 'string' && cfg['typeId'].trim()) {
-                this.requestedTypeId = cfg['typeId'].trim();
+            const rawId = restoredQp['typeId'] || (typeof cfg['typeId'] === 'string' ? cfg['typeId'] : '');
+            const rawKey = restoredQp['typeKey'] || (typeof cfg['typeKey'] === 'string' ? cfg['typeKey'] : '');
+            if (rawId.trim()) {
+                this.requestedTypeId = rawId.trim();
             }
-            if (typeof cfg['typeKey'] === 'string' && cfg['typeKey'].trim()) {
-                this.requestedTypeKey = cfg['typeKey'].trim();
+            if (rawKey.trim()) {
+                this.requestedTypeKey = rawKey.trim();
             }
         }
         this.AvailableEntities = [...this.ProviderToUse.Entities]
@@ -376,7 +379,14 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
             return;
         }
         const resolved = this.resolveRequestedType();
-        if (resolved && !UUIDsEqual(resolved.ID, this.SelectedTypeId)) {
+        if (resolved === 'ambiguous') {
+            this.SelectedTypeId = '';
+            this.SelectedTypeKey = '';
+            this.activeDigestTypeEntity = null;
+            this.WorkspaceState = buildEmptyWorkspaceState();
+            this.publishStudioAgentContext();
+            this.cdr.markForCheck();
+        } else if (resolved && !UUIDsEqual(resolved.ID, this.SelectedTypeId)) {
             this.applySelectedDigestTypeById(resolved.ID, false);
         } else if (!incomingId && !incomingKey && this.LiveTypes[0] && !UUIDsEqual(this.LiveTypes[0].ID, this.SelectedTypeId)) {
             this.applySelectedDigestTypeById(this.LiveTypes[0].ID, false);
@@ -429,7 +439,16 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
                 return;
             }
 
-            const target = this.resolveRequestedType() ?? this.LiveTypes.find((t) => UUIDsEqual(t.ID, this.SelectedTypeId)) ?? this.LiveTypes[0];
+            const resolved = this.resolveRequestedType();
+            if (resolved === 'ambiguous') {
+                this.SelectedTypeId = '';
+                this.SelectedTypeKey = '';
+                this.activeDigestTypeEntity = null;
+                this.WorkspaceState = buildEmptyWorkspaceState();
+                this.publishStudioAgentContext();
+                return;
+            }
+            const target = resolved ?? this.LiveTypes.find((t) => UUIDsEqual(t.ID, this.SelectedTypeId)) ?? this.LiveTypes[0];
             this.applySelectedDigestTypeById(target.ID, false);
         } catch (err) {
             if (gen !== this.loadGeneration) {
@@ -460,6 +479,10 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
 
     public OnDigestTypeSelected(typeIdOrKey: string): void {
         const matched = this.findTypeByIdOrKey(typeIdOrKey);
+        if (matched === 'ambiguous') {
+            this.setBanner(`Ambiguous TypeKey '${typeIdOrKey}' — select by immutable Digest Type ID.`, 'error');
+            return;
+        }
         if (matched) {
             this.applySelectedDigestTypeById(matched.ID, true);
         }
@@ -603,8 +626,9 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
                 }
                 InvalidateDigestTypesCache(provider);
 
-                // Only update visible workspace if this digest type is still selected (H13)
-                if (saveSelectionGen === this.selectionGeneration && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
+                // Reconcile visible workspace whenever this type is currently selected under the same provider
+                // (covers both immediate completion and A -> B -> A re-selection without stale Revision/checkboxes!)
+                if (provider === this.ProviderToUse && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
                     const updatedType = liveType ?? targetEntity;
                     this.activeDigestTypeEntity = updatedType;
                     const updatedStudio = this.buildStudioSurfaceData(updatedType);
@@ -617,7 +641,7 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
             });
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (saveSelectionGen === this.selectionGeneration && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
+            if (provider === this.ProviderToUse && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
                 this.setBanner(msg, 'error');
             }
         }
@@ -710,7 +734,7 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
         return { CommittedRevision: nextRevision, UpdatedSources: updatedSources };
     }
 
-    private resolveRequestedType(): MJRecordDigestTypeEntity | null {
+    private resolveRequestedType(): MJRecordDigestTypeEntity | 'ambiguous' | null {
         if (this.requestedTypeId) {
             const byId = this.LiveTypes.find((t) => UUIDsEqual(t.ID, this.requestedTypeId!));
             if (byId) {
@@ -720,22 +744,21 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
         if (this.requestedTypeKey) {
             const lower = this.requestedTypeKey.toLowerCase();
             const matches = this.LiveTypes.filter((t) => t.TypeKey.toLowerCase() === lower);
-            // Resolve ?typeKey= cleanly when uniquely resolvable (or fall back to first only if explicitly requested)
             if (matches.length === 1) {
                 return matches[0];
             }
             if (matches.length > 1) {
                 this.setBanner(
-                    `Multiple Digest Types share TypeKey '${this.requestedTypeKey}'; select by specific entity or use ?typeId=.`,
-                    'info',
+                    `Ambiguous TypeKey '${this.requestedTypeKey}' matches ${matches.length} entities. Choose a specific Digest Type from the selector (using ?typeId=) before editing.`,
+                    'error',
                 );
-                return matches[0];
+                return 'ambiguous';
             }
         }
         return null;
     }
 
-    private findTypeByIdOrKey(idOrKey: string): MJRecordDigestTypeEntity | null {
+    private findTypeByIdOrKey(idOrKey: string): MJRecordDigestTypeEntity | 'ambiguous' | null {
         const trimmed = idOrKey.trim();
         if (!trimmed) {
             return null;
@@ -745,7 +768,11 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
             return byId;
         }
         const lower = trimmed.toLowerCase();
-        return this.LiveTypes.find((t) => t.TypeKey.toLowerCase() === lower) ?? null;
+        const matches = this.LiveTypes.filter((t) => t.TypeKey.toLowerCase() === lower);
+        if (matches.length === 1) {
+            return matches[0];
+        }
+        return matches.length > 1 ? 'ambiguous' : null;
     }
 
     private applySelectedDigestTypeById(typeId: string, pushUrl: boolean): void {
@@ -827,6 +854,9 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
                     const id = typeof params['TypeId'] === 'string' ? params['TypeId'] : '';
                     const key = typeof params['TypeKey'] === 'string' ? params['TypeKey'] : '';
                     const target = this.findTypeByIdOrKey(id || key);
+                    if (target === 'ambiguous') {
+                        return { Success: false, ErrorMessage: `Ambiguous TypeKey '${key}' — pass immutable TypeId instead.` };
+                    }
                     if (!target) {
                         return { Success: false, ErrorMessage: 'Digest type not found' };
                     }

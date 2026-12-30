@@ -341,3 +341,360 @@ describe('Audience Intersection (C1) and Managed Artifact Visibility', () => {
         expect(deniedRow).toBeNull();
     });
 });
+
+
+describe('Wave 3 security, version-level authorization, CAS, and disambiguation invariants', () => {
+    it('C1: ProjectRowForBuildAndAudience enforces multi-role Deny-wins FLS (case-insensitive) and strips encrypted fields', async () => {
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+        const salesRoleId = '11111111-1111-4111-8111-111111111111';
+        const denyRoleId = '22222222-2222-4222-8222-222222222222';
+        const mockProvider = {
+            Roles: [
+                { ID: salesRoleId, Name: 'Sales' },
+                { ID: denyRoleId, Name: 'RestrictedSales' },
+            ],
+        } as never;
+        const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(salesRoleId, mockProvider)!;
+        const multiRoleBuildUser = {
+            ID: 'user-multi',
+            Type: 'User',
+            UserRoles: [
+                { RoleID: salesRoleId, Role: 'Sales' },
+                { RoleID: denyRoleId, Role: 'RestrictedSales' },
+            ],
+        } as never;
+
+        const entity = {
+            Name: 'Contacts',
+            EnableFieldLevelSecurity: true,
+            Fields: [
+                { Name: 'ID', Encrypt: false, FieldPermissions: [] },
+                { Name: 'FullName', Encrypt: false, FieldPermissions: [] },
+                { Name: 'SSN', Encrypt: true, FieldPermissions: [] },
+                {
+                    Name: 'Compensation',
+                    Encrypt: false,
+                    FieldPermissions: [
+                        { RoleID: salesRoleId, ReadAccess: 'Allow' },
+                        { RoleID: denyRoleId, ReadAccess: 'deny' },
+                    ],
+                },
+            ],
+            GetUserPermisions: () => ({ CanRead: true }),
+        } as never;
+
+        const projected = RecordDigestSecurityService.ProjectRowForBuildAndAudience(
+            mockProvider,
+            entity,
+            { ID: 'c-1', FullName: 'Amelie Laurent', SSN: '123-45-6789', Compensation: 250000 },
+            multiRoleBuildUser,
+            audienceUser,
+        );
+        expect(projected).not.toBeNull();
+        expect(projected?.FullName).toBe('Amelie Laurent');
+        expect(projected).not.toHaveProperty('SSN');
+        expect(projected).not.toHaveProperty('Compensation');
+    });
+
+    it('C2: RecordDigestArtifactPermissionDelegate.CanReadVersion allows Ready v2 and denies EpochRevoked v1 on same ArtifactID', async () => {
+        const { vi } = await import('vitest');
+        const { RunView } = await import('@memberjunction/core');
+        const { WellKnownUserSource } = await import('@memberjunction/core');
+        const { RecordDigestArtifactPermissionDelegate, RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+
+        const artifactId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const v1Id = '11111111-1111-4111-8111-111111111101';
+        const v2Id = '22222222-2222-4222-8222-222222222202';
+        const docId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+        const typeId = '33333333-3333-4333-8333-333333333333';
+        const readerUser = { ID: 'user-r1', Type: 'User', UserRoles: [] } as never;
+        const sysUser = { ID: 'sys-1', Type: 'Owner', UserRoles: [] } as never;
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const mockProvider = {
+            ProviderType: 'Database',
+            CurrentUser: readerUser,
+            Entities: [],
+            Roles: [],
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: Record Digest Documents') {
+                    return { ID: docId, Load: async () => true };
+                }
+                if (name === 'MJ: Record Digest Types') {
+                    return { ID: typeId, Load: async () => true };
+                }
+                return { Load: async () => false };
+            }),
+        } as never;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
+                if (params.ExtraFilter?.includes(v1Id)) {
+                    return { Success: true, Results: [{ ID: 'rd-v1', Status: 'EpochRevoked', ArtifactVersionID: v1Id, RecordDigestTypeID: typeId }] };
+                }
+                if (params.ExtraFilter?.includes(v2Id)) {
+                    return { Success: true, Results: [{ ID: 'rd-v2', Status: 'Ready', ArtifactVersionID: v2Id, RecordDigestTypeID: typeId }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as never);
+
+        vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockImplementation(async (digest) => {
+            const status = (digest as { Status?: string }).Status;
+            return { Authorized: status === 'Ready', DenialReason: status === 'Ready' ? undefined : 'EpochRevoked' };
+        });
+
+        const delegate = new RecordDigestArtifactPermissionDelegate();
+        const ctx = {
+            ArtifactID: artifactId,
+            ArtifactOwnerUserID: 'owner-1',
+            DelegateEntityID: 'ent-doc',
+            DelegateEntityName: 'MJ: Record Digest Documents',
+            DelegateRecordID: docId,
+            Provider: mockProvider,
+        };
+
+        const v2Decision = await delegate.CanReadVersion(ctx, v2Id, readerUser);
+        const v1Decision = await delegate.CanReadVersion(ctx, v1Id, readerUser);
+        expect(v2Decision).toBe(true);
+        expect(v1Decision).toBe(false);
+        vi.restoreAllMocks();
+    });
+
+    it('H3: RecordDigestEngine.GetHistory discovers all active digest types on a record even when another type has 26+ versions', async () => {
+        const { vi } = await import('vitest');
+        const { RunView } = await import('@memberjunction/core');
+        const { WellKnownUserSource } = await import('@memberjunction/core');
+        const { RecordDigestEngine } = await import('../RecordDigestEngine.js');
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+
+        const entityId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+        const recordId = 'rrrrrrrr-rrrr-4rrr-8rrr-rrrrrrrrrrrr';
+        const typeAId = 'aaaa1111-1111-4111-8111-111111111111';
+        const typeBId = 'bbbb2222-2222-4222-8222-222222222222';
+        const docAId = 'd0000001-1111-4111-8111-111111111111';
+        const docBId = 'd0000002-2222-4222-8222-222222222222';
+        const latestA = 'a0000026-1111-4111-8111-111111111111';
+        const latestB = 'b0000001-2222-4222-8222-222222222222';
+        const user = { ID: 'u-1', Type: 'User', UserRoles: [] } as never;
+        const sysUser = { ID: 'sys-1', Type: 'Owner', UserRoles: [] } as never;
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const provider = {
+            ProviderType: 'Database',
+            CurrentUser: user,
+            EntityByID: (id: string) => (id === entityId ? { ID: entityId, Name: 'MJ: Users', GetUserPermisions: () => ({ CanRead: true }), PrimaryKeys: [{ Name: 'ID' }] } : undefined),
+            EntityByName: (n: string) => (n === 'MJ: Users' ? { ID: entityId, Name: 'MJ: Users', GetUserPermisions: () => ({ CanRead: true }), PrimaryKeys: [{ Name: 'ID' }] } : undefined),
+            Entities: [{ ID: entityId, Name: 'MJ: Users', GetUserPermisions: () => ({ CanRead: true }), PrimaryKeys: [{ Name: 'ID' }] }],
+            Roles: [],
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: Record Digests') {
+                    const obj: Record<string, unknown> = {};
+                    obj.Load = async (id: string) => {
+                        if (id === latestA) {
+                            Object.assign(obj, { ID: latestA, EntityID: entityId, RecordID: recordId, RecordDigestTypeID: typeAId, DocumentID: docAId, VersionNumber: 26, Status: 'Ready', CoverageStatus: 'Complete', IsPartial: false, BuiltAt: '2026-12-30T10:00:00Z' });
+                            return true;
+                        }
+                        if (id === latestB) {
+                            Object.assign(obj, { ID: latestB, EntityID: entityId, RecordID: recordId, RecordDigestTypeID: typeBId, DocumentID: docBId, VersionNumber: 1, Status: 'Ready', CoverageStatus: 'Complete', IsPartial: false, BuiltAt: '2026-01-01T10:00:00Z' });
+                            return true;
+                        }
+                        return false;
+                    };
+                    return obj;
+                }
+                if (name === 'MJ: Record Digest Types') {
+                    const obj: Record<string, unknown> = {};
+                    obj.Load = async (id: string) => {
+                        if (id === typeAId) {
+                            Object.assign(obj, { ID: typeAId, TypeKey: 'core.type.a', Name: 'Type A', Status: 'Active' });
+                            return true;
+                        }
+                        if (id === typeBId) {
+                            Object.assign(obj, { ID: typeBId, TypeKey: 'core.type.b', Name: 'Type B', Status: 'Active' });
+                            return true;
+                        }
+                        return false;
+                    };
+                    return obj;
+                }
+                return { Load: async () => false };
+            }),
+        } as never;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Record Digest Documents') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: docAId, EntityID: entityId, RecordID: recordId, RecordDigestTypeID: typeAId, LatestDigestID: latestA },
+                            { ID: docBId, EntityID: entityId, RecordID: recordId, RecordDigestTypeID: typeBId, LatestDigestID: latestB },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Record Digests') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: latestA,
+                                EntityID: entityId,
+                                RecordID: recordId,
+                                RecordDigestTypeID: typeAId,
+                                DocumentID: docAId,
+                                VersionNumber: 26,
+                                Status: 'Ready',
+                                CoverageStatus: 'Complete',
+                                IsPartial: false,
+                                BuiltAt: '2026-12-30T10:00:00Z',
+                            },
+                            {
+                                ID: latestB,
+                                EntityID: entityId,
+                                RecordID: recordId,
+                                RecordDigestTypeID: typeBId,
+                                DocumentID: docBId,
+                                VersionNumber: 1,
+                                Status: 'Ready',
+                                CoverageStatus: 'Complete',
+                                IsPartial: false,
+                                BuiltAt: '2026-01-01T10:00:00Z',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Record Digest Types') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: typeAId, TypeKey: 'core.type.a', Name: 'Type A' },
+                            { ID: typeBId, TypeKey: 'core.type.b', Name: 'Type B' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as never);
+
+        vi.spyOn(RecordDigestSecurityService, 'CanReadRootRecord').mockResolvedValue(true);
+        vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockResolvedValue({ Authorized: true });
+
+        const history = await RecordDigestEngine.Instance.GetHistory(
+            { EntityName: 'MJ: Users', RecordID: recordId },
+            user,
+            provider,
+        );
+        expect(history.Versions.map((h) => h.DigestTypeKey).sort()).toEqual(['core.type.a', 'core.type.b']);
+        vi.restoreAllMocks();
+    });
+
+    it('H12: MJRecordDigestTypeServerEntity registers TransactionGroup pre-lock and CAS hook that allows first commit and rejects second stale client', async () => {
+        const { vi } = await import('vitest');
+        const { BaseEntity } = await import('@memberjunction/core');
+        const { MJRecordDigestTypeServerEntity } = await import('../MJRecordDigestTypeServerEntity.js');
+        const typeId = '33333333-3333-4333-8333-333333333333';
+        let committedRevision = 2;
+
+        const makeTxGroup = () => {
+            const locks: Array<(fn: () => Promise<unknown>) => Promise<unknown>> = [];
+            const hooks: Array<() => Promise<void>> = [];
+            return {
+                locks,
+                hooks,
+                RegisterPreTransactionLock: (_key: string, withLock: (fn: () => Promise<unknown>) => Promise<unknown>) => {
+                    locks.push(withLock);
+                },
+                RegisterBeforeSubmitHook: (cb: () => Promise<void>) => {
+                    hooks.push(cb);
+                },
+            };
+        };
+
+        const makeEntity = (expectedRev: number, txGroup: ReturnType<typeof makeTxGroup>) => {
+            const ent = Object.create(MJRecordDigestTypeServerEntity.prototype) as MJRecordDigestTypeServerEntity;
+            Object.defineProperties(ent, {
+                ID: { get: () => typeId, configurable: true },
+                Revision: { get: () => expectedRev + 1, configurable: true },
+                IsSaved: { get: () => true, configurable: true },
+                TransactionGroup: { get: () => txGroup, configurable: true },
+                ContextCurrentUser: { get: () => ({ ID: 'u-1', Type: 'Owner' }), configurable: true },
+                ProviderToUse: {
+                    get: () => ({
+                        GetEntityObject: async () => ({
+                            Revision: committedRevision,
+                            Load: async () => true,
+                        }),
+                    }),
+                    configurable: true,
+                },
+                LatestResult: { value: { Errors: [] as string[] }, configurable: true },
+            });
+            (ent as unknown as { GetFieldByName: (n: string) => unknown }).GetFieldByName = (n: string) =>
+                n === 'Revision' ? { Dirty: true, OldValue: expectedRev, Value: expectedRev + 1 } : null;
+            return ent;
+        };
+
+        const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+
+        const tx1 = makeTxGroup();
+        const client1 = makeEntity(2, tx1);
+        expect(await client1.Save()).toBe(true);
+        expect(tx1.locks.length).toBe(1);
+        expect(tx1.hooks.length).toBe(1);
+
+        const tx2 = makeTxGroup();
+        const client2 = makeEntity(2, tx2);
+        expect(await client2.Save()).toBe(true);
+        expect(tx2.hooks.length).toBe(1);
+
+        // First client commits inside its transaction -> succeeds and advances Revision to 3
+        await expect(tx1.hooks[0]()).resolves.toBeUndefined();
+        committedRevision = 3;
+
+        // Second client executes its before-submit hook inside transaction -> rejects stale Revision 2 vs 3!
+        await expect(tx2.hooks[0]()).rejects.toThrow(/policy conflict: expected revision 2, but committed revision is 3/i);
+        superSaveSpy.mockRestore();
+    });
+
+    it('H21: ResolveDisambiguation refuses to overwrite an already-resolved candidate and does not persist changes', async () => {
+        const { vi } = await import('vitest');
+        const { WellKnownUserSource } = await import('@memberjunction/core');
+        const { RecordDigestEngine } = await import('../RecordDigestEngine.js');
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+        const user = { ID: 'u-1', Type: 'Owner', UserRoles: [] } as never;
+        const sysUser = { ID: 'sys-1', Type: 'Owner', UserRoles: [] } as never;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockResolvedValue({ Authorized: true });
+
+        const saveSpy = vi.fn(async () => true);
+        const digestRow = {
+            ID: '11111111-1111-4111-8111-111111111199',
+            DocumentID: '22222222-2222-4222-8222-222222222299',
+            RecordDigestTypeID: '33333333-3333-4333-8333-333333333399',
+            PendingDisambiguationsJSON: JSON.stringify([
+                { CandidateID: 'cand-1', CandidateTitle: 'Already Confirmed', Status: 'ConfirmedSame', ConfidenceScore: 0.9 },
+            ]),
+            Load: async () => true,
+            Save: saveSpy,
+        };
+        const provider = {
+            ProviderType: 'Database',
+            CurrentUser: user,
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: Record Digests') return digestRow;
+                return { ID: 'mock-id', Load: async () => true };
+            }),
+        } as never;
+
+        const out = await RecordDigestEngine.Instance.ResolveDisambiguation(
+            { RecordDigestID: digestRow.ID, CandidateID: 'cand-1', Decision: 'ConfirmDifferent' },
+            user,
+            provider,
+        );
+        expect(out.Resolved).toBe(false);
+        expect(out.RemainingPendingCount).toBe(0);
+        expect(saveSpy).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+    });
+});

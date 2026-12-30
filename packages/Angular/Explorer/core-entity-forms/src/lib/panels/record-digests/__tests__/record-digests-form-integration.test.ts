@@ -451,3 +451,247 @@ describe('Record Digests Entity Form Integration (Toolbar, Wildcard Panel, Real 
         InvalidateDigestTypesCache(provider);
     });
 });
+
+
+describe('Wave 3 Record Digest Drawer & Panel invariants (H6, H7, H8, H9, H21)', () => {
+    const usersEntityId = 'e0238f34-2837-ef11-86d4-6045bdee16e6';
+    const recordId = '11111111-1111-4111-8111-111111111102';
+
+    beforeEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('H8: ExtractDigestSummarySnippet skips blockquote notices and extracts the executive summary paragraph', () => {
+        const md = [
+            '# Executive Dossier',
+            '',
+            '> **Partial Digest Notice:** One external source timed out.',
+            '> See provenance rail for details.',
+            '',
+            'Amelie Laurent leads Global Advisory at International Consulting Federation with strong Q4 momentum [1].',
+        ].join('\n');
+        const snippet = ExtractDigestSummarySnippet(md, 140);
+        expect(snippet).toContain('Amelie Laurent leads Global Advisory');
+        expect(snippet).not.toContain('Partial Digest Notice');
+    });
+
+    it('H8/H9/H21: applyAuthorizedDossier aligns 2 claims across 3 evidence markers [1..3], scopes VersionOptions to active DocumentID with exact vN-1 diff, and filters Pending disambiguations only', () => {
+        const artVerInfo = new EntityInfo({
+            ID: '33333333-3333-4333-8333-333333333301',
+            Name: 'MJ: Artifact Versions',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                { Name: 'ArtifactID', Type: 'uniqueidentifier' },
+                { Name: 'VersionNumber', Type: 'int' },
+                { Name: 'Name', Type: 'nvarchar' },
+                { Name: 'Content', Type: 'nvarchar' },
+                { Name: 'ContentMode', Type: 'nvarchar' },
+                { Name: 'MimeType', Type: 'nvarchar' },
+            ],
+        });
+        const provider = {
+            ...createMockProvider('user-a', [{ ID: usersEntityId, Name: 'MJ: Users' }]),
+            EntityByName: (n: string) =>
+                n === 'MJ: Artifact Versions'
+                    ? (artVerInfo as never)
+                    : n === 'MJ: Users'
+                        ? ({ ID: usersEntityId, Name: 'MJ: Users' } as never)
+                        : undefined,
+        } as unknown as IMetadataProvider;
+
+        const drawer = Object.create(RecordDigestDrawerComponent.prototype) as RecordDigestDrawerComponent;
+        Object.assign(drawer, {
+            cdr: { markForCheck: vi.fn() },
+            navigationService: null,
+            Provider: provider,
+            EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' },
+            Record: { IsSaved: true, EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' }, PrimaryKey: { ToCompactURLSegment: () => recordId }, ProviderToUse: provider },
+            SelectedTypeKey: 'common.person.professional',
+            EligibleTypes: [{ DigestTypeID: 'dt-1', TypeKey: 'common.person.professional', Name: 'Professional Dossier', SourceCount: 3 }],
+            VersionOptions: [],
+            Citations: [],
+            PendingDisambiguations: [],
+            ViewMode: 'loading',
+            ShowDiff: false,
+            CompareDiffLines: [],
+            CompareError: null,
+            activeCompareKey: null,
+            compareLoadSeq: 0,
+            dossierLoadSeq: 1,
+            activeSelectionGen: 1,
+            destroyed: false,
+        });
+
+        (drawer as unknown as {
+            applyAuthorizedDossier: (out: Record<string, unknown>, history: Array<Record<string, unknown>>) => void;
+        }).applyAuthorizedDossier(
+            {
+                Authorized: true,
+                Found: true,
+                RecordDigestID: 'rd-doc1-v3',
+                DocumentID: 'doc-1',
+                ArtifactID: 'art-1',
+                ArtifactVersionID: 'artv-3',
+                VersionNumber: 3,
+                Status: 'Ready',
+                MarkdownContent: 'First claim [1] and second evidence [2]. Second claim [2] and third [3].',
+                Citations: [
+                    { ClaimNumber: 1, Sequence: 1, SourceKey: 'src.a', EvidenceLocator: 'loc-1', ExcerptText: 'Excerpt 1', TrustTier: 'High' },
+                    { ClaimNumber: 1, Sequence: 2, SourceKey: 'src.b', EvidenceLocator: 'loc-2', ExcerptText: 'Excerpt 2', TrustTier: 'High' },
+                    { ClaimNumber: 2, Sequence: 1, SourceKey: 'src.b', EvidenceLocator: 'loc-2', ExcerptText: 'Excerpt 2', TrustTier: 'High' },
+                    { ClaimNumber: 2, Sequence: 2, SourceKey: 'src.c', EvidenceLocator: 'loc-3', ExcerptText: 'Excerpt 3', TrustTier: 'Medium' },
+                ],
+                PendingDisambiguations: [
+                    { CandidateID: 'c-1', CandidateLabel: 'Pending Match', Status: 'Pending', ConfidenceScore: 0.72 },
+                    { CandidateID: 'c-2', CandidateLabel: 'Confirmed Match', Status: 'ConfirmedSame', ConfidenceScore: 0.95 },
+                    { CandidateID: 'c-3', CandidateLabel: 'Rejected Match', Status: 'ConfirmedDifferent', ConfidenceScore: 0.41 },
+                ],
+            },
+            [
+                { RecordDigestID: 'rd-doc1-v3', DocumentID: 'doc-1', VersionNumber: 3, DigestTypeKey: 'common.person.professional', Status: 'Ready', IsRevoked: false },
+                { RecordDigestID: 'rd-doc1-v1', DocumentID: 'doc-1', VersionNumber: 1, DigestTypeKey: 'common.person.professional', Status: 'Ready', IsRevoked: false },
+                { RecordDigestID: 'rd-doc2-v2', DocumentID: 'doc-2', VersionNumber: 2, DigestTypeKey: 'common.person.professional', Status: 'Ready', IsRevoked: false },
+            ],
+        );
+
+        // H8: 3 distinct evidence items aligned to MarkerNumber 1, 2, 3 and clickable #rd-cite-N links in artifact Content
+        expect(drawer.Citations.map((c) => c.MarkerNumber)).toEqual([1, 2, 3]);
+        expect(drawer.Citations.map((c) => c.SourceKey)).toEqual(['src.a', 'src.b', 'src.c']);
+        expect(drawer.ActiveArtifactVersion?.Content).toContain('(#rd-cite-1)');
+        expect(drawer.ActiveArtifactVersion?.Content).toContain('(#rd-cite-3)');
+
+        // H9: VersionOptions strictly scoped to active DocumentID (doc-1) & exact vN-1 (v2) missing -> CanCompareWithPrevious is false!
+        expect(drawer.VersionOptions.map((v) => v.RecordDigestID)).toEqual(['rd-doc1-v3', 'rd-doc1-v1']);
+        expect(drawer.CanCompareWithPrevious).toBe(false);
+
+        // H21: PendingDisambiguations excludes ConfirmedSame & ConfirmedDifferent candidates
+        expect(drawer.PendingDisambiguations.map((c) => c.CandidateID)).toEqual(['c-1']);
+    });
+
+    it('H7: switching to v1 while a refresh is in flight drops the stale refresh response', async () => {
+        const provider = createMockProvider('user-a', [{ ID: usersEntityId, Name: 'MJ: Users' }]);
+        let resolveRefresh!: (val: unknown) => void;
+        const refreshPromise = new Promise((r) => { resolveRefresh = r; });
+
+        vi.spyOn(RecordDigestGetOrBuildOperation.prototype, 'Execute').mockReturnValue(refreshPromise as never);
+        vi.spyOn(RecordDigestGetHistoryOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: {
+                Versions: [
+                    { RecordDigestID: 'rd-v2', DocumentID: 'doc-1', VersionNumber: 2, DigestTypeKey: 'common.person.professional', Status: 'Ready', IsRevoked: false },
+                    { RecordDigestID: 'rd-v1', DocumentID: 'doc-1', VersionNumber: 1, DigestTypeKey: 'common.person.professional', Status: 'Ready', IsRevoked: false },
+                ],
+            },
+        } as never);
+        vi.spyOn(RecordDigestGetOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: {
+                Authorized: true,
+                Found: true,
+                RecordDigestID: 'rd-v1',
+                DocumentID: 'doc-1',
+                VersionNumber: 1,
+                MarkdownContent: 'Version 1 pinned body',
+                Status: 'Ready',
+                Citations: [],
+                PendingDisambiguations: [],
+            },
+        } as never);
+
+        const drawer = Object.create(RecordDigestDrawerComponent.prototype) as RecordDigestDrawerComponent;
+        Object.assign(drawer, {
+            cdr: { markForCheck: vi.fn() },
+            navigationService: null,
+            Provider: provider,
+            EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' },
+            Record: { IsSaved: true, EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' }, PrimaryKey: { ToCompactURLSegment: () => recordId }, ProviderToUse: provider },
+            SelectedTypeKey: 'common.person.professional',
+            SelectedVersionNumber: 2,
+            EligibleTypes: [{ DigestTypeID: 'dt-1', TypeKey: 'common.person.professional', Name: 'Professional Dossier', SourceCount: 3 }],
+            ViewMode: 'ready',
+            ActiveDigest: { RecordDigestID: 'rd-v2', DocumentID: 'doc-1', VersionNumber: 2, MarkdownContent: 'v2' },
+            VersionOptions: [
+                { RecordDigestID: 'rd-v2', VersionNumber: 2, Status: 'Ready', AsOfAt: null, ActualCostUSD: 0, IsRevoked: false },
+                { RecordDigestID: 'rd-v1', VersionNumber: 1, Status: 'Ready', AsOfAt: null, ActualCostUSD: 0, IsRevoked: false },
+            ],
+            Citations: [],
+            PendingDisambiguations: [],
+            ShowDiff: false,
+            CompareDiffLines: [],
+            CompareError: null,
+            activeCompareKey: null,
+            activeSelectionGen: 1,
+            dossierLoadSeq: 1,
+            compareLoadSeq: 0,
+            buildSeq: 0,
+            destroyed: false,
+            pollTimer: null,
+            cancelRetryTimer: null,
+            activeBuildRequestKey: null,
+            activeBuildDigestId: null,
+            cancelRequestedForBuildSeq: null,
+            DigestUpdated: { emit: vi.fn() },
+        });
+
+        const refreshCall = drawer.OnRefreshDigest('common.person.professional');
+        // User switches to v1 before refresh completes
+        await drawer.OnVersionChanged(1);
+        expect(drawer.ActiveDigest?.RecordDigestID).toBe('rd-v1');
+
+        // Stale refresh resolves late -> must NOT overwrite v1!
+        resolveRefresh({
+            Success: true,
+            Output: {
+                Status: 'Ready',
+                RecordDigestID: 'rd-v3',
+                VersionNumber: 3,
+            },
+        });
+        await refreshCall;
+        expect(drawer.ActiveDigest?.RecordDigestID).toBe('rd-v1');
+    });
+
+    it('H6: early CancelGeneration on NotFound retries boundedly and reconciles cleanly', async () => {
+        vi.useFakeTimers();
+        try {
+            const provider = createMockProvider('user-a', [{ ID: usersEntityId, Name: 'MJ: Users' }]);
+            let attempts = 0;
+            vi.spyOn(RecordDigestCancelOperation.prototype, 'Execute').mockImplementation(async () => {
+                attempts++;
+                if (attempts === 1) {
+                    return { Success: true, Output: { Cancelled: false, Status: 'NotFound' } } as never;
+                }
+                return { Success: true, Output: { Cancelled: true, Status: 'Cancelled' } } as never;
+            });
+
+            const drawer = Object.create(RecordDigestDrawerComponent.prototype) as RecordDigestDrawerComponent;
+            Object.assign(drawer, {
+                cdr: { markForCheck: vi.fn() },
+                navigationService: null,
+                Provider: provider,
+                EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' },
+                Record: { IsSaved: true, EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' }, PrimaryKey: { ToCompactURLSegment: () => recordId }, ProviderToUse: provider },
+                SelectedTypeKey: 'common.person.professional',
+                ViewMode: 'building',
+                IsGenerating: true,
+                ActiveDigest: null,
+                activeBuildRequestKey: 'idem-early-1',
+                activeBuildDigestId: null,
+                activeSelectionGen: 1,
+                dossierLoadSeq: 1,
+                buildSeq: 1,
+                cancelRequestedForBuildSeq: null,
+                destroyed: false,
+                pollTimer: null,
+                cancelRetryTimer: null,
+            });
+
+            await drawer.CancelGeneration();
+            await vi.advanceTimersByTimeAsync(1500);
+            expect(attempts).toBeGreaterThanOrEqual(2);
+            expect(drawer.IsGenerating).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

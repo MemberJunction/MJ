@@ -3,32 +3,31 @@
 -- Retire Standalone "Record Digests" Application (ID: 9E4C7A12-6D3B-4F88-B912-3A6E5C8D4F10)
 --
 -- Record Digests surfaces are relocated to their native MJExplorer homes:
---   1. Record Dossier Viewer + On-Demand Generate -> Entity Record Forms (toolbar + drawer + panel)
+--   1. Record Dossier Viewer + On-Demand Generate -> Entity Record Forms (toolbar + MJ Doc drawer + panel)
 --   2. Digest Types & Multi-App Sources Studio    -> Knowledge Hub -> Digests tab
 --   3. Record Processes Work Queue Dashboard      -> Admin -> System & Dev -> Record Processes
 --
 -- Preserves ALL Record Digest schema tables, entities, prompts, and Remote Operations intact.
--- Handles all incoming foreign keys to [__mj].[Application] safely and idempotently.
+-- Handles all incoming foreign keys to [__mj].[Application] safely and idempotently without
+-- silently transferring MagicLinkInvite access grants to unrelated applications.
 -- ============================================================================
 
 DECLARE @AppID UNIQUEIDENTIFIER = '9E4C7A12-6D3B-4F88-B912-3A6E5C8D4F10';
-DECLARE @KnowledgeHubAppID UNIQUEIDENTIFIER = '1B8A5C3D-7E2F-4A9B-8C1D-3E5F7A9B2C4D';
-DECLARE @HomeAppID UNIQUEIDENTIFIER = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E';
-DECLARE @FallbackAppID UNIQUEIDENTIFIER;
+DECLARE @KnowledgeHubAppID UNIQUEIDENTIFIER = '796EB8B2-B392-428B-839C-E9637C3D7EDB';
+DECLARE @HomeAppID UNIQUEIDENTIFIER = '5D0419BD-21AE-44DD-BC87-DCE0819860F5';
+DECLARE @WidgetFallbackAppID UNIQUEIDENTIFIER;
 
 IF EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[Application] WHERE [ID] = @AppID)
 BEGIN
-    -- Resolve a surviving target application for NOT NULL app-scoped references (prefer Knowledge Hub, then Home, then any surviving app)
-    SELECT TOP 1 @FallbackAppID = [ID]
+    -- Resolve intentional destination for retained widget instances ONLY (verified Knowledge Hub, then Home)
+    SELECT TOP 1 @WidgetFallbackAppID = [ID]
     FROM [${flyway:defaultSchema}].[Application]
-    WHERE [ID] <> @AppID
+    WHERE [ID] IN (@KnowledgeHubAppID, @HomeAppID)
     ORDER BY
         CASE
             WHEN [ID] = @KnowledgeHubAppID THEN 0
-            WHEN [ID] = @HomeAppID THEN 1
-            ELSE 2
-        END,
-        [ID];
+            ELSE 1
+        END;
 
     -- 1. Migrate retained user content to Global scope (satisfying CK_Conversation_ScopeAppBinding & CK_Dashboard_Scope)
     UPDATE [${flyway:defaultSchema}].[Conversation]
@@ -41,43 +40,71 @@ BEGIN
         [ApplicationID] = NULL
     WHERE [ApplicationID] = @AppID;
 
-    -- 2. Remove disposable app-scoped user preferences & magic-link join rows
+    -- 2. Remove disposable app-scoped user preferences
     DELETE FROM [${flyway:defaultSchema}].[DashboardUserPreference]
     WHERE [ApplicationID] = @AppID;
 
+    -- 3. Revoke & remove MagicLinkInvite rows targeting the retired app without transferring grants,
+    --    while preserving MagicLinkRedemption audit history by nulling its nullable InviteID reference.
+    UPDATE [${flyway:defaultSchema}].[MagicLinkInvite]
+    SET [Status] = 'Revoked'
+    WHERE [ApplicationID] = @AppID
+      AND [Status] = 'Active';
+
+    UPDATE [${flyway:defaultSchema}].[MagicLinkRedemption]
+    SET [InviteID] = NULL
+    WHERE [InviteID] IN (
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[MagicLinkInvite]
+        WHERE [ApplicationID] = @AppID
+    );
+
+    DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteAllowedDomain]
+    WHERE [InviteID] IN (
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[MagicLinkInvite]
+        WHERE [ApplicationID] = @AppID
+    );
+
+    DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteAllowedPath]
+    WHERE [InviteID] IN (
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[MagicLinkInvite]
+        WHERE [ApplicationID] = @AppID
+    );
+
+    DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteRole]
+    WHERE [InviteID] IN (
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[MagicLinkInvite]
+        WHERE [ApplicationID] = @AppID
+    );
+
     DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteApplication]
+    WHERE [ApplicationID] = @AppID
+       OR [InviteID] IN (
+            SELECT [ID]
+            FROM [${flyway:defaultSchema}].[MagicLinkInvite]
+            WHERE [ApplicationID] = @AppID
+       );
+
+    DELETE FROM [${flyway:defaultSchema}].[MagicLinkInvite]
     WHERE [ApplicationID] = @AppID;
 
-    -- 3. Re-point NOT NULL app-scoped widget instances and magic-link invites to surviving fallback app (or remove if none exists)
-    IF @FallbackAppID IS NOT NULL
+    -- 4. Re-point ConversationWidgetInstance to verified Knowledge Hub / Home if present, else delete
+    IF @WidgetFallbackAppID IS NOT NULL
     BEGIN
         UPDATE [${flyway:defaultSchema}].[ConversationWidgetInstance]
-        SET [ApplicationID] = @FallbackAppID
-        WHERE [ApplicationID] = @AppID;
-
-        UPDATE [${flyway:defaultSchema}].[MagicLinkInvite]
-        SET [ApplicationID] = @FallbackAppID
+        SET [ApplicationID] = @WidgetFallbackAppID
         WHERE [ApplicationID] = @AppID;
     END
     ELSE
     BEGIN
         DELETE FROM [${flyway:defaultSchema}].[ConversationWidgetInstance]
         WHERE [ApplicationID] = @AppID;
-
-        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteAllowedDomain]
-        WHERE [InviteID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[MagicLinkInvite] WHERE [ApplicationID] = @AppID);
-
-        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteAllowedPath]
-        WHERE [InviteID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[MagicLinkInvite] WHERE [ApplicationID] = @AppID);
-
-        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteRole]
-        WHERE [InviteID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[MagicLinkInvite] WHERE [ApplicationID] = @AppID);
-
-        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInvite]
-        WHERE [ApplicationID] = @AppID;
     END
 
-    -- 4. Remove per-user and application metadata rows in strict FK dependency order
+    -- 5. Remove per-user and application metadata rows in strict FK dependency order
     DELETE FROM [${flyway:defaultSchema}].[UserApplicationEntity]
     WHERE [UserApplicationID] IN (
         SELECT [ID]

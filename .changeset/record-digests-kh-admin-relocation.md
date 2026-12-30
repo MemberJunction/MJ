@@ -1,4 +1,6 @@
 ---
+"@memberjunction/core-entities": minor
+"@memberjunction/core-entities-server": minor
 "@memberjunction/record-digests-engine": minor
 "@memberjunction/record-digests-core": minor
 "@memberjunction/ng-record-digests": minor

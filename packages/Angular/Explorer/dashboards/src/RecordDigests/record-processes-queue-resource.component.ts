@@ -45,6 +45,12 @@ const MAX_AGENT_CONTEXT_PROCESSES = 25; // Cap published agent-context process s
 const MAX_SELECTED_PROCESS_RUNS = 25; // Per-process recent run history window
 const MAX_SCHEDULE_STATE_SLOTS = 96; // Complete spread schedule window (up to quarterly 92-day spread)
 const MAX_POLICY_TABLE_ROWS = 12; // Policy overview table rows rendered alongside histogram
+const SPREAD_SCHEDULE_MODES = new Set([
+    'Evenly Spread Weekly',
+    'Evenly Spread Monthly',
+    'Evenly Spread Quarterly',
+    'LastDay',
+]);
 
 /**
  * Maps live `MJProcessRunEntity['Status']` directly without collapsing Failed or Pending into Running.
@@ -302,12 +308,15 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
     public override async ngOnInit(): Promise<void> {
         super.ngOnInit();
         const cfg = (this.Data?.Configuration ?? {}) as Record<string, unknown>;
+        const restoredQp = this.GetQueryParams();
         if (!this.hasLiveQueryParams) {
-            if (typeof cfg['workType'] === 'string' && cfg['workType'].trim()) {
-                this.requestedWorkType = this.parseWorkTypeFilter(cfg['workType']);
+            const rawWt = restoredQp['workType'] || (typeof cfg['workType'] === 'string' ? cfg['workType'] : '');
+            const rawPid = restoredQp['processId'] || (typeof cfg['processId'] === 'string' ? cfg['processId'] : '');
+            if (rawWt.trim()) {
+                this.requestedWorkType = this.parseWorkTypeFilter(rawWt);
             }
-            if (typeof cfg['processId'] === 'string' && cfg['processId'].trim()) {
-                this.requestedProcessId = cfg['processId'].trim();
+            if (rawPid.trim()) {
+                this.requestedProcessId = rawPid.trim();
             }
         }
         this.registerQueueAgentTools();
@@ -404,12 +413,15 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
 
     public async OnQueueControl(action: 'Resume' | 'Pause' | 'Cancel'): Promise<void> {
         const run = this.activeProcessRunEntity;
-        if (!run || !this.SelectedProcessId) {
-            this.setBanner('No active ProcessRun is available for this Record Process.', 'error');
+        const processId = this.SelectedProcessId;
+        if (!run || !processId || !UUIDsEqual(run.RecordProcessID, processId)) {
+            this.setBanner('No active ProcessRun is loaded for the selected Record Process.', 'error');
             return;
         }
         const runId = run.ID;
-        const processId = this.SelectedProcessId;
+        const prevStatus = run.Status;
+        const prevIntent = run.ControlIntent;
+        const prevGen = Number(run.ControlGeneration ?? 0);
         try {
             const res =
                 action === 'Pause'
@@ -422,12 +434,25 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
                 throw new Error(res.ErrorMessage || `Control action '${action}' failed.`);
             }
 
-            // Always reload authoritative ProcessRun + schedule state from DB before reporting status/generation (H19)
+            // H19: Reload the EXACT controlled ProcessRun by ID alongside process details to distinguish transition vs no-op
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const exactRes = await rv.RunView<MJProcessRunEntity>({
+                EntityName: 'MJ: Process Runs',
+                ExtraFilter: `ID = '${EscapeSQLString(runId)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+            });
+            const reloadedRun = exactRes.Success && exactRes.Results?.length ? exactRes.Results[0] : null;
             await this.loadSelectedProcessDetails(processId);
-            const authoritativeStatus = this.activeProcessRunEntity?.Status ?? res.Output?.status ?? action;
-            const authoritativeGen = Number(this.activeProcessRunEntity?.ControlGeneration ?? 0);
+
+            const authStatus = reloadedRun?.Status ?? res.Output?.status ?? prevStatus;
+            const authIntent = reloadedRun?.ControlIntent ?? prevIntent;
+            const authGen = Number(reloadedRun?.ControlGeneration ?? prevGen);
+            const changed = authStatus !== prevStatus || authIntent !== prevIntent || authGen !== prevGen;
             this.setBanner(
-                `Dispatched '${action}' on process run — current status: ${authoritativeStatus} (Gen ${authoritativeGen}).`,
+                changed
+                    ? `Dispatched '${action}' — run status is now ${authStatus} (Intent: ${authIntent}, Gen ${authGen}).`
+                    : `No-op for '${action}' — run remains ${authStatus} (Intent: ${authIntent}, Gen ${authGen}).`,
                 'info',
             );
         } catch (err) {
@@ -477,6 +502,13 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             this.FilteredProcesses[0];
 
         this.SelectedProcessId = chosen.ID;
+        // H14: Synchronously clear prior process's run & control state so pending switches can NEVER control the wrong run!
+        this.activeProcessRunEntity = null;
+        this.selectedProcessRuns = [];
+        this.selectedProcessStates = [];
+        this.LoadError = null;
+        this.WorkspaceState = buildEmptyQueueState();
+        this.cdr.markForCheck();
         if (pushUrl) {
             this.UpdateQueryParams({
                 workType: workType === 'All' ? null : workType,
@@ -500,7 +532,16 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
 
         const rv = RunView.FromMetadataProvider(this.ProviderToUse);
         const safeId = EscapeSQLString(processId);
-        const [runsRes, statesRes] = await rv.RunViews<MJProcessRunEntity | MJProcessScheduleStateEntity>([
+        // H17: Query actionable runs (Pending/Running/Paused) separately from bounded recent history so an older
+        // Paused run is NEVER hidden behind 25+ newer Completed runs!
+        const [actionableRes, runsRes, statesRes] = await rv.RunViews<MJProcessRunEntity | MJProcessScheduleStateEntity>([
+            {
+                EntityName: 'MJ: Process Runs',
+                ExtraFilter: `RecordProcessID = '${safeId}' AND Status IN ('Running', 'Paused', 'Pending')`,
+                OrderBy: 'StartTime DESC, __mj_CreatedAt DESC',
+                MaxRows: MAX_SELECTED_PROCESS_RUNS,
+                ResultType: 'entity_object',
+            },
             {
                 EntityName: 'MJ: Process Runs',
                 ExtraFilter: `RecordProcessID = '${safeId}'`,
@@ -520,11 +561,63 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             return;
         }
 
-        this.selectedProcessRuns = (runsRes?.Success ? runsRes.Results : []) as MJProcessRunEntity[];
-        this.selectedProcessStates = (statesRes?.Success ? statesRes.Results : []) as MJProcessScheduleStateEntity[];
+        // H14: Surface detail query failures explicitly rather than displaying fabricated Idle state
+        if (!runsRes?.Success || !statesRes?.Success || !actionableRes?.Success) {
+            this.activeProcessRunEntity = null;
+            this.selectedProcessRuns = [];
+            this.selectedProcessStates = [];
+            this.WorkspaceState = buildEmptyQueueState();
+            this.LoadError =
+                runsRes?.ErrorMessage ||
+                statesRes?.ErrorMessage ||
+                actionableRes?.ErrorMessage ||
+                'Failed to load run and schedule details for the selected process.';
+            this.publishQueueAgentContext();
+            this.cdr.markForCheck();
+            return;
+        }
+
+        const actionableRuns = (actionableRes.Results ?? []) as MJProcessRunEntity[];
+        const recentRuns = (runsRes.Results ?? []) as MJProcessRunEntity[];
+        this.selectedProcessStates = (statesRes.Results ?? []) as MJProcessScheduleStateEntity[];
+
+        // Merge actionable + recent + any linked runs for the active spread period (H18: 30/90-day period completeness!)
+        const runById = new UUIDMap<MJProcessRunEntity>();
+        for (const r of [...actionableRuns, ...recentRuns]) {
+            runById.Set(r.ID, r);
+        }
+
+        if (SPREAD_SCHEDULE_MODES.has(selectedProcess.ScheduleMode ?? '') && this.selectedProcessStates.length > 0) {
+            const latestPeriod = this.selectedProcessStates[0].PeriodKey;
+            const missingLinkedIds = this.selectedProcessStates
+                .filter((s) => s.PeriodKey === latestPeriod && s.ProcessRunID && !runById.Has(s.ProcessRunID))
+                .map((s) => s.ProcessRunID!)
+                .filter((id, idx, arr) => arr.indexOf(id) === idx);
+            if (missingLinkedIds.length > 0) {
+                const inClause = missingLinkedIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                const linkedRes = await rv.RunView<MJProcessRunEntity>({
+                    EntityName: 'MJ: Process Runs',
+                    ExtraFilter: `ID IN (${inClause})`,
+                    MaxRows: missingLinkedIds.length,
+                    ResultType: 'entity_object',
+                });
+                if (gen !== this.detailGeneration || !UUIDsEqual(this.SelectedProcessId, processId)) {
+                    return;
+                }
+                if (linkedRes.Success && linkedRes.Results) {
+                    for (const lr of linkedRes.Results) {
+                        runById.Set(lr.ID, lr);
+                    }
+                }
+            }
+        }
+
+        this.selectedProcessRuns = Array.from(runById.Values());
         this.activeProcessRunEntity =
-            this.selectedProcessRuns.find((r) => r.Status === 'Running' || r.Status === 'Paused' || r.Status === 'Pending') ??
-            this.selectedProcessRuns[0] ??
+            actionableRuns.find((r) => r.Status === 'Running') ??
+            actionableRuns.find((r) => r.Status === 'Paused') ??
+            actionableRuns[0] ??
+            recentRuns[0] ??
             null;
 
         this.WorkspaceState = {
@@ -551,7 +644,7 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
         const maxConcurrency = Number(proc.MaxConcurrency ?? 0);
         const errorCount = Number(latestRun?.ErrorCount ?? 0);
 
-        const { Histogram, ActiveSlotIndex, DailyAverage } = this.buildSlotHistogram(
+        const { Histogram, ActiveSlotIndex, DailyAverage, PeriodTotal } = this.buildSlotHistogram(
             proc,
             runsForProcess,
             scheduleStates,
@@ -578,6 +671,8 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             ExecutionMode: proc.ExecutionMode ?? 'Queue',
             RunStatus: MapProcessRunStatus(latestRun?.Status ?? null),
             ControlGeneration: Number(latestRun?.ControlGeneration ?? 0),
+            ControlIntent: (latestRun?.ControlIntent as QueueSurfaceData['ControlIntent']) ?? 'None',
+            PeriodTotalCount: PeriodTotal,
             ScopeLabel: scopeEntity,
             ScheduleLabel: proc.ScheduleMode ?? 'Manual',
             MissedRunPolicy: proc.MissedRunPolicy ?? 'Skip',
@@ -609,12 +704,13 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
      * counters are 0/null (H18). Never invents fake 30-day bars for Cron or empty processes.
      */
     private buildSlotHistogram(
-        _proc: MJRecordProcessEntity,
+        proc: MJRecordProcessEntity,
         runsForProcess: readonly MJProcessRunEntity[],
         scheduleStates: readonly MJProcessScheduleStateEntity[],
-    ): { Histogram: number[]; ActiveSlotIndex: number; DailyAverage: number } {
-        if (scheduleStates.length === 0) {
-            return { Histogram: [], ActiveSlotIndex: 0, DailyAverage: 0 };
+    ): { Histogram: number[]; ActiveSlotIndex: number; DailyAverage: number; PeriodTotal: number } {
+        // H18: Explicitly exclude non-spread schedules (Cron, Manual) even if a dispatch wrote schedule state rows
+        if (!SPREAD_SCHEDULE_MODES.has(proc.ScheduleMode ?? '') || scheduleStates.length === 0) {
+            return { Histogram: [], ActiveSlotIndex: 0, DailyAverage: 0, PeriodTotal: 0 };
         }
 
         const latestPeriod = scheduleStates[0].PeriodKey;
@@ -627,7 +723,7 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             ...periodStates.map((s) => Number(s.SlotCount ?? 0)),
         );
         if (slotCount <= 0) {
-            return { Histogram: [], ActiveSlotIndex: 0, DailyAverage: 0 };
+            return { Histogram: [], ActiveSlotIndex: 0, DailyAverage: 0, PeriodTotal: 0 };
         }
 
         const runById = new UUIDMap<MJProcessRunEntity>();
@@ -660,7 +756,7 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
 
         const sum = histogram.reduce((acc, v) => acc + v, 0);
         const dailyAvg = slotCount > 0 ? Math.round(sum / slotCount) : 0;
-        return { Histogram: histogram, ActiveSlotIndex: activeIdx, DailyAverage: dailyAvg };
+        return { Histogram: histogram, ActiveSlotIndex: activeIdx, DailyAverage: dailyAvg, PeriodTotal: sum };
     }
 
     private registerQueueAgentTools(): void {

@@ -43,7 +43,7 @@
         "url-match": 0.3,
         "step-count": 0.2
       },
-      "judgePrompt": "Verify EVERY requirement strictly against LIVE MJExplorer data (not synthetic preview/demo state): (1) App Switcher contains Knowledge Hub and Admin and does NOT contain a standalone 'Record Digests' app; (2) Opening an eligible entity record form keeps 'Digests' inside the More (...) overflow menu by default, and clicking 'Digests' opens the right-side slide-in drawer: when a digest exists, it renders inside the real MJ Doc viewer (data-testid='rdd-mj-doc-viewer') with an 'Open in MJ Docs' button (data-testid='rdd-open-mj-docs-btn') and Citations & Source Provenance rail; on a record with no digest yet, it displays the empty-state picker with 'Generate Digest' (data-testid='rdd-generate-btn') and clicking Generate transitions cleanly to progress/cancel or Ready dossier; (3) Knowledge Hub -> 'Digests' tab appears after 'Feature Pipelines', displays live configured Digest Types (without demo 'Simulate Uninstall' controls), and clicking 'View Batch Runs' routes to Admin -> System & Dev -> Record Processes with Work Type pre-filtered to 'Record Digest'; (4) Admin -> System & Dev -> 'Record Processes' appears immediately after 'Execution Limits' and supports filtering across all 8 RecordProcess.WorkType values without console errors.",
+      "judgePrompt": "Verify EVERY requirement strictly against LIVE MJExplorer data (no synthetic preview/demo state): (1) App Switcher contains Knowledge Hub and Admin and does NOT contain a standalone 'Record Digests' app; (2) On a seeded record with an existing Ready digest, 'Digests' lives in More (...) by default and opens the slide-in drawer rendering the real MJ Doc viewer (data-testid='rdd-mj-doc-viewer'), an 'Open in MJ Docs' button (data-testid='rdd-open-mj-docs-btn'), and aligned Citations & Source Provenance rail; (3) On a second eligible record with NO existing digest, opening 'Digests' displays the empty-state type picker with 'Generate Digest' (data-testid='rdd-generate-btn'), clicking Generate displays progress & Cancel and transitions cleanly to a Ready dossier (or verified terminal Cancelled state when cancelled); (4) Knowledge Hub -> 'Digests' tab appears after 'Feature Pipelines', displays live configured Digest Types (without 'Simulate Uninstall'), and clicking 'View Batch Runs' routes to Admin -> System & Dev -> Record Processes pre-filtered to 'Record Digest'; (5) Admin -> System & Dev -> 'Record Processes' appears after 'Execution Limits' and filters across all 8 WorkType values with zero console errors.",
       "steps": [
         {
           "action": "verify",
@@ -67,8 +67,13 @@
         },
         {
           "action": "verify",
-          "description": "Open an eligible entity record form, verify 'Digests' lives in More (...) overflow menu by default, open the right-side drawer, and verify either real MJ Doc viewer (data-testid='rdd-mj-doc-viewer') + 'Open in MJ Docs' (data-testid='rdd-open-mj-docs-btn') OR empty-state Generate CTA (data-testid='rdd-generate-btn') with live progress & Cancel",
+          "description": "Open a seeded eligible entity record form with an existing Ready digest, verify 'Digests' lives in More (...), open the drawer, and verify real MJ Doc viewer (data-testid='rdd-mj-doc-viewer'), 'Open in MJ Docs' (data-testid='rdd-open-mj-docs-btn'), and Citations rail",
           "target": "mj-form-toolbar"
+        },
+        {
+          "action": "verify",
+          "description": "Open a second eligible entity record with NO existing digest, open More (...) -> 'Digests', click 'Generate Digest' (data-testid='rdd-generate-btn'), and verify progress banner and terminal dossier transition",
+          "target": "[data-testid='rdd-generate-btn']"
         }
       ],
       "expectedUrlPattern": "(/app/admin|/app/knowledge-hub|/resource/record)"

@@ -744,9 +744,13 @@ export class RecordDigestWorkspaceController {
         ident.appendChild(meta);
         header.appendChild(ident);
 
-        const canResume = q.RunStatus === 'Paused';
-        const canPause = q.RunStatus === 'Running' || q.RunStatus === 'Pending';
-        const canCancel = q.RunStatus === 'Running' || q.RunStatus === 'Pending' || q.RunStatus === 'Paused';
+        const intent = q.ControlIntent ?? 'None';
+        const canResume = q.RunStatus === 'Paused' && intent !== 'Cancel';
+        // Server explicitly refuses Pause on Pending runs; only Running without a pending Pause/Cancel intent can Pause (H19)
+        const canPause = q.RunStatus === 'Running' && intent !== 'Pause' && intent !== 'Cancel';
+        const canCancel =
+            (q.RunStatus === 'Running' || q.RunStatus === 'Pending' || q.RunStatus === 'Paused') &&
+            intent !== 'Cancel';
 
         // Primary Resume CTA ALWAYS leftmost
         const actions = el('div', 'mj-rd-btn-group');
@@ -840,7 +844,8 @@ export class RecordDigestWorkspaceController {
         const histCard = el('section', 'mj-rd-card');
         const hh = el('div', 'mj-rd-card-header');
         const unitLabel = q.RecordUnitLabel ?? 'records';
-        hh.appendChild(el('h3', 'mj-rd-card-title', `Evenly Spread Slot Distribution (${q.TotalCount.toLocaleString()} ${unitLabel})`));
+        const periodTotal = q.PeriodTotalCount ?? q.TotalCount;
+        hh.appendChild(el('h3', 'mj-rd-card-title', `Evenly Spread Slot Distribution (${periodTotal.toLocaleString()} ${unitLabel})`));
         hh.appendChild(el('span', 'mj-rd-badge mj-rd-badge-info', 'Deterministic Hash · List-Edit Stable'));
         histCard.appendChild(hh);
 

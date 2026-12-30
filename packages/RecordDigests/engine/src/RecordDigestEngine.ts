@@ -677,18 +677,93 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
 
         const rv = RunView.FromMetadataProvider(md);
         const maxVersions = Math.max(1, input.MaxVersions ?? DEFAULT_MAX_HISTORY_VERSIONS);
-        let typeFilterClause = '';
-        if (input.DigestTypeKey?.trim()) {
-            const matchedType = await this.loadDigestType(entityInfo.ID, input.DigestTypeKey, md, systemUser);
-            if (!matchedType) {
-                return { Versions: [] };
+        const typeCache = new Map<string, MJRecordDigestTypeEntity>();
+        const docCache = new Map<string, MJRecordDigestDocumentEntity>();
+
+        const loadType = async (typeId: string): Promise<MJRecordDigestTypeEntity | null> => {
+            const cached = typeCache.get(typeId);
+            if (cached) return cached;
+            const t = await md.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
+            if (await t.Load(typeId)) {
+                typeCache.set(typeId, t);
+                return t;
             }
-            typeFilterClause = ` AND RecordDigestTypeID = '${EscapeSQLString(matchedType.ID)}'`;
+            return null;
+        };
+
+        const loadDoc = async (docId: string): Promise<MJRecordDigestDocumentEntity | null> => {
+            const cached = docCache.get(docId);
+            if (cached) return cached;
+            const doc = await md.GetEntityObject<MJRecordDigestDocumentEntity>(DIGEST_DOCUMENTS_ENTITY, systemUser);
+            if (await doc.Load(docId)) {
+                docCache.set(docId, doc);
+                return doc;
+            }
+            return null;
+        };
+
+        if (!input.DigestTypeKey?.trim()) {
+            const docsRes = await rv.RunView<MJRecordDigestDocumentEntity>(
+                {
+                    EntityName: DIGEST_DOCUMENTS_ENTITY,
+                    ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND LatestDigestID IS NOT NULL`,
+                    OrderBy: '__mj_UpdatedAt DESC',
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            const docs = docsRes.Success && docsRes.Results ? docsRes.Results : [];
+            const versions: RecordDigestGetHistoryOutput['Versions'] = [];
+            const seenTypeKeys = new Set<string>();
+            for (const doc of docs) {
+                if (!doc.LatestDigestID) continue;
+                docCache.set(doc.ID, doc);
+                const d = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                if (!(await d.Load(doc.LatestDigestID))) continue;
+                if (d.VersionNumber < 1 || (d.Status !== 'Ready' && d.Status !== 'Limited')) continue;
+                const dtype = await loadType(d.RecordDigestTypeID);
+                if (!dtype) continue;
+                const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+                    d,
+                    dtype,
+                    doc,
+                    caller,
+                    md,
+                    systemUser,
+                );
+                if (!verdict.Authorized) continue;
+                const lowerKey = dtype.TypeKey.toLowerCase();
+                if (seenTypeKeys.has(lowerKey)) continue;
+                seenTypeKeys.add(lowerKey);
+                versions.push({
+                    RecordDigestID: d.ID,
+                    DocumentID: d.DocumentID,
+                    ArtifactVersionID: d.ArtifactVersionID,
+                    DigestTypeKey: dtype.TypeKey,
+                    VersionNumber: d.VersionNumber,
+                    Status: d.Status,
+                    LimitReason: d.LimitReason,
+                    SourceHash: d.SourceHash,
+                    ActualCostUSD: Number(d.ActualCostUSD ?? 0),
+                    AsOfAt: d.AsOfAt ? new Date(d.AsOfAt).toISOString() : null,
+                    CompletedAt: d.CompletedAt ? new Date(d.CompletedAt).toISOString() : null,
+                    IsRevoked: false,
+                });
+                if (versions.length >= maxVersions) break;
+            }
+            return { Versions: versions };
         }
+
+        const matchedType = await this.loadDigestType(entityInfo.ID, input.DigestTypeKey, md, systemUser);
+        if (!matchedType || matchedType.Status !== 'Active' || !RecordDigestSecurityService.UserHoldsRole(caller, matchedType.ReaderRoleID)) {
+            return { Versions: [] };
+        }
+        typeCache.set(matchedType.ID, matchedType);
         const res = await rv.RunView<MJRecordDigestEntity>(
             {
                 EntityName: DIGESTS_ENTITY,
-                ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND VersionNumber >= 1 AND Status IN ('Ready', 'Limited')${typeFilterClause}`,
+                ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND RecordDigestTypeID = '${EscapeSQLString(matchedType.ID)}' AND VersionNumber >= 1 AND Status IN ('Ready', 'Limited')`,
                 OrderBy: 'VersionNumber DESC, Generation DESC',
                 MaxRows: maxVersions,
                 ResultType: 'entity_object',
@@ -700,28 +775,23 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             return { Versions: [] };
         }
 
-        const typeCache = new Map<string, MJRecordDigestTypeEntity>();
         const versions: RecordDigestGetHistoryOutput['Versions'] = [];
         for (const d of res.Results) {
-            let dtype = typeCache.get(d.RecordDigestTypeID);
-            if (!dtype) {
-                dtype = await md.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
-                if (await dtype.Load(d.RecordDigestTypeID)) {
-                    typeCache.set(d.RecordDigestTypeID, dtype);
-                }
-            }
-            if (!dtype || dtype.Status !== 'Active' || !RecordDigestSecurityService.UserHoldsRole(caller, dtype.ReaderRoleID)) {
-                continue;
-            }
-            if (input.DigestTypeKey && dtype.TypeKey.toLowerCase() !== input.DigestTypeKey.trim().toLowerCase() && !UUIDsEqual(dtype.ID, input.DigestTypeKey)) {
-                continue;
-            }
-            const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(d.EpochVectorJSON, md, systemUser)).Authorized;
+            const doc = await loadDoc(d.DocumentID);
+            if (!doc) continue;
+            const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+                d,
+                matchedType,
+                doc,
+                caller,
+                md,
+                systemUser,
+            );
             versions.push({
                 RecordDigestID: d.ID,
                 DocumentID: d.DocumentID,
                 ArtifactVersionID: d.ArtifactVersionID,
-                DigestTypeKey: dtype.TypeKey,
+                DigestTypeKey: matchedType.TypeKey,
                 VersionNumber: d.VersionNumber,
                 Status: d.Status,
                 LimitReason: d.LimitReason,
@@ -729,7 +799,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 ActualCostUSD: Number(d.ActualCostUSD ?? 0),
                 AsOfAt: d.AsOfAt ? new Date(d.AsOfAt).toISOString() : null,
                 CompletedAt: d.CompletedAt ? new Date(d.CompletedAt).toISOString() : null,
-                IsRevoked: d.Status === 'Revoked' || !epochOk,
+                IsRevoked: !verdict.Authorized,
             });
         }
         return { Versions: versions };
@@ -818,6 +888,12 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         }
         if (matches.length > 1) {
             throw new Error(`Ambiguous CandidateID '${input.CandidateID}' matched ${matches.length} held candidates — refusing bulk resolution`);
+        }
+        if (matches[0].Status !== 'Pending') {
+            return {
+                Resolved: false,
+                RemainingPendingCount: list.filter((x) => x.Status === 'Pending').length,
+            };
         }
         const updated = list.map((item) => {
             if (item.CandidateID === input.CandidateID) {

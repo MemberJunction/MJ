@@ -517,6 +517,18 @@ export const ArtifactVersionPostRunViewHook: PostRunViewHook = async (
             readAllowedByArtifact.set(normId, allowed);
         }
         if (allowed) {
+            const versionRowId = typeof row['ID'] === 'string' ? row['ID'] : null;
+            if (versionRowId) {
+                const versionAllowed = await ArtifactPermissionEngine.Instance.CanReadArtifactVersion(
+                    provider,
+                    artifactId,
+                    versionRowId,
+                    contextUser,
+                );
+                if (!versionAllowed) {
+                    continue;
+                }
+            }
             keptRows.push(StripSyntheticFieldsFromRow(row, originalFields));
         }
     }
@@ -595,12 +607,13 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 this.NewRecord();
                 return false;
             }
-            const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+            const canReadVersion = await ArtifactPermissionEngine.Instance.CanReadArtifactVersion(
                 provider,
                 this.ArtifactID,
+                this.ID,
                 actor
             );
-            if (!perms.CanRead) {
+            if (!canReadVersion) {
                 this.NewRecord();
                 return false;
             }

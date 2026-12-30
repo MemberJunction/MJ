@@ -65,4 +65,26 @@ describe('@memberjunction/record-digests-core L0 + L1 DOM controller', () => {
 
         ctrl.Destroy();
     });
+
+    it('H19: disables Pause on Pending runs and renders PeriodTotalCount in the spread histogram header', () => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const state = BuildSyntheticICFWorkspaceState();
+        state.ActiveTab = 'queue';
+        state.Queue.RunStatus = 'Pending';
+        state.Queue.PeriodTotalCount = 300;
+        const ctrl = new RecordDigestWorkspaceController({
+            Container: host,
+            InitialState: state,
+            Callbacks: { OnQueueControl: () => {} },
+        });
+        const buttons = Array.from(host.querySelectorAll('button'));
+        const pauseBtn = buttons.find((b) => b.textContent?.includes('Pause')) as HTMLButtonElement | undefined;
+        const cancelBtn = buttons.find((b) => b.textContent?.includes('Cancel')) as HTMLButtonElement | undefined;
+        expect(pauseBtn?.disabled).toBe(true);
+        expect(cancelBtn?.disabled).toBe(false);
+        expect(host.textContent).toContain('300');
+        ctrl.Destroy();
+        host.remove();
+    });
 });

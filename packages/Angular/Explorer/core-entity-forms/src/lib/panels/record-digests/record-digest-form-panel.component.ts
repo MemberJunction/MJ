@@ -45,6 +45,7 @@ export function ExtractDigestSummarySnippet(markdown: string | null | undefined)
     for (const line of lines) {
         if (!line) continue;
         if (line.startsWith('#')) continue;
+        if (line.startsWith('>')) continue; // Skip partial-digest or grounding blockquote notices (H8)
         if (/^[-*_]{3,}$/.test(line)) continue;
         if (/^\*[^*]+\*$/.test(line) || /^_[^_]+_$/.test(line)) continue;
         const cleaned = line

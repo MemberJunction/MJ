@@ -156,6 +156,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
      * scroll position, etc. — and avoids expensive re-init.
      */
     protected cache = new Map<string, ComponentRef<unknown>>();
+    private readonly cachedProviders = new Map<string, unknown>();
 
     /**
      * A cache reattach moves this container to another tab without recreating the section components
@@ -493,13 +494,20 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         // stays alive in memory with its state intact.
         this.detachCurrent();
 
-        // Reattach if cached
+        // Reattach if cached AND created under the current ProviderToUse; otherwise destroy and recreate cleanly (H15)
         const cached = this.cache.get(section.id);
         if (cached) {
-            this.contentHost.insert(cached.hostView);
-            this.currentSectionId = section.id;
-            this.keepOnlyActiveSectionAttached();
-            return;
+            if (this.cachedProviders.get(section.id) === this.ProviderToUse) {
+                this.contentHost.insert(cached.hostView);
+                this.currentSectionId = section.id;
+                this.keepOnlyActiveSectionAttached();
+                return;
+            }
+            const idx = this.contentHost.indexOf(cached.hostView);
+            if (idx >= 0) this.contentHost.detach(idx);
+            cached.destroy();
+            this.cache.delete(section.id);
+            this.cachedProviders.delete(section.id);
         }
 
         // Otherwise, create fresh
@@ -512,6 +520,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
 
         if (ref) {
             this.cache.set(section.id, ref);
+            this.cachedProviders.set(section.id, this.ProviderToUse);
             this.currentSectionId = section.id;
         }
         this.keepOnlyActiveSectionAttached();
