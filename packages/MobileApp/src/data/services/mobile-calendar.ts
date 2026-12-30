@@ -24,7 +24,7 @@ import type {
     CalendarIncompleteSourceModel,
     CalendarRsvpAction,
     CalendarSourceSummary,
-} from '@memberjunction/inbox-core/calendar';
+} from '@memberjunction/calendar-core';
 
 /** Remote operation keys registered on MJAPI by `@memberjunction/inbox-server`. */
 export const MOBILE_CALENDAR_REMOTE_OPS = {

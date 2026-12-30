@@ -154,7 +154,8 @@
     "y-protocols": "^1.0.6",
     "yjs": "^13.6.24",
     "zod": "^3.25.0",
-    "zone.js": "^0.16.0"
+    "zone.js": "^0.16.0",
+    "@memberjunction/calendar-core": "6.3.0-edge.7"
   },
   "devDependencies": {
     "@angular-devkit/build-angular": "21.2.23",

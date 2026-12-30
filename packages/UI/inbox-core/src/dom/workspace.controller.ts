@@ -203,8 +203,8 @@ import type {
   CalendarEventModel,
   CalendarSourceSummary,
   CalendarViewMode,
-} from '../types/calendar-models.js';
-import { ComputeMyDaySummary, FormatCalendarDateKey } from '../engines/calendar-layout.engine.js';
+} from '@memberjunction/calendar-core';
+import { ComputeMyDaySummary, FormatCalendarDateKey } from '@memberjunction/calendar-core';
 import { MJInboxCalendarWorkspaceController } from './calendar-workspace.controller.js';
 import { MJInboxMyDayRailController } from './calendar-my-day-rail.controller.js';
 import { MJInboxRulesController } from './rules.controller.js';

@@ -1,11 +1,76 @@
 /**
- * Pure L0 Unified Inbox Calendar data models.
- * Zero framework, zero DOM, zero MJ runtime dependencies — shared identically by Web (`inbox-core/dom`,
- * `inbox-react`, `ng-inbox-workspace`) and Native Mobile (`@memberjunction/mobile-app`).
+ * Canonical L0 Unified Calendar data models.
+ * Zero framework, zero DOM, zero MJ runtime dependencies — shared identically across:
+ * - Data Viewing (`@memberjunction/display-core`, `@memberjunction/ng-calendar`, `@memberjunction/calendar-react`)
+ * - Unified Inbox (`@memberjunction/inbox-core`, `@memberjunction/inbox-react`, `@memberjunction/ng-inbox-workspace`)
+ * - Native Mobile (`@memberjunction/mobile-app` Hermes bundle)
  */
 
-/** Active layout mode of the Unified Inbox Calendar workspace. */
-export type CalendarViewMode = 'day' | 'week' | 'agenda';
+/** Canonical view modes supported by the unified calendar. */
+export type CalendarMode = 'month' | 'week' | 'day' | 'agenda';
+
+/** Alias preserving Inbox Calendar view-mode naming (`day` | `week` | `agenda` | `month`). */
+export type CalendarViewMode = CalendarMode;
+
+/** Primitive value accepted inside a generic data-viewing record. */
+export type CalendarFieldValue = string | number | boolean | Date | null | undefined | Readonly<Record<string, unknown>> | readonly unknown[];
+
+/** Generic data-viewing record compatible with `DisplayRecord`. */
+export type CalendarRecordLike = Record<string, CalendarFieldValue>;
+
+/** Minimal field schema descriptor compatible with `IDatasetSchema['Fields'][number]`. */
+export interface CalendarFieldSchemaLike {
+  Name: string;
+  DataType?: string;
+  IsDateOnly?: boolean;
+  IsKey?: boolean;
+  DisplayName?: string;
+}
+
+/** Minimal dataset schema descriptor compatible with `IDatasetSchema`. */
+export interface CalendarDatasetSchemaLike {
+  Name?: string;
+  TitleField?: string;
+  Fields: ReadonlyArray<CalendarFieldSchemaLike>;
+}
+
+/** Resolved calendar date field descriptor for data-viewing placement. */
+export interface CalendarField {
+  Name: string;
+  DateOnly: boolean;
+}
+
+/** Single placed data-viewing calendar item. */
+export interface CalendarItem<TRecord extends CalendarRecordLike = CalendarRecordLike> {
+  Record: TRecord;
+  Start: Date;
+  FirstDay: Date;
+  LastDay: Date;
+  AllDay: boolean;
+}
+
+/** Continuous horizontal span bar inside a 7-day calendar week row. */
+export interface CalendarWeekSpanSegment<TRecord extends CalendarRecordLike = CalendarRecordLike> {
+  Item: CalendarItem<TRecord>;
+  StartCol: number;
+  SpanCols: number;
+  LaneIndex: number;
+  ContinuesBefore: boolean;
+  ContinuesAfter: boolean;
+}
+
+/** Output of `CalendarPlacementEngine.PackWeekSpanLanes`. */
+export interface CalendarWeekSpanLayout<TRecord extends CalendarRecordLike = CalendarRecordLike> {
+  VisibleSegments: CalendarWeekSpanSegment<TRecord>[];
+  OverflowByDay: Map<number, CalendarItem<TRecord>[]>;
+}
+
+/** Day group inside Data-Viewing Agenda mode. */
+export interface CalendarRecordAgendaDayGroup<TRecord extends CalendarRecordLike = CalendarRecordLike> {
+  Day: Date;
+  DayKey: number;
+  Items: CalendarItem<TRecord>[];
+}
 
 /** Normalized availability / show-as status on a calendar event. */
 export type CalendarShowAsKind = 'free' | 'tentative' | 'busy' | 'oof' | 'workingElsewhere' | 'unknown';
@@ -25,6 +90,9 @@ export interface CalendarIncompleteSourceModel {
 
 /** Supported video-conferencing provider attached to an event. */
 export type CalendarOnlineMeetingProviderKind = 'teams' | 'google_meet' | 'zoom' | 'mj_meet' | 'other';
+
+/** Semantic color slot mapped to `--mj-*` CSS design tokens. */
+export type CalendarColorSlot = 'brand' | 'success' | 'accent' | 'warning' | 'info';
 
 /**
  * Metadata-driven effective capabilities for a user's calendar source
@@ -61,7 +129,7 @@ export interface CalendarSourceSummary {
   /** Provider display name (`Microsoft Graph`, `Gmail`, `Local JSON`). */
   ProviderName: string;
   /** Semantic color slot (`brand` | `success` | `accent` | `warning` | `info`) mapped to `--mj-*` tokens in CSS. */
-  ColorSlot: 'brand' | 'success' | 'accent' | 'warning' | 'info';
+  ColorSlot: CalendarColorSlot;
   IsPrimary: boolean;
   CanEdit: boolean;
   /** Whether the user currently displays this calendar on the grid. */
@@ -84,7 +152,7 @@ export interface CalendarEventAttendeeModel {
   IsOrganizer?: boolean;
 }
 
-/** Normalized calendar event rendered across Day, Week, Agenda, My Day rail, and Mobile views. */
+/** Normalized calendar event rendered across Month, Week, Day, Agenda, My Day rail, and Mobile views. */
 export interface CalendarEventModel {
   /** Unique client key (`<sourceId>::<externalEventId>`). */
   ID: string;
@@ -126,7 +194,7 @@ export interface CalendarEventModel {
   WebLink?: string | null;
   RecurrenceSummary?: string | null;
   /** Semantic color slot inherited from the owning source. */
-  ColorSlot: 'brand' | 'success' | 'accent' | 'warning' | 'info';
+  ColorSlot: CalendarColorSlot;
   /** Provider display label for badges (`Outlook`, `Google`, `ICF Shared`). */
   ProviderLabel: string;
   /** IDs of other events in the current view that overlap this event's blocking slot. */
@@ -243,4 +311,11 @@ export interface CalendarAttendeeOption {
   Email: string;
   DisplayName: string;
   SourceLabel?: string;
+}
+
+/** Serializable state snapshot for unified calendar controllers. */
+export interface UnifiedCalendarStateSnapshot {
+  Mode: CalendarMode;
+  AnchorDateIso: string;
+  SelectedEventID: string | null;
 }

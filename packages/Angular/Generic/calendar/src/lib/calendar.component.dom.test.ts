@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { Component, ViewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MJCancellableEventArgs, type DisplayRecord, type IDatasetSchema } from '@memberjunction/display-core';
-import { MJCalendarController } from '@memberjunction/display-core/dom';
+import { MJUnifiedCalendarController } from '@memberjunction/calendar-core/dom';
+import { CreateIcfCalendarFixtureEvents, CreateIcfCalendarFixtureSources, FormatCalendarDateKey } from '@memberjunction/calendar-core';
 import { MJCalendarComponent } from './calendar.component';
 import {
   BeforeCalendarEventMoveEventArgs,
@@ -69,10 +70,10 @@ function createCalendar(configure?: (c: MJCalendarComponent) => void) {
   return { fixture, comp };
 }
 
-describe('MJCalendarComponent (L1A Thin Containment over MJCalendarController)', () => {
+describe('MJCalendarComponent (L1A Thin Containment over MJUnifiedCalendarController)', () => {
   it('mounts MJCalendarController, renders month grid, color legend, and +N more overflow popover', () => {
     const { fixture, comp } = createCalendar();
-    expect(comp.Controller).toBeInstanceOf(MJCalendarController);
+    expect(comp.Controller).toBeInstanceOf(MJUnifiedCalendarController);
 
     const pills = fixture.nativeElement.querySelectorAll('.mj-cal-event[data-event-key]');
     expect(pills.length).toBeGreaterThanOrEqual(2);
@@ -186,6 +187,29 @@ describe('MJCalendarComponent (L1A Thin Containment over MJCalendarController)',
     const toolbar = fixture.nativeElement.querySelector('[data-testid="custom-cal-toolbar"]');
     expect(toolbar).not.toBeNull();
     expect(toolbar.textContent).toContain('Custom Calendar Toolbar');
+    fixture.destroy();
+  });
+
+  it('keeps Data Viewing free of Inbox chrome by default and enables opt-in Multi-Account Inbox features via Inputs', () => {
+    const { fixture, comp } = createCalendar();
+    expect(fixture.nativeElement.querySelector('[data-testid="cal-sidebar"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="cal-new-event-btn"]')).toBeNull();
+
+    const now = new Date(2026, 11, 15, 10, 0, 0);
+    comp.CalendarSources = CreateIcfCalendarFixtureSources();
+    comp.Events = CreateIcfCalendarFixtureEvents(FormatCalendarDateKey(now));
+    comp.Now = now;
+    comp.AnchorDate = now;
+    comp.ShowCalendarSources = true;
+    comp.ShowConflictIndicators = true;
+    comp.ShowRsvpIndicators = true;
+    comp.ShowCurrentTimeLine = true;
+    comp.ShowNewEventButton = true;
+    comp.ShowDetailDrawer = true;
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="cal-sources-panel"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="cal-new-event-btn"]')).not.toBeNull();
     fixture.destroy();
   });
 });

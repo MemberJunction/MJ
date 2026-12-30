@@ -114,6 +114,7 @@ function formatHourLabel(hour24: number): string {
 }
 
 /** Pure L1 vanilla DOM Calendar controller. */
+// mj-ui-layers-allow: Angular (@memberjunction/ng-calendar) lifted to canonical MJUnifiedCalendarController in @memberjunction/calendar-core/dom; MJCalendarController remains as the BaseDisplayController adapter for @memberjunction/display-react CalendarDisplay & display catalog
 export class MJCalendarController extends BaseDisplayController<
   CalendarViewConfigSpec,
   CalendarControllerState,

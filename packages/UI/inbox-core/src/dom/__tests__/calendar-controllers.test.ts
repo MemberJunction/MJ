@@ -6,14 +6,14 @@ import {
   CreateIcfCalendarFixtureEvents,
   CreateIcfCalendarFixtureSources,
   CreateIcfFixtureDossier,
-} from '../../engines/calendar-icf-fixtures.js';
+} from '@memberjunction/calendar-core';
 import { MJInboxCalendarWorkspaceController } from '../calendar-workspace.controller.js';
 import { MJInboxWorkspaceController } from '../workspace.controller.js';
 import { MJInboxMyDayRailController } from '../calendar-my-day-rail.controller.js';
 import { MJInboxCalendarEventModalController } from '../calendar-event-modal.controller.js';
 import { BuildMeetingInviteCard } from '../meeting-invite-card.js';
 import { InboxDomListenerBag } from '../dom-helpers.js';
-import type { CalendarEventDossierModel, CalendarEventModel } from '../../types/calendar-models.js';
+import type { CalendarEventDossierModel, CalendarEventModel } from '@memberjunction/calendar-core';
 
 describe('L1 Calendar DOM Controllers', () => {
   it('MJInboxCalendarWorkspaceController renders Week/Day/Agenda, opens Meeting Prep Dossier, and keeps Primary Action Button leftmost', async () => {
