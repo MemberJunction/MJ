@@ -21,7 +21,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 export const PAGES_AGENT_NAME_LIST_CAP = 25;
 
 /** Panels the workspace can show (mirrors `PagesWorkspacePanel` from `@memberjunction/ng-pages`). */
-export const PAGES_AGENT_PANELS = ['compose', 'versions', 'domains'] as const;
+export const PAGES_AGENT_PANELS = ['compose', 'versions', 'domains', 'settings'] as const;
 
 /** Minimal page shape the helpers operate on (field types derived from the entity). */
 export interface PageSummaryRow {

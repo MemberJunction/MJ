@@ -30,6 +30,7 @@ import {
     EntityInfo,
     EntityPermissionType,
     GetEntitySingleRecordReadChecker,
+    HasAnyRegisteredServerOnlyFields,
     IMetadataProvider,
     IsHardcodedRowRestrictedEntity,
     IsPostRunViewProtectedEntity,
@@ -689,6 +690,12 @@ export async function EnforceRecordChangeDirectLoadVisibility(
         return false;
     }
 
+    // Server-only hidden fields (e.g. MJ: Pages.PasswordHash) are ALWAYS scrubbed from
+    // Record Change entities on direct load — even for Owner/System callers.
+    if (HasAnyRegisteredServerOnlyFields()) {
+        applyRecordChangeFieldSecurityToEntity(entity, contextUser, resolvedProvider, true);
+    }
+
     if (IsProtectedHookExemptUser(contextUser, true)) {
         return true;
     }
@@ -739,9 +746,10 @@ function applyRecordChangeFieldSecurityToEntity(
     entity: BaseEntity,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    forceForServerOnlyFields: boolean = false,
 ): void {
     const projector = new RecordChangeFieldSecurityProjector(provider, contextUser);
-    if (!projector.CallerCarriesAnyDenial()) {
+    if (!forceForServerOnlyFields && !projector.CallerCarriesAnyDenial() && !HasAnyRegisteredServerOnlyFields()) {
         return;
     }
     const snapshot: Record<string, unknown> = {
@@ -769,6 +777,33 @@ function applyRecordChangeFieldSecurityToEntity(
 }
 
 /**
+ * Scrubs always-hidden server-only fields (such as `MJ: Pages.PasswordHash`) from a single
+ * `MJ: Record Changes` row in place so single-record GraphQL resolvers (`ResolverBase`) never
+ * emit unredacted secrets even for exempt callers.
+ */
+function scrubAlwaysHiddenFieldsFromRecordChangeRowInPlace(
+    record: Record<string, unknown>,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): void {
+    if (!HasAnyRegisteredServerOnlyFields()) {
+        return;
+    }
+    const projector = new RecordChangeFieldSecurityProjector(provider, contextUser);
+    const projected = projector.ProjectRow(record);
+    if (projected === record) {
+        return;
+    }
+    const payloadColumns: readonly string[] = [...RecordChangeJSONPayloadFields, RecordChangeProsePayloadField];
+    for (const colName of payloadColumns) {
+        if (!Object.prototype.hasOwnProperty.call(record, colName)) {
+            continue;
+        }
+        record[colName] = Object.prototype.hasOwnProperty.call(projected, colName) ? projected[colName] : null;
+    }
+}
+
+/**
  * Single-record read checker for GraphQL `MJRecordChange(ID)` (`ResolverBase.canMapEntityRecordForUser`).
  * Fails closed whenever the target entity is unreadable, the target record is hidden by RLS/hooks,
  * the row belongs to a blind-review entity, or a graph-scoped row requires denial/redaction.
@@ -783,6 +818,7 @@ export async function CheckSingleRecordChangeReadAccess(
     if (blindFiltered.RemovedCount > 0) {
         return false;
     }
+    scrubAlwaysHiddenFieldsFromRecordChangeRowInPlace(record, contextUser, provider);
     if (IsProtectedHookExemptUser(contextUser, true)) {
         return true;
     }

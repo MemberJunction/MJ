@@ -155,6 +155,7 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: Public Links',
     'MJ: Public Endpoints',
     'MJ: Page Domains',
+    'MJ: Pages',
     'MJ: List Invitations',
 ]);
 

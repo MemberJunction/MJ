@@ -25,6 +25,7 @@ import {
   IRunViewProvider,
   EntityInfo,
   EntityFieldInfo,
+  GetAlwaysHiddenSnapshotFields,
   RunViewParams,
   EntityFieldTSType,
   ProviderType,
@@ -3053,13 +3054,23 @@ export class SQLServerDataProvider
    * column per entity field, each rendered as {@link renderResultRowSnapshotColumn} describes.
    */
   private renderResultRowSnapshotSelect(entityInfo: EntityInfo): string {
-    const cached = SQLServerDataProvider._resultRowSnapshotSelectCache.get(entityInfo);
-    if (cached) {
-      return cached;
+    const hiddenFields = GetAlwaysHiddenSnapshotFields(entityInfo.Name);
+    if (hiddenFields.size === 0) {
+      const cached = SQLServerDataProvider._resultRowSnapshotSelectCache.get(entityInfo);
+      if (cached) {
+        return cached;
+      }
     }
-    const columns = entityInfo.Fields.map((f) => `${this.renderResultRowSnapshotColumn(f)} AS ${this.QuoteIdentifier(f.Name)}`);
+    const columns = entityInfo.Fields.map((f) => {
+      const expr = hiddenFields.has(f.Name.trim().toLowerCase())
+        ? 'CAST(NULL AS NVARCHAR(1))'
+        : this.renderResultRowSnapshotColumn(f);
+      return `${expr} AS ${this.QuoteIdentifier(f.Name)}`;
+    });
     const sql = `SELECT ${columns.join(', ')} FROM @ResultTable FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES`;
-    SQLServerDataProvider._resultRowSnapshotSelectCache.set(entityInfo, sql);
+    if (hiddenFields.size === 0) {
+      SQLServerDataProvider._resultRowSnapshotSelectCache.set(entityInfo, sql);
+    }
     return sql;
   }
 

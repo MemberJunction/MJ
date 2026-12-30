@@ -24,3 +24,4 @@ export * from './variants.js';
 export * from './navigation.js';
 export * from './csp.js';
 export * from './renderer.js';
+export * from './password-gate.js';
