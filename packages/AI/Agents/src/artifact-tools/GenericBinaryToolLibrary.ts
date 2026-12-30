@@ -25,7 +25,7 @@ export class GenericBinaryToolLibrary extends BaseArtifactToolLibrary {
             {
                 name: 'get_metadata',
                 description: 'Returns size in bytes and the SHA-256 digest of the artifact content. Filename and MIME type are available in the artifact manifest.',
-                inputSchema: { type: 'object', properties: {}, required: [] },
+                inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
             },
         ];
     }

@@ -1416,7 +1416,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (79 classes)
+// @memberjunction/ai-agents (80 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1443,6 +1443,7 @@ import {
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
+    DiagramToolLibrary,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
@@ -3479,6 +3480,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
+    DiagramToolLibrary,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
@@ -3556,11 +3558,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RecordProcessGetRunStatusServerOperation,
     RecordProcessPauseRunServerOperation,
     RecordProcessResumeRunServerOperation,
-    RecordProcessRunNowServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    RecordProcessRunNowServerOperation,
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
@@ -3760,11 +3762,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJQuerySQLEntityServer,
     MJRecordArtifactEntityServer,
     MJRecordChangeEntityServer,
-    MJRecordProcessEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
@@ -3964,11 +3966,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GoogleCustomSearchAction,
     GovernanceFinalizeArtifactApprovalWorkflowAction,
     GovernanceLoadPendingArtifactAction,
-    GovernanceRouteNonAuthorApprovalGateAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GovernanceRouteNonAuthorApprovalGateAction,
     GovernanceRunArtifactApprovalWorkflowAction,
     GovernanceRunArtifactPreReviewAction,
     GraphQLQueryAction,
@@ -4168,11 +4170,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
-    InboxRespondHostPoolConsentServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxRespondHostPoolConsentServerOperation,
     InboxRespondToMeetingInviteServerOperation,
     InboxRollbackTriagePlanServerOperation,
     InboxSaveCalendarAvailabilityAccountServerOperation,
@@ -4326,7 +4328,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1933;
+export const CLASS_REGISTRATIONS_COUNT = 1934;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

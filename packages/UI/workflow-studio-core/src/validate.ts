@@ -1,4 +1,5 @@
 import { WorkflowKey, IsWorkflowFixtureRef } from './operations.js';
+import { HasWorkflowVisualSchema, ValidateWorkflowVisualRoots } from './diagram/visual-schema.js';
 import type { WorkflowDraftDocument, WorkflowValidationIssue, WorkflowDraftStep, WorkflowObject } from './types.js';
 
 function configuration(step: WorkflowDraftStep): WorkflowObject | undefined {
@@ -143,6 +144,7 @@ export function ValidateWorkflowDraftStructure(d: WorkflowDraftDocument): Workfl
     for (const [key, ref] of Object.entries(d.FixtureRefsByStepID)) {
         if (!Object.hasOwn(d.StepsByID, key) || !IsWorkflowFixtureRef(ref)) report('InvalidFixture', 'Invalid sample reference.', key);
     }
+    issues.push(...ValidateWorkflowVisualRoots(d, { StrictReferences: false }));
     return issues;
 }
 
@@ -173,6 +175,7 @@ function hasTriggerShape(trigger: WorkflowDraftDocument['TriggersByID'][string])
 /** Validate the persisted wire shape. Empty graphs, incomplete settings and unconnected steps are editable drafts. */
 export function HasWorkflowDraftSchema(d: WorkflowDraftDocument): boolean {
     if (ValidateWorkflowDraftStructure(d).some(issue => issue.Code === 'Schema' || issue.Code === 'InvalidKey')) return false;
+    if (!HasWorkflowVisualSchema(d)) return false;
     const agent = d.Agent;
     return typeof agent.Name === 'string' &&
         (agent.AgentTypePromptParams == null || typeof agent.AgentTypePromptParams === 'string' ||

@@ -509,6 +509,9 @@ importers:
       '@memberjunction/templates':
         specifier: 6.3.0-edge.7
         version: link:../../../Templates/engine
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/workflow-studio-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -567,6 +570,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/diagram-core
       '@memberjunction/generic-database-provider':
         specifier: 6.3.0-edge.7
         version: link:../../GenericDatabaseProvider
@@ -846,6 +852,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../MJGlobal
@@ -972,6 +981,9 @@ importers:
       '@dagrejs/dagre':
         specifier: ^1.1.8
         version: 1.1.8
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/diagram-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -7217,6 +7229,9 @@ importers:
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.7
         version: link:../../../UI/viewing-core
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/workflow-studio-core
       ag-grid-angular:
         specifier: ^35.0.1
         version: 35.0.1(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
@@ -8232,6 +8247,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../../MJGlobal
@@ -8268,6 +8286,9 @@ importers:
       '@memberjunction/ng-container-directives':
         specifier: 6.3.0-edge.7
         version: link:../container-directives
+      '@memberjunction/ng-diagram-studio':
+        specifier: 6.3.0-edge.7
+        version: link:../diagram-studio
       '@memberjunction/ng-forms':
         specifier: 6.3.0-edge.7
         version: link:../forms
@@ -8319,6 +8340,12 @@ importers:
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.7
         version: link:../../../UI/record-preview-core
+      '@memberjunction/whiteboard-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/whiteboard-core
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/workflow-studio-core
       angular-split:
         specifier: ^20.0.0
         version: 20.0.0(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
@@ -8794,6 +8821,9 @@ importers:
       '@memberjunction/ng-test-utils':
         specifier: 6.3.0-edge.7
         version: link:../test-utils
+      sass:
+        specifier: ^1.97.3
+        version: 1.97.3
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
@@ -8971,6 +9001,9 @@ importers:
       '@memberjunction/diagram-core':
         specifier: 6.3.0-edge.7
         version: link:../../../UI/diagram-core
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/display-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../../MJGlobal
@@ -9437,6 +9470,9 @@ importers:
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.7
         version: link:../../../AI/CorePlus
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCore
@@ -12117,6 +12153,9 @@ importers:
       '@angular/platform-browser':
         specifier: ^21.2.22
         version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../../MJGlobal
@@ -12197,12 +12236,18 @@ importers:
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.7
         version: link:../../../AI/CorePlus
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCore
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../../MJGlobal
@@ -15430,6 +15475,9 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../MJCore
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
@@ -15488,6 +15536,9 @@ importers:
       '@memberjunction/aiengine':
         specifier: 6.3.0-edge.7
         version: link:../AI/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/artifacts-core
       '@memberjunction/communication-engine':
         specifier: 6.3.0-edge.7
         version: link:../Communication/engine
@@ -15500,6 +15551,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/diagram-core
       '@memberjunction/doc-utils':
         specifier: 6.3.0-edge.7
         version: link:../DocUtils
@@ -15548,6 +15602,9 @@ importers:
       '@memberjunction/templates':
         specifier: 6.3.0-edge.7
         version: link:../Templates/engine
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/workflow-studio-core
       nunjucks:
         specifier: 3.2.4
         version: 3.2.4(chokidar@3.6.0)
@@ -15767,6 +15824,9 @@ importers:
       '@memberjunction/ng-dashboards':
         specifier: 6.3.0-edge.7
         version: link:../Angular/Explorer/dashboards
+      '@memberjunction/ng-diagram-studio':
+        specifier: 6.3.0-edge.7
+        version: link:../Angular/Generic/diagram-studio
       '@memberjunction/ng-entity-viewer':
         specifier: 6.3.0-edge.7
         version: link:../Angular/Generic/entity-viewer
@@ -16075,12 +16135,18 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.7
         version: link:../PIIProtection/Core
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/workflow-studio-core
       docx:
         specifier: ^9.5.1
         version: 9.6.1
@@ -16584,6 +16650,9 @@ importers:
       '@memberjunction/work-queue-engine':
         specifier: 6.3.0-edge.7
         version: link:../WorkQueue/engine
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/workflow-studio-core
       '@octokit/auth-app':
         specifier: ^7.1.5
         version: 7.2.2
@@ -19712,6 +19781,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../MJCoreEntities
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/diagram-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
@@ -20271,6 +20343,9 @@ importers:
       '@memberjunction/diagnostics-server':
         specifier: 6.3.0-edge.7
         version: link:../../Diagnostics/Server
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/diagram-core
       '@memberjunction/encryption':
         specifier: 6.3.0-edge.7
         version: link:../../Encryption
@@ -20628,6 +20703,9 @@ importers:
       '@memberjunction/markdown-core':
         specifier: 6.3.0-edge.7
         version: link:../../MarkdownCore
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../workflow-studio-core
       dompurify:
         specifier: ^3.3.0
         version: 3.3.1
@@ -20769,6 +20847,9 @@ importers:
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.7
         version: link:../primitives-core
+      saxes:
+        specifier: ^6.0.0
+        version: 6.0.0
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -20825,6 +20906,9 @@ importers:
 
   packages/UI/display-core:
     dependencies:
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../diagram-core
       '@memberjunction/geo-maps':
         specifier: 6.3.0-edge.7
         version: link:../../geo/geo-maps
@@ -21445,6 +21529,10 @@ importers:
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
   packages/UI/whiteboard-core:
+    dependencies:
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../diagram-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -21460,6 +21548,10 @@ importers:
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
   packages/UI/workflow-studio-core:
+    dependencies:
+      '@memberjunction/diagram-core':
+        specifier: 6.3.0-edge.7
+        version: link:../diagram-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11

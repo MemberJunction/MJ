@@ -10,6 +10,12 @@ import type { EmbeddingInstanceOptions } from '../common/embed-policy.js';
 import { TokenizeDocument } from './document-tokenizer.js';
 import { GetArtifactsGlobalStore } from '../common/global-store.js';
 import { IsValidUuid, NormalizeUuid, UuidsEqual } from '../common/uuid.js';
+import {
+    IsProtectedDiagramLeafType,
+    NormalizeProtectedDiagramLeafType,
+    ValidateProjectedFrozenDiagramScene,
+    type ProjectedFrozenDiagramScene,
+} from '../diagram/project-for-freeze.js';
 
 /**
  * Strongly-typed scalar/object value stored inside live block rows, parameters, and specs.
@@ -22,12 +28,12 @@ export type BlockDataValue = string | number | boolean | Date | object | null | 
 export type BlockRecord = Record<string, BlockDataValue>;
 
 /**
- * Target domain for an anchored artifact comment or suggestion (`NW-3`).
+ * Target domain for an anchored artifact comment or suggestion (`NW-3`, §2.6).
  */
-export type ArtifactCommentAnchorDomain = 'doc' | 'sheet' | 'slide' | 'whiteboard';
+export type ArtifactCommentAnchorDomain = 'doc' | 'sheet' | 'slide' | 'whiteboard' | 'diagram' | 'workflow';
 
 /**
- * Typed anchor payload shared across Markdown docs, Spreadsheets, Presentations, and Whiteboards (`NW-3`).
+ * Typed anchor payload shared across Markdown docs, Spreadsheets, Presentations, Whiteboards, Diagrams, and Workflows (`NW-3`, §2.6).
  */
 export interface ArtifactCommentAnchor {
     Domain: ArtifactCommentAnchorDomain;
@@ -37,6 +43,10 @@ export interface ArtifactCommentAnchor {
     Range?: string;
     SlideID?: string;
     RegionID?: string;
+    PageID?: string;
+    ElementKind?: 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
+    ElementID?: string;
+    Point?: { X: number; Y: number };
 }
 
 /**
@@ -209,6 +219,14 @@ export interface FrozenBlockSnapshot {
     DisplayState?: string | BlockRecord;
     /** Embed presentation mode active when the snapshot was captured (`'live' | 'card' | 'snapshot'`). */
     EmbedDisplayMode?: DocumentEmbedDisplayMode;
+    /**
+     * True when freezing an unpinned Diagram/Workflow embed (`VersionID` was `null`/`undefined`)
+     * wrote the resolved `VersionID` solely to pin the frozen snapshot (§2.7.2–2.7.3).
+     * `false` when the author deliberately pinned `VersionID` before freezing.
+     */
+    VersionPinnedByFreeze?: boolean;
+    /** True when PageID was blank before freezing and was pinned solely by freezing (§2.7.3). */
+    PagePinnedByFreeze?: boolean;
     /** Optional identity binding covered by `SnapshotContentHash` to stop snapshot transplants (`S3`). */
     Binding?: FrozenSnapshotIdentityBinding;
     /** Deterministic HMAC-SHA256 content hash over the snapshot payload computed at freeze time (`B7`). */
@@ -289,14 +307,14 @@ export interface DocumentBlockSpec extends EmbeddingInstanceOptions {
     /** Serialized component specification/inputs when `Kind === 'InteractiveComponent'`. */
     ComponentSpec?: BlockRecord;
 
-    // --- OLE Artifact Configuration (§ 3.4.1) ---
+    // --- OLE Artifact Configuration (§ 3.4.1, § 2.7.1) ---
     /** Target `MJ: Artifacts` ID when `Kind === 'Artifact'`. */
     ArtifactID?: string;
-    /** Target artifact type name (e.g., `'Whiteboard'`, `'Presentation'`, `'Excel Spreadsheet'`). */
+    /** Target artifact type name (e.g., `'Whiteboard'`, `'Presentation'`, `'Excel Spreadsheet'`, `'Diagram'`, `'Workflow'`). */
     ArtifactType?: string;
     /** Optional pinned `MJ: Artifact Versions` ID (`null`/`undefined` tracks latest version). */
     VersionID?: string | null;
-    /** Optional diagram page selector pinned alongside VersionID for Diagram embeds. */
+    /** Optional selected/pinned page ID for `Diagram` embeds (or `'flow'` for `Workflow`, §2.7.1). */
     PageID?: string | null;
     /** `'Link'` (standalone artifact) or `'Inline'` (delegated child artifact). */
     EmbedMode?: ArtifactEmbedMode;
@@ -504,6 +522,8 @@ export type FrozenSnapshotHashablePayload = Pick<
     | 'ViewTypeOverride'
     | 'DisplayState'
     | 'EmbedDisplayMode'
+    | 'VersionPinnedByFreeze'
+    | 'PagePinnedByFreeze'
     | 'Binding'
 >;
 
@@ -531,10 +551,15 @@ export type FrozenSnapshotCacheKeySpec = Pick<
     | 'ComponentID'
     | 'ComponentName'
     | 'ArtifactID'
+    | 'ArtifactType'
+    | 'VersionID'
+    | 'PageID'
     | 'FrozenSnapshot'
 > & {
     SourceType?: string;
     SourceID?: string;
+    ViewerUserID?: string;
+    AuthorizationEpoch?: string | number;
 };
 
 // RFC 2104 / NIST SP 800-107 minimum key length for HMAC-SHA256 frozen-snapshot signing (256 bits = 32 bytes).
@@ -617,14 +642,27 @@ export function PatchDocumentBlockSpec(original: DocumentBlockSpec, patch: Parti
 }
 
 /**
- * Converts a frozen block back to `'Live'` mode, clearing its static `FrozenSnapshot`.
+ * Converts a frozen block back to `'Live'` mode, clearing its static `FrozenSnapshot`,
+ * restoring an unpinned `VersionID` when the pin was introduced solely by freezing (§2.7.3),
+ * and reverting `EmbedDisplayMode: 'snapshot'` back to `'live'`.
  */
 export function UnfreezeDocumentBlock(spec: DocumentBlockSpec): DocumentBlockSpec {
+    const clearFreezePinnedVersion = spec.FrozenSnapshot?.VersionPinnedByFreeze === true;
+    const clearFreezePinnedPage = spec.FrozenSnapshot?.PagePinnedByFreeze === true;
     const copy: DocumentBlockSpec = {
         ...spec,
         Mode: 'Live'
     };
     delete copy.FrozenSnapshot;
+    if (clearFreezePinnedVersion) {
+        copy.VersionID = null;
+    }
+    if (clearFreezePinnedPage) {
+        delete copy.PageID;
+    }
+    if (copy.EmbedDisplayMode === 'snapshot') {
+        copy.EmbedDisplayMode = 'live';
+    }
     return copy;
 }
 
@@ -1029,13 +1067,35 @@ export function ParseArtifactCommentAnchor(raw: BlockRecord | string | null | un
     }
     const rawDomain = typeof parsed.Domain === 'string' ? parsed.Domain : typeof parsed.domain === 'string' ? parsed.domain : '';
     const domainLower = rawDomain.trim().toLowerCase();
-    if (domainLower !== 'doc' && domainLower !== 'sheet' && domainLower !== 'slide' && domainLower !== 'whiteboard') {
+    if (
+        domainLower !== 'doc' &&
+        domainLower !== 'sheet' &&
+        domainLower !== 'slide' &&
+        domainLower !== 'whiteboard' &&
+        domainLower !== 'diagram' &&
+        domainLower !== 'workflow'
+    ) {
         return null;
     }
     const readStr = (pascal: string, camel: string): string | undefined => {
         const val = parsed![pascal] ?? parsed![camel];
         return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
     };
+    const rawKind = readStr('ElementKind', 'elementKind');
+    const elementKind =
+        rawKind === 'node' || rawKind === 'edge' || rawKind === 'group' || rawKind === 'annotation' || rawKind === 'canvas'
+            ? rawKind
+            : undefined;
+    const rawPoint = parsed.Point ?? parsed.point;
+    let point: { X: number; Y: number } | undefined;
+    if (rawPoint && typeof rawPoint === 'object' && !Array.isArray(rawPoint)) {
+        const ptRec = rawPoint as Record<string, unknown>;
+        const x = typeof ptRec.X === 'number' ? ptRec.X : typeof ptRec.x === 'number' ? ptRec.x : NaN;
+        const y = typeof ptRec.Y === 'number' ? ptRec.Y : typeof ptRec.y === 'number' ? ptRec.y : NaN;
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+            point = { X: x, Y: y };
+        }
+    }
     return {
         Domain: domainLower,
         SegmentID: readStr('SegmentID', 'segmentId'),
@@ -1043,7 +1103,11 @@ export function ParseArtifactCommentAnchor(raw: BlockRecord | string | null | un
         SheetID: readStr('SheetID', 'sheetId'),
         Range: readStr('Range', 'range'),
         SlideID: readStr('SlideID', 'slideId'),
-        RegionID: readStr('RegionID', 'regionId')
+        RegionID: readStr('RegionID', 'regionId'),
+        ...(readStr('PageID', 'pageId') ? { PageID: readStr('PageID', 'pageId') } : {}),
+        ...(elementKind ? { ElementKind: elementKind } : {}),
+        ...(readStr('ElementID', 'elementId') ? { ElementID: readStr('ElementID', 'elementId') } : {}),
+        ...(point ? { Point: point } : {})
     };
 }
 
@@ -1083,9 +1147,10 @@ export function HasValidBlockIdentity(
         (hostArtifactId == null || typeof hostArtifactId === 'string') &&
         [spec.QueryID, spec.QueryName, spec.ViewID, spec.ViewName, spec.EntityName, spec.ViewTypeID, spec.ViewTypeName,
             spec.DashboardID, spec.DashboardName, spec.ComponentID, spec.ComponentName, spec.ArtifactID,
-            spec.SourceID, spec.SourceType, snapshot?.EntityName, snapshot?.ViewID, snapshot?.ViewName,
+            spec.ArtifactType, spec.PageID, spec.SourceID, spec.SourceType, snapshot?.EntityName, snapshot?.ViewID, snapshot?.ViewName,
             snapshot?.ViewTypeID, snapshot?.ViewTypeName, binding?.ArtifactID, binding?.BlockID, binding?.Kind,
-            binding?.SourceTargetID].every(value => value === undefined || typeof value === 'string');
+            binding?.SourceTargetID].every(value => value === undefined || typeof value === 'string') &&
+        (spec.VersionID === undefined || spec.VersionID === null || typeof spec.VersionID === 'string');
 }
 
 /** Builds the canonical identity binding. An empty expected binding fails verification. */
@@ -1170,6 +1235,8 @@ export function BuildFrozenSnapshotCanonicalPayload(snap: FrozenSnapshotHashable
         ...(snap.ViewTypeOverride !== undefined ? { ViewTypeOverride: snap.ViewTypeOverride } : {}),
         ...(snap.DisplayState !== undefined ? { DisplayState: snap.DisplayState } : {}),
         ...(snap.EmbedDisplayMode !== undefined ? { EmbedDisplayMode: snap.EmbedDisplayMode } : {}),
+        ...(snap.VersionPinnedByFreeze !== undefined ? { VersionPinnedByFreeze: snap.VersionPinnedByFreeze } : {}),
+        ...(snap.PagePinnedByFreeze !== undefined ? { PagePinnedByFreeze: snap.PagePinnedByFreeze } : {}),
         ...(normalizedBinding ? { Binding: normalizedBinding } : {})
     });
 }
@@ -1211,6 +1278,11 @@ export function BuildFrozenSnapshotCacheKey(
         SpecQueryID: spec.QueryID ? NormalizeUuid(spec.QueryID) : null,
         SpecQueryName: spec.QueryName ?? null,
         SpecArtifactID: spec.ArtifactID ? NormalizeUuid(spec.ArtifactID) : null,
+        ...(spec.ArtifactType !== undefined ? { SpecArtifactType: spec.ArtifactType } : {}),
+        ...(spec.VersionID ? { SpecVersionID: NormalizeUuid(spec.VersionID) } : {}),
+        ...(spec.PageID !== undefined ? { SpecPageID: spec.PageID } : {}),
+        ...(spec.ViewerUserID ? { ViewerUserID: NormalizeUuid(spec.ViewerUserID) } : {}),
+        ...(spec.AuthorizationEpoch !== undefined ? { AuthorizationEpoch: spec.AuthorizationEpoch } : {}),
         SpecComponentID: spec.ComponentID ? NormalizeUuid(spec.ComponentID) : null,
         SpecDashboardID: spec.DashboardID ? NormalizeUuid(spec.DashboardID) : null
     });
@@ -1351,7 +1423,14 @@ export function ValidateFrozenBlockSnapshot(
                     ErrorMessage: 'FrozenSnapshot BlockID binding mismatch.'
                 };
             }
-            if (normExpected.Kind && normActual.Kind !== normExpected.Kind) {
+            // Sheets version-save & guest-share validators pass `Kind: 'EmbeddedArtifact'` for
+            // worksheet `EmbeddedArtifacts` whose snapshots are signed through `FreezeBlock`
+            // with canonical block `Kind: 'Artifact'`. Allow ONLY that one-way sheet alias while
+            // still enforcing exact host `ArtifactID`, `BlockID`, `SourceTargetID`, and HMAC.
+            const kindMatches =
+                normActual.Kind === normExpected.Kind ||
+                (normExpected.Kind === 'EmbeddedArtifact' && normActual.Kind === 'Artifact');
+            if (normExpected.Kind && !kindMatches) {
                 return {
                     Valid: false,
                     SnapshotVerified: false,
@@ -1371,6 +1450,145 @@ export function ValidateFrozenBlockSnapshot(
     return {
         Valid: true,
         SnapshotVerified: true
+    };
+}
+
+/**
+ * Returns `true` when a block spec or snapshot references a protected `Diagram` or `Workflow`
+ * leaf type (either via outer `ArtifactType`, `ArtifactTypeSnapshot`, or scene payload).
+ */
+export function IsProtectedDiagramArtifactBlock(
+    spec: Pick<DocumentBlockSpec, 'Kind' | 'ArtifactType' | 'FrozenSnapshot'>,
+): boolean {
+    if (IsProtectedDiagramLeafType(spec.ArtifactType)) {
+        return true;
+    }
+    const snap = spec.FrozenSnapshot;
+    if (!snap) {
+        return false;
+    }
+    if (IsProtectedDiagramLeafType(snap.ArtifactTypeSnapshot)) {
+        return true;
+    }
+    if (spec.Kind === 'Artifact' && typeof snap.ArtifactContentSnapshot === 'string') {
+        const trimmed = snap.ArtifactContentSnapshot.trim();
+        if (trimmed.startsWith('{') && (/"SceneSchema"\s*:/.test(trimmed) || /"StepsByID"\s*:/.test(trimmed) || /"Nodes"\s*:/.test(trimmed))) {
+            try {
+                const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+                if (parsed.SceneSchema !== undefined && IsProtectedDiagramLeafType(typeof parsed.SourceType === 'string' ? parsed.SourceType : null)) {
+                    return true;
+                }
+                if (parsed.Kind === 'Flow' && typeof parsed.StepsByID === 'object') {
+                    return true;
+                }
+                if (Array.isArray(parsed.Nodes) && Array.isArray(parsed.Edges) && typeof parsed.ID === 'string') {
+                    return true;
+                }
+            } catch {
+                // Ignore non-JSON content
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Verifies a frozen Diagram or Workflow block end-to-end: requires a non-empty `hostArtifactId`,
+ * validates the HMAC-SHA256 signature and host-bound identity, enforces closed projected scene
+ * schema without duplicate keys or tampered card masks, and verifies outer selectors (`ArtifactID`,
+ * `ArtifactType`, `VersionID`, `PageID`) against the signed inner `ProjectedFrozenDiagramScene` (§2.7.3).
+ */
+export function VerifyProtectedDiagramFrozenBlock(
+    spec: DocumentBlockSpec,
+    hostArtifactId: string | null | undefined,
+    signingSecret?: string,
+): {
+    Valid: boolean;
+    SnapshotVerified: boolean;
+    Scene?: ProjectedFrozenDiagramScene;
+    ErrorMessage?: string;
+} {
+    const normalizedHostId = typeof hostArtifactId === 'string' ? hostArtifactId.trim() : '';
+    if (!normalizedHostId) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: 'Host artifact ID is required to verify a frozen Diagram or Workflow snapshot.',
+        };
+    }
+    const snap = spec.FrozenSnapshot;
+    if (!snap) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
+        };
+    }
+    const expectedBinding = BuildBlockIdentityBinding(spec, normalizedHostId);
+    const sigCheck = ValidateFrozenBlockSnapshot(snap, signingSecret, expectedBinding);
+    if (!sigCheck.Valid || !sigCheck.SnapshotVerified) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: sigCheck.ErrorMessage ?? 'Frozen snapshot HMAC verification failed.',
+        };
+    }
+    const snapLeaf = NormalizeProtectedDiagramLeafType(snap.ArtifactTypeSnapshot);
+    if (!snapLeaf) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: 'Frozen Diagram/Workflow snapshot is missing authoritative ArtifactTypeSnapshot.',
+        };
+    }
+    if (spec.ArtifactType) {
+        const outerLeaf = NormalizeProtectedDiagramLeafType(spec.ArtifactType);
+        if (outerLeaf !== snapLeaf) {
+            return {
+                Valid: false,
+                SnapshotVerified: false,
+                ErrorMessage: `Frozen block ArtifactType '${spec.ArtifactType}' does not match signed '${snapLeaf}'.`,
+            };
+        }
+    }
+    if (!spec.ArtifactID || !spec.ArtifactID.trim()) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: 'Frozen Diagram/Workflow block requires ArtifactID.',
+        };
+    }
+    if (typeof spec.VersionID !== 'string' || !spec.VersionID.trim()) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: 'Frozen Diagram/Workflow block requires pinned VersionID matching the signed scene.',
+        };
+    }
+    if (typeof spec.PageID !== 'string' || !spec.PageID.trim()) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: 'Frozen Diagram/Workflow block requires pinned PageID matching the signed scene.',
+        };
+    }
+    const sceneCheck = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
+        SourceType: snapLeaf,
+        SourceArtifactID: spec.ArtifactID,
+        SourceVersionID: spec.VersionID,
+        PageID: spec.PageID,
+    });
+    if (!sceneCheck.Valid || !sceneCheck.Scene) {
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage: sceneCheck.ErrorMessage ?? 'Frozen Diagram/Workflow scene validation failed.',
+        };
+    }
+    return {
+        Valid: true,
+        SnapshotVerified: true,
+        Scene: sceneCheck.Scene,
     };
 }
 

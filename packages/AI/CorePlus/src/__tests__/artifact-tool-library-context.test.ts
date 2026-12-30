@@ -20,6 +20,8 @@ class EchoContextToolLibrary extends BaseArtifactToolLibrary {
                 name: 'echo_ctx',
                 description: 'Echoes supplied execution context for testing',
                 inputSchema: { type: 'object', properties: {}, required: [] },
+                Mutates: false,
+                Permission: 'read',
             },
         ];
     }

@@ -3417,6 +3417,17 @@
           "primaryKey": {
             "ID": "19F27361-6C2D-49B9-B0F9-39CCAD47CB37"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT267 - MJ Diagrams Pillar, Multi-Format Codecs, CRDT Relay and Workflow Decorative Palette",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "EF786B12-6A36-46F1-BCB9-F1BA1E4AD42A"
+          }
         }
       ]
     },

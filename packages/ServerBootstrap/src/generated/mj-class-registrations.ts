@@ -1663,7 +1663,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (79 classes)
+// @memberjunction/ai-agents (80 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1690,6 +1690,7 @@ import {
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
+    DiagramToolLibrary,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
@@ -4013,6 +4014,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
+    DiagramToolLibrary,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
@@ -4195,11 +4197,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
-    NotetakerAudioRetentionJanitorDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
@@ -4399,11 +4401,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
-    HarborTaskDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    HarborTaskDriver,
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
@@ -4603,11 +4605,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
-    GetMyCalendarAndAvailabilityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
     GetQueryDisplaySchemaAction,
     GetRecordAction,
@@ -4807,11 +4809,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
     InboxApprovePendingBookingServerOperation,
-    InboxArchiveOrSnoozeServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxCheckInviteConflictsServerOperation,
@@ -5001,7 +5003,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2168;
+export const CLASS_REGISTRATIONS_COUNT = 2169;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

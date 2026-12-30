@@ -104,6 +104,14 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
     DefaultName: 'Untitled Presentation',
   },
   {
+    Kind: 'diagram',
+    Title: 'MJ Diagram',
+    Subtitle: 'Multi-page stencils, connectors, Brand Kits & live data cards',
+    Icon: 'fa-solid fa-shapes',
+    AccentClass: 'accent-diagram',
+    DefaultName: 'Untitled Diagram',
+  },
+  {
     Kind: 'query',
     Title: 'Data Query (SQL)',
     Subtitle: 'Versioned SQL script with side-by-side Git diff',
@@ -462,7 +470,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               } @else {
                 <div class="drop-primary">Drop a file here or click to browse</div>
                 <div class="drop-secondary">
-                  Supports .docx, .xlsx, .csv, .md, .pdf, images, audio/video, SQL, and JSON
+                  Supports .docx, .xlsx, .csv, .md, .vsdx, .drawio, .lucid, .mmd, .svg, .pdf, images, audio/video, SQL, and JSON
                 </div>
               }
             </label>
@@ -886,6 +894,11 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
       .starter-icon.accent-slide {
         color: var(--mj-status-warning);
         background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
+      }
+
+      .starter-icon.accent-diagram {
+        color: var(--mj-text-violet);
+        background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
       }
 
       .starter-icon.accent-media {
@@ -1523,7 +1536,19 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
         });
       }
 
-      this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      const lossCount = created.Losses?.length ?? 0;
+      const warnCount = created.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (created.Losses?.[0] ?? created.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Created "${created.Artifact.Name}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      }
       this.Created.emit(created);
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to create item.';
@@ -1546,7 +1571,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
 
   private applySelectedFile(file: File): void {
     this.SelectedFile = file;
-    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name);
+    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name) && !file.name.trim().toLowerCase().endsWith('.svg');
     if (!this.Title.trim()) {
       const dot = file.name.lastIndexOf('.');
       this.Title = dot > 0 ? file.name.slice(0, dot) : file.name;
@@ -1912,11 +1937,23 @@ export class LibraryExportDriveDialogComponent extends BaseAngularComponent {
       });
 
       this.PendingOverwritePath = null;
-      this.notifications.CreateSimpleNotification(
-        `Published "${published.ObjectPath}" to Connected Drive`,
-        'success',
-        3500,
-      );
+      const lossCount = published.Losses?.length ?? 0;
+      const warnCount = published.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (published.Losses?.[0] ?? published.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" to Connected Drive`,
+          'success',
+          3500,
+        );
+      }
       this.Published.emit({
         AccountId: this.SelectedAccountId,
         ObjectPath: published.ObjectPath,

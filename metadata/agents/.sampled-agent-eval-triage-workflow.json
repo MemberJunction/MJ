@@ -9,7 +9,153 @@
       "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-chart-line"
+      "IconClass": "fa-solid fa-chart-line",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "27c7c87d-8948-4c75-929e-e4a8e35a0abb": {
+              "Position": {
+                "X": 256,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 92
+              },
+              "GroupID": "rubric-sampling",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "72d0b696-10eb-474e-9fb7-7ffc5cfadf6b": {
+              "Position": {
+                "X": 230,
+                "Y": 372
+              },
+              "Size": {
+                "Width": 332,
+                "Height": 120
+              },
+              "GroupID": "drift-and-triage",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "e362967f-78ba-4121-9e43-d82b2d82766b": {
+              "Position": {
+                "X": 452,
+                "Y": 624
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "drift-and-triage",
+              "Shape": "manual-operation",
+              "AccentToken": "var(--mj-status-error)"
+            },
+            "ccef19d7-14f9-4649-8ad2-e9f71cfca979": {
+              "Position": {
+                "X": 256,
+                "Y": 928
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 92
+              },
+              "GroupID": "finalize-eval",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "4d04fd15-3687-49c0-989f-921ffc62cb24": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Samples Scored"
+            },
+            "2171f553-9455-4006-abf2-7e95da47619d": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Regression Detected"
+            },
+            "56b121ee-4ea7-4b8d-9d33-4ecfd07c9809": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "No Regression"
+            },
+            "0c4635b1-3c19-4291-a617-bc8ae0eb9520": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Alerts Dispatched"
+            }
+          },
+          "GroupsByID": {
+            "rubric-sampling": {
+              "ID": "rubric-sampling",
+              "Kind": "group",
+              "Label": "1. Production Sampling",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 676,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "drift-and-triage": {
+              "ID": "drift-and-triage",
+              "Kind": "group",
+              "Label": "2. Drift Detection & Triage",
+              "Position": {
+                "X": 96,
+                "Y": 316
+              },
+              "Size": {
+                "Width": 676,
+                "Height": 440
+              },
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "finalize-eval": {
+              "ID": "finalize-eval",
+              "Kind": "group",
+              "Label": "3. Cycle Finalization",
+              "Position": {
+                "X": 96,
+                "Y": 872
+              },
+              "Size": {
+                "Width": 676,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "drift-delta-note": {
+              "ID": "drift-delta-note",
+              "Kind": "callout",
+              "Text": "Compares period-over-period DriftSeries and critical rubric gates before paging ops on regressions.",
+              "Position": {
+                "X": 836,
+                "Y": 368
+              },
+              "Size": {
+                "Width": 316,
+                "Height": 120
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "72d0b696-10eb-474e-9fb7-7ffc5cfadf6b"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -33,10 +179,10 @@
               "SamplingFailureCount": "SamplingFailureCount"
             },
             "Status": "Active",
-            "PositionX": 60,
-            "PositionY": 140,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 104,
+            "Width": 280,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "27C7C87D-8948-4C75-929E-E4A8E35A0ABB"
@@ -80,10 +226,10 @@
               "RegressionDetected": "RegressionDetected"
             },
             "Status": "Active",
-            "PositionX": 360,
-            "PositionY": 140,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 230,
+            "PositionY": 372,
+            "Width": 332,
+            "Height": 120
           },
           "primaryKey": {
             "ID": "72D0B696-10EB-474E-9FB7-7FFC5CFADF6B"
@@ -139,10 +285,10 @@
               "AlertsDispatchedCount": "AlertsDispatchedCount"
             },
             "Status": "Active",
-            "PositionX": 660,
-            "PositionY": 40,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 452,
+            "PositionY": 624,
+            "Width": 276,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "E362967F-78BA-4121-9E43-D82B2D82766B"
@@ -185,10 +331,10 @@
               "OverallSuccess": "OverallSuccess"
             },
             "Status": "Active",
-            "PositionX": 960,
-            "PositionY": 140,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 928,
+            "Width": 280,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "CCEF19D7-14F9-4649-8AD2-E9F71CFCA979"

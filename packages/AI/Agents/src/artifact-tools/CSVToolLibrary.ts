@@ -26,7 +26,7 @@ export class CSVToolLibrary extends BaseArtifactToolLibrary {
             {
                 name: 'get_columns',
                 description: 'Returns the column headers (first row) and the total data-row count.',
-                inputSchema: { type: 'object', properties: {}, required: [] },
+                inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'get_rows',
@@ -38,7 +38,7 @@ export class CSVToolLibrary extends BaseArtifactToolLibrary {
                         count: { type: 'number', description: 'Number of rows to return. Default 50.' },
                     },
                     required: [],
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'search',
@@ -51,7 +51,7 @@ export class CSVToolLibrary extends BaseArtifactToolLibrary {
                         column: { type: 'string', description: 'Optional column name to scope the search.' },
                     },
                     required: ['pattern'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
         ];
     }

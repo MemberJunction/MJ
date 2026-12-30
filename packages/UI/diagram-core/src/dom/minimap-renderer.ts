@@ -4,7 +4,7 @@
  * viewport frame, and converts pointer clicks into canvas center coordinates.
  */
 import { DiagramIdSet } from '../ids.js';
-import type { DiagramBounds, DiagramDocument, DiagramPoint, DiagramViewport } from '../types.js';
+import type { DiagramAnnotation, DiagramBounds, DiagramDocument, DiagramPoint, DiagramViewport } from '../types.js';
 import { ComputeDocumentBounds } from '../viewport.js';
 import { CreateSvgElement } from './dom-helpers.js';
 
@@ -25,13 +25,20 @@ export interface DiagramMinimapTransform {
 export function RenderDiagramMinimap(
     doc: Document,
     container: HTMLElement,
-    diagram: Pick<DiagramDocument, 'Nodes' | 'Groups'>,
+    diagram: Pick<DiagramDocument, 'Nodes' | 'Groups'> & { Annotations?: readonly DiagramAnnotation[] },
     selectedNodeIDs: DiagramIdSet,
     viewport: DiagramViewport,
     stageWidth: number,
     stageHeight: number,
 ): DiagramMinimapTransform {
-    const contentBounds = ComputeDocumentBounds(diagram) ?? {
+    const contentBounds = ComputeDocumentBounds(diagram, {
+        ExtraRects: (diagram.Annotations ?? []).map((a) => ({
+            X: a.Position.X,
+            Y: a.Position.Y,
+            Width: a.Size.Width,
+            Height: a.Size.Height,
+        })),
+    }) ?? {
         MinX: 0,
         MinY: 0,
         MaxX: 800,
@@ -84,6 +91,19 @@ export function RenderDiagramMinimap(
                 width: node.Size.Width,
                 height: node.Size.Height,
                 rx: 4,
+            }),
+        );
+    }
+
+    for (const ann of diagram.Annotations ?? []) {
+        svg.appendChild(
+            CreateSvgElement(doc, 'rect', {
+                class: 'mj-diagram-minimap-annotation',
+                x: ann.Position.X,
+                y: ann.Position.Y,
+                width: ann.Size.Width,
+                height: ann.Size.Height,
+                rx: 3,
             }),
         );
     }
