@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT263 - Inbox User Calendars Capability Gating & Meeting Prep Dossier",
+    "Name": "IT263 - Inbox User Calendars Capability Gating and Meeting Prep Dossier",
     "Description": "Verifies metadata-driven calendar capabilities, bounded multi-source event listing, half-open overlap conflict detection, CheckInviteConflicts self-invite exclusion, CRUD lifecycle, strict per-user RLS isolation, read-only Meeting Prep Dossier, and idempotent AttachEventToRecord.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

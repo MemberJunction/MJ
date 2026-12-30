@@ -3377,7 +3377,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox User Calendars Capability Gating & Meeting Prep Dossier",
+            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox User Calendars Capability Gating and Meeting Prep Dossier",
             "Sequence": 49,
             "Status": "Active"
           },
