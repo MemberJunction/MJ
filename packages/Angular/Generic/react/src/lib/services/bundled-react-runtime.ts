@@ -38,6 +38,79 @@ export interface UnifiedReactDOM extends Record<string, unknown> {
    * calling `ReactDOM.unmountComponentAtNode(container)` continue to work under React 19.
    */
   unmountComponentAtNode: (container: Element | null) => boolean;
+  /**
+   * React 18 compatibility shim walking a class component's `_reactInternals` fiber
+   * subtree to its first host DOM node (`Element` or `Text`), required by UMD popup
+   * libraries such as `antd` (`rc-util` `findDOMNode` / `DomWrapper`).
+   */
+  findDOMNode: (componentOrElement: unknown) => Element | Text | null;
+}
+
+/** Minimal React fiber node shape needed to locate a component's first host DOM node. */
+interface ReactFiberNode {
+  tag?: number;
+  stateNode?: unknown;
+  child?: ReactFiberNode | null;
+  sibling?: ReactFiberNode | null;
+  return?: ReactFiberNode | null;
+}
+
+/**
+ * Iterative depth-first traversal strictly inside `rootFiber`'s subtree to locate the
+ * first mounted host element (`tag === 5`) or host text node (`tag === 6`), matching
+ * React 18's `findHostInstance` behavior without escaping to sibling components.
+ */
+function findFirstHostNode(rootFiber: unknown): Element | Text | null {
+  if (!rootFiber || typeof rootFiber !== 'object') {
+    return null;
+  }
+  let node: ReactFiberNode | null | undefined = rootFiber as ReactFiberNode;
+  while (node) {
+    if ((node.tag === 5 || node.tag === 6) && node.stateNode && typeof node.stateNode === 'object') {
+      const candidate = node.stateNode as { nodeType?: number };
+      if (candidate.nodeType === 1 || candidate.nodeType === 3) {
+        return node.stateNode as Element | Text;
+      }
+    }
+    if (node.child) {
+      node = node.child;
+      continue;
+    }
+    if (node === rootFiber) {
+      return null;
+    }
+    while (!node.sibling) {
+      if (!node.return || node.return === rootFiber) {
+        return null;
+      }
+      node = node.return;
+    }
+    node = node.sibling;
+  }
+  return null;
+}
+
+/**
+ * Stable wrapper used by the `ReactDOM.render(el, container, callback)` shim so the
+ * optional post-commit callback executes in `useLayoutEffect` (after React has populated
+ * `container`) without adding wrapper DOM nodes or re-firing on unrelated state updates.
+ */
+function LegacyRenderCommitShell(props: {
+  children?: ReactNamespace.ReactNode;
+  onCommit?: () => void;
+}): ReactNamespace.ReactNode {
+  const pendingCallbackRef = ReactNamespace.useRef<(() => void) | undefined>(undefined);
+  pendingCallbackRef.current = props.onCommit;
+
+  ReactNamespace.useLayoutEffect(() => {
+    const cb = pendingCallbackRef.current;
+    if (typeof cb === 'function') {
+      pendingCallbackRef.current = undefined;
+      cb();
+    }
+  });
+
+  return props.children ?? null;
 }
 
 /** Shape of `@babel/standalone` exposed to `ComponentCompiler`. */
@@ -131,10 +204,9 @@ export function GetBundledReactDOM(): UnifiedReactDOM {
         root = createRootFn(container);
         legacyRoots.set(container, root);
       }
-      root.render(element);
-      if (typeof callback === 'function') {
-        queueMicrotask(callback);
-      }
+      root.render(
+        ReactNamespace.createElement(LegacyRenderCommitShell, { onCommit: callback }, element)
+      );
     };
 
     const legacyUnmountComponentAtNode = (container: Element | null): boolean => {
@@ -148,6 +220,27 @@ export function GetBundledReactDOM(): UnifiedReactDOM {
       legacyRoots.delete(container);
       root.unmount();
       return true;
+    };
+
+    const legacyFindDOMNode = (componentOrElement: unknown): Element | Text | null => {
+      if (componentOrElement == null) {
+        return null;
+      }
+      if (typeof componentOrElement === 'object') {
+        const candidate = componentOrElement as {
+          nodeType?: number;
+          _reactInternals?: unknown;
+          _reactInternalFiber?: unknown;
+        };
+        if (candidate.nodeType === 1 || candidate.nodeType === 3) {
+          return componentOrElement as Element | Text;
+        }
+        const fiber = candidate._reactInternals ?? candidate._reactInternalFiber;
+        if (fiber) {
+          return findFirstHostNode(fiber);
+        }
+      }
+      return null;
     };
 
     cachedReactDOM = {
@@ -170,6 +263,10 @@ export function GetBundledReactDOM(): UnifiedReactDOM {
         typeof domBase.unmountComponentAtNode === 'function'
           ? (domBase.unmountComponentAtNode as UnifiedReactDOM['unmountComponentAtNode'])
           : legacyUnmountComponentAtNode,
+      findDOMNode:
+        typeof domBase.findDOMNode === 'function'
+          ? (domBase.findDOMNode as UnifiedReactDOM['findDOMNode'])
+          : legacyFindDOMNode,
     };
   }
   return cachedReactDOM;

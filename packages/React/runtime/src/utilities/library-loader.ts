@@ -279,18 +279,16 @@ export class LibraryLoader {
     // Expose React and ReactDOM as globals for UMD libraries that expect them
     // Many React component libraries (antd, Recharts, Victory, etc.) expect these as globals
     if (typeof window !== 'undefined') {
-      if (React && !(window as any).React) {
-        (window as any).React = React;
+      const win = window as unknown as Record<string, unknown>;
+      if (React && !win.React) {
+        win.React = React;
       }
-      if (ReactDOM && !(window as any).ReactDOM) {
-        (window as any).ReactDOM = ReactDOM;
-      }
-      if (Babel && !(window as any).Babel) {
-        (window as any).Babel = Babel;
+      if (ReactDOM && !win.ReactDOM) {
+        win.ReactDOM = ReactDOM;
       }
       // Also expose PropTypes as empty object if not present (for older libraries)
-      if (!(window as any).PropTypes) {
-        (window as any).PropTypes = {};
+      if (!win.PropTypes) {
+        win.PropTypes = {};
       }
     }
     

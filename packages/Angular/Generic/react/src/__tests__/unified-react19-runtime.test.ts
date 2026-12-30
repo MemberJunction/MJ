@@ -1,7 +1,8 @@
 /**
  * @vitest-environment jsdom
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import ts from 'typescript';
 import * as React from 'react';
 import { flushSync } from 'react-dom';
 import { LibraryLoader } from '@memberjunction/react-runtime';
@@ -67,10 +68,10 @@ describe('Unified bundled React 19 runtime in @memberjunction/ng-react', () => {
     expect(win.Babel).toBe(adapter.GetBabel());
   });
 
-  it('exposes UMD-compatible ReactDOM 19 with createRoot (antd v5 check) and createRoot-backed render/unmount shims', () => {
+  it('exposes UMD-compatible ReactDOM 19 with createRoot (antd v5 check), findDOMNode, and root-reusing render/unmount shims', () => {
     const reactDOM = GetBundledReactDOM();
 
-    // Simulate antd@5.20.2 rc-util check:
+    // Simulate antd v5 rc-util check:
     //   const clone = Object.assign({}, window.ReactDOM);
     //   18 <= Number((clone.version || '').split('.')[0]) && (createRoot = clone.createRoot)
     const cloned = Object.assign({}, reactDOM) as Record<string, unknown>;
@@ -81,23 +82,141 @@ describe('Unified bundled React 19 runtime in @memberjunction/ng-react', () => {
     expect(typeof cloned.flushSync).toBe('function');
     expect(typeof cloned.render).toBe('function');
     expect(typeof cloned.unmountComponentAtNode).toBe('function');
+    expect(typeof cloned.findDOMNode).toBe('function');
 
-    // Exercise legacy ReactDOM.render / unmountComponentAtNode shim on React 19
+    // Exercise legacy ReactDOM.render:
+    // 1. Callback fires AFTER DOM commit (container already populated)
+    // 2. Second render on the same container reuses the existing root (preserves state)
+    // 3. Internal state updates do NOT re-invoke the one-shot render callback
     const legacyMount = document.createElement('div');
     document.body.appendChild(legacyMount);
+
+    let setExternalCount: ((n: number) => void) | undefined;
+    function StatefulWidget({ label }: { label: string }) {
+      const [count, setCount] = React.useState(0);
+      setExternalCount = setCount;
+      return React.createElement(
+        'span',
+        { 'data-testid': 'legacy-shim' },
+        `${label}:${count}`
+      );
+    }
+
+    let textInsideCallback: string | null = null;
+    let callbackCalls = 0;
     flushSync(() => {
       reactDOM.render(
-        React.createElement('span', { 'data-testid': 'legacy-shim' }, 'Legacy UMD Mounted'),
-        legacyMount
+        React.createElement(StatefulWidget, { label: 'First' }),
+        legacyMount,
+        () => {
+          callbackCalls++;
+          textInsideCallback = legacyMount.querySelector('[data-testid="legacy-shim"]')?.textContent ?? null;
+        }
       );
     });
-    expect(legacyMount.querySelector('[data-testid="legacy-shim"]')?.textContent).toBe('Legacy UMD Mounted');
+    expect(callbackCalls).toBe(1);
+    expect(textInsideCallback).toBe('First:0');
+
+    // Trigger an internal state change -> count becomes 7, callback must NOT fire again
+    flushSync(() => {
+      setExternalCount?.(7);
+    });
+    expect(legacyMount.querySelector('[data-testid="legacy-shim"]')?.textContent).toBe('First:7');
+    expect(callbackCalls).toBe(1);
+
+    // Re-render into the same container -> root MUST be reused (count stays 7, not reset to 0)
+    let secondCallbackText: string | null = null;
+    flushSync(() => {
+      reactDOM.render(
+        React.createElement(StatefulWidget, { label: 'Second' }),
+        legacyMount,
+        () => {
+          callbackCalls++;
+          secondCallbackText = legacyMount.querySelector('[data-testid="legacy-shim"]')?.textContent ?? null;
+        }
+      );
+    });
+    expect(callbackCalls).toBe(2);
+    expect(secondCallbackText).toBe('Second:7');
+    expect(legacyMount.querySelector('[data-testid="legacy-shim"]')?.textContent).toBe('Second:7');
 
     const unmounted = reactDOM.unmountComponentAtNode(legacyMount);
     expect(unmounted).toBe(true);
     expect(legacyMount.innerHTML).toBe('');
     expect(reactDOM.unmountComponentAtNode(legacyMount)).toBe(false);
     legacyMount.remove();
+  });
+
+  it('resolves host DOM nodes via findDOMNode shim for elements, class components, and antd-style DomWrapper around function components', () => {
+    const reactDOM = GetBundledReactDOM();
+
+    expect(reactDOM.findDOMNode(null)).toBeNull();
+    expect(reactDOM.findDOMNode(undefined)).toBeNull();
+    expect(reactDOM.findDOMNode('not-a-node')).toBeNull();
+
+    const rawEl = document.createElement('button');
+    const rawText = document.createTextNode('hello');
+    expect(reactDOM.findDOMNode(rawEl)).toBe(rawEl);
+    expect(reactDOM.findDOMNode(rawText)).toBe(rawText);
+
+    // Mirrors antd/rc-util DomWrapper (class component wrapping a custom function component)
+    function CustomChip({ label }: { label: string }) {
+      return React.createElement('span', { 'data-testid': 'wrapped-chip' }, label);
+    }
+    class DomWrapper extends React.Component<{ children?: React.ReactNode }> {
+      override render() {
+        return this.props.children ?? null;
+      }
+    }
+    class DirectClass extends React.Component {
+      override render() {
+        return React.createElement('div', { 'data-testid': 'direct-class' }, 'ClassHost');
+      }
+    }
+    class FragmentWithLeadingNull extends React.Component {
+      override render() {
+        return React.createElement(
+          React.Fragment,
+          null,
+          null,
+          false,
+          React.createElement('em', { 'data-testid': 'frag-second' }, 'Second')
+        );
+      }
+    }
+    class EmptyClass extends React.Component {
+      override render() {
+        return null;
+      }
+    }
+
+    const wrapperRef = React.createRef<DomWrapper>();
+    const directRef = React.createRef<DirectClass>();
+    const fragRef = React.createRef<FragmentWithLeadingNull>();
+    const emptyRef = React.createRef<EmptyClass>();
+
+    const root = reactDOM.createRoot(container);
+    flushSync(() => {
+      root.render(
+        React.createElement(
+          'div',
+          null,
+          React.createElement(DomWrapper, { ref: wrapperRef }, React.createElement(CustomChip, { label: 'ChipX' })),
+          React.createElement(DirectClass, { ref: directRef }),
+          React.createElement(FragmentWithLeadingNull, { ref: fragRef }),
+          React.createElement(EmptyClass, { ref: emptyRef }),
+          React.createElement('b', { 'data-testid': 'after-empty' }, 'SiblingAfterEmpty')
+        )
+      );
+    });
+
+    expect(reactDOM.findDOMNode(wrapperRef.current)).toBe(container.querySelector('[data-testid="wrapped-chip"]'));
+    expect(reactDOM.findDOMNode(directRef.current)).toBe(container.querySelector('[data-testid="direct-class"]'));
+    expect(reactDOM.findDOMNode(fragRef.current)).toBe(container.querySelector('[data-testid="frag-second"]'));
+    // Must NOT escape into sibling host element after EmptyClass
+    expect(reactDOM.findDOMNode(emptyRef.current)).toBeNull();
+
+    root.unmount();
   });
 
   it('compiles and renders a 6.2 JSX component using hooks through AngularAdapterService without CDN scripts', async () => {
@@ -240,5 +359,53 @@ describe('Unified bundled React 19 runtime in @memberjunction/ng-react', () => {
     await adapter.Initialize();
     const js = adapter.TranspileJSX('const el = <span>Hello</span>;', 'hello.jsx');
     expect(js).toContain('React.createElement');
+
+    // GetBabel() must still return the cached babelInstance even if window.Babel is cleared
+    const cachedBabel = adapter.GetBabel();
+    expect(cachedBabel).toBe(runtimeA.Babel);
+    delete (window as unknown as Record<string, unknown>).Babel;
+    expect(adapter.GetBabel()).toBe(cachedBabel);
+  });
+
+  it('clears cached Babel load promise on failure so a subsequent LoadBundledBabel() retry succeeds', async () => {
+    vi.resetModules();
+    const fakeBabel = { transform: (code: string) => ({ code }) };
+    vi.doMock('@babel/standalone', () => ({ transform: null, default: {} }));
+
+    try {
+      const freshMod = await import('../lib/services/bundled-react-runtime');
+      await expect(freshMod.LoadBundledBabel()).rejects.toThrow(/transform\(\)/);
+
+      // Replace the failing mock and retry on the SAME module instance (proving cachedBabelPromise was cleared)
+      vi.resetModules();
+      vi.doMock('@babel/standalone', () => ({ transform: fakeBabel.transform, default: fakeBabel }));
+      const recovered = await freshMod.LoadBundledBabel();
+      expect(recovered.transform).toBe(fakeBabel.transform);
+    } finally {
+      vi.doUnmock('@babel/standalone');
+      vi.resetModules();
+    }
+  });
+
+  it('ships an antd ComponentLibrary catalog version >= 5.22.5 supporting React 19 Fragment elements', () => {
+    const cwd = ts.sys.getCurrentDirectory().replace(/\\/g, '/');
+    const catalogPath = `${cwd}/../../../../metadata/component-libraries/.component-libraries.json`;
+    const raw = ts.sys.readFile(catalogPath, 'utf8');
+    expect(raw).toBeTruthy();
+    const catalog = JSON.parse(raw!) as Array<{
+      fields: { Name: string; Version: string; CDNUrl: string };
+    }>;
+    const antdEntry = catalog.find((entry) => entry.fields.Name === 'antd');
+    expect(antdEntry).toBeDefined();
+
+    const [major, minor, patch] = antdEntry!.fields.Version.split('.').map(Number);
+    const meetsReact19FragmentSupport =
+      major > 5 || (major === 5 && (minor > 22 || (minor === 22 && patch >= 5)));
+    expect(meetsReact19FragmentSupport).toBe(true);
+    expect(antdEntry!.fields.CDNUrl).toContain(`antd@${antdEntry!.fields.Version}`);
+
+    // Confirm bundled React 19 emits react.transitional.element on Fragment elements
+    const frag = React.createElement(React.Fragment, null, React.createElement('span', null, 'a'));
+    expect((frag as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for('react.transitional.element'));
   });
 });
