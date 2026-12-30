@@ -19,6 +19,7 @@ import {
 } from '@angular/core';
 import { IMetadataProvider, RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { NavigationService } from '@memberjunction/ng-shared';
 import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     CanUserApproveGraph,
@@ -46,8 +47,14 @@ import {
     type NodeNavigatedEventArgs,
     type NodeActionEventArgs,
     type NodeSelectedEventArgs,
+    type SendToDiagramEventArgs,
 } from '@memberjunction/ng-graph-view';
 import { BuildProvenanceSnippet } from './canon-review-queue.helpers';
+import {
+    GraphDiagramCreationService,
+    OpenCreatedDiagramInLibrary,
+    type CreatedGraphDiagramReceipt,
+} from './graph-diagram-creation.service';
 
 /** Default ranked Canon & Semantic Graph categories used by the Knowledge Hub explorer. */
 export const DEFAULT_SEMANTIC_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
@@ -131,14 +138,25 @@ const UNRANKED_TIER_LABEL = 'Unranked';
 })
 export class SemanticGraphExplorerComponent extends BaseAngularComponent implements OnInit {
     private cdr = inject(ChangeDetectorRef);
+    private readonly graphDiagramCreation = inject(GraphDiagramCreationService, { optional: true });
+    private readonly navigationService = inject(NavigationService, { optional: true });
 
     @Input() override Provider: IMetadataProvider | null = null;
+
+    /** Optional target Library CollectionID scoped by the host surface (§5.8). */
+    @Input() CollectionID: string | null = null;
+
+    /** Optional target EnvironmentID scoped by the host surface (§5.8). */
+    @Input() EnvironmentID?: string;
 
     /** Emitted when the user requests to open an entity record from the graph or inspector. */
     @Output() OpenRecordRequested = new EventEmitter<GraphRecordOpenRequest>();
 
     /** Emitted when a graph node is selected on canvas. */
     @Output() ConceptSelected = new EventEmitter<GraphConceptSelection>();
+
+    /** Emitted after a Library Diagram artifact is created from the active graph subset (§5.8). */
+    @Output() DiagramCreated = new EventEmitter<CreatedGraphDiagramReceipt>();
 
     // ================================================================
     // State
@@ -147,6 +165,10 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public IsLoading = true;
     public LoadError: string | null = null;
     public ActionError: string | null = null;
+    public IsSendingToDiagram = false;
+    public SendDiagramError: string | null = null;
+    public PendingDiagramNavigation: CreatedGraphDiagramReceipt | null = null;
+    public LastCreatedDiagram: CreatedGraphDiagramReceipt | null = null;
     public GraphOptions: SemanticGraphOption[] = [];
     public ConceptTypeOptions: ConceptTypeFilterOption[] = [];
     public SelectedGraphID = '';
@@ -241,6 +263,8 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
         }
         this.SelectedGraphID = graphId;
         this.ActiveConceptTypeFilter = null;
+        this.SendDiagramError = null;
+        this.PendingDiagramNavigation = null;
         await this.LoadSelectedGraphData();
     }
 
@@ -284,6 +308,93 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
 
     public OnHopExpanded(event: HopExpandedEventArgs): void {
         this.LastHopExpandedNodeID = event.Node.ID;
+        this.cdr.detectChanges();
+    }
+
+    /**
+     * Source-bound callback for `<mj-graph-view>`'s "Send Subgraph to MJ Diagram" action (§5.8).
+     * Reauthorizes the visible projection, creates the native Library Diagram artifact via
+     * `LibraryCreationService.CreateCustomTextArtifact`, guards against double-clicks, and
+     * opens the resulting Artifact & Version in Library via `NavigationService`.
+     */
+    public async OnSendSubgraphToDiagram(
+        event: SendToDiagramEventArgs,
+    ): Promise<CreatedGraphDiagramReceipt | null> {
+        if (this.IsSendingToDiagram) {
+            return null;
+        }
+        if (
+            !this.graphDiagramCreation ||
+            typeof this.graphDiagramCreation.CreateDiagramFromGraphSubset !== 'function'
+        ) {
+            this.SendDiagramError = 'Diagram creation service is unavailable in this host.';
+            this.cdr.detectChanges();
+            return null;
+        }
+
+        this.IsSendingToDiagram = true;
+        this.SendDiagramError = null;
+        this.PendingDiagramNavigation = null;
+        this.cdr.detectChanges();
+
+        try {
+            const receipt = await this.graphDiagramCreation.CreateDiagramFromGraphSubset({
+                Preview: event.Preview,
+                Title: event.Title,
+                SourceGraphID: this.SelectedGraph?.ID ?? null,
+                SourceGraphName: this.SelectedGraph?.Name ?? null,
+                IsSample: Boolean(this.SelectedGraph?.IsSample),
+                CollectionID: this.CollectionID,
+                EnvironmentID: this.EnvironmentID,
+                Provider: this.ProviderToUse,
+            });
+            this.LastCreatedDiagram = receipt;
+            this.DiagramCreated.emit(receipt);
+            await this.OpenDiagramReceiptInLibrary(receipt);
+            return receipt;
+        } catch (err) {
+            this.SendDiagramError = err instanceof Error ? err.message : String(err);
+            return null;
+        } finally {
+            this.IsSendingToDiagram = false;
+            this.cdr.detectChanges();
+        }
+    }
+
+    /**
+     * Opens a previously created Diagram receipt in Library via `NavigationService`.
+     * On navigation failure, retains the receipt in `PendingDiagramNavigation` so the user
+     * can safely retry opening the exact same `ArtifactID` without creating a duplicate (§5.8).
+     */
+    public async OpenDiagramReceiptInLibrary(receipt: CreatedGraphDiagramReceipt): Promise<boolean> {
+        const opened = await OpenCreatedDiagramInLibrary(
+            this.navigationService,
+            receipt,
+            this.ProviderToUse,
+        );
+        if (opened) {
+            this.PendingDiagramNavigation = null;
+            this.SendDiagramError = null;
+        } else {
+            this.PendingDiagramNavigation = receipt;
+            this.SendDiagramError =
+                `Created "${receipt.Title}" in Library, but opening it failed. Retry opening without creating a duplicate.`;
+        }
+        this.cdr.detectChanges();
+        return opened;
+    }
+
+    /** Retries Library deep-link navigation for the already-created Diagram artifact (§5.8). */
+    public async RetryOpenCreatedDiagram(): Promise<boolean> {
+        if (!this.PendingDiagramNavigation) {
+            return false;
+        }
+        return this.OpenDiagramReceiptInLibrary(this.PendingDiagramNavigation);
+    }
+
+    public DismissSendDiagramError(): void {
+        this.SendDiagramError = null;
+        this.PendingDiagramNavigation = null;
         this.cdr.detectChanges();
     }
 

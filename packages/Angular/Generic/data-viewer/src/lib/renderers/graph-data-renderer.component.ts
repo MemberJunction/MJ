@@ -1,11 +1,13 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
 import type { DisplayRecord, GraphViewConfigSpec } from '@memberjunction/display-core';
 import {
   GraphViewComponent,
   type BeforeNodeSelectEventArgs,
+  type BeforeSendToDiagramEventArgs,
   type GraphEdge,
   type GraphNode,
   type NodeSelectedEventArgs,
+  type SendToDiagramEventArgs,
 } from '@memberjunction/ng-graph-view';
 import { DataViewerRowEventArgs } from '../contracts/data-viewer.events';
 import { FilterVisibleSchemaFields } from '../helpers';
@@ -30,14 +32,24 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [AriaLabelledBy]="AriaLabelledBy"
       [Summary]="Summary"
       [HideTableToggle]="HideTableToggle"
+      [EnableSendToDiagram]="EnableSendToDiagram"
+      [SendToDiagramBusy]="SendToDiagramBusy"
       (BeforeNodeSelect)="OnBeforeNodeSelect($event)"
-      (NodeSelected)="OnNodeSelected($event)">
+      (NodeSelected)="OnNodeSelected($event)"
+      (BeforeSendToDiagram)="BeforeSendToDiagram.emit($event)"
+      (SendToDiagramRequested)="SendToDiagramRequested.emit($event)">
     </mj-graph-view>
   `,
   styles: [`:host { display: block; width: 100%; height: 100%; min-height: 400px; }`],
 })
 export class GraphDataRendererComponent extends BaseDataRendererComponent<GraphViewConfigSpec> {
   public readonly ViewTypeName = 'Graph' as const;
+
+  /** Opt-in flag (§5.8): disabled by default in general data-viewer hosts. */
+  @Input() public EnableSendToDiagram: boolean = false;
+  @Input() public SendToDiagramBusy: boolean = false;
+  @Output() public BeforeSendToDiagram = new EventEmitter<BeforeSendToDiagramEventArgs<GraphViewComponent>>();
+  @Output() public SendToDiagramRequested = new EventEmitter<SendToDiagramEventArgs<GraphViewComponent>>();
 
   public Nodes: GraphNode<DisplayRecord>[] = [];
   public Edges: GraphEdge<DisplayRecord>[] = [];

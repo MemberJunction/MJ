@@ -34,9 +34,11 @@ import {
   type BaseDisplayControllerState,
 } from './dom-controller-base.js';
 import {
+  AfterGraphEdgeSelectEventArgs,
   AfterGraphFocusChangeEventArgs,
   AfterGraphLayoutChangeEventArgs,
   AfterGraphNodeSelectEventArgs,
+  BeforeGraphEdgeSelectEventArgs,
   BeforeGraphFocusChangeEventArgs,
   BeforeGraphLayoutChangeEventArgs,
   BeforeGraphNodeSelectEventArgs,
@@ -55,6 +57,8 @@ export interface GraphControllerState extends BaseDisplayControllerState<GraphVi
 export interface GraphEventMap extends BaseDisplayEventMap<GraphControllerState> {
   BeforeGraphNodeSelect: BeforeGraphNodeSelectEventArgs;
   AfterGraphNodeSelect: AfterGraphNodeSelectEventArgs;
+  BeforeGraphEdgeSelect: BeforeGraphEdgeSelectEventArgs;
+  AfterGraphEdgeSelect: AfterGraphEdgeSelectEventArgs;
   BeforeGraphFocusChange: BeforeGraphFocusChangeEventArgs;
   AfterGraphFocusChange: AfterGraphFocusChangeEventArgs;
   BeforeGraphLayoutChange: BeforeGraphLayoutChangeEventArgs;
@@ -150,6 +154,7 @@ export class MJGraphController extends BaseDisplayController<
   private layoutPaused: boolean = false;
   private traversalHistory: string[] = [];
   private activeNeighborIndexByNode = new Map<string, number>();
+  private selectedEdgeId: string | null = null;
   private wrapperEl: HTMLElement | null = null;
 
   constructor(options: MJGraphControllerOptions = {}) {
@@ -173,6 +178,16 @@ export class MJGraphController extends BaseDisplayController<
 
   public get Layout(): GraphLayoutResult | null {
     return this.lastLayout;
+  }
+
+  /** Currently selected node IDs (single or multi-select). */
+  public get SelectedNodeIds(): readonly string[] {
+    return this.SelectedKeys;
+  }
+
+  /** Currently selected edge ID, if any. */
+  public get SelectedEdgeId(): string | null {
+    return this.selectedEdgeId;
   }
 
   /** Switches graph layout algorithm; cancelable via `BeforeGraphLayoutChange`. */
@@ -203,16 +218,96 @@ export class MJGraphController extends BaseDisplayController<
     return true;
   }
 
-  /** Selects a graph node; cancelable via `BeforeGraphNodeSelect`. */
+  /** Selects a graph node (single-select); cancelable via `BeforeGraphNodeSelect`. */
   public SelectNode(nodeId: string): boolean {
     if (this.destroyed) return false;
     const before = new BeforeGraphNodeSelectEventArgs(this, nodeId);
     if (!this.EmitBefore('BeforeGraphNodeSelect', before)) return false;
+    this.selectedEdgeId = null;
     if (this.SelectItems([nodeId])) {
       this.syncSelectedClasses();
       this.EmitAfter('AfterGraphNodeSelect', new AfterGraphNodeSelectEventArgs(this, nodeId));
     }
     return true;
+  }
+
+  /**
+   * Toggles a node in or out of multi-selection (keyboard `Shift+Space` / `Ctrl+Space` or
+   * pointer `Shift/Ctrl/Cmd+Click`). Cancelable via `BeforeGraphNodeSelect` and `BeforeSelectionChange`.
+   */
+  public ToggleNodeSelection(nodeId: string): boolean {
+    if (this.destroyed) return false;
+    const current = Array.from(this.selectedKeys);
+    const alreadySelected = current.some((k) => IdsEqual(k, nodeId));
+    if (!alreadySelected) {
+      const before = new BeforeGraphNodeSelectEventArgs(this, nodeId);
+      if (!this.EmitBefore('BeforeGraphNodeSelect', before)) return false;
+    }
+    const next = alreadySelected
+      ? current.filter((k) => !IdsEqual(k, nodeId))
+      : [...current, nodeId];
+    this.selectedEdgeId = null;
+    if (!this.SelectItems(next)) return false;
+    this.syncSelectedClasses();
+    const label = this.simNodes.find((n) => IdsEqual(n.ID, nodeId))?.Label ?? nodeId;
+    if (!alreadySelected) {
+      this.EmitAfter('AfterGraphNodeSelect', new AfterGraphNodeSelectEventArgs(this, nodeId));
+      this.Announce(`Added ${label} to selection (${next.length} selected).`);
+    } else {
+      this.Announce(`Removed ${label} from selection (${next.length} selected).`);
+    }
+    return true;
+  }
+
+  /** Replaces the current multi-selection with `nodeIds`; cancelable via `BeforeSelectionChange`. */
+  public SelectNodes(nodeIds: readonly string[]): boolean {
+    if (this.destroyed) return false;
+    this.selectedEdgeId = null;
+    const ok = this.SelectItems(nodeIds);
+    if (ok) {
+      this.syncSelectedClasses();
+    }
+    return ok;
+  }
+
+  /** Selects or clears a single graph edge; cancelable via `BeforeGraphEdgeSelect`. */
+  public SelectEdge(edgeId: string | null): boolean {
+    if (this.destroyed) return false;
+    if (!edgeId) {
+      this.selectedEdgeId = null;
+      this.syncSelectedClasses();
+      return true;
+    }
+    const edge = this.lastLayout?.Edges.find((e) => IdsEqual(e.ID, edgeId));
+    if (!edge) return false;
+    const before = new BeforeGraphEdgeSelectEventArgs(this, edge.ID, edge.SourceID, edge.TargetID);
+    if (!this.EmitBefore('BeforeGraphEdgeSelect', before)) return false;
+    this.SelectItems([]);
+    this.selectedEdgeId = edge.ID;
+    this.syncSelectedClasses();
+    this.EmitAfter('AfterGraphEdgeSelect', new AfterGraphEdgeSelectEventArgs(this, edge.ID, edge.SourceID, edge.TargetID));
+    this.Announce(`Selected edge ${edge.Label || edge.ID}.`);
+    return true;
+  }
+
+  public override SelectItems(keys: readonly string[]): boolean {
+    if (keys.length > 0) {
+      this.selectedEdgeId = null;
+    }
+    const ok = super.SelectItems(keys);
+    if (ok) {
+      this.syncSelectedClasses();
+    }
+    return ok;
+  }
+
+  public override ClearSelection(): boolean {
+    this.selectedEdgeId = null;
+    const ok = super.ClearSelection();
+    if (ok) {
+      this.syncSelectedClasses();
+    }
+    return ok;
   }
 
   /** Toggles visibility of a node category in the legend. */
@@ -379,9 +474,21 @@ export class MJGraphController extends BaseDisplayController<
       .selectAll<SVGLineElement, SimLink>('line')
       .data(simLinks)
       .join('line')
-      .attr('class', 'mj-edge-path')
+      .attr('class', (d) => `mj-edge-path${this.selectedEdgeId && IdsEqual(this.selectedEdgeId, d.ID) ? ' is-selected is-highlighted' : ''}`)
       .attr('data-edge-id', (d) => d.ID)
+      .attr('role', 'button')
+      .attr('aria-label', (d) => `Edge ${d.Label || d.ID}`)
+      .attr('aria-pressed', (d) => String(Boolean(this.selectedEdgeId && IdsEqual(this.selectedEdgeId, d.ID))))
       .attr('marker-end', (d) => (d.Directed ? 'url(#mj-graph-arrow-default)' : null));
+
+    edgeLines.each((datum, idx, groups) => {
+      const lineEl = groups[idx];
+      if (!lineEl) return;
+      this.Listen(lineEl, 'click', (ev) => {
+        ev.stopPropagation();
+        this.SelectEdge(datum.ID);
+      });
+    });
 
     const showLabels = this.config.showEdgeLabels !== false;
     const edgeLabels = showLabels
@@ -447,7 +554,12 @@ export class MJGraphController extends BaseDisplayController<
 
       this.Listen(groupEl, 'click', (ev) => {
         ev.stopPropagation();
-        this.SelectNode(datum.ID);
+        const mouseEv = ev as MouseEvent;
+        if (mouseEv.shiftKey || mouseEv.metaKey || mouseEv.ctrlKey) {
+          this.ToggleNodeSelection(datum.ID);
+        } else {
+          this.SelectNode(datum.ID);
+        }
       });
       this.Listen(groupEl, 'dblclick', (ev) => {
         ev.stopPropagation();
@@ -545,12 +657,23 @@ export class MJGraphController extends BaseDisplayController<
           FocusElementWithClearance(nodeEls[nodeEls.length - 1]);
         } else if (ke.key === ' ') {
           ke.preventDefault();
-          this.SelectNode(datum.ID);
+          if (ke.shiftKey || ke.metaKey || ke.ctrlKey) {
+            this.ToggleNodeSelection(datum.ID);
+          } else {
+            this.SelectNode(datum.ID);
+          }
+        } else if ((ke.key === 'a' || ke.key === 'A') && (ke.metaKey || ke.ctrlKey)) {
+          ke.preventDefault();
+          this.SelectNodes(simNodes.map((n) => n.ID));
         } else if (ke.key === 'Escape') {
           ke.preventDefault();
           ke.stopPropagation();
-          this.activeNeighborIndexByNode.delete(datum.ID);
+          const hadNeighbor = this.activeNeighborIndexByNode.delete(datum.ID);
+          const hadTooltip = Boolean(this.tooltipEl?.classList.contains('visible'));
           this.hideTooltip();
+          if (!hadNeighbor && !hadTooltip && (this.selectedKeys.size > 0 || this.selectedEdgeId !== null)) {
+            this.ClearSelection();
+          }
         }
       });
 
@@ -597,6 +720,9 @@ export class MJGraphController extends BaseDisplayController<
         d.fy = null;
         if (this.layoutMode === 'force' && this.simulation) {
           this.simulation.alphaTarget(0);
+        }
+        if (this.lastLayout) {
+          this.lastLayout = this.rebuildLayoutResult(this.lastLayout, this.simNodes, simLinks);
         }
       });
     nodeGroups.call(dragBehavior);
@@ -1044,6 +1170,11 @@ export class MJGraphController extends BaseDisplayController<
       .selectAll<SVGGElement, SimNode>('.mj-node-group')
       .classed('is-selected', (d) => this.IsKeySelected(d.ID))
       .attr('aria-pressed', (d) => String(this.IsKeySelected(d.ID)));
+    this.zoomLayerSelection
+      .selectAll<SVGLineElement, SimLink>('.mj-edge-path')
+      .classed('is-selected', (d) => Boolean(this.selectedEdgeId && IdsEqual(this.selectedEdgeId, d.ID)))
+      .classed('is-highlighted', (d) => Boolean(this.selectedEdgeId && IdsEqual(this.selectedEdgeId, d.ID)))
+      .attr('aria-pressed', (d) => String(Boolean(this.selectedEdgeId && IdsEqual(this.selectedEdgeId, d.ID))));
   }
 
   private showNodeTooltip(node: SimNode, ev?: MouseEvent): void {

@@ -148,3 +148,9 @@ All four screenshots below are captured live from `@memberjunction/diagram-core/
 ## 7. Editable Custom ERDs & Live Data-Bound Diagrams (v2)
 
 For Feature A (**Editable Custom ERDs** with `+ Add from Schema / Entities`, crow's-foot FKs, `ComputeIncrementalErdLayout`, and non-blocking `DiffErdSchemaDrift` / `ApplyErdSchemaRefresh`), Feature B (**Live Data-Bound Entity & Org-Chart Diagrams** with viewer-scoped RLS+FLS, `ReconcileLiveDataBinding`, and signed frozen snapshots), **React 19** (`@memberjunction/diagram-react`) parity, and live **International Cheese Federation (`more-cheese`)** showcases, see the dedicated **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md)**.
+
+---
+
+## 8. Whiteboard & Knowledge Graph Synergy
+
+For **MJ Whiteboard** native `Diagram` / `Workflow` embedded widgets (`WhiteboardArtifactItem`, `WhiteboardWidgetBroker` native factories, slot-bound signed frozen fallbacks, shared orthogonal obstacle-avoiding card connectors, and magnetic alignment snap guides) and **Knowledge Hub** 1-click **"Send Subgraph to MJ Diagram"** (accessible keyboard/pointer multiselect, scope preview, allowlisted DTO conversion, creation-time reauthorization, single-flight double-click guard, and Library deep-link retry), see the **[MJ Diagrams — Whiteboard & Knowledge Graph Synergy Guide](DIAGRAM_SYNERGY_GUIDE.md)**.
