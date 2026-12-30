@@ -12,6 +12,24 @@
             </mj-refresh-button>
             <button
                 mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="open-guided-setup-btn"
+                (click)="OpenGuidedSetupWizard()">
+                <i class="fa-solid fa-wand-magic-sparkles"></i> Guided Setup
+            </button>
+            <button
+                mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="toggle-setup-helper-btn"
+                (click)="ToggleSetupHelperPanel()">
+                <i class="fa-solid fa-sliders"></i> Setup Helper
+            </button>
+            <button
+                mjButton
                 variant="primary"
                 size="sm"
                 type="button"
@@ -1647,3 +1665,22 @@
     (Archived)="OnInstanceArchived()"
     (ChatToOnboard)="OnInstanceChatToOnboard($event)">
 </mj-agent-instance-editor-modal>
+
+<mj-cos-guided-setup-wizard
+    [Visible]="ShowGuidedSetupWizard"
+    [Provider]="Provider"
+    [OwnAgents]="GuidedSetupAgentOptions"
+    [InitialAgentID]="SelectedAgentID"
+    (Closed)="CloseGuidedSetupWizard()"
+    (Completed)="OnGuidedSetupCompleted($event)">
+</mj-cos-guided-setup-wizard>
+
+<mj-cos-setup-helper-panel
+    [Visible]="ShowSetupHelperPanel"
+    [Provider]="Provider"
+    [SelectedAgentID]="SelectedAgentID"
+    [SelectedAgentName]="SelectedAgentName"
+    ActivePage="My Agents"
+    (Closed)="CloseSetupHelperPanel()"
+    (ApplyDraftRequested)="OnSetupHelperApplyDraft($event)">
+</mj-cos-setup-helper-panel>

@@ -1418,7 +1418,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (80 classes)
+// @memberjunction/ai-agents (83 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1443,6 +1443,8 @@ import {
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
+    CommsSetupGetStateOperation,
+    CommsSetupSaveOrgPoliciesOperation,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
     DiagramToolLibrary,
@@ -1472,6 +1474,7 @@ import {
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    MyAgentsScopedSetupTurnServerOperation,
     NotetakerAppendScratchpadAnchorOperation,
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
@@ -3486,6 +3489,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
+    CommsSetupGetStateOperation,
+    CommsSetupSaveOrgPoliciesOperation,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
     DiagramToolLibrary,
@@ -3515,6 +3520,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    MyAgentsScopedSetupTurnServerOperation,
     NotetakerAppendScratchpadAnchorOperation,
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
@@ -3561,13 +3567,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowAgentWriter,
     FormBuilderAgent,
     FormBuilderBuilderAgent,
-    FormBuilderDesignerAgent,
-    RecordProcessCancelRunServerOperation,
-    RecordProcessGetRunStatusServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    FormBuilderDesignerAgent,
+    RecordProcessCancelRunServerOperation,
+    RecordProcessGetRunStatusServerOperation,
     RecordProcessPauseRunServerOperation,
     RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
@@ -3765,13 +3771,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
-    MJProjectEntityServer,
-    MJQueryEntityServer,
-    MJQueryParameterEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJProjectEntityServer,
+    MJQueryEntityServer,
+    MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
     MJRecordArtifactEntityServer,
     MJRecordChangeEntityServer,
@@ -3969,13 +3975,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubListRepositoryTreeAction,
     GitHubMergePullRequestAction,
     GitHubReadRepositoryFileAction,
-    GitHubSearchCodeAction,
-    GitHubSearchIssuesAndPRsAction,
-    GitHubSubmitPullRequestReviewAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubSearchCodeAction,
+    GitHubSearchIssuesAndPRsAction,
+    GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
     GovernanceFinalizeArtifactApprovalWorkflowAction,
     GovernanceLoadPendingArtifactAction,
@@ -4173,13 +4179,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsByUserViewServerOperation,
     InboxListThreadsServerOperation,
-    InboxListUserViewsServerOperation,
-    InboxLoadTriageContextAction,
-    InboxMarkReadServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxListUserViewsServerOperation,
+    InboxLoadTriageContextAction,
+    InboxMarkReadServerOperation,
     InboxNotifySpaceGrantRevokedServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
@@ -4340,7 +4346,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1940;
+export const CLASS_REGISTRATIONS_COUNT = 1943;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

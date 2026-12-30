@@ -1,0 +1,97 @@
+@if (Visible) {
+    <aside class="cos-helper-drawer" aria-label="Agent Setup Helper" data-testid="scoped-agent-manager-panel">
+        <header class="cos-helper-header">
+            <div>
+                <h3 class="cos-helper-title">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                    Agent Setup Helper
+                </h3>
+                <p class="cos-helper-sub">
+                    Powered by scoped Agent Manager for {{ SelectedAgentName || 'your personal agents' }}
+                </p>
+            </div>
+            <button type="button" class="cos-helper-close" aria-label="Close setup helper" (click)="OnClose()">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+        </header>
+
+        <div class="cos-helper-guard-bar" data-testid="scoped-panel-lock-badge">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+            <span>Own agents only · Draft-only (never auto-saves) · Cannot read inbox mail</span>
+        </div>
+
+        <div class="cos-helper-starters">
+            @for (prompt of StarterPrompts; track prompt) {
+                <button
+                    type="button"
+                    class="cos-helper-starter-btn"
+                    [disabled]="IsSending"
+                    (click)="SendQuickPrompt(prompt)">
+                    {{ prompt }}
+                </button>
+            }
+        </div>
+
+        <div class="cos-helper-messages">
+            @for (msg of Messages; track msg.ID) {
+                <div
+                    class="cos-helper-msg"
+                    [class.cos-helper-msg--user]="msg.Role === 'user'"
+                    [class.cos-helper-msg--assistant]="msg.Role === 'assistant'">
+                    <div class="cos-helper-msg__role">
+                        {{ msg.Role === 'user' ? 'You' : 'Agent Manager (Scoped Setup)' }}
+                    </div>
+                    <div>{{ msg.Text }}</div>
+                </div>
+            }
+
+            @if (PendingDraft) {
+                <div class="cos-helper-draft-card" data-testid="setup-helper-draft-card">
+                    <span class="cos-helper-draft-card__badge">
+                        <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i>
+                        Draft Proposal — Not Saved Yet
+                    </span>
+                    <p class="cos-helper-draft-card__summary">{{ PendingDraft.PlainEnglishSummary }}</p>
+                    <div class="cos-helper-draft-card__actions">
+                        <button
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            type="button"
+                            data-testid="setup-helper-apply-draft"
+                            (click)="ApplyPendingDraft()">
+                            <i class="fa-solid fa-check"></i> Apply Draft &amp; Save
+                        </button>
+                        <button
+                            mjButton
+                            variant="outline"
+                            size="sm"
+                            type="button"
+                            (click)="DiscardPendingDraft()">
+                            Discard
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <form class="cos-helper-composer" (submit)="OnSubmitMessage($event)">
+            <input
+                class="cos-helper-composer__input"
+                type="text"
+                [value]="DraftInput"
+                [disabled]="IsSending"
+                placeholder="Ask to explain rules, simulate an email, or draft a change..."
+                aria-label="Ask the setup helper"
+                (input)="OnInputChange($event)" />
+            <button
+                mjButton
+                variant="primary"
+                size="sm"
+                type="submit"
+                [disabled]="IsSending || !DraftInput.trim()">
+                {{ IsSending ? '...' : 'Send' }}
+            </button>
+        </form>
+    </aside>
+}

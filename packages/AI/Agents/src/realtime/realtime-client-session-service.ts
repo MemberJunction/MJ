@@ -1,3 +1,4 @@
+import { ConversationHasCapabilityEnvelope, IsRealtimeRelayBlockedByCapabilityEnvelope } from '../helpers/AgentCapabilityEnvelopeHelper';
 /**
  * @fileoverview Server-agnostic preparer + tool relay for a CLIENT-DIRECT realtime session
  * (the Realtime Co-Agent dual-topology design).
@@ -2001,9 +2002,8 @@ export class RealtimeClientSessionService {
         const effectiveOutputMode = MinRealtimeOutputMode(input.OutputMode, normalizedNarrowing?.OutputMode);
         const effectiveToolPolicy = MinRealtimeToolPolicy(input.ToolPolicy, normalizedNarrowing?.ToolPolicy);
         const policyNormalizedInput: PrepareClientSessionInput = {
-            ...input,
-            OutputMode: effectiveOutputMode,
-            ToolPolicy: effectiveToolPolicy,
+            ...input, OutputMode: effectiveOutputMode, ToolPolicy: effectiveToolPolicy,
+            ...(await ConversationHasCapabilityEnvelope(input.ConversationID, contextUser, provider) ? { ExcludeDirectActions: true } : {}),
             ...(normalizedNarrowing ? { HostNarrowing: normalizedNarrowing } : {}),
         };
 
@@ -4965,13 +4965,13 @@ export class RealtimeClientSessionService {
         provider?: IMetadataProvider
     ): Promise<ToolExecutionResult> {
         if (!input?.TargetAgentID) {
-            return {
-                CallID: call.CallID,
-                Success: false,
-                Output: `Tool '${call.ToolName}' is not available in this voice session.`
-            };
+            return { CallID: call.CallID, Success: false, Output: `Tool '${call.ToolName}' is not available in this voice session.` };
         }
 
+        const relayGate = await IsRealtimeRelayBlockedByCapabilityEnvelope(input.AgentSessionID ? this.sessionConversationIds.Get(input.AgentSessionID) : undefined, input.ConversationID, contextUser, provider);
+        if (relayGate.Blocked) {
+            return { CallID: call.CallID, Success: false, Output: `Tool '${call.ToolName}' is restricted by ${relayGate.Reason}.` };
+        }
         const target = this.resolveTargetAgent(input.TargetAgentID);
         if (!target) {
             return {

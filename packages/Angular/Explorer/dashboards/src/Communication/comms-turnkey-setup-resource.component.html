@@ -1,0 +1,368 @@
+<mj-page-layout>
+    <mj-page-header
+        Title="Communications Setup"
+        Subtitle="Guided 5-step organization setup for notifications, agent email, sender DKIM, SMS texting, and org-wide agent guardrails"
+        Icon="fa-solid fa-wand-magic-sparkles">
+        <div meta>
+            <mj-stat-badge
+                [Count]="CompletedStepsCount"
+                [Total]="Steps.length"
+                Label="steps ready"
+                [Variant]="CompletedStepsCount === Steps.length ? 'success' : 'default'">
+            </mj-stat-badge>
+        </div>
+        <div actions>
+            <mj-refresh-button [Loading]="IsLoading" [ShowLabel]="true" (Clicked)="RefreshSetupStatus()"></mj-refresh-button>
+        </div>
+    </mj-page-header>
+
+    <mj-page-body>
+        <div class="comms-setup-container" data-testid="comms-turnkey-setup">
+            <!-- 5-Step Progress Rail -->
+            <nav class="comms-setup-progress" aria-label="Communications setup steps">
+                @for (step of Steps; track step.StepKey; let idx = $index) {
+                    <button
+                        type="button"
+                        class="comms-setup-step-btn"
+                        [class.comms-setup-step-btn--active]="ActiveStepKey === step.StepKey"
+                        (click)="SelectStep(step.StepKey)">
+                        <span class="comms-setup-step-btn__top">
+                            <span>Step {{ idx + 1 }}</span>
+                            <span class="comms-setup-pill" [ngClass]="'comms-setup-pill--' + step.Status">
+                                {{ FormatStepStatus(step.Status) }}
+                            </span>
+                        </span>
+                        <span class="comms-setup-step-btn__title">{{ step.Title }}</span>
+                    </button>
+                }
+            </nav>
+
+            <!-- Step 1: Notifications (M365 Shared Mailbox) -->
+            @if (ActiveStepKey === 'notifications') {
+                <section class="comms-setup-card" data-testid="turnkey-step-notifications">
+                    <div class="comms-setup-card__header">
+                        <div>
+                            <h2 class="comms-setup-card__title">1. Notifications — Microsoft 365 Shared Mailbox</h2>
+                            <p class="comms-setup-card__sub">
+                                Connect an Exchange Online shared mailbox scoped with RBAC for Applications so MJ can send approvals, digests, and alerts.
+                            </p>
+                        </div>
+                        <span class="comms-setup-pill" [ngClass]="'comms-setup-pill--' + GetStep('notifications').Status">
+                            {{ FormatStepStatus(GetStep('notifications').Status) }}
+                        </span>
+                    </div>
+
+                    @if (M365SecretExpiryState === 'expired' || M365SecretExpiryState === 'expiring') {
+                        <div class="comms-setup-banner"
+                            [class.comms-setup-banner--error]="M365SecretExpiryState === 'expired'"
+                            [class.comms-setup-banner--warn]="M365SecretExpiryState === 'expiring'"
+                            data-testid="m365-secret-expiry-banner">
+                            <div>
+                                <i class="fa-solid fa-clock" aria-hidden="true"></i>
+                                @if (M365SecretExpiryState === 'expired') {
+                                    <strong>App Secret Expired:</strong>
+                                    Your Entra ID client secret expired {{ -((M365SecretExpiryWarningDays ?? 0)) }} day(s) ago. Rotate it immediately to restore notifications.
+                                } @else {
+                                    <strong>App Secret Expiring Soon:</strong>
+                                    Your Entra ID client secret expires in <strong>{{ M365SecretExpiryWarningDays }} day(s)</strong>. Rotate it before expiry to avoid notification interruption.
+                                }
+                            </div>
+                        </div>
+                    }
+
+                    @if (M365PropagationWaiting) {
+                        <div class="comms-setup-banner comms-setup-banner--warn" data-testid="m365-rbac-propagation-banner">
+                            <div>
+                                <i class="fa-solid fa-hourglass-half" aria-hidden="true"></i>
+                                <strong>Waiting for Exchange RBAC Propagation (30–120 minutes):</strong>
+                                New Exchange Online Application RBAC grants typically take 30 to 120 minutes to propagate across Microsoft 365.
+                            </div>
+                            <button mjButton variant="outline" size="sm" type="button" (click)="RunM365TestSend()">
+                                Retry Test Send
+                            </button>
+                        </div>
+                    }
+
+                    <div class="comms-setup-grid">
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="m365-mailbox">Shared Mailbox Address</label>
+                            <input id="m365-mailbox" class="comms-setup-input" type="email" [(ngModel)]="M365SharedMailbox" />
+                        </div>
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="m365-tenant">Entra Tenant ID</label>
+                            <input id="m365-tenant" class="comms-setup-input" type="text" [(ngModel)]="M365TenantID" />
+                        </div>
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="m365-client">Application (Client) ID</label>
+                            <input id="m365-client" class="comms-setup-input" type="text" [(ngModel)]="M365ClientID" />
+                        </div>
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="m365-expiry">Client Secret Expiration Date</label>
+                            <input id="m365-expiry" class="comms-setup-input" type="date" [(ngModel)]="M365SecretExpiresAt" (ngModelChange)="RecalculateSecretExpiry()" />
+                        </div>
+                    </div>
+
+                    <div class="comms-setup-actions-row">
+                        <button mjButton variant="primary" size="sm" type="button" (click)="RunM365TestSend()">
+                            <i class="fa-solid fa-paper-plane"></i> Send Test Notification
+                        </button>
+
+                        <button mjButton variant="flat" size="sm" type="button" (click)="SelectStep('agent_email')">
+                            Next: Agent Email <i class="fa-solid fa-arrow-right"></i>
+                        </button>
+                    </div>
+                </section>
+            }
+
+            <!-- Step 2: Agent Email (SendGrid Inbound Parse) -->
+            @if (ActiveStepKey === 'agent_email') {
+                <section class="comms-setup-card" data-testid="turnkey-step-agent-email">
+                    <div class="comms-setup-card__header">
+                        <div>
+                            <h2 class="comms-setup-card__title">2. Agent Email — SendGrid Subdomain &amp; Inbound Parse</h2>
+                            <p class="comms-setup-card__sub">
+                                Dedicated subdomain for personal AI agent inboxes with permanent retention, authenticated webhook verification, and DNS health checks.
+                            </p>
+                        </div>
+                        <span class="comms-setup-pill" [ngClass]="'comms-setup-pill--' + GetStep('agent_email').Status">
+                            {{ FormatStepStatus(GetStep('agent_email').Status) }}
+                        </span>
+                    </div>
+
+                    <div class="comms-setup-grid">
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="sg-subdomain">Agent Email Subdomain</label>
+                            <input id="sg-subdomain" class="comms-setup-input" type="text" [(ngModel)]="AgentEmailSubdomain" />
+                        </div>
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="sg-webhook">Inbound Parse Webhook URL</label>
+                            <input id="sg-webhook" class="comms-setup-input" type="text" [value]="InboundParseWebhookUrl" readonly />
+                        </div>
+                    </div>
+
+                    <table class="comms-setup-dns-table" aria-label="Required DNS records">
+                        <thead>
+                            <tr>
+                                <th>Type</th>
+                                <th>Host</th>
+                                <th>Value</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><span class="comms-setup-code">MX</span></td>
+                                <td><span class="comms-setup-code">{{ AgentEmailSubdomain }}</span></td>
+                                <td><span class="comms-setup-code">10 mx.sendgrid.net</span></td>
+                                <td><span class="comms-setup-pill comms-setup-pill--not_started">Required</span></td>
+                            </tr>
+                            <tr>
+                                <td><span class="comms-setup-code">CNAME</span></td>
+                                <td><span class="comms-setup-code">s1._domainkey.{{ AgentEmailSubdomain }}</span></td>
+                                <td><span class="comms-setup-code">s1.domainkey.u00000.wl.sendgrid.net</span></td>
+                                <td><span class="comms-setup-pill comms-setup-pill--not_started">Required</span></td>
+                            </tr>
+                            <tr>
+                                <td><span class="comms-setup-code">CNAME</span></td>
+                                <td><span class="comms-setup-code">s2._domainkey.{{ AgentEmailSubdomain }}</span></td>
+                                <td><span class="comms-setup-code">s2.domainkey.u00000.wl.sendgrid.net</span></td>
+                                <td><span class="comms-setup-pill comms-setup-pill--not_started">Required</span></td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <div class="comms-setup-banner"
+                        [class.comms-setup-banner--ok]="BasicAuthPreflightPassed"
+                        [class.comms-setup-banner--warn]="!BasicAuthPreflightPassed"
+                        data-testid="sendgrid-basic-auth-preflight">
+                        <div>
+                            <i class="fa-solid"
+                               [class.fa-shield-check]="BasicAuthPreflightPassed"
+                               [class.fa-triangle-exclamation]="!BasicAuthPreflightPassed"
+                               aria-hidden="true"></i>
+                            <strong>Reverse-Proxy <span class="comms-setup-code">Authorization: Basic</span> Preflight:</strong>
+                            {{ BasicAuthPreflightPassed
+                                ? 'Verified — your reverse proxy forwards the Authorization: Basic header intact to MJAPI.'
+                                : 'Run preflight to confirm nginx / ALB / Cloudflare does not strip Authorization: Basic headers on inbound webhooks.' }}
+                        </div>
+                        <button mjButton variant="outline" size="sm" type="button" (click)="RunBasicAuthPreflight()">
+                            Run Preflight
+                        </button>
+                    </div>
+
+                    <div class="comms-setup-actions-row">
+                        <button mjButton variant="primary" size="sm" type="button" (click)="RunSendGridRoundTripTest()">
+                            <i class="fa-solid fa-envelope-circle-check"></i> Run Round-Trip Email Check
+                        </button>
+                        <button mjButton variant="flat" size="sm" type="button" (click)="SelectStep('sender_dkim')">
+                            Next: Sender DKIM <i class="fa-solid fa-arrow-right"></i>
+                        </button>
+                    </div>
+                </section>
+            }
+
+            <!-- Step 3: Sender DKIM Check -->
+            @if (ActiveStepKey === 'sender_dkim') {
+                <section class="comms-setup-card" data-testid="turnkey-step-sender-dkim">
+                    <div class="comms-setup-card__header">
+                        <div>
+                            <h2 class="comms-setup-card__title">3. Sender DKIM &amp; Domain Alignment Check</h2>
+                            <p class="comms-setup-card__sub">
+                                Confirms your corporate email domain signs outbound messages with DKIM + SPF + DMARC so agent owner/colleague trust checks never allow spoofing.
+                            </p>
+                        </div>
+                        <span class="comms-setup-pill" [ngClass]="'comms-setup-pill--' + GetStep('sender_dkim').Status">
+                            {{ FormatStepStatus(GetStep('sender_dkim').Status) }}
+                        </span>
+                    </div>
+
+                    <div class="comms-setup-banner comms-setup-banner--ok">
+                        <div>
+                            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                            <strong>Anti-Spoofing Enforced:</strong> Inbound emails that fail DKIM/SPF/DMARC alignment are downgraded to Untrusted automatically and cannot match Owner-only or Colleague rules.
+                        </div>
+                    </div>
+
+                    <div class="comms-setup-actions-row">
+                        <button mjButton variant="primary" size="sm" type="button" (click)="VerifySenderDkim()">
+                            <i class="fa-solid fa-magnifying-glass-chart"></i> Check Sender DKIM Alignment
+                        </button>
+                        <button mjButton variant="flat" size="sm" type="button" (click)="SelectStep('texting')">
+                            Next: Texting (SMS) <i class="fa-solid fa-arrow-right"></i>
+                        </button>
+                    </div>
+                </section>
+            }
+
+            <!-- Step 4: Texting (Twilio SMS + A2P 10DLC) -->
+            @if (ActiveStepKey === 'texting') {
+                <section class="comms-setup-card" data-testid="turnkey-step-texting">
+                    <div class="comms-setup-card__header">
+                        <div>
+                            <h2 class="comms-setup-card__title">4. Texting — Twilio SMS &amp; A2P 10DLC</h2>
+                            <p class="comms-setup-card__sub">
+                                Enable instant SMS wakes for verified owner phone numbers with one-time challenge-word confirmation on sensitive actions.
+                            </p>
+                        </div>
+                        <span class="comms-setup-pill" [ngClass]="'comms-setup-pill--' + GetStep('texting').Status">
+                            {{ FormatStepStatus(GetStep('texting').Status) }}
+                        </span>
+                    </div>
+
+                    <div class="comms-setup-grid">
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="twilio-sid">Twilio Messaging Service SID</label>
+                            <input id="twilio-sid" class="comms-setup-input" type="text" [(ngModel)]="TwilioMessagingServiceSid" />
+                        </div>
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="twilio-a2p">A2P 10DLC Campaign Status</label>
+                            <input id="twilio-a2p" class="comms-setup-input" type="text" [value]="TwilioA2pStatus" readonly />
+                        </div>
+                    </div>
+
+                    <div class="comms-setup-actions-row">
+                        <button mjButton variant="primary" size="sm" type="button" (click)="RunTwilioTestSms()">
+                            <i class="fa-solid fa-comment-sms"></i> Send Test SMS
+                        </button>
+                        <button mjButton variant="flat" size="sm" type="button" (click)="SelectStep('org_policies')">
+                            Next: Org-Wide Policies <i class="fa-solid fa-arrow-right"></i>
+                        </button>
+                    </div>
+                </section>
+            }
+
+            <!-- Step 5: Org-Wide Agent Policies -->
+            @if (ActiveStepKey === 'org_policies') {
+                <section class="comms-setup-card" data-testid="turnkey-step-org-policies">
+                    <div class="comms-setup-card__header">
+                        <div>
+                            <h2 class="comms-setup-card__title">5. Org-Wide Agent Policies &amp; Kill Switch</h2>
+                            <p class="comms-setup-card__sub">
+                                Set organization-wide spend caps, trusted colleague domains, and emergency pause controls across all personal agent inboxes.
+                            </p>
+                        </div>
+                        <span class="comms-setup-pill" [ngClass]="'comms-setup-pill--' + GetStep('org_policies').Status">
+                            {{ FormatStepStatus(GetStep('org_policies').Status) }}
+                        </span>
+                    </div>
+
+                    <div class="comms-setup-grid">
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="org-daily-cap">Daily Spend Cap per Agent (USD)</label>
+                            <input id="org-daily-cap" class="comms-setup-input" type="number" min="1" step="1" [(ngModel)]="OrgDailySpendCapUSD" />
+                        </div>
+                        <div class="comms-setup-field">
+                            <label class="comms-setup-label" for="org-sender-cap">Per-Sender Daily Spend Cap (USD)</label>
+                            <input id="org-sender-cap" class="comms-setup-input" type="number" min="0.5" step="0.5" [(ngModel)]="OrgPerSenderSpendCapUSD" />
+                        </div>
+                    </div>
+
+                    <div class="comms-setup-field">
+                        <label class="comms-setup-label" for="colleague-domain-input">Trusted Colleague Domains</label>
+                        <div class="comms-setup-chips">
+                            @for (domain of ColleagueDomains; track domain) {
+                                <span class="comms-setup-chip">
+                                    {{ domain }}
+                                    <button
+                                        type="button"
+                                        class="comms-setup-chip__remove"
+                                        [attr.aria-label]="'Remove ' + domain"
+                                        (click)="RemoveColleagueDomain(domain)">
+                                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                            }
+                        </div>
+                        <div class="comms-setup-actions-row">
+                            <input
+                                id="colleague-domain-input"
+                                class="comms-setup-input"
+                                type="text"
+                                [(ngModel)]="NewColleagueDomainInput"
+                                placeholder="e.g. icf.example.org" />
+                            <button mjButton variant="outline" size="sm" type="button" (click)="AddColleagueDomain()">
+                                <i class="fa-solid fa-plus"></i> Add Domain
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="comms-setup-killswitch">
+                        <div class="comms-setup-killswitch__text">
+                            <span class="comms-setup-killswitch__title">
+                                <i class="fa-solid fa-octagon-exclamation" aria-hidden="true"></i>
+                                Emergency Pause All Agent Inboxes
+                            </span>
+                            <span class="comms-setup-killswitch__sub">
+                                Immediately pauses autonomous agent execution on inbound emails and texts while still archiving messages safely.
+                            </span>
+                        </div>
+                        <button
+                            mjButton
+                            [variant]="AllAgentInboxesPaused ? 'primary' : 'danger'"
+                            size="sm"
+                            type="button"
+                            (click)="TogglePauseAllAgentInboxes()">
+                            {{ AllAgentInboxesPaused ? 'Resume All Agent Inboxes' : 'Pause All Agent Inboxes' }}
+                        </button>
+                    </div>
+
+                    <div class="comms-setup-actions-row">
+                        <button mjButton variant="primary" size="sm" type="button" (click)="SaveOrgPolicies()">
+                            <i class="fa-solid fa-floppy-disk"></i> Save Org-Wide Policies
+                        </button>
+                    </div>
+                </section>
+            }
+
+            @if (StatusBannerMessage) {
+                <div class="comms-setup-banner"
+                    [class.comms-setup-banner--ok]="StatusBannerKind === 'ok'"
+                    [class.comms-setup-banner--info]="StatusBannerKind === 'info'"
+                    [class.comms-setup-banner--warn]="StatusBannerKind === 'warn'"
+                    [class.comms-setup-banner--error]="StatusBannerKind === 'error'">
+                    <span>{{ StatusBannerMessage }}</span>
+                </div>
+            }
+        </div>
+    </mj-page-body>
+</mj-page-layout>

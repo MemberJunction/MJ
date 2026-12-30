@@ -91,6 +91,8 @@ import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './Chief
 import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
 import { ChiefOfStaffSimpleAgentViewComponent } from './ChiefOfStaff/chief-of-staff-simple-agent-view.component';
+import { ChiefOfStaffGuidedSetupWizardComponent } from './ChiefOfStaff/chief-of-staff-guided-setup-wizard.component';
+import { ChiefOfStaffSetupHelperPanelComponent } from './ChiefOfStaff/chief-of-staff-setup-helper-panel.component';
 import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 import {
@@ -228,6 +230,8 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffSimpleAgentViewComponent,
+    ChiefOfStaffGuidedSetupWizardComponent,
+    ChiefOfStaffSetupHelperPanelComponent,
     ChiefOfStaffFollowedSurfacesComponent,
     NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,
@@ -347,6 +351,8 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffSimpleAgentViewComponent,
+    ChiefOfStaffGuidedSetupWizardComponent,
+    ChiefOfStaffSetupHelperPanelComponent,
     ChiefOfStaffFollowedSurfacesComponent,
     NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,

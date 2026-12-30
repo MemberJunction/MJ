@@ -1,3 +1,5 @@
+import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
 /**
  * @fileoverview Centralized runtime enforcement helper for server-persisted
  * `AgentCapabilityEnvelope` on `MJ: AI Agent Runs`.
@@ -26,7 +28,7 @@ import {
     type MJAIAgentEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import type { ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
-import type { UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { AgentRunContext } from './AgentRunContext';
 
 export interface CapabilityEnvelopeCarrier {
@@ -47,9 +49,10 @@ export function ResolveAndApplyCapabilityEnvelope(options: {
     parentRunRaw?: string | null;
     priorRunRaw?: string | null;
     storedRunRaw?: string | null;
+    conversationRaw?: string | null;
     contextLabel: 'run initialization' | 'checkpoint resume';
 }): AgentCapabilityEnvelope | null {
-    const { ctx, params, targetRun, parentRunRaw, priorRunRaw, storedRunRaw, contextLabel } = options;
+    const { ctx, params, targetRun, parentRunRaw, priorRunRaw, storedRunRaw, conversationRaw, contextLabel } = options;
     let effective: AgentCapabilityEnvelope | null = params.CapabilityEnvelope ?? null;
 
     const parseAndIntersect = (raw: string | null | undefined, sourceLabel: string): void => {
@@ -72,6 +75,7 @@ export function ResolveAndApplyCapabilityEnvelope(options: {
     parseAndIntersect(parentRunRaw, 'parent');
     parseAndIntersect(priorRunRaw, 'prior');
     parseAndIntersect(storedRunRaw, 'stored');
+    parseAndIntersect(conversationRaw, 'conversation');
 
     if (effective) {
         ctx.ActiveCapabilityEnvelope = effective;
@@ -167,4 +171,107 @@ export function CheckSubAgentCapabilityEnvelope<SR>(
         };
     }
     return null;
+}
+
+/**
+ * Loads `MJ: Conversations.CapabilityEnvelopeJSON` when a run executes inside a conversation.
+ *
+ * Strictly distinguishes intentionally conversationless runs (`conversationId == null || ''`) from
+ * conversation-linked runs: any invalid UUID, missing provider/user, query error, or missing
+ * conversation row throws fail-closed so a conversation lock can never be silently skipped.
+ */
+export async function LoadConversationCapabilityEnvelopeRaw(
+    provider: IMetadataProvider | null | undefined,
+    contextUser: UserInfo | null | undefined,
+    conversationId: string | null | undefined,
+): Promise<string | null> {
+    if (conversationId === null || conversationId === undefined || conversationId.trim().length === 0) {
+        return null; // Intentionally conversationless run
+    }
+    const trimmed = conversationId.trim();
+    if (!IsValidUUID(trimmed)) {
+        throw new Error(`Refusing agent run fail-closed: invalid ConversationID '${trimmed}'.`);
+    }
+    if (!provider || !contextUser) {
+        throw new Error(
+            `Refusing agent run fail-closed: provider and contextUser are required to verify CapabilityEnvelopeJSON for conversation '${trimmed}'.`,
+        );
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<{ ID?: string; CapabilityEnvelopeJSON?: string | null }>(
+        {
+            EntityName: 'MJ: Conversations',
+            Fields: ['ID', 'CapabilityEnvelopeJSON'],
+            ExtraFilter: `ID = '${EscapeSQLString(trimmed)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        throw new Error(
+            `Refusing agent run fail-closed: failed to verify conversation CapabilityEnvelopeJSON for '${trimmed}': ${res.ErrorMessage || 'unknown error'}`,
+        );
+    }
+    if (!res.Results || res.Results.length !== 1) {
+        throw new Error(
+            `Refusing agent run fail-closed: conversation '${trimmed}' could not be read to verify CapabilityEnvelopeJSON.`,
+        );
+    }
+    const row = res.Results[0]!;
+    if (!('CapabilityEnvelopeJSON' in row)) {
+        throw new Error(
+            `Refusing agent run fail-closed: CapabilityEnvelopeJSON projection missing for conversation '${trimmed}'.`,
+        );
+    }
+    return row.CapabilityEnvelopeJSON ?? null;
+}
+
+/**
+ * Returns `true` when `MJ: Conversations.CapabilityEnvelopeJSON` is non-empty OR on any lookup/
+ * authorization/missing-row error (fail-closed) so realtime direct actions can never bypass a lock.
+ */
+export async function ConversationHasCapabilityEnvelope(
+    conversationId: string | undefined,
+    contextUser: UserInfo | undefined,
+    provider: IMetadataProvider | undefined,
+): Promise<boolean> {
+    if (!conversationId || conversationId.trim().length === 0) {
+        return false; // Conversationless realtime session
+    }
+    try {
+        const raw = await LoadConversationCapabilityEnvelopeRaw(provider, contextUser, conversationId);
+        return typeof raw === 'string' && raw.trim().length > 0;
+    } catch {
+        return true; // Fail closed on invalid ID, missing provider/user, missing row, or DB error
+    }
+}
+
+/**
+ * Resolves the authoritative conversation ID for a realtime tool relay call and
+ * checks whether the relay must be blocked due to either a conversation-ID conflict
+ * or an active conversation capability envelope. Fails closed on read errors.
+ */
+export async function IsRealtimeRelayBlockedByCapabilityEnvelope(
+    authoritativeSessionConversationId: string | undefined,
+    suppliedConversationId: string | undefined,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<{ Blocked: boolean; Reason?: string }> {
+    if (
+        authoritativeSessionConversationId &&
+        suppliedConversationId &&
+        !UUIDsEqual(authoritativeSessionConversationId, suppliedConversationId)
+    ) {
+        return { Blocked: true, Reason: 'mismatched conversation context' };
+    }
+    const effectiveConversationId = authoritativeSessionConversationId ?? suppliedConversationId;
+    if (!effectiveConversationId) {
+        return { Blocked: false };
+    }
+    const hasEnvelope = await ConversationHasCapabilityEnvelope(effectiveConversationId, contextUser, provider);
+    return hasEnvelope
+        ? { Blocked: true, Reason: "this conversation's capability envelope" }
+        : { Blocked: false };
 }

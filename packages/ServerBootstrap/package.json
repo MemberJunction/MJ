@@ -44,6 +44,7 @@
     "@memberjunction/actions-peopledatalabs": "6.3.0-edge.7",
     "@memberjunction/ai-agent-harness": "6.3.0-edge.7",
     "@memberjunction/ai-agent-manager": "6.3.0-edge.7",
+    "@memberjunction/ai-agent-manager-actions": "6.3.0-edge.7",
     "@memberjunction/ai-agents": "6.3.0-edge.7",
     "@memberjunction/ai-anthropic": "6.3.0-edge.7",
     "@memberjunction/ai-assemblyai": "6.3.0-edge.7",
@@ -110,7 +111,6 @@
     "@memberjunction/communication-postmark": "6.3.0-edge.7",
     "@memberjunction/communication-sendgrid": "6.3.0-edge.7",
     "@memberjunction/communication-types": "6.3.0-edge.7",
-    "@memberjunction/inbox-server": "6.3.0-edge.7",
     "@memberjunction/computer-use-engine": "6.3.0-edge.7",
     "@memberjunction/content-autotagging": "6.3.0-edge.7",
     "@memberjunction/content-pipeline": "6.3.0-edge.7",
@@ -145,6 +145,7 @@
     "@memberjunction/generic-database-provider": "6.3.0-edge.7",
     "@memberjunction/geo-core": "6.3.0-edge.7",
     "@memberjunction/health": "6.3.0-edge.7",
+    "@memberjunction/inbox-server": "6.3.0-edge.7",
     "@memberjunction/integration-actions": "6.3.0-edge.7",
     "@memberjunction/integration-engine": "6.3.0-edge.7",
     "@memberjunction/meeting-providers": "6.3.0-edge.7",
@@ -158,6 +159,7 @@
     "@memberjunction/record-cloning": "6.3.0-edge.7",
     "@memberjunction/record-cloning-base": "6.3.0-edge.7",
     "@memberjunction/record-comparison": "6.3.0-edge.7",
+    "@memberjunction/record-digests-engine": "6.3.0-edge.7",
     "@memberjunction/record-set-processor": "6.3.0-edge.7",
     "@memberjunction/remote-browser-selfhost": "6.3.0-edge.7",
     "@memberjunction/remote-browser-server": "6.3.0-edge.7",
@@ -183,8 +185,7 @@
     "@memberjunction/work-queue-engine": "6.3.0-edge.7",
     "@memberjunction/work-queue-samples": "6.3.0-edge.7",
     "@memberjunction/work-queue-server": "6.3.0-edge.7",
-    "cosmiconfig": "^9.0.0",
-    "@memberjunction/record-digests-engine": "6.3.0-edge.7"
+    "cosmiconfig": "^9.0.0"
   },
   "devDependencies": {
     "@memberjunction/global": "6.3.0-edge.7",

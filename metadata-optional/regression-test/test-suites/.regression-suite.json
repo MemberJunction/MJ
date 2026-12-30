@@ -3501,6 +3501,17 @@
         "primaryKey": {
           "ID": "BDB4545C-195A-4B73-A781-EA7E1D9EDDF4"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T205 - Agent Guided Setup, Scoped Helper, and Comms Setup",
+          "Sequence": 236,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F911AAF2-B024-420C-9E41-7D3DE9B43F3F"
+        }
       }
     ]
   },

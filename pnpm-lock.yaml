@@ -18919,6 +18919,9 @@ importers:
       '@memberjunction/ai-agent-manager':
         specifier: 6.3.0-edge.7
         version: link:../AI/AgentManager/core
+      '@memberjunction/ai-agent-manager-actions':
+        specifier: 6.3.0-edge.7
+        version: link:../AI/AgentManager/actions
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.7
         version: link:../AI/Agents
