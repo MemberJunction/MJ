@@ -60,7 +60,7 @@
     "packages/Tours/examples/*"
   ],
   "scripts": {
-    "prebuild": "node -e \"try { require.resolve('turbo') } catch (e) { console.error('\\n\u274c Dependencies not installed. Run: pnpm install\\n'); process.exit(1); }\"",
+    "prebuild": "node -e \"try { require.resolve('turbo') } catch (e) { console.error('\\n❌ Dependencies not installed. Run: pnpm install\\n'); process.exit(1); }\"",
     "build": "pnpm run build:stream",
     "postbuild": "pnpm run mj:manifest && turbo --log-order=stream build --filter=@memberjunction/server-bootstrap-lite --filter=@memberjunction/server-bootstrap --filter=@memberjunction/ng-bootstrap --filter=@memberjunction/ng-bootstrap-lite --filter=@memberjunction/a2aserver --filter=@memberjunction/ai-mcp-server --filter=mj_codegen_api --filter=mj_api",
     "build:stream": "turbo --log-order=stream build --filter=\"@memberjunction*\"",
@@ -151,7 +151,7 @@
     "test:analytics": "node unit-testing/tools/run-all-tests.js",
     "test:aggregate": "node unit-testing/tools/aggregate-results.js ",
     "test:markdown": "node unit-testing/tools/generate-markdown.js ",
-    "test:integration": "MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite \"Integration Tests \u2014 Deterministic\"",
+    "test:integration": "MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite \"Integration Tests — Deterministic\"",
     "test:e2e": "playwright test --config e2e/playwright.config.ts",
     "test:scenario:cos": "tsx --tsconfig tests/scenarios/chief-of-staff/tsconfig.json tests/scenarios/chief-of-staff/src/cli.ts",
     "test:scenario:cos:unit": "vitest run --config tests/scenarios/chief-of-staff/vitest.config.ts",
@@ -175,7 +175,11 @@
     "check:test-ids": "node .github/scripts/check-test-ids.mjs",
     "check:test-ids:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-test-ids",
     "check:resolver-coverage": "node .github/scripts/check-graphql-resolver-coverage.mjs",
-    "check:resolver-coverage:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-graphql-resolver-coverage"
+    "check:resolver-coverage:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-graphql-resolver-coverage",
+    "check:unwired-checks": "node .github/scripts/check-unwired-integration-checks.mjs",
+    "check:unwired-checks:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-unwired-integration-checks",
+    "test:integration:harness": "node test-harnesses/integration.mjs --tier world",
+    "certify:release": "node scripts/release-certification/certify.mjs"
   },
   "repository": {
     "type": "git",

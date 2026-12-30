@@ -360,27 +360,25 @@ jobs:
     # unconfigured nightlies show as skipped rather than turning the scheduled
     # run red and masking Citizen Builder Smoke Gate) and on explicit dispatch
     # with `run_e2e=true` — never on workflow_call from publish.yml.
-    if: (github.event_name == 'schedule' && vars.E2E_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
     timeout-minutes: 90
     runs-on: ubuntu-latest
     env:
       TURBO_CACHE_DIR: .turbo/cache
     steps:
-      - name: Check e2e prerequisites
+      - name: Resolve e2e auth mode (armed by default)
         id: prereq
         env:
           PROFILE_B64: ${{ secrets.E2E_PW_PROFILE_B64 }}
           E2E_TENANT_ID: ${{ secrets.E2E_TENANT_ID }}
           E2E_WEB_CLIENT_ID: ${{ secrets.E2E_WEB_CLIENT_ID }}
         run: |
-          MISSING=""
-          [ -z "$PROFILE_B64" ] && MISSING="${MISSING} E2E_PW_PROFILE_B64"
-          [ -z "$E2E_TENANT_ID" ] && MISSING="${MISSING} E2E_TENANT_ID"
-          [ -z "$E2E_WEB_CLIENT_ID" ] && MISSING="${MISSING} E2E_WEB_CLIENT_ID"
-          if [ -n "$MISSING" ]; then
-            MSG="e2e tier cannot run — missing required secret(s):${MISSING}. Configure a primed signed-in browser profile and matching Entra auth secrets (see e2e/playwright.config.ts header). Failing loudly instead of reporting a false-green UI validation."
-            echo "::error::${MSG}" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
+          if [ -n "$PROFILE_B64" ] && [ -n "$E2E_TENANT_ID" ] && [ -n "$E2E_WEB_CLIENT_ID" ]; then
+            echo "AUTH_MODE=msal" >> "$GITHUB_OUTPUT"
+            echo "Playwright e2e armed in Entra MSAL profile mode." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "AUTH_MODE=local" >> "$GITHUB_OUTPUT"
+            echo "Playwright e2e armed in zero-secret local dev-auth mode (MJ_DEV_AUTH_ENABLED=true, AUTH_TYPE=local)." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Checkout repo
@@ -422,17 +420,33 @@ jobs:
             /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [mj];"
 
       - name: Build packages
+        env:
+          AUTH_MODE: ${{ steps.prereq.outputs.AUTH_MODE }}
+          E2E_WEB_CLIENT_ID: ${{ secrets.E2E_WEB_CLIENT_ID }}
+          E2E_TENANT_ID: ${{ secrets.E2E_TENANT_ID }}
         run: |
           mkdir -p packages/MJExplorer/src/environments
-          cat > packages/MJExplorer/src/environments/environment.ts << 'ENVEOF'
+          if [ "$AUTH_MODE" = "msal" ]; then
+            if [ -z "$E2E_WEB_CLIENT_ID" ] || [ -z "$E2E_TENANT_ID" ]; then
+              echo "::error::AUTH_MODE=msal requires both E2E_WEB_CLIENT_ID and E2E_TENANT_ID secrets."
+              exit 1
+            fi
+            CLIENT_ID_VAL="$E2E_WEB_CLIENT_ID"
+            TENANT_ID_VAL="$E2E_TENANT_ID"
+          else
+            CLIENT_ID_VAL="00000000-0000-0000-0000-000000000000"
+            TENANT_ID_VAL="00000000-0000-0000-0000-000000000000"
+          fi
+          cat > packages/MJExplorer/src/environments/environment.ts <<ENVEOF
           export const environment = {
             GRAPHQL_URI: "http://localhost:4001",
             GRAPHQL_WS_URI: "ws://localhost:4001",
+            MJAPI_URI: "http://localhost:4001",
             REDIRECT_URI: "http://localhost:4201",
-            CLIENT_ID: "${E2E_WEB_CLIENT_ID}",
-            TENANT_ID: "${E2E_TENANT_ID}",
-            CLIENT_AUTHORITY: "https://login.microsoftonline.com/${E2E_TENANT_ID}",
-            AUTH_TYPE: "msal" as const,
+            CLIENT_ID: "${CLIENT_ID_VAL}",
+            TENANT_ID: "${TENANT_ID_VAL}",
+            CLIENT_AUTHORITY: "https://login.microsoftonline.com/${TENANT_ID_VAL}",
+            AUTH_TYPE: "${AUTH_MODE}" as const,
             NODE_ENV: "test",
             AUTOSAVE_DEBOUNCE_MS: 1200,
             SEARCH_DEBOUNCE_MS: 800,
@@ -446,8 +460,6 @@ jobs:
           };
           ENVEOF
           sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
-          sed -i "s/\${E2E_WEB_CLIENT_ID}/${{ secrets.E2E_WEB_CLIENT_ID }}/; s/\${E2E_TENANT_ID}/${{ secrets.E2E_TENANT_ID }}/g" \
-            packages/MJExplorer/src/environments/environment.ts
           pnpm run build
 
       - name: Migrate + seed metadata + boot MJAPI and Explorer
@@ -496,8 +508,16 @@ jobs:
               ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
               ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
               ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+              IF NOT EXISTS (SELECT 1 FROM __mj.[User] WHERE LOWER(Email) = 'admin@memberjunction.org')
+              BEGIN
+                DECLARE @uid UNIQUEIDENTIFIER = '11111111-1111-4111-8111-111111111101';
+                INSERT INTO __mj.[User] (ID, Name, FirstName, LastName, Email, Type, IsActive)
+                VALUES (@uid, 'Release Test Admin', 'Release', 'Admin', 'admin@memberjunction.org', 'Owner', 1);
+                INSERT INTO __mj.[UserRole] (ID, UserID, RoleID)
+                SELECT NEWID(), @uid, ID FROM __mj.[Role] WHERE Name IN ('Developer', 'Integration', 'UI');
+              END
             "
-          (cd packages/MJAPI && DB_USERNAME=mj_api_svc DB_PASSWORD='MjApiSvc!Str0ngP@ss1' node dist/index.js &> /tmp/mjapi.log &)
+          (cd packages/MJAPI && DB_USERNAME=mj_api_svc DB_PASSWORD='MjApiSvc!Str0ngP@ss1' MJ_DEV_AUTH_ENABLED="${{ steps.prereq.outputs.AUTH_MODE == 'local' && 'true' || 'false' }}" MJ_DEV_AUTH_DEFAULT_EMAIL='admin@memberjunction.org' INBOX_HMAC_SECRET='ci-ephemeral-inbox-hmac-secret-32bytes-min' MJ_BASE_ENCRYPTION_KEY='cmVsY2VydC1lcGhlbWVyYWwtYWVzMjU2LWtleS0zMmI=' NODE_ENV=development node dist/index.js &> /tmp/mjapi.log &)
           for i in $(seq 1 60); do
             curl -fsS http://localhost:4001/healthcheck >/dev/null 2>&1 && break
             sleep 5
@@ -511,6 +531,7 @@ jobs:
           curl -fsS http://localhost:4201 >/dev/null || { echo "::error::MJExplorer failed to serve"; tail -100 /tmp/explorer.log; exit 1; }
 
       - name: Restore primed browser profile
+        if: steps.prereq.outputs.AUTH_MODE == 'msal'
         env:
           PROFILE_B64: ${{ secrets.E2E_PW_PROFILE_B64 }}
         run: |
@@ -527,7 +548,8 @@ jobs:
         env:
           PW_BASE_URL: http://localhost:4201
           PW_API_URL: http://localhost:4001
-        run: npx playwright test --config e2e/playwright.config.ts omnibar.spec.ts chat-drafts.spec.ts
+          PW_AUTH_MODE: ${{ steps.prereq.outputs.AUTH_MODE }}
+        run: npx playwright test --config e2e/playwright.config.ts omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts
 
       - name: Upload Playwright report
         if: always() && steps.prereq.outcome == 'success'

@@ -3402,6 +3402,28 @@
         "primaryKey": {
           "ID": "476B4778-8A3A-496E-9C68-C720AACA2B95"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T196 - Unified Inbox Attachments View Multi-Select and Compose Toolbar",
+          "Sequence": 227,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8A21778D-0ADE-4EA1-8FE6-39694679B54D"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T197 - AI Skills Form and Skill Preview Hovercard",
+          "Sequence": 228,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "B7E43A7D-45B3-4847-A5D1-6F6F4D58AD10"
+        }
       }
     ]
   },

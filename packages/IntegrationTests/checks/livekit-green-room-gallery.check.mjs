@@ -150,27 +150,34 @@ export async function runLiveKitGreenRoomGalleryCheck() {
   // 5. Explorer MeetActiveSessionService call lifecycle across tab switches
   const sessionSvc = new meetSessionMod.MeetActiveSessionService();
   let micMuted = false;
-  sessionSvc.StartSession(
-    {
-      SessionId: 'mtg-exec-sync',
-      RoomName: 'mj-mtg-exec-sync',
-      MeetingId: 'mtg-exec-sync',
-      Title: 'Executive Sync',
-      SourceDriverClass: 'MeetingsResource',
-      MicrophoneEnabled: true,
-      CameraEnabled: true,
-      ScreenShareEnabled: false,
-      ActiveSpeakerName: 'Attendee 18',
-      ParticipantCount: participants.length,
-      PreviewVideoStream: null,
-    },
-    {
-      ToggleMicrophone: () => {
-        micMuted = !micMuted;
-        sessionSvc.UpdateSession({ MicrophoneEnabled: !micMuted });
+  const ownerToken = 'owner-exec-sync';
+  assert.equal(
+    sessionSvc.RegisterSession(
+      {
+        SessionId: 'mtg-exec-sync',
+        RoomName: 'mj-mtg-exec-sync',
+        MeetingId: 'mtg-exec-sync',
+        Title: 'Executive Sync',
+        SourceDriverClass: 'MeetingsResource',
+        MicrophoneEnabled: true,
+        CameraEnabled: true,
+        ScreenShareEnabled: false,
+        ActiveSpeakerName: 'Attendee 18',
+        ParticipantCount: participants.length,
+        PreviewVideoStream: null,
       },
-      LeaveCall: () => undefined,
-    }
+      ownerToken,
+      {
+        ToggleMicrophone: () => {
+          micMuted = !micMuted;
+          sessionSvc.UpdateSession({ MicrophoneEnabled: !micMuted }, ownerToken);
+        },
+        LeaveCall: () => {
+          sessionSvc.UnregisterSession(ownerToken);
+        },
+      }
+    ),
+    true
   );
   assert.equal(sessionSvc.HasActiveCall, true);
   assert.equal(sessionSvc.Current.ParticipantCount, 22);

@@ -1159,6 +1159,14 @@ jobs:
             SHARDS+=(client)
             wait_for_first_run_jobs
             run_shard client test --transport=client
+            if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+              echo "::group::Integration Check Harness (db tier)"
+              node test-harnesses/integration.mjs --tier db
+              echo "::endgroup::"
+              echo "::group::Integration Check Harness (live-api tier)"
+              node test-harnesses/integration.mjs --tier live-api
+              echo "::endgroup::"
+            fi
           else
             # One matrix entry is the client. The CLI applies the same deterministic
             # LPT partition on every VM, then restores suite order within each shard.
@@ -2771,10 +2779,54 @@ jobs:
   #   * weekly (`30 6 * * 0`) -> "Integration Tier (Weekly)"
   # Isolating the three labels ensures a green daytime push (where mutation/cross-server/schema-rig
   # lanes skip) can never auto-close an open nightly or weekly alarm. Logic and tests:
+
+  # Runs the 31 previously orphaned packages/IntegrationTests/checks/*.check.mjs guard
+  # and executes the deterministic world-tier security/domain checks on every PR and nightly.
+  integration-harness-checks:
+    name: Integration Check Harness (World & Orphan Guard)
+    needs: [changes, preflight]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.integration != 'false')
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Verify zero orphaned *.check.mjs files
+        run: node .github/scripts/check-unwired-integration-checks.mjs
+
+      - name: Restore turbo build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build packages required by world checks
+        run: pnpm run build
+
+      - name: Run all deterministic world-tier security & domain checks
+        run: node test-harnesses/integration.mjs --tier world
+
   # .github/scripts/backstop-alarm.mjs.
   backstop-alarm:
     name: Backstop alarm
-    needs: [changes, preflight, integration-sqlserver-gate, integration-postgres, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
+    needs: [changes, preflight, integration-sqlserver-gate, integration-postgres, integration-harness-checks, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
     if: always() && !inputs.release && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
     runs-on: ubuntu-latest
     timeout-minutes: 5

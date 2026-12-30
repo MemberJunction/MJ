@@ -1,0 +1,220 @@
+name: Full-Stack Release Certification (AI Build Engineer)
+
+# End-to-end automated release clearance pipeline for the AI Build Engineer:
+#   1. Fresh isolated SQL Server 2022 + PostgreSQL 16 (pgvector) dual-DB bootstrap & entity/RLS parity check
+#   2. Layer 1: Repo source guards, orphan-check guard, release-certification unit tests, perf/scale guards
+#   3. Layer 2: Dual-DB deterministic integration suites + 31 security/RLS *.check.mjs harness
+#   4. 7-Layer BizApps OpenApp DAG walk (MJ -> bizapps-common -> ... -> more-cheese)
+#   5. Layer 3: Armed zero-secret Playwright E2E against live MJAPI + MJExplorer
+#   6. Machine-readable JSON + Markdown Release Clearance Scorecard (`PASS` / `HOLD`)
+
+on:
+  schedule:
+    # Weekly release certification run (Sundays 04:00 UTC)
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Candidate branch or ref to certify'
+        default: 'next'
+        type: string
+      profile:
+        description: 'DAG profile (core | critical-chain | more-cheese | full)'
+        default: 'core'
+        type: choice
+        options:
+          - core
+          - critical-chain
+          - more-cheese
+          - full
+      mode:
+        description: 'Failure handling mode (fail-fast | full-report)'
+        default: 'full-report'
+        type: choice
+        options:
+          - full-report
+          - fail-fast
+      run_mutation_tests:
+        description: 'Include RUN_MUTATION_TESTS=1 mutation tier on SQL Server and PostgreSQL'
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      branch:
+        description: 'Candidate ref to certify'
+        required: false
+        type: string
+      profile:
+        description: 'DAG profile (core | critical-chain | more-cheese | full)'
+        required: false
+        default: 'core'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  certify-release:
+    name: Full-Stack Release Certification (${{ inputs.profile || 'core' }})
+    timeout-minutes: 120
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+      RELCERT_SQL_HOST: 127.0.0.1
+      RELCERT_SQL_PORT: '1433'
+      RELCERT_SQL_DB: MJ_RelCert_CI
+      RELCERT_SQL_USER: mj_relcert_admin
+      RELCERT_SQL_PASSWORD: 'RelCertAdmin!2026#CI'
+      RELCERT_SQL_SVC_USER: mj_relcert_svc
+      RELCERT_SQL_SVC_PASSWORD: 'RelCertSvc!2026#CI'
+      RELCERT_PG_HOST: 127.0.0.1
+      RELCERT_PG_PORT: '5432'
+      RELCERT_PG_DB: mj_rel_cert_pg_ci
+      RELCERT_PG_USER: mj_relcert_admin
+      RELCERT_PG_PASSWORD: 'RelCertPgAdmin2026CI'
+      RELCERT_PG_SVC_USER: mj_relcert_svc
+      RELCERT_PG_SVC_PASSWORD: 'RelCertPgSvc2026CI'
+      RELCERT_API_PORT: '4091'
+      RELCERT_EXPLORER_PORT: '4291'
+    steps:
+      - name: Checkout candidate MJ ref
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Restore turbo build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Configure MJExplorer local dev-auth environment
+        run: |
+          mkdir -p packages/MJExplorer/src/environments
+          cat > packages/MJExplorer/src/environments/environment.ts << 'ENVEOF'
+          export const environment = {
+            GRAPHQL_URI: "http://127.0.0.1:4091",
+            GRAPHQL_WS_URI: "ws://127.0.0.1:4091",
+            MJAPI_URI: "http://127.0.0.1:4091",
+            REDIRECT_URI: "http://127.0.0.1:4291",
+            CLIENT_ID: "00000000-0000-0000-0000-000000000000",
+            TENANT_ID: "00000000-0000-0000-0000-000000000000",
+            CLIENT_AUTHORITY: "https://login.microsoftonline.com/common",
+            AUTH_TYPE: "local" as const,
+            NODE_ENV: "test",
+            AUTOSAVE_DEBOUNCE_MS: 1200,
+            SEARCH_DEBOUNCE_MS: 800,
+            MIN_SEARCH_LENGTH: 3,
+            MJ_CORE_SCHEMA_NAME: "__mj",
+            production: false,
+            APPLICATION_NAME: "MJ Explorer Release Certification",
+            APPLICATION_INSTANCE: "RELCERT",
+            AUTH0_DOMAIN: "",
+            AUTH0_CLIENTID: ""
+          };
+          ENVEOF
+          sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
+
+      - name: Build candidate workspace & Explorer bundle
+        run: |
+          pnpm run build
+          (cd packages/MJExplorer && NODE_OPTIONS=--max-old-space-size=16384 npx ng build --configuration=production)
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Provision fresh SQL Server 2022 + PostgreSQL 16 (pgvector) containers
+        run: |
+          docker network create relcert-net
+          docker run --rm -d --network relcert-net --name relcert-sql -p 1433:1433 \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='VeryStr0ngP@ssw0rd' \
+            mcr.microsoft.com/mssql/server:2022-latest
+          docker run --rm -d --network relcert-net --name relcert-pg -p 5432:5432 \
+            -e POSTGRES_PASSWORD='VeryStr0ngPgPassword1' \
+            pgvector/pgvector:pg16
+
+          for i in $(seq 1 60); do
+            docker exec relcert-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'VeryStr0ngP@ssw0rd' -C -Q "SELECT 1" >/dev/null 2>&1 && break
+            sleep 2
+          done
+
+          # Batch 1 (master): create database and server logins before referencing the DB in Batch 2
+          docker exec relcert-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'VeryStr0ngP@ssw0rd' -C -b -Q "
+            CREATE DATABASE [${RELCERT_SQL_DB}];
+            CREATE LOGIN [${RELCERT_SQL_USER}] WITH PASSWORD = N'${RELCERT_SQL_PASSWORD}', CHECK_POLICY = OFF;
+            CREATE LOGIN [${RELCERT_SQL_SVC_USER}] WITH PASSWORD = N'${RELCERT_SQL_SVC_PASSWORD}', CHECK_POLICY = OFF;
+            ALTER SERVER ROLE [securityadmin] ADD MEMBER [${RELCERT_SQL_USER}];
+            GRANT ALTER ANY LOGIN TO [${RELCERT_SQL_USER}];
+          "
+          # Batch 2 (-d target DB): create database users and initial admin ownership
+          docker exec relcert-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'VeryStr0ngP@ssw0rd' -C -b -d "${RELCERT_SQL_DB}" -Q "
+            CREATE USER [${RELCERT_SQL_USER}] FOR LOGIN [${RELCERT_SQL_USER}];
+            ALTER ROLE [db_owner] ADD MEMBER [${RELCERT_SQL_USER}];
+            CREATE USER [${RELCERT_SQL_SVC_USER}] FOR LOGIN [${RELCERT_SQL_SVC_USER}];
+          "
+
+          for i in $(seq 1 30); do
+            docker exec relcert-pg pg_isready -U postgres >/dev/null 2>&1 && break
+            sleep 2
+          done
+          docker exec relcert-pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${RELCERT_PG_DB};"
+          docker exec relcert-pg psql -U postgres -d "${RELCERT_PG_DB}" -v ON_ERROR_STOP=1 -c "
+            CREATE ROLE ${RELCERT_PG_USER} LOGIN SUPERUSER PASSWORD '${RELCERT_PG_PASSWORD}';
+            CREATE ROLE ${RELCERT_PG_SVC_USER} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${RELCERT_PG_SVC_PASSWORD}';
+            CREATE ROLE \"cdp_UI\" NOLOGIN;
+            CREATE ROLE \"cdp_Developer\" NOLOGIN;
+            CREATE ROLE \"cdp_Integration\" NOLOGIN;
+            CREATE EXTENSION IF NOT EXISTS pgcrypto;
+            CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";
+            CREATE EXTENSION IF NOT EXISTS vector;
+            ALTER DATABASE ${RELCERT_PG_DB} OWNER TO ${RELCERT_PG_USER};
+          "
+
+      - name: Run Automated Full-Stack Release Certification Runner
+        id: certify
+        env:
+          GH_TOKEN: ${{ secrets.GH_DAG_CLONE_TOKEN || github.token }}
+        run: |
+          PROFILE="${{ inputs.profile || (vars.DAG_CLONE_ENABLED == 'true' && 'critical-chain' || 'core') }}"
+          MUT_FLAG=""
+          if [ "${{ inputs.run_mutation_tests == true || github.event_name == 'schedule' }}" = "true" ]; then
+            MUT_FLAG="--mutation"
+          fi
+          mkdir -p "${RUNNER_TEMP}/dag-workspace"
+          node scripts/release-certification/certify.mjs \
+            --profile "${PROFILE}" \
+            --mode "${{ inputs.mode || 'full-report' }}" \
+            --workspace-root "${RUNNER_TEMP}/dag-workspace" \
+            --clone-missing \
+            --sql-db "${RELCERT_SQL_DB}" \
+            --pg-db "${RELCERT_PG_DB}" \
+            --api-port "${RELCERT_API_PORT}" \
+            --explorer-port "${RELCERT_EXPLORER_PORT}" \
+            --out-dir artifacts/release-certification \
+            $MUT_FLAG
+
+      - name: Publish Release Clearance Scorecard to Job Summary
+        if: always()
+        run: |
+          if [ -f artifacts/release-certification/release-clearance-scorecard.md ]; then
+            cat artifacts/release-certification/release-clearance-scorecard.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Release Clearance Scorecard Artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-clearance-scorecard-${{ github.run_id }}
+          path: artifacts/release-certification/
+          retention-days: 30
