@@ -315,12 +315,20 @@ export function ApplyWorkflowEdgeGeometry(
             nextVisual.LabelPlacement = geometry.LabelPlacement;
         }
     }
+    if (geometry.Label !== undefined) {
+        if (geometry.Label === null || !geometry.Label.trim()) {
+            delete nextVisual.Label;
+        } else {
+            nextVisual.Label = geometry.Label.trim();
+        }
+    }
 
     const visualUnchanged =
         existingVisual !== undefined &&
         existingVisualKey === resolvedPathKey &&
         existingVisual.Routing === nextVisual.Routing &&
         existingVisual.LabelPlacement === nextVisual.LabelPlacement &&
+        existingVisual.Label === nextVisual.Label &&
         waypointArraysEqual(existingVisual.Waypoints, nextVisual.Waypoints);
 
     const mirrorUnchanged = existingPath.PathPoints === nextPathPoints;

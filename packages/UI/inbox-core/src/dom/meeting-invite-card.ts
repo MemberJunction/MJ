@@ -20,7 +20,10 @@ import type {
   InboxMeetingRsvpAction,
   InboxMessageModel,
 } from '../types/inbox-models.js';
+import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '../types/calendar-models.js';
+import { BuildInviteConflictSummaryLabel } from '../engines/calendar-conflict.engine.js';
 import {
+  CreateBtn,
   CreateEl,
   ExtractInitials,
   ResolveAvatarToneIndex,
@@ -47,6 +50,12 @@ export interface MeetingInviteCardOptions {
   OnRespond?: (message: InboxMessageModel, action: InboxMeetingRsvpAction) => void;
   OnToggleAttendees: (messageID: string, expanded: boolean) => void;
   OnDismissError: (messageID: string) => void;
+  /** Optional live cross-calendar conflict check result from `Inbox.CheckInviteConflicts`. */
+  ConflictCheck?: CalendarConflictCheckResult | null;
+  /** Number of user calendars successfully checked. */
+  CheckedSourceCount?: number;
+  /** Optional callback triggered when the user clicks "Propose New Time" on a conflicting invite. */
+  OnProposeNewTime?: (slots: CalendarSuggestedTimeSlot[]) => void;
 }
 
 interface AttendeeDisplayRow {
@@ -451,6 +460,24 @@ export function BuildMeetingInviteCard(options: MeetingInviteCardOptions): HTMLE
   const metaRow = buildWhereAndOrganizerRow(options, safeJoinUrl);
   if (metaRow) {
     card.appendChild(metaRow);
+  }
+
+  if (options.ConflictCheck) {
+    const summary = BuildInviteConflictSummaryLabel(options.ConflictCheck, options.CheckedSourceCount ?? 1);
+    const strip = CreateEl(doc, 'div', 'mj-cal-invite-conflict');
+    strip.dataset['tone'] = summary.Tone;
+    strip.dataset['testid'] = `inbox-meeting-conflict-${message.ID}`;
+    const head = CreateEl(doc, 'div', 'mj-cal-invite-conflict-head');
+    head.appendChild(CreateEl(doc, 'span', '', summary.Text));
+    if (options.OnProposeNewTime && options.ConflictCheck.SuggestedSlots.length > 0) {
+      const proposeBtn = CreateBtn(doc, 'mj-cal-btn', 'Propose New Time', `inbox-meeting-propose-${message.ID}`);
+      options.Listeners.Add(proposeBtn, 'click', () => {
+        options.OnProposeNewTime?.(options.ConflictCheck!.SuggestedSlots);
+      });
+      head.appendChild(proposeBtn);
+    }
+    strip.appendChild(head);
+    card.appendChild(strip);
   }
 
   const rsvpBar = buildRsvpBar(options);

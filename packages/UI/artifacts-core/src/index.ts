@@ -96,3 +96,6 @@ export {
   ValidateFrozenDiagramScenePayload,
   ProjectDiagramJsonForFreeze,
 } from './diagram/diagram-freeze-projection.js';
+export * from './media/media-player-types.js';
+export * from './media/media-player-state.js';
+export * from './media/media-studio-state.js';

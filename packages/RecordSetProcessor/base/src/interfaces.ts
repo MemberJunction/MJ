@@ -89,6 +89,8 @@ export interface RecordProcessorContext {
     MaxAttempts?: number;
     /** Queue delivery ID for this record when claimed from a queue source. */
     DeliveryID?: string;
+    /** Optional remaining run-level cost allowance in USD propagated to paid processors (H3). */
+    MaxCostUSD?: number;
     /** Per-record live progress hook forwarded to the source (e.g. buffered into queue heartbeats). */
     ReportProgress?: (progress: RecordProgressReport) => void;
 }
@@ -169,6 +171,10 @@ export interface IRecordProcessor {
 export interface RunHandle {
     /** ID of the persisted run, when the tracker persists one. */
     ProcessRunID?: string;
+    /** Restored counters when attaching to an existing paused run (RSP-2). */
+    InitialCounts?: RunCounts;
+    /** Monotonic control generation fenced at run start/resume (RSP-1). */
+    ControlGeneration?: number;
     /** Tracker-private state. */
     [key: string]: unknown;
 }
@@ -197,6 +203,10 @@ export interface ProcessRunMeta {
     Configuration?: unknown;
     /** True when this run is a dry-run (compute-only) preview — persisted on the run header so history can distinguish it from a real apply. */
     DryRun?: boolean;
+    /** Execution mode expected for the run (validated strictly on resume, H6). */
+    ExecutionMode?: 'Inline' | 'Queue';
+    /** Existing paused ProcessRunID to attach to rather than creating a new header (RSP-2). */
+    ResumeProcessRunID?: string;
 }
 
 /**
@@ -219,6 +229,9 @@ export interface IProcessRunTracker {
      * @returns `true` to continue, `false` to pause/stop.
      */
     Checkpoint(handle: RunHandle, cursor: ProcessCursor, counts: RunCounts, contextUser: UserInfo, provider?: IMetadataProvider): Promise<boolean>;
+
+    /** Optional RSP-1 control intent accessor distinguishing resumable Pause from terminal Cancel. */
+    GetControlIntent?(handle: RunHandle): 'None' | 'Pause' | 'Cancel';
 
     /** Finalizes the run with its terminal status + summary counts. */
     CompleteRun(handle: RunHandle, summary: ProcessRunSummary, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void>;
@@ -259,6 +272,8 @@ export interface RecordSetProcessOptions {
     RateLimit?: { RequestsPerMinute?: number; TokensPerMinute?: number };
     /** Whether to resume from a prior checkpoint when one exists (default true). */
     Resume?: boolean;
+    /** Existing paused ProcessRunID to attach to rather than creating a new run header (RSP-2). */
+    ResumeProcessRunID?: string;
     /** Hard cap on the number of records processed this run. */
     MaxRecords?: number;
     /** Progress callback invoked after each batch. */

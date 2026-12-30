@@ -1358,14 +1358,26 @@
     pointer-events: auto;
 }
 
+/* Vector-backed sticky/callout annotations draw their own SVG silhouette; remove outer box padding/border
+   so positioned text runs stay strictly inside the SVG border with zero double-box or right-edge overflow
+   across Diagrams Studio, Workflow Studio, and FlowAgentFormSection. */
 .mj-diagram-annotation--sticky {
-    background: var(--mj-status-warning-bg);
-    border: 1px solid var(--mj-status-warning-border);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
     color: var(--mj-status-warning-text);
 }
 
 .mj-diagram-annotation--callout {
-    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-    border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 40%, transparent);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
     color: var(--mj-text-primary);
+}
+
+.mj-diagram-annotation-content--positioned {
+    box-sizing: border-box;
+    overflow: hidden;
 }

@@ -40,7 +40,9 @@
     "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
     "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "react-dom": "19.1.0",
+    "@memberjunction/record-digests-core": "6.3.0-edge.7",
+    "@memberjunction/record-digests-react": "6.3.0-edge.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.1",

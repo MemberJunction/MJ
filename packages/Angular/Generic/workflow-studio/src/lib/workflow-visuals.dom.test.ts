@@ -606,4 +606,45 @@ describe('Workflow Studio specialized visual authoring, review, diff, and one-cl
         expect(opts['ExpectedRevisionHash']).toBe(serverStampedHash);
         expect(opts['ProposedContent']).toBeUndefined();
     });
+
+    it('edits connector pill label from the Path inspector via set_visual_edge and clears it when the path condition changes (PR1-M08 F-2)', async () => {
+        const { fixture, component, root } = setupVisualStudio();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+
+        component.SetMode('pro');
+        component.SelectPath('route');
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+
+        const labelInput = root.querySelector<HTMLInputElement>('[aria-label="Connector label"]')!;
+        expect(labelInput).not.toBeNull();
+        expect(labelInput.value).toBe('');
+
+        // Author a crisp pill label via the Studio Path inspector (issues set_visual_edge)
+        labelInput.value = 'High Confidence';
+        labelInput.dispatchEvent(new Event('change'));
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(component.Document?.VisualEdgesByID?.route?.Label).toBe('High Confidence');
+        expect(ProjectWorkflowToDiagram(component.Document!, { SafeLabelsOnly: false }).Edges.find((e) => e.ID === 'route')?.Label).toBe('High Confidence');
+
+        // Edit the path's Condition via raw expression -> stale Label is deleted and inspector input clears
+        const rawBtn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Raw expression')!;
+        rawBtn.click();
+        const exprArea = root.querySelector<HTMLTextAreaElement>('[aria-label="Expression"]')!;
+        exprArea.value = 'payload.totallyDifferent === true';
+        exprArea.dispatchEvent(new Event('change'));
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+
+        expect(component.Document?.PathsByID.route.Condition).toBe('payload.totallyDifferent === true');
+        expect(component.Document?.VisualEdgesByID?.route?.Label).toBeUndefined();
+        const refreshedInput = root.querySelector<HTMLInputElement>('[aria-label="Connector label"]')!;
+        expect(refreshedInput.value).toBe('');
+        const projectedEdge = ProjectWorkflowToDiagram(component.Document!, { SafeLabelsOnly: false, StudioMode: 'pro' }).Edges.find((e) => e.ID === 'route');
+        expect(projectedEdge?.Label).not.toBe('High Confidence');
+        expect(projectedEdge?.Label).toContain('payload.totallyDifferent');
+    });
 });

@@ -49,7 +49,8 @@ import { GenericDatabaseProvider } from '@memberjunction/generic-database-provid
 import {
     EventLoopStallMonitor,
     BuildHealthcheckPayload,
-    HasRecordAccessGrantDrift,
+    BuildHealthcheckRLSEnforcementStatus,
+    GetRecordAccessGrantDriftState,
     type HealthcheckRLSEnforcementStatus,
 } from './eventLoopStallMonitor.js';
 
@@ -76,22 +77,13 @@ function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus |
         return null;
     }
     const report = provider.LastRLSEnforcementHealthReport;
-    const runtimeDriftCount = provider.GetRLSEntitiesNeedingReconciliation().length;
-    const hasGrantDrift = HasRecordAccessGrantDrift();
-
-    let status: HealthcheckRLSEnforcementStatus | null = null;
-    if (report && report.Status !== 'healthy') {
-        status = { status: report.Status, mode: report.Mode };
-    } else if (runtimeDriftCount > 0) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    } else if (hasGrantDrift) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    }
-
-    if (status && hasGrantDrift) {
-        status.grantDriftDetected = true;
-    }
-    return status;
+    return BuildHealthcheckRLSEnforcementStatus({
+        ReportStatus: report?.Status ?? null,
+        ReportMode: report?.Mode ?? null,
+        RolloutMode: provider.RLSEnforcementRolloutConfig.Mode,
+        RuntimeDriftCount: provider.GetRLSEntitiesNeedingReconciliation().length,
+        GrantDriftState: GetRecordAccessGrantDriftState(),
+    });
 }
 
 export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {

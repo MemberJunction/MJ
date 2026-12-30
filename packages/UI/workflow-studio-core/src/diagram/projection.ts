@@ -122,14 +122,25 @@ export function FormatWorkflowEdgePillLabel(
         BranchOrdinal?: number;
         StudioMode?: 'simple' | 'pro';
         IsAmbiguousDefault?: boolean;
+        VisualLabel?: string;
     },
 ): FormattedWorkflowEdgeLabel {
     const condition = path.Condition?.trim() ?? '';
     const description = path.Description?.trim() ?? '';
+    const visualLabel = options.VisualLabel?.trim() ?? '';
 
     if (options.SafeLabelsOnly) {
         if (!condition) return {};
         return { Label: `Branch ${options.BranchOrdinal ?? 1}` };
+    }
+
+    if (visualLabel) {
+        const label = TruncateWorkflowEdgePill(visualLabel, MAX_WORKFLOW_EDGE_PILL_CHARS);
+        const detailParts = [condition, description].filter(Boolean);
+        return {
+            Label: label,
+            LabelDetail: detailParts.length > 0 ? detailParts.join('\n\n') : visualLabel,
+        };
     }
 
     if (condition) {
@@ -423,6 +434,7 @@ export function ProjectWorkflowToDiagram(
             BranchOrdinal: branchOrdinal,
             StudioMode: options.StudioMode,
             IsAmbiguousDefault: isAmbiguousDefault,
+            VisualLabel: visual?.Label,
         });
 
         let waypoints = visual?.Waypoints;

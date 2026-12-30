@@ -84,10 +84,13 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             BatchSize: batchSize,
             Configuration: options.Configuration,
             DryRun: options.DryRun,
+            ResumeProcessRunID: options.ResumeProcessRunID,
         };
 
         const handle = await tracker.BeginRun(meta, contextUser, provider);
-        const counts: RunCounts = { Processed: 0, Success: 0, Error: 0, Skipped: 0 };
+        const counts: RunCounts = handle.InitialCounts
+            ? { ...handle.InitialCounts }
+            : { Processed: 0, Success: 0, Error: 0, Skipped: 0 };
         const tally: RunTally = {
             WatermarkSkipped: 0,
             RejectedInvalid: 0,
@@ -223,7 +226,8 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             ctx.setCursor(wave.NextCursor);
             const shouldContinue = await ctx.tracker.Checkpoint(ctx.handle, wave.NextCursor, counts, contextUser, ctx.provider);
             if (!shouldContinue) {
-                return 'Paused';
+                const intent = ctx.tracker.GetControlIntent?.(ctx.handle);
+                return intent === 'Cancel' ? 'Cancelled' : 'Paused';
             }
 
             // Budget gate.

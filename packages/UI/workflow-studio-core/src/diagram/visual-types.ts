@@ -109,6 +109,8 @@ export interface WorkflowVisualEdgeRow {
     Routing?: DiagramEdgeRouting;
     Waypoints?: DiagramPoint[];
     LabelPlacement?: WorkflowVisualLabelPlacement;
+    /** Optional concise 2–5 word authoring pill label overriding long condition/description prose (omitted in SafeLabelsOnly mode). */
+    Label?: string;
 }
 
 /** Decorative shaded phase box or swimlane on a Workflow canvas (zero execution impact, §2.5.1). */
@@ -183,6 +185,7 @@ export interface WorkflowEdgeGeometryPatch {
     Routing?: DiagramEdgeRouting | null;
     Waypoints?: DiagramPoint[] | null;
     LabelPlacement?: WorkflowVisualLabelPlacement | null;
+    Label?: string | null;
 }
 
 /** Guarded visual-only operation union applied via `ApplyWorkflowVisualOperations` (§2.5.3, §5.3). */

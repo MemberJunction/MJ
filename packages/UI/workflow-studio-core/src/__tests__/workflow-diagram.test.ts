@@ -5,7 +5,15 @@ import {
     type DiagramDocument,
     type DiagramRect,
 } from '@memberjunction/diagram-core';
-import { ApplyWorkflowEdgeGeometry, ApplyWorkflowNodeGeometry, CreateWorkflowDraft, type WorkflowDraftDocument } from '../index.js';
+import {
+    ApplyWorkflowDraftOperation,
+    ApplyWorkflowEdgeGeometry,
+    ApplyWorkflowNodeGeometry,
+    ComputeWorkflowDraftDiff,
+    CreateWorkflowDraft,
+    MergeWorkflowDrafts,
+    type WorkflowDraftDocument,
+} from '../index.js';
 import {
     ApplyWorkflowVisualOperation,
     ApplyWorkflowVisualOperations,
@@ -96,17 +104,30 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
         expect(conditional.LabelDetail).toContain('Claire Dubois dossier enrichment');
 
         // Safe mode: strips executable conditions, prompts, descriptions, and arbitrary annotations.
-        const annotated = ApplyWorkflowVisualOperation(draft, {
-            ExpectedRevision: draft.Revision,
-            Type: 'upsert_visual_annotation',
-            AnnotationID: 'internal-note',
-            Annotation: { Kind: 'sticky', Text: 'SENSITIVE_NOTE_TEXT', Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 80 } },
-        });
+        const annotated = ApplyWorkflowVisualOperation(
+            ApplyWorkflowVisualOperation(draft, {
+                ExpectedRevision: draft.Revision,
+                Type: 'upsert_visual_annotation',
+                AnnotationID: 'internal-note',
+                Annotation: { Kind: 'sticky', Text: 'SENSITIVE_NOTE_TEXT', Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 80 } },
+            }),
+            {
+                ExpectedRevision: draft.Revision + 1,
+                Type: 'set_visual_edge',
+                PathID: 'p2',
+                Geometry: { Label: 'Urgent / VIP' },
+            },
+        );
+        const authoringDoc = ProjectWorkflowToDiagram(annotated, { SafeLabelsOnly: false, StudioMode: 'pro' });
+        expect(authoringDoc.Edges.find((e) => e.ID === 'p2')?.Label).toBe('Urgent / VIP');
+        expect(authoringDoc.Edges.find((e) => e.ID === 'p2')?.LabelDetail).toContain("decisions.route.bucket === 'member-renewal-priority-escalation'");
+
         const safeDoc = ProjectWorkflowToDiagram(annotated, { SafeLabelsOnly: true });
         const serialized = JSON.stringify(safeDoc);
         expect(serialized).not.toContain('SECRET_PROMPT_DO_NOT_LEAK');
         expect(serialized).not.toContain('member-renewal-priority-escalation');
         expect(serialized).not.toContain('SENSITIVE_NOTE_TEXT');
+        expect(serialized).not.toContain('Urgent / VIP');
         expect(safeDoc.Edges.find((e) => e.ID === 'p2')?.Label).toBe('Branch 1');
         expect(safeDoc.Annotations).toEqual([]);
     });
@@ -607,5 +628,105 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
                 },
             }),
         ).toThrow(/anchor references missing step/i);
+    });
+
+    it('diffs, merges, clears, and safe-strips VisualEdgesByID.Label cleanly without touching executable path conditions', () => {
+        const base = createIcfWorkflow();
+        const withLabel = ApplyWorkflowEdgeGeometry(base, 'p2', { Label: 'Priority Escalation' });
+        const withPlacement = ApplyWorkflowEdgeGeometry(base, 'p2', { LabelPlacement: 'start' });
+
+        // Diff detects concise visual Label separately from executable PathsByID
+        const diff = ComputeWorkflowDraftDiff(base, withLabel);
+        expect(diff).toEqual([
+            {
+                Section: 'VisualEdgesByID',
+                Key: 'p2',
+                Field: undefined,
+                Before: undefined,
+                After: { Label: 'Priority Escalation' },
+                Kind: 'Added',
+            },
+        ]);
+
+        // Disjoint concurrent edits (Label vs LabelPlacement on the same new visual edge) merge cleanly
+        const merged = MergeWorkflowDrafts(base, withLabel, withPlacement);
+        expect(merged).not.toBeNull();
+        expect(merged!.VisualEdgesByID?.p2).toEqual({
+            Label: 'Priority Escalation',
+            LabelPlacement: 'start',
+        });
+
+        // Clearing Label with null removes it cleanly while retaining LabelPlacement
+        const cleared = ApplyWorkflowEdgeGeometry(merged!, 'p2', { Label: null });
+        expect(cleared.VisualEdgesByID?.p2).toEqual({ LabelPlacement: 'start' });
+        expect(cleared.PathsByID.p2.Condition).toBe(base.PathsByID.p2.Condition);
+    });
+
+    it('clears stale VisualEdgesByID.Label when update_path changes Condition or unconditional Description, while preserving Label on unrelated path edits (PR1-M08 F-2)', () => {
+        const base = createIcfWorkflow();
+        const labelled = ApplyWorkflowEdgeGeometry(
+            ApplyWorkflowEdgeGeometry(base, 'p2', {
+                Routing: 'orthogonal',
+                LabelPlacement: 'start',
+                Label: 'High Confidence',
+            }),
+            'p1',
+            { Label: 'Always Forward' },
+        );
+
+        // 1. Unrelated path edits (Priority, Sequence, or Description on a conditional path whose Condition is unchanged) keep the authored Label.
+        const reprioritized = ApplyWorkflowDraftOperation(labelled, {
+            ExpectedRevision: labelled.Revision,
+            Type: 'update_path',
+            PathID: 'p2',
+            Changes: { Priority: 250, Description: 'Updated hover tooltip without changing condition' },
+        });
+        expect(reprioritized.VisualEdgesByID?.p2?.Label).toBe('High Confidence');
+        expect(ProjectWorkflowToDiagram(reprioritized, { SafeLabelsOnly: false }).Edges.find((e) => e.ID === 'p2')?.Label).toBe('High Confidence');
+
+        // No-op Condition patch with identical string also preserves Label.
+        const noopCondition = ApplyWorkflowDraftOperation(reprioritized, {
+            ExpectedRevision: reprioritized.Revision,
+            Type: 'update_path',
+            PathID: 'p2',
+            Changes: { Condition: reprioritized.PathsByID.p2.Condition },
+        });
+        expect(noopCondition.VisualEdgesByID?.p2?.Label).toBe('High Confidence');
+
+        // 2. Editing Condition on a labelled conditional path clears the stale Label while preserving Routing/LabelPlacement.
+        const reconditioned = ApplyWorkflowDraftOperation(noopCondition, {
+            ExpectedRevision: noopCondition.Revision,
+            Type: 'update_path',
+            PathID: 'p2',
+            Changes: {
+                Condition: 'payload.totallyDifferent === true',
+                Description: 'New route',
+            },
+        });
+        expect(reconditioned.VisualEdgesByID?.p2?.Label).toBeUndefined();
+        expect(reconditioned.VisualEdgesByID?.p2?.Routing).toBe('orthogonal');
+        expect(reconditioned.VisualEdgesByID?.p2?.LabelPlacement).toBe('start');
+        const projectedAfterCond = ProjectWorkflowToDiagram(reconditioned, { SafeLabelsOnly: false, StudioMode: 'pro' });
+        const edgeP2 = projectedAfterCond.Edges.find((e) => e.ID === 'p2');
+        expect(edgeP2?.Label).not.toBe('High Confidence');
+        expect(edgeP2?.Label).toContain('payload.totallyDifferent');
+
+        // 3. Editing Description on a labelled unconditional path clears its stale Label (and removes empty visual edge row).
+        const unchangedPriorityP1 = ApplyWorkflowDraftOperation(reconditioned, {
+            ExpectedRevision: reconditioned.Revision,
+            Type: 'update_path',
+            PathID: 'p1',
+            Changes: { Priority: 50 },
+        });
+        expect(unchangedPriorityP1.VisualEdgesByID?.p1?.Label).toBe('Always Forward');
+
+        const redescribedP1 = ApplyWorkflowDraftOperation(unchangedPriorityP1, {
+            ExpectedRevision: unchangedPriorityP1.Revision,
+            Type: 'update_path',
+            PathID: 'p1',
+            Changes: { Description: 'Next Stage' },
+        });
+        expect(redescribedP1.VisualEdgesByID?.p1).toBeUndefined();
+        expect(ProjectWorkflowToDiagram(redescribedP1, { SafeLabelsOnly: false }).Edges.find((e) => e.ID === 'p1')?.Label).toBe('Next Stage');
     });
 });

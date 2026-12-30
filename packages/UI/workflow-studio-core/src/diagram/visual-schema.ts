@@ -23,7 +23,7 @@ import {
 } from './visual-types.js';
 
 const NODE_ALLOWED_KEYS = new Set(['Position', 'Size', 'GroupID', 'Shape', 'Collapsed', 'AccentToken']);
-const EDGE_ALLOWED_KEYS = new Set(['Routing', 'Waypoints', 'LabelPlacement']);
+const EDGE_ALLOWED_KEYS = new Set(['Routing', 'Waypoints', 'LabelPlacement', 'Label']);
 const GROUP_ALLOWED_KEYS = new Set([
     'ID',
     'Kind',
@@ -387,6 +387,9 @@ function validateVisualEdges(
         }
         if (raw.LabelPlacement !== undefined && (typeof raw.LabelPlacement !== 'string' || !LABEL_PLACEMENT_SET.has(raw.LabelPlacement))) {
             issues.push({ Code: 'VisualSchema', Severity: 'error', Key: key, Message: `Unsupported label placement "${String(raw.LabelPlacement)}".` });
+        }
+        if (raw.Label !== undefined && (typeof raw.Label !== 'string' || !raw.Label.trim())) {
+            issues.push({ Code: 'VisualSchema', Severity: 'error', Key: key, Message: 'Visual edge Label must be a non-empty string.' });
         }
         if (raw.Waypoints !== undefined) {
             if (!Array.isArray(raw.Waypoints) || !raw.Waypoints.every(isValidPoint)) {
