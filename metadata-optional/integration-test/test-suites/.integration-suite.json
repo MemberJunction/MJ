@@ -3399,7 +3399,18 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT265 - Unified Multi-Account Availability, Governed AI Scheduling Actions and Public Booking",
+            "TestID": "@lookup:MJ: Tests.Name=IT265 - Record Digests and Record Processes (Security Allowlists Hashing Queue)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7B3E9A54-2F81-4D62-9C47-1E8A5B2C6D91"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT266 - Unified Multi-Account Availability, Governed AI Scheduling Actions and Public Booking",
             "Sequence": 49,
             "Status": "Active"
           },

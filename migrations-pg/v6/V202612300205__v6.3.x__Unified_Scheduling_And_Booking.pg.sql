@@ -15163,7 +15163,8 @@ BEGIN
     END IF;
 END $$;
 
--- Update spDeleteEntityWithCoreDependencies for SchedulingEventType.PublicEndpointID -> PublicEndpoint
+-- Update spDeleteEntityWithCoreDependencies for SchedulingEventType.PublicEndpointID -> PublicEndpoint (rebased on V202612291835)
+-- Update spDeleteEntityWithCoreDependencies for ProcessScheduleState & RecordDigestDocument FKs
 -- =============================================================================
 -- MemberJunction Unified Inbox v3: spDeleteEntityWithCoreDependencies FK Coverage
 -- Adds InboxEntityLink.TargetEntityID (NOT NULL -> delete) to the entity-delete
@@ -15652,6 +15653,7 @@ BEGIN
     DELETE FROM __mj."FeatureValue" WHERE "EntityID" = p_EntityID OR "RecordProcessID" = ANY (v_RecordProcessIDs);
     DELETE FROM __mj."FeaturePipelineVersion" WHERE "RecordProcessID" = ANY (v_RecordProcessIDs);
     DELETE FROM __mj."RecordProcessWatermark" WHERE "EntityID" = p_EntityID OR "RecordProcessID" = ANY (v_RecordProcessIDs);
+    DELETE FROM __mj."ProcessScheduleState" WHERE "RecordProcessID" = ANY (v_RecordProcessIDs);
     DELETE FROM __mj."RecordProcess" WHERE "EntityID" = p_EntityID;
     DELETE FROM __mj."ProcessRunDetail" WHERE "EntityID" = p_EntityID;
 
@@ -15733,6 +15735,7 @@ BEGIN
     DELETE FROM __mj."IntegrationURLFormat" WHERE "EntityID" = p_EntityID;
     DELETE FROM __mj."InteractionLink" WHERE "EntityID" = p_EntityID;
     DELETE FROM __mj."QueryEntity" WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."RecordDigestDocument" SET "RecordArtifactID" = NULL WHERE "RecordArtifactID" IN (SELECT "ID" FROM __mj."RecordArtifact" WHERE "EntityID" = p_EntityID);
     DELETE FROM __mj."RecordArtifact" WHERE "EntityID" = p_EntityID;
     DELETE FROM __mj."RecordGeoCode" WHERE "EntityID" = p_EntityID;
     DELETE FROM __mj."RecordLink" WHERE "SourceEntityID" = p_EntityID OR "TargetEntityID" = p_EntityID;

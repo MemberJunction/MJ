@@ -44065,6 +44065,140 @@ export const MJProcessRunDetailSchema = /* @__PURE__ */ deferredEntitySchema(() 
 export type MJProcessRunDetailEntityType = z.infer<typeof MJProcessRunDetailSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Process Run Items
+ */
+export const MJProcessRunItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ProcessRunID: z.string().describe(`
+        * * Field Name: ProcessRunID
+        * * Display Name: Process Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Compact serialized primary key of the target record (paired with EntityID).`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Deterministic ordering sequence of this item within the run.`),
+    LogicalItemKey: z.string().describe(`
+        * * Field Name: LogicalItemKey
+        * * Display Name: Logical Item Key
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Idempotent logical item key preventing duplicate logical work or double billing across queue retries.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Leased'), z.literal('Queued'), z.literal('Review Hold'), z.literal('Skipped Unchanged')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(25)
+        * * Default Value: Queued
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Leased
+    *   * Queued
+    *   * Review Hold
+    *   * Skipped Unchanged
+        * * Description: Current durable lifecycle status of this work item.`),
+    AttemptCount: z.number().describe(`
+        * * Field Name: AttemptCount
+        * * Display Name: Attempt Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of worker delivery attempts made for this item.`),
+    WorkerID: z.string().nullable().describe(`
+        * * Field Name: WorkerID
+        * * Display Name: Worker ID
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Identifier of the worker instance currently holding or completing this item.`),
+    LeaseToken: z.string().nullable().describe(`
+        * * Field Name: LeaseToken
+        * * Display Name: Lease Token
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Fencing lease token verified on heartbeat renewal and completion.`),
+    LeaseExpiresAt: z.date().nullable().describe(`
+        * * Field Name: LeaseExpiresAt
+        * * Display Name: Lease Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the current worker lease expires.`),
+    FencedGeneration: z.number().describe(`
+        * * Field Name: FencedGeneration
+        * * Display Name: Fenced Generation
+        * * SQL Data Type: bigint
+        * * Default Value: 1
+        * * Description: Control generation fenced at the time this item was leased.`),
+    ReservedCostUSD: z.number().describe(`
+        * * Field Name: ReservedCostUSD
+        * * Display Name: Reserved Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Default Value: 0
+        * * Description: USD cost reserved from the run budget for this item.`),
+    SettledCostUSD: z.number().describe(`
+        * * Field Name: SettledCostUSD
+        * * Display Name: Settled Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Default Value: 0
+        * * Description: Final settled USD cost charged by this item.`),
+    SourceHash: z.string().nullable().describe(`
+        * * Field Name: SourceHash
+        * * Display Name: Source Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: Canonical SourceHash recorded when this item completed or skipped unchanged.`),
+    ResultPayloadJSON: z.string().nullable().describe(`
+        * * Field Name: ResultPayloadJSON
+        * * Display Name: Result Payload JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured JSON outcome payload returned by the item processor.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Error diagnostic captured if this item failed.`),
+    StartedAt: z.date().nullable().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when worker execution began for this item.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this item reached a terminal status.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJProcessRunItemEntityType = z.infer<typeof MJProcessRunItemSchema>;
+
+/**
  * zod schema definition for the entity MJ: Process Runs
  */
 export const MJProcessRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -44097,7 +44231,7 @@ export const MJProcessRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     *   * OnDemand
     *   * Schedule
         * * Description: What triggered this run: OnChange, Schedule, OnDemand, or Manual`),
-    SourceType: z.union([z.literal('Array'), z.literal('Filter'), z.literal('Keyset'), z.literal('List'), z.literal('SingleRecord'), z.literal('View')]).describe(`
+    SourceType: z.union([z.literal('Array'), z.literal('Filter'), z.literal('Keyset'), z.literal('List'), z.literal('Queue'), z.literal('SingleRecord'), z.literal('View')]).describe(`
         * * Field Name: SourceType
         * * Display Name: Source Type
         * * SQL Data Type: nvarchar(20)
@@ -44107,6 +44241,7 @@ export const MJProcessRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     *   * Filter
     *   * Keyset
     *   * List
+    *   * Queue
     *   * SingleRecord
     *   * View
         * * Description: The kind of record-set source resolved for this run: View, List, Filter, Array, Keyset, or SingleRecord`),
@@ -44237,6 +44372,62 @@ export const MJProcessRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Result Summary
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON summary of a Feature Pipeline run (FeaturePipelineRunResult); NULL for other work types.`),
+    ControlIntent: z.union([z.literal('Cancel'), z.literal('None'), z.literal('Pause')]).describe(`
+        * * Field Name: ControlIntent
+        * * Display Name: Control Intent
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: None
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancel
+    *   * None
+    *   * Pause
+        * * Description: Distinct durable control intent separating resumable Pause from terminal Cancel (RSP-1).`),
+    ControlGeneration: z.number().describe(`
+        * * Field Name: ControlGeneration
+        * * Display Name: Control Generation
+        * * SQL Data Type: bigint
+        * * Default Value: 1
+        * * Description: Monotonic control generation incremented on pause, resume, or cancel to fence stale workers.`),
+    ExecutionMode: z.union([z.literal('InMemory'), z.literal('Queue')]).describe(`
+        * * Field Name: ExecutionMode
+        * * Display Name: Execution Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: InMemory
+    * * Value List Type: List
+    * * Possible Values 
+    *   * InMemory
+    *   * Queue
+        * * Description: Execution mode active for this Process Run (InMemory or Queue).`),
+    CostCapUSD: z.number().nullable().describe(`
+        * * Field Name: CostCapUSD
+        * * Display Name: Cost Cap USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Hard USD cost ceiling enforced for this Process Run.`),
+    ReservedCostUSD: z.number().describe(`
+        * * Field Name: ReservedCostUSD
+        * * Display Name: Reserved Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Default Value: 0
+        * * Description: USD cost currently reserved by in-flight work items.`),
+    SettledCostUSD: z.number().describe(`
+        * * Field Name: SettledCostUSD
+        * * Display Name: Settled Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Default Value: 0
+        * * Description: USD cost settled across completed work items in this run.`),
+    UnchangedSkippedCount: z.number().describe(`
+        * * Field Name: UnchangedSkippedCount
+        * * Display Name: Unchanged Skipped Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of items skipped cleanly due to matching SourceHash or watermark.`),
+    ReviewHoldCount: z.number().describe(`
+        * * Field Name: ReviewHoldCount
+        * * Display Name: Review Hold Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of items held for human or identity disambiguation review.`),
     RecordProcess: z.string().nullable().describe(`
         * * Field Name: RecordProcess
         * * Display Name: Record Process Name
@@ -44257,6 +44448,108 @@ export const MJProcessRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 });
 
 export type MJProcessRunEntityType = z.infer<typeof MJProcessRunSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Process Schedule States
+ */
+export const MJProcessScheduleStateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RecordProcessID: z.string().describe(`
+        * * Field Name: RecordProcessID
+        * * Display Name: Record Process ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Processes (vwRecordProcesses.ID)`),
+    PeriodKey: z.string().describe(`
+        * * Field Name: PeriodKey
+        * * Display Name: Period Key
+        * * SQL Data Type: nvarchar(40)
+        * * Description: Calendar period identifier (for example 2026-12, 2026-W52, or 2026-Q4).`),
+    SlotIndex: z.number().describe(`
+        * * Field Name: SlotIndex
+        * * Display Name: Slot Index
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: 0-based day slot index within the calendar period.`),
+    SlotCount: z.number().describe(`
+        * * Field Name: SlotCount
+        * * Display Name: Slot Count
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Total number of day slots in the calendar period (handles 28/29/30/31-day months and leap years).`),
+    Timezone: z.string().describe(`
+        * * Field Name: Timezone
+        * * Display Name: Timezone
+        * * SQL Data Type: nvarchar(100)
+        * * Default Value: UTC
+        * * Description: IANA timezone name used to evaluate civil calendar boundaries and LastDay.`),
+    OccurrenceKey: z.string().describe(`
+        * * Field Name: OccurrenceKey
+        * * Display Name: Occurrence Key
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Unique occurrence key preventing duplicate period-slot execution across restarts.`),
+    ProcessRunID: z.string().nullable().describe(`
+        * * Field Name: ProcessRunID
+        * * Display Name: Process Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)`),
+    Status: z.union([z.literal('Completed'), z.literal('Failed'), z.literal('Running'), z.literal('Scheduled'), z.literal('Skipped')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Scheduled
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Running
+    *   * Scheduled
+    *   * Skipped
+        * * Description: Lifecycle status of this scheduled slot occurrence.`),
+    ScheduledForAt: z.date().describe(`
+        * * Field Name: ScheduledForAt
+        * * Display Name: Scheduled For At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp for which this occurrence was scheduled.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this scheduled occurrence completed.`),
+    PlannedRecordCount: z.number().describe(`
+        * * Field Name: PlannedRecordCount
+        * * Display Name: Planned Record Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of records assigned to this slot at occurrence evaluation time.`),
+    ProcessedRecordCount: z.number().describe(`
+        * * Field Name: ProcessedRecordCount
+        * * Display Name: Processed Record Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of records actually processed in this slot occurrence.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    RecordProcess: z.string().nullable().describe(`
+        * * Field Name: RecordProcess
+        * * Display Name: Record Process
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJProcessScheduleStateEntityType = z.infer<typeof MJProcessScheduleStateSchema>;
 
 /**
  * zod schema definition for the entity MJ: Projects
@@ -46554,6 +46847,950 @@ export const MJRecordCloneLogSchema = /* @__PURE__ */ deferredEntitySchema(() =>
 export type MJRecordCloneLogEntityType = z.infer<typeof MJRecordCloneLogSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Record Digest Citations
+ */
+export const MJRecordDigestCitationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RecordDigestID: z.string().describe(`
+        * * Field Name: RecordDigestID
+        * * Display Name: Record Digest ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Digests (vwRecordDigests.ID)`),
+    ClaimNumber: z.number().describe(`
+        * * Field Name: ClaimNumber
+        * * Display Name: Claim Number
+        * * SQL Data Type: int
+        * * Description: 1-based claim number within the digest document.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Display sequence of this citation within the claim.`),
+    SourceKey: z.string().describe(`
+        * * Field Name: SourceKey
+        * * Display Name: Source Key
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Source key that supplied this evidence item.`),
+    SourceKind: z.union([z.literal('ForeignKey'), z.literal('Graph'), z.literal('Plugin'), z.literal('Semantic'), z.literal('Web')]).describe(`
+        * * Field Name: SourceKind
+        * * Display Name: Source Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * ForeignKey
+    *   * Graph
+    *   * Plugin
+    *   * Semantic
+    *   * Web
+        * * Description: Source family of the supporting evidence.`),
+    OwnerApp: z.string().describe(`
+        * * Field Name: OwnerApp
+        * * Display Name: Owner App
+        * * SQL Data Type: nvarchar(150)
+        * * Default Value: MJ Core
+        * * Description: Owning application that contributed the cited evidence.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Compact serialized primary key of the cited source record (paired with SourceEntityID).`),
+    SourceURI: z.string().nullable().describe(`
+        * * Field Name: SourceURI
+        * * Display Name: Source URI
+        * * SQL Data Type: nvarchar(2000)
+        * * Description: External URL or URI for web or external citations.`),
+    EvidenceLocator: z.string().nullable().describe(`
+        * * Field Name: EvidenceLocator
+        * * Display Name: Evidence Locator
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Stable locator within the evidence item (field path, paragraph anchor, or artifact version ref).`),
+    EvidenceFingerprint: z.string().describe(`
+        * * Field Name: EvidenceFingerprint
+        * * Display Name: Evidence Fingerprint
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 fingerprint of the verbatim evidence excerpt.`),
+    ClaimText: z.string().describe(`
+        * * Field Name: ClaimText
+        * * Display Name: Claim Text
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Factual claim statement grounded by this citation.`),
+    ExcerptText: z.string().describe(`
+        * * Field Name: ExcerptText
+        * * Display Name: Excerpt Text
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Sanitized verbatim evidence excerpt supporting the claim.`),
+    SourceDate: z.date().nullable().describe(`
+        * * Field Name: SourceDate
+        * * Display Name: Source Date
+        * * SQL Data Type: datetimeoffset
+        * * Description: Publication or event date of the underlying source record or web page.`),
+    ObservedAt: z.date().describe(`
+        * * Field Name: ObservedAt
+        * * Display Name: Observed At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when this evidence was observed during collection.`),
+    IdentityStatus: z.union([z.literal('Confirmed'), z.literal('Held'), z.literal('Internal'), z.literal('Rejected'), z.literal('User Confirmed')]).describe(`
+        * * Field Name: IdentityStatus
+        * * Display Name: Identity Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Confirmed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Confirmed
+    *   * Held
+    *   * Internal
+    *   * Rejected
+    *   * User Confirmed
+        * * Description: Identity confirmation disposition for the evidence source.`),
+    ConfidenceScore: z.number().describe(`
+        * * Field Name: ConfidenceScore
+        * * Display Name: Confidence Score
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 1.0000
+        * * Description: Numeric confidence score between 0 and 1 for identity and source reliability.`),
+    TrustTier: z.union([z.literal('External'), z.literal('First Person'), z.literal('High'), z.literal('Low'), z.literal('Medium')]).describe(`
+        * * Field Name: TrustTier
+        * * Display Name: Trust Tier
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: High
+    * * Value List Type: List
+    * * Possible Values 
+    *   * External
+    *   * First Person
+    *   * High
+    *   * Low
+    *   * Medium
+        * * Description: Trust tier assigned to the source.`),
+    AccessRuleLabel: z.string().nullable().describe(`
+        * * Field Name: AccessRuleLabel
+        * * Display Name: Access Rule Label
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable label describing the permission rule permitting this derived citation.`),
+    ConflictDisposition: z.string().nullable().describe(`
+        * * Field Name: ConflictDisposition
+        * * Display Name: Conflict Disposition
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional note explaining how conflicting dated sources were reconciled.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJRecordDigestCitationEntityType = z.infer<typeof MJRecordDigestCitationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Digest Documents
+ */
+export const MJRecordDigestDocumentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RecordDigestTypeID: z.string().describe(`
+        * * Field Name: RecordDigestTypeID
+        * * Display Name: Record Digest Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Digest Types (vwRecordDigestTypes.ID)`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Compact serialized primary key of the target record (paired with EntityID).`),
+    ProfileHash: z.string().describe(`
+        * * Field Name: ProfileHash
+        * * Display Name: Profile Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hash of the audience, purpose, exclusions, and security partition isolating separate digest histories.`),
+    AudienceProfileJSON: z.string().nullable().describe(`
+        * * Field Name: AudienceProfileJSON
+        * * Display Name: Audience Profile JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Canonical JSON representation of the audience and exclusion profile bound to this document.`),
+    ArtifactID: z.string().nullable().describe(`
+        * * Field Name: ArtifactID
+        * * Display Name: Artifact ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifacts (vwArtifacts.ID)`),
+    RecordArtifactID: z.string().nullable().describe(`
+        * * Field Name: RecordArtifactID
+        * * Display Name: Record Artifact ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Artifacts (vwRecordArtifacts.ID)`),
+    LatestDigestID: z.string().nullable().describe(`
+        * * Field Name: LatestDigestID
+        * * Display Name: Latest Digest ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Identifier of the latest published RecordDigest row for this document.`),
+    LatestArtifactVersionID: z.string().nullable().describe(`
+        * * Field Name: LatestArtifactVersionID
+        * * Display Name: Latest Artifact Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)`),
+    CurrentGeneration: z.number().describe(`
+        * * Field Name: CurrentGeneration
+        * * Display Name: Current Generation
+        * * SQL Data Type: bigint
+        * * Default Value: 0
+        * * Description: Monotonically increasing build generation counter used for single-flight coalescing and stale-worker fencing.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Revoked')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Revoked
+        * * Description: Lifecycle status of the document identity (Active, Revoked, Archived).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    RecordDigestType: z.string().nullable().describe(`
+        * * Field Name: RecordDigestType
+        * * Display Name: Record Digest Type
+        * * SQL Data Type: nvarchar(255)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    Artifact: z.string().nullable().describe(`
+        * * Field Name: Artifact
+        * * Display Name: Artifact
+        * * SQL Data Type: nvarchar(255)`),
+    LatestArtifactVersion: z.string().nullable().describe(`
+        * * Field Name: LatestArtifactVersion
+        * * Display Name: Latest Artifact Version
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJRecordDigestDocumentEntityType = z.infer<typeof MJRecordDigestDocumentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Digest Epoches
+ */
+export const MJRecordDigestEpochSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ScopeKind: z.union([z.literal('App'), z.literal('Consent'), z.literal('Entity'), z.literal('Global'), z.literal('License'), z.literal('Purpose'), z.literal('Role'), z.literal('Source'), z.literal('Subject')]).describe(`
+        * * Field Name: ScopeKind
+        * * Display Name: Scope Kind
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * App
+    *   * Consent
+    *   * Entity
+    *   * Global
+    *   * License
+    *   * Purpose
+    *   * Role
+    *   * Source
+    *   * Subject
+        * * Description: Scope category of this revocation epoch (Global, Entity, Role, App, Source, Subject, Consent, License, Purpose).`),
+    ScopeKey: z.string().describe(`
+        * * Field Name: ScopeKey
+        * * Display Name: Scope Key
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Identifier of the scoped subject, role, app, entity, or source.`),
+    Generation: z.number().describe(`
+        * * Field Name: Generation
+        * * Display Name: Generation
+        * * SQL Data Type: bigint
+        * * Default Value: 1
+        * * Description: Current monotonic generation number; advancing invalidates digests bound to older generations.`),
+    LastReason: z.string().nullable().describe(`
+        * * Field Name: LastReason
+        * * Display Name: Last Reason
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Reason recorded when this epoch was last advanced.`),
+    AdvancedByUserID: z.string().nullable().describe(`
+        * * Field Name: AdvancedByUserID
+        * * Display Name: Advanced By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    AdvancedAt: z.date().describe(`
+        * * Field Name: AdvancedAt
+        * * Display Name: Advanced At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when this epoch generation was last advanced.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    AdvancedByUser: z.string().nullable().describe(`
+        * * Field Name: AdvancedByUser
+        * * Display Name: Advanced By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJRecordDigestEpochEntityType = z.infer<typeof MJRecordDigestEpochSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Digest Requests
+ */
+export const MJRecordDigestRequestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    DocumentID: z.string().describe(`
+        * * Field Name: DocumentID
+        * * Display Name: Document ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Digest Documents (vwRecordDigestDocuments.ID)`),
+    RecordDigestID: z.string().nullable().describe(`
+        * * Field Name: RecordDigestID
+        * * Display Name: Record Digest ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Digests (vwRecordDigests.ID)`),
+    RequestedByUserID: z.string().describe(`
+        * * Field Name: RequestedByUserID
+        * * Display Name: Requested By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    IdempotencyKey: z.string().describe(`
+        * * Field Name: IdempotencyKey
+        * * Display Name: Idempotency Key
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Caller-supplied idempotency key preventing duplicate builds.`),
+    MaxAgeSeconds: z.number().nullable().describe(`
+        * * Field Name: MaxAgeSeconds
+        * * Display Name: Max Age Seconds
+        * * SQL Data Type: int
+        * * Description: Maximum acceptable age in seconds for reusing a recent authorized digest version.`),
+    ForceRefresh: z.boolean().describe(`
+        * * Field Name: ForceRefresh
+        * * Display Name: Force Refresh
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the caller requested forced source recollection regardless of age.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Joined'), z.literal('Pending')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Joined
+    *   * Pending
+        * * Description: Lifecycle status of the individual caller subscription.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this caller request completed or was withdrawn.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    RequestedByUser: z.string().nullable().describe(`
+        * * Field Name: RequestedByUser
+        * * Display Name: Requested By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJRecordDigestRequestEntityType = z.infer<typeof MJRecordDigestRequestSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Digest Type Sources
+ */
+export const MJRecordDigestTypeSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RecordDigestTypeID: z.string().describe(`
+        * * Field Name: RecordDigestTypeID
+        * * Display Name: Record Digest Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Digest Types (vwRecordDigestTypes.ID)`),
+    SourceKey: z.string().describe(`
+        * * Field Name: SourceKey
+        * * Display Name: Source Key
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Stable identifier for this source within the digest type and owning app.`),
+    OwnerApp: z.string().describe(`
+        * * Field Name: OwnerApp
+        * * Display Name: Owner App
+        * * SQL Data Type: nvarchar(150)
+        * * Default Value: MJ Core
+        * * Description: Owning application or OpenApp package that contributed this source.`),
+    Kind: z.union([z.literal('ForeignKey'), z.literal('Graph'), z.literal('Plugin'), z.literal('Semantic'), z.literal('Web')]).describe(`
+        * * Field Name: Kind
+        * * Display Name: Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * ForeignKey
+    *   * Graph
+    *   * Plugin
+    *   * Semantic
+    *   * Web
+        * * Description: Evidence source family (ForeignKey, Graph, Semantic, Web, Plugin).`),
+    ProviderKey: z.string().nullable().describe(`
+        * * Field Name: ProviderKey
+        * * Display Name: Provider Key
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Registered IRecordDigestSourceProvider key implementing this source.`),
+    ProviderVersion: z.string().nullable().describe(`
+        * * Field Name: ProviderVersion
+        * * Display Name: Provider Version
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Version string of the registered source provider.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    PathExpression: z.string().nullable().describe(`
+        * * Field Name: PathExpression
+        * * Display Name: Path Expression
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Allowlisted relationship path expression (for example Entity.JoinField) for ForeignKey or Graph traversal.`),
+    FilterExpression: z.string().nullable().describe(`
+        * * Field Name: FilterExpression
+        * * Display Name: Filter Expression
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Optional safe filter predicate restricting candidate records from this source.`),
+    AllowedFieldsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedFieldsJSON
+        * * Display Name: Allowed Fields JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of explicitly allowlisted field names permitted for projection from this source.`),
+    Guidance: z.string().nullable().describe(`
+        * * Field Name: Guidance
+        * * Display Name: Guidance
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Source-specific guidance provided to the evidence ranker and writer.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Execution and display priority order (lower values run first).`),
+    TrustTier: z.union([z.literal('External'), z.literal('First Person'), z.literal('High'), z.literal('Low'), z.literal('Medium')]).describe(`
+        * * Field Name: TrustTier
+        * * Display Name: Trust Tier
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Medium
+    * * Value List Type: List
+    * * Possible Values 
+    *   * External
+    *   * First Person
+    *   * High
+    *   * Low
+    *   * Medium
+        * * Description: Trust classification of evidence produced by this source.`),
+    IdentityThreshold: z.number().nullable().describe(`
+        * * Field Name: IdentityThreshold
+        * * Display Name: Identity Threshold
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Optional stricter identity match threshold overriding the parent digest type threshold.`),
+    MaxRecords: z.number().nullable().describe(`
+        * * Field Name: MaxRecords
+        * * Display Name: Max Records
+        * * SQL Data Type: int
+        * * Description: Optional per-source maximum records limit (cannot exceed parent type MaxRecords).`),
+    MaxDepth: z.number().nullable().describe(`
+        * * Field Name: MaxDepth
+        * * Display Name: Max Depth
+        * * SQL Data Type: int
+        * * Description: Optional per-source maximum traversal depth (cannot exceed parent type MaxDepth).`),
+    MaxCostUSD: z.number().nullable().describe(`
+        * * Field Name: MaxCostUSD
+        * * Display Name: Max Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Optional per-source cost ceiling in USD (cannot exceed parent type MaxCostUSD).`),
+    ConfigurationJSON: z.string().nullable().describe(`
+        * * Field Name: ConfigurationJSON
+        * * Display Name: Configuration JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Provider-specific JSON configuration payload.`),
+    Enabled: z.boolean().describe(`
+        * * Field Name: Enabled
+        * * Display Name: Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this contributed source is enabled for digest generation.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    RecordDigestType: z.string().nullable().describe(`
+        * * Field Name: RecordDigestType
+        * * Display Name: Record Digest Type
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJRecordDigestTypeSourceEntityType = z.infer<typeof MJRecordDigestTypeSourceSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Digest Types
+ */
+export const MJRecordDigestTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    TypeKey: z.string().describe(`
+        * * Field Name: TypeKey
+        * * Display Name: Type Key
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Stable unique key identifying this digest type within its target entity (for example common.person.professional).`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Display name for this Record Digest type.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional administrative description of this digest type.`),
+    Purpose: z.string().describe(`
+        * * Field Name: Purpose
+        * * Display Name: Purpose
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Intended purpose governing evidence selection, conflict resolution, and audience suitability.`),
+    Instructions: z.string().nullable().describe(`
+        * * Field Name: Instructions
+        * * Display Name: Instructions
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Synthesis instructions provided to the digest writer.`),
+    TargetWords: z.number().describe(`
+        * * Field Name: TargetWords
+        * * Display Name: Target Words
+        * * SQL Data Type: int
+        * * Default Value: 500
+        * * Description: Target length of the synthesized digest document in words.`),
+    AgentID: z.string().nullable().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)`),
+    PromptID: z.string().nullable().describe(`
+        * * Field Name: PromptID
+        * * Display Name: Prompt ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)`),
+    RunAsUserID: z.string().describe(`
+        * * Field Name: RunAsUserID
+        * * Display Name: Run As User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    ReaderRoleID: z.string().describe(`
+        * * Field Name: ReaderRoleID
+        * * Display Name: Reader Role ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)`),
+    BuilderRoleID: z.string().nullable().describe(`
+        * * Field Name: BuilderRoleID
+        * * Display Name: Builder Role ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)`),
+    OwnerApp: z.string().describe(`
+        * * Field Name: OwnerApp
+        * * Display Name: Owner App
+        * * SQL Data Type: nvarchar(150)
+        * * Default Value: MJ Core
+        * * Description: Owning application or OpenApp package that installed this digest type.`),
+    MaxCostUSD: z.number().describe(`
+        * * Field Name: MaxCostUSD
+        * * Display Name: Max Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Default Value: 0.350000
+        * * Description: Maximum authorized USD cost ceiling for building one digest instance.`),
+    MaxDurationSeconds: z.number().describe(`
+        * * Field Name: MaxDurationSeconds
+        * * Display Name: Max Duration Seconds
+        * * SQL Data Type: int
+        * * Default Value: 60
+        * * Description: Maximum wall-clock duration in seconds before evidence collection halts.`),
+    MaxDepth: z.number().describe(`
+        * * Field Name: MaxDepth
+        * * Display Name: Max Depth
+        * * SQL Data Type: int
+        * * Default Value: 2
+        * * Description: Maximum relationship traversal depth permitted during evidence collection.`),
+    MaxRecords: z.number().describe(`
+        * * Field Name: MaxRecords
+        * * Display Name: Max Records
+        * * SQL Data Type: int
+        * * Default Value: 50
+        * * Description: Maximum total related records examined per digest build.`),
+    IdentityMatchThreshold: z.number().describe(`
+        * * Field Name: IdentityMatchThreshold
+        * * Display Name: Identity Match Threshold
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0.8500
+        * * Description: Minimum identity match confidence required (default 0.85) before external or semantic evidence enters the digest.`),
+    AllowPartialResults: z.boolean().describe(`
+        * * Field Name: AllowPartialResults
+        * * Display Name: Allow Partial Results
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether a run that hits a cost, time, depth, or record limit may publish a clearly labeled partial digest.`),
+    PolicyJSON: z.string().nullable().describe(`
+        * * Field Name: PolicyJSON
+        * * Display Name: Policy JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON policy configuration (exclusions, audience projections, field redaction rules).`),
+    Revision: z.number().describe(`
+        * * Field Name: Revision
+        * * Display Name: Revision
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Monotonically increasing revision number of this digest type recipe.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Draft')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Draft
+        * * Description: Lifecycle status of the digest type (Draft, Active, Archived).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+    Prompt: z.string().nullable().describe(`
+        * * Field Name: Prompt
+        * * Display Name: Prompt
+        * * SQL Data Type: nvarchar(255)`),
+    RunAsUser: z.string().nullable().describe(`
+        * * Field Name: RunAsUser
+        * * Display Name: Run As User
+        * * SQL Data Type: nvarchar(100)`),
+    ReaderRole: z.string().nullable().describe(`
+        * * Field Name: ReaderRole
+        * * Display Name: Reader Role
+        * * SQL Data Type: nvarchar(50)`),
+    BuilderRole: z.string().nullable().describe(`
+        * * Field Name: BuilderRole
+        * * Display Name: Builder Role
+        * * SQL Data Type: nvarchar(50)`),
+  });
+});
+
+export type MJRecordDigestTypeEntityType = z.infer<typeof MJRecordDigestTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Digests
+ */
+export const MJRecordDigestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    DocumentID: z.string().describe(`
+        * * Field Name: DocumentID
+        * * Display Name: Document ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Digest Documents (vwRecordDigestDocuments.ID)`),
+    RecordDigestTypeID: z.string().describe(`
+        * * Field Name: RecordDigestTypeID
+        * * Display Name: Record Digest Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Record Digest Types (vwRecordDigestTypes.ID)`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Compact serialized primary key of the target record (paired with EntityID).`),
+    Generation: z.number().describe(`
+        * * Field Name: Generation
+        * * Display Name: Generation
+        * * SQL Data Type: bigint
+        * * Default Value: 1
+        * * Description: Monotonic build generation number within the parent RecordDigestDocument.`),
+    VersionNumber: z.number().describe(`
+        * * Field Name: VersionNumber
+        * * Display Name: Version Number
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Published document version number associated with this digest.`),
+    RequestedByUserID: z.string().describe(`
+        * * Field Name: RequestedByUserID
+        * * Display Name: Requested By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    BuiltAsUserID: z.string().describe(`
+        * * Field Name: BuiltAsUserID
+        * * Display Name: Built As User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    ProcessRunID: z.string().nullable().describe(`
+        * * Field Name: ProcessRunID
+        * * Display Name: Process Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)`),
+    AgentRunID: z.string().nullable().describe(`
+        * * Field Name: AgentRunID
+        * * Display Name: Agent Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
+    ArtifactVersionID: z.string().nullable().describe(`
+        * * Field Name: ArtifactVersionID
+        * * Display Name: Artifact Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)`),
+    SourceHash: z.string().nullable().describe(`
+        * * Field Name: SourceHash
+        * * Display Name: Source Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: Deterministic SHA-256 fingerprint of all collected approved evidence used to skip unchanged synthesis runs.`),
+    RecipeHash: z.string().nullable().describe(`
+        * * Field Name: RecipeHash
+        * * Display Name: Recipe Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 fingerprint of the frozen digest type recipe and enabled sources.`),
+    PolicyHash: z.string().nullable().describe(`
+        * * Field Name: PolicyHash
+        * * Display Name: Policy Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 fingerprint of the effective permission intersection and exclusion policy.`),
+    EpochVectorJSON: z.string().nullable().describe(`
+        * * Field Name: EpochVectorJSON
+        * * Display Name: Epoch Vector JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Frozen JSON map of revocation epoch generations verified at build and checked fail-closed on every read.`),
+    InputManifestJSON: z.string().nullable().describe(`
+        * * Field Name: InputManifestJSON
+        * * Display Name: Input Manifest JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON manifest of approved evidence identifiers and source counts collected for this build.`),
+    PendingDisambiguationsJSON: z.string().nullable().describe(`
+        * * Field Name: PendingDisambiguationsJSON
+        * * Display Name: Pending Disambiguations JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of unconfirmed namesake or low-confidence candidates held out of the dossier pending disambiguation.`),
+    CheckpointJSON: z.string().nullable().describe(`
+        * * Field Name: CheckpointJSON
+        * * Display Name: Checkpoint JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Folded resumable checkpoint payload recording collection progress and stop boundary.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Collecting'), z.literal('Failed'), z.literal('Identity Review'), z.literal('Limited'), z.literal('Queued'), z.literal('Ready'), z.literal('Revoked'), z.literal('Unchanged'), z.literal('Writing')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Queued
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Collecting
+    *   * Failed
+    *   * Identity Review
+    *   * Limited
+    *   * Queued
+    *   * Ready
+    *   * Revoked
+    *   * Unchanged
+    *   * Writing
+        * * Description: Lifecycle status of the digest generation run.`),
+    LimitReason: z.union([z.literal('Cost Cap'), z.literal('Depth Limit'), z.literal('None'), z.literal('Record Limit'), z.literal('Time Limit')]).nullable().describe(`
+        * * Field Name: LimitReason
+        * * Display Name: Limit Reason
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cost Cap
+    *   * Depth Limit
+    *   * None
+    *   * Record Limit
+    *   * Time Limit
+        * * Description: First bound reached if collection halted early (None, Cost Cap, Time Limit, Depth Limit, Record Limit).`),
+    EstimatedCostUSD: z.number().describe(`
+        * * Field Name: EstimatedCostUSD
+        * * Display Name: Estimated Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Default Value: 0
+        * * Description: Estimated USD cost prior to synthesis.`),
+    ActualCostUSD: z.number().describe(`
+        * * Field Name: ActualCostUSD
+        * * Display Name: Actual Cost USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Default Value: 0
+        * * Description: Actual settled USD cost of generating this digest.`),
+    RecordsExamined: z.number().describe(`
+        * * Field Name: RecordsExamined
+        * * Display Name: Records Examined
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total number of source records examined during collection.`),
+    SourceCount: z.number().describe(`
+        * * Field Name: SourceCount
+        * * Display Name: Source Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of enabled sources that contributed evidence.`),
+    StartedAt: z.date().nullable().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the build started.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the build reached a terminal state.`),
+    AsOfAt: z.date().nullable().describe(`
+        * * Field Name: AsOfAt
+        * * Display Name: As Of At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Effective knowledge cutoff date represented by this digest version.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Diagnostic error message if the build failed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    RecordDigestType: z.string().nullable().describe(`
+        * * Field Name: RecordDigestType
+        * * Display Name: Record Digest Type
+        * * SQL Data Type: nvarchar(255)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    RequestedByUser: z.string().nullable().describe(`
+        * * Field Name: RequestedByUser
+        * * Display Name: Requested By User
+        * * SQL Data Type: nvarchar(100)`),
+    BuiltAsUser: z.string().nullable().describe(`
+        * * Field Name: BuiltAsUser
+        * * Display Name: Built As User
+        * * SQL Data Type: nvarchar(100)`),
+    AgentRun: z.string().nullable().describe(`
+        * * Field Name: AgentRun
+        * * Display Name: Agent Run
+        * * SQL Data Type: nvarchar(255)`),
+    ArtifactVersion: z.string().nullable().describe(`
+        * * Field Name: ArtifactVersion
+        * * Display Name: Artifact Version
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJRecordDigestEntityType = z.infer<typeof MJRecordDigestSchema>;
+
+/**
  * zod schema definition for the entity MJ: Record Geo Codes
  */
 export const MJRecordGeoCodeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -47139,7 +48376,7 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
     *   * Disabled
     *   * Draft
         * * Description: Lifecycle status: Draft (not yet wired), Active (triggers live), or Disabled`),
-    WorkType: z.union([z.literal('Action'), z.literal('Agent'), z.literal('Clone'), z.literal('FieldRules'), z.literal('Infer'), z.literal('ML Model'), z.literal('Pipeline Stage')]).describe(`
+    WorkType: z.union([z.literal('Action'), z.literal('Agent'), z.literal('Clone'), z.literal('FieldRules'), z.literal('Infer'), z.literal('ML Model'), z.literal('Pipeline Stage'), z.literal('Record Digest')]).describe(`
         * * Field Name: WorkType
         * * Display Name: Work Type
         * * SQL Data Type: nvarchar(20)
@@ -47152,6 +48389,7 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
     *   * Infer
     *   * ML Model
     *   * Pipeline Stage
+    *   * Record Digest
         * * Description: Whether the work is an Action, an Agent, or an Infer (per-record AI Prompt). Agents are dispatched through the Execute Agent action and must be top-level + ExposeAsAction; Infer runs the AI Prompt named by PromptID for each record and writes its structured output back via OutputMapping.`),
     ActionID: z.string().nullable().describe(`
         * * Field Name: ActionID
@@ -47309,6 +48547,71 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
         * * Description: Optional foreign key to MJ: Redaction Modes configuring automatic PII scrubbing for this Record Process (including Knowledge Hub Feature Pipelines). NULL leaves PII redaction off unless inherited from downstream AI prompt/agent policy.`),
+    ExecutionMode: z.union([z.literal('InMemory'), z.literal('Queue')]).describe(`
+        * * Field Name: ExecutionMode
+        * * Display Name: Execution Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: InMemory
+    * * Value List Type: List
+    * * Possible Values 
+    *   * InMemory
+    *   * Queue
+        * * Description: Execution mode for the Record Process (InMemory or Queue).`),
+    WorkQueueTopicID: z.string().nullable().describe(`
+        * * Field Name: WorkQueueTopicID
+        * * Display Name: Work Queue Topic ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Work Queue Topics (vwWorkQueueTopics.ID)`),
+    WorkQueueSubscriptionID: z.string().nullable().describe(`
+        * * Field Name: WorkQueueSubscriptionID
+        * * Display Name: Work Queue Subscription ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Work Queue Subscriptions (vwWorkQueueSubscriptions.ID)`),
+    RunAsUserID: z.string().nullable().describe(`
+        * * Field Name: RunAsUserID
+        * * Display Name: Run As User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    RunCostCapUSD: z.number().nullable().describe(`
+        * * Field Name: RunCostCapUSD
+        * * Display Name: Run Cost Cap USD
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Hard run-level cost ceiling in USD enforced before admitting work items.`),
+    CostCurrency: z.string().describe(`
+        * * Field Name: CostCurrency
+        * * Display Name: Cost Currency
+        * * SQL Data Type: nvarchar(10)
+        * * Default Value: USD
+        * * Description: ISO currency code for the process cost cap (default USD).`),
+    ScheduleMode: z.union([z.literal('Cron'), z.literal('Evenly Spread Monthly'), z.literal('Evenly Spread Quarterly'), z.literal('Evenly Spread Weekly'), z.literal('LastDay')]).describe(`
+        * * Field Name: ScheduleMode
+        * * Display Name: Schedule Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Cron
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cron
+    *   * Evenly Spread Monthly
+    *   * Evenly Spread Quarterly
+    *   * Evenly Spread Weekly
+    *   * LastDay
+        * * Description: Calendar scheduling mode (Cron, LastDay, Evenly Spread Weekly, Evenly Spread Monthly, Evenly Spread Quarterly).`),
+    SpreadSlotSeed: z.string().nullable().describe(`
+        * * Field Name: SpreadSlotSeed
+        * * Display Name: Spread Slot Seed
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Fixed deterministic seed used to hash records into list-edit-stable spread slots.`),
+    MissedRunPolicy: z.union([z.literal('RunAll'), z.literal('RunOnce'), z.literal('Skip')]).describe(`
+        * * Field Name: MissedRunPolicy
+        * * Display Name: Missed Run Policy
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: RunOnce
+    * * Value List Type: List
+    * * Possible Values 
+    *   * RunAll
+    *   * RunOnce
+    *   * Skip
+        * * Description: Missed-run recovery policy applied after downtime (Skip, RunOnce, RunAll).`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -47340,6 +48643,18 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
     RedactionMode: z.string().nullable().describe(`
         * * Field Name: RedactionMode
         * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
+    WorkQueueTopic: z.string().nullable().describe(`
+        * * Field Name: WorkQueueTopic
+        * * Display Name: Work Queue Topic
+        * * SQL Data Type: nvarchar(200)`),
+    WorkQueueSubscription: z.string().nullable().describe(`
+        * * Field Name: WorkQueueSubscription
+        * * Display Name: Work Queue Subscription
+        * * SQL Data Type: nvarchar(200)`),
+    RunAsUser: z.string().nullable().describe(`
+        * * Field Name: RunAsUser
+        * * Display Name: Run As User
         * * SQL Data Type: nvarchar(100)`),
   });
 });

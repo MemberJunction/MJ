@@ -535,7 +535,8 @@ EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'Monotonic booking 
 
 GO
 
--- Update spDeleteEntityWithCoreDependencies for SchedulingEventType.PublicEndpointID -> PublicEndpoint
+-- Update spDeleteEntityWithCoreDependencies for SchedulingEventType.PublicEndpointID -> PublicEndpoint (rebased on V202612291835)
+-- Update spDeleteEntityWithCoreDependencies for ProcessScheduleState & RecordDigestDocument FKs
 -- =============================================================================
 -- MemberJunction Unified Inbox v3: spDeleteEntityWithCoreDependencies FK Coverage
 -- Adds InboxEntityLink.TargetEntityID (NOT NULL -> delete) to the entity-delete
@@ -979,6 +980,7 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[FeatureValue] WHERE [EntityID] = @EntityID OR [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
     DELETE FROM [${flyway:defaultSchema}].[FeaturePipelineVersion] WHERE [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
     DELETE FROM [${flyway:defaultSchema}].[RecordProcessWatermark] WHERE [EntityID] = @EntityID OR [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
+    DELETE FROM [${flyway:defaultSchema}].[ProcessScheduleState] WHERE [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
     DELETE FROM [${flyway:defaultSchema}].[RecordProcess] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[ProcessRunDetail] WHERE [EntityID] = @EntityID;
 
@@ -1064,6 +1066,7 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[IntegrationURLFormat] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[InteractionLink] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[QueryEntity] WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[RecordDigestDocument] SET [RecordArtifactID] = NULL WHERE [RecordArtifactID] IN (SELECT ID FROM [${flyway:defaultSchema}].[RecordArtifact] WHERE [EntityID] = @EntityID);
     DELETE FROM [${flyway:defaultSchema}].[RecordArtifact] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[RecordGeoCode] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[RecordLink] WHERE [SourceEntityID] = @EntityID OR [TargetEntityID] = @EntityID;
@@ -1104,6 +1107,7 @@ BEGIN CATCH
     THROW;
 END CATCH
 END
+GO
 GO
 
 
