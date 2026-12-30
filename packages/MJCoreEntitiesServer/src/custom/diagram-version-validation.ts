@@ -245,10 +245,20 @@ export function ValidateDirectDiagramVersionSave(params: {
     return { Valid: true };
 }
 
-const isProtectedLeafName = (raw: string | null | undefined): 'Diagram' | 'Workflow' | null => {
-    const lowered = (raw ?? '').trim().toLowerCase();
+const isProtectedLeafName = (raw: unknown): 'Diagram' | 'Workflow' | null => {
+    if (typeof raw !== 'string') return null;
+    const lowered = raw.trim().toLowerCase();
     return lowered === 'diagram' ? 'Diagram' : lowered === 'workflow' ? 'Workflow' : null;
 };
+
+function validateOptionalStringFields(fields: Record<string, unknown>, scope: string): string | null {
+    for (const [name, value] of Object.entries(fields)) {
+        if (value !== undefined && value !== null && typeof value !== 'string') {
+            return `Write rejected: ${scope}.${name} must be a string when present.`;
+        }
+    }
+    return null;
+}
 
 const looksRawProtected = (parsed: Record<string, unknown>): boolean =>
     'StepsByID' in parsed || 'PathsByID' in parsed || 'PromptText' in parsed || 'TypeConfiguration' in parsed ||
@@ -277,6 +287,25 @@ export function ValidateProtectedFrozenSceneSnapshot(params: {
     RequireSignature?: boolean;
 }): DiagramVersionValidationResult {
     const { Snapshot: snap, OuterSpec: outer, HostArtifactID: hostId } = params;
+    const snapObj = asPlainRecord(snap);
+    if (!snapObj) {
+        return { Valid: false, Reason: 'Write rejected: FrozenSnapshot must be a valid object.' };
+    }
+    const outerFieldErr = validateOptionalStringFields(
+        {
+            ArtifactType: outer.ArtifactType,
+            BlockID: outer.BlockID,
+            Kind: outer.Kind,
+            ArtifactID: outer.ArtifactID,
+            VersionID: outer.VersionID,
+            PageID: outer.PageID,
+        },
+        'OuterSpec',
+    );
+    if (outerFieldErr) return { Valid: false, Reason: outerFieldErr };
+    const snapFieldErr = validateOptionalStringFields({ ArtifactTypeSnapshot: snap.ArtifactTypeSnapshot }, 'FrozenSnapshot');
+    if (snapFieldErr) return { Valid: false, Reason: snapFieldErr };
+
     const declaredType = isProtectedLeafName(snap.ArtifactTypeSnapshot);
     const outerType = isProtectedLeafName(outer.ArtifactType);
     let parsedScene: Record<string, unknown> | null = null;
@@ -461,6 +490,82 @@ function validateWhiteboardArtifactItemOnSave(
     });
 }
 
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{')) return null;
+    try {
+        return asPlainRecord(JSON.parse(trimmed) as unknown);
+    } catch {
+        // Non-JSON text that merely starts with '{'
+        return null;
+    }
+}
+
+function validateSlidesFrozenScenes(
+    parsedObj: Record<string, unknown>,
+    checkSpec: (spec: unknown) => DiagramVersionValidationResult,
+): DiagramVersionValidationResult {
+    if (!Array.isArray(parsedObj['Slides'])) return { Valid: true };
+    for (const rawSlide of parsedObj['Slides'] as unknown[]) {
+        const slide = asPlainRecord(rawSlide);
+        if (!slide || !Array.isArray(slide['Regions'])) continue;
+        for (const rawRegion of slide['Regions'] as unknown[]) {
+            const region = asPlainRecord(rawRegion);
+            if (!region) continue;
+            const res = checkSpec(region['BlockSpec']);
+            if (!res.Valid) return res;
+        }
+    }
+    return { Valid: true };
+}
+
+function validateWorksheetsFrozenScenes(
+    parsedObj: Record<string, unknown>,
+    params: { HostArtifactID?: string | null; SigningSecret?: string; RequireSignature?: boolean },
+): DiagramVersionValidationResult {
+    if (!Array.isArray(parsedObj['Worksheets'])) return { Valid: true };
+    for (const rawSheet of parsedObj['Worksheets'] as unknown[]) {
+        const sheet = asPlainRecord(rawSheet);
+        if (!sheet || !Array.isArray(sheet['EmbeddedArtifacts'])) continue;
+        for (const rawEmb of sheet['EmbeddedArtifacts'] as unknown[]) {
+            const emb = asPlainRecord(rawEmb);
+            if (!emb || emb['Mode'] !== 'Frozen' || emb['FrozenSnapshot'] === undefined || emb['FrozenSnapshot'] === null) continue;
+            const res = ValidateProtectedFrozenSceneSnapshot({
+                Snapshot: emb['FrozenSnapshot'] as FrozenBlockSnapshot,
+                OuterSpec: {
+                    BlockID: emb['EmbedID'] as string | undefined,
+                    Kind: 'EmbeddedArtifact',
+                    ArtifactID: emb['ArtifactID'] as string | undefined,
+                    ArtifactType: emb['ArtifactType'] as string | undefined,
+                    VersionID: emb['VersionID'] as string | undefined,
+                    PageID: emb['PageID'] as string | undefined,
+                },
+                HostArtifactID: params.HostArtifactID ?? null,
+                SigningSecret: params.SigningSecret,
+                RequireSignature: params.RequireSignature,
+            });
+            if (!res.Valid) return res;
+        }
+    }
+    return { Valid: true };
+}
+
+function validateHostJsonFrozenScenes(
+    parsedObj: Record<string, unknown>,
+    params: { HostArtifactID?: string | null; SigningSecret?: string; RequireSignature?: boolean },
+    checkSpec: (spec: unknown) => DiagramVersionValidationResult,
+): DiagramVersionValidationResult {
+    const slidesRes = validateSlidesFrozenScenes(parsedObj, checkSpec);
+    if (!slidesRes.Valid) return slidesRes;
+    const sheetsRes = validateWorksheetsFrozenScenes(parsedObj, params);
+    if (!sheetsRes.Valid) return sheetsRes;
+    for (const wbArtifactItem of collectWhiteboardArtifactItems(parsedObj)) {
+        const res = validateWhiteboardArtifactItemOnSave(wbArtifactItem, params);
+        if (!res.Valid) return res;
+    }
+    return { Valid: true };
+}
+
 /** Inspects host Docs, Slides, Sheets, Whiteboards, and `Configuration.liveBlocks` on direct save for invalid frozen protected scenes (§2.7.3). */
 export function ValidateSignedFrozenScenesInVersionContent(params: {
     Content?: string | null;
@@ -470,8 +575,11 @@ export function ValidateSignedFrozenScenesInVersionContent(params: {
     RequireSignature?: boolean;
 }): DiagramVersionValidationResult {
     const content = params.Content ?? '';
-    const checkSpec = (spec: HostBlockWithSelectors | undefined | null): DiagramVersionValidationResult => {
-        if (spec?.Mode !== 'Frozen' || !spec.FrozenSnapshot) return { Valid: true };
+    const checkSpec = (rawSpec: unknown): DiagramVersionValidationResult => {
+        const spec = asPlainRecord(rawSpec) as Partial<HostBlockWithSelectors> | null;
+        if (!spec || spec.Mode !== 'Frozen' || spec.FrozenSnapshot === undefined || spec.FrozenSnapshot === null) {
+            return { Valid: true };
+        }
         return ValidateProtectedFrozenSceneSnapshot({
             Snapshot: spec.FrozenSnapshot,
             OuterSpec: {
@@ -489,63 +597,49 @@ export function ValidateSignedFrozenScenesInVersionContent(params: {
     };
 
     if (content.includes(':::mj-block')) {
-        for (const seg of ParseDocumentBlocks(content)) {
-            if (seg.Type === 'mj-block') {
-                const res = checkSpec(seg.BlockSpec as HostBlockWithSelectors | undefined);
-                if (!res.Valid) return res;
-            }
-        }
-    }
-    if (content.trim().startsWith('{')) {
         try {
-            const parsedRaw = JSON.parse(content) as unknown;
-            const parsedObj = asPlainRecord(parsedRaw);
-            if (parsedObj) {
-                const parsed = parsedObj as {
-                    Slides?: Array<{ Regions?: Array<{ BlockSpec?: HostBlockWithSelectors }> }>;
-                    Worksheets?: Array<{
-                        EmbeddedArtifacts?: Array<{ EmbedID?: string; ArtifactID?: string; VersionID?: string; PageID?: string; Mode?: string; FrozenSnapshot?: FrozenBlockSnapshot | null }>;
-                    }>;
-                };
-                for (const slide of parsed.Slides ?? []) {
-                    for (const region of slide?.Regions ?? []) {
-                        const res = checkSpec(region?.BlockSpec);
-                        if (!res.Valid) return res;
-                    }
-                }
-                for (const sheet of parsed.Worksheets ?? []) {
-                    for (const emb of sheet?.EmbeddedArtifacts ?? []) {
-                        if (emb?.Mode === 'Frozen' && emb.FrozenSnapshot) {
-                            const res = ValidateProtectedFrozenSceneSnapshot({
-                                Snapshot: emb.FrozenSnapshot,
-                                OuterSpec: { BlockID: emb.EmbedID, Kind: 'EmbeddedArtifact', ArtifactID: emb.ArtifactID, VersionID: emb.VersionID, PageID: emb.PageID },
-                                HostArtifactID: params.HostArtifactID ?? null,
-                                SigningSecret: params.SigningSecret,
-                                RequireSignature: params.RequireSignature,
-                            });
-                            if (!res.Valid) return res;
-                        }
-                    }
-                }
-                for (const wbArtifactItem of collectWhiteboardArtifactItems(parsedObj)) {
-                    const res = validateWhiteboardArtifactItemOnSave(wbArtifactItem, params);
+            for (const seg of ParseDocumentBlocks(content)) {
+                if (seg.Type === 'mj-block') {
+                    const res = checkSpec(seg.BlockSpec);
                     if (!res.Valid) return res;
                 }
             }
-        } catch {
-            // Non-host JSON
+        } catch (err) {
+            return {
+                Valid: false,
+                Reason: `Write rejected: unexpected error validating frozen scenes in document blocks (${err instanceof Error ? err.message : String(err)}).`,
+            };
         }
     }
-    const config = params.Configuration ?? '';
-    if (config.trim().startsWith('{')) {
+
+    // Keep JSON.parse isolated in tryParseJsonObject so malformed host structures fail closed during validation (M8).
+    const parsedContent = tryParseJsonObject(content);
+    if (parsedContent) {
         try {
-            const parsedCfg = JSON.parse(config) as { liveBlocks?: HostBlockWithSelectors[] };
-            for (const spec of parsedCfg.liveBlocks ?? []) {
-                const res = checkSpec(spec);
-                if (!res.Valid) return res;
+            const hostRes = validateHostJsonFrozenScenes(parsedContent, params, checkSpec);
+            if (!hostRes.Valid) return hostRes;
+        } catch (err) {
+            return {
+                Valid: false,
+                Reason: `Write rejected: unexpected error validating frozen scenes in host content (${err instanceof Error ? err.message : String(err)}).`,
+            };
+        }
+    }
+
+    const parsedConfig = tryParseJsonObject(params.Configuration ?? '');
+    if (parsedConfig) {
+        try {
+            if (Array.isArray(parsedConfig['liveBlocks'])) {
+                for (const rawSpec of parsedConfig['liveBlocks'] as unknown[]) {
+                    const res = checkSpec(rawSpec);
+                    if (!res.Valid) return res;
+                }
             }
-        } catch {
-            // Ignore non-JSON configuration
+        } catch (err) {
+            return {
+                Valid: false,
+                Reason: `Write rejected: unexpected error validating frozen scenes in Configuration.liveBlocks (${err instanceof Error ? err.message : String(err)}).`,
+            };
         }
     }
     return { Valid: true };

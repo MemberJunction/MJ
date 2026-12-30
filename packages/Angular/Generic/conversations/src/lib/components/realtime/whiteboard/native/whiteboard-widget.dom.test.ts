@@ -878,4 +878,106 @@ describe('PR3-S04: WhiteboardArtifactSessionService & WhiteboardDiagramWidgetCom
     fix.destroy();
     service.Dispose();
   });
+
+  it('H4: allows empty HostArtifactID only for PreVerified=true after ValidateProjectedFrozenDiagramScene passes, while keeping non-empty HostArtifactID mandatory for local HMAC and VerifyFrozenSnapshotOnServer', async () => {
+    const provider = { ProviderName: 'BrowserGqlProvider' } as unknown as IMetadataProvider;
+    const user = makeUser('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    const frozenItem = buildSignedDiagramItem({
+      ItemID: 'slot-h4-guest',
+      HostArtifactID: HOST_BOARD_ID,
+      Mode: 'Frozen',
+    });
+
+    // 1. PreVerified=true + empty HostArtifactID succeeds ONLY when pinned ArtifactID/VersionID/PageID match scene
+    const verifiedMap = { 'slot-h4-guest': { Verified: true } };
+    const okPreVerified = VerifyWhiteboardSlotFrozenSnapshot({
+      HostArtifactID: '',
+      Item: frozenItem,
+      PreVerifiedFrozenSnapshots: verifiedMap,
+    });
+    expect(okPreVerified.Verified).toBe(true);
+    expect(okPreVerified.SvgMarkup).toContain('Claire Dubois Intake');
+
+    // Tampered pinned PageID fails ValidateProjectedFrozenDiagramScene even with PreVerified=true
+    const badPage = VerifyWhiteboardSlotFrozenSnapshot({
+      HostArtifactID: '',
+      Item: {
+        ...frozenItem,
+        PageID: 'page-2',
+        BlockRef: { ...frozenItem.BlockRef!, PageID: 'page-2' },
+      },
+      PreVerifiedFrozenSnapshots: verifiedMap,
+    });
+    expect(badPage.Verified).toBe(false);
+
+    // Tampered pinned VersionID fails ValidateProjectedFrozenDiagramScene even with PreVerified=true
+    const badVersion = VerifyWhiteboardSlotFrozenSnapshot({
+      HostArtifactID: '',
+      Item: {
+        ...frozenItem,
+        VersionID: 'f9000000-0000-4000-8000-000000000099',
+        BlockRef: { ...frozenItem.BlockRef!, VersionID: 'f9000000-0000-4000-8000-000000000099' },
+      },
+      PreVerifiedFrozenSnapshots: verifiedMap,
+    });
+    expect(badVersion.Verified).toBe(false);
+
+    // 2. Local HMAC path STILL requires non-empty HostArtifactID even with valid SigningSecret
+    const localHmacNoHost = VerifyWhiteboardSlotFrozenSnapshot({
+      HostArtifactID: '',
+      Item: frozenItem,
+      SigningSecret: TEST_SIGNING_SECRET,
+    });
+    expect(localHmacNoHost.Verified).toBe(false);
+
+    // 3. VerifyFrozenSnapshotOnServer path STILL requires non-empty HostArtifactID (display + export)
+    const verifyServerSpy = vi.fn(async () => true);
+    const collab = { VerifyFrozenSnapshotOnServer: verifyServerSpy } as unknown as DocumentCollaborationService;
+    const service = new WhiteboardArtifactSessionService(collab);
+    const handle = service.AcquireSubscription({
+      HostArtifactID: '',
+      Item: frozenItem,
+      Provider: provider,
+      CurrentUser: user,
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(handle.Snapshot.Status).toBe('denied');
+    expect(handle.Snapshot.SvgMarkup).toBeNull();
+    expect(verifyServerSpy).not.toHaveBeenCalled();
+
+    const syncExportNoHost = service.BuildAuthorizedExportVisuals([frozenItem], {
+      HostArtifactID: '',
+      Provider: provider,
+      CurrentUser: user,
+      SigningSecret: TEST_SIGNING_SECRET,
+    });
+    expect(syncExportNoHost[frozenItem.ID].Masked).toBe(true);
+
+    const asyncExportNoHost = await service.BuildAuthorizedExportVisualsAsync([frozenItem], {
+      HostArtifactID: '',
+      Provider: provider,
+      CurrentUser: user,
+      CollaborationService: collab,
+    });
+    expect(asyncExportNoHost[frozenItem.ID].Masked).toBe(true);
+    expect(verifyServerSpy).not.toHaveBeenCalled();
+
+    // Sync and async export succeed with PreVerified=true and empty HostArtifactID
+    const syncExportPreVerified = service.BuildAuthorizedExportVisuals([frozenItem], {
+      HostArtifactID: '',
+      PreVerifiedFrozenSnapshots: verifiedMap,
+    });
+    expect(syncExportPreVerified[frozenItem.ID].Masked).toBe(false);
+    expect(syncExportPreVerified[frozenItem.ID].SvgMarkup).toContain('Claire Dubois Intake');
+
+    const asyncExportPreVerified = await service.BuildAuthorizedExportVisualsAsync([frozenItem], {
+      HostArtifactID: '',
+      PreVerifiedFrozenSnapshots: verifiedMap,
+    });
+    expect(asyncExportPreVerified[frozenItem.ID].Masked).toBe(false);
+    expect(asyncExportPreVerified[frozenItem.ID].SvgMarkup).toContain('Claire Dubois Intake');
+
+    handle.Release();
+    service.Dispose();
+  });
 });

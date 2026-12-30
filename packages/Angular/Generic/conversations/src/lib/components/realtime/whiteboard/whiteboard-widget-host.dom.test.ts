@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import type { MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import { MapGuestSnapshotDecisions, type GuestFrozenProvenanceItem, type MJArtifactVersionEntity } from '@memberjunction/core-entities';
 import {
   BuildBlockIdentityBinding,
   ComputeFrozenSnapshotHash,
@@ -458,6 +458,238 @@ describe('PR3-S03: WhiteboardArtifactViewerComponent native widget host integrat
       URL.revokeObjectURL = origRevokeObjectURL;
       fix.destroy();
       sessionService.Dispose();
+    }
+  });
+
+  it('H4: external guest share (GuestSnapshotMode=true, artifactVersion.ArtifactID="") renders and exports pre-verified Frozen cards via MapGuestSnapshotDecisions while denying missing and Verified=false entries', async () => {
+    const projected = ProjectDiagramForFreeze(makeDiagramDoc('ICF Guest Frozen Node'), {
+      SourceType: 'Diagram',
+      SourceArtifactID: DIAGRAM_ID,
+      SourceVersionID: VERSION_ID,
+      PageID: 'page-1',
+      Title: 'ICF Guest Frozen Architecture',
+    });
+    const baseSpec: DocumentBlockSpec = {
+      BlockID: 'artifact-1',
+      Kind: 'Artifact',
+      ArtifactID: DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      VersionID: VERSION_ID,
+      PageID: 'page-1',
+      Mode: 'Frozen',
+    };
+    const snap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-29T12:00:00.000Z',
+      FrozenByUserID: 'user-owner',
+      FrozenByUserName: 'ICF Owner',
+      Columns: [],
+      Rows: [],
+      TotalRowCount: 0,
+      ArtifactContentSnapshot: JSON.stringify(projected),
+      ArtifactTypeSnapshot: 'Diagram',
+      Binding: BuildBlockIdentityBinding(baseSpec, HOST_BOARD_ID),
+      SecurityWarningAcknowledged: true,
+    };
+    snap.SnapshotContentHash = ComputeFrozenSnapshotHash(snap, TEST_FROZEN_SIGNING_SECRET);
+
+    const boardState = new WhiteboardState();
+    boardState.AddItem({
+      Kind: 'artifact',
+      ArtifactID: DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Frozen',
+      VersionID: VERSION_ID,
+      PageID: 'page-1',
+      Title: 'ICF Guest Frozen Architecture',
+      BlockRef: {
+        BlockID: 'artifact-1',
+        ArtifactID: DIAGRAM_ID,
+        ArtifactType: 'Diagram',
+        Mode: 'Frozen',
+        VersionID: VERSION_ID,
+        PageID: 'page-1',
+        FrozenSnapshot: {
+          ArtifactContentSnapshot: snap.ArtifactContentSnapshot,
+          ArtifactTypeSnapshot: snap.ArtifactTypeSnapshot,
+          SnapshotContentHash: snap.SnapshotContentHash,
+          Binding: snap.Binding,
+          FrozenAt: snap.FrozenAt,
+          FrozenByUserID: snap.FrozenByUserID,
+          FrozenByUserName: snap.FrozenByUserName,
+          SecurityWarningAcknowledged: snap.SecurityWarningAcknowledged,
+        },
+      },
+      X: 40,
+      Y: 40,
+      W: 480,
+      H: 320,
+    }, 'user');
+
+    // Mirrors PublicArtifactGuestComponent.buildReadOnlyArtifactVersion which hardcodes ArtifactID = ''.
+    const guestVersion = {
+      ID: 'guest-snapshot-version',
+      ArtifactID: '',
+      Name: 'ICF Shared Guest Board',
+      Content: boardState.ToJSON(),
+    } as unknown as MJArtifactVersionEntity;
+
+    const verifyServerSpy = vi
+      .spyOn(DocumentCollaborationService.prototype, 'VerifyFrozenSnapshotOnServer')
+      .mockResolvedValue(true);
+
+    const capturedBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      capturedBlobs.push(blob);
+      return 'blob:mock-guest-export';
+    });
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const readBlobAsText = (blob: Blob): Promise<string> =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
+        reader.readAsText(blob);
+      });
+
+    try {
+      // 1. Positive case: server pre-verified provenance mapped by MapGuestSnapshotDecisions renders AND exports
+      const verifiedProvenance: GuestFrozenProvenanceItem[] = [
+        {
+          TargetType: 'DocumentBlock',
+          TargetID: 'artifact-1',
+          BlockID: 'artifact-1',
+          ArtifactID: DIAGRAM_ID,
+          SnapshotVerified: true,
+          FrozenByUserName: 'ICF Owner',
+          FrozenAt: '2026-12-29T12:00:00.000Z',
+        },
+      ];
+      const verifiedMap = MapGuestSnapshotDecisions(verifiedProvenance);
+      expect(verifiedMap).not.toBeNull();
+
+      const fixVerified = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+        inputs: {
+          artifactVersion: guestVersion,
+          readonly: true,
+          GuestSnapshotMode: true,
+          PreVerifiedFrozenSnapshots: verifiedMap,
+        },
+      });
+      fixVerified.detectChanges();
+      await new Promise<void>((r) => setTimeout(r, 0));
+      fixVerified.detectChanges();
+
+      expect(fixVerified.componentInstance.HostWhiteboardArtifactID).toBe('');
+      expect(fixVerified.componentInstance.NativeWidgetProvider).toBeNull();
+      const verifiedWidget = fixVerified.nativeElement.querySelector('mj-whiteboard-diagram-widget') as HTMLElement | null;
+      expect(verifiedWidget).not.toBeNull();
+      expect(verifiedWidget!.querySelector('.wb-native-widget')?.getAttribute('data-status')).toBe('frozen');
+      expect(verifiedWidget!.querySelector('.wb-native-widget__svg svg')).not.toBeNull();
+      expect(verifiedWidget!.innerHTML).toContain('ICF Guest Frozen Node');
+
+      capturedBlobs.length = 0;
+      await fixVerified.componentInstance.OnDownloadSvg();
+      await fixVerified.componentInstance.OnDownloadHtml();
+      expect(capturedBlobs).toHaveLength(2);
+      for (const blob of capturedBlobs) {
+        const exported = await readBlobAsText(blob);
+        expect(exported).toContain('ICF Guest Frozen Node');
+        expect(exported).not.toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+      }
+      fixVerified.destroy();
+
+      // 2. Negative case: missing pre-verified entry in guest mode -> strictly denied in display AND export
+      const missingEntryMap = MapGuestSnapshotDecisions([
+        {
+          TargetType: 'DocumentBlock',
+          TargetID: 'unrelated-slot-99',
+          BlockID: 'unrelated-slot-99',
+          ArtifactID: DIAGRAM_ID,
+          SnapshotVerified: true,
+          FrozenByUserName: 'ICF Owner',
+          FrozenAt: '2026-12-29T12:00:00.000Z',
+        },
+      ]);
+      const fixMissing = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+        inputs: {
+          artifactVersion: guestVersion,
+          readonly: true,
+          GuestSnapshotMode: true,
+          PreVerifiedFrozenSnapshots: missingEntryMap,
+        },
+      });
+      fixMissing.detectChanges();
+      await new Promise<void>((r) => setTimeout(r, 0));
+      fixMissing.detectChanges();
+
+      const missingWidget = fixMissing.nativeElement.querySelector('mj-whiteboard-diagram-widget') as HTMLElement | null;
+      expect(missingWidget).not.toBeNull();
+      expect(missingWidget!.querySelector('.wb-native-widget')?.getAttribute('data-status')).toBe('denied');
+      expect(missingWidget!.querySelector('.wb-native-widget__svg')).toBeNull();
+      expect(missingWidget!.innerHTML).not.toContain('ICF Guest Frozen Node');
+
+      capturedBlobs.length = 0;
+      await fixMissing.componentInstance.OnDownloadSvg();
+      await fixMissing.componentInstance.OnDownloadHtml();
+      expect(capturedBlobs).toHaveLength(2);
+      for (const blob of capturedBlobs) {
+        const exported = await readBlobAsText(blob);
+        expect(exported).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+        expect(exported).not.toContain('ICF Guest Frozen Node');
+      }
+      fixMissing.destroy();
+
+      // 3. Negative case: Verified=false entry in guest mode -> strictly denied in display AND export
+      const deniedMap = MapGuestSnapshotDecisions([
+        {
+          TargetType: 'DocumentBlock',
+          TargetID: 'artifact-1',
+          BlockID: 'artifact-1',
+          ArtifactID: DIAGRAM_ID,
+          SnapshotVerified: false,
+          FrozenByUserName: 'ICF Owner',
+          FrozenAt: '2026-12-29T12:00:00.000Z',
+        },
+      ]);
+      const fixDenied = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+        inputs: {
+          artifactVersion: guestVersion,
+          readonly: true,
+          GuestSnapshotMode: true,
+          PreVerifiedFrozenSnapshots: deniedMap,
+        },
+      });
+      fixDenied.detectChanges();
+      await new Promise<void>((r) => setTimeout(r, 0));
+      fixDenied.detectChanges();
+
+      const deniedWidget = fixDenied.nativeElement.querySelector('mj-whiteboard-diagram-widget') as HTMLElement | null;
+      expect(deniedWidget).not.toBeNull();
+      expect(deniedWidget!.querySelector('.wb-native-widget')?.getAttribute('data-status')).toBe('denied');
+      expect(deniedWidget!.querySelector('.wb-native-widget__svg')).toBeNull();
+      expect(deniedWidget!.innerHTML).not.toContain('ICF Guest Frozen Node');
+
+      capturedBlobs.length = 0;
+      await fixDenied.componentInstance.OnDownloadSvg();
+      await fixDenied.componentInstance.OnDownloadHtml();
+      expect(capturedBlobs).toHaveLength(2);
+      for (const blob of capturedBlobs) {
+        const exported = await readBlobAsText(blob);
+        expect(exported).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+        expect(exported).not.toContain('ICF Guest Frozen Node');
+      }
+      fixDenied.destroy();
+
+      // Server verification must NEVER be invoked in guest mode
+      expect(verifyServerSpy).not.toHaveBeenCalled();
+    }
+    finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
 });

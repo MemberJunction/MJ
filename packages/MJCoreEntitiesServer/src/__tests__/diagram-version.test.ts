@@ -199,6 +199,188 @@ describe('PR1-S28: Direct Diagram version save validation, locks, signed scenes,
         expect(ValidateSignedFrozenScenesInVersionContent({ Content: wbLegacyUnsigned, HostArtifactID: hostId, SigningSecret: SIGNING_SECRET, RequireSignature: true }).Valid).toBe(false);
     });
 
+    it('M8: rejects malformed host JSON collections (e.g. non-array Slides) and numeric FrozenSnapshot.ArtifactTypeSnapshot fail-closed instead of bypassing validation', () => {
+        const hostId = '11111111-1111-4111-8111-111111111111';
+        const sourceId = '22222222-2222-4222-8222-222222222222';
+        const versionId = '33333333-3333-4333-8333-333333333333';
+        const safeScene = {
+            SceneSchema: 1, SourceType: 'Diagram', SourceArtifactID: sourceId, SourceVersionID: versionId,
+            PageID: 'page-1', Title: 'ICF Certification Review', Cards: [{ ID: 'card-1', Label: FROZEN_CARD_MASK_LABEL }],
+        };
+        const baseSpec: DocumentBlockSpec & { VersionID?: string; PageID?: string } = {
+            BlockID: 'blk-m8-1', Kind: 'Artifact', Mode: 'Frozen', ArtifactID: sourceId, VersionID: versionId, PageID: 'page-1',
+        };
+        const unsignedSnap: FrozenBlockSnapshot = {
+            FrozenAt: '2026-12-28T00:00:00.000Z',
+            FrozenByUserID: '44444444-4444-4444-8444-444444444444',
+            FrozenByUserName: 'Claire Dubois',
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+            ArtifactContentSnapshot: JSON.stringify(safeScene),
+            ArtifactTypeSnapshot: 'Diagram',
+            SecurityWarningAcknowledged: true,
+            Binding: BuildBlockIdentityBinding(baseSpec, hostId),
+        };
+        const rawDiagramSnap: FrozenBlockSnapshot = {
+            ...unsignedSnap,
+            ArtifactContentSnapshot: ExportDiagramToJson(makeIcfDiagram(), false),
+        };
+        const makeWbItem = (snap: unknown) => ({
+            ID: 'blk-m8-1',
+            Kind: 'artifact',
+            Author: 'user',
+            Z: 1,
+            ArtifactID: sourceId,
+            ArtifactType: 'Diagram',
+            Mode: 'Frozen',
+            VersionID: versionId,
+            PageID: 'page-1',
+            BlockRef: {
+                BlockID: 'blk-m8-1',
+                ArtifactID: sourceId,
+                ArtifactType: 'Diagram',
+                Mode: 'Frozen',
+                VersionID: versionId,
+                PageID: 'page-1',
+                FrozenSnapshot: snap,
+            },
+            X: 40,
+            Y: 40,
+            W: 480,
+            H: 320,
+        });
+
+        // 1. Non-array Slides alongside Whiteboard pages carrying an unsigned Frozen card MUST fail closed (never caught as "Non-host JSON")
+        const malformedSlidesUnsignedWb = JSON.stringify({
+            Slides: 5,
+            pages: [{ id: 'page-1', name: 'Page 1', items: [makeWbItem(unsignedSnap)] }],
+        });
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: malformedSlidesUnsignedWb,
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(false);
+
+        // 2. Non-array Slides + non-array Worksheets alongside Whiteboard pages carrying a raw unprojected Diagram card MUST fail closed
+        const malformedSlidesRawWb = JSON.stringify({
+            Slides: 5,
+            Worksheets: 5,
+            pages: [{ id: 'page-1', name: 'Page 1', items: [makeWbItem(rawDiagramSnap)] }],
+        });
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: malformedSlidesRawWb,
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(false);
+
+        // 3. Non-array nested Regions inside Slides alongside Whiteboard pages carrying an unsigned Frozen card MUST fail closed
+        const malformedRegionsWb = JSON.stringify({
+            Slides: [{ Regions: 5 }],
+            pages: [{ id: 'page-1', name: 'Page 1', items: [makeWbItem(unsignedSnap)] }],
+        });
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: malformedRegionsWb,
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(false);
+
+        // 4. Numeric FrozenSnapshot.ArtifactTypeSnapshot MUST NOT throw-and-bypass in Whiteboard, Slides, Worksheets, Configuration.liveBlocks, or direct calls
+        const numericTypeSnap = {
+            ...unsignedSnap,
+            ArtifactTypeSnapshot: 123 as unknown as string,
+        };
+        const wbNumericType = JSON.stringify({
+            version: 2,
+            activePageId: 'page-1',
+            pages: [{ id: 'page-1', name: 'Page 1', items: [makeWbItem(numericTypeSnap)] }],
+        });
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: wbNumericType,
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(false);
+
+        const slideNumericType = JSON.stringify({
+            Slides: [{ Regions: [{ BlockSpec: { ...baseSpec, FrozenSnapshot: numericTypeSnap } }] }],
+        });
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: slideNumericType,
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(false);
+
+        const sheetNumericType = JSON.stringify({
+            Worksheets: [{
+                EmbeddedArtifacts: [{
+                    EmbedID: 'emb-1',
+                    ArtifactID: sourceId,
+                    VersionID: versionId,
+                    PageID: 'page-1',
+                    Mode: 'Frozen',
+                    FrozenSnapshot: numericTypeSnap,
+                }],
+            }],
+        });
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: sheetNumericType,
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(false);
+
+        const configNumericType = JSON.stringify({
+            liveBlocks: [{ ...baseSpec, FrozenSnapshot: numericTypeSnap }],
+        });
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: 'Plain document content',
+                Configuration: configNumericType,
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(false);
+
+        // Direct call to ValidateProtectedFrozenSceneSnapshot rejects numeric ArtifactTypeSnapshot cleanly (without throwing) even when RequireSignature=false
+        expect(
+            ValidateProtectedFrozenSceneSnapshot({
+                Snapshot: numericTypeSnap,
+                OuterSpec: { BlockID: 'blk-m8-1', Kind: 'Artifact', ArtifactID: sourceId, VersionID: versionId, PageID: 'page-1' },
+                HostArtifactID: hostId,
+                RequireSignature: false,
+            }).Valid,
+        ).toBe(false);
+
+        // Non-JSON text starting with '{' still passes as non-host content
+        expect(
+            ValidateSignedFrozenScenesInVersionContent({
+                Content: '{not valid json text',
+                Configuration: '{not valid config json',
+                HostArtifactID: hostId,
+                SigningSecret: SIGNING_SECRET,
+                RequireSignature: true,
+            }).Valid,
+        ).toBe(true);
+    });
+
     it('applies inherited Diagram extract rules on real MJArtifactVersionEntityServer save path over a scoped in-memory JSON -> Diagram -> Workflow chain', async () => {
         const diagramRules = loadDiagramExtractRulesJson();
         const jsonRules = JSON.stringify([{ name: 'name', type: 'string', standardProperty: 'name', extractor: 'return "JSON_PARENT_FALLBACK";' }]);

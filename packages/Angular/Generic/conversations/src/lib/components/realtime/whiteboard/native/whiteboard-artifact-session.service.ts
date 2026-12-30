@@ -301,65 +301,147 @@ interface BuiltWhiteboardFrozenBlock {
   Valid: boolean;
   HostArtifactID: string;
   SlotBlockID: string;
+  ExpectedArtifactID: string;
   ExpectedVersionID: string;
   ExpectedPageID: string;
+  PreVerified: boolean;
   BlockSpec?: DocumentBlockSpec;
   ErrorMessage?: string;
+}
+
+function invalidBuiltWhiteboardFrozenBlock(
+  hostId: string,
+  errorMessage: string,
+  partial?: Partial<Pick<BuiltWhiteboardFrozenBlock, 'SlotBlockID' | 'ExpectedArtifactID' | 'ExpectedVersionID' | 'ExpectedPageID'>>,
+): BuiltWhiteboardFrozenBlock {
+  return {
+    Valid: false,
+    HostArtifactID: hostId,
+    SlotBlockID: partial?.SlotBlockID ?? '',
+    ExpectedArtifactID: partial?.ExpectedArtifactID ?? '',
+    ExpectedVersionID: partial?.ExpectedVersionID ?? '',
+    ExpectedPageID: partial?.ExpectedPageID ?? '',
+    PreVerified: false,
+    ErrorMessage: errorMessage,
+  };
+}
+
+function resolvePreVerifiedWhiteboardSlot(
+  preVerifiedMap: PreVerifiedFrozenSnapshotMap | null | undefined,
+  hostId: string,
+  slotBlockId: string,
+  itemId: string,
+): { Verified: boolean; FrozenByUserName?: string; FrozenAt?: string } | null {
+  if (!preVerifiedMap) {
+    return null;
+  }
+  const candidateKeys: Array<string | null | undefined> = [
+    slotBlockId,
+    hostId ? `${hostId}:${slotBlockId}` : null,
+    itemId,
+  ];
+  let verifiedEntry: { Verified: boolean; FrozenByUserName?: string; FrozenAt?: string } | null = null;
+  for (const rawKey of candidateKeys) {
+    const entry = ResolvePreVerifiedFrozenSnapshotState(preVerifiedMap, [rawKey]);
+    if (entry?.Verified === false) {
+      return entry;
+    }
+    if (entry?.Verified === true && !verifiedEntry) {
+      verifiedEntry = entry;
+    }
+  }
+  return verifiedEntry;
 }
 
 function buildWhiteboardFrozenBlockSpec(params: {
   HostArtifactID: string;
   Item: WhiteboardArtifactItem;
   HostAccessAllowed?: boolean;
+  PreVerifiedFrozenSnapshots?: PreVerifiedFrozenSnapshotMap | null;
 }): BuiltWhiteboardFrozenBlock {
   if (params.HostAccessAllowed === false) {
-    return {
-      Valid: false,
-      HostArtifactID: '',
-      SlotBlockID: '',
-      ExpectedVersionID: '',
-      ExpectedPageID: '',
-      ErrorMessage: 'Host Whiteboard access denied.',
-    };
+    return invalidBuiltWhiteboardFrozenBlock('', 'Host Whiteboard access denied.');
   }
   const hostId = (params.HostArtifactID ?? '').trim();
-  if (!hostId) {
-    return {
-      Valid: false,
-      HostArtifactID: '',
-      SlotBlockID: '',
-      ExpectedVersionID: '',
-      ExpectedPageID: '',
-      ErrorMessage: 'Host Whiteboard artifact ID is required for frozen verification.',
-    };
-  }
   const blockRef = params.Item.BlockRef;
   const rawSnap = blockRef?.FrozenSnapshot;
   if (!blockRef || !rawSnap) {
-    return {
-      Valid: false,
-      HostArtifactID: hostId,
-      SlotBlockID: '',
-      ExpectedVersionID: '',
-      ExpectedPageID: '',
-      ErrorMessage: 'No signed frozen snapshot is attached to this Whiteboard card.',
-    };
+    return invalidBuiltWhiteboardFrozenBlock(hostId, 'No signed frozen snapshot is attached to this Whiteboard card.');
   }
+
+  const itemArtifactId = (params.Item.ArtifactID ?? '').trim();
+  const refArtifactId = (blockRef.ArtifactID ?? '').trim();
+  if (itemArtifactId && refArtifactId && !UUIDsEqual(itemArtifactId, refArtifactId)) {
+    return invalidBuiltWhiteboardFrozenBlock(hostId, 'Frozen Whiteboard card ArtifactID does not match BlockRef.ArtifactID.');
+  }
+  if (blockRef.ArtifactType && blockRef.ArtifactType !== params.Item.ArtifactType) {
+    return invalidBuiltWhiteboardFrozenBlock(hostId, 'Frozen Whiteboard card ArtifactType does not match BlockRef.ArtifactType.');
+  }
+  const itemVersionId = (params.Item.VersionID ?? '').trim();
+  const refVersionId = (blockRef.VersionID ?? '').trim();
+  if (itemVersionId && refVersionId && !UUIDsEqual(itemVersionId, refVersionId)) {
+    return invalidBuiltWhiteboardFrozenBlock(hostId, 'Frozen Whiteboard card VersionID does not match BlockRef.VersionID.');
+  }
+  if (params.Item.ArtifactType !== 'Workflow') {
+    const itemPageId = (params.Item.PageID ?? '').trim();
+    const refPageId = (blockRef.PageID ?? '').trim();
+    if (itemPageId && refPageId && itemPageId.toLowerCase() !== refPageId.toLowerCase()) {
+      return invalidBuiltWhiteboardFrozenBlock(hostId, 'Frozen Whiteboard card PageID does not match BlockRef.PageID.');
+    }
+  }
+
   const slotBlockId = (blockRef.BlockID || params.Item.ID || '').trim();
-  const expectedVersionId = (blockRef.VersionID ?? params.Item.VersionID ?? '').trim();
+  const expectedArtifactId = itemArtifactId || refArtifactId;
+  const expectedVersionId = refVersionId || itemVersionId;
   const expectedPageId = params.Item.ArtifactType === 'Workflow'
     ? WORKFLOW_CANONICAL_PAGE_ID
     : (blockRef.PageID ?? params.Item.PageID ?? '').trim();
 
-  if (!slotBlockId || !expectedVersionId || !expectedPageId) {
-    return {
-      Valid: false,
-      HostArtifactID: hostId,
-      SlotBlockID: slotBlockId,
-      ExpectedVersionID: expectedVersionId,
-      ExpectedPageID: expectedPageId,
-      ErrorMessage: 'Frozen Whiteboard card requires pinned BlockID, VersionID, and PageID.',
-    };
+  if (!slotBlockId || !expectedArtifactId || !expectedVersionId || !expectedPageId) {
+    return invalidBuiltWhiteboardFrozenBlock(
+      hostId,
+      'Frozen Whiteboard card requires pinned BlockID, ArtifactID, VersionID, and PageID.',
+      {
+        SlotBlockID: slotBlockId,
+        ExpectedArtifactID: expectedArtifactId,
+        ExpectedVersionID: expectedVersionId,
+        ExpectedPageID: expectedPageId,
+      },
+    );
+  }
+
+  // Consult server-supplied PreVerifiedFrozenSnapshots BEFORE requiring a non-empty HostArtifactID:
+  // external guest shares (PublicArtifactGuestComponent) intentionally carry ArtifactID = '' (H4).
+  const preVerified = resolvePreVerifiedWhiteboardSlot(
+    params.PreVerifiedFrozenSnapshots,
+    hostId,
+    slotBlockId,
+    params.Item.ID,
+  );
+  if (preVerified?.Verified === false) {
+    return invalidBuiltWhiteboardFrozenBlock(
+      hostId,
+      'Server pre-verification rejected frozen Whiteboard snapshot.',
+      {
+        SlotBlockID: slotBlockId,
+        ExpectedArtifactID: expectedArtifactId,
+        ExpectedVersionID: expectedVersionId,
+        ExpectedPageID: expectedPageId,
+      },
+    );
+  }
+  const isPreVerified = preVerified?.Verified === true;
+  if (!isPreVerified && !hostId) {
+    return invalidBuiltWhiteboardFrozenBlock(
+      '',
+      'Host Whiteboard artifact ID is required for frozen verification.',
+      {
+        SlotBlockID: slotBlockId,
+        ExpectedArtifactID: expectedArtifactId,
+        ExpectedVersionID: expectedVersionId,
+        ExpectedPageID: expectedPageId,
+      },
+    );
   }
 
   const frozenSnapshot: FrozenBlockSnapshot = {
@@ -377,7 +459,7 @@ function buildWhiteboardFrozenBlockSpec(params: {
           ArtifactID: rawSnap.Binding.ArtifactID,
           BlockID: rawSnap.Binding.BlockID ?? slotBlockId,
           Kind: rawSnap.Binding.Kind ?? 'Artifact',
-          SourceTargetID: rawSnap.Binding.SourceTargetID ?? params.Item.ArtifactID,
+          SourceTargetID: rawSnap.Binding.SourceTargetID ?? expectedArtifactId,
         }
       : undefined,
     SecurityWarningAcknowledged: rawSnap.SecurityWarningAcknowledged === true,
@@ -392,7 +474,7 @@ function buildWhiteboardFrozenBlockSpec(params: {
   const blockSpec: DocumentBlockSpec = {
     BlockID: slotBlockId,
     Kind: 'Artifact',
-    ArtifactID: params.Item.ArtifactID,
+    ArtifactID: expectedArtifactId,
     ArtifactType: params.Item.ArtifactType,
     VersionID: expectedVersionId,
     PageID: expectedPageId,
@@ -404,8 +486,10 @@ function buildWhiteboardFrozenBlockSpec(params: {
     Valid: true,
     HostArtifactID: hostId,
     SlotBlockID: slotBlockId,
+    ExpectedArtifactID: expectedArtifactId,
     ExpectedVersionID: expectedVersionId,
     ExpectedPageID: expectedPageId,
+    PreVerified: isPreVerified,
     BlockSpec: blockSpec,
   };
 }
@@ -421,25 +505,37 @@ export function VerifyWhiteboardSlotFrozenSnapshot(params: {
   SigningSecret?: string;
   PreVerifiedFrozenSnapshots?: PreVerifiedFrozenSnapshotMap | null;
 }): WhiteboardSlotFrozenVerificationResult {
-  const built = buildWhiteboardFrozenBlockSpec(params);
+  const built = buildWhiteboardFrozenBlockSpec({
+    HostArtifactID: params.HostArtifactID,
+    Item: params.Item,
+    HostAccessAllowed: params.HostAccessAllowed,
+    PreVerifiedFrozenSnapshots: params.PreVerifiedFrozenSnapshots,
+  });
   if (!built.Valid || !built.BlockSpec) {
     return { Verified: false, ErrorMessage: built.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL };
   }
-  const { HostArtifactID: hostId, SlotBlockID: slotBlockId, ExpectedVersionID: expectedVersionId, ExpectedPageID: expectedPageId, BlockSpec: blockSpec } = built;
+  const {
+    HostArtifactID: hostId,
+    ExpectedArtifactID: expectedArtifactId,
+    ExpectedVersionID: expectedVersionId,
+    ExpectedPageID: expectedPageId,
+    PreVerified: isPreVerified,
+    BlockSpec: blockSpec,
+  } = built;
 
-  // Check explicit server-supplied PreVerified map first (fail closed if explicitly false).
-  const preVerified = ResolvePreVerifiedFrozenSnapshotState(params.PreVerifiedFrozenSnapshots, [
-    slotBlockId,
-    `${hostId}:${slotBlockId}`,
-    params.Item.ID,
-  ]);
-  if (preVerified && preVerified.Verified === false) {
-    return { Verified: false, ErrorMessage: 'Server pre-verification rejected frozen Whiteboard snapshot.' };
-  }
-  if (preVerified && preVerified.Verified === true) {
+  if (isPreVerified) {
+    const snapType = typeof blockSpec.FrozenSnapshot?.ArtifactTypeSnapshot === 'string'
+      ? blockSpec.FrozenSnapshot.ArtifactTypeSnapshot.trim()
+      : '';
+    if (snapType && snapType.toLowerCase() !== params.Item.ArtifactType.toLowerCase()) {
+      return {
+        Verified: false,
+        ErrorMessage: `Frozen snapshot ArtifactTypeSnapshot '${snapType}' does not match '${params.Item.ArtifactType}'.`,
+      };
+    }
     const sceneCheck = ValidateProjectedFrozenDiagramScene(blockSpec.FrozenSnapshot?.ArtifactContentSnapshot, {
       SourceType: params.Item.ArtifactType,
-      SourceArtifactID: params.Item.ArtifactID,
+      SourceArtifactID: expectedArtifactId,
       SourceVersionID: expectedVersionId,
       PageID: expectedPageId,
     });
@@ -453,7 +549,11 @@ export function VerifyWhiteboardSlotFrozenSnapshot(params: {
     };
   }
 
-  // Standard HMAC-SHA256 + host-bound identity + closed scene verification via artifacts-core.
+  // Standard HMAC-SHA256 + host-bound identity + closed scene verification via artifacts-core
+  // strictly requires a non-empty HostArtifactID.
+  if (!hostId) {
+    return { Verified: false, ErrorMessage: 'Host Whiteboard artifact ID is required for frozen verification.' };
+  }
   const verified = VerifyProtectedDiagramFrozenBlock(blockSpec, hostId, params.SigningSecret);
   if (!verified.Valid || !verified.SnapshotVerified || !verified.Scene) {
     return {
@@ -1065,19 +1165,12 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       HostArtifactID: context.HostArtifactID,
       Item: item,
       HostAccessAllowed: context.HostAccessAllowed,
+      PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
     });
     if (!built.Valid || !built.BlockSpec) {
       return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
     }
-    const preVerified = ResolvePreVerifiedFrozenSnapshotState(context.PreVerifiedFrozenSnapshots, [
-      built.SlotBlockID,
-      `${built.HostArtifactID}:${built.SlotBlockID}`,
-      item.ID,
-    ]);
-    if (preVerified?.Verified === false) {
-      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
-    }
-    if (preVerified?.Verified === true || ResolveFrozenSnapshotSigningSecret(context.SigningSecret)) {
+    if (built.PreVerified || ResolveFrozenSnapshotSigningSecret(context.SigningSecret)) {
       const check = VerifyWhiteboardSlotFrozenSnapshot({
         HostArtifactID: context.HostArtifactID,
         Item: item,
@@ -1088,6 +1181,9 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       return check.Verified && check.SvgMarkup
         ? { Masked: false, SvgMarkup: check.SvgMarkup }
         : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    if (!built.HostArtifactID) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
     }
     const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
     const cached = this.getVerifiedFrozenVisual(
@@ -1113,26 +1209,19 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       HostArtifactID: context.HostArtifactID,
       Item: item,
       HostAccessAllowed: context.HostAccessAllowed,
+      PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
     });
     if (!built.Valid || !built.BlockSpec) {
-      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
-    }
-    const preVerified = ResolvePreVerifiedFrozenSnapshotState(context.PreVerifiedFrozenSnapshots, [
-      built.SlotBlockID,
-      `${built.HostArtifactID}:${built.SlotBlockID}`,
-      item.ID,
-    ]);
-    if (preVerified?.Verified === false) {
       return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
     }
     const syncVisual = this.resolveFrozenExportVisualSync(item, context);
     if (!syncVisual.Masked && syncVisual.SvgMarkup) {
       return syncVisual;
     }
-    if (preVerified?.Verified === true || ResolveFrozenSnapshotSigningSecret(context.SigningSecret)) {
+    if (built.PreVerified || ResolveFrozenSnapshotSigningSecret(context.SigningSecret)) {
       return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
     }
-    if (!collab || !context.Provider) {
+    if (!built.HostArtifactID || !collab || !context.Provider) {
       return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
     }
     const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
@@ -1155,7 +1244,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     }
     const sceneCheck = ValidateProjectedFrozenDiagramScene(built.BlockSpec.FrozenSnapshot?.ArtifactContentSnapshot, {
       SourceType: item.ArtifactType,
-      SourceArtifactID: item.ArtifactID,
+      SourceArtifactID: built.ExpectedArtifactID,
       SourceVersionID: built.ExpectedVersionID,
       PageID: built.ExpectedPageID,
     });
@@ -1567,6 +1656,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       HostArtifactID: slot.HostArtifactID,
       Item: slot.Item,
       HostAccessAllowed: effectiveHostAllowed,
+      PreVerifiedFrozenSnapshots: slot.PreVerifiedFrozenSnapshots,
     });
     if (!built.Valid || !built.BlockSpec) {
       slot.FrozenVerifySeq++;
@@ -1574,18 +1664,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       slot.Subject.next(buildDeniedState(slot.Item, built.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL));
       return;
     }
-    const preVerified = ResolvePreVerifiedFrozenSnapshotState(slot.PreVerifiedFrozenSnapshots, [
-      built.SlotBlockID,
-      `${built.HostArtifactID}:${built.SlotBlockID}`,
-      slot.Item.ID,
-    ]);
-    if (preVerified?.Verified === false) {
-      slot.FrozenVerifySeq++;
-      slot.VerifiedFrozen = null;
-      slot.Subject.next(buildDeniedState(slot.Item, 'Server pre-verification rejected frozen Whiteboard snapshot.'));
-      return;
-    }
-    if (preVerified?.Verified === true || ResolveFrozenSnapshotSigningSecret(slot.SigningSecret)) {
+    if (built.PreVerified || ResolveFrozenSnapshotSigningSecret(slot.SigningSecret)) {
       slot.FrozenVerifySeq++;
       const check = VerifyWhiteboardSlotFrozenSnapshot({
         HostArtifactID: slot.HostArtifactID,
@@ -1599,12 +1678,22 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
         slot.Subject.next(buildDeniedState(slot.Item, check.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL));
         return;
       }
-      const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
-      slot.VerifiedFrozen = { Fingerprint: fingerprint, Scene: check.Scene, SvgMarkup: check.SvgMarkup };
+      const fingerprint = built.HostArtifactID
+        ? BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID)
+        : '';
+      slot.VerifiedFrozen = fingerprint
+        ? { Fingerprint: fingerprint, Scene: check.Scene, SvgMarkup: check.SvgMarkup }
+        : null;
       slot.Subject.next(buildVerifiedFrozenViewState(slot.Item, check.Scene, check.SvgMarkup, status));
       return;
     }
 
+    if (!built.HostArtifactID) {
+      slot.FrozenVerifySeq++;
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, WHITEBOARD_RESTRICTED_CARD_LABEL));
+      return;
+    }
     const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
     if (!fingerprint) {
       slot.FrozenVerifySeq++;
@@ -1681,7 +1770,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     }
     const sceneCheck = ValidateProjectedFrozenDiagramScene(built.BlockSpec.FrozenSnapshot?.ArtifactContentSnapshot, {
       SourceType: slot.Item.ArtifactType,
-      SourceArtifactID: slot.Item.ArtifactID,
+      SourceArtifactID: built.ExpectedArtifactID,
       SourceVersionID: built.ExpectedVersionID,
       PageID: built.ExpectedPageID,
     });
