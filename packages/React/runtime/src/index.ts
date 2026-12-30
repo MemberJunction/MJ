@@ -162,7 +162,8 @@ export {
 export {
   LibraryLoader,
   LibraryLoadOptions,
-  LibraryLoadResult
+  LibraryLoadResult,
+  BundledCoreRuntime
 } from './utilities/library-loader';
 
 export {

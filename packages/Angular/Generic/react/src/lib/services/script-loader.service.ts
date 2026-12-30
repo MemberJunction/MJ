@@ -10,6 +10,7 @@ import {
   LibraryConfiguration,
   ExternalLibraryConfig
 } from '@memberjunction/react-runtime';
+import { CreateBundledReactRuntime } from './bundled-react-runtime';
 
 /**
  * Represents a loaded script or CSS resource
@@ -141,7 +142,12 @@ export class ScriptLoaderService implements OnDestroy {
   }
 
   /**
-   * Load common React libraries and UI frameworks
+   * Load the bundled React 19 runtime (`React`, `ReactDOM`, lazy `@babel/standalone`)
+   * plus any configured plugin libraries. Passing the host-bundled core runtime to
+   * `LibraryLoader.LoadAllLibraries` guarantees that dynamically compiled components
+   * (both 6.2 JSX and 6.3 TSX) share the exact same React singleton as host-injected
+   * `props.primitives` and `props.displays` with zero CDN React script downloads.
+   *
    * @param config Optional library configuration
    * @param additionalLibraries Optional additional libraries to merge
    * @param options Optional options including debug flag
@@ -157,14 +163,13 @@ export class ScriptLoaderService implements OnDestroy {
     Babel: any;
     libraries: any;
   }> {
-    // Use the new LibraryLoader from react-runtime for consistency
-    const result = await LibraryLoader.loadAllLibraries(config, additionalLibraries, options);
+    const coreRuntime = await CreateBundledReactRuntime();
+    const result = await LibraryLoader.LoadAllLibraries(config, additionalLibraries, {
+      ...options,
+      coreRuntime
+    });
     
-    // The LibraryLoader handles all the loading, but we need to ensure
-    // ReactDOM.createRoot is available for Angular's specific needs
-    // The ReactBridgeService will handle the delayed validation
-    
-    // Track loaded resources for cleanup
+    // Track loaded plugin resources for cleanup
     LibraryLoader.getLoadedResources().forEach((resource, url) => {
       this.loadedResources.set(url, resource);
     });
