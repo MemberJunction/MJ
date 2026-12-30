@@ -621,7 +621,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   }
 
   public get SelectedEventKey(): string | null {
-    return this.controller?.GetState().SelectedEventID ?? this.selectedEventKey;
+    return this.controller ? this.controller.SelectedEventKey : this.selectedEventKey;
   }
 
   public get CanMutateEvents(): boolean {
@@ -714,8 +714,12 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   }
 
   public SelectEventByID(eventId: string | null): void {
+    if (this.controller) {
+      this.controller.SelectEventByID(eventId);
+      this.selectedEventKey = this.controller.SelectedEventKey;
+      return;
+    }
     this.selectedEventKey = eventId;
-    this.controller?.SelectEventByID(eventId);
   }
 
   public Refresh(): void {
@@ -730,7 +734,10 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
       return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safeTitle}"><title>${safeTitle}</title></svg>`;
     }
     if (this.events !== undefined) {
-      const safeEventFields = ['ID', 'Subject', 'StartIso', 'EndIso', 'IsAllDay', 'Location', 'ProviderLabel', 'ResponseStatus', 'ShowAs'] as const;
+      const denied = new Set(this.deniedFields.map((f) => f.toLowerCase()));
+      const safeEventFields = (['ID', 'Subject', 'StartIso', 'EndIso', 'IsAllDay', 'Location', 'ProviderLabel', 'ResponseStatus', 'ShowAs'] as const).filter(
+        (f) => !denied.has(f.toLowerCase()),
+      );
       const eventRows: DisplayRecord[] = this.events.map((evt) => ({
         ID: evt.ID,
         Subject: evt.Subject,
@@ -1009,7 +1016,15 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
         this.AttachRecordRequested.emit(event);
         this.externalCallbacks?.OnAttachEventToRecord?.(event);
       },
+      OnEventsChanged: (updatedEvents) => {
+        if (this.events !== undefined) {
+          this.events = [...updatedEvents];
+        }
+      },
       OnAfterRefresh: () => {
+        if (this.controller) {
+          this.selectedEventKey = this.controller.SelectedEventKey;
+        }
         this.pruneDisconnectedSlotViews();
       },
     };
@@ -1052,12 +1067,14 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   private findCalendarItem(eventKey: string): CalendarItem | null {
     const fields = this.resolveFields();
     if (!fields.Start) return null;
-    const items = CalendarPlacementEngine.BuildItems(this.records, fields.Start, fields.End);
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i]!;
-      const raw = item.Record[this.rowKeyField];
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]!;
+      const raw = rec[this.rowKeyField];
       const key = raw !== null && raw !== undefined && String(raw).length > 0 ? String(raw) : `row-${i}`;
-      if (key === eventKey) return item as CalendarItem;
+      if (key === eventKey) {
+        const built = CalendarPlacementEngine.BuildItems([rec], fields.Start, fields.End)[0];
+        return (built as CalendarItem | undefined) ?? null;
+      }
     }
     return null;
   }

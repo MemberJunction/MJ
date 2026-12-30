@@ -95,10 +95,11 @@ describe('@memberjunction/calendar-core L0 engines', () => {
       BusyIntervals: events.map((e) => ({
         StartIso: e.StartIso,
         EndIso: e.EndIso,
-        ShowAs: e.ShowAs,
+        Status: e.ShowAs,
         SourceID: e.SourceID,
-        AccountID: e.AccountID,
-        SourceDisplayName: e.ProviderLabel,
+        SourceLabel: e.ProviderLabel,
+        Subject: e.Subject,
+        EventID: e.ID,
       })),
     });
     expect(Array.isArray(slots)).toBe(true);

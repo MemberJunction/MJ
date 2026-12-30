@@ -73,6 +73,8 @@ export class MJCalendarEventModalController {
   private body = '';
   private attendees: Array<{ Email: string; DisplayName?: string; Type: 'Required' | 'Optional' }> = [];
   private attendeeSuggestions: CalendarAttendeeOption[] = [];
+  private attendeeQuery = '';
+  private isReadOnly = false;
 
   constructor(callbacks: CalendarEventModalCallbacks = {}) {
     this.callbacks = callbacks;
@@ -102,6 +104,8 @@ export class MJCalendarEventModalController {
     this.errorMessage = null;
     this.isSubmitting = false;
     this.attendeeSuggestions = [];
+    this.attendeeQuery = '';
+    this.isReadOnly = false;
 
     if (this.editingEvent) {
       const ev = this.editingEvent;
@@ -161,6 +165,34 @@ export class MJCalendarEventModalController {
 
     this.isOpen = true;
     this.shouldAutoFocusSubject = true;
+    this.render();
+  }
+
+  /** Re-validate an open modal when host calendar sources or ReadOnly state change (H10). */
+  public SyncSources(sources: CalendarSourceSummary[], readOnly = false): void {
+    this.isReadOnly = readOnly;
+    this.allSources = [...sources];
+    const writable = sources.filter(
+      (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
+    );
+    this.sources = writable;
+    if (!this.isOpen) return;
+    if (readOnly) {
+      this.editSourceMissing = true;
+      this.errorMessage = 'Calendar is currently read-only.';
+    } else if (this.editingEvent) {
+      const ok = writable.some((s) => CalendarIdsEqual(s.SourceID, this.editingEvent!.SourceID));
+      this.editSourceMissing = !ok;
+      this.errorMessage = ok ? null : 'The original calendar for this event is unavailable or read-only.';
+    } else {
+      const hasSelected = writable.some((s) => CalendarIdsEqual(s.SourceID, this.selectedSourceId));
+      if (!hasSelected) {
+        const nextDefault = writable.find((s) => s.IsPrimary) ?? writable[0];
+        this.selectedSourceId = nextDefault?.SourceID ?? '';
+      }
+      this.editSourceMissing = writable.length === 0;
+      this.errorMessage = writable.length === 0 ? 'No writable calendar is available.' : null;
+    }
     this.render();
   }
 
@@ -240,10 +272,27 @@ export class MJCalendarEventModalController {
     dialog.setAttribute('aria-label', this.editingEvent ? 'Edit Calendar Event' : 'New Calendar Event');
     dialog.dataset['testid'] = 'calendar-event-modal';
     this.listeners.Add(dialog, 'keydown', (ev) => {
-      if ((ev as KeyboardEvent).key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
+      const ke = ev as KeyboardEvent;
+      if (ke.key === 'Escape') {
+        ke.preventDefault();
+        ke.stopPropagation();
         this.Close();
+        return;
+      }
+      if (ke.key === 'Tab') {
+        const focusables = Array.from(
+          dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (ke.shiftKey && doc.activeElement === first) {
+          ke.preventDefault();
+          last.focus();
+        } else if (!ke.shiftKey && doc.activeElement === last) {
+          ke.preventDefault();
+          first.focus();
+        }
       }
     });
 
@@ -421,7 +470,30 @@ export class MJCalendarEventModalController {
           WindowStartIso: dayStart.toISOString(),
           WindowEndIso: dayEnd.toISOString(),
           BusyIntervals: this.existingEvents
-            .filter((e) => !e.IsCancelled && e.ResponseStatus !== 'Declined' && (!e.IsAllDay || e.ShowAs === 'busy' || e.ShowAs === 'oof'))
+            .filter((e) => {
+              if (e.IsCancelled || e.ResponseStatus === 'Declined') return false;
+              if (blockingSourceIds && !blockingSourceIds.has(e.SourceID)) return false;
+              if (e.IsAllDay && e.ShowAs !== 'busy' && e.ShowAs !== 'oof') return false;
+              if (this.editingEvent) {
+                if (CalendarIdsEqual(e.ID, this.editingEvent.ID)) return false;
+                if (
+                  this.editingEvent.ExternalEventID &&
+                  e.ExternalEventID === this.editingEvent.ExternalEventID &&
+                  CalendarIdsEqual(e.SourceID, this.editingEvent.SourceID)
+                ) {
+                  return false;
+                }
+                if (
+                  this.editingEvent.ICalUID &&
+                  e.ICalUID &&
+                  e.ICalUID.trim().toLowerCase() === this.editingEvent.ICalUID.trim().toLowerCase() &&
+                  e.StartIso === this.editingEvent.StartIso
+                ) {
+                  return false;
+                }
+              }
+              return true;
+            })
             .map((e) => {
               const bounds = ResolveEventEffectiveBoundsMs(e);
               if (!bounds) return null;
@@ -456,7 +528,7 @@ export class MJCalendarEventModalController {
 
     // Attendees chip input + smart autocomplete
     const attField = CreateEl(doc, 'div', 'mj-cal-field');
-    attField.appendChild(CreateEl(doc, 'label', 'mj-cal-label', 'Attendees'));
+    const attLbl = CreateEl(doc, 'label', 'mj-cal-label', 'Attendees'); attLbl.htmlFor = 'mj-cal-modal-attendees'; attField.appendChild(attLbl);
     if (this.attendees.length > 0) {
       const chips = CreateEl(doc, 'div', 'mj-cal-chips');
       for (let i = 0; i < this.attendees.length; i++) {
@@ -477,12 +549,15 @@ export class MJCalendarEventModalController {
     }
 
     const attInput = doc.createElement('input');
+    attInput.id = 'mj-cal-modal-attendees';
     attInput.type = 'text';
     attInput.className = 'mj-cal-input';
+    attInput.value = this.attendeeQuery;
     attInput.placeholder = 'Type name or email and press Enter...';
     attInput.dataset['testid'] = 'calendar-modal-attendee-input';
     const suggestionsHost = CreateEl(doc, 'div');
     const renderSuggestions = () => {
+      this.suggestionListeners.Clear();
       ClearEl(suggestionsHost);
       if (this.attendeeSuggestions.length === 0) return;
       const box = CreateEl(doc, 'div', 'mj-cal-suggestions');
@@ -492,8 +567,9 @@ export class MJCalendarEventModalController {
           CreateEl(doc, 'span', '', opt.DisplayName || opt.Email),
           CreateEl(doc, 'span', 'mj-cal-card-secondary', opt.Email),
         );
-        this.listeners.Add(btn, 'click', () => {
+        this.suggestionListeners.Add(btn, 'click', () => {
           this.addAttendee(opt.Email, opt.DisplayName);
+          this.attendeeQuery = '';
           this.attendeeSuggestions = [];
           this.render();
         });
@@ -509,12 +585,14 @@ export class MJCalendarEventModalController {
         const raw = attInput.value.trim().replace(/,$/, '');
         if (raw && raw.includes('@')) {
           this.addAttendee(raw);
+          this.attendeeQuery = '';
           this.attendeeSuggestions = [];
           this.render();
         }
       }
     });
     this.listeners.Add(attInput, 'input', () => {
+      this.attendeeQuery = attInput.value;
       const q = attInput.value.trim();
       if (!q || !this.callbacks.OnSearchAttendees) {
         this.attendeeSearchGen++;
@@ -609,7 +687,7 @@ export class MJCalendarEventModalController {
       this.isSubmitting ? 'Saving...' : this.editingEvent ? 'Save Changes' : 'Create Event',
       'calendar-modal-submit-btn',
     );
-    submitBtn.disabled = this.isSubmitting || this.editSourceMissing || !source || !source.CanEdit || !source.Capabilities.SupportsCalendarWrite;
+    submitBtn.disabled = this.isSubmitting || this.isReadOnly || this.editSourceMissing || !source || !source.CanEdit || !source.Capabilities.SupportsCalendarWrite;
     this.listeners.Add(submitBtn, 'click', () => {
       void this.handleSubmit();
     });
@@ -639,7 +717,7 @@ export class MJCalendarEventModalController {
 
   private async handleSubmit(): Promise<void> {
     const source = this.getSelectedSource();
-    if (this.editSourceMissing || !source || !source.CanEdit || !source.Capabilities.SupportsCalendarWrite) return;
+    if (this.isReadOnly || this.editSourceMissing || !source || !source.CanEdit || !source.Capabilities.SupportsCalendarWrite) return;
     if (!this.subject.trim()) {
       this.errorMessage = 'Please enter a meeting title.';
       this.render();

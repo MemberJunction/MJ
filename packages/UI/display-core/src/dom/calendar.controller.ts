@@ -291,16 +291,24 @@ export class MJCalendarController extends BaseDisplayController<
           class: 'mj-a11y-action-btn',
         }, 'Cancel');
 
+        const initialEndIso = FormatIsoDateLocal(endDate);
         saveBtn.addEventListener('click', () => {
+          let movedDelta = 0;
           const parsedStart = startInput.value ? new Date(`${startInput.value}T00:00:00`) : null;
           if (parsedStart && !Number.isNaN(parsedStart.getTime())) {
             const deltaDays = CalendarDayDelta(StartOfDay(startDate), StartOfDay(parsedStart));
-            if (deltaDays !== 0) {
-              this.MoveEvent(eventKey, deltaDays);
+            if (deltaDays !== 0 && this.MoveEvent(eventKey, deltaDays)) {
+              movedDelta = deltaDays;
             }
           }
           const parsedEnd = endInput.value ? new Date(`${endInput.value}T00:00:00`) : null;
-          if (parsedEnd && !Number.isNaN(parsedEnd.getTime()) && FormatIsoDateLocal(parsedEnd) !== FormatIsoDateLocal(endDate)) {
+          const expectedEndIso = FormatIsoDateLocal(AddDays(endDate, movedDelta));
+          if (
+            parsedEnd &&
+            !Number.isNaN(parsedEnd.getTime()) &&
+            endInput.value !== initialEndIso &&
+            endInput.value !== expectedEndIso
+          ) {
             this.ResizeEvent(eventKey, parsedEnd);
           }
           dismiss();
@@ -357,9 +365,10 @@ export class MJCalendarController extends BaseDisplayController<
     const startField = resolved.Start ?? { Name: this.config.startFieldName ?? 'StartDate', DateOnly: true };
     const items = CalendarPlacementEngine.BuildItems(records, startField, resolved.End);
 
+    // H3: Key against unfiltered this.records so filtered views never mutate the wrong record!
     const recordKeyMap = new WeakMap<DisplayRecord, string>();
-    for (let i = 0; i < records.length; i++) {
-      const rec = records[i]!;
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]!;
       recordKeyMap.set(rec, ResolveRecordKey(rec, this.keyField, i));
     }
 

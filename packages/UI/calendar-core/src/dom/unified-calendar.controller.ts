@@ -134,6 +134,7 @@ export interface UnifiedCalendarCallbacks {
   OnOpenRecord?: (entityName: string, recordId: string) => void;
   OnOpenThread?: (threadId: string) => void;
   OnSearchAttendees?: (query: string) => Promise<CalendarAttendeeOption[]>;
+  OnEventsChanged?: (events: CalendarEventModel[]) => void;
   OnAfterRefresh?: () => void;
 }
 
@@ -267,7 +268,8 @@ export class MJUnifiedCalendarController {
   private modalSessionGen = 0;
   private rsvpRevisionSeq = 0;
   private readonly pendingRsvpEventIds = new Set<string>();
-  private readonly optimisticRsvpByEventId = new Map<string, { Status: CalendarResponseStatus; Revision: number }>();
+  private readonly optimisticRsvpByEventId = new Map<string, { Status: CalendarResponseStatus; PreviousStatus: CalendarResponseStatus; Revision: number }>();
+  private readonly lastSyncedSourceVisibility = new Map<string, boolean>();
   private readonly rsvpErrorByEventId = new Map<string, string>();
   private liveClockTimer: ReturnType<typeof setInterval> | null = null;
   private readonly listeners = new CalendarDomListenerBag();
@@ -275,6 +277,7 @@ export class MJUnifiedCalendarController {
   private modalHostEl: HTMLElement | null = null;
   private editDialogHostEl: HTMLElement | null = null;
   private activeEditDialogOpener: HTMLElement | null = null;
+  private activeEditDialogEventKey: string | null = null;
   private readonly eventModalCtrl: MJCalendarEventModalController;
 
   constructor(options: UnifiedCalendarOptions = {}) {
@@ -550,6 +553,7 @@ export class MJUnifiedCalendarController {
 
     this.closeEditDialog(false);
     this.activeEditDialogOpener = opener ?? (this.container.ownerDocument.activeElement as HTMLElement | null);
+    this.activeEditDialogEventKey = eventKey;
 
     const doc = this.container.ownerDocument;
     if (!this.editDialogHostEl) {
@@ -613,19 +617,27 @@ export class MJUnifiedCalendarController {
         this.closeEditDialog(true);
       }
     });
+    const initialStartIso = FormatIsoDateLocal(item.Start);
+    const initialEndIso = FormatIsoDateLocal(item.LastDay);
     this.dialogListeners.Add(form, 'submit', (e) => {
       e.preventDefault();
-      const nextStartVal = ToCalendarDate(startInput.value, true);
-      if (nextStartVal && this.allowDragReschedule) {
-        const delta = CalendarDayDelta(StartOfDay(item.Start), nextStartVal);
-        if (delta !== 0) {
-          this.MoveEvent(eventKey, delta);
+      let movedDelta = 0;
+      if (this.allowDragReschedule && startInput.value && startInput.value !== initialStartIso) {
+        const nextStartVal = ToCalendarDate(startInput.value, true);
+        if (nextStartVal) {
+          const delta = CalendarDayDelta(StartOfDay(item.Start), nextStartVal);
+          if (delta !== 0 && this.MoveEvent(eventKey, delta)) {
+            movedDelta = delta;
+          }
         }
       }
-      if (endInput && hasEndField && this.allowResize) {
-        const nextEndVal = ToCalendarDate(endInput.value, true);
-        if (nextEndVal) {
-          this.ResizeEvent(eventKey, nextEndVal);
+      if (endInput && hasEndField && this.allowResize && endInput.value && endInput.value !== initialEndIso) {
+        const expectedMovedEndIso = FormatIsoDateLocal(AddDays(item.LastDay, movedDelta));
+        if (endInput.value !== expectedMovedEndIso) {
+          const nextEndVal = ToCalendarDate(endInput.value, true);
+          if (nextEndVal) {
+            this.ResizeEvent(eventKey, nextEndVal);
+          }
         }
       }
       this.closeEditDialog(true);
@@ -702,6 +714,8 @@ export class MJUnifiedCalendarController {
 
   private applyOptions(options: Partial<UnifiedCalendarOptions>, isInit: boolean, isFullSync: boolean): void {
     const prevHasRich = this.hasRichEvents;
+    const prevMode = this.mode;
+    const prevAnchorKey = FormatCalendarDateKey(this.anchorDate);
 
     if (isFullSync) {
       this.records = options.Records ? [...options.Records] : [];
@@ -725,7 +739,7 @@ export class MJUnifiedCalendarController {
       this.hasRichEvents = options.Events !== undefined;
       this.events = options.Events ? [...options.Events] : [];
       this.hasSourcesProp = options.CalendarSources !== undefined;
-      this.sources = options.CalendarSources ? options.CalendarSources.map((s) => ({ ...s })) : [];
+      this.sources = this.mergeIncomingSources(options.CalendarSources);
       this.showCalendarSources = Boolean(options.ShowCalendarSources);
       this.showMiniMonth = options.ShowMiniMonth;
       this.showConflictIndicators = Boolean(options.ShowConflictIndicators);
@@ -737,17 +751,6 @@ export class MJUnifiedCalendarController {
       this.showNewEventButton = Boolean(options.ShowNewEventButton);
       this.showTimeZonePill = Boolean(options.ShowTimeZonePill);
       this.showDetailDrawer = Boolean(options.ShowDetailDrawer);
-
-      if (options.ActiveDossier !== undefined) {
-        this.activeDossier = options.ActiveDossier;
-      } else if (!this.hasRichEvents) {
-        this.activeDossier = null;
-      }
-      if (options.IsLoadingDossier !== undefined) {
-        this.isLoadingDossier = options.IsLoadingDossier;
-      } else if (!this.hasRichEvents) {
-        this.isLoadingDossier = false;
-      }
 
       if (options.Mode !== undefined) {
         this.mode = options.Mode;
@@ -768,18 +771,16 @@ export class MJUnifiedCalendarController {
         this.hasFixedNow = false;
         this.now = new Date();
       }
+      // H7: Apply SelectedEventID & invalidate stale requests BEFORE applying simultaneously supplied ActiveDossier!
       if (options.SelectedEventID !== undefined) {
         if (!CalendarIdsEqual(this.selectedEventId, options.SelectedEventID)) {
           this.invalidateDossierRequests();
         }
         this.selectedEventId = options.SelectedEventID;
       }
-      this.testId = options.TestId;
-      this.slots = options.Slots ? { ...options.Slots } : {};
-      this.callbacks = options.Callbacks ? { ...options.Callbacks } : {};
-
       if (!isInit && prevHasRich !== this.hasRichEvents) {
         this.invalidateDossierRequests();
+        this.modalSessionGen++;
         this.selectedEventId = options.SelectedEventID ?? null;
         this.overflowPopoverDayIso = null;
         this.optimisticRsvpByEventId.clear();
@@ -788,10 +789,27 @@ export class MJUnifiedCalendarController {
         this.closeEditDialog(false);
         this.eventModalCtrl.Close();
       }
+      if (options.ActiveDossier !== undefined) {
+        this.activeDossier = options.ActiveDossier;
+      } else if (!this.hasRichEvents) {
+        this.activeDossier = null;
+      }
+      if (options.IsLoadingDossier !== undefined) {
+        this.isLoadingDossier = options.IsLoadingDossier;
+      } else if (!this.hasRichEvents) {
+        this.isLoadingDossier = false;
+      }
+      this.testId = options.TestId;
+      this.slots = options.Slots ? { ...options.Slots } : {};
+      this.callbacks = options.Callbacks ? { ...options.Callbacks } : {};
 
       this.rebuildRecordKeyMap();
+      this.eventModalCtrl.SyncSources(this.sources, this.readOnly);
       if (this.hasRichEvents) {
         this.reconcileSelectedEventVisibility();
+        if (!isInit && (this.mode !== prevMode || FormatCalendarDateKey(this.anchorDate) !== prevAnchorKey)) {
+          this.emitDateRangeChange();
+        }
       }
       return;
     }
@@ -837,10 +855,11 @@ export class MJUnifiedCalendarController {
     if ('CalendarSources' in options) {
       if (options.CalendarSources !== undefined) {
         this.hasSourcesProp = true;
-        this.sources = options.CalendarSources.map((s) => ({ ...s }));
+        this.sources = this.mergeIncomingSources(options.CalendarSources);
       } else {
         this.hasSourcesProp = false;
         this.sources = [];
+        this.lastSyncedSourceVisibility.clear();
       }
     }
     if (options.ShowCalendarSources !== undefined) this.showCalendarSources = options.ShowCalendarSources;
@@ -854,8 +873,6 @@ export class MJUnifiedCalendarController {
     if (options.ShowNewEventButton !== undefined) this.showNewEventButton = options.ShowNewEventButton;
     if (options.ShowTimeZonePill !== undefined) this.showTimeZonePill = options.ShowTimeZonePill;
     if (options.ShowDetailDrawer !== undefined) this.showDetailDrawer = options.ShowDetailDrawer;
-    if (options.ActiveDossier !== undefined) this.activeDossier = options.ActiveDossier;
-    if (options.IsLoadingDossier !== undefined) this.isLoadingDossier = options.IsLoadingDossier;
 
     if (options.Mode !== undefined) {
       this.mode = options.Mode;
@@ -872,19 +889,60 @@ export class MJUnifiedCalendarController {
       this.hasFixedNow = true;
       this.now = options.Now;
     }
+    // H7: SelectedEventID change & invalidation BEFORE applying simultaneously supplied ActiveDossier!
     if (options.SelectedEventID !== undefined) {
       if (!CalendarIdsEqual(this.selectedEventId, options.SelectedEventID)) {
         this.invalidateDossierRequests();
       }
       this.selectedEventId = options.SelectedEventID;
     }
+    if (!isInit && prevHasRich !== this.hasRichEvents) {
+      this.modalSessionGen++;
+      this.eventModalCtrl.Close();
+    }
+    if (options.ActiveDossier !== undefined) this.activeDossier = options.ActiveDossier;
+    if (options.IsLoadingDossier !== undefined) this.isLoadingDossier = options.IsLoadingDossier;
     if (options.TestId !== undefined) this.testId = options.TestId;
     if (options.Slots) this.slots = { ...this.slots, ...options.Slots };
     if (options.Callbacks) this.callbacks = { ...this.callbacks, ...options.Callbacks };
 
+    this.eventModalCtrl.SyncSources(this.sources, this.readOnly);
     if (this.hasRichEvents) {
       this.reconcileSelectedEventVisibility();
+      if (!isInit && (this.mode !== prevMode || FormatCalendarDateKey(this.anchorDate) !== prevAnchorKey)) {
+        this.emitDateRangeChange();
+      }
     }
+  }
+
+  private mergeIncomingSources(incoming?: CalendarSourceSummary[]): CalendarSourceSummary[] {
+    if (!incoming) {
+      this.lastSyncedSourceVisibility.clear();
+      return [];
+    }
+    const existingById = new Map<string, CalendarSourceSummary>();
+    for (const s of this.sources) {
+      existingById.set(s.SourceID.toLowerCase(), s);
+    }
+    const nextSyncedVis = new Map<string, boolean>();
+    const merged = incoming.map((src) => {
+      const key = src.SourceID.toLowerCase();
+      const incomingVis = src.Visible !== false;
+      nextSyncedVis.set(key, incomingVis);
+      const prevSyncedVis = this.lastSyncedSourceVisibility.get(key);
+      const existing = existingById.get(key);
+      // If caller did NOT change Visible from its last synced value, preserve user local checkbox toggle!
+      const effectiveVis =
+        existing && prevSyncedVis !== undefined && incomingVis === prevSyncedVis
+          ? existing.Visible
+          : incomingVis;
+      return { ...src, Visible: effectiveVis };
+    });
+    this.lastSyncedSourceVisibility.clear();
+    for (const [k, v] of nextSyncedVis.entries()) {
+      this.lastSyncedSourceVisibility.set(k, v);
+    }
+    return merged;
   }
 
   private rebuildRecordKeyMap(): void {
@@ -936,9 +994,10 @@ export class MJUnifiedCalendarController {
         return;
       }
       const prevTodayKey = FormatCalendarDateKey(this.now);
+      const prevHour = this.now.getHours();
       this.now = new Date();
       const nextTodayKey = FormatCalendarDateKey(this.now);
-      if (prevTodayKey !== nextTodayKey) {
+      if (prevTodayKey !== nextTodayKey || (!this.hasRichEvents && this.now.getHours() !== prevHour)) {
         if (this.container) this.Refresh();
         return;
       }
@@ -959,9 +1018,10 @@ export class MJUnifiedCalendarController {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
       const col = line.parentElement;
-      const startH = Number(col?.dataset['startHour'] ?? DEFAULT_CALENDAR_GRID_START_HOUR);
-      const endH = Number(col?.dataset['endHour'] ?? DEFAULT_CALENDAR_GRID_END_HOUR);
-      const colDateKey = col?.dataset['dateKey'] ?? FormatCalendarDateKey(this.now);
+      const slotHour = col?.dataset['hour'];
+      const startH = slotHour !== undefined ? Number(slotHour) : Number(col?.dataset['startHour'] ?? DEFAULT_CALENDAR_GRID_START_HOUR);
+      const endH = slotHour !== undefined ? startH + 1 : Number(col?.dataset['endHour'] ?? DEFAULT_CALENDAR_GRID_END_HOUR);
+      const colDateKey = col?.dataset['dateKey'] ?? col?.closest<HTMLElement>('[data-date]')?.dataset['date'] ?? FormatCalendarDateKey(this.now);
       const pct = ComputeCurrentTimePercent(colDateKey, this.now, startH, endH);
       if (pct !== null) {
         line.style.display = '';
@@ -1105,7 +1165,7 @@ export class MJUnifiedCalendarController {
 
   private recomputeLocalConflicts(): void {
     const blockingSourceIds = this.hasSourcesProp
-      ? new Set(this.sources.filter((s) => s.Visible !== false).map((s) => s.SourceID))
+      ? new Set(this.sources.filter((s) => s.BlocksAvailability !== false).map((s) => s.SourceID))
       : undefined;
     this.events = AnnotateEventsWithConflicts(this.events, blockingSourceIds);
   }
@@ -1126,7 +1186,7 @@ export class MJUnifiedCalendarController {
 
   private async selectRichEvent(event: CalendarEventModel): Promise<void> {
     this.selectedEventId = event.ID;
-    this.rsvpErrorByEventId.delete(event.ID);
+    this.rsvpErrorByEventId.delete(event.ID.toLowerCase());
     this.callbacks.OnEventClick?.(event);
 
     const loader = this.callbacks.OnLoadEventDossier;
@@ -1163,13 +1223,24 @@ export class MJUnifiedCalendarController {
     const key = event.ID.toLowerCase();
     if (this.pendingRsvpEventIds.has(key)) return;
 
+    const currentBase = this.events.find((e) => CalendarIdsEqual(e.ID, event.ID));
+    const prevStatus: CalendarResponseStatus = currentBase?.ResponseStatus ?? event.ResponseStatus;
     const nextStatus: CalendarResponseStatus =
       action === 'Accept' ? 'Accepted' : action === 'TentativelyAccept' ? 'Tentative' : 'Declined';
     const revision = ++this.rsvpRevisionSeq;
     this.pendingRsvpEventIds.add(key);
-    this.rsvpErrorByEventId.delete(event.ID);
-    this.optimisticRsvpByEventId.set(key, { Status: nextStatus, Revision: revision });
+    this.rsvpErrorByEventId.delete(key);
+    this.optimisticRsvpByEventId.set(key, { Status: nextStatus, PreviousStatus: prevStatus, Revision: revision });
     if (this.container) this.Refresh();
+
+    const rollbackIfNeeded = (): void => {
+      // Also restore base array if caller cloned ctrl.Events containing our optimistic status mid-flight!
+      this.events = this.events.map((e) =>
+        CalendarIdsEqual(e.ID, event.ID) && e.ResponseStatus === nextStatus
+          ? { ...e, ResponseStatus: prevStatus }
+          : e,
+      );
+    };
 
     try {
       const res = await handler(event, action);
@@ -1179,7 +1250,8 @@ export class MJUnifiedCalendarController {
       this.optimisticRsvpByEventId.delete(key);
 
       if (!res?.Success) {
-        this.rsvpErrorByEventId.set(event.ID, res?.ErrorMessage ?? 'Could not save RSVP response.');
+        rollbackIfNeeded();
+        this.rsvpErrorByEventId.set(key, res?.ErrorMessage ?? 'Could not save RSVP response.');
       } else {
         this.events = this.events.map((e) =>
           CalendarIdsEqual(e.ID, event.ID) ? { ...e, ResponseStatus: nextStatus } : e,
@@ -1191,15 +1263,17 @@ export class MJUnifiedCalendarController {
           };
         }
         this.recomputeLocalConflicts();
+        this.callbacks.OnEventsChanged?.(this.events);
       }
     } catch (err) {
       if (this.isDestroyed) return;
       const currentOpt = this.optimisticRsvpByEventId.get(key);
       if (currentOpt?.Revision === revision) {
         this.optimisticRsvpByEventId.delete(key);
+        rollbackIfNeeded();
       }
       this.rsvpErrorByEventId.set(
-        event.ID,
+        key,
         err instanceof Error ? err.message : 'Could not save RSVP response.',
       );
     } finally {
@@ -1214,6 +1288,17 @@ export class MJUnifiedCalendarController {
         if (this.isDestroyed || this.readOnly) {
           return { Success: false, ErrorMessage: 'Calendar is read-only.' };
         }
+        // H10: Verify target source still exists and is writable at submission time!
+        const targetSourceValid = this.sources.some(
+          (s) =>
+            CalendarIdsEqual(s.SourceID, draft.SourceID) &&
+            s.CanEdit &&
+            s.Capabilities.SupportsCalendarWrite &&
+            s.HealthStatus === 'Healthy',
+        );
+        if (!targetSourceValid) {
+          return { Success: false, ErrorMessage: 'The selected calendar is no longer available or writable.' };
+        }
         const sessionGen = this.modalSessionGen;
         const isEdit = Boolean(draft.ExistingEventID);
         const handler = isEdit ? this.callbacks.OnUpdateEvent : this.callbacks.OnCreateEvent;
@@ -1221,19 +1306,28 @@ export class MJUnifiedCalendarController {
           return { Success: false, ErrorMessage: 'Event saving is not configured.' };
         }
         const res = await handler(draft);
-        if (this.isDestroyed || sessionGen !== this.modalSessionGen) {
+        // M4: Guard against destruction, modal close, or surface switch while async submit was in flight!
+        if (this.isDestroyed || !this.hasRichEvents || sessionGen !== this.modalSessionGen) {
           return res;
         }
         if (res.Success && res.Event) {
-          if (isEdit) {
-            this.events = this.events.map((e) => (CalendarIdsEqual(e.ID, res.Event!.ID) ? res.Event! : e));
-          } else {
-            this.events = [...this.events, res.Event];
-          }
+          const saved = res.Event;
+          // R2-M1: Idempotent upsert by event identity so upstream reconciliation + controller never duplicate!
+          const exists = this.events.some((e) => CalendarIdsEqual(e.ID, saved.ID));
+          this.events = exists
+            ? this.events.map((e) => (CalendarIdsEqual(e.ID, saved.ID) ? saved : e))
+            : [...this.events, saved];
           this.recomputeLocalConflicts();
-          this.selectedEventId = res.Event.ID;
+          this.callbacks.OnEventsChanged?.(this.events);
+          this.selectedEventId = saved.ID;
+          // H6: Keep activeDossier synchronized with the saved event when no dossier loader refreshes it!
+          if (this.activeDossier && CalendarIdsEqual(this.activeDossier.Event.ID, saved.ID)) {
+            this.activeDossier = { ...this.activeDossier, Event: saved };
+          } else if (this.activeDossier && !CalendarIdsEqual(this.activeDossier.Event.ID, saved.ID)) {
+            this.activeDossier = null;
+          }
           if (this.callbacks.OnLoadEventDossier && this.showDetailDrawer) {
-            void this.selectRichEvent(res.Event);
+            void this.selectRichEvent(saved);
           } else if (this.container) {
             this.Refresh();
           }
@@ -1241,6 +1335,9 @@ export class MJUnifiedCalendarController {
         return res;
       },
       OnSearchAttendees: (q) => this.callbacks.OnSearchAttendees?.(q) ?? Promise.resolve([]),
+      OnClose: () => {
+        this.modalSessionGen++;
+      },
     });
   }
 
@@ -1250,9 +1347,21 @@ export class MJUnifiedCalendarController {
       ClearEl(this.editDialogHostEl);
     }
     const opener = this.activeEditDialogOpener;
+    const savedKey = this.activeEditDialogEventKey;
     this.activeEditDialogOpener = null;
-    if (restoreFocus && opener && opener.isConnected) {
-      opener.focus();
+    this.activeEditDialogEventKey = null;
+    if (restoreFocus) {
+      if (opener && opener.isConnected) {
+        opener.focus();
+      } else if (savedKey && this.container) {
+        const nodes = this.container.querySelectorAll<HTMLElement>('[data-event-key]');
+        for (let i = 0; i < nodes.length; i++) {
+          if (CalendarIdsEqual(nodes[i]!.dataset['eventKey'], savedKey)) {
+            nodes[i]!.focus();
+            break;
+          }
+        }
+      }
     }
   }
 
@@ -1403,15 +1512,18 @@ export class MJUnifiedCalendarController {
             this.overflowPopoverDayIso = dayIso;
             this.Refresh();
           },
-          OnSlotClick: this.readOnly
-            ? undefined
-            : (dateKey, startHour) => {
-                if (this.callbacks.OnSlotClick) {
-                  this.callbacks.OnSlotClick(dateKey, startHour);
-                } else if (this.showNewEventButton && this.callbacks.OnCreateEvent && this.hasWritableSource()) {
-                  this.OpenCreateModal(dateKey, startHour);
+          OnSlotClick:
+            !this.readOnly &&
+            (Boolean(this.callbacks.OnSlotClick) ||
+              (this.showNewEventButton && Boolean(this.callbacks.OnCreateEvent) && this.hasWritableSource()))
+              ? (dateKey, startHour) => {
+                  if (this.callbacks.OnSlotClick) {
+                    this.callbacks.OnSlotClick(dateKey, startHour);
+                  } else if (this.showNewEventButton && this.callbacks.OnCreateEvent && this.hasWritableSource()) {
+                    this.OpenCreateModal(dateKey, startHour);
+                  }
                 }
-              },
+              : undefined,
         }),
       );
       root.appendChild(main);
@@ -1474,10 +1586,11 @@ export class MJUnifiedCalendarController {
                         .then(() => cancelHandler(evt))
                         .then((res) => {
                           if (this.isDestroyed || !res?.Success) return;
-                          this.invalidateDossierRequests();
                           this.events = this.events.filter((e) => !CalendarIdsEqual(e.ID, evt.ID));
                           this.recomputeLocalConflicts();
+                          this.callbacks.OnEventsChanged?.(this.events);
                           if (CalendarIdsEqual(this.selectedEventId, evt.ID)) {
+                            this.invalidateDossierRequests();
                             this.selectedEventId = null;
                           }
                           this.Refresh();
@@ -1525,6 +1638,7 @@ export class MJUnifiedCalendarController {
           ShowColorLegend: this.showColorLegend,
           ShowCurrentTimeLine: this.showCurrentTimeLine,
           AllowDragReschedule: this.allowDragReschedule,
+          AllowResize: this.allowResize,
           EnableQuickCreate: this.enableQuickCreate,
           ReadOnly: this.readOnly,
           KeyboardNavigation: this.keyboardNavigation,

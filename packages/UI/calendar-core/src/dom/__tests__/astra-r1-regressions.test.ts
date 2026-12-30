@@ -380,4 +380,170 @@ describe('Astra R1 Regressions (H3-H18, M3-M13)', () => {
     dataCtrl.Destroy();
     host.remove();
   });
+
+  it('Astra R2 edge cases (H4 dialog unchanged midnight, H6 cancel A keeps B dossier, H7 simultaneous SelectedEventID+ActiveDossier, H9 mixed-case error & cloned rollback, H10 live SyncSources, H13 suggested slots nonblocking, H18 local toggle preserved, M4/R2-M1 upsert)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+
+    // H4: Unchanged timed event ending at midnight does NOT collapse to zero duration on dialog Save!
+    const start16 = new Date(2026, 11, 10, 16, 0, 0, 0);
+    const endMidnight = new Date(2026, 11, 11, 0, 0, 0, 0);
+    const dlgCtrl = new MJUnifiedCalendarController({
+      Container: host,
+      AnchorDate: new Date(2026, 11, 1),
+      Records: [{ ID: 'm1', Name: 'Late Shift', StartAt: start16.toISOString(), EndAt: endMidnight.toISOString() }],
+      StartField: 'StartAt',
+      EndField: 'EndAt',
+    });
+    const pill = host.querySelector<HTMLButtonElement>('.mj-cal-event[data-event-key="m1"]')!;
+    pill.focus();
+    pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const saveBtn = host.querySelector<HTMLButtonElement>('[data-testid="cal-edit-dialog-save"]')!;
+    saveBtn.click();
+    expect(new Date(String(dlgCtrl.Records[0]!['EndAt'])).getTime()).toBe(endMidnight.getTime());
+    // H15: Focus restored to freshly rendered pill, NOT document.body!
+    expect(document.activeElement?.getAttribute('data-event-key')).toBe('m1');
+    dlgCtrl.Destroy();
+
+    // H7: Simultaneous SelectedEventID + private ActiveDossier preserves dossier & keeps Edit disabled!
+    const evtPriv: CalendarEventModel = { ...events[1]!, ID: 'EVT-MixedCase-1', IsOrganizer: true, IsPrivate: false, IsEditableComplete: true };
+    const privDossier: CalendarEventDossierModel = {
+      Event: { ...evtPriv, IsPrivate: true },
+      Capabilities: sources[0]!.Capabilities,
+      CanEdit: true,
+      LinkedRecords: [],
+      RelatedThreads: [],
+      Conflicts: [],
+      UncheckedSources: [],
+    };
+    const privCtrl = new MJUnifiedCalendarController({
+      Container: host,
+      Events: [evtPriv],
+      CalendarSources: sources,
+      ShowCalendarSources: true,
+      ShowDetailDrawer: true,
+      ShowRsvpIndicators: true,
+      AnchorDateKey: '2026-10-15',
+      Callbacks: {
+        OnUpdateEvent: async () => ({ Success: true }),
+        OnRespondRsvp: async () => ({ Success: false, ErrorMessage: 'Server denied' }),
+      },
+    });
+    privCtrl.Sync({
+      Events: [evtPriv],
+      CalendarSources: sources,
+      ShowCalendarSources: true,
+      ShowDetailDrawer: true,
+      ShowRsvpIndicators: true,
+      AnchorDateKey: '2026-10-15',
+      SelectedEventID: evtPriv.ID,
+      ActiveDossier: privDossier,
+      Callbacks: {
+        OnUpdateEvent: async () => ({ Success: true }),
+        OnRespondRsvp: async () => ({ Success: false, ErrorMessage: 'Server denied' }),
+      },
+    });
+    const privEditBtn = host.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-edit-btn"]');
+    expect(privEditBtn?.disabled).toBe(true);
+
+    // H18: Locally toggling source checkbox survives unrelated Sync() (e.g. IsLoading change)!
+    const srcCheckbox = host.querySelector<HTMLInputElement>('[data-testid="cal-source-toggle-icf-google::primary"]');
+    if (srcCheckbox) {
+      srcCheckbox.click();
+      expect(privCtrl.GetState().HiddenSourceIDs).toContain('icf-google::primary');
+      privCtrl.Sync({
+        Events: [evtPriv],
+        CalendarSources: sources,
+        ShowCalendarSources: true,
+        ShowDetailDrawer: true,
+        IsLoading: true,
+        AnchorDateKey: '2026-10-15',
+      });
+      expect(privCtrl.GetState().HiddenSourceIDs).toContain('icf-google::primary');
+    }
+    privCtrl.Destroy();
+
+    // H9: Mixed-case ID RSVP failure displays error & rolls back even when caller clones ctrl.Events!
+    const rsvpEvt: CalendarEventModel = { ...events[1]!, ID: 'EVT-MixedCase-RSVP', IsOrganizer: false, ResponseStatus: 'None' };
+    let rejectRsvp!: (v: { Success: boolean; ErrorMessage?: string }) => void;
+    const rsvpCtrl = new MJUnifiedCalendarController({
+      Container: host,
+      Events: [rsvpEvt],
+      CalendarSources: sources,
+      ShowDetailDrawer: true,
+      ShowRsvpIndicators: true,
+      AnchorDateKey: '2026-10-15',
+      Callbacks: {
+        OnRespondRsvp: () => new Promise((resolve) => { rejectRsvp = resolve; }),
+      },
+    });
+    rsvpCtrl.SelectEventByID(rsvpEvt.ID);
+    host.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-rsvp-Accept"]')!.click();
+    // Caller clones ctrl.Events (which includes optimistic Accepted) during pending request
+    rsvpCtrl.Update({ Events: rsvpCtrl.Events.map((e) => ({ ...e })) });
+    rejectRsvp({ Success: false, ErrorMessage: 'MixedCase failure' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rsvpCtrl.Events[0]!.ResponseStatus).toBe('None');
+    expect(host.textContent).toContain('MixedCase failure');
+    rsvpCtrl.Destroy();
+
+    // H10: Removing all sources while event modal is open disables Save and blocks submission
+    const submitSpy = vi.fn(async () => ({ Success: true }));
+    const openCtrl = new MJUnifiedCalendarController({
+      Container: host,
+      Events: [events[1]!],
+      CalendarSources: sources,
+      ShowNewEventButton: true,
+      AnchorDateKey: '2026-10-15',
+      Callbacks: { OnCreateEvent: submitSpy },
+    });
+    openCtrl.OpenCreateModal('2026-10-15', 10);
+    openCtrl.Sync({
+      Events: [events[1]!],
+      CalendarSources: [],
+      ShowNewEventButton: true,
+      AnchorDateKey: '2026-10-15',
+      Callbacks: { OnCreateEvent: submitSpy },
+    });
+    const modalSave = host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!;
+    expect(modalSave.disabled).toBe(true);
+    modalSave.click();
+    expect(submitSpy).not.toHaveBeenCalled();
+    openCtrl.Destroy();
+
+    // H13: Suggested slots ignore nonblocking calendars (BlocksAvailability: false)
+    const modal = new MJCalendarEventModalController({});
+    modal.Mount(host);
+    const outlookBlockingEvt: CalendarEventModel = {
+      ...events[1]!,
+      ID: 'blk-1',
+      SourceID: sources[0]!.SourceID,
+      StartIso: new Date(2026, 9, 15, 14, 0, 0, 0).toISOString(),
+      EndIso: new Date(2026, 9, 15, 15, 0, 0, 0).toISOString(),
+      IsAllDay: false,
+    };
+    const nonBlockingFullDay: CalendarEventModel = {
+      ...events[0]!,
+      ID: 'nonblk-1',
+      SourceID: sources[2]!.SourceID, // ICF Shared has BlocksAvailability: false!
+      StartIso: '2026-10-15T00:00:00.000Z',
+      EndIso: '2026-10-16T00:00:00.000Z',
+      IsAllDay: true,
+      ShowAs: 'oof',
+    };
+    modal.Open({
+      Sources: sources,
+      ExistingEvents: [outlookBlockingEvt, nonBlockingFullDay],
+      DefaultDateKey: '2026-10-15',
+      DefaultStartHour: 14,
+    });
+    // Should still offer free suggested slots on Outlook despite non-blocking ICF Shared OOF!
+    expect(host.querySelectorAll('[data-testid="calendar-modal-suggest-slot"]').length).toBeGreaterThan(0);
+    modal.Destroy();
+
+    host.remove();
+  });
 });

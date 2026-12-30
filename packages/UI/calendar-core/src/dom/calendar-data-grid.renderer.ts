@@ -73,6 +73,7 @@ export interface CalendarDataGridRenderParams {
   ShowColorLegend: boolean;
   ShowCurrentTimeLine: boolean;
   AllowDragReschedule: boolean;
+  AllowResize?: boolean;
   EnableQuickCreate: boolean;
   ReadOnly: boolean;
   KeyboardNavigation: boolean;
@@ -473,7 +474,9 @@ function renderDataAgenda(params: CalendarDataGridRenderParams, body: HTMLElemen
     list.appendChild(section);
   }
 
-  SetRovingTabIndex(eventEls, 0);
+  if (params.KeyboardNavigation) {
+    SetRovingTabIndex(eventEls, 0);
+  }
   body.appendChild(list);
 }
 
@@ -675,7 +678,7 @@ function handleEventKeydown(
   } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
     ev.preventDefault();
     MoveRovingFocus(eventEls, pos, -1);
-  } else if (ev.key === 'Enter' && params.AllowDragReschedule && !params.ReadOnly && params.OnOpenEventEditDialog) {
+  } else if (ev.key === 'Enter' && (params.AllowDragReschedule || params.AllowResize) && !params.ReadOnly && params.OnOpenEventEditDialog) {
     ev.preventDefault();
     params.OnOpenEventEditDialog(evKey, pill);
   } else if (ev.key === 'Enter' || ev.key === ' ') {

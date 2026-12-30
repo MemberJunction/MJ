@@ -445,7 +445,7 @@
   border-bottom: 1px solid var(--mj-border-default);
 }
 
-.mj-cal-hour-label {
+.mj-cal-time-ruler > .mj-cal-hour-label {
   height: 44px;
   padding: 4px 8px 0 0;
   font-size: 11px;
@@ -2103,6 +2103,13 @@
    Visual Polish Fixes: Sidebar, Mini-Month, Sources, Hour Gutter & Dossier
    100% --mj-* semantic design tokens. Zero hardcoded colors.
    ============================================================================ */
+
+.mj-cal-workspace,
+.mj-cal-workspace .mj-cal-sidebar,
+.mj-cal-workspace .mj-cal-main,
+.mj-cal-workspace .mj-cal-dossier {
+  box-sizing: border-box;
+}
 
 .mj-cal-workspace .mj-cal-sidebar {
   width: 248px;

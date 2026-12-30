@@ -6441,9 +6441,20 @@ export class MJInboxWorkspaceController {
   private async ensureCalendarDataLoaded(): Promise<void> {
     if (this.calendarLoadedOnce) return;
     this.calendarLoadedOnce = true;
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 21);
+    const now = this.calendarNow ?? new Date();
+    const activeMode = this.layoutPrefs.CalendarViewMode ?? 'week';
+    let start: Date;
+    let end: Date;
+    if (activeMode === 'month') {
+      // Full 6-week visible month grid buffer (Mon..Sun inclusive + 1d exclusive)
+      const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+      const lastOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      start = new Date(firstOfMonth.getFullYear(), firstOfMonth.getMonth(), firstOfMonth.getDate() - 7);
+      end = new Date(lastOfMonth.getFullYear(), lastOfMonth.getMonth(), lastOfMonth.getDate() + 8);
+    } else {
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
+      end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 21);
+    }
     await this.loadCalendarWindow(start.toISOString(), end.toISOString());
   }
 

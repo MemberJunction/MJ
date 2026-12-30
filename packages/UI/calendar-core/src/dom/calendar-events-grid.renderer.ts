@@ -184,7 +184,7 @@ function buildEventsMonthView(params: CalendarEventsGridRenderParams): HTMLEleme
   return wrap;
 }
 
-function buildMonthEventPill(params: CalendarEventsGridRenderParams, evt: CalendarEventModel): HTMLButtonElement {
+function buildMonthEventPill(params: CalendarEventsGridRenderParams, evt: CalendarEventModel, dismissOverflow = false): HTMLButtonElement {
   const { Doc, SelectedEvent, Listeners } = params;
   const pill = CreateBtn(Doc, 'mj-cal-month-event-pill', '', `cal-event-${evt.ExternalEventID}`);
   pill.dataset['eventKey'] = evt.ID;
@@ -196,6 +196,9 @@ function buildMonthEventPill(params: CalendarEventsGridRenderParams, evt: Calend
   appendEventMetaBadges(Doc, pill, evt, params.ShowConflictIndicators, params.ShowRsvpIndicators, true);
   Listeners.Add(pill, 'click', (e) => {
     e.stopPropagation();
+    if (dismissOverflow) {
+      params.OnToggleOverflowPopover?.(null);
+    }
     params.OnSelectEvent(evt);
   });
   if (params.OnEventDoubleClick) {
@@ -232,10 +235,7 @@ function buildRichMonthOverflowPopover(
 
   const list = CreateEl(Doc, 'div', 'mj-cal-overflow-list');
   for (const evt of dayEvents) {
-    const pill = buildMonthEventPill(params, evt);
-    Listeners.Add(pill, 'click', () => {
-      params.OnToggleOverflowPopover?.(null);
-    });
+    const pill = buildMonthEventPill(params, evt, true);
     list.appendChild(pill);
   }
   popover.appendChild(list);
