@@ -42,6 +42,7 @@ import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.j
 import { HeaderBar, type ConnectionStatus, type ShowcaseSurfaceTab, type ShowcaseTheme } from './HeaderBar.js';
 import { HtmlEditorSection } from './HtmlEditorSection.js';
 import { InboxShowcaseTab } from './InboxShowcaseTab.js';
+import { MediaStudioShowcaseTab } from './MediaStudioShowcaseTab.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
 import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
@@ -104,7 +105,13 @@ export function App(props: AppProps) {
     }
     return 'light';
   });
-  const [activeSurfaceTab, setActiveSurfaceTab] = useState<ShowcaseSurfaceTab>('displays');
+  const [activeSurfaceTab, setActiveSurfaceTab] = useState<ShowcaseSurfaceTab>(() => {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab');
+      if (tab === 'inbox' || tab === 'media') return tab;
+    }
+    return 'displays';
+  });
   const [showBindingRequestDemo, setShowBindingRequestDemo] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return new URLSearchParams(window.location.search).get('demo') === 'binding-request';
@@ -539,6 +546,10 @@ export function App(props: AppProps) {
       ) : activeSurfaceTab === 'inbox' ? (
         <div className="showcase-workspace">
           <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
+      ) : activeSurfaceTab === 'media' ? (
+        <div className="showcase-workspace">
+          <MediaStudioShowcaseTab Provider={provider} />
         </div>
       ) : (
         <>
