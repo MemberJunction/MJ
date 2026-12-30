@@ -28,6 +28,19 @@ import { ResourcePermissionEngine } from "./ResourcePermissions/ResourcePermissi
  */
 export const RUNTIME_COMPILED_VIEW_WHERE_CLAUSE = '1 = 0';
 
+/**
+ * Returns the persisted UserID from change-tracked OldValue when TrackRecordChanges is enabled.
+ * Returns null when change tracking is disabled so callers fall back to ResourcePermissionEngine.
+ */
+function persistedUserViewOwnerID(entity: MJUserViewEntity): string | null {
+    if (!entity.EntityInfo?.TrackRecordChanges) {
+        return null;
+    }
+    const field = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('UserID') : undefined;
+    const persisted = field?.OldValue;
+    return typeof persisted === 'string' && persisted.length > 0 ? persisted : entity.UserID;
+}
+
 @RegisterClass(BaseEntity, 'MJ: User Views')
 export class MJUserViewEntityExtended extends MJUserViewEntity  {
     private _ViewEntityInfo: EntityInfo = null  // case-violation-ok-legacy-back-compat: reached by bracket access outside the declaring class, where a same-named key on an unrelated object is indistinguishable
@@ -385,38 +398,33 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         if (!this.IsSaved)
             return false; // new records can't be deleted
         else {
-            // EXISTING record in the database
-            // check to see if the current user is the OWNER of this view via the UserID property in the record, if there's a match, the user OWNS this views
             const md = this.ProviderToUse as unknown as IMetadataProvider;
-            const user: UserInfo = this.ContextCurrentUser || md.CurrentUser; // take the context current user if it is set, otherwise use the global current user
-            if (UUIDsEqual(this.UserID, user.ID) || user.Type.trim().toLowerCase() === 'owner' ) {
-                return this.CheckPermissions(EntityPermissionType.Delete, false); // exsiting records OWNED by current user, can be edited so long as we have Update permissions;
+            const user: UserInfo = this.ContextCurrentUser || md.CurrentUser;
+            const persistedOwnerID = persistedUserViewOwnerID(this);
+            if ((persistedOwnerID !== null && UUIDsEqual(persistedOwnerID, user.ID)) || user.Type.trim().toLowerCase() === 'owner') {
+                return this.CheckPermissions(EntityPermissionType.Delete, false);
             }
             else {
-                // if the user is not an admin, and they are NOT the owner of the view, we check the permissions on the resource
                 const perms = ResourcePermissionEngine.Instance.GetUserResourcePermissionLevel(this.ViewResourceTypeID, this.ID, user);
-                return perms === 'Owner'; // this is the only level that can delete a view
+                return perms === 'Owner';
             }
         }
     }
 
     private calculateUserCanEdit(): boolean {
         if (!this.IsSaved) {
-            return this.CheckPermissions(EntityPermissionType.Create, false); // new records an be edited so long as we have Create permissions
+            return this.CheckPermissions(EntityPermissionType.Create, false);
         }
         else {
-            // EXISTING record in the database
-            // check to see if the current user is the OWNER of this view via the UserID property in the record, if there's a match, the user OWNS this views
-            // so of course they can save it
             const md = this.ProviderToUse as unknown as IMetadataProvider;
-            const user: UserInfo = this.ContextCurrentUser || md.CurrentUser; // take the context current user if it is set, otherwise use the global current user
-            if (UUIDsEqual(this.UserID, user.ID) || user.Type.trim().toLowerCase() === 'owner') {
-                return this.CheckPermissions(EntityPermissionType.Update, false); // exsiting records OWNED by current user, can be edited so long as we have Update permissions;
+            const user: UserInfo = this.ContextCurrentUser || md.CurrentUser;
+            const persistedOwnerID = persistedUserViewOwnerID(this);
+            if ((persistedOwnerID !== null && UUIDsEqual(persistedOwnerID, user.ID)) || user.Type.trim().toLowerCase() === 'owner') {
+                return this.CheckPermissions(EntityPermissionType.Update, false);
             }
             else {
-                // if the user is not an admin, and they are NOT the owner of the view, we check the permissions on the resource
                 const perms = ResourcePermissionEngine.Instance.GetUserResourcePermissionLevel(this.ViewResourceTypeID, this.ID, user);
-                return perms === 'Owner' || perms === 'Edit'; // these are the only two levels that can save a view
+                return perms === 'Owner' || perms === 'Edit';
             }
         }
     }
@@ -497,6 +505,26 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
     }
 
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (this.IsSaved) {
+            const md = this.ProviderToUse as unknown as IMetadataProvider;
+            const user: UserInfo | undefined = this.ContextCurrentUser || md?.CurrentUser;
+            const isOwnerRole = user?.Type?.trim().toLowerCase() === 'owner';
+            const persistedOwnerID = persistedUserViewOwnerID(this);
+            const userIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('UserID') : undefined;
+            const isChangingOwner = persistedOwnerID === null
+                ? Boolean(userIdField?.Dirty)
+                : !UUIDsEqual(this.UserID, persistedOwnerID);
+            if (isChangingOwner && !isOwnerRole && (!persistedOwnerID || !user || !UUIDsEqual(persistedOwnerID, user.ID))) {
+                const res: BaseEntityResult = new BaseEntityResult();
+                res.Success = false;
+                res.Message = 'Only the owner of a view can transfer its ownership';
+                res.StartedAt = new Date();
+                res.EndedAt = new Date();
+                this.RegisterResultHistoryEntry(res);
+                return false;
+            }
+        }
+
         if (this.UserCanEdit) {
             // we want to preprocess the Save() call because we need to regenerate the WhereClause in some situations.
             // NOTE: use IsSaved (not the ID) to detect a brand-new record. NewRecord() pre-assigns a UUID primary key,

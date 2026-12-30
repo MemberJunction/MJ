@@ -103,9 +103,16 @@ vi.mock('../generated/entity_subclasses', () => ({
         SmartFilterWhereClause: string | null = null;
         SmartFilterExplanation: string | null = null;
         IsSaved = false;
+        EntityInfo = { TrackRecordChanges: true };
         ContextCurrentUser: { ID: string; Type: string } | null = null;
         ResultHistory: unknown[] = [];
         Fields: unknown[] = [];
+        GetFieldByName(name: string) {
+            if (name.toLowerCase() === 'userid') {
+                return { Name: 'UserID', Value: this.UserID, OldValue: this.UserID, Dirty: false };
+            }
+            return undefined;
+        }
         LoadFromData() { return Promise.resolve(true); }
         Load() { return Promise.resolve(true); }
         Delete(options?: EntityDeleteOptions) { return deleteUserView(options); }
@@ -1991,5 +1998,93 @@ describe('MJUserViewEntityExtended.GenerateWhereClauseFromFilterState FLS enforc
                 MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(JSON.stringify(state), entityInfo as never),
             ).toBe('1 = 0');
         }
+    });
+});
+
+describe('MJUserViewEntityExtended persisted owner checks', () => {
+    const engine = ResourcePermissionEngine.Instance as unknown as {
+        ResourceTypes: Array<{ ID: string; Name: string; Entity: string }>;
+        GetUserResourcePermissionLevel: ReturnType<typeof vi.fn>;
+    };
+    const USER_VIEWS_RT = { ID: 'rt-user-views', Name: 'User Views', Entity: 'MJ: User Views' };
+
+    function makeSavedView(opts: {
+        persistedUserID: string;
+        currentUserID: string;
+        assignedUserID?: string;
+        trackRecordChanges?: boolean;
+        userType?: string;
+    }): MJUserViewEntityExtended {
+        const view = bare(MJUserViewEntityExtended);
+        const props = view as unknown as Record<string, unknown>;
+        const assigned = opts.assignedUserID ?? opts.persistedUserID;
+        props['ID'] = 'view-owner-test';
+        props['UserID'] = assigned;
+        props['IsSaved'] = true;
+        props['EntityInfo'] = { TrackRecordChanges: opts.trackRecordChanges ?? true };
+        props['ProviderToUse'] = { CurrentUser: { ID: opts.currentUserID, Type: opts.userType ?? 'User' } };
+        props['ContextCurrentUser'] = { ID: opts.currentUserID, Type: opts.userType ?? 'User' };
+        props['GetFieldByName'] = (name: string) => {
+            if (name.toLowerCase() === 'userid') {
+                return {
+                    Name: 'UserID',
+                    Value: assigned,
+                    OldValue: opts.persistedUserID,
+                    Dirty: assigned !== opts.persistedUserID,
+                };
+            }
+            return undefined;
+        };
+        props['CheckPermissions'] = () => true;
+        return view;
+    }
+
+    beforeEach(() => {
+        engine.ResourceTypes = [USER_VIEWS_RT];
+        engine.GetUserResourcePermissionLevel.mockReset();
+        engine.GetUserResourcePermissionLevel.mockReturnValue(null);
+    });
+
+    afterEach(() => {
+        engine.ResourceTypes = [];
+        engine.GetUserResourcePermissionLevel.mockReset();
+    });
+
+    it('uses persisted UserID OldValue rather than modified UserID when evaluating UserCanEdit and UserCanDelete', () => {
+        const view = makeSavedView({
+            persistedUserID: 'owner-1',
+            currentUserID: 'other-2',
+            assignedUserID: 'other-2',
+            trackRecordChanges: true,
+        });
+
+        expect(view.UserCanEdit).toBe(false);
+        expect(view.UserCanDelete).toBe(false);
+    });
+
+    it('withholds owner shortcut when TrackRecordChanges is disabled and falls back to ResourcePermissionEngine', () => {
+        const view = makeSavedView({
+            persistedUserID: 'other-2',
+            currentUserID: 'other-2',
+            assignedUserID: 'other-2',
+            trackRecordChanges: false,
+        });
+
+        expect(view.UserCanEdit).toBe(false);
+        expect(view.UserCanDelete).toBe(false);
+        expect(engine.GetUserResourcePermissionLevel).toHaveBeenCalled();
+    });
+
+    it('prevents a shared editor from reassigning UserID on a saved view during Save()', async () => {
+        engine.GetUserResourcePermissionLevel.mockReturnValue('Edit');
+        const view = makeSavedView({
+            persistedUserID: 'owner-1',
+            currentUserID: 'editor-2',
+            assignedUserID: 'editor-2',
+            trackRecordChanges: true,
+        });
+
+        const saved = await view.Save();
+        expect(saved).toBe(false);
     });
 });

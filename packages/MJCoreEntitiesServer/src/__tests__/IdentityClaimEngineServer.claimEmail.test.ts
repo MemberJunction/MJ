@@ -35,4 +35,27 @@ describe('IdentityClaimEngineServer claim email', () => {
         expect(mocks.sendSingleMessage).toHaveBeenCalledTimes(1);
         expect(mocks.sendSingleMessage.mock.calls[0][2]).toMatchObject({ ContainsSecrets: true });
     });
+
+    it('writes escaped HTML to HTMLBody and plain text to Body when no template is configured', async () => {
+        mocks.sendSingleMessage.mockClear();
+        const engine = IdentityClaimEngineServer.Instance as unknown as { sendClaimEmail: SendClaimEmail };
+        const claim = { ID: 'claim-2', NormalizedEmail: 'claimant@example.com', ExpiresAt: new Date(Date.now() + 86400000) } as MJIdentityClaimEntity;
+        const claimType = { Name: 'R&D <Portal>' } as MJIdentityClaimTypeEntity;
+
+        const sent = await engine.sendClaimEmail.call(
+            engine,
+            claim,
+            claimType,
+            { ClaimBaseURL: 'https://portal.test/path?x=1&y="2"' },
+            'token-value',
+        );
+
+        expect(sent).toBe(true);
+        const msg = mocks.sendSingleMessage.mock.calls[0][2] as { Body?: string; HTMLBody?: string };
+        expect(msg.HTMLBody).toBeDefined();
+        expect(msg.HTMLBody).toContain('R&amp;D &lt;Portal&gt;');
+        expect(msg.HTMLBody).toContain('href="https://portal.test/path?x=1&amp;y=&quot;2&quot;/claims/redeem?id=claim-2&amp;token=token-value"');
+        expect(msg.Body).not.toContain('<div');
+        expect(msg.Body).toContain('https://portal.test/path');
+    });
 });

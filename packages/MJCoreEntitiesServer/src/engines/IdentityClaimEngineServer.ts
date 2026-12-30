@@ -351,20 +351,29 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
                     ...(params.TemplateData ?? {})
                 };
             } else {
-                // 3.4 Clean default responsive email body with escaped HTML
-                message.Body = `
+                const escapedClaimType = this.escapeHtml(claimType.Name);
+                const escapedEmail = this.escapeHtml(claim.NormalizedEmail);
+                const escapedClaimUrl = this.escapeHtml(claimUrl);
+                const expiresDate = claim.ExpiresAt.toLocaleDateString();
+
+                message.Body =
+                    `Claim Your ${claimType.Name}\n\n` +
+                    `An item or entitlement has been issued to ${claim.NormalizedEmail}. Open the link below to access or link it to your account:\n\n` +
+                    `${claimUrl}\n\n` +
+                    `This claim link is valid until ${expiresDate}. If you did not expect this, you can safely ignore this email.`;
+                message.HTMLBody = `
                     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; color: #1e293b;">
-                        <h2 style="color: #0f172a; margin-bottom: 16px;">Claim Your ${this.escapeHtml(claimType.Name)}</h2>
+                        <h2 style="color: #0f172a; margin-bottom: 16px;">Claim Your ${escapedClaimType}</h2>
                         <p style="font-size: 15px; line-height: 1.6; margin-bottom: 24px;">
-                            An item or entitlement has been issued to <strong>${this.escapeHtml(claim.NormalizedEmail)}</strong>. Click the link below to access or link it to your account:
+                            An item or entitlement has been issued to <strong>${escapedEmail}</strong>. Click the link below to access or link it to your account:
                         </p>
                         <div style="margin-bottom: 28px;">
-                            <a href="${claimUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">
-                                View & Redeem Claim
+                            <a href="${escapedClaimUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">
+                                View &amp; Redeem Claim
                             </a>
                         </div>
                         <p style="font-size: 13px; color: #64748b;">
-                            This claim link is valid until ${claim.ExpiresAt.toLocaleDateString()}. If you did not expect this, you can safely ignore this email.
+                            This claim link is valid until ${this.escapeHtml(expiresDate)}. If you did not expect this, you can safely ignore this email.
                         </p>
                     </div>
                 `;

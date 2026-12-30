@@ -338,3 +338,24 @@ describe('anonymous redemption ignores the delivery email', () => {
         expect(result).toMatchObject({ success: true, userId: ANONYMOUS_USER_ID, email: 'anonymous@magic-link.local' });
     });
 });
+
+describe('MagicLinkService invite email formatting', () => {
+    it('escapes HTML-significant characters in application name and link href', async () => {
+        const sendSpy = vi.mocked(CommunicationEngine.Instance.SendSingleMessage);
+        sendSpy.mockClear();
+
+        const service = new MagicLinkService('https://api.example.com', makeConfig());
+        const sent = await service['sendInviteEmail'](
+            'recipient@example.com',
+            'https://api.example.com/auth/magic?t=1&name="a"',
+            'R&D <Alpha> "Portal"',
+            owner,
+        );
+
+        expect(sent).toBe(true);
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+        const msg = sendSpy.mock.calls[0][2] as { HTMLBody?: string; Body?: string };
+        expect(msg.HTMLBody).toContain('R&amp;D &lt;Alpha&gt; &quot;Portal&quot;');
+        expect(msg.HTMLBody).toContain('href="https://api.example.com/auth/magic?t=1&amp;name=&quot;a&quot;"');
+    });
+});

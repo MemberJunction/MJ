@@ -6,7 +6,7 @@ import {
     PermissionProviderBase,
     UserInfo,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 interface AIAgentPermissionRow {
     ID: string;
@@ -91,8 +91,8 @@ export class AIAgentPermissionProvider extends PermissionProviderBase {
         if (resourceType && resourceType !== 'AI Agents') return [];
 
         const userRoleIds = (user.UserRoles ?? []).map((ur) => ur.RoleID);
-        const userFilter = `UserID='${user.ID}'`;
-        const roleFilter = userRoleIds.length ? `RoleID IN (${userRoleIds.map((r) => `'${r}'`).join(',')})` : null;
+        const userFilter = `UserID='${EscapeSQLString(user.ID)}'`;
+        const roleFilter = userRoleIds.length ? `RoleID IN (${userRoleIds.map((r) => `'${EscapeSQLString(r)}'`).join(',')})` : null;
         const combinedFilter = roleFilter ? `(${userFilter}) OR (${roleFilter})` : userFilter;
 
         const rows = await this.fetchRows<AIAgentPermissionRow>(
@@ -131,7 +131,7 @@ export class AIAgentPermissionProvider extends PermissionProviderBase {
 
         const rows = await this.fetchRows<AIAgentPermissionRow>(
             'MJ: AI Agent Permissions',
-            `AgentID='${resourceId}'`,
+            `AgentID='${EscapeSQLString(resourceId)}'`,
             ['ID', 'AgentID', 'RoleID', 'UserID', 'Role', 'User', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
             'GetResourcePermissions'
         );
@@ -159,7 +159,7 @@ export class AIAgentPermissionProvider extends PermissionProviderBase {
     private async fetchPermissionsForAgent(agentId: string): Promise<AIAgentPermissionRow[]> {
         return this.fetchRows<AIAgentPermissionRow>(
             'MJ: AI Agent Permissions',
-            `AgentID='${agentId}'`,
+            `AgentID='${EscapeSQLString(agentId)}'`,
             ['ID', 'AgentID', 'RoleID', 'UserID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
             'fetchPermissionsForAgent'
         );

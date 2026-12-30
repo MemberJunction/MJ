@@ -4,6 +4,32 @@ import type { Observable } from "rxjs";
 import { MJResourcePermissionEntity, MJResourceTypeEntity } from "../../generated/entity_subclasses";
 
 /**
+ * Returns true when a permission is Approved and its optional StartSharingAt / EndSharingAt window includes nowMs.
+ */
+function isPermissionActiveAt(permission: MJResourcePermissionEntity, nowMs: number): boolean {
+    if (permission.Status !== 'Approved') {
+        return false;
+    }
+    if (permission.StartSharingAt != null) {
+        const startMs = permission.StartSharingAt instanceof Date
+            ? permission.StartSharingAt.getTime()
+            : Date.parse(String(permission.StartSharingAt));
+        if (!Number.isFinite(startMs) || startMs > nowMs) {
+            return false;
+        }
+    }
+    if (permission.EndSharingAt != null) {
+        const endMs = permission.EndSharingAt instanceof Date
+            ? permission.EndSharingAt.getTime()
+            : Date.parse(String(permission.EndSharingAt));
+        if (!Number.isFinite(endMs) || endMs <= nowMs) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * Resource Permission Engine is used for accessing metadata about permissions for resources and also determining if a user has access to a resource and at what level.
  */
 @RegisterForStartup()
@@ -114,7 +140,8 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
         // Combine user-specific permissions and role-based permissions
         const allPermissionsForUser = userPermissions.concat(rolePermissions);
 
-        const approvedPermissionsForUser = allPermissionsForUser.filter((p) => p.Status === 'Approved');
+        const nowMs = Date.now();
+        const approvedPermissionsForUser = allPermissionsForUser.filter((p) => isPermissionActiveAt(p, nowMs));
 
         // If no permissions are found, return null
         if (approvedPermissionsForUser.length === 0) {
@@ -135,7 +162,7 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
 
     /**
      * Returns all the permissions a user has for a specific resource type based on both their user-specific permissions and permissions assigned through roles.
-     * This only returns MJResourcePermissionEntity objects that have Status === Approved.
+     * This only returns active MJResourcePermissionEntity objects that have Status === Approved and are within their effective date window.
      * @param user
      * @param ResourceTypeID
      * @returns
@@ -149,8 +176,9 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
         }
         permissions = permissions.concat(rolePermissions);
 
-        // now filter to ONLY approved permissions
-        permissions = permissions.filter((r) => r.Status === 'Approved');
+        // Filter to approved permissions whose effective window includes the current time
+        const nowMs = Date.now();
+        permissions = permissions.filter((r) => isPermissionActiveAt(r, nowMs));
 
         // now, we reduce the array so that we only have the highest permission level for each resourcetypeid/resourcerecordid combination.
         // Keyed by the normalized pair so this stays linear; a swap deletes and re-adds the key, which moves the

@@ -1064,10 +1064,10 @@ export class TemplatedCommunicationService
   private buildComplianceFooterHTML(obligations: ComplianceObligations): string | undefined {
     const parts: string[] = [];
     if (obligations.RequireSenderPostalAddress && obligations.SenderPostalAddress) {
-      parts.push(`<span>${obligations.SenderPostalAddress}</span>`);
+      parts.push(`<span>${escapeComplianceHtml(obligations.SenderPostalAddress)}</span>`);
     }
     if (obligations.RequireFooterUnsubscribe && obligations.UnsubscribeURL) {
-      parts.push(`<a href="${obligations.UnsubscribeURL}">Unsubscribe</a>`);
+      parts.push(`<a href="${escapeComplianceHtml(obligations.UnsubscribeURL)}">Unsubscribe</a>`);
     }
     if (parts.length === 0) return undefined;
     return `<div data-mj-compliance-footer="true">${parts.join(' | ')}</div>`;
@@ -1093,4 +1093,13 @@ export class TemplatedCommunicationService
     }
     return chunks;
   }
+}
+
+function escapeComplianceHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

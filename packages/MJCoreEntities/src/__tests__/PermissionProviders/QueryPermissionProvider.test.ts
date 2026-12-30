@@ -181,4 +181,20 @@ describe('QueryPermissionProvider', () => {
             expect(await provider.GetPermissionsSharedWithUser(USER_A)).toEqual([]);
         });
     });
+
+    describe('filter escaping', () => {
+        it('escapes apostrophes in query and role identifiers', async () => {
+            const userWithQuotedRole = {
+                ID: 'AAA',
+                Name: 'User A',
+                UserRoles: [{ RoleID: "role'1" }],
+            } as unknown as UserInfo;
+
+            await provider.CheckPermission(userWithQuotedRole, 'Queries', "query'1", 'Execute');
+            await provider.GetUserResources(userWithQuotedRole);
+
+            expect(runViewCalls[0]?.ExtraFilter).toBe("QueryID='query''1'");
+            expect(runViewCalls[1]?.ExtraFilter).toBe("RoleID IN ('role''1')");
+        });
+    });
 });

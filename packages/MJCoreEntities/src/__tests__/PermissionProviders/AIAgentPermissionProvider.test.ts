@@ -210,4 +210,22 @@ describe('AIAgentPermissionProvider', () => {
             expect(result).toEqual([]);
         });
     });
+
+    describe('filter escaping', () => {
+        it('escapes apostrophes in agent, user, and role identifiers', async () => {
+            const userWithQuotedIds = {
+                ID: "user'1",
+                Name: 'User A',
+                UserRoles: [{ RoleID: "role'1" }],
+            } as unknown as UserInfo;
+
+            await provider.CheckPermission(userWithQuotedIds, 'AI Agents', "agent'1", 'Read');
+            await provider.GetUserResources(userWithQuotedIds);
+            await provider.GetResourcePermissions('AI Agents', "agent'2");
+
+            expect(runViewCalls[0]?.ExtraFilter).toBe("AgentID='agent''1'");
+            expect(runViewCalls[1]?.ExtraFilter).toBe("(UserID='user''1') OR (RoleID IN ('role''1'))");
+            expect(runViewCalls[2]?.ExtraFilter).toBe("AgentID='agent''2'");
+        });
+    });
 });

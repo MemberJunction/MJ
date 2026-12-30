@@ -18,10 +18,25 @@ const OTHER_TYPE = 'dddddddd-0000-0000-0000-000000000004';
 const R1 = 'eeeeeeee-0000-0000-0000-000000000005';
 const R2 = 'ffffffff-0000-0000-0000-000000000006';
 
-type Row = Pick<MJResourcePermissionEntity, 'ID' | 'Type' | 'UserID' | 'RoleID' | 'ResourceTypeID' | 'ResourceRecordID' | 'PermissionLevel' | 'Status'>;
+type Row = Pick<
+    MJResourcePermissionEntity,
+    'ID' | 'Type' | 'UserID' | 'RoleID' | 'ResourceTypeID' | 'ResourceRecordID' | 'PermissionLevel' | 'Status' | 'StartSharingAt' | 'EndSharingAt'
+>;
 
 function row(ID: string, fields: Partial<Row>): Row {
-    return { ID, Type: 'User', UserID: USER, RoleID: null, ResourceTypeID: TYPE, ResourceRecordID: R1, PermissionLevel: 'View', Status: 'Approved', ...fields };
+    return {
+        ID,
+        Type: 'User',
+        UserID: USER,
+        RoleID: null,
+        ResourceTypeID: TYPE,
+        ResourceRecordID: R1,
+        PermissionLevel: 'View',
+        Status: 'Approved',
+        StartSharingAt: null,
+        EndSharingAt: null,
+        ...fields,
+    };
 }
 
 function engineWith(rows: Row[]): ResourcePermissionEngine {
@@ -66,5 +81,20 @@ describe('ResourcePermissionEngine.GetUserAvailableResources', () => {
 
         expect(ids(engine.GetUserAvailableResources(user, TYPE.toUpperCase()))).toEqual(['kept']);
         expect(ids(engine.GetUserAvailableResources(user))).toEqual(['other-type', 'kept']);
+    });
+
+    it('excludes permissions outside their StartSharingAt / EndSharingAt window in both GetUserAvailableResources and GetUserResourcePermissionLevel', () => {
+        const past = new Date(Date.now() - 60_000);
+        const future = new Date(Date.now() + 60_000);
+        const engine = engineWith([
+            row('expired', { ResourceRecordID: R1, PermissionLevel: 'Owner', EndSharingAt: past }),
+            row('not-started', { ResourceRecordID: R1, PermissionLevel: 'Edit', StartSharingAt: future }),
+            row('active-view', { ResourceRecordID: R1, PermissionLevel: 'View', StartSharingAt: past, EndSharingAt: future }),
+            row('expired-r2', { ResourceRecordID: R2, PermissionLevel: 'Edit', EndSharingAt: past }),
+        ]);
+
+        expect(ids(engine.GetUserAvailableResources(user))).toEqual(['active-view']);
+        expect(engine.GetUserResourcePermissionLevel(TYPE, R1, user)).toBe('View');
+        expect(engine.GetUserResourcePermissionLevel(TYPE, R2, user)).toBeNull();
     });
 });
