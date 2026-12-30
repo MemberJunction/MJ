@@ -470,6 +470,7 @@ export class MJGraphController extends BaseDisplayController<
     const adjacency = this.buildAdjacencyMap(simLinks);
 
     const edgesGroup = zoomLayer.append('g').attr('class', 'mj-graph-edges');
+    const edgeEls: Array<HTMLElement | SVGElement> = [];
     const edgeLines = edgesGroup
       .selectAll<SVGLineElement, SimLink>('line')
       .data(simLinks)
@@ -484,11 +485,55 @@ export class MJGraphController extends BaseDisplayController<
     edgeLines.each((datum, idx, groups) => {
       const lineEl = groups[idx];
       if (!lineEl) return;
+      edgeEls.push(lineEl);
       this.Listen(lineEl, 'click', (ev) => {
         ev.stopPropagation();
+        SetRovingTabIndex(edgeEls, idx);
         this.SelectEdge(datum.ID);
       });
+      this.Listen(lineEl, 'focus', () => {
+        SetRovingTabIndex(edgeEls, idx);
+      });
+      this.Listen(lineEl, 'keydown', (ev) => {
+        if (!this.keyboardNavigation) return;
+        const ke = ev as KeyboardEvent;
+        if (ke.key === 'Enter' || ke.key === ' ') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          this.SelectEdge(datum.ID);
+        } else if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          MoveRovingFocus(edgeEls, idx, 1);
+        } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          MoveRovingFocus(edgeEls, idx, -1);
+        } else if (ke.key === 'Home') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          SetRovingTabIndex(edgeEls, 0);
+          FocusElementWithClearance(edgeEls[0]);
+        } else if (ke.key === 'End') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          SetRovingTabIndex(edgeEls, edgeEls.length - 1);
+          FocusElementWithClearance(edgeEls[edgeEls.length - 1]);
+        } else if (ke.key === 'Escape') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          if (this.selectedEdgeId !== null || this.selectedKeys.size > 0) {
+            this.ClearSelection();
+          }
+        }
+      });
     });
+    if (edgeEls.length > 0) {
+      const activeEdgeIdx = this.selectedEdgeId
+        ? Math.max(0, simLinks.findIndex((l) => IdsEqual(l.ID, this.selectedEdgeId!)))
+        : 0;
+      SetRovingTabIndex(edgeEls, activeEdgeIdx);
+    }
 
     const showLabels = this.config.showEdgeLabels !== false;
     const edgeLabels = showLabels

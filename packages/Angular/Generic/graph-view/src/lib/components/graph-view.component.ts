@@ -141,6 +141,7 @@ export const DEFAULT_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
                 @if (EnableSendToDiagram) {
                     <div class="mj-graph-send-controls">
                         <button
+                            #sendTriggerBtn
                             type="button"
                             mjButton
                             variant="primary"
@@ -194,6 +195,7 @@ export const DEFAULT_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
                         <label class="mj-graph-send-field" [attr.for]="SendTitleInputId">
                             <span class="mj-graph-send-field-label">Diagram title</span>
                             <input
+                                #sendTitleInput
                                 [id]="SendTitleInputId"
                                 type="text"
                                 class="mj-graph-send-input"
@@ -478,6 +480,12 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     @ViewChild('l1Host', { static: true })
     private l1Host?: ElementRef<HTMLDivElement>;
 
+    @ViewChild('sendTriggerBtn')
+    private sendTriggerBtn?: ElementRef<HTMLButtonElement>;
+
+    @ViewChild('sendTitleInput')
+    private sendTitleInput?: ElementRef<HTMLInputElement>;
+
     // ---- Inputs (setter pattern, zero ngOnChanges) ----
     private _title: string = 'Network Graph';
     @Input()
@@ -566,6 +574,17 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         return this._selectedNodeId;
     }
     public set SelectedNodeId(value: string | undefined) {
+        if (
+            value !== undefined &&
+            this._selectedNodeId !== undefined &&
+            GraphIdsEqual(value, this._selectedNodeId) &&
+            this._selectedNodeIds.some((id) => GraphIdsEqual(id, value))
+        ) {
+            return;
+        }
+        if (value === undefined && this._selectedNodeId === undefined && this._selectedNodeIds.length === 0) {
+            return;
+        }
         this._selectedNodeId = value;
         const resolved = value ? (this.findNodeById(value) ?? null) : null;
         this.SelectedNode = resolved;
@@ -590,7 +609,14 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         return [...this._selectedNodeIds];
     }
     public set SelectedNodeIds(value: string[] | undefined) {
-        this.applyMultiSelection(value ?? [], true);
+        const next = value ?? [];
+        if (
+            next.length === this._selectedNodeIds.length &&
+            next.every((id, idx) => GraphIdsEqual(id, this._selectedNodeIds[idx]!))
+        ) {
+            return;
+        }
+        this.applyMultiSelection(next, true);
     }
 
     private _focalNodeId?: string;
@@ -745,6 +771,9 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     public PanY: number = 0;
 
     private userEditedSendTitle: boolean = false;
+    private lastFocusedBeforeSendPreview: HTMLElement | null = null;
+    private hasPendingPreviousSelectedNode: boolean = false;
+    private pendingPreviousSelectedNode: GraphNode | null = null;
 
     private controller: MJGraphController | null = null;
     private slotViews = new Map<string, EmbeddedViewRef<unknown>>();
@@ -763,6 +792,9 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
 
     public ngOnDestroy(): void {
         this.mounted = false;
+        this.lastFocusedBeforeSendPreview = null;
+        this.hasPendingPreviousSelectedNode = false;
+        this.pendingPreviousSelectedNode = null;
         this.destroyAllSlotViews();
         if (this.controller) {
             this.controller.Destroy();
@@ -836,6 +868,8 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     }
 
     public ClearSelection(): void {
+        this.hasPendingPreviousSelectedNode = false;
+        this.pendingPreviousSelectedNode = null;
         this.SelectedNode = null;
         this.SelectedNodes = [];
         this._selectedNodeIds = [];
@@ -857,8 +891,9 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             return;
         }
         const exists = this._selectedNodeIds.some((k) => GraphIdsEqual(k, node.ID));
+        const prev = this.SelectedNode;
         if (!exists) {
-            const before = new BeforeNodeSelectEventArgs(node, this.SelectedNode, this);
+            const before = new BeforeNodeSelectEventArgs(node, prev, this);
             this.BeforeNodeSelect.emit(before);
             if (before.Cancel) return;
         }
@@ -867,7 +902,7 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             : [...this._selectedNodeIds, node.ID];
         this.applyMultiSelection(nextIds, false);
         if (!exists) {
-            this.NodeSelected.emit(new NodeSelectedEventArgs(node, this.SelectedNode, this));
+            this.NodeSelected.emit(new NodeSelectedEventArgs(node, prev, this));
         }
         this.LiveAnnouncement = exists
             ? `Removed ${node.Label} from selection (${this.SelectedNodes.length} selected).`
@@ -925,21 +960,26 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         if (this.SendToDiagramBusy || this.FilteredNodes.length === 0) {
             return;
         }
+        const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+        this.lastFocusedBeforeSendPreview =
+            active && active !== document.body ? active : (this.sendTriggerBtn?.nativeElement ?? null);
         const preview = this.BuildSendToDiagramPreview();
         this.SendPreview = preview;
         this.SendDiagramTitle = preview.Title;
         this.userEditedSendTitle = false;
         this.IsSendPreviewOpen = true;
         this.LiveAnnouncement = `Previewing ${preview.ScopeLabel}: ${preview.NodeCount} nodes, ${preview.EdgeCount} edges, ${preview.ClusterCount} clusters.`;
-        this.cdr.markForCheck();
+        this.cdr.detectChanges();
+        this.focusSendTitleInput();
     }
 
-    /** Closes the scope preview dialog without emitting a send request. */
+    /** Closes the scope preview dialog without emitting a send request and restores trigger focus. */
     public CloseSendToDiagramPreview(): void {
         if (!this.IsSendPreviewOpen) return;
         this.IsSendPreviewOpen = false;
         this.userEditedSendTitle = false;
-        this.cdr.markForCheck();
+        this.cdr.detectChanges();
+        this.restoreFocusAfterSendPreview();
     }
 
     public OnSendTitleInput(event: Event): void {
@@ -976,6 +1016,7 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             this.cdr.markForCheck();
             return false;
         }
+        const wasOpen = this.IsSendPreviewOpen;
         const finalTitle = before.Title.trim() || freshPreview.Title;
         const finalPreview: GraphDiagramScopePreview = { ...freshPreview, Title: finalTitle };
         this.IsSendPreviewOpen = false;
@@ -983,7 +1024,12 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         this.SendPreview = finalPreview;
         this.SendToDiagramRequested.emit(new SendToDiagramEventArgs(finalPreview, finalTitle, this));
         this.LiveAnnouncement = `Sending "${finalTitle}" (${finalPreview.NodeCount} nodes, ${finalPreview.EdgeCount} edges) to MJ Diagram.`;
-        this.cdr.markForCheck();
+        if (wasOpen) {
+            this.cdr.detectChanges();
+            this.restoreFocusAfterSendPreview();
+        } else {
+            this.cdr.markForCheck();
+        }
         return true;
     }
 
@@ -1289,13 +1335,22 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             if (before.Cancel) {
                 l1Args.Cancel = true;
                 l1Args.CancelReason = before.CancelReason;
+                this.hasPendingPreviousSelectedNode = false;
+                this.pendingPreviousSelectedNode = null;
+            } else {
+                this.hasPendingPreviousSelectedNode = true;
+                this.pendingPreviousSelectedNode = this.SelectedNode;
             }
         });
 
         ctrl.On('AfterGraphNodeSelect', (l1Args: AfterGraphNodeSelectEventArgs) => {
             const node = this.findNodeById(l1Args.NodeId);
             if (!node) return;
-            const prev = this.SelectedNode;
+            const prev = this.hasPendingPreviousSelectedNode
+                ? this.pendingPreviousSelectedNode
+                : this.SelectedNode;
+            this.hasPendingPreviousSelectedNode = false;
+            this.pendingPreviousSelectedNode = null;
             this.SelectedNode = node;
             this._selectedNodeId = node.ID;
             this.SelectedEdge = null;
@@ -1338,6 +1393,8 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             if (!edge) return;
             const src = this.findNodeById(edge.SourceID) ?? null;
             const tgt = this.findNodeById(edge.TargetID) ?? null;
+            this.hasPendingPreviousSelectedNode = false;
+            this.pendingPreviousSelectedNode = null;
             this.SelectedNode = null;
             this.SelectedNodes = [];
             this._selectedNodeIds = [];
@@ -1413,6 +1470,8 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     }
 
     private remountController(): void {
+        this.hasPendingPreviousSelectedNode = false;
+        this.pendingPreviousSelectedNode = null;
         this.destroyAllSlotViews();
         if (this.controller) {
             this.controller.Destroy();
@@ -1627,7 +1686,7 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         if (resolved.length === 0) {
             this.SelectedNode = null;
             this._selectedNodeId = undefined;
-        } else if (!this.SelectedNode || !seen.has(NormalizeGraphId(this.SelectedNode.ID))) {
+        } else {
             this.SelectedNode = resolved[resolved.length - 1];
             this._selectedNodeId = this.SelectedNode.ID;
         }
@@ -1640,6 +1699,29 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         this.SendPreview = updated;
         if (!this.userEditedSendTitle) {
             this.SendDiagramTitle = updated.Title;
+        }
+    }
+
+    private focusSendTitleInput(): void {
+        const input = this.sendTitleInput?.nativeElement;
+        if (input && typeof input.focus === 'function') {
+            input.focus();
+            return;
+        }
+        queueMicrotask(() => {
+            if (this.IsSendPreviewOpen) {
+                this.sendTitleInput?.nativeElement?.focus();
+            }
+        });
+    }
+
+    private restoreFocusAfterSendPreview(): void {
+        const preferred = this.lastFocusedBeforeSendPreview;
+        this.lastFocusedBeforeSendPreview = null;
+        const trigger = this.sendTriggerBtn?.nativeElement ?? null;
+        const target = preferred && preferred.isConnected ? preferred : trigger;
+        if (target && typeof target.focus === 'function') {
+            target.focus();
         }
     }
 

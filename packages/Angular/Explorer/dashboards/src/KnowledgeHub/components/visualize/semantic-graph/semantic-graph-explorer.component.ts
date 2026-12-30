@@ -19,6 +19,7 @@ import {
 } from '@angular/core';
 import { IMetadataProvider, RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -40,6 +41,7 @@ import {
     type GraphConflictItem,
     type GraphGroundingItem,
     type GraphProvenanceChunkItem,
+    type GraphSelectionChangedEventArgs,
     type BeforeHopExpandEventArgs,
     type BeforeLayoutChangeEventArgs,
     type HopExpandedEventArgs,
@@ -140,6 +142,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     private cdr = inject(ChangeDetectorRef);
     private readonly graphDiagramCreation = inject(GraphDiagramCreationService, { optional: true });
     private readonly navigationService = inject(NavigationService, { optional: true });
+    private readonly notificationService = inject(MJNotificationService, { optional: true });
 
     @Input() override Provider: IMetadataProvider | null = null;
 
@@ -167,6 +170,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public ActionError: string | null = null;
     public IsSendingToDiagram = false;
     public SendDiagramError: string | null = null;
+    public SendDiagramNotice: string | null = null;
     public PendingDiagramNavigation: CreatedGraphDiagramReceipt | null = null;
     public LastCreatedDiagram: CreatedGraphDiagramReceipt | null = null;
     public GraphOptions: SemanticGraphOption[] = [];
@@ -191,6 +195,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public Edges: GraphEdge[] = [];
     public Categories: GraphCategoryConfig[] = [...DEFAULT_SEMANTIC_GRAPH_CATEGORIES];
     public SelectedNodeId?: string;
+    public SelectedNodeIds: string[] = [];
     private provenanceEdgesByNodeKey = new Map<string, MJGraphEdgeEntity[]>();
     private hydratedProvenanceNodeKeys = new Set<string>();
 
@@ -264,6 +269,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
         this.SelectedGraphID = graphId;
         this.ActiveConceptTypeFilter = null;
         this.SendDiagramError = null;
+        this.SendDiagramNotice = null;
         this.PendingDiagramNavigation = null;
         await this.LoadSelectedGraphData();
     }
@@ -334,6 +340,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
 
         this.IsSendingToDiagram = true;
         this.SendDiagramError = null;
+        this.SendDiagramNotice = null;
         this.PendingDiagramNavigation = null;
         this.cdr.detectChanges();
 
@@ -349,6 +356,10 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
                 Provider: this.ProviderToUse,
             });
             this.LastCreatedDiagram = receipt;
+            if (receipt.CountMismatchNotice) {
+                this.SendDiagramNotice = receipt.CountMismatchNotice;
+                this.notificationService?.CreateSimpleNotification(receipt.CountMismatchNotice, 'warning', 7000);
+            }
             this.DiagramCreated.emit(receipt);
             await this.OpenDiagramReceiptInLibrary(receipt);
             return receipt;
@@ -395,6 +406,20 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public DismissSendDiagramError(): void {
         this.SendDiagramError = null;
         this.PendingDiagramNavigation = null;
+        this.cdr.detectChanges();
+    }
+
+    public DismissSendDiagramNotice(): void {
+        this.SendDiagramNotice = null;
+        this.cdr.detectChanges();
+    }
+
+    public OnSelectionChanged(event: GraphSelectionChangedEventArgs): void {
+        this.SelectedNodeIds = [...event.SelectedNodeIds];
+        this.SelectedNodeId =
+            event.SelectedNodeIds.length > 0
+                ? event.SelectedNodeIds[event.SelectedNodeIds.length - 1]
+                : undefined;
         this.cdr.detectChanges();
     }
 
@@ -1214,6 +1239,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
         ];
 
         this.SelectedNodeId = ID_POLICY_GRACE;
+        this.SelectedNodeIds = [ID_POLICY_GRACE];
     }
 }
 

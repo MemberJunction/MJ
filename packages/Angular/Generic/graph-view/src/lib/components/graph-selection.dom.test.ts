@@ -328,4 +328,132 @@ describe('GraphViewComponent accessible multiselect & Send Subgraph to MJ Diagra
 
         fixture.destroy();
     });
+
+    it('F-1 & F-4: preserves multi-selection when host echoes NodeSelected back into [SelectedNodeId] and reports accurate PreviousNode on plain clicks', () => {
+        const icf = makeIcfGraph();
+        const nodeSelectedLog: Array<{ NodeId: string; PrevId: string | null }> = [];
+
+        @Component({
+            standalone: true,
+            imports: [GraphViewComponent],
+            template: `
+                <mj-graph-view
+                    [Title]="'ICF Echo Host'"
+                    [Nodes]="Nodes"
+                    [Edges]="Edges"
+                    [LayoutMode]="'grid'"
+                    [SelectedNodeId]="SelectedNodeId"
+                    [EnableSendToDiagram]="true"
+                    (NodeSelected)="OnNodeSelected($event)">
+                </mj-graph-view>
+            `,
+        })
+        class EchoSelectionHostComponent {
+            public Nodes = icf.Nodes;
+            public Edges = icf.Edges;
+            public SelectedNodeId?: string;
+            public OnNodeSelected(event: { Node: GraphNode; PreviousNode: GraphNode | null }): void {
+                this.SelectedNodeId = event.Node.ID;
+                nodeSelectedLog.push({ NodeId: event.Node.ID, PrevId: event.PreviousNode?.ID ?? null });
+            }
+        }
+
+        TestBed.configureTestingModule({ imports: [EchoSelectionHostComponent] });
+        const hostFixture = TestBed.createComponent(EchoSelectionHostComponent);
+        hostFixture.detectChanges();
+
+        const domainEl = hostFixture.nativeElement.querySelector('.mj-node-group[data-node-id="icf-domain-aging"]') as Element;
+        const policyEl = hostFixture.nativeElement.querySelector('.mj-node-group[data-node-id="icf-policy-60d"]') as Element;
+        const processEl = hostFixture.nativeElement.querySelector('.mj-node-group[data-node-id="icf-process-judging"]') as Element;
+
+        // F-4: plain click a -> PreviousNode is null; plain click b -> PreviousNode is a
+        domainEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        hostFixture.detectChanges();
+        policyEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        hostFixture.detectChanges();
+        expect(nodeSelectedLog).toEqual([
+            { NodeId: 'icf-domain-aging', PrevId: null },
+            { NodeId: 'icf-policy-60d', PrevId: 'icf-domain-aging' },
+        ]);
+
+        // F-1: Shift+Click and Shift+Space must NOT collapse when host writes SelectedNodeId back on CD
+        domainEl.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+        hostFixture.detectChanges();
+        expect(hostFixture.nativeElement.querySelector('[data-testid="graph-multiselect-badge"]')?.textContent).toContain('2 nodes selected');
+
+        processEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', shiftKey: true, bubbles: true }));
+        hostFixture.detectChanges();
+        expect(hostFixture.nativeElement.querySelector('[data-testid="graph-multiselect-badge"]')?.textContent).toContain('3 nodes selected');
+
+        const sendBtn = hostFixture.nativeElement.querySelector('[data-testid="graph-send-to-diagram-btn"]') as HTMLButtonElement;
+        sendBtn.click();
+        hostFixture.detectChanges();
+        expect(hostFixture.nativeElement.querySelector('[data-testid="graph-send-scope"]')?.textContent).toContain('Selected subgraph');
+        expect(hostFixture.nativeElement.querySelector('[data-testid="graph-send-node-count"]')?.textContent?.trim()).toBe('3');
+        expect(hostFixture.nativeElement.querySelector('[data-testid="graph-send-edge-count"]')?.textContent?.trim()).toBe('2');
+
+        hostFixture.destroy();
+    });
+
+    it('F-7: activates edge selection via keyboard Enter/Space, focuses title input on preview open, and restores trigger focus on Escape/Cancel', () => {
+        const icf = makeIcfGraph();
+        const fixture = RenderComponentFixture(GraphViewComponent, {
+            inputs: {
+                Title: 'ICF Keyboard Focus Canon',
+                Nodes: icf.Nodes,
+                Edges: icf.Edges,
+                LayoutMode: 'grid',
+                EnableSendToDiagram: true,
+            },
+        });
+        const comp = fixture.componentInstance;
+
+        // Keyboard focus & Enter/Space activation on rendered SVG edges
+        const edgeEl = fixture.nativeElement.querySelector('.mj-edge-path[data-edge-id="e-role-metric"]') as SVGElement;
+        expect(edgeEl).not.toBeNull();
+        expect(edgeEl.getAttribute('tabindex')).not.toBeNull();
+        edgeEl.focus();
+        edgeEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        fixture.detectChanges();
+        expect(comp.SelectedEdge?.ID).toBe('e-role-metric');
+        expect(edgeEl.getAttribute('aria-pressed')).toBe('true');
+        expect(comp.BuildSendToDiagramPreview().Scope).toBe('selected-edge');
+
+        const otherEdgeEl = fixture.nativeElement.querySelector('.mj-edge-path[data-edge-id="e-domain-policy"]') as SVGElement;
+        otherEdgeEl.focus();
+        otherEdgeEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+        fixture.detectChanges();
+        expect(comp.SelectedEdge?.ID).toBe('e-domain-policy');
+
+        // Focus moves into title input on open so immediate Escape closes dialog and restores focus to trigger
+        const sendBtn = fixture.nativeElement.querySelector('[data-testid="graph-send-to-diagram-btn"]') as HTMLButtonElement;
+        sendBtn.focus();
+        sendBtn.click();
+        fixture.detectChanges();
+
+        const titleInput = fixture.nativeElement.querySelector('[data-testid="graph-send-title-input"]') as HTMLInputElement;
+        expect(titleInput).not.toBeNull();
+        expect(document.activeElement).toBe(titleInput);
+
+        // Immediate Escape from focused input closes dialog and returns focus to trigger
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        fixture.detectChanges();
+        expect(comp.IsSendPreviewOpen).toBe(false);
+        expect(fixture.nativeElement.querySelector('[data-testid="graph-send-preview-dialog"]')).toBeNull();
+        expect(document.activeElement).toBe(sendBtn);
+
+        // Re-open and close via Cancel button also restores focus to trigger
+        sendBtn.click();
+        fixture.detectChanges();
+        expect(document.activeElement).toBe(
+            fixture.nativeElement.querySelector('[data-testid="graph-send-title-input"]'),
+        );
+        const cancelBtn = fixture.nativeElement.querySelector('[data-testid="graph-send-cancel-btn"]') as HTMLButtonElement;
+        cancelBtn.click();
+        fixture.detectChanges();
+        expect(comp.IsSendPreviewOpen).toBe(false);
+        expect(document.activeElement).toBe(sendBtn);
+
+        fixture.destroy();
+    });
 });

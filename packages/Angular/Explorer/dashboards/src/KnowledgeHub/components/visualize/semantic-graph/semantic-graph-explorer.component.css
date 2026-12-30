@@ -317,6 +317,25 @@
   font-weight: 600;
 }
 
+.semantic-graph-diagram-notice {
+  position: absolute;
+  bottom: 64px;
+  right: 14px;
+  z-index: 34;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: min(520px, calc(100% - 28px));
+  padding: 8px 12px;
+  border-radius: var(--mj-radius-md, 8px);
+  background: color-mix(in srgb, var(--mj-status-info) 14%, var(--mj-bg-surface-elevated));
+  border: 1px solid color-mix(in srgb, var(--mj-status-info) 42%, transparent);
+  color: var(--mj-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .semantic-graph-diagram-alert {
   position: absolute;
   bottom: 14px;

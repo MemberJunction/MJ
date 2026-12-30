@@ -28,10 +28,38 @@ import { IdsEqual } from '../utils/id-compare.util.js';
 export const DEFAULT_GRAPH_DIAGRAM_NODE_WIDTH_PX = 200; // Legible card width for graph concept labels.
 /** Default height (px) for nodes converted from a Knowledge Graph subset. */
 export const DEFAULT_GRAPH_DIAGRAM_NODE_HEIGHT_PX = 76; // Compact two-line node card height.
-/** Default horizontal spacing (px) when scaling unit-space or tight graph coordinates. */
+/** Default horizontal spacing (px) when preserving already-spaced graph canvas coordinates. */
 const DEFAULT_GRAPH_COORD_SCALE = 1; // Preserves already-spaced graph canvas pixel coordinates.
 /** Minimum bounding span (px) below which input coordinates are treated as collapsed and re-laid out. */
 const MIN_VALID_COORD_SPAN_PX = 24; // Detects unpositioned (0,0) or overlapping graph inputs.
+/** Minimum clearance (px) required between node cards when reusing raw graph coordinates. */
+const MIN_CARD_CLEARANCE_PX = 24; // Prevents tight force/circular graph layouts from producing overlapping cards.
+/** Minimum clearance (px) required between unrelated cluster group boxes when reusing raw graph coordinates. */
+const MIN_GROUP_CLEARANCE_PX = 24; // Prevents scattered force/hierarchy nodes from producing overlapping cluster groups.
+/** Minimum empty group width (px) matching AutoSizeDiagramGroups so macro layout blocks match final group boxes. */
+const MIN_CLUSTER_GROUP_WIDTH_PX = 260; // Aligns macro cluster width with ComputeGroupBoundsForChildren floor.
+/** Minimum empty group height (px) matching AutoSizeDiagramGroups so macro layout blocks match final group boxes. */
+const MIN_CLUSTER_GROUP_HEIGHT_PX = 160; // Aligns macro cluster height with ComputeGroupBoundsForChildren floor.
+/** Default separation (px) between sibling cards laid out inside the same cluster group. */
+const DEFAULT_CLUSTER_INTRA_NODE_SEP_PX = 48; // Keeps cards inside a cluster legible without bloating group bounds.
+/** Default horizontal rank gutter (px) inside a cluster group. */
+const DEFAULT_CLUSTER_INTRA_HORIZ_GUTTER_PX = 120; // Room for intra-cluster orthogonal connectors and edge labels.
+/** Default vertical rank gutter (px) inside a cluster group. */
+const DEFAULT_CLUSTER_INTRA_VERT_GUTTER_PX = 92; // Room for intra-cluster vertical connectors and edge labels.
+/** Default separation (px) between macro cluster blocks and ungrouped cards. */
+const DEFAULT_CLUSTER_MACRO_NODE_SEP_PX = 64; // Guarantees clear visual separation between distinct clusters.
+/** Default horizontal rank gutter (px) between macro cluster blocks. */
+const DEFAULT_CLUSTER_MACRO_HORIZ_GUTTER_PX = 128; // Guarantees clear corridor for cross-cluster orthogonal routes.
+/** Default vertical rank gutter (px) between macro cluster blocks. */
+const DEFAULT_CLUSTER_MACRO_VERT_GUTTER_PX = 96; // Guarantees clear corridor for vertical cross-cluster routes.
+/** Default outer margin (px) around the cluster-aware macro layout. */
+const DEFAULT_CLUSTER_MACRO_MARGIN_PX = 48; // Keeps diagram groups clear of the canvas origin.
+/** Default fallback shelf gap (px) if macro Dagre ever produces colliding block bounds. */
+const DEFAULT_CLUSTER_FALLBACK_GAP_PX = 56; // Guarantees zero overlapping macro blocks on cyclic cluster graphs.
+/** Default inner padding (px) around member cards inside a graph cluster group. */
+const DEFAULT_CLUSTER_PADDING_PX = 28; // Matches cluster DiagramGroup Padding for exact AutoSizeDiagramGroups parity.
+/** Default header height (px) reserved at the top of a graph cluster group. */
+const DEFAULT_CLUSTER_HEADER_HEIGHT_PX = 36; // Matches cluster DiagramGroup HeaderHeight for exact AutoSizeDiagramGroups parity.
 /** Maximum character length for converted node, edge, cluster, or diagram labels. */
 export const MAX_GRAPH_DIAGRAM_LABEL_CHARS = 180; // Bounds converted labels in persisted diagram JSON.
 
@@ -433,10 +461,348 @@ function hasUsableCoordinates(nodes: readonly AuthorizedGraphNodeDto[]): boolean
   return (maxX - minX) >= MIN_VALID_COORD_SPAN_PX || (maxY - minY) >= MIN_VALID_COORD_SPAN_PX;
 }
 
+interface BoxRect {
+  X: number;
+  Y: number;
+  Width: number;
+  Height: number;
+}
+
+interface MacroLayoutBlock {
+  ID: string;
+  Width: number;
+  Height: number;
+  Group?: DiagramGroup;
+  Members: DiagramNode[];
+  RelativePositions: Map<string, { X: number; Y: number }>;
+  Padding: number;
+  HeaderHeight: number;
+}
+
+function rectsOverlapWithMargin(a: BoxRect, b: BoxRect, marginPx: number): boolean {
+  return (
+    a.X < b.X + b.Width + marginPx &&
+    a.X + a.Width + marginPx > b.X &&
+    a.Y < b.Y + b.Height + marginPx &&
+    a.Y + a.Height + marginPx > b.Y
+  );
+}
+
+function hasNodeCardCollisions(nodes: readonly DiagramNode[], marginPx: number): boolean {
+  for (let i = 0; i < nodes.length; i++) {
+    const a: BoxRect = {
+      X: nodes[i]!.Position.X,
+      Y: nodes[i]!.Position.Y,
+      Width: nodes[i]!.Size.Width,
+      Height: nodes[i]!.Size.Height,
+    };
+    for (let j = i + 1; j < nodes.length; j++) {
+      const b: BoxRect = {
+        X: nodes[j]!.Position.X,
+        Y: nodes[j]!.Position.Y,
+        Width: nodes[j]!.Size.Width,
+        Height: nodes[j]!.Size.Height,
+      };
+      if (rectsOverlapWithMargin(a, b, marginPx)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasUnrelatedGroupCollisions(groups: readonly DiagramGroup[], marginPx: number): boolean {
+  for (let i = 0; i < groups.length; i++) {
+    const gi = groups[i]!;
+    const ri: BoxRect = { X: gi.Position.X, Y: gi.Position.Y, Width: gi.Size.Width, Height: gi.Size.Height };
+    for (let j = i + 1; j < groups.length; j++) {
+      const gj = groups[j]!;
+      const related =
+        (gi.ParentGroupID && IdsEqual(gi.ParentGroupID, gj.ID)) ||
+        (gj.ParentGroupID && IdsEqual(gj.ParentGroupID, gi.ID));
+      if (related) {
+        continue;
+      }
+      const rj: BoxRect = { X: gj.Position.X, Y: gj.Position.Y, Width: gj.Size.Width, Height: gj.Size.Height };
+      if (rectsOverlapWithMargin(ri, rj, marginPx)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasNonMemberNodeInsideGroup(
+  nodes: readonly DiagramNode[],
+  groups: readonly DiagramGroup[],
+  marginPx: number,
+): boolean {
+  for (const group of groups) {
+    const gRect: BoxRect = {
+      X: group.Position.X,
+      Y: group.Position.Y,
+      Width: group.Size.Width,
+      Height: group.Size.Height,
+    };
+    for (const node of nodes) {
+      if (node.GroupID && IdsEqual(node.GroupID, group.ID)) {
+        continue;
+      }
+      const nRect: BoxRect = {
+        X: node.Position.X,
+        Y: node.Position.Y,
+        Width: node.Size.Width,
+        Height: node.Size.Height,
+      };
+      if (rectsOverlapWithMargin(nRect, gRect, marginPx)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasCollisionFreeInputCoordinates(
+  subsetNodes: readonly AuthorizedGraphNodeDto[],
+  diagramNodes: readonly DiagramNode[],
+  groups: readonly DiagramGroup[],
+): boolean {
+  if (!hasUsableCoordinates(subsetNodes)) {
+    return false;
+  }
+  if (hasNodeCardCollisions(diagramNodes, MIN_CARD_CLEARANCE_PX)) {
+    return false;
+  }
+  if (groups.length === 0) {
+    return true;
+  }
+  const sizedGroups = AutoSizeDiagramGroups({ Nodes: [...diagramNodes], Groups: [...groups] });
+  if (hasUnrelatedGroupCollisions(sizedGroups, MIN_GROUP_CLEARANCE_PX)) {
+    return false;
+  }
+  return !hasNonMemberNodeInsideGroup(diagramNodes, sizedGroups, MIN_CARD_CLEARANCE_PX);
+}
+
+function layoutSingleClusterMembers(
+  members: readonly DiagramNode[],
+  edges: readonly DiagramEdge[],
+  direction: DiagramLayoutDirection,
+): { RelativePositions: Map<string, { X: number; Y: number }>; InnerWidth: number; InnerHeight: number } {
+  const memberIds = new Set(members.map((m) => m.ID));
+  const intraEdges = edges.filter((e) => memberIds.has(e.SourceNodeID) && memberIds.has(e.TargetNodeID));
+  const sizeMap = new Map<string, DiagramSize>(members.map((m) => [m.ID, m.Size]));
+  const sizeLookup: DiagramNodeSizeLookup = { Get: (id: string) => sizeMap.get(id) };
+  const layout = ComputeHierarchicalLayout(members, intraEdges, {
+    Direction: direction,
+    MeasuredSizes: sizeLookup,
+    NodeSeparation: DEFAULT_CLUSTER_INTRA_NODE_SEP_PX,
+    HorizontalRankGutter: DEFAULT_CLUSTER_INTRA_HORIZ_GUTTER_PX,
+    VerticalRankGutter: DEFAULT_CLUSTER_INTRA_VERT_GUTTER_PX,
+    Margin: 0,
+  });
+
+  const rawRects = members.map((m) => {
+    const pos = layout.Positions.get(m.ID) ?? { X: 0, Y: 0 };
+    return { ID: m.ID, X: Math.round(pos.X), Y: Math.round(pos.Y), Width: m.Size.Width, Height: m.Size.Height };
+  });
+  resolveRectOverlapsInPlace(rawRects, MIN_CARD_CLEARANCE_PX);
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const r of rawRects) {
+    minX = Math.min(minX, r.X);
+    minY = Math.min(minY, r.Y);
+    maxX = Math.max(maxX, r.X + r.Width);
+    maxY = Math.max(maxY, r.Y + r.Height);
+  }
+  const rel = new Map<string, { X: number; Y: number }>();
+  for (const r of rawRects) {
+    rel.set(r.ID, { X: Math.round(r.X - minX), Y: Math.round(r.Y - minY) });
+  }
+  return {
+    RelativePositions: rel,
+    InnerWidth: Math.max(0, Math.round(maxX - minX)),
+    InnerHeight: Math.max(0, Math.round(maxY - minY)),
+  };
+}
+
+function resolveRectOverlapsInPlace(rects: Array<BoxRect & { ID: string }>, gapPx: number): void {
+  let hasCollision = false;
+  for (let i = 0; i < rects.length && !hasCollision; i++) {
+    for (let j = i + 1; j < rects.length; j++) {
+      if (rectsOverlapWithMargin(rects[i]!, rects[j]!, gapPx)) {
+        hasCollision = true;
+        break;
+      }
+    }
+  }
+  if (!hasCollision) {
+    return;
+  }
+
+  const ordered = [...rects].sort((a, b) => a.Y - b.Y || a.X - b.X || a.ID.localeCompare(b.ID));
+  const cols = Math.max(1, Math.ceil(Math.sqrt(ordered.length)));
+  let cursorX = DEFAULT_CLUSTER_MACRO_MARGIN_PX;
+  let cursorY = DEFAULT_CLUSTER_MACRO_MARGIN_PX;
+  let rowHeight = 0;
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const item = ordered[idx]!;
+    if (idx > 0 && idx % cols === 0) {
+      cursorX = DEFAULT_CLUSTER_MACRO_MARGIN_PX;
+      cursorY += rowHeight + gapPx;
+      rowHeight = 0;
+    }
+    item.X = Math.round(cursorX);
+    item.Y = Math.round(cursorY);
+    cursorX += item.Width + gapPx;
+    rowHeight = Math.max(rowHeight, item.Height);
+  }
+}
+
+function buildMacroBlocks(
+  diagramNodes: readonly DiagramNode[],
+  diagramEdges: readonly DiagramEdge[],
+  groups: readonly DiagramGroup[],
+  direction: DiagramLayoutDirection,
+): { Blocks: MacroLayoutBlock[]; BlockIdByNodeId: Map<string, string> } {
+  const blocks: MacroLayoutBlock[] = [];
+  const blockIdByNodeId = new Map<string, string>();
+  const membersByGroupId = new Map<string, DiagramNode[]>();
+  const ungrouped: DiagramNode[] = [];
+
+  for (const node of diagramNodes) {
+    if (node.GroupID) {
+      const list = membersByGroupId.get(node.GroupID) ?? [];
+      list.push(node);
+      membersByGroupId.set(node.GroupID, list);
+    } else {
+      ungrouped.push(node);
+    }
+  }
+
+  for (const group of groups) {
+    const members = membersByGroupId.get(group.ID);
+    if (!members || members.length === 0) {
+      continue;
+    }
+    const pad = group.Padding ?? DEFAULT_CLUSTER_PADDING_PX;
+    const header = group.HeaderHeight ?? DEFAULT_CLUSTER_HEADER_HEIGHT_PX;
+    const inner = layoutSingleClusterMembers(members, diagramEdges, direction);
+    const outerW = Math.max(MIN_CLUSTER_GROUP_WIDTH_PX, inner.InnerWidth + pad * 2);
+    const outerH = Math.max(MIN_CLUSTER_GROUP_HEIGHT_PX, inner.InnerHeight + pad * 2 + header);
+    const blockId = `macro-group:${group.ID}`;
+    blocks.push({
+      ID: blockId,
+      Width: outerW,
+      Height: outerH,
+      Group: group,
+      Members: members,
+      RelativePositions: inner.RelativePositions,
+      Padding: pad,
+      HeaderHeight: header,
+    });
+    for (const m of members) {
+      blockIdByNodeId.set(m.ID, blockId);
+    }
+  }
+
+  for (const node of ungrouped) {
+    const blockId = `macro-node:${node.ID}`;
+    blocks.push({
+      ID: blockId,
+      Width: node.Size.Width,
+      Height: node.Size.Height,
+      Members: [node],
+      RelativePositions: new Map([[node.ID, { X: 0, Y: 0 }]]),
+      Padding: 0,
+      HeaderHeight: 0,
+    });
+    blockIdByNodeId.set(node.ID, blockId);
+  }
+
+  return { Blocks: blocks, BlockIdByNodeId: blockIdByNodeId };
+}
+
+function buildInterBlockEdges(
+  diagramEdges: readonly DiagramEdge[],
+  blockIdByNodeId: ReadonlyMap<string, string>,
+): Array<{ SourceNodeID: string; TargetNodeID: string; Label?: string }> {
+  const bestLabelByPair = new Map<string, { SourceNodeID: string; TargetNodeID: string; Label?: string }>();
+  for (const edge of diagramEdges) {
+    const srcBlock = blockIdByNodeId.get(edge.SourceNodeID);
+    const tgtBlock = blockIdByNodeId.get(edge.TargetNodeID);
+    if (!srcBlock || !tgtBlock || srcBlock === tgtBlock) {
+      continue;
+    }
+    const pairKey = `${srcBlock}->${tgtBlock}`;
+    const existing = bestLabelByPair.get(pairKey);
+    const nextLabel = edge.Label?.trim() || undefined;
+    if (!existing || ((nextLabel?.length ?? 0) > (existing.Label?.length ?? 0))) {
+      bestLabelByPair.set(pairKey, { SourceNodeID: srcBlock, TargetNodeID: tgtBlock, Label: nextLabel });
+    }
+  }
+  return Array.from(bestLabelByPair.values());
+}
+
+function applyClusterAwareHierarchicalLayout(
+  diagramNodes: DiagramNode[],
+  diagramEdges: readonly DiagramEdge[],
+  groups: readonly DiagramGroup[],
+  direction: DiagramLayoutDirection,
+): void {
+  if (diagramNodes.length === 0) {
+    return;
+  }
+
+  const { Blocks: blocks, BlockIdByNodeId: blockIdByNodeId } = buildMacroBlocks(
+    diagramNodes,
+    diagramEdges,
+    groups,
+    direction,
+  );
+  const macroEdges = buildInterBlockEdges(diagramEdges, blockIdByNodeId);
+  const macroSizes = new Map<string, DiagramSize>(
+    blocks.map((b) => [b.ID, { Width: b.Width, Height: b.Height }]),
+  );
+  const macroSizeLookup: DiagramNodeSizeLookup = { Get: (id: string) => macroSizes.get(id) };
+  const macroNodes = blocks.map((b) => ({ ID: b.ID, Size: { Width: b.Width, Height: b.Height } }));
+  const macroLayout = ComputeHierarchicalLayout(macroNodes, macroEdges, {
+    Direction: direction,
+    MeasuredSizes: macroSizeLookup,
+    NodeSeparation: DEFAULT_CLUSTER_MACRO_NODE_SEP_PX,
+    HorizontalRankGutter: DEFAULT_CLUSTER_MACRO_HORIZ_GUTTER_PX,
+    VerticalRankGutter: DEFAULT_CLUSTER_MACRO_VERT_GUTTER_PX,
+    Margin: DEFAULT_CLUSTER_MACRO_MARGIN_PX,
+  });
+
+  const blockRects = blocks.map((b) => {
+    const pos = macroLayout.Positions.get(b.ID) ?? { X: DEFAULT_CLUSTER_MACRO_MARGIN_PX, Y: DEFAULT_CLUSTER_MACRO_MARGIN_PX };
+    return { ID: b.ID, X: Math.round(pos.X), Y: Math.round(pos.Y), Width: b.Width, Height: b.Height };
+  });
+  resolveRectOverlapsInPlace(blockRects, DEFAULT_CLUSTER_FALLBACK_GAP_PX);
+
+  const placedByBlockId = new Map(blockRects.map((r) => [r.ID, r]));
+  for (const block of blocks) {
+    const placed = placedByBlockId.get(block.ID);
+    if (!placed) {
+      continue;
+    }
+    for (const member of block.Members) {
+      const rel = block.RelativePositions.get(member.ID) ?? { X: 0, Y: 0 };
+      member.Position = {
+        X: Math.round(placed.X + block.Padding + rel.X),
+        Y: Math.round(placed.Y + block.HeaderHeight + block.Padding + rel.Y),
+      };
+    }
+  }
+}
+
 /**
  * Converts an authorized visible graph subset into a normalized, editable canonical {@link DiagramDocument}
- * with deterministic collision remapping, semantic cluster groups, and shared layout fallback when
- * coordinates are missing (§5.8).
+ * with deterministic collision remapping, semantic cluster groups, and cluster-aware hierarchical
+ * layout fallback whenever coordinates are missing or produce card/group overlaps (§5.8).
  */
 export function ConvertGraphSubsetToDiagram(
   subset: ExtractedGraphSubset,
@@ -482,8 +848,8 @@ export function ConvertGraphSubsetToDiagram(
         Position: { X: 0, Y: 0 },
         Size: { Width: nodeWidth + 64, Height: nodeHeight + 96 },
         AccentColor: cluster.AccentToken,
-        Padding: 28,
-        HeaderHeight: 36,
+        Padding: DEFAULT_CLUSTER_PADDING_PX,
+        HeaderHeight: DEFAULT_CLUSTER_HEADER_HEIGHT_PX,
       });
       for (const rawNodeId of cluster.NodeIDs) {
         if (!groupIdByNodeId.has(rawNodeId)) {
@@ -528,19 +894,8 @@ export function ConvertGraphSubsetToDiagram(
     ZIndex: index + 1,
   }));
 
-  if (!hasUsableCoordinates(subset.Nodes) && diagramNodes.length > 0) {
-    const sizeMap = new Map<string, DiagramSize>(diagramNodes.map((n) => [n.ID, n.Size]));
-    const lookup: DiagramNodeSizeLookup = { Get: (id: string) => sizeMap.get(id) };
-    const layoutResult = ComputeHierarchicalLayout(diagramNodes, diagramEdges, {
-      Direction: direction,
-      MeasuredSizes: lookup,
-    });
-    for (const node of diagramNodes) {
-      const pos = layoutResult.Positions.get(node.ID);
-      if (pos) {
-        node.Position = { X: Math.round(pos.X), Y: Math.round(pos.Y) };
-      }
-    }
+  if (diagramNodes.length > 0 && !hasCollisionFreeInputCoordinates(subset.Nodes, diagramNodes, groups)) {
+    applyClusterAwareHierarchicalLayout(diagramNodes, diagramEdges, groups, direction);
   }
 
   let draftDoc: DiagramDocument = {

@@ -1,11 +1,12 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
-import type { DisplayRecord, GraphViewConfigSpec } from '@memberjunction/display-core';
+import type { DisplayRecord, GraphViewConfigSpec, IDatasetSchema } from '@memberjunction/display-core';
 import {
   GraphViewComponent,
   type BeforeNodeSelectEventArgs,
   type BeforeSendToDiagramEventArgs,
   type GraphEdge,
   type GraphNode,
+  type GraphSelectionChangedEventArgs,
   type NodeSelectedEventArgs,
   type SendToDiagramEventArgs,
 } from '@memberjunction/ng-graph-view';
@@ -27,7 +28,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [LayoutMode]="Config.layoutMode ?? 'force'"
       [MaxHopDistance]="Config.maxHops ?? 2"
       [FocalNodeId]="Config.focusNodeId ?? undefined"
-      [SelectedNodeId]="SelectedKeys.length > 0 ? SelectedKeys[0] : undefined"
+      [SelectedNodeId]="SelectedKeys.length > 0 ? SelectedKeys[SelectedKeys.length - 1] : undefined"
       [AriaLabel]="AriaLabel"
       [AriaLabelledBy]="AriaLabelledBy"
       [Summary]="Summary"
@@ -36,6 +37,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [SendToDiagramBusy]="SendToDiagramBusy"
       (BeforeNodeSelect)="OnBeforeNodeSelect($event)"
       (NodeSelected)="OnNodeSelected($event)"
+      (SelectionChanged)="OnSelectionChanged($event)"
       (BeforeSendToDiagram)="BeforeSendToDiagram.emit($event)"
       (SendToDiagramRequested)="SendToDiagramRequested.emit($event)">
     </mj-graph-view>
@@ -54,7 +56,22 @@ export class GraphDataRendererComponent extends BaseDataRendererComponent<GraphV
   public Nodes: GraphNode<DisplayRecord>[] = [];
   public Edges: GraphEdge<DisplayRecord>[] = [];
 
+  private lastBuiltRowsRef: DisplayRecord[] | null = null;
+  private lastBuiltConfigRef: GraphViewConfigSpec | null = null;
+  private lastBuiltSchemaRef: IDatasetSchema | null = null;
+
   protected override OnRendererInputsChanged(): void {
+    if (
+      this.lastBuiltRowsRef === this.SafeRows &&
+      this.lastBuiltConfigRef === this.Config &&
+      this.lastBuiltSchemaRef === this.EffectiveSchema
+    ) {
+      return;
+    }
+    this.lastBuiltRowsRef = this.SafeRows;
+    this.lastBuiltConfigRef = this.Config;
+    this.lastBuiltSchemaRef = this.EffectiveSchema;
+
     const fields = FilterVisibleSchemaFields(this.EffectiveSchema);
     const sourceField =
       this.Config.sourceField ??
@@ -123,6 +140,14 @@ export class GraphDataRendererComponent extends BaseDataRendererComponent<GraphV
 
   public OnNodeSelected(args: NodeSelectedEventArgs): void {
     const rec = (args.Node.Data as DisplayRecord | undefined) ?? {};
-    this.AfterRowSelect.emit(new DataViewerRowEventArgs(this, rec, args.Node.ID, -1, false, [args.Node.ID]));
+    const sourceSelectedIds =
+      args.Source instanceof GraphViewComponent && args.Source.SelectedNodeIds.length > 0
+        ? args.Source.SelectedNodeIds
+        : [args.Node.ID];
+    this.AfterRowSelect.emit(new DataViewerRowEventArgs(this, rec, args.Node.ID, -1, false, sourceSelectedIds));
+  }
+
+  public OnSelectionChanged(args: GraphSelectionChangedEventArgs<GraphViewComponent>): void {
+    this.SelectionChange.emit([...args.SelectedNodeIds]);
   }
 }

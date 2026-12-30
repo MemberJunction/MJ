@@ -23,6 +23,44 @@ import type { NavigationService } from '@memberjunction/ng-shared';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SYNTHETIC_NODE_CATEGORIES: ReadonlySet<string> = new Set(['grounding', 'chunk']);
 
+function normalizeEndpointKey(id: string): string {
+    const trimmed = id.trim();
+    return UUID_REGEX.test(trimmed) ? NormalizeUUID(trimmed) : trimmed;
+}
+
+function expandEndpointSqlVariants(ids: readonly string[]): string[] {
+    const variants = new Set<string>();
+    for (const raw of ids) {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            continue;
+        }
+        variants.add(trimmed);
+        if (UUID_REGEX.test(trimmed)) {
+            variants.add(trimmed.toLowerCase());
+            variants.add(trimmed.toUpperCase());
+        }
+    }
+    return Array.from(variants);
+}
+
+function buildCountMismatchNotice(
+    title: string,
+    previewNodeCount: number,
+    createdNodeCount: number,
+    previewEdgeCount: number,
+    createdEdgeCount: number,
+): string | null {
+    if (createdNodeCount === previewNodeCount && createdEdgeCount === previewEdgeCount) {
+        return null;
+    }
+    return (
+        `Created "${title}" with ${createdNodeCount} of ${previewNodeCount} previewed ` +
+        `${previewNodeCount === 1 ? 'node' : 'nodes'} and ${createdEdgeCount} of ${previewEdgeCount} ` +
+        `${previewEdgeCount === 1 ? 'edge' : 'edges'} because some items were no longer readable.`
+    );
+}
+
 /** Explicit error thrown when source graph or node read access was revoked prior to diagram creation. */
 export class GraphDiagramAuthorizationError extends Error {
     public constructor(message: string) {
@@ -57,6 +95,9 @@ export interface CreatedGraphDiagramReceipt {
     EdgeCount: number;
     ClusterCount: number;
     OmittedEdgeCount: number;
+    RequestedNodeCount?: number;
+    RequestedEdgeCount?: number;
+    CountMismatchNotice?: string | null;
 }
 
 /** Minimal navigation interface required to deep-link into Library without coupling to Angular Router. */
@@ -105,7 +146,7 @@ export async function OpenCreatedDiagramInLibrary(
 
     try {
         if (libraryApp?.ID && typeof navigator.SwitchToApp === 'function') {
-            const switched = await navigator.SwitchToApp(libraryApp.ID, undefined, queryParams);
+            const switched = await navigator.SwitchToApp(libraryApp.ID, 'Library', queryParams);
             if (switched) {
                 return true;
             }
@@ -237,11 +278,20 @@ export class GraphDiagramCreationService {
             Provider: provider,
         });
 
+        const resolvedTitle = created.Artifact.Name || converted.Title;
+        const countMismatchNotice = buildCountMismatchNotice(
+            resolvedTitle,
+            options.Preview.NodeCount,
+            converted.NodeCount,
+            options.Preview.EdgeCount,
+            converted.EdgeCount,
+        );
+
         return {
             ArtifactID: created.Artifact.ID,
             VersionID: created.Version.ID,
             VersionNumber: created.Version.VersionNumber ?? 1,
-            Title: created.Artifact.Name || converted.Title,
+            Title: resolvedTitle,
             Scope: converted.Scope,
             CollectionID: resolvedCollectionId,
             EnvironmentID: resolvedEnvironmentId,
@@ -249,6 +299,9 @@ export class GraphDiagramCreationService {
             EdgeCount: converted.EdgeCount,
             ClusterCount: converted.ClusterCount,
             OmittedEdgeCount: converted.OmittedEdgeCount,
+            RequestedNodeCount: options.Preview.NodeCount,
+            RequestedEdgeCount: options.Preview.EdgeCount,
+            CountMismatchNotice: countMismatchNotice,
         };
     }
 
@@ -269,53 +322,116 @@ export class GraphDiagramCreationService {
         }
 
         const normalizedGraphId = NormalizeUUID(rawGraphId);
+        const queryPlan = this.buildReauthorizationQueryPlan(normalizedGraphId, previewNodes, previewEdges);
         const rv = RunView.FromMetadataProvider(provider);
-        const user = provider.CurrentUser;
+        const results = await rv.RunViews(queryPlan.Views, provider.CurrentUser);
+        const verified = this.parseReauthorizationResults(results, queryPlan);
+        return this.filterAuthorizedProjection(previewNodes, previewEdges, verified);
+    }
 
-        const conceptIdsToVerify = previewNodes
+    private buildReauthorizationQueryPlan(
+        normalizedGraphId: string,
+        previewNodes: readonly GraphDiagramNodeDto[],
+        previewEdges: readonly GraphDiagramEdgeDto[],
+    ): {
+        Views: Array<{
+            EntityName: string;
+            ExtraFilter: string;
+            Fields: string[];
+            ResultType: 'simple';
+            IgnoreMaxRows?: boolean;
+        }>;
+        ConceptsIndex: number;
+        EdgesIndex: number;
+    } {
+        const conceptIds = previewNodes
             .filter((n) => !SYNTHETIC_NODE_CATEGORIES.has((n.Category ?? '').toLowerCase()) && UUID_REGEX.test(n.ID))
             .map((n) => NormalizeUUID(n.ID));
-        const edgeIdsToVerify = previewEdges
+        const syntheticIds = previewNodes
+            .filter((n) => SYNTHETIC_NODE_CATEGORIES.has((n.Category ?? '').toLowerCase()) && n.ID.trim().length > 0)
+            .map((n) => n.ID.trim());
+        const edgeIds = previewEdges
             .filter((e) => UUID_REGEX.test(e.ID))
             .map((e) => NormalizeUUID(e.ID));
 
-        const conceptFilter = conceptIdsToVerify.length > 0
-            ? `GraphID = '${EscapeSQLString(normalizedGraphId)}' AND ID IN (${conceptIdsToVerify.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`
-            : `GraphID = '${EscapeSQLString(normalizedGraphId)}' AND 1 = 0`;
-        const edgeFilter = edgeIdsToVerify.length > 0
-            ? `GraphID = '${EscapeSQLString(normalizedGraphId)}' AND ID IN (${edgeIdsToVerify.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`
-            : `GraphID = '${EscapeSQLString(normalizedGraphId)}' AND 1 = 0`;
-
-        const [graphRes, conceptsRes, edgesRes] = await rv.RunViews([
+        const views: Array<{
+            EntityName: string;
+            ExtraFilter: string;
+            Fields: string[];
+            ResultType: 'simple';
+            IgnoreMaxRows?: boolean;
+        }> = [
             {
                 EntityName: 'MJ: Graphs',
                 ExtraFilter: `ID = '${EscapeSQLString(normalizedGraphId)}'`,
                 Fields: ['ID'],
                 ResultType: 'simple',
             },
-            {
+        ];
+
+        const conceptsIndex = conceptIds.length > 0 ? views.length : -1;
+        if (conceptsIndex >= 0) {
+            const conceptIn = conceptIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            views.push({
                 EntityName: 'MJ: Graph Concepts',
-                ExtraFilter: conceptFilter,
+                ExtraFilter: `GraphID = '${EscapeSQLString(normalizedGraphId)}' AND ID IN (${conceptIn})`,
                 Fields: ['ID'],
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
-            },
-            {
+            });
+        }
+
+        const edgePredicates: string[] = [];
+        if (edgeIds.length > 0) {
+            const edgeIn = edgeIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            edgePredicates.push(`ID IN (${edgeIn})`);
+        }
+        const syntheticSqlVariants = expandEndpointSqlVariants(syntheticIds);
+        if (syntheticSqlVariants.length > 0) {
+            const synthIn = syntheticSqlVariants.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            edgePredicates.push(`SourceRecordID IN (${synthIn})`);
+            edgePredicates.push(`TargetRecordID IN (${synthIn})`);
+        }
+
+        const edgesIndex = edgePredicates.length > 0 ? views.length : -1;
+        if (edgesIndex >= 0) {
+            views.push({
                 EntityName: 'MJ: Graph Edges',
-                ExtraFilter: edgeFilter,
+                ExtraFilter: `GraphID = '${EscapeSQLString(normalizedGraphId)}' AND (${edgePredicates.join(' OR ')})`,
                 Fields: ['ID', 'SourceRecordID', 'TargetRecordID'],
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
-            },
-        ], user);
+            });
+        }
 
-        if (!graphRes?.Success || !Array.isArray(graphRes.Results) || graphRes.Results.length === 0) {
+        return { Views: views, ConceptsIndex: conceptsIndex, EdgesIndex: edgesIndex };
+    }
+
+    private parseReauthorizationResults(
+        results: ReadonlyArray<{ Success?: boolean; ErrorMessage?: string; Results?: unknown[] } | undefined>,
+        plan: { ConceptsIndex: number; EdgesIndex: number },
+    ): {
+        AuthorizedConceptIds: UUIDSet;
+        AuthorizedEdgeIds: UUIDSet;
+        AuthorizedSyntheticEndpoints: Set<string>;
+    } {
+        const graphRes = results[0];
+        if (!graphRes || !graphRes.Success) {
+            const detail = graphRes?.ErrorMessage?.trim() || 'Unknown query error';
+            throw new Error(`Failed to verify source graph access (${detail}). Please retry.`);
+        }
+        if (!Array.isArray(graphRes.Results) || graphRes.Results.length === 0) {
             throw new GraphDiagramAuthorizationError('Access to the source graph was revoked or the graph is no longer readable.');
         }
 
         const authorizedConceptIds = new UUIDSet();
-        if (conceptsRes?.Success && Array.isArray(conceptsRes.Results)) {
-            for (const row of conceptsRes.Results as Array<{ ID?: string }>) {
+        if (plan.ConceptsIndex >= 0) {
+            const conceptsRes = results[plan.ConceptsIndex];
+            if (!conceptsRes || !conceptsRes.Success) {
+                const detail = conceptsRes?.ErrorMessage?.trim() || 'Unknown query error';
+                throw new Error(`Failed to verify readable graph concepts (${detail}). Please retry.`);
+            }
+            for (const row of (conceptsRes.Results ?? []) as Array<{ ID?: string }>) {
                 if (typeof row?.ID === 'string') {
                     authorizedConceptIds.Add(row.ID);
                 }
@@ -323,39 +439,58 @@ export class GraphDiagramCreationService {
         }
 
         const authorizedEdgeIds = new UUIDSet();
-        const authorizedSyntheticEndpoints = new UUIDSet();
-        if (edgesRes?.Success && Array.isArray(edgesRes.Results)) {
-            for (const row of edgesRes.Results as Array<{ ID?: string; SourceRecordID?: string; TargetRecordID?: string }>) {
+        const authorizedSyntheticEndpoints = new Set<string>();
+        if (plan.EdgesIndex >= 0) {
+            const edgesRes = results[plan.EdgesIndex];
+            if (!edgesRes || !edgesRes.Success) {
+                const detail = edgesRes?.ErrorMessage?.trim() || 'Unknown query error';
+                throw new Error(`Failed to verify readable graph edges (${detail}). Please retry.`);
+            }
+            for (const row of (edgesRes.Results ?? []) as Array<{ ID?: string; SourceRecordID?: string; TargetRecordID?: string }>) {
                 if (typeof row?.ID === 'string') {
                     authorizedEdgeIds.Add(row.ID);
                 }
-                if (typeof row?.SourceRecordID === 'string') {
-                    authorizedSyntheticEndpoints.Add(row.SourceRecordID);
+                if (typeof row?.SourceRecordID === 'string' && row.SourceRecordID.trim().length > 0) {
+                    authorizedSyntheticEndpoints.add(normalizeEndpointKey(row.SourceRecordID));
                 }
-                if (typeof row?.TargetRecordID === 'string') {
-                    authorizedSyntheticEndpoints.Add(row.TargetRecordID);
+                if (typeof row?.TargetRecordID === 'string' && row.TargetRecordID.trim().length > 0) {
+                    authorizedSyntheticEndpoints.add(normalizeEndpointKey(row.TargetRecordID));
                 }
             }
         }
 
+        return {
+            AuthorizedConceptIds: authorizedConceptIds,
+            AuthorizedEdgeIds: authorizedEdgeIds,
+            AuthorizedSyntheticEndpoints: authorizedSyntheticEndpoints,
+        };
+    }
+
+    private filterAuthorizedProjection(
+        previewNodes: readonly GraphDiagramNodeDto[],
+        previewEdges: readonly GraphDiagramEdgeDto[],
+        verified: {
+            AuthorizedConceptIds: UUIDSet;
+            AuthorizedEdgeIds: UUIDSet;
+            AuthorizedSyntheticEndpoints: ReadonlySet<string>;
+        },
+    ): { Nodes: GraphDiagramNodeDto[]; Edges: GraphDiagramEdgeDto[]; RevokedEdgeCount: number } {
         const authorizedNodes = previewNodes.filter((n) => {
             const isSynthetic = SYNTHETIC_NODE_CATEGORIES.has((n.Category ?? '').toLowerCase());
-            if (!UUID_REGEX.test(n.ID)) {
-                return false;
+            if (isSynthetic) {
+                return n.ID.trim().length > 0 && verified.AuthorizedSyntheticEndpoints.has(normalizeEndpointKey(n.ID));
             }
-            return isSynthetic
-                ? authorizedSyntheticEndpoints.Has(n.ID)
-                : authorizedConceptIds.Has(n.ID);
+            return UUID_REGEX.test(n.ID) && verified.AuthorizedConceptIds.Has(n.ID);
         });
 
-        const keptNodeIds = new UUIDSet(authorizedNodes.map((n) => n.ID));
+        const keptNodeKeys = new Set(authorizedNodes.map((n) => normalizeEndpointKey(n.ID)));
         let revokedEdgeCount = 0;
         const authorizedEdges = previewEdges.filter((e) => {
             const allowed =
                 UUID_REGEX.test(e.ID) &&
-                authorizedEdgeIds.Has(e.ID) &&
-                keptNodeIds.Has(e.SourceID) &&
-                keptNodeIds.Has(e.TargetID);
+                verified.AuthorizedEdgeIds.Has(e.ID) &&
+                keptNodeKeys.has(normalizeEndpointKey(e.SourceID)) &&
+                keptNodeKeys.has(normalizeEndpointKey(e.TargetID));
             if (!allowed) {
                 revokedEdgeCount++;
             }
