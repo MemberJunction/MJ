@@ -1,3 +1,11 @@
+function trimTrailingDots(value: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === '.') {
+        end--;
+    }
+    return value.slice(0, end);
+}
+
 /**
  * @fileoverview Hardened Cloudflare Turnstile server-side verification client.
  * Always forwards `remoteip` when known, enforces strict `expectedHostnames`
@@ -125,7 +133,7 @@ export function NormalizeHostname(raw: string | null | undefined): string | null
     }
     if (trimmed.includes('://')) {
         try {
-            return new URL(trimmed).hostname.toLowerCase().replace(/\.+$/, '') || null;
+            return trimTrailingDots(new URL(trimmed).hostname.toLowerCase()) || null;
         } catch {
             return null;
         }
@@ -133,7 +141,7 @@ export function NormalizeHostname(raw: string | null | undefined): string | null
     // Strip optional port on bare `host:port` (skipping IPv6 literals)
     const colonIdx = trimmed.indexOf(':');
     const hostOnly = colonIdx > 0 && !trimmed.includes(']') ? trimmed.slice(0, colonIdx) : trimmed;
-    const cleaned = hostOnly.replace(/\.+$/, '');
+    const cleaned = trimTrailingDots(hostOnly);
     return cleaned || null;
 }
 

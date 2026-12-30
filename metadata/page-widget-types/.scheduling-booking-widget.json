@@ -1,0 +1,53 @@
+[
+  {
+    "fields": {
+      "Code": "mj-scheduling-embed",
+      "DisplayName": "Scheduling Booking Link",
+      "Description": "Embeddable MemberJunction public or team booking link (/book/{profile}/{event}) backed by the privacy-stripped Stored Busy Projection and atomic two-phase hold/commit engine.",
+      "Category": "embed",
+      "Icon": "fa-solid fa-calendar-check",
+      "IslandKind": "widget",
+      "IslandScriptPath": "/booking/page-island.js",
+      "CustomElementTag": "mj-scheduling-embed",
+      "PropsSchemaJSON": {
+        "ProfileSlug": {
+          "Kind": "string",
+          "Required": true,
+          "MaxLength": 100
+        },
+        "EventSlug": {
+          "Kind": "string",
+          "Required": true,
+          "MaxLength": 100
+        },
+        "Headline": {
+          "Kind": "string",
+          "Required": false,
+          "MaxLength": 200
+        },
+        "DefaultTimeZone": {
+          "Kind": "string",
+          "Required": false,
+          "MaxLength": 100
+        }
+      },
+      "DefaultPropsJSON": {
+        "ProfileSlug": "claire",
+        "EventSlug": "30min",
+        "Headline": "Book a Time",
+        "DefaultTimeZone": "America/Chicago"
+      },
+      "ConversionEventType": "Widget Open",
+      "Aliases": "BookingEmbed,SchedulingEmbed,CalendlyEmbed",
+      "PackageName": "@memberjunction/scheduling-core",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "21D3C5A9-F30C-4531-8398-2D5F9B91D1F5"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:05:27.547Z",
+      "checksum": "999e748495babebd47c38b037bc306ff21dc494f1d4e1693b4afd539b334ab97"
+    }
+  }
+]
