@@ -54,7 +54,8 @@ import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../Post
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
 import { BrandKitEngine } from '../../MJCoreEntities/dist/index.js';
 import { ValidatePageSpec, BlockRegistry, CORE_BLOCK_TYPES, CompileBrandKitCssVariables, RenderPageDocument } from '../../PublicPagesCore/dist/index.js';
-import { PagesEdgeRouter, PAGES_MOUNT_PATH, PublishPageAction, DefaultPagesBrandResolver, DefaultPagesVisitorResolver, EvaluatePageConsent, MatchDomainRedirect, SanitizeDomainResponseHeaders } from '../../MJServer/dist/pages/index.js';
+import { PagesEdgeRouter, PAGES_MOUNT_PATH, PageUnlockCookieName, PublishPageAction, DefaultPagesBrandResolver, DefaultPagesVisitorResolver, EvaluatePageConsent, MatchDomainRedirect, SanitizeDomainResponseHeaders } from '../../MJServer/dist/pages/index.js';
+import { RunWithPagePasswordHashRead } from '../../MJCoreEntitiesServer/dist/index.js';
 import { PAGES_WORLD, BuildSummitSpec, PagesWorldBrandResolver, CreateTreatmentAssigner, SeedPagesWorld } from '../world/pages-world.mjs';
 import {
   BuildBrandKitVersionAssetSnapshot,
@@ -546,10 +547,140 @@ async function verifyDbRender(provider, contextUser, ctx, options) {
     const afterPrimary = renderedPrimary(afterHtml);
     assert.equal(afterPrimary, PAGES_SLICE7_PINNED_PRIMARY.toLowerCase(), `published page must keep the pinned BrandKit snapshot color after the live kit changed (rendered ${afterPrimary})`);
     assert.ok(!afterHtml.toLowerCase().includes(PAGES_SLICE7_LIVE_EDIT_PRIMARY.toLowerCase()), 'the live kit edit never leaks into the published page');
-    return { passed: true, pageID: run.pageID, PinnedBrandKitVersionID: ctx.brand.PinnedVersionID, RenderedPrimary: primary, RenderedPrimaryAfterLiveEdit: afterPrimary, LatestKitPrimary: latestKitPrimary };
+    await verifyDbPasswordGate(provider, contextUser, server, path, run.pageID, splitTest.ID);
+    return { passed: true, pageID: run.pageID, PinnedBrandKitVersionID: ctx.brand.PinnedVersionID, RenderedPrimary: primary, RenderedPrimaryAfterLiveEdit: afterPrimary, LatestKitPrimary: latestKitPrimary, PasswordGateVerified: true };
   } finally {
     await server.close();
   }
+}
+
+/**
+ * Verifies the full native per-page password-protection lifecycle against the live SQL Server / PostgreSQL DB:
+ * generate memorable password → PasswordHash redacted from RunView → locked GET leaks zero protected content →
+ * wrong passcode 401 → valid passcode 303 + HttpOnly cookie → unlocked GET 200 with private/no-store + noindex →
+ * password rotation immediately invalidates existing cookie → ClearPassword restores public access.
+ */
+async function verifyDbPasswordGate(provider, contextUser, server, path, pageID, splitTestID) {
+  const setRes = await runAction('Pages: Set Page Password', provider, contextUser, {
+    PageID: pageID,
+    GenerateMemorable: true,
+    PasswordHint: 'Check your printed invite card',
+  });
+  const generated = out(setRes, 'GeneratedPassword');
+  assert.ok(typeof generated === 'string' && /^[A-Z]+-[A-Z0-9]{4}$/.test(generated), `Expected WORD-XXXX generated password, got ${generated}`);
+  assert.equal(out(setRes, 'IsPasswordProtected'), true, 'IsPasswordProtected must be true');
+
+  // PasswordHash must be redacted on non-system RunView AND refused in aggregates / filters (C1)
+  const rv = await provider.RunView({ EntityName: 'MJ: Pages', ExtraFilter: `ID='${EscapeSQLString(pageID)}'`, Fields: ['ID', 'IsPasswordProtected', 'PasswordHash', 'PasswordHint'], BypassCache: true, ResultType: 'simple' }, contextUser);
+  assert.equal(rv.Success, true);
+  assert.equal(rv.Results[0]?.IsPasswordProtected, true);
+  assert.equal(rv.Results[0]?.PasswordHash ?? null, null, 'PasswordHash must NEVER be returned to non-system RunView callers');
+
+  const aggProbe = await provider.RunView({ EntityName: 'MJ: Pages', ExtraFilter: `ID='${EscapeSQLString(pageID)}'`, Aggregates: [{ expression: 'MAX(PasswordHash)' }], BypassCache: true, ResultType: 'simple' }, contextUser);
+  assert.equal(aggProbe.Success, false, 'RunView Aggregate referencing PasswordHash must be refused');
+
+  const filterProbe = await provider.RunView({ EntityName: 'MJ: Pages', ExtraFilter: `PasswordHash IS NOT NULL`, BypassCache: true, ResultType: 'simple' }, contextUser);
+  assert.equal(filterProbe.Success, false, 'RunView ExtraFilter referencing PasswordHash must be refused');
+
+  // Unrelated save on a protected page must NOT write PasswordHash into MJ: Record Changes (C2)
+  const pageForEdit = await provider.GetEntityObject('MJ: Pages', contextUser);
+  assert.equal(await pageForEdit.Load(pageID), true);
+  pageForEdit.Name = `${pageForEdit.Name}`;
+  pageForEdit.RobotsPolicy = 'Noindex, Nofollow';
+  await saveOrThrow(pageForEdit, 'MJ: Pages');
+  const rcRows = await provider.RunView({
+    EntityName: 'MJ: Record Changes',
+    ExtraFilter: `RecordID LIKE '%${EscapeSQLString(pageID)}%'`,
+    OrderBy: 'ChangedAt DESC',
+    MaxRows: 5,
+    BypassCache: true,
+    ResultType: 'simple',
+  }, contextUser);
+  assert.equal(rcRows.Success, true);
+  for (const rc of rcRows.Results) {
+    assert.ok(!(rc.FullRecordJSON ?? '').includes('scrypt$'), 'MJ: Record Changes FullRecordJSON must never contain scrypt$ PasswordHash');
+    assert.ok(!(rc.ChangesJSON ?? '').includes('scrypt$'), 'MJ: Record Changes ChangesJSON must never contain scrypt$ PasswordHash');
+  }
+
+  // Locked GET renders BrandKit unlock page with ZERO protected content
+  const lockedRes = await fetch(`${server.baseURL}${path}`, { headers: { 'user-agent': BROWSER_UA, cookie: `mj_stv=${splitTestID}:B` } });
+  const lockedHtml = await lockedRes.text();
+  assert.equal(lockedRes.status, 200);
+  assert.ok(lockedHtml.includes('data-password-gate="true"'), 'locked GET must render password gate');
+  assert.ok(lockedHtml.includes('Check your printed invite card'), 'locked GET renders PasswordHint');
+  assert.equal(renderedPrimary(lockedHtml), PAGES_SLICE7_PINNED_PRIMARY.toLowerCase(), 'unlock page inherits pinned BrandKit primary');
+  assert.ok(!lockedHtml.includes('Early-bird seats end Friday'), 'locked GET must NOT leak protected variant headline');
+  assert.ok(!lockedHtml.includes('Where harbor communities build what is next'), 'locked GET must NOT leak protected body');
+  assert.equal(lockedRes.headers.get('cache-control'), 'private, no-store, no-cache, must-revalidate');
+  assert.equal(lockedRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  const csrf = /name="_csrf"\s+value="([^"]+)"/.exec(lockedHtml)?.[1];
+  assert.ok(csrf, 'unlock page must embed signed _csrf token');
+  const origin = new URL(server.baseURL).origin;
+
+  // Wrong passcode returns 401
+  const wrongRes = await fetch(`${server.baseURL}${path}/_unlock`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'user-agent': BROWSER_UA, 'content-type': 'application/x-www-form-urlencoded', origin },
+    body: new URLSearchParams({ _csrf: csrf, passcode: 'WRONG-PASS' }).toString(),
+  });
+  assert.equal(wrongRes.status, 401, 'wrong passcode must return 401');
+
+  // Valid passcode returns 303 + HttpOnly cookie
+  const unlockRes = await fetch(`${server.baseURL}${path}/_unlock`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'user-agent': BROWSER_UA, 'content-type': 'application/x-www-form-urlencoded', origin },
+    body: new URLSearchParams({ _csrf: csrf, passcode: generated }).toString(),
+  });
+  assert.equal(unlockRes.status, 303, 'valid passcode must return 303 See Other');
+  const setCookie = unlockRes.headers.get('set-cookie') ?? '';
+  const cookieName = PageUnlockCookieName(pageID);
+  assert.ok(setCookie.includes(`${cookieName}=`) && setCookie.includes('HttpOnly') && setCookie.includes('SameSite=Lax') && setCookie.includes('Path=/'), 'must set HttpOnly SameSite=Lax Path=/ unlock cookie');
+  const cookiePair = new RegExp(`${cookieName}=([^;]+)`).exec(setCookie)?.[0];
+  assert.ok(cookiePair, 'unlock cookie value must parse');
+
+  // Unlocked GET returns 200 with protected content + strict private/no-store + noindex
+  const unlockedRes = await fetch(`${server.baseURL}${path}`, {
+    headers: { 'user-agent': BROWSER_UA, cookie: `${cookiePair}; mj_stv=${splitTestID}:B` },
+  });
+  const unlockedHtml = await unlockedRes.text();
+  assert.equal(unlockedRes.status, 200);
+  assert.ok(unlockedHtml.includes('Early-bird seats end Friday'), 'unlocked GET must render protected content');
+  assert.equal(unlockedRes.headers.get('cache-control'), 'private, no-store, no-cache, must-revalidate');
+  assert.equal(unlockedRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  // Rotating password immediately invalidates the old cookie
+  await new Promise((r) => setTimeout(r, 20));
+  await runAction('Pages: Set Page Password', provider, contextUser, { PageID: pageID, Password: 'ROTATED-INTEGRATION-CODE' });
+  const afterRotateRes = await fetch(`${server.baseURL}${path}`, {
+    headers: { 'user-agent': BROWSER_UA, cookie: `${cookiePair}; mj_stv=${splitTestID}:B` },
+  });
+  const afterRotateHtml = await afterRotateRes.text();
+  assert.equal(afterRotateRes.status, 200);
+  assert.ok(afterRotateHtml.includes('data-password-gate="true"'), 'old cookie must be invalidated immediately on password rotation');
+  assert.ok(!afterRotateHtml.includes('Early-bird seats end Friday'), 'old cookie must not leak protected content');
+
+  // ClearPassword restores public rendering AND actually clears PasswordHash to NULL in DB (H1)
+  await runAction('Pages: Set Page Password', provider, contextUser, { PageID: pageID, ClearPassword: true });
+  const clearedRow = await RunWithPagePasswordHashRead(async () =>
+    provider.RunView({
+      EntityName: 'MJ: Pages',
+      ExtraFilter: `ID='${EscapeSQLString(pageID)}'`,
+      Fields: ['ID', 'IsPasswordProtected', 'PasswordHash'],
+      BypassCache: true,
+      ResultType: 'simple',
+    }, contextUser),
+  );
+  assert.equal(clearedRow.Success, true);
+  assert.equal(clearedRow.Results[0]?.IsPasswordProtected, false, 'IsPasswordProtected must be false after ClearPassword');
+  assert.equal(clearedRow.Results[0]?.PasswordHash ?? null, null, 'PasswordHash column must be NULL in DB after ClearPassword');
+
+  const afterClearRes = await fetch(`${server.baseURL}${path}`, { headers: { 'user-agent': BROWSER_UA, cookie: `mj_stv=${splitTestID}:B` } });
+  const afterClearHtml = await afterClearRes.text();
+  assert.equal(afterClearRes.status, 200);
+  assert.ok(afterClearHtml.includes('Early-bird seats end Friday'), 'cleared page must render publicly again');
 }
 
 /**

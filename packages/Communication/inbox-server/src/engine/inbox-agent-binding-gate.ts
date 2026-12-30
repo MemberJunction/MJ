@@ -69,6 +69,8 @@ export interface AgentAccessibleInboxAccountsResult {
    * and the agent has ZERO bound connected accounts (strict fail-closed gate for `Search` / `ListThreads` / `SimulateTriagePlan`).
    */
   FailClosedAllConnectedUnbound: boolean;
+  /** True whenever one or more user accounts are excluded for this agent (unbound OAuth OR another agent's dedicated AgentID mailbox). */
+  HasRestrictedAccounts: boolean;
   /** Populated whenever `FailClosedAllConnectedUnbound` is true. */
   BindingDenial: InboxAgentBindingDenial | null;
 }
@@ -523,6 +525,7 @@ export async function ResolveAgentAccessibleInboxAccountsFromList(
       TotalConnectedAccountCount: allAccounts.filter((a) => Boolean(a.UserConnectedAccountID?.trim())).length,
       BoundConnectedAccountCount: 0,
       FailClosedAllConnectedUnbound: false,
+      HasRestrictedAccounts: false,
       BindingDenial: null,
     };
   }
@@ -539,6 +542,17 @@ export async function ResolveAgentAccessibleInboxAccountsFromList(
   let boundConnectedCount = 0;
 
   for (const acct of allAccounts) {
+    // Dedicated Agent-owned mailbox (InboxAccount.AgentID IS NOT NULL):
+    // accessible ONLY to that exact agent (and its human owner when agentId is null).
+    // NEVER accessible to any sibling agent owned by the same user!
+    const owningAgentId = acct.AgentID?.trim() || null;
+    if (owningAgentId) {
+      if (UUIDsEqual(owningAgentId, normalizedAgent)) {
+        accessible.push(acct);
+      }
+      continue;
+    }
+
     const connectedId = acct.UserConnectedAccountID?.trim() || null;
     if (!connectedId) {
       accessible.push(acct);
@@ -563,7 +577,9 @@ export async function ResolveAgentAccessibleInboxAccountsFromList(
     unboundRaw.length > 0
       ? await BuildUnboundAccountHints(provider, user, unboundRaw, channelTypesById)
       : [];
-  const failClosed = totalConnectedCount > 0 && boundConnectedCount === 0;
+  const hasOwnAgentAccount = accessible.some((a) => Boolean(a.AgentID?.trim()));
+  const failClosed = totalConnectedCount > 0 && boundConnectedCount === 0 && !hasOwnAgentAccount;
+  const hasRestrictedAccounts = accessible.length < allAccounts.length;
   const bindingDenial = failClosed ? BuildAgentBindingDenial(normalizedAgent, unboundHints) : null;
 
   return {
@@ -576,6 +592,7 @@ export async function ResolveAgentAccessibleInboxAccountsFromList(
     TotalConnectedAccountCount: totalConnectedCount,
     BoundConnectedAccountCount: boundConnectedCount,
     FailClosedAllConnectedUnbound: failClosed,
+    HasRestrictedAccounts: hasRestrictedAccounts,
     BindingDenial: bindingDenial,
   };
 }
@@ -595,6 +612,26 @@ export async function EvaluateSingleInboxAccountBinding(
   const normalizedAgent = normalizeAgentId(agentId);
   if (!normalizedAgent) {
     return { Allowed: true };
+  }
+  // Dedicated Agent-owned mailbox: strictly accessible ONLY to the owning agent (never sibling agents).
+  const owningAgentId = account.AgentID?.trim() || null;
+  if (owningAgentId) {
+    if (UUIDsEqual(owningAgentId, normalizedAgent)) {
+      return { Allowed: true };
+    }
+    return {
+      Allowed: false,
+      Denial: {
+        ErrorCode: 'AGENT_NOT_BOUND',
+        AgentID: normalizedAgent,
+        ErrorMessage:
+          `This agent does not have permission to access another agent's dedicated Inbox account ('${account.DisplayLabel || account.ID}').`,
+        UnboundAccounts: [],
+        PrimaryAccountTypeCode: null,
+        PrimaryConnectedAccountID: null,
+        RequiredScopes: [],
+      },
+    };
   }
   const connectedId = account.UserConnectedAccountID?.trim() || null;
   if (!connectedId) {

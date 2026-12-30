@@ -183,6 +183,7 @@ import {
       [Data]="WorkspaceData"
       [Callbacks]="WorkspaceCallbacks"
       [CurrentUserAddress]="CurrentUserEmail"
+      [CurrentUserID]="CurrentUserID"
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
@@ -293,6 +294,14 @@ export class MJInboxConnectedWorkspaceComponent
   public get CurrentUserEmail(): string | null {
     try {
       return this.ProviderToUse?.CurrentUser?.Email ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  public get CurrentUserID(): string | null {
+    try {
+      return this.ProviderToUse?.CurrentUser?.ID ?? null;
     } catch {
       return null;
     }
@@ -1123,7 +1132,11 @@ export class MJInboxConnectedWorkspaceComponent
         }
       }
       if (!this.isDestroyed) {
+        this.workspaceComp?.InvalidateCalendarCache();
         await this.refreshWorkspaceInPlace();
+        if (this.activeView === 'calendar' && !this.isDestroyed) {
+          await this.workspaceComp?.RefreshCalendar();
+        }
         if (!options?.Silent && errors.length > 0) {
           this.Notification.emit({
             Message: errors[0]!,
@@ -1426,6 +1439,7 @@ export class MJInboxConnectedWorkspaceComponent
 
     this.workspaceComp?.InvalidatePreviewCache();
     InboxEngine.Invalidate(provider);
+    const wasAlreadyLoaded = this.isLoaded;
     this.slotContributionsThreadID = undefined;
     this.discardedThreadIds.Clear();
     this.readStateGuardByThread.Clear();
@@ -1627,6 +1641,9 @@ export class MJInboxConnectedWorkspaceComponent
       }
 
       if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch) {
+        if (wasAlreadyLoaded && this.activeView === 'calendar') {
+          void this.workspaceComp?.RefreshCalendar();
+        }
         this.hasEmittedWorkspaceLoaded = true;
         this.WorkspaceLoaded.emit(this.WorkspaceData);
       }
@@ -3554,6 +3571,7 @@ export class MJInboxConnectedWorkspaceComponent
             }),
           };
           this.cdr.markForCheck();
+          this.workspaceComp?.InvalidateCalendarCache();
         }
         return res;
       },
@@ -3667,6 +3685,9 @@ export class MJInboxConnectedWorkspaceComponent
     // R6-M2: Single-flight authorized visible-page refresh + forced selected-thread rehydration & slot reload
     // (eliminates parallel GetThread races while restoring all still-authorized non-selected rows!).
     void this.refreshWorkspaceInPlace(true, Boolean(this.activeSelectedThreadID));
+    if (!recordKey && this.activeView === 'calendar') {
+      void this.workspaceComp?.RefreshCalendar();
+    }
   }
 
   private mergeOrderedUserViewThreads(

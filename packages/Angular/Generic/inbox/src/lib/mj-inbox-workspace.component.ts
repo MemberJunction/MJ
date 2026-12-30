@@ -91,6 +91,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   private data: InboxWorkspaceData = createEmptyWorkspaceData();
   private callbacks: InboxWorkspaceControllerCallbacks = {};
   private currentUserAddress: string | null = null;
+  private currentUserID: string | null = null;
   private enableGlobalShortcuts = true;
   private layoutPrefs: Partial<InboxWorkspaceLayoutPrefs> | null = null;
   private outboxSettlementRetryDelayMs?: number;
@@ -120,6 +121,15 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   }
   public get CurrentUserAddress(): string | null {
     return this.currentUserAddress;
+  }
+
+  @Input()
+  public set CurrentUserID(value: string | null | undefined) {
+    this.currentUserID = value ?? null;
+    this.controller?.UpdateCurrentUserID(this.currentUserID);
+  }
+  public get CurrentUserID(): string | null {
+    return this.currentUserID;
   }
 
   @Input()
@@ -187,6 +197,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
       Data: this.data,
       Callbacks: this.buildMergedCallbacks(),
       CurrentUserAddress: this.currentUserAddress,
+      CurrentUserID: this.currentUserID,
       EnableGlobalShortcuts: this.enableGlobalShortcuts,
       LayoutPrefs: this.layoutPrefs,
       OutboxSettlementRetryDelayMs: this.outboxSettlementRetryDelayMs,
@@ -197,6 +208,16 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   /** Invalidate cached right-rail record previews (e.g., on Refresh or SpaceGrantRevoked). */
   public InvalidatePreviewCache(recordKey?: string): void {
     this.controller?.InvalidatePreviewCache(recordKey);
+  }
+
+  /** Clear in-memory calendar window cache entries and invalidate in-flight calendar loads. */
+  public InvalidateCalendarCache(): void {
+    this.controller?.InvalidateCalendarCache();
+  }
+
+  /** Force a fresh foreground reload of the active calendar window and re-warm adjacent windows. */
+  public async RefreshCalendar(): Promise<void> {
+    await this.controller?.RefreshCalendar();
   }
 
   /** Open the Advanced custom `MJ: User Views` manager modal. */

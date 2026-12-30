@@ -49,8 +49,9 @@ export class MJAIAgentRunFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAgentDecisionLogsAgentRunID', sectionName: 'Agent Decision Logs (Agent Run)', isExpanded: false },
             { sectionKey: 'mJMLBuildApprovalClaims', sectionName: 'ML Build Approval Claims', isExpanded: false },
             { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false },
-            { sectionKey: 'mJInboxMessages', sectionName: 'Inbox Messages', isExpanded: false },
-            { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false }
+            { sectionKey: 'mJInboxMessagesInitiatedByAgentRunID', sectionName: 'Inbox Messages (Initiated By Agent Run ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false },
+            { sectionKey: 'mJInboxMessagesAgentHandledByRunID', sectionName: 'Inbox Messages (Agent Handled By Run ID)', isExpanded: false }
         ]);
     }
 }

@@ -24,6 +24,7 @@ import {
 export interface InboxCalendarWorkspaceCallbacks {
   OnViewModeChanged?: (mode: CalendarViewMode) => void;
   OnDateRangeChanged?: (windowStartIso: string, windowEndIso: string, anchorDateKey: string) => void;
+  OnRefresh?: () => void;
   OnSelectEvent?: (event: CalendarEventModel) => void;
   OnLoadEventDossier?: (event: CalendarEventModel) => Promise<CalendarEventDossierModel | null>;
   OnCreateEvent?: (draft: CalendarEventDraftInput) => Promise<{ Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }>;
@@ -60,6 +61,7 @@ function mapCallbacks(cb?: InboxCalendarWorkspaceCallbacks): UnifiedCalendarCall
   return {
     OnViewModeChanged: cb.OnViewModeChanged,
     OnDateRangeChanged: cb.OnDateRangeChanged,
+    OnRefresh: cb.OnRefresh,
     OnEventClick: cb.OnSelectEvent,
     OnLoadEventDossier: cb.OnLoadEventDossier,
     OnCreateEvent: cb.OnCreateEvent,
@@ -122,6 +124,10 @@ export class MJInboxCalendarWorkspaceController {
 
   public OpenCreateModal(defaultDateKey?: string, defaultStartHour?: number): void {
     this.inner.OpenCreateModal(defaultDateKey, defaultStartHour);
+  }
+
+  public CloseEventModal(): void {
+    this.inner.CloseEventModal();
   }
 
   public SelectEventByID(eventId: string | null): void {

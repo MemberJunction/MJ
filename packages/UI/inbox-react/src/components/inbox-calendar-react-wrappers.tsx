@@ -73,6 +73,7 @@ export const MJInboxCalendarWorkspace = forwardRef<
         ? {
             OnViewModeChanged: props.Callbacks.OnViewModeChanged,
             OnDateRangeChanged: props.Callbacks.OnDateRangeChanged,
+            OnRefresh: props.Callbacks.OnRefresh,
             OnEventClick: props.Callbacks.OnSelectEvent,
             OnLoadEventDossier: props.Callbacks.OnLoadEventDossier,
             OnCreateEvent: props.Callbacks.OnCreateEvent,
@@ -191,6 +192,7 @@ export interface MJInboxCalendarSplitViewProps extends CommonInboxReactProps {
   CalendarEvents: CalendarEventModel[];
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
+  CurrentUserID?: string | null;
   ShowMyDayRail?: boolean;
 }
 
@@ -211,6 +213,7 @@ export function MJInboxCalendarSplitView(props: MJInboxCalendarSplitViewProps) {
         Data={props.Data}
         Callbacks={props.Callbacks}
         CurrentUserAddress={props.CurrentUserAddress}
+        CurrentUserID={props.CurrentUserID}
         LayoutPrefs={{ ShowMyDayRail: props.ShowMyDayRail ?? true }}
       />
     </div>
