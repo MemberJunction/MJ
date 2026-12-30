@@ -495,7 +495,9 @@ async function runINC1(ctx: IntegrationCheckContext): Promise<void> {
         Assert(afterHydrateDb.some((r) => UUIDsEqual(r.ID, bobMsgRow.ID)), 'INC1: Bob message row must exist after hydration');
         Assert(afterHydrateDb.every((r) => r.BodyPlainText === null), 'INC1: GetThread hydration must never write back to DB');
 
-        // 4. Revoke Bob's ResourcePermission and inject stale body/snippet -> GetThread & Search MUST fail closed!
+        // 4. Revoke Bob's ResourcePermission and inject stale body/snippet on BOTH Bob and Alice ->
+        //    Bob (revoked) must fail closed on GetThread & Search, AND Alice (still authorized) must
+        //    never match stale body/snippet via Search while still finding her thread by Subject with Snippet=NULL!
         const staleOracleToken = `STALE_ORACLE_${suffix}`;
         await ExecDialectSQL(
             ctx,
@@ -503,26 +505,36 @@ async function runINC1(ctx: IntegrationCheckContext): Promise<void> {
         );
         await ExecDialectSQL(
             ctx,
-            `UPDATE ${QuoteTable(ctx, 'InboxMessage')} SET ${QuoteIdent(ctx, 'BodyPlainText')} = '${EscapeSQLString(staleOracleToken)}' WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(bobMsgRow.ID)}'`,
+            `UPDATE ${QuoteTable(ctx, 'InboxMessage')} SET ${QuoteIdent(ctx, 'BodyPlainText')} = '${EscapeSQLString(staleOracleToken)}' WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(bobMsgRow.ID)}', '${EscapeSQLString(aliceMsgRow.ID)}')`,
         );
         await ExecDialectSQL(
             ctx,
-            `UPDATE ${QuoteTable(ctx, 'InboxThread')} SET ${QuoteIdent(ctx, 'Snippet')} = '${EscapeSQLString(staleOracleToken)}' WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(bobMsgRow.ThreadID)}'`,
+            `UPDATE ${QuoteTable(ctx, 'InboxThread')} SET ${QuoteIdent(ctx, 'Snippet')} = '${EscapeSQLString(staleOracleToken)}' WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(bobMsgRow.ThreadID)}', '${EscapeSQLString(aliceMsgRow.ThreadID)}')`,
         );
 
         const bobRevokedView = await service.GetThread(ctx.Provider, bobFx.User, bobMsgRow.ThreadID);
-        Assert(bobRevokedView.Messages[0]?.BodyPlainText === null, 'INC1: revoked viewer must receive null body');
-        Assert(bobRevokedView.Thread?.Snippet === null, 'INC1: revoked viewer must receive null snippet');
-
-        const oracleSearch = await service.Search(ctx.Provider, bobFx.User, { Query: staleOracleToken });
         Assert(
-            !oracleSearch.Threads.some((t) => UUIDsEqual(t.ID, bobMsgRow.ThreadID)),
+            bobRevokedView.Thread === null ||
+                (bobRevokedView.Thread.Snippet === null &&
+                    bobRevokedView.Messages.every((m) => m.BodyPlainText === null)),
+            'INC1: revoked viewer must receive either no thread or strictly null body and snippet',
+        );
+
+        const bobOracleSearch = await service.Search(ctx.Provider, bobFx.User, { Query: staleOracleToken });
+        Assert(
+            !bobOracleSearch.Threads.some((t) => UUIDsEqual(t.ID, bobMsgRow.ThreadID)),
+            'INC1: Search for revoked viewer must not match stale BodyPlainText or Snippet',
+        );
+
+        const aliceOracleSearch = await service.Search(ctx.Provider, aliceFx.User, { Query: staleOracleToken });
+        Assert(
+            !aliceOracleSearch.Threads.some((t) => UUIDsEqual(t.ID, aliceMsgRow.ThreadID)),
             'INC1: Search must not match stale BodyPlainText or Snippet on NoCache accounts',
         );
-        const subjectSearch = await service.Search(ctx.Provider, bobFx.User, { Query: convSubject });
-        const matchedThr = subjectSearch.Threads.find((t) => UUIDsEqual(t.ID, bobMsgRow.ThreadID));
-        Assert(matchedThr != null, 'INC1: Search by Subject must still find NoCache thread');
-        Assert(matchedThr?.Snippet === null, 'INC1: Search result must scrub stale Snippet on NoCache thread');
+        const aliceSubjectSearch = await service.Search(ctx.Provider, aliceFx.User, { Query: convSubject });
+        const matchedAliceThr = aliceSubjectSearch.Threads.find((t) => UUIDsEqual(t.ID, aliceMsgRow.ThreadID));
+        Assert(matchedAliceThr != null, 'INC1: Search by Subject must still find authorized NoCache thread');
+        Assert(matchedAliceThr?.Snippet === null, 'INC1: Search result must scrub stale Snippet on NoCache thread');
     } catch (err) {
         primaryErr = err;
     } finally {
