@@ -639,8 +639,11 @@ describe('Astra R1 Regressions (H3-H18, M3-M13)', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(host.textContent).toContain('Server busy 503');
+    const subjBeforeLoading = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    subjBeforeLoading.focus();
     errCtrl.Update({ IsLoading: true });
     expect(host.textContent).toContain('Server busy 503');
+    expect(document.activeElement).toBe(subjBeforeLoading);
     errCtrl.Destroy();
 
     host.remove();

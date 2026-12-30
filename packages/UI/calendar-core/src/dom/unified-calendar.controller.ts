@@ -1433,10 +1433,14 @@ export class MJUnifiedCalendarController {
     const doc = this.container.ownerDocument;
     this.listeners.Clear();
 
-    // Preserve active modal & edit dialog hosts outside the workspace grid!
+    // Preserve active modal & edit dialog hosts in-place in DOM so unrelated refreshes NEVER detach an open modal or drop its focus!
     const existingModalHost = this.modalHostEl;
     const existingEditHost = this.editDialogHostEl;
-    ClearEl(this.container);
+    for (const child of Array.from(this.container.childNodes)) {
+      if (child !== existingModalHost && child !== existingEditHost) {
+        this.container.removeChild(child);
+      }
+    }
 
     const anchorKey = FormatCalendarDateKey(this.anchorDate);
     const today = StartOfDay(this.now);
@@ -1695,18 +1699,25 @@ export class MJUnifiedCalendarController {
       root.appendChild(main);
     }
 
-    this.container.appendChild(root);
+    // Insert workspace shell BEFORE existing modal/dialog hosts so modal DOM nodes stay untouched and never lose focus!
+    if (existingModalHost && existingModalHost.parentElement === this.container) {
+      this.container.insertBefore(root, existingModalHost);
+    } else if (existingEditHost && existingEditHost.parentElement === this.container) {
+      this.container.insertBefore(root, existingEditHost);
+    } else {
+      this.container.appendChild(root);
+    }
 
     // Mount built-in event modal host as a sibling OUTSIDE the .mj-cal-workspace grid (H16)!
     if (!existingModalHost) {
       this.modalHostEl = CreateEl(doc, 'div', 'mj-cal-modal-host');
       this.eventModalCtrl.Mount(this.modalHostEl);
-    } else {
-      this.modalHostEl = existingModalHost;
+      this.container.appendChild(this.modalHostEl);
+    } else if (existingModalHost.parentElement !== this.container) {
+      this.container.appendChild(existingModalHost);
     }
-    this.container.appendChild(this.modalHostEl);
 
-    if (existingEditHost && existingEditHost.childElementCount > 0) {
+    if (existingEditHost && existingEditHost.childElementCount > 0 && existingEditHost.parentElement !== this.container) {
       this.container.appendChild(existingEditHost);
     }
 
