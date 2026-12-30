@@ -4055,6 +4055,156 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Record Digest Citations Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestCitations"
+        SectionName="Record Digest Citations"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestCitations')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Citations','SourceEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Citations','SourceEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestCitations')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestCitations', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Types Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestTypes"
+        SectionName="Record Digest Types"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestTypes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Types','EntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Types','EntityID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestTypes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestTypes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digests Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigests"
+        SectionName="Record Digests"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigests')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digests','EntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digests','EntityID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigests')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigests', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Process Run Items Section -->
+    <mj-collapsible-panel
+        SectionKey="mJProcessRunItems"
+        SectionName="Process Run Items"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJProcessRunItems')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Process Run Items','EntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Process Run Items','EntityID')"
+                [AllowLoad]="IsSectionExpanded('mJProcessRunItems')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJProcessRunItems', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Type Sources Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestTypeSources"
+        SectionName="Record Digest Type Sources"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestTypeSources')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Type Sources','SourceEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Type Sources','SourceEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestTypeSources')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestTypeSources', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Documents Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestDocuments"
+        SectionName="Record Digest Documents"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestDocuments')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Documents','EntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Documents','EntityID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestDocuments')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestDocuments', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

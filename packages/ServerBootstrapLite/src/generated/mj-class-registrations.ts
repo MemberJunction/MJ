@@ -301,7 +301,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (672 classes)
+// @memberjunction/core-entities (681 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -777,6 +777,8 @@ import {
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessRunItemEntity,
+    MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -804,6 +806,13 @@ import {
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
+    MJRecordDigestCitationEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestTypeSourceEntity,
     MJRecordGeoCodeEntity,
     MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
@@ -2921,6 +2930,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJProcessRunItemEntity,
+    MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -2948,6 +2959,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
+    MJRecordDigestCitationEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestTypeSourceEntity,
     MJRecordGeoCodeEntity,
     MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
@@ -3112,6 +3130,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     QueryVisibilityRule,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
@@ -3121,10 +3143,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     LoopbackBridge,
     OpenAISipBridge,
     MJAIAgentEntityExtended,
@@ -3316,6 +3334,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetBusinessCentralAccountBalancesAction,
     GetBusinessCentralCustomersAction,
     GetBusinessCentralDimensionsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     GetBusinessCentralGLAccountsAction,
     GetBusinessCentralGeneralLedgerEntriesAction,
     GetBusinessCentralSalesInvoicesAction,
@@ -3325,10 +3347,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetGLEntriesAction,
     GetQuickBooksAccountBalancesAction,
     GetQuickBooksDimensionsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     GetQuickBooksGLCodesAction,
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
@@ -3520,6 +3538,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
     DiscoverStage,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     EmbedContentItemStage,
     EmbedStage,
     ExtractStage,
@@ -3529,10 +3551,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HeadlessPageRenderer,
     HtmlExtractor,
     ManagedPromptClassifier,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
     ManifestExtractor,
@@ -3724,6 +3742,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
     MJRubricScaleLevelEntityServer,
@@ -3733,10 +3755,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJSplitTestEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
     MJSplitTestVariantEntityServer,
@@ -3928,6 +3946,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
@@ -3937,10 +3959,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
@@ -4132,6 +4150,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
@@ -4141,10 +4163,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MJInboxMessageEntityServer,
     MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     OutlookGraphInboxProvider,
     RollbackInboxTriagePlanAction,
     SearchInboxMessagesAction,
@@ -4270,7 +4288,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1905;
+export const CLASS_REGISTRATIONS_COUNT = 1914;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -30,7 +30,8 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
     "@memberjunction/tag-engine": "6.3.0-edge.7",
-    "@memberjunction/templates": "6.3.0-edge.7"
+    "@memberjunction/templates": "6.3.0-edge.7",
+    "@memberjunction/record-digests-base": "6.3.0-edge.7"
   },
   "devDependencies": {
     "@memberjunction/sql-dialect": "6.3.0-edge.7",
