@@ -235,12 +235,17 @@ export interface PageCookieOptions {
     MaxAgeSeconds?: number;
     Secure: boolean;
     Path?: string;
+    SameSite?: 'Lax' | 'Strict' | 'None';
+    Partitioned?: boolean;
 }
 
-/** Builds a `Set-Cookie` header value (HttpOnly; SameSite=Lax; optional Secure / Max-Age). */
+/** Builds a `Set-Cookie` header value (HttpOnly; SameSite=Lax by default; optional Secure / Max-Age / Partitioned). */
 export function BuildPageCookie(name: string, value: string, options: PageCookieOptions): string {
-    const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options.Path ?? '/'}`, 'HttpOnly', 'SameSite=Lax'];
-    if (options.Secure) parts.push('Secure');
+    const sameSite = options.SameSite ?? 'Lax';
+    const secure = options.Secure || sameSite === 'None';
+    const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options.Path ?? '/'}`, 'HttpOnly', `SameSite=${sameSite}`];
+    if (secure) parts.push('Secure');
+    if (options.Partitioned && secure) parts.push('Partitioned');
     if (options.MaxAgeSeconds !== undefined) parts.push(`Max-Age=${Math.max(0, Math.floor(options.MaxAgeSeconds))}`);
     return parts.join('; ');
 }

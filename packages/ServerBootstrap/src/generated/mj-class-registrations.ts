@@ -1932,7 +1932,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (174 classes)
+// @memberjunction/core-entities-server (175 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2052,6 +2052,7 @@ import {
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -2673,7 +2674,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (60 classes)
+// @memberjunction/server (61 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2729,6 +2730,7 @@ import {
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
+    SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
@@ -4333,6 +4335,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
+    MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -4401,11 +4404,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
-    DecisionEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    DecisionEvalDriver,
     HarborTaskDriver,
     PlaywrightTestDriver,
     PromptEvalDriver,
@@ -4605,11 +4608,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetListRecordsAction,
     GetMeetingTranscriptAction,
     GetMetadataAction,
-    GetMyAgentContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
     GetQueryDisplaySchemaAction,
@@ -4809,11 +4812,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
-    InboxApprovePendingBookingServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
@@ -4962,6 +4965,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
+    SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
@@ -5005,7 +5009,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2170;
+export const CLASS_REGISTRATIONS_COUNT = 2172;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

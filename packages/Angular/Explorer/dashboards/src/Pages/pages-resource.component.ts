@@ -7,11 +7,14 @@ import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphq
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
     AfterDraftSaveEventArgs,
+    ExtractActionOutputValue,
     ExtractPromotedSplitTestID,
     ExtractPublishedVersionID,
     ExtractPublishResultCode,
     ExtractPublishWarnings,
     IsPagesWorkspacePanel,
+    PagePasswordChangeOutcome,
+    PagePasswordChangeRequestedEventArgs,
     PagePublicationOutcome,
     PagePublishedEventArgs,
     PagePublishResult,
@@ -36,6 +39,9 @@ import { BuildPagesAgentContext, IsPagesAgentPanel, PageSummaryRow, ResolvePageB
 
 /** Server action that publishes a `MJ: Page Versions` row (takes `PageVersionID`). */
 export const PAGES_PUBLISH_ACTION_NAME = 'Pages: Publish Page';
+
+/** Server action that configures, rotates, generates, or removes password protection on a `MJ: Pages` row. */
+export const PAGES_SET_PASSWORD_ACTION_NAME = 'Pages: Set Page Password';
 
 /** Result of looking up an installed action by name: only a successful lookup can prove it is absent. */
 export type PublishActionLookup =
@@ -96,6 +102,8 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     public PreviewVariantKey: string | null = null;
     public IsPublishing = false;
     public IsRefreshing = false;
+    public IsUpdatingPassword = false;
+    public LastPasswordOutcome: PagePasswordChangeOutcome | null = null;
     /** Active `MJ: Page Widget Types` loaded via `RunView` and forwarded to the workspace editor & preview. */
     public WidgetTypes: PageWidgetTypeDefinition[] = [];
     /** The version being published (bound to the workspace so it disables publish triggers). */
@@ -296,6 +304,90 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     public OnRecordOpenRequested(args: RecordOpenRequestedEventArgs): void {
         const entity = this.ProviderToUse.EntityByName(args.EntityName);
         this.navigationService.OpenEntityRecord(args.EntityName, CompositeKey.FromURLSegment(entity, args.RecordID));
+    }
+
+    /** Executes `Pages: Set Page Password` via `GraphQLActionClient` (never writing `PasswordHash` directly). */
+    public async OnPasswordChangeRequested(args: PagePasswordChangeRequestedEventArgs): Promise<void> {
+        if (this.IsUpdatingPassword) {
+            return;
+        }
+        this.IsUpdatingPassword = true;
+        this.cdr.markForCheck();
+        try {
+            const outcome = await this.runSetPasswordAction(args);
+            this.LastPasswordOutcome = outcome;
+            this.workspace?.ApplyPasswordOutcome(outcome);
+            MJNotificationService.Instance.CreateSimpleNotification(
+                outcome.Message || (outcome.Success ? 'Page password updated.' : 'Failed to update page password.'),
+                outcome.Success ? 'success' : 'error',
+                outcome.Success ? 3500 : 5000,
+            );
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            LogError(`PagesResource: password update failed: ${message}`);
+            const failure: PagePasswordChangeOutcome = {
+                Success: false,
+                PageID: args.PageID,
+                Action: args.Action,
+                Message: `Updating password failed: ${message}`,
+            };
+            this.LastPasswordOutcome = failure;
+            this.workspace?.ApplyPasswordOutcome(failure);
+            MJNotificationService.Instance.CreateSimpleNotification(failure.Message, 'error', 5000);
+        } finally {
+            this.IsUpdatingPassword = false;
+            this.publishAgentContext();
+            this.cdr.markForCheck();
+        }
+    }
+
+    private async runSetPasswordAction(args: PagePasswordChangeRequestedEventArgs): Promise<PagePasswordChangeOutcome> {
+        const provider = this.ProviderToUse;
+        const lookup = await this.resolveActionID(provider, PAGES_SET_PASSWORD_ACTION_NAME);
+        if (lookup.Status !== 'installed') {
+            const reason =
+                lookup.Status === 'absent'
+                    ? `The '${PAGES_SET_PASSWORD_ACTION_NAME}' action is not installed.`
+                    : `Could not resolve '${PAGES_SET_PASSWORD_ACTION_NAME}' (${lookup.Error}).`;
+            return { Success: false, PageID: args.PageID, Action: args.Action, Message: reason };
+        }
+        if (!isGraphQLProvider(provider)) {
+            return {
+                Success: false,
+                PageID: args.PageID,
+                Action: args.Action,
+                Message: 'This data provider cannot execute server actions.',
+            };
+        }
+
+        const actionParams: ActionParam[] = [{ Name: 'PageID', Value: args.PageID, Type: 'Input' }];
+        if (args.Action === 'clear') {
+            actionParams.push({ Name: 'ClearPassword', Value: true, Type: 'Input' });
+        } else if (args.Action === 'generate') {
+            actionParams.push({ Name: 'GenerateMemorable', Value: true, Type: 'Input' });
+            if (args.PasswordHint !== undefined) {
+                actionParams.push({ Name: 'PasswordHint', Value: args.PasswordHint, Type: 'Input' });
+            }
+        } else {
+            actionParams.push({ Name: 'Password', Value: args.Password ?? '', Type: 'Input' });
+            if (args.PasswordHint !== undefined) {
+                actionParams.push({ Name: 'PasswordHint', Value: args.PasswordHint, Type: 'Input' });
+            }
+        }
+
+        const result = await new GraphQLActionClient(provider).RunAction(lookup.ActionID, actionParams);
+        const parsed = ParsePageJson(JSON.stringify(result.Result ?? null));
+        const output = parsed.Ok ? readPasswordActionOutputs(parsed.Value) : {};
+        return {
+            Success: result.Success,
+            PageID: args.PageID,
+            Action: args.Action,
+            Message: result.Message ?? (result.Success ? 'Password settings updated.' : 'Password update failed.'),
+            IsPasswordProtected: output.IsPasswordProtected,
+            PasswordHint: output.PasswordHint,
+            PasswordUpdatedAt: output.PasswordUpdatedAt,
+            GeneratedPassword: output.GeneratedPassword,
+        };
     }
 
     /** Loads active `MJ: Page Widget Types` through `ProviderToUse` for the palette, inspector, and live preview. */
@@ -594,6 +686,25 @@ export function PublicationOutcomeOf(outcome: PagePublishResult): PagePublicatio
         return 'stale';
     }
     return 'failed';
+}
+
+/** Parses typed output parameters returned by `Pages: Set Page Password`. */
+function readPasswordActionOutputs(resultData: PageJsonValue | undefined): {
+    IsPasswordProtected?: boolean;
+    PasswordHint?: string | null;
+    PasswordUpdatedAt?: string | null;
+    GeneratedPassword?: string | null;
+} {
+    const rawProtected = ExtractActionOutputValue(resultData, 'IsPasswordProtected');
+    const rawHint = ExtractActionOutputValue(resultData, 'PasswordHint');
+    const rawUpdated = ExtractActionOutputValue(resultData, 'PasswordUpdatedAt');
+    const rawGenerated = ExtractActionOutputValue(resultData, 'GeneratedPassword');
+    return {
+        IsPasswordProtected: typeof rawProtected === 'boolean' ? rawProtected : undefined,
+        PasswordHint: typeof rawHint === 'string' ? rawHint : rawHint === null ? null : undefined,
+        PasswordUpdatedAt: typeof rawUpdated === 'string' ? rawUpdated : rawUpdated === null ? null : undefined,
+        GeneratedPassword: typeof rawGenerated === 'string' && rawGenerated.length > 0 ? rawGenerated : null,
+    };
 }
 
 /** True when the provider can run actions over GraphQL (MJ Explorer's normal provider). */
