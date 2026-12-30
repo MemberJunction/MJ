@@ -15,10 +15,7 @@ export class MJAIAgentChannelRateLedgerFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'channelAndAgent', sectionName: 'Channel and Agent', isExpanded: true },
-            { sectionKey: 'timeWindowsAndBuckets', sectionName: 'Time Windows and Buckets', isExpanded: true },
-            { sectionKey: 'metricsAndSpend', sectionName: 'Metrics and Spend', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
         ]);
     }
 }

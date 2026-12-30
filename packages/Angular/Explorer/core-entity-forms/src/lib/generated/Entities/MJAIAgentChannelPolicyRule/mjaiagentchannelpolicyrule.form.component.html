@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Policy Rules Section -->
+    <!-- Details Section -->
     <mj-collapsible-panel
-        SectionKey="policyRules"
-        SectionName="Policy Rules"
-        Icon="fa-solid fa-shield-alt"
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -61,24 +61,6 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="PresetKey"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Filter and Execution Rules Section -->
-    <mj-collapsible-panel
-        SectionKey="filterAndExecutionRules"
-        SectionName="Filter and Execution Rules"
-        Icon="fa-solid fa-code"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="FilterJSON"
             Type="textarea"
             [EditMode]="EditMode"
@@ -116,16 +98,6 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Constraints and Limits Section -->
-    <mj-collapsible-panel
-        SectionKey="constraintsAndLimits"
-        SectionName="Constraints and Limits"
-        Icon="fa-solid fa-sliders"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -182,16 +154,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- System Metadata Section -->
-    <mj-collapsible-panel
-        SectionKey="systemMetadata"
-        SectionName="System Metadata"
-        Icon="fa-solid fa-gear"
-        [Form]="this"
-        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="PresetKey"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"

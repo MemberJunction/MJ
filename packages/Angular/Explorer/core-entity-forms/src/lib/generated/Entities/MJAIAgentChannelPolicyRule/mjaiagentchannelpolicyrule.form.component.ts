@@ -15,10 +15,7 @@ export class MJAIAgentChannelPolicyRuleFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'policyRules', sectionName: 'Policy Rules', isExpanded: true },
-            { sectionKey: 'filterAndExecutionRules', sectionName: 'Filter and Execution Rules', isExpanded: true },
-            { sectionKey: 'constraintsAndLimits', sectionName: 'Constraints and Limits', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
         ]);
     }
 }

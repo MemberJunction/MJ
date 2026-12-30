@@ -338,7 +338,7 @@ export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySc
         * * Default Value: newsequentialid()`),
     AgentUserPolicyCommunicationChannelID: z.string().describe(`
         * * Field Name: AgentUserPolicyCommunicationChannelID
-        * * Display Name: Agent User Policy Communication Channel
+        * * Display Name: Agent User Policy Communication Channel ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)`),
     Name: z.string().describe(`
@@ -366,16 +366,16 @@ export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySc
         * * Description: Allowlisted CompositeFilter JSON predicate evaluated against server-computed Sender.*, Thread.*, and Message.* attributes.`),
     AllowedActionIDsJSON: z.string().nullable().describe(`
         * * Field Name: AllowedActionIDsJSON
-        * * Display Name: Allowed Action IDs JSON
+        * * Display Name: Allowed Action I Ds JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions.`),
     AllowedSubAgentIDsJSON: z.string().nullable().describe(`
         * * Field Name: AllowedSubAgentIDsJSON
-        * * Display Name: Allowed Sub Agent IDs JSON
+        * * Display Name: Allowed Sub Agent I Ds JSON
         * * SQL Data Type: nvarchar(MAX)`),
     AllowedSkillIDsJSON: z.string().nullable().describe(`
         * * Field Name: AllowedSkillIDsJSON
-        * * Display Name: Allowed Skill IDs JSON
+        * * Display Name: Allowed Skill I Ds JSON
         * * SQL Data Type: nvarchar(MAX)`),
     BoundActionParamsJSON: z.string().nullable().describe(`
         * * Field Name: BoundActionParamsJSON
@@ -493,7 +493,7 @@ export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySc
         * * Default Value: 0`),
     SpendUSD: z.number().describe(`
         * * Field Name: SpendUSD
-        * * Display Name: Spend (USD)
+        * * Display Name: Spend USD
         * * SQL Data Type: decimal(12, 6)
         * * Default Value: 0`),
     AlertSentAt: z.date().nullable().describe(`
@@ -517,7 +517,7 @@ export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySc
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
-        * * SQL Data Type: nvarchar(100)`),
+        * * SQL Data Type: nvarchar(255)`),
   });
 });
 
@@ -34151,7 +34151,7 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: nvarchar(200)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
-        * * Display Name: Agent Name
+        * * Display Name: Agent
         * * SQL Data Type: nvarchar(255)`),
   });
 });

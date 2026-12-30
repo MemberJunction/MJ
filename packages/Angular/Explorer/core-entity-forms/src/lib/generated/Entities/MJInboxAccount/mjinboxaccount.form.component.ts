@@ -16,9 +16,7 @@ export class MJInboxAccountFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'accountConfiguration', sectionName: 'Account Configuration', isExpanded: true },
-            { sectionKey: 'syncStatusAndSettings', sectionName: 'Sync Status and Settings', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJInboxThreads', sectionName: 'Inbox Threads', isExpanded: false },
             { sectionKey: 'mJInboxMessages', sectionName: 'Inbox Messages', isExpanded: false },
             { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false }

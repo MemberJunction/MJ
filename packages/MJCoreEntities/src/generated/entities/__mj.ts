@@ -2320,7 +2320,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AgentUserPolicyCommunicationChannelID
-    * * Display Name: Agent User Policy Communication Channel
+    * * Display Name: Agent User Policy Communication Channel ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
     */
@@ -2396,7 +2396,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AllowedActionIDsJSON
-    * * Display Name: Allowed Action IDs JSON
+    * * Display Name: Allowed Action I Ds JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions.
     */
@@ -2409,7 +2409,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AllowedSubAgentIDsJSON
-    * * Display Name: Allowed Sub Agent IDs JSON
+    * * Display Name: Allowed Sub Agent I Ds JSON
     * * SQL Data Type: nvarchar(MAX)
     */
     get AllowedSubAgentIDsJSON(): string | null {
@@ -2421,7 +2421,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AllowedSkillIDsJSON
-    * * Display Name: Allowed Skill IDs JSON
+    * * Display Name: Allowed Skill I Ds JSON
     * * SQL Data Type: nvarchar(MAX)
     */
     get AllowedSkillIDsJSON(): string | null {
@@ -2723,7 +2723,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: SpendUSD
-    * * Display Name: Spend (USD)
+    * * Display Name: Spend USD
     * * SQL Data Type: decimal(12, 6)
     * * Default Value: 0
     */
@@ -2778,7 +2778,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     /**
     * * Field Name: OwnerUser
     * * Display Name: Owner User
-    * * SQL Data Type: nvarchar(100)
+    * * SQL Data Type: nvarchar(255)
     */
     get OwnerUser(): string | null {
         return this.Get('OwnerUser');
@@ -98767,7 +98767,7 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
 
     /**
     * * Field Name: Agent
-    * * Display Name: Agent Name
+    * * Display Name: Agent
     * * SQL Data Type: nvarchar(255)
     */
     get Agent(): string | null {

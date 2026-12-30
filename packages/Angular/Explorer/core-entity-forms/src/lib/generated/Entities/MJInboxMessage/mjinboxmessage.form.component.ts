@@ -16,15 +16,7 @@ export class MJInboxMessageFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'messageContext', sectionName: 'Message Context', isExpanded: true },
-            { sectionKey: 'messageDetails', sectionName: 'Message Details', isExpanded: true },
-            { sectionKey: 'governanceAndProvenance', sectionName: 'Governance and Provenance', isExpanded: true },
-            { sectionKey: 'senderAndRecipients', sectionName: 'Sender and Recipients', isExpanded: true },
-            { sectionKey: 'messageContent', sectionName: 'Message Content', isExpanded: true },
-            { sectionKey: 'securityAndCompliance', sectionName: 'Security and Compliance', isExpanded: true },
-            { sectionKey: 'datesAndTimeline', sectionName: 'Dates and Timeline', isExpanded: true },
-            { sectionKey: 'outboxAndDispatch', sectionName: 'Outbox and Dispatch', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false }
         ]);
     }
