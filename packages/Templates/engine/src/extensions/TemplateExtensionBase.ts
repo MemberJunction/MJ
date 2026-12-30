@@ -1,28 +1,80 @@
-import { UserInfo } from "@memberjunction/core";
-// TODO: Add type defs based on nunjucks classes used for extensions
-type Parser = any;
-type Nodes = any;
-type Lexer = any;
-type Context = any;
+import type { UserInfo } from "@memberjunction/core";
+import { CurrentTemplateRenderUser, IsInsideTemplateRender, CurrentRenderScope, RejectRender } from '../TemplateRenderUser.js';
+import { TemplateRenderBudget } from '../TemplateRenderPolicy.js';
 
-
-// Define the type for the callback function
-export type NunjucksCallback = (err: Error | null, result?: any) => void;
+export interface Parser {
+    nextToken(): { value: string };
+    parseSignature(parenthesized: null, noParens: boolean): object;
+    advanceAfterBlockEnd(name?: string): void;
+    parseUntilBlocks(...names: string[]): object;
+    skipSymbol(name: string): boolean;
+    skip(token: string): void;
+}
+export interface Nodes {
+    CallExtensionAsync: new (extension: object, method: string, args: object, bodies?: object[]) => object;
+}
+export interface Lexer { TOKEN_BLOCK_END: string }
+export type NunjucksCallback = (err: Error | null, result?: string) => void;
+export type ExtensionArgument = string | number | boolean | object | null | undefined;
 
 /**
  * Used for extending the functionality of the template engine (Nunjucks). Sub-class this class to create a new template extension.
  */
 export abstract class TemplateExtensionBase {
-    /**
-     * One or more tags that represent case-sensitive tag names that will invoke this extension.
-     */
-    public tags: string[] = [];
+    /** Deliver one terminal callback, even if the work outlives the render. */
+    protected Settle(callback: NunjucksCallback, work: (budget: TemplateRenderBudget) => Promise<string>): void {
+        const inherited = CurrentRenderScope()?.Budget;
+        const budget = inherited ?? new TemplateRenderBudget();
+        // Use separate handlers so a throwing continuation cannot cause a second callback.
+        void budget.WithinDeadline(() => work(budget)).then(
+            value => callback(null, value),
+            error => callback(error instanceof Error ? error : new Error(String(error))),
+        ).catch(error => RejectRender(error instanceof Error ? error : new Error(String(error))))
+            .finally(() => { if (!inherited) budget.Close(); });
+    }
 
-    public get ContextUser(): UserInfo {
-        return this._contextUser;
+    protected Keywords(value: ExtensionArgument): Map<string, ExtensionArgument> {
+        if (!value || typeof value !== 'object' || Array.isArray(value) ||
+            ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+            throw new Error('Expected keyword arguments');
+        }
+        const result = new Map<string, ExtensionArgument>();
+        for (const [key, item] of Object.entries(value)) {
+            if (key === '__keywords' && item === true) continue;
+            const name = key.toLowerCase().replace(/\s+/g, '');
+            if (result.has(name)) throw new Error('Duplicate keyword argument');
+            result.set(name, item);
+        }
+        return result;
+    }
+
+    public Tags: string[] = [];
+
+    /** @deprecated Use {@link Tags}. */
+    public get tags(): string[] {
+        return this.Tags;
+    }
+    /** @deprecated Use {@link Tags}. */
+    public set tags(value: string[]) {
+        this.Tags = value;
+    }
+
+    /**
+     * The user this extension acts for: the user of the render in progress. An extension instance is
+     * shared by every render in the process, so it must read this at run time and never cache it.
+     * Inside a render that has no user it is undefined; it never falls back to the user the instance
+     * was constructed with, which is whichever caller first configured the engine. Outside a render
+     * it returns the constructed user.
+     */
+    public get ContextUser(): UserInfo | undefined {
+        return IsInsideTemplateRender() ? CurrentTemplateRenderUser() : this._contextUser;
     }
     private _contextUser: UserInfo;
 
+    /**
+     * @param contextUser fallback for {@link ContextUser} outside a render. The engine builds its
+     *   extensions once, with whichever user configured it first, so a render never relies on this.
+     */
     constructor(contextUser: UserInfo) {
         this._contextUser = contextUser;
     }
@@ -33,7 +85,7 @@ export abstract class TemplateExtensionBase {
      * @param nodes 
      * @param lexer 
      */
-    public abstract parse(parser: Parser, nodes: Nodes, lexer: Lexer): any
+    public abstract parse(parser: Parser, nodes: Nodes, lexer: Lexer): object;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
     /**
      * Required, must implement this method to run the extension.
      * 
@@ -52,5 +104,5 @@ export abstract class TemplateExtensionBase {
      * 
      * @see README.md in this directory for detailed documentation on parameter mapping
      */
-    public abstract run(context: Context, ...args: any[]);
+    public abstract run(context: object, ...args: never[]): void;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 }

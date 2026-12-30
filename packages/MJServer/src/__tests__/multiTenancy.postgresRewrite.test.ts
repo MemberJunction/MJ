@@ -98,7 +98,10 @@ function tenantConfig(): MultiTenancyConfig {
 function whereOf(provider: RecordingPostgreSQLProvider): string {
     expect(provider.ExecutedSQL).toHaveLength(1);
     const sql = provider.ExecutedSQL[0];
-    return sql.substring(sql.indexOf(' WHERE ') + ' WHERE '.length);
+    // Default MaxViewRows (10,000) plus one row to detect truncation.
+    const limit = ' LIMIT 10001';
+    expect(sql.endsWith(limit)).toBe(true);
+    return sql.slice(sql.indexOf(' WHERE ') + ' WHERE '.length, -limit.length);
 }
 
 /**
@@ -143,9 +146,9 @@ describe('Multi-tenancy on PostgreSQL — the provider rewrite cannot reach the 
 
         expect(result.Success).toBe(true);
         const where = whereOf(provider);
-        expect(where).toBe(`(((${callerFilter})) AND ${TENANT_TERM})`);
-        expect(topLevelAndTerms(where, provider.Dialect)).toEqual([`((${callerFilter}))`, TENANT_TERM]);
-        expect(isTopLevelAndTerm(where, TENANT_TERM, provider.Dialect), `tenant predicate is not a top-level AND term of ${where}`).toBe(true);
+        expect(where).toBe(`((${callerFilter}) AND ${TENANT_PREDICATE})`);
+        expect(topLevelAndTerms(where, provider.Dialect)).toEqual([`(${callerFilter})`, TENANT_PREDICATE]);
+        expect(isTopLevelAndTerm(where, TENANT_PREDICATE, provider.Dialect), `tenant predicate is not a top-level AND term of ${where}`).toBe(true);
     }
 
     it('keeps a string literal that holds a closing parenthesis and AND as written, with the tenant predicate its own AND term', async () => {

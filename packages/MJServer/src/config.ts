@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
-import { LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
+import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
 
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
@@ -27,6 +27,10 @@ const userHandlingInfoSchema = z.object({
   contextUserForNewUserCreation: z.string().optional().default(''),
   CreateUserApplicationRecords: z.boolean().optional().default(false),
   UserApplications: z.array(z.string()).optional().default([]),
+  /** When true (default), external JWT sign-ins must carry a verified email assertion. */
+  requireVerifiedEmail: z.boolean().optional().default(true),
+  /** Provider names or issuer URLs whose tokens may omit standard OIDC email_verified claims. */
+  verifiedEmailOptionalProviders: z.array(z.string()).optional().default([]),
 });
 
 const databaseSettingsInfoSchema = z.object({
@@ -530,7 +534,50 @@ const telephonySchema = z.object({
   teams: teamsMeetingsSchema.optional(),
 }).passthrough();
 
+const limitsResourceGuardsSchema = z.object({
+  maxViewRows: z.number().int().positive().safe().optional(),
+  MaxViewRows: z.number().int().positive().safe().optional(),
+  maxQueryRows: z.number().int().positive().safe().optional(),
+  MaxQueryRows: z.number().int().positive().safe().optional(),
+  maxResultBytes: z.number().int().positive().safe().optional(),
+  MaxResultBytes: z.number().int().positive().safe().optional(),
+  maxBatchItems: z.number().int().positive().safe().optional(),
+  MaxBatchItems: z.number().int().positive().safe().optional(),
+  maxBatchBytes: z.number().int().positive().safe().optional(),
+  MaxBatchBytes: z.number().int().positive().safe().optional(),
+  maxVectorBatchSize: z.number().int().positive().safe().optional(),
+  MaxVectorBatchSize: z.number().int().positive().safe().optional(),
+}).passthrough();
+
+export const LimitsConfigSchema = z.object({
+  resourceGuards: limitsResourceGuardsSchema.optional(),
+  ResourceGuards: limitsResourceGuardsSchema.optional(),
+  budgets: z.record(z.unknown()).optional(),
+  Budgets: z.record(z.unknown()).optional(),
+}).passthrough();
+
 const configInfoSchema = z.object({
+  graphqlQueryLimits: z.object({
+    MaxDepth: z.number().int().positive().optional(),
+    MaxAliases: z.number().int().nonnegative().optional(),
+  }).optional(),
+  usage: z.object({
+    DailyRecipients: z.number().int().positive().default(100), // Allow individual correspondence while bounding bulk delivery.
+    DailyCostUsd: z.number().finite().positive().default(10), // Bound daily direct model spend when no lower budget applies.
+    EstimatedCostUsd: z.number().finite().positive().default(0.1), // Reserve a share for calls lacking a vendor estimate.
+    RequireRedis: z.boolean().default(false),
+    AllowedDomains: z.array(z.string().trim().min(1)).default([]),
+    AllowedRecipients: z.array(z.string().trim().min(1)).default([]),
+  }).default({
+    DailyRecipients: 100,
+    DailyCostUsd: 10,
+    EstimatedCostUsd: 0.1,
+    RequireRedis: false,
+    AllowedDomains: [],
+    AllowedRecipients: [],
+  }),
+  limits: LimitsConfigSchema.optional(),
+
   userHandling: userHandlingInfoSchema,
   magicLink: magicLinkSchema.optional().default({}),
   widget: widgetSchema.optional().default({}),
@@ -667,7 +714,9 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     updateCacheWhenNotFoundDelay: 5000,
     contextUserForNewUserCreation: 'not.set@nowhere.com',
     CreateUserApplicationRecords: true,
-    UserApplications: []
+    UserApplications: [],
+    requireVerifiedEmail: true,
+    verifiedEmailOptionalProviders: [],
   },
 
   // Database settings (with environment variable for cache refresh)
@@ -845,5 +894,6 @@ export function loadConfig() {
     LogError('Error parsing config file', null, JSON.stringify(configParsing.error.issues, null, 2));
     throw new Error('Configuration validation failed');
   }
+  LimitsConfigResolver.Instance.RegisterMjConfigLimits(configParsing.data.limits as Record<string, unknown> | undefined);
   return configParsing.data;
 }

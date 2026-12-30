@@ -4,7 +4,8 @@
  * ProcessRecord paths are covered by integration tests; here we verify the deterministic logic.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { ActionEngineServer } from '@memberjunction/actions';
 import { RecordRef } from '@memberjunction/record-set-processor-base';
 import { ActionRecordProcessor, AgentRecordProcessor } from '../index';
 
@@ -58,5 +59,29 @@ describe('AgentRecordProcessor', () => {
     it('passes the whole record as data when there is no mapping', () => {
         const data = AgentRecordProcessor.buildData(undefined, record);
         expect(data).toEqual({ record: { ID: 'c1', Name: 'Ada', Tier: 3 }, recordId: 'c1', entityId: 'ENT-1' });
+    });
+});
+
+describe('ActionRecordProcessor.ProcessRecord authorization', () => {
+    it('denies before mapping record values when CheckRunAuthorization refuses', async () => {
+        const engine = ActionEngineServer.Instance;
+        vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(engine, 'Actions', 'get').mockReturnValue([{ ID: 'A-1' }] as never);
+        vi.spyOn(engine, 'CheckRunAuthorization').mockResolvedValueOnce({ ActionID: 'A-1', Reason: 'denied' });
+        const runSpy = vi.spyOn(engine, 'RunAction').mockResolvedValue({ Success: true, Params: [] } as never);
+        const buildSpy = vi.spyOn(ActionRecordProcessor, 'buildActionParams');
+        const ctx = {
+            ContextUser: { ID: 'user-1' } as never,
+            Provider: {} as never,
+            SetRun: { ID: 'run-1' } as never,
+            InputMapping: { CustomerID: 'record.ID' },
+            RecordIndex: 0,
+            TotalRecords: 1,
+        };
+        const result = await new ActionRecordProcessor('A-1').ProcessRecord(record, ctx as never);
+        expect(result).toMatchObject({ Status: 'Failed' });
+        expect(buildSpy).not.toHaveBeenCalled();
+        expect(runSpy).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
     });
 });

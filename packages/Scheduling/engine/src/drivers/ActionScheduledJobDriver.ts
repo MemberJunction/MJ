@@ -41,19 +41,24 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
         const config = this.parseConfiguration<ActionJobConfiguration>(context.Schedule);
 
         // Load the action
-        await ActionEngineServer.Instance.Config(false, context.ContextUser);
+        const executionUser = await this.resolveScheduleOwnerUser(context.Schedule, context.ContextUser);
+        const executionProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: scheduled action fallback when context omits provider
+        await ActionEngineServer.Instance.Config(false, executionUser, executionProvider);
         const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, config.ActionID));
 
         if (!action) {
             throw new Error(`Action with ID ${config.ActionID} not found`);
         }
 
+        if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: executionUser, Provider: executionProvider })) {
+            return { Success: false, ErrorMessage: 'Action execution is not permitted.' };
+        }
         this.log(`Executing action: ${action.Name}`);
 
         // Process parameters (static values or SQL queries). Heartbeat per param
         // so a config with several slow `SQL Statement` params keeps its lease
         // renewed during prep (GH #2749).
-        const params = await this.processParams(config.Params || [], context.ContextUser, context.heartbeat);
+        const params = await this.processParams(config.Params || [], executionUser, context.heartbeat, executionProvider);
 
         // Beat once more right before the action runs. NOTE (documented caveat):
         // a single long-running action cannot beat mid-call — that is precisely
@@ -63,7 +68,8 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
         // Execute the action
         const actionResult = await ActionEngineServer.Instance.RunAction({
             Action: action,
-            ContextUser: context.ContextUser,
+            ContextUser: executionUser,
+            Provider: executionProvider,
             Filters: [],
             Params: params
         });
@@ -171,7 +177,8 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
     private async processParams(
         params: ActionJobConfiguration['Params'],
         contextUser: UserInfo,
-        heartbeat?: () => Promise<void>
+        heartbeat?: () => Promise<void>,
+        provider?: IMetadataProvider
     ): Promise<ActionParam[]> {
         if (!params) {
             return [];

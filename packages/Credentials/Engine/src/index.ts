@@ -1,5 +1,5 @@
 // Core engine
-export { CredentialEngine } from './CredentialEngine';
+export { CredentialEngine, CredentialValuesUnreadableError, type CredentialEncryptionDiagnosticResolver } from './CredentialEngine';
 
 // Types
 export {

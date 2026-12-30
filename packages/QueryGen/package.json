@@ -39,7 +39,7 @@
     "@memberjunction/sqlserver-dataprovider": "5.51.11",
     "chalk": "^5.6.2",
     "commander": "^14.0.3",
-    "nunjucks": "^3.2.4",
+    "nunjucks": "3.2.4",
     "ora": "^9.3.0"
   },
   "devDependencies": {

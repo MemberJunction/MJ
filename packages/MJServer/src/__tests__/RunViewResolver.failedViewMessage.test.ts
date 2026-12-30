@@ -38,7 +38,7 @@ const ENTITY = {
 
 const FAILED: RunViewResult = {
   Success: false,
-  Results: [],
+  Results: [{ detail: PROVIDER_DETAIL }],
   RowCount: 0,
   TotalRowCount: 0,
   ExecutionTime: 1,

@@ -46,7 +46,6 @@ const codegenConfig = {
     PermissionDefaults: {
       AutoAddPermissionsForNewEntities: true,
       Permissions: [
-        { RoleName: 'UI', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
         { RoleName: 'Developer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false },
         { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
       ],

@@ -1,4 +1,4 @@
-import { EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, UserInfo } from "@memberjunction/core";
+import { ResolvePublicOperationError, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, UserInfo } from "@memberjunction/core";
 import { setupSQLServerClient, SQLServerProviderConfigData, UserCache } from "@memberjunction/sqlserver-dataprovider";
 import { GetAPIKeyEngine } from "@memberjunction/api-keys";
 import express, { Request, Response, NextFunction } from 'express';
@@ -756,7 +756,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                         if (!authResult.allowed) {
                             operationResult = {
                                 success: false,
-                                errorMessage: `Authorization denied: ${authResult.error}`
+                                errorMessage: 'Authorization denied'
                             };
                             throw new Error(operationResult.errorMessage);
                         }
@@ -783,7 +783,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                         if (!authResult.allowed) {
                             operationResult = {
                                 success: false,
-                                errorMessage: `Authorization denied: ${authResult.error}`
+                                errorMessage: 'Authorization denied'
                             };
                             throw new Error(operationResult.errorMessage);
                         }
@@ -799,7 +799,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
         } catch (error) {
             operationResult = {
                 success: false,
-                errorMessage: error instanceof Error ? error.message : String(error)
+                errorMessage: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
             };
         }
         
@@ -877,7 +877,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                     type: 'data',
                     content: {
                         success: false,
-                        error: error instanceof Error ? error.message : String(error),
+                        error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message,
                         timestamp: new Date().toISOString()
                     }
                 }

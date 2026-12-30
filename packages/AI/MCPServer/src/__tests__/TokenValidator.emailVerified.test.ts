@@ -12,9 +12,10 @@ import jwt, { type JwtHeader, type JwtPayload, type SigningKeyCallback } from 'j
 import { generateKeyPairSync } from 'node:crypto';
 import type * as http from 'http';
 
-const { keyHolder, mockVerifyUserRecord } = vi.hoisted(() => ({
+const { keyHolder, mockVerifyUserRecord, mockConfigInfo } = vi.hoisted(() => ({
   keyHolder: { publicKey: '' },
   mockVerifyUserRecord: vi.fn(),
+  mockConfigInfo: { userHandling: { requireVerifiedEmail: false } },
 }));
 
 vi.mock('@memberjunction/server', async () => {
@@ -23,6 +24,7 @@ vi.mock('@memberjunction/server', async () => {
   return {
     getSigningKeys: () => (_header: JwtHeader, cb: SigningKeyCallback) => cb(null, keyHolder.publicKey),
     extractUserInfoFromPayload: (payload: JwtPayload) => AuthProviderFactory.Instance.getByIssuer(payload.iss ?? '')!.extractUserInfo(payload),
+    configInfo: mockConfigInfo,
     verifyUserRecord: mockVerifyUserRecord,
     ScreenTokenEmailClaims: screen.ScreenTokenEmailClaims,
     IssuerRequiresVerifiedEmail: screen.IssuerRequiresVerifiedEmail,
@@ -98,6 +100,7 @@ async function expectRefused(token: string, reason: string): Promise<void> {
 describe('MCP bearer token email verification', () => {
   beforeEach(() => {
     mockVerifyUserRecord.mockReset();
+    mockConfigInfo.userHandling = { requireVerifiedEmail: false };
     mockVerifyUserRecord.mockResolvedValue({ ID: 'OWNER-ID', Email: OWNER_EMAIL, IsActive: true });
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

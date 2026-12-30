@@ -202,9 +202,8 @@ describe('getUserPayload email verification', () => {
       expect(result.userRecord.ID).toBe('OWNER-ID');
     });
 
-    it('accepts an MJ magic-link token when verification claims are omitted', async () => {
-      const result = await getUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, mj_magic_link: true })}`, 's1', []);
-      expect(result.userRecord.ID).toBe('OWNER-ID');
+    it('does not trust an external magic-link assertion', async () => {
+      await expectRefused(signToken({ email: OWNER_EMAIL, mj_magic_link: true }), REASON_CLAIM_NOT_TRUE);
     });
   });
 

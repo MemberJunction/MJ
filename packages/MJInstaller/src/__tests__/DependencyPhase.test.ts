@@ -29,7 +29,7 @@ vi.mock('../adapters/FileSystemAdapter.js', () => ({
 // Import the phase under test AFTER mocks are set up
 // ---------------------------------------------------------------------------
 
-import { DependencyPhase, tagToNpmVersion, type DependencyContext } from '../phases/DependencyPhase.js';
+import { ResolveDependencyVersion, DependencyPhase, tagToNpmVersion, type DependencyContext } from '../phases/DependencyPhase.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -399,5 +399,18 @@ describe('tagToNpmVersion', () => {
     expect(tagToNpmVersion('not-a-version')).toBe('latest');
     expect(tagToNpmVersion('5.38')).toBe('latest'); // not full major.minor.patch
     expect(tagToNpmVersion('v5')).toBe('latest');
+  });
+});
+
+describe('dependency version selection', () => {
+  const pinned = { Name: 'nunjucks', Section: 'dependencies', VersionSource: 'Pinned', Version: '3.2.4' } as const;
+  it('uses release tags only for release dependencies', () => {
+    expect(ResolveDependencyVersion(pinned, 'v7.2.1')).toBe('3.2.4');
+    expect(ResolveDependencyVersion({
+      Name: '@memberjunction/ng-auth-services', VersionSource: 'Release', Section: 'dependencies',
+    }, 'v7.2.1')).toBe('7.2.1');
+  });
+  it.each(['latest', '^3.2.4', 'v3.2.4', '', '03.2.4'])('rejects invalid pin %s', Version => {
+    expect(() => ResolveDependencyVersion({ ...pinned, Version }, 'v7.2.1')).toThrow(/exact/);
   });
 });

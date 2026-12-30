@@ -1,3 +1,10 @@
+import { DatabaseProviderBase, type UserInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/sqlserver-dataprovider';
+import { CheckActionRunAuthorization } from '@memberjunction/actions-base';
+vi.mock('@memberjunction/actions-base', () => ({ CheckActionRunAuthorization: vi.fn() }));
+vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
+    UserCache: { Instance: { GetSystemUser: () => ({ ID: 'reader' }), FindUser: vi.fn() } },
+}));
 /**
  * Unit tests for `MJUserRoutineEntityServer` — the server-side UserRoutine gate:
  *   - Validate(): rejects invalid cron expressions, cron/timezone combos that cannot compute
@@ -89,6 +96,7 @@ vi.mock('@memberjunction/core-entities', () => {
         public GetFieldByName(name: string): FieldState {
             return this.fieldState[name] ?? { Dirty: false, OldValue: null };
         }
+        public async ValidateAsync(): Promise<ValidationResult> { return this.Validate(); }
         public Validate(): ValidationResult {
             const r = new ValidationResult();
             r.Success = true;
@@ -347,4 +355,34 @@ describe('MJUserRoutineEntityServer.Delete', () => {
         expect(e.SuperDeleteCalled).toBe(true);
         vi.restoreAllMocks();
     });
+});
+
+it('validates the prospective target as its owner even for an administrator save', async () => {
+    const routine = makeEntity();
+    const owner = { ID: 'AAAAAAAA-0000-4000-8000-00000000000A', IsActive: true };
+    routine.ContextCurrentUser = { ID: 'admin', Type: 'Owner' } as unknown as UserInfo;
+    routine.UserID = owner.ID;
+    routine.TargetType = 'Action';
+    routine.TargetID = 'BBBBBBBB-0000-4000-8000-00000000000B';
+    const provider = Object.create(DatabaseProviderBase.prototype, {
+        GetEntityObject: { value: async () => ({ Load: async () => true, Status: 'Active', ID: routine.TargetID }) },
+    });
+    Reflect.set(routine, 'ProviderToUse', provider);
+    Object.defineProperty(UserCache.Instance, "Users", { configurable: true, value: [owner] });
+    const check = vi.mocked(CheckActionRunAuthorization).mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ ActionID: routine.TargetID, Reason: 'revoked' });
+    expect((await routine.ValidateAsync()).Success).toBe(true);
+    expect(check).toHaveBeenCalledWith([routine.TargetID], owner, provider, { ID: 'reader' });
+    expect((await routine.ValidateAsync()).Success).toBe(false);
+});
+
+it.each(['Status', 'NextRunAt', 'LastRunAt'])('allows a routine lifecycle update to %s after revocation', async field => {
+    const routine = makeEntity();
+    routine.IsSaved = true;
+    routine.UserID = 'AAAAAAAA-0000-4000-8000-00000000000A';
+    routine.ContextCurrentUser = { ID: routine.UserID, Type: 'User' } as unknown as UserInfo;
+    routine.SetFieldState(field, { Dirty: true });
+    const check = vi.mocked(CheckActionRunAuthorization).mockClear();
+    expect((await routine.ValidateAsync()).Success).toBe(true);
+    expect(check).not.toHaveBeenCalled();
 });

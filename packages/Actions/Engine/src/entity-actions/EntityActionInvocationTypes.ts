@@ -1,8 +1,34 @@
 import { IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, LogError, Metadata, RunView } from "@memberjunction/core";
-import { ActionParam, ActionResult, EntityActionInvocationParams, EntityActionResult } from "@memberjunction/actions-base";
+import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView, type IMetadataProvider } from "@memberjunction/core";
+import { ActionParam, ActionResult, EntityActionEngineBase, EntityActionInvocationParams, EntityActionResult, RunActionParams } from "@memberjunction/actions-base";
 import { ActionEngineServer } from "../generic/ActionEngine";
+import { LifecycleDispatches, SameActionProvider } from '../generic/ActionExecutionContext';
+
+/** Invocations started by the provider's own save, delete or validate path. */
+export const LifecycleEntityInvocations = new WeakSet<EntityActionInvocationParams>();
+
+function isAutomaticHook(params: EntityActionInvocationParams): boolean {
+    const name = params.InvocationType?.Name;
+    if (!LifecycleEntityInvocations.has(params) || !params.EntityObject ||
+        !['Validate', 'BeforeSave', 'AfterSave', 'BeforeCreate', 'AfterCreate', 'BeforeUpdate', 'AfterUpdate',
+            'BeforeDelete', 'AfterDelete'].includes(name)) return false;
+    return EntityActionEngineBase.Instance.GetActionsByEntityNameAndInvocationType(
+        params.EntityObject.EntityInfo.Name, name, 'Active'
+    ).includes(params.EntityAction);
+}
+
+type ProviderInvocation = EntityActionInvocationParams & { Provider?: IMetadataProvider };
+
+function invocationProvider(params: ProviderInvocation): IMetadataProvider {
+    const bound = params.EntityObject?.ProviderToUse;
+    if (bound instanceof DatabaseProviderBase) {
+        if (params.Provider && !SameActionProvider(bound, params.Provider)) throw new Error('Entity action provider mismatch.');
+        return bound;
+    }
+    if (bound) throw new Error('Entity action provider is unavailable.');
+    return params.Provider ?? Metadata.Provider; // global-provider-ok: standalone invocation without a bound entity
+}
 
 /**
  * Base class for invocation of any entity action invocation type
@@ -138,24 +164,30 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
         if (this.ValidateParams(params)) {
             // now do the work
             // get the class that is derived from BaseAction for the Action Name
-            await ActionEngineServer.Instance.Config(false, params.ContextUser);
+            const provider = invocationProvider(params);
+            await ActionEngineServer.Instance.Config(false, params.ContextUser, provider);
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            const automatic = isAutomaticHook(params);
+            if (!automatic && await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: params.ContextUser, Provider: provider })) {
+                return { Success: false, Message: 'Action execution is not permitted.', RunParams: null, LogEntry: null };
+            }
             const internalParams = await this.MapParams(action.Params, params.EntityAction.Params, params.EntityObject);
             const filters = params.EntityAction.Filters.map(f => {
                 const filter = ActionEngineServer.Instance.ActionFilters.find(fi => UUIDsEqual(fi.ID, f.ActionFilterID));
                 return filter;
             })
             
-            const result = await ActionEngineServer.Instance.RunAction({
+            const request: RunActionParams = {
                 Action: action,
+                Provider: provider,
                 ContextUser: params.ContextUser,
                 Filters: filters,
                 Params: internalParams
-            });
-
-            return result;
+            };
+            if (automatic) LifecycleDispatches.add(request);
+            return await ActionEngineServer.Instance.RunAction(request);
         }
         else
             return null;
@@ -192,11 +224,15 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
         if (this.ValidateParams(params)) {
             // now do the work
             // get the class that is derived from BaseAction for the Action Name
-            await ActionEngineServer.Instance.Config(false, params.ContextUser);
+            const provider = invocationProvider(params);
+            await ActionEngineServer.Instance.Config(false, params.ContextUser, provider);
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
 
+            if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: params.ContextUser, Provider: provider })) {
+                return { Success: false, Message: 'Action execution is not permitted.', RunParams: null, LogEntry: null };
+            }
             // get the priority sub-class for the SingleRecord invocation type that we need now
             const invocationInstance = MJGlobal.Instance.ClassFactory.CreateInstance<EntityActionInvocationBase>(EntityActionInvocationBase, 'SingleRecord'); // get the single record class
             if (!invocationInstance)
@@ -244,7 +280,7 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
         if (!IsValidUUID(params.ViewID)) {
             throw new Error('ViewID must be a UUID');
         }
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(invocationProvider(params));
         const result = await rv.RunView<BaseEntity>({
             ViewID: params.ViewID,
             ResultType: 'entity_object'
@@ -258,7 +294,7 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
 
     /** Loads all members of a List as entity objects (single-primary-key entities). */
     protected async loadRecordsForList(params: EntityActionInvocationParams): Promise<BaseEntity[]> {
-        const entity = new Metadata().EntityByID(params.EntityAction.EntityID); // global-provider-ok: entity-definition lookup (structural metadata, not per-user/per-provider data); this invocation class isn't provider-threaded yet (multi-provider migration debt), consistent with the new RunView() above
+        const entity = invocationProvider(params).EntityByID(params.EntityAction.EntityID);
         if (!entity) {
             throw new Error(`Entity '${params.EntityAction.EntityID}' for this entity action was not found in metadata`);
         }
@@ -269,7 +305,7 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
         if (!IsValidUUID(params.ListID)) {
             throw new Error('ListID must be a UUID');
         }
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(invocationProvider(params));
         const memberResult = await rv.RunView<{ RecordID: string }>({
             EntityName: 'MJ: List Details',
             ExtraFilter: `ListID='${params.ListID}'`,
@@ -318,22 +354,28 @@ export class EntityActionInvocationValidate extends EntityActionInvocationSingle
         // for this type of invocation we need to validate that the EntityObject is not null
         if (this.ValidateParams(params)) {
             // make sure the action engine is good to go, the below won't do anything if it was already configured
-            await ActionEngineServer.Instance.Config(false, params.ContextUser);
+            const provider = invocationProvider(params);
+            await ActionEngineServer.Instance.Config(false, params.ContextUser, provider);
 
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            const automatic = isAutomaticHook(params);
+            if (!automatic && await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: params.ContextUser, Provider: provider })) {
+                return { Success: false, Message: 'Action execution is not permitted.', RunParams: null, LogEntry: null };
+            }
             const internalParams = await this.MapParams(action.Params, params.EntityAction.Params, params.EntityObject);
-            
-            const result = await ActionEngineServer.Instance.RunAction({
+
+            const request: RunActionParams = {
                 Action: action,
+                Provider: provider,
                 ContextUser: params.ContextUser,
                 Filters: params.EntityAction.Filters.map(f => {
                     const filter = ActionEngineServer.Instance.ActionFilters.find(fi => UUIDsEqual(fi.ID, f.ActionFilterID));
                     return filter;
                 }),
                 Params: internalParams
-            })
-
-            return result 
+            };
+            if (automatic) LifecycleDispatches.add(request);
+            return await ActionEngineServer.Instance.RunAction(request);
         }
         else
             return null;

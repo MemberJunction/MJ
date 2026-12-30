@@ -75,7 +75,7 @@ describe('MCP Run View tool: caller filter and sort are screened like the GraphQ
         const out = await runView({ orderBy: '(SELECT TOP 1 Body FROM dbo.Unlisted)' });
 
         expect(out.Success).toBe(false);
-        expect(out.ErrorMessage).toMatch(/Invalid OrderBy/);
+        expect(out.ErrorMessage).toBe('Invalid ExtraFilter or OrderBy.');
         expect(state.runViewParams).toHaveLength(0);
     });
 
@@ -95,9 +95,9 @@ describe('MCP Run View tool: caller filter and sort are screened like the GraphQ
         const sorted = await runView({ orderBy: 'FullRecordJSON' });
 
         expect(filtered.Success).toBe(false);
-        expect(filtered.ErrorMessage).toMatch(/Invalid ExtraFilter: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(filtered.ErrorMessage).toBe('Invalid ExtraFilter or OrderBy.');
         expect(sorted.Success).toBe(false);
-        expect(sorted.ErrorMessage).toMatch(/Invalid OrderBy: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(sorted.ErrorMessage).toBe('Invalid ExtraFilter or OrderBy.');
         expect(state.runViewParams).toHaveLength(0);
     });
 
