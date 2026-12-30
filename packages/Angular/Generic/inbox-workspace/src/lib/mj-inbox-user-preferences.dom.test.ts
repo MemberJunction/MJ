@@ -14,9 +14,10 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** The mock provider also has the view and remote-operation methods, which `IMetadataProvider` doesn't declare. */
 type ReloadTestProvider = IMetadataProvider & {
-  RouteOperation: (key: string, input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
   RunViews: ReturnType<typeof vi.fn>;
+  RouteOperation: (key: string, input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
 };
 
 function createReloadTestProvider(options?: {
@@ -1511,6 +1512,7 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
           ProviderType?: string;
           RunViews: ReturnType<typeof vi.fn>;
         };
+        const originalProviderType = netBarrierProvider.ProviderType;
         netBarrierProvider.ProviderType = 'Network';
         const netBaseLoadSpy = vi
           .spyOn(Object.getPrototypeOf(UserInfoEngine.prototype) as { Load: () => Promise<void> }, 'Load')
@@ -1567,7 +1569,7 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
           expect(ParseInboxUserSettings(dbValue).Calendar.SchedulingOpen).toBe(true);
         } finally {
           netBaseLoadSpy.mockRestore();
-          delete (netBarrierProvider as { ProviderType?: string }).ProviderType;
+          netBarrierProvider.ProviderType = originalProviderType;
         }
       } finally {
         ws1.destroy();
