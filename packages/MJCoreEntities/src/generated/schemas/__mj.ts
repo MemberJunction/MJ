@@ -43875,7 +43875,7 @@ export const MJProcessRunItemSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Default Value: getutcdate()`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
-        * * Display Name: Entity Name
+        * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
   });
 });
@@ -47073,11 +47073,11 @@ export const MJRecordDigestTypeSourceSchema = /* @__PURE__ */ deferredEntitySche
         * * Default Value: getutcdate()`),
     RecordDigestType: z.string().nullable().describe(`
         * * Field Name: RecordDigestType
-        * * Display Name: Record Digest Type Name
+        * * Display Name: Record Digest Type
         * * SQL Data Type: nvarchar(255)`),
     SourceEntity: z.string().nullable().describe(`
         * * Field Name: SourceEntity
-        * * Display Name: Source Entity Name
+        * * Display Name: Source Entity
         * * SQL Data Type: nvarchar(255)`),
   });
 });
@@ -47231,27 +47231,27 @@ export const MJRecordDigestTypeSchema = /* @__PURE__ */ deferredEntitySchema(() 
         * * Default Value: getutcdate()`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
-        * * Display Name: Entity Name
+        * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
-        * * Display Name: Agent Name
+        * * Display Name: Agent
         * * SQL Data Type: nvarchar(255)`),
     Prompt: z.string().nullable().describe(`
         * * Field Name: Prompt
-        * * Display Name: Prompt Name
+        * * Display Name: Prompt
         * * SQL Data Type: nvarchar(255)`),
     RunAsUser: z.string().nullable().describe(`
         * * Field Name: RunAsUser
-        * * Display Name: Run As User Name
+        * * Display Name: Run As User
         * * SQL Data Type: nvarchar(100)`),
     ReaderRole: z.string().nullable().describe(`
         * * Field Name: ReaderRole
-        * * Display Name: Reader Role Name
+        * * Display Name: Reader Role
         * * SQL Data Type: nvarchar(50)`),
     BuilderRole: z.string().nullable().describe(`
         * * Field Name: BuilderRole
-        * * Display Name: Builder Role Name
+        * * Display Name: Builder Role
         * * SQL Data Type: nvarchar(50)`),
   });
 });
@@ -48337,7 +48337,7 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(200)`),
     RunAsUser: z.string().nullable().describe(`
         * * Field Name: RunAsUser
-        * * Display Name: Run As User Name
+        * * Display Name: Run As User
         * * SQL Data Type: nvarchar(100)`),
   });
 });

@@ -124393,7 +124393,7 @@ export class MJProcessRunItemEntity extends BaseEntity<MJProcessRunItemEntityTyp
 
     /**
     * * Field Name: Entity
-    * * Display Name: Entity Name
+    * * Display Name: Entity
     * * SQL Data Type: nvarchar(255)
     */
     get Entity(): string | null {
@@ -132461,7 +132461,7 @@ export class MJRecordDigestTypeSourceEntity extends BaseEntity<MJRecordDigestTyp
 
     /**
     * * Field Name: RecordDigestType
-    * * Display Name: Record Digest Type Name
+    * * Display Name: Record Digest Type
     * * SQL Data Type: nvarchar(255)
     */
     get RecordDigestType(): string | null {
@@ -132470,7 +132470,7 @@ export class MJRecordDigestTypeSourceEntity extends BaseEntity<MJRecordDigestTyp
 
     /**
     * * Field Name: SourceEntity
-    * * Display Name: Source Entity Name
+    * * Display Name: Source Entity
     * * SQL Data Type: nvarchar(255)
     */
     get SourceEntity(): string | null {
@@ -132845,7 +132845,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: Entity
-    * * Display Name: Entity Name
+    * * Display Name: Entity
     * * SQL Data Type: nvarchar(255)
     */
     get Entity(): string | null {
@@ -132854,7 +132854,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: Agent
-    * * Display Name: Agent Name
+    * * Display Name: Agent
     * * SQL Data Type: nvarchar(255)
     */
     get Agent(): string | null {
@@ -132863,7 +132863,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: Prompt
-    * * Display Name: Prompt Name
+    * * Display Name: Prompt
     * * SQL Data Type: nvarchar(255)
     */
     get Prompt(): string | null {
@@ -132872,7 +132872,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: RunAsUser
-    * * Display Name: Run As User Name
+    * * Display Name: Run As User
     * * SQL Data Type: nvarchar(100)
     */
     get RunAsUser(): string | null {
@@ -132881,7 +132881,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: ReaderRole
-    * * Display Name: Reader Role Name
+    * * Display Name: Reader Role
     * * SQL Data Type: nvarchar(50)
     */
     get ReaderRole(): string | null {
@@ -132890,7 +132890,7 @@ export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntit
 
     /**
     * * Field Name: BuilderRole
-    * * Display Name: Builder Role Name
+    * * Display Name: Builder Role
     * * SQL Data Type: nvarchar(50)
     */
     get BuilderRole(): string | null {
@@ -135507,7 +135507,7 @@ export class MJRecordProcessEntity extends BaseEntity<MJRecordProcessEntityType>
 
     /**
     * * Field Name: RunAsUser
-    * * Display Name: Run As User Name
+    * * Display Name: Run As User
     * * SQL Data Type: nvarchar(100)
     */
     get RunAsUser(): string | null {

@@ -15,9 +15,7 @@ export class MJRubricCriterionExampleFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'relationshipsAndScoring', sectionName: 'Relationships and Scoring', isExpanded: true },
-            { sectionKey: 'exampleDetails', sectionName: 'Example Details', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
         ]);
     }
 }
