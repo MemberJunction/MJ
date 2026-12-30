@@ -13,6 +13,11 @@ import {
     type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import {
+    ApplyStoredWorkflowVisualSuggestion,
+    ValidateWorkflowVisualRoots,
+    type WorkflowDraftDocument,
+} from '@memberjunction/workflow-studio-core';
+import {
     ParseWorkflowDraftContent,
     ReadWorkflowDraftMap,
     WORKFLOW_DRAFT_MAP,
@@ -377,8 +382,20 @@ export function ComputeCanonicalRevisionHash(roomKind: ArtifactRoomKind, content
         const materialized = parseCanonicalDiagram(content);
         if (materialized) return sha256Hex(ExportDiagramToJson(materialized, false));
     } else if (roomKind === 'workflow') {
-        const parsed = ParseWorkflowDraftContent(content);
-        if (parsed) return sha256Hex(CanonicalDiagramJsonStringify(parsed));
+        const parsed = ParseWorkflowDraftContent(content) as unknown as Record<string, unknown> | null;
+        if (parsed) {
+            const normalized: Record<string, unknown> = { ...parsed };
+            for (const vk of WORKFLOW_VISUAL_ROOT_KEYS) {
+                const val = normalized[vk];
+                if (val && typeof val === 'object' && !Array.isArray(val)) {
+                    const keys = Object.keys(val as Record<string, unknown>);
+                    if (keys.length === 0 || (vk === 'VisualSettings' && keys.length === 1 && keys[0] === 'SchemaVersion')) {
+                        delete normalized[vk];
+                    }
+                }
+            }
+            return sha256Hex(CanonicalDiagramJsonStringify(normalized));
+        }
     }
     return sha256Hex(content);
 }
@@ -651,8 +668,18 @@ export function ComputeSuggestionTargetHash(
     }
 
     if (roomKind === 'workflow') {
-        const draft = ParseWorkflowDraftContent(content) as unknown as Record<string, unknown> | null;
-        if (!draft) return sha256Hex(content);
+        const rawDraft = ParseWorkflowDraftContent(content) as unknown as Record<string, unknown> | null;
+        if (!rawDraft) return sha256Hex(content);
+        const draft: Record<string, unknown> = { ...rawDraft };
+        for (const vk of WORKFLOW_VISUAL_ROOT_KEYS) {
+            const val = draft[vk];
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                const keys = Object.keys(val as Record<string, unknown>);
+                if (keys.length === 0 || (vk === 'VisualSettings' && keys.length === 1 && keys[0] === 'SchemaVersion')) {
+                    delete draft[vk];
+                }
+            }
+        }
 
         const rawWfReplacement = typeof options?.ProposedReplacement === 'string' ? options.ProposedReplacement.trim() : '';
 
@@ -1216,55 +1243,15 @@ function validateWorkflowVisualSettings(settingsRaw: unknown): string | null {
 }
 
 function validateWorkflowVisualOverlayDraft(draft: Record<string, unknown>): string | null {
-    const stepsById = isPlainObjectRecord(draft['StepsByID']) ? draft['StepsByID'] : {};
-    const pathsById = isPlainObjectRecord(draft['PathsByID']) ? draft['PathsByID'] : {};
-    const groupsCheck = validateWorkflowVisualGroups(draft['VisualGroupsByID']);
-    if (groupsCheck.Error) return groupsCheck.Error;
-    const nodesErr = validateWorkflowVisualNodes(draft['VisualNodesByID'], stepsById, groupsCheck.GroupKeys);
-    if (nodesErr) return nodesErr;
-    const edgesErr = validateWorkflowVisualEdges(draft['VisualEdgesByID'], pathsById);
-    if (edgesErr) return edgesErr;
-    const annsErr = validateWorkflowVisualAnnotations(draft['VisualAnnotationsByID'], stepsById, pathsById, groupsCheck.GroupKeys);
-    if (annsErr) return annsErr;
-    return validateWorkflowVisualSettings(draft['VisualSettings']);
-}
-
-function validateWorkflowPatchDeletions(
-    liveDraft: Record<string, unknown>,
-    patch: Record<string, Record<string, unknown>>
-): string | null {
-    const stepsById = isPlainObjectRecord(liveDraft['StepsByID']) ? liveDraft['StepsByID'] : {};
-    const pathsById = isPlainObjectRecord(liveDraft['PathsByID']) ? liveDraft['PathsByID'] : {};
-    for (const [sectionKey, incoming] of Object.entries(patch)) {
-        if (sectionKey === 'VisualSettings') {
-            for (const entryKey of Object.keys(incoming)) {
-                if (!WORKFLOW_VISUAL_SETTINGS_KEYS.has(entryKey)) {
-                    return `Unknown property '${entryKey}' in Workflow visual overlay at VisualSettings.`;
-                }
-            }
-            continue;
-        }
-        const existingSection = isPlainObjectRecord(liveDraft[sectionKey]) ? liveDraft[sectionKey] : {};
-        for (const [entryKey, entryVal] of Object.entries(incoming)) {
-            if (entryVal !== null) continue;
-            if (sectionKey === 'VisualNodesByID' && !findMatchingObjectKey(stepsById, entryKey) && !findMatchingObjectKey(existingSection, entryKey)) {
-                return `VisualNodesByID[${entryKey}] references nonexistent step '${entryKey}'.`;
-            }
-            if (sectionKey === 'VisualEdgesByID' && !findMatchingObjectKey(pathsById, entryKey) && !findMatchingObjectKey(existingSection, entryKey)) {
-                return `VisualEdgesByID[${entryKey}] references nonexistent path '${entryKey}'.`;
-            }
-            if ((sectionKey === 'VisualGroupsByID' || sectionKey === 'VisualAnnotationsByID') && !findMatchingObjectKey(existingSection, entryKey)) {
-                return `${sectionKey}[${entryKey}] cannot delete nonexistent entry '${entryKey}'.`;
-            }
-        }
-    }
-    return null;
+    const issues = ValidateWorkflowVisualRoots(draft as unknown as WorkflowDraftDocument, { StrictReferences: true });
+    const firstErr = issues.find((issue) => issue.Severity === 'error');
+    return firstErr ? firstErr.Message : null;
 }
 
 /**
  * Shared candidate derivation & validation for Workflow visual suggestions used at BOTH proposal
  * time (`ApplyServerSuggestionProposal`) and acceptance time (`ExecuteServerReviewTransactionOnDoc`)
- * so proposals never store a replacement that acceptance would refuse (F-4, F-5, F-6).
+ * so proposals never store a replacement that acceptance would refuse (F-4, F-5, F-6, PR1-M07 F-2/F-3).
  */
 export function DeriveStoredWorkflowCandidate(
     liveContent: string,
@@ -1285,36 +1272,20 @@ export function DeriveStoredWorkflowCandidate(
         return visualErr ? { Error: visualErr } : { DraftJson: storedReplacement };
     }
 
-    const parsedPatch = parseWorkflowVisualPatch(storedReplacement);
-    if (!parsedPatch.Patch) {
-        return { Error: parsedPatch.Error ?? 'Workflow visual suggestions must contain a validated visual overlay or visual-only draft.' };
+    const applied = ApplyStoredWorkflowVisualSuggestion(
+        liveDraft as unknown as WorkflowDraftDocument,
+        target as Record<string, unknown>,
+    );
+    if (applied.Error || !applied.Draft) {
+        return { Error: applied.Error ?? 'Workflow visual suggestions must contain a validated visual overlay or visual-only draft.' };
     }
 
-    const deletionErr = validateWorkflowPatchDeletions(liveDraft as unknown as Record<string, unknown>, parsedPatch.Patch);
-    if (deletionErr) return { Error: deletionErr };
-
-    const merged = structuredClone(liveDraft) as unknown as Record<string, unknown>;
-    for (const [sectionKey, incoming] of Object.entries(parsedPatch.Patch)) {
-        const existingSection =
-            merged[sectionKey] && typeof merged[sectionKey] === 'object' && !Array.isArray(merged[sectionKey])
-                ? { ...(merged[sectionKey] as Record<string, unknown>) }
-                : {};
-        for (const [entryKey, entryVal] of Object.entries(incoming)) {
-            const actualKey = findMatchingObjectKey(existingSection, entryKey) ?? entryKey;
-            if (entryVal === null) delete existingSection[actualKey];
-            else existingSection[actualKey] = entryVal;
-        }
-        merged[sectionKey] = existingSection;
-    }
-    const visualErr = validateWorkflowVisualOverlayDraft(merged);
-    if (visualErr) return { Error: visualErr };
-
-    const candidateJson = JSON.stringify(merged);
+    const candidateJson = JSON.stringify(applied.Draft);
     if (!ParseWorkflowDraftContent(candidateJson)) {
         return { Error: 'Derived Workflow visual patch failed draft validation.' };
     }
     const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContent, candidateJson);
-    return wfCheck.Valid ? { DraftJson: candidateJson, VisualPatch: parsedPatch.Patch } : { Error: wfCheck.Reason };
+    return wfCheck.Valid ? { DraftJson: candidateJson, VisualPatch: applied.VisualPatch } : { Error: wfCheck.Reason };
 }
 
 function findYMapKeyCaseInsensitive(map: Y.Map<WorkflowMapValue>, targetKey: string): string | null {

@@ -1,3 +1,4 @@
+import { CreateDecorativeElementSlug } from './workflow-diagram-binding';
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -606,5 +607,30 @@ describe('FlowAgentEditor unified geometry, TB preference isolation, and decorat
       layoutDirection: 'horizontal',
       routingStyle: 'curved',
     });
+  });
+
+  it('PR1-M07 F-4: CreateDecorativeElementSlug produces distinct random-suffix IDs on simultaneous first-adds from an identical base draft', () => {
+    const emptyDraft = {
+      SchemaVersion: 1,
+      Kind: 'Flow',
+      Revision: 1,
+      Agent: { Name: 'ICF Concurrent Add', TypeConfiguration: null },
+      Base: {},
+      StepsByID: {},
+      PathsByID: {},
+      TriggersByID: {},
+      ActionsByID: {},
+      PromptsByID: {},
+      SubAgentsByID: {},
+      Notifications: null,
+      FixtureRefsByStepID: {},
+      VisualGroupsByID: {},
+      VisualAnnotationsByID: {},
+    } as Parameters<typeof CreateDecorativeElementSlug>[0];
+    const idA = CreateDecorativeElementSlug(emptyDraft, 'sticky');
+    const idB = CreateDecorativeElementSlug(emptyDraft, 'sticky');
+    expect(idA).toMatch(/^sticky-[a-f0-9]{8}$/);
+    expect(idB).toMatch(/^sticky-[a-f0-9]{8}$/);
+    expect(idA).not.toBe(idB);
   });
 });

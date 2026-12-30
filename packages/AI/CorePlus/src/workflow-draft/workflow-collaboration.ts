@@ -72,6 +72,105 @@ const DEPTH_TWO_COLLECTIONS: ReadonlySet<string> = new Set([
     'VisualAnnotationsByID',
 ]);
 
+function findCaseInsensitiveOverlayRow(
+    collection: WorkflowObject | undefined,
+    id: string,
+): WorkflowObject | null {
+    if (!collection) return null;
+    const direct = collection[id];
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+        return direct as WorkflowObject;
+    }
+    const lower = id.toLowerCase();
+    for (const [k, v] of Object.entries(collection)) {
+        if (k.toLowerCase() === lower && v && typeof v === 'object' && !Array.isArray(v)) {
+            return v as WorkflowObject;
+        }
+    }
+    return null;
+}
+
+/**
+ * Re-derive legacy step/path geometry mirrors from winning lifted visual rows so concurrent
+ * single-axis drags (X-only vs Y-only) or resizes (Width-only vs Height-only) always converge
+ * to the atomic winning visual tuple without contradictory dual-geometry errors (PR1-M07 F-1).
+ */
+function reconcileVisualMirrorsOnRead(draft: WorkflowObject): void {
+    const stepsById = draft.StepsByID;
+    const visualNodes = draft.VisualNodesByID;
+    if (
+        stepsById && typeof stepsById === 'object' && !Array.isArray(stepsById) &&
+        visualNodes && typeof visualNodes === 'object' && !Array.isArray(visualNodes)
+    ) {
+        const visualNodesObj = visualNodes as WorkflowObject;
+        for (const [stepId, rawStep] of Object.entries(stepsById as WorkflowObject)) {
+            if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
+            const visual = findCaseInsensitiveOverlayRow(visualNodesObj, stepId);
+            if (!visual) continue;
+            const stepObj = rawStep as WorkflowObject;
+            const pos = visual.Position;
+            if (pos && typeof pos === 'object' && !Array.isArray(pos)) {
+                const posObj = pos as WorkflowObject;
+                if (
+                    (stepObj.PositionX !== undefined || stepObj.PositionY !== undefined) &&
+                    typeof posObj.X === 'number' && Number.isFinite(posObj.X) && typeof posObj.Y === 'number' && Number.isFinite(posObj.Y)
+                ) {
+                    stepObj.PositionX = posObj.X;
+                    stepObj.PositionY = posObj.Y;
+                }
+            }
+            const sz = visual.Size;
+            if (sz && typeof sz === 'object' && !Array.isArray(sz)) {
+                const szObj = sz as WorkflowObject;
+                if (
+                    (stepObj.Width !== undefined || stepObj.Height !== undefined) &&
+                    typeof szObj.Width === 'number' && Number.isFinite(szObj.Width) && szObj.Width > 0 &&
+                    typeof szObj.Height === 'number' && Number.isFinite(szObj.Height) && szObj.Height > 0
+                ) {
+                    stepObj.Width = szObj.Width;
+                    stepObj.Height = szObj.Height;
+                }
+            }
+        }
+    }
+
+    const pathsById = draft.PathsByID;
+    const visualEdges = draft.VisualEdgesByID;
+    if (
+        pathsById && typeof pathsById === 'object' && !Array.isArray(pathsById) &&
+        visualEdges && typeof visualEdges === 'object' && !Array.isArray(visualEdges)
+    ) {
+        const visualEdgesObj = visualEdges as WorkflowObject;
+        for (const [pathId, rawPath] of Object.entries(pathsById as WorkflowObject)) {
+            if (!rawPath || typeof rawPath !== 'object' || Array.isArray(rawPath)) continue;
+            const visual = findCaseInsensitiveOverlayRow(visualEdgesObj, pathId);
+            const pathObj = rawPath as WorkflowObject;
+            if (!visual || !('Waypoints' in visual) || pathObj.PathPoints === undefined) continue;
+            const wp = visual.Waypoints;
+            if (Array.isArray(wp)) {
+                const mapped: Array<{ x: number; y: number }> = [];
+                let allValid = true;
+                for (const pt of wp) {
+                    if (
+                        pt && typeof pt === 'object' && !Array.isArray(pt) &&
+                        typeof (pt as WorkflowObject).X === 'number' && Number.isFinite((pt as WorkflowObject).X) &&
+                        typeof (pt as WorkflowObject).Y === 'number' && Number.isFinite((pt as WorkflowObject).Y)
+                    ) {
+                        mapped.push({ x: (pt as WorkflowObject).X as number, y: (pt as WorkflowObject).Y as number });
+                    } else {
+                        allValid = false;
+                        break;
+                    }
+                }
+                if (allValid) {
+                    if (mapped.length > 0) pathObj.PathPoints = mapped;
+                    else delete pathObj.PathPoints;
+                }
+            }
+        }
+    }
+}
+
 /** Concurrent authors keep independent revision candidates. The next writer retires all observed candidates. */
 export function ReadWorkflowDraftMap(root: SharedMap): string | null {
     if (!root.size) return null;
@@ -83,6 +182,7 @@ export function ReadWorkflowDraftMap(root: SharedMap): string | null {
             draft.Revision = revisions.reduce<number>((highest, value) => Math.max(highest, Number(value)), 0);
         }
     }
+    reconcileVisualMirrorsOnRead(draft);
     return JSON.stringify(draft);
 }
 

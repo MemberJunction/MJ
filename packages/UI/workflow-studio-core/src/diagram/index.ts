@@ -5,3 +5,4 @@ export * from './visual-schema.js';
 export * from './projection.js';
 export * from './visual-operations.js';
 export * from './import-flowchart.js';
+export * from './visual-suggestions.js';

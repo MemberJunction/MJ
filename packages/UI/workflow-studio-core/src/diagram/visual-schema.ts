@@ -514,7 +514,7 @@ function validateVisualSettings(settingsRaw: unknown, issues: WorkflowValidation
         return;
     }
     checkAllowedKeys(settingsRaw, SETTINGS_ALLOWED_KEYS, 'VisualSettings', 'VisualSettings', issues);
-    if (settingsRaw.SchemaVersion !== WORKFLOW_VISUAL_SCHEMA_VERSION) {
+    if (settingsRaw.SchemaVersion !== undefined && settingsRaw.SchemaVersion !== WORKFLOW_VISUAL_SCHEMA_VERSION) {
         issues.push({
             Code: 'VisualSchema',
             Severity: 'error',

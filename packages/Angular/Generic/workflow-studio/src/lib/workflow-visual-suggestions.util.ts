@@ -1,5 +1,6 @@
 import { SafeJSONParse } from '@memberjunction/global';
 import {
+    ParseStoredWorkflowVisualSuggestion,
     ReadWorkflowNodeGeometry,
     ResolveWorkflowVisualKey,
     WORKFLOW_VISUAL_ANNOTATION_KINDS,
@@ -338,24 +339,18 @@ function buildOperationsForRecord(
     draft: WorkflowDraftDocument,
     anchor: { ElementKind?: string; ElementID?: string },
 ): WorkflowVisualOperation[] | null {
+    // Delegate to the shared L0 workflow-studio-core parser so Studio and MJServer accept
+    // identical overlay patches, guarded visual tool commands, and anchored text replacements (PR1-M07 F-2).
+    const normalizedRecord: Record<string, unknown> =
+        !record['Anchor'] && !record['TargetAnchor'] && (anchor.ElementKind || anchor.ElementID)
+            ? { ...record, Anchor: anchor }
+            : record;
+    const shared = ParseStoredWorkflowVisualSuggestion(normalizedRecord, draft);
+    if (shared.Operations && shared.Operations.length > 0) {
+        return shared.Operations;
+    }
     const replacement = typeof record['ProposedReplacement'] === 'string' ? record['ProposedReplacement'].trim() : '';
     if (!replacement) return null;
-
-    // 1. Try parsing structured JSON visual command(s) ({ tool, input } or { Type, ... } or array).
-    if (replacement.startsWith('{') || replacement.startsWith('[')) {
-        const parsed = SafeJSONParse<unknown>(replacement);
-        if (parsed !== null && parsed !== undefined) {
-            const list = Array.isArray(parsed) ? parsed : [parsed];
-            const ops: WorkflowVisualOperation[] = [];
-            for (const entry of list) {
-                if (!isRecord(entry)) return null;
-                const op = parseToolCommandToVisualOp(entry, draft.Revision);
-                if (!op) return null;
-                ops.push(op);
-            }
-            if (ops.length > 0) return ops;
-        }
-    }
 
     // 2. Plain-text replacement targeting an existing visual group label or annotation text.
     if (anchor.ElementKind === 'group' && anchor.ElementID) {

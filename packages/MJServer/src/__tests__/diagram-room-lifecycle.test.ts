@@ -1,3 +1,5 @@
+import { MergeWorkflowDrafts, ParseStoredWorkflowVisualSuggestion, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { ReadWorkflowDraftMap, WriteWorkflowDraftMap } from '@memberjunction/ai-core-plus';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -2731,5 +2733,200 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         });
         expect(staleEdgeRes.Success).toBe(false);
         expect(staleEdgeRes.ErrorCode).toBe('STALE_REVISION');
+    });
+
+    it('PR1-M07 F-1: concurrent two-Y.Doc single-axis moves (X-only vs Y-only) and resizes (Width-only vs Height-only) converge mirrors to winning visual tuple and merge without throwing', () => {
+        const makeDraft = (x: number, y: number, w: number, h: number): string =>
+            JSON.stringify({
+                SchemaVersion: 1,
+                Kind: 'Flow',
+                Revision: 1,
+                Agent: { Name: 'ICF Single-Axis Flow', TypeConfiguration: null },
+                Base: {},
+                StepsByID: {
+                    'step-1': { Name: 'Intake', StepType: 'Human', StartingStep: true, PositionX: x, PositionY: y, Width: w, Height: h },
+                },
+                PathsByID: {},
+                TriggersByID: {},
+                ActionsByID: {},
+                PromptsByID: {},
+                SubAgentsByID: {},
+                Notifications: null,
+                FixtureRefsByStepID: {},
+                VisualNodesByID: {
+                    'step-1': { Position: { X: x, Y: y }, Size: { Width: w, Height: h } },
+                },
+                VisualSettings: { SchemaVersion: 1, Direction: 'TB' },
+            });
+
+        const baseStr = makeDraft(100, 100, 220, 72);
+        const baseObj = JSON.parse(baseStr) as WorkflowDraftDocument;
+
+        // Case 1: Author A moves X-only (100->300), Author B moves Y-only (100->400)
+        const docA = new Y.Doc();
+        const docB = new Y.Doc();
+        const docObs = new Y.Doc();
+        docA.transact(() => WriteWorkflowDraftMap(docA.getMap(WORKFLOW_DRAFT_MAP), baseStr, () => new Y.Map()));
+        const initUpdate = Y.encodeStateAsUpdate(docA);
+        Y.applyUpdate(docB, initUpdate);
+        Y.applyUpdate(docObs, initUpdate);
+
+        const aDraftStr = makeDraft(300, 100, 220, 72);
+        const bDraftStr = makeDraft(100, 400, 220, 72);
+        docA.transact(() => WriteWorkflowDraftMap(docA.getMap(WORKFLOW_DRAFT_MAP), aDraftStr, () => new Y.Map()));
+        docB.transact(() => WriteWorkflowDraftMap(docB.getMap(WORKFLOW_DRAFT_MAP), bDraftStr, () => new Y.Map()));
+
+        const uA = Y.encodeStateAsUpdate(docA);
+        const uB = Y.encodeStateAsUpdate(docB);
+        Y.applyUpdate(docA, uB);
+        Y.applyUpdate(docB, uA);
+        Y.applyUpdate(docObs, uA);
+        Y.applyUpdate(docObs, uB);
+
+        for (const [label, d] of [['A', docA], ['B', docB], ['Observer', docObs]] as const) {
+            const readStr = ReadWorkflowDraftMap(d.getMap(WORKFLOW_DRAFT_MAP))!;
+            const parsed = JSON.parse(readStr) as WorkflowDraftDocument;
+            expect(parsed.StepsByID['step-1'].PositionX, `${label} PositionX matches visual`).toBe(parsed.VisualNodesByID!['step-1'].Position!.X);
+            expect(parsed.StepsByID['step-1'].PositionY, `${label} PositionY matches visual`).toBe(parsed.VisualNodesByID!['step-1'].Position!.Y);
+            expect(() => MergeWorkflowDrafts(baseObj, parsed, JSON.parse(aDraftStr) as WorkflowDraftDocument)).not.toThrow();
+            expect(() => MergeWorkflowDrafts(baseObj, parsed, JSON.parse(bDraftStr) as WorkflowDraftDocument)).not.toThrow();
+        }
+
+        // Case 2: Author A resizes Width-only (220->340), Author B resizes Height-only (72->140)
+        const rDocA = new Y.Doc();
+        const rDocB = new Y.Doc();
+        rDocA.transact(() => WriteWorkflowDraftMap(rDocA.getMap(WORKFLOW_DRAFT_MAP), baseStr, () => new Y.Map()));
+        Y.applyUpdate(rDocB, Y.encodeStateAsUpdate(rDocA));
+        const rAStr = makeDraft(100, 100, 340, 72);
+        const rBStr = makeDraft(100, 100, 220, 140);
+        rDocA.transact(() => WriteWorkflowDraftMap(rDocA.getMap(WORKFLOW_DRAFT_MAP), rAStr, () => new Y.Map()));
+        rDocB.transact(() => WriteWorkflowDraftMap(rDocB.getMap(WORKFLOW_DRAFT_MAP), rBStr, () => new Y.Map()));
+        const ruA = Y.encodeStateAsUpdate(rDocA);
+        const ruB = Y.encodeStateAsUpdate(rDocB);
+        Y.applyUpdate(rDocA, ruB);
+        Y.applyUpdate(rDocB, ruA);
+        const rParsed = JSON.parse(ReadWorkflowDraftMap(rDocA.getMap(WORKFLOW_DRAFT_MAP))!) as WorkflowDraftDocument;
+        expect(rParsed.StepsByID['step-1'].Width).toBe(rParsed.VisualNodesByID!['step-1'].Size!.Width);
+        expect(rParsed.StepsByID['step-1'].Height).toBe(rParsed.VisualNodesByID!['step-1'].Size!.Height);
+        expect(() => MergeWorkflowDrafts(baseObj, rParsed, JSON.parse(rAStr) as WorkflowDraftDocument)).not.toThrow();
+    });
+
+    it('PR1-M07 F-2 & F-3: Studio parser and Server DeriveStoredWorkflowCandidate agree across tool commands, overlay patches, plain-text group/annotation replacements, tinted annotations, step/path anchors, collapsed groups, and enum LabelPlacement', () => {
+        const wfDraftObj = {
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 2,
+            Agent: { Name: 'ICF Triage Flow', TypeConfiguration: null },
+            Base: {},
+            StepsByID: {
+                'step-1': { Name: 'Intake', StepType: 'Human', StartingStep: true },
+                'step-2': { Name: 'Review', StepType: 'Decision', StartingStep: false },
+            },
+            PathsByID: {
+                'path-1': { OriginStepID: 'step-1', DestinationStepID: 'step-2', Priority: 0, Sequence: 0 },
+            },
+            TriggersByID: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+            VisualNodesByID: {
+                'step-1': { Position: { X: 100, Y: 60 }, Size: { Width: 200, Height: 64 } },
+            },
+            VisualEdgesByID: {
+                'path-1': { Routing: 'orthogonal', LabelPlacement: 'center' },
+            },
+            VisualGroupsByID: {
+                'zone-intake': {
+                    ID: 'zone-intake',
+                    Kind: 'group',
+                    Label: '1 · Intake',
+                    Position: { X: 40, Y: 20 },
+                    Size: { Width: 320, Height: 200 },
+                    Collapsed: true,
+                    AccentToken: 'var(--mj-brand-primary)',
+                },
+            },
+            VisualAnnotationsByID: {
+                'sticky-note': {
+                    ID: 'sticky-note',
+                    Kind: 'sticky',
+                    Text: 'Initial triage note',
+                    Position: { X: 400, Y: 60 },
+                    Size: { Width: 180, Height: 90 },
+                    Tone: 'warning',
+                    AccentToken: 'var(--mj-status-warning)',
+                    Anchor: { Kind: 'step', ElementID: 'step-1' },
+                },
+                'callout-edge': {
+                    ID: 'callout-edge',
+                    Kind: 'callout',
+                    Text: 'VIP path note',
+                    Position: { X: 400, Y: 180 },
+                    Size: { Width: 180, Height: 90 },
+                    Anchor: { Kind: 'path', ElementID: 'path-1' },
+                },
+            },
+            VisualSettings: { SchemaVersion: 1, Direction: 'TB' },
+        };
+        const wfJson = JSON.stringify(wfDraftObj);
+        const typedDraft = wfDraftObj as unknown as WorkflowDraftDocument;
+
+        const cases: Array<{ name: string; record: Record<string, ArtifactJsonValue> }> = [
+            {
+                name: 'guarded visual tool command (set_visual_geometry)',
+                record: {
+                    ProposedReplacement: JSON.stringify({
+                        tool: 'set_visual_geometry',
+                        input: { StepID: 'step-1', Geometry: { Position: { X: 180, Y: 90 } } },
+                    }),
+                },
+            },
+            {
+                name: 'visual overlay patch with enum LabelPlacement and tinted annotation',
+                record: {
+                    ProposedReplacement: JSON.stringify({
+                        VisualEdgesByID: { 'path-1': { Routing: 'orthogonal', LabelPlacement: 'start' } },
+                        VisualAnnotationsByID: {
+                            'sticky-note': {
+                                ID: 'sticky-note',
+                                Kind: 'sticky',
+                                Text: 'Updated triage note',
+                                Position: { X: 410, Y: 70 },
+                                Size: { Width: 180, Height: 90 },
+                                Tone: 'info',
+                                AccentToken: 'var(--mj-status-info)',
+                                Anchor: { Kind: 'step', ElementID: 'step-1' },
+                            },
+                        },
+                    }),
+                },
+            },
+            {
+                name: 'plain-text anchored group label replacement',
+                record: {
+                    Anchor: { ElementKind: 'group', ElementID: 'zone-intake' },
+                    ProposedReplacement: '1 · Evidence Intake',
+                },
+            },
+            {
+                name: 'plain-text anchored annotation text replacement',
+                record: {
+                    Anchor: { ElementKind: 'annotation', ElementID: 'sticky-note' },
+                    ProposedReplacement: 'Verify ICF certification before escalation',
+                },
+            },
+        ];
+
+        for (const c of cases) {
+            const studioParsed = ParseStoredWorkflowVisualSuggestion(c.record as Record<string, unknown>, typedDraft);
+            expect(studioParsed.Error, `Studio must parse '${c.name}'`).toBeUndefined();
+            expect((studioParsed.Operations ?? []).length, `Studio must produce ops for '${c.name}'`).toBeGreaterThan(0);
+
+            const serverDerived = DeriveStoredWorkflowCandidate(wfJson, c.record);
+            expect(serverDerived.Error, `Server must accept '${c.name}'`).toBeUndefined();
+            expect(serverDerived.DraftJson, `Server must return DraftJson for '${c.name}'`).toBeDefined();
+        }
     });
 });

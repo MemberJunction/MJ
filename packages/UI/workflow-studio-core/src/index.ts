@@ -8,3 +8,4 @@ export * from './diagram/visual-types.js';
 export * from './diagram/visual-identity.js';
 export * from './diagram/visual-geometry.js';
 export * from './diagram/visual-schema.js';
+export * from './diagram/visual-suggestions.js';

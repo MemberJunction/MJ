@@ -254,7 +254,32 @@ export function BuildReadOnlyEntityCanvasDocument(
   return BuildWorkflowCanvasDocument(draft, { StudioMode: 'pro', NodeTypes: nodeTypes });
 }
 
-/** Allocates a collision-free lowercase slug ID for a new decorative group or annotation. */
+function randomDecorativeSuffix(): string {
+  const uuid = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : '';
+  if (uuid) {
+    return uuid.replace(/-/g, '').slice(0, 8).toLowerCase();
+  }
+  return Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, '0');
+}
+
+function allocateUniqueDecorativeSlug(existing: Set<string>, prefix: string): string {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const candidate = `${prefix}-${randomDecorativeSuffix()}`;
+    if (!existing.has(candidate)) {
+      existing.add(candidate);
+      return candidate;
+    }
+  }
+  let n = 1;
+  while (existing.has(`${prefix}-${n}`)) n++;
+  const fallback = `${prefix}-${n}`;
+  existing.add(fallback);
+  return fallback;
+}
+
+/** Allocates a collision-free lowercase slug ID with random suffix so concurrent first-adds never collide (PR1-M07 F-4). */
 export function CreateDecorativeElementSlug(
   draft: WorkflowDraftDocument,
   prefix: 'zone' | 'lane' | 'sticky' | 'callout' | 'label',
@@ -263,9 +288,7 @@ export function CreateDecorativeElementSlug(
     ...Object.keys(draft.VisualGroupsByID ?? {}),
     ...Object.keys(draft.VisualAnnotationsByID ?? {}),
   ]);
-  let n = 1;
-  while (existing.has(`${prefix}-${n}`)) n++;
-  return `${prefix}-${n}`;
+  return allocateUniqueDecorativeSlug(existing, prefix);
 }
 
 /** Adds a decorative group/swimlane or annotation onto a Workflow draft with 0 execution impact. */
@@ -739,10 +762,7 @@ export function ApplyCanvasPasteToDraft(
   ]);
   for (const g of pastedGroups) {
     const prefix = g.Kind === 'swimlane' ? 'lane' : 'zone';
-    let n = 1;
-    while (reservedGroupIds.has(`${prefix}-${n}`)) n++;
-    const nextId = `${prefix}-${n}`;
-    reservedGroupIds.add(nextId);
+    const nextId = allocateUniqueDecorativeSlug(reservedGroupIds, prefix);
     groupIdMap.set(g.ID, nextId);
   }
   for (const g of pastedGroups) {
@@ -875,10 +895,7 @@ export function ApplyCanvasPasteToDraft(
   const annOps: WorkflowVisualOperation[] = [];
   for (const ann of proposedDocument.Annotations ?? []) {
     if (!pastedAnnIds.has(ann.ID)) continue;
-    let n = 1;
-    while (reservedGroupIds.has(`${ann.Kind}-${n}`)) n++;
-    const nextAnnId = `${ann.Kind}-${n}`;
-    reservedGroupIds.add(nextAnnId);
+    const nextAnnId = allocateUniqueDecorativeSlug(reservedGroupIds, ann.Kind);
     annIdMap.set(ann.ID, nextAnnId);
 
     let anchor: WorkflowVisualAnnotationAnchor | undefined;
