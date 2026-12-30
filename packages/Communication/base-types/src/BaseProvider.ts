@@ -14,7 +14,14 @@ import type {
 } from "./DispatchTypes";
 import type {
     CalendarEventResult,
+    CalendarAttendeeResponse,
+    CalendarCapabilities,
+    CalendarEventAttendee,
+    CalendarOnlineMeetingProvider,
+    CalendarShowAs,
     CalendarTarget,
+    ListCalendarsParams,
+    ListCalendarsResult,
     CancelEventParams,
     CreateEventParams,
     GetEventParams,
@@ -530,6 +537,8 @@ export type GetEventsParams<T = Record<string, any>> = {
      * noise, but a system that logs history needs it, and it cannot be recovered after the fact.
      */
     IncludeCancelled?: boolean;
+    /** Optional calendar ID within the mailbox/account; defaults to the primary calendar. */
+    CalendarID?: string;
     /** Provider-specific escape hatch, matching `GetMessagesParams.ContextData`. */
     ContextData?: T;
 };
@@ -556,6 +565,32 @@ export type GetEventsEvent = {
     /** Bare addresses, organizer excluded. */
     Attendees: string[];
     IsCancelled: boolean;
+    /** Calendar ID within the account that owns this occurrence, when known. */
+    CalendarID?: string;
+    /** True when the event spans whole calendar days (date-only bounds). */
+    IsAllDay?: boolean;
+    /** RFC 5545 iCalendar UID shared across attendee copies. */
+    ICalUID?: string | null;
+    /** Online meeting join URL (Teams, Google Meet, Zoom, MJ Meet). */
+    OnlineMeetingUrl?: string | null;
+    /** Normalized online meeting provider kind when known. */
+    OnlineMeetingProvider?: CalendarOnlineMeetingProvider | null;
+    /** Availability status (free/tentative/busy/oof/workingElsewhere/unknown). */
+    ShowAs?: CalendarShowAs;
+    /** Acting user's response status on this event. */
+    ResponseStatus?: CalendarAttendeeResponse;
+    /** Organizer display name when reported by the provider. */
+    OrganizerName?: string;
+    /** Full attendee records with display names, required/optional flags, and RSVP status. */
+    AttendeeDetails?: CalendarEventAttendee[];
+    /** Deep link to view the event in the provider's web client. */
+    WebLink?: string | null;
+    /** True when the event is marked private or confidential by the provider. */
+    IsPrivate?: boolean;
+    /** Human-readable recurrence summary when the event is part of a recurring series. */
+    RecurrenceSummary?: string | null;
+    /** Last modified timestamp reported by the provider. */
+    LastModified?: Date | null;
 };
 
 export type GetEventsResult<T = Record<string, any>> = BaseMessageResult & {
@@ -571,6 +606,8 @@ export type GetEventsResult<T = Record<string, any>> = BaseMessageResult & {
      * caller logging attendance needs occurrences; one listing "what meetings exist" may not.
      */
     RecurrenceExpanded?: boolean;
+    /** True when additional pages/events exist beyond the returned slice (coverage is truncated). */
+    HasMore?: boolean;
 };
 
 /**
@@ -681,6 +718,8 @@ export type UpdateCalendarEventResult<T = Record<string, unknown>> = BaseMessage
 export type RespondToCalendarEventParams<T = Record<string, unknown>> = {
     /** Attendee mailbox identifier (e.g., contextUser.Email). */
     Identifier?: string;
+    /** Optional specific calendar ID when responding to an event on a secondary/shared calendar. */
+    CalendarID?: string;
     EventID: string;
     Response: 'Accept' | 'TentativelyAccept' | 'Decline';
     Comment?: string;
@@ -1646,6 +1685,7 @@ export type ProviderOperation =
     | 'DeleteSubscription'
     | 'ParseNotification'
     | 'GetEvents'
+    | 'ListCalendars'
     | 'CreateEvent'
     | 'UpdateEvent'
     | 'CancelEvent'
@@ -1863,6 +1903,43 @@ export abstract class BaseCommunicationProvider {
      * @param params - which calendar, what window, how many
      * @param credentials - optional per-request credentials override
      */
+    /**
+     * Declares the provider's metadata-driven calendar capabilities.
+     * Subclasses with calendar support should override this to expose provider-specific capabilities
+     * (e.g., Teams vs Google Meet creation, room resources, multi-calendar listing).
+     */
+    public GetCalendarCapabilities(): CalendarCapabilities {
+        return {
+            SupportsCalendarRead: this.SupportsOperation('GetEvents'),
+            SupportsCalendarWrite:
+                this.SupportsOperation('CreateCalendarEvent') || this.SupportsOperation('CreateEvent'),
+            SupportsFreeBusy: this.SupportsOperation('GetFreeBusy'),
+            SupportsFindMeetingTimes: this.SupportsOperation('FindMeetingTimes'),
+            SupportsRSVP: this.SupportsOperation('RespondToCalendarEvent'),
+            SupportsRecurrence: this.SupportsOperation('GetEvents'),
+            SupportsOnlineMeetingCreation: false,
+            OnlineMeetingProvider: null,
+            SupportsMultipleCalendars: this.SupportsOperation('ListCalendars'),
+            SupportsRoomResources: false,
+            SupportsIncrementalSync: this.SupportsOperation('SyncEvents'),
+        };
+    }
+
+    /**
+     * Lists calendars accessible to the mailbox/account. Providers that support multi-calendar
+     * discovery override this and include `'ListCalendars'` in `getSupportedOperations()`.
+     */
+    public async ListCalendars(
+        params: ListCalendarsParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<ListCalendarsResult> {
+        return {
+            Success: false,
+            Calendars: [],
+            ErrorMessage: `${this.ProviderName} does not support ListCalendars (Identifier: ${params.Identifier || 'none'}, credentials provided: ${!!credentials})`,
+        };
+    }
+
     public async GetEvents(
         params: GetEventsParams,
         credentials?: ProviderCredentialsBase

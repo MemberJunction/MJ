@@ -215,7 +215,7 @@ Every domain also provides `mj <domain> usage` for progressive-disclosure discov
 | [`mj app`](#mj-app) | Install, upgrade, enable, disable, and remove MJ Open Apps | `slow` |
 | [`mj artifacts`](#mj-artifacts) | Maintenance operations over stored conversation artifacts | `moderate` |
 | [`mj baseline`](#mj-baseline) | Build, compare, and round-trip deterministic database baseline SQL scripts | `slow` |
-| [`mj bump`](#mj-bump) | Bump `@memberjunction/*` dependency versions across `package.json` files | `fast` |
+| [`mj bump`](#mj-bump) | Bump `@memberjunction/*` dependency versions across `package.json` and `pnpm-workspace.yaml` override pins | `fast` |
 | [`mj bundle`](#mj-bundle) | Create self-contained distribution zips for offline/air-gapped installs | `moderate` |
 | [`mj cache`](#mj-cache) | Inspect and clear the shared Redis server cache (`REDIS_URL`) | `fast` |
 | [`mj clean`](#mj-clean) | Reset a MemberJunction database to a pre-installation state | `fast` |
@@ -398,31 +398,42 @@ mj app remove acme-crm --keep-data --yes
 mj app check-updates
 ```
 
-#### Two-step install (Docker)
+#### Two-step install and upgrade (Docker)
 
-`mj app install` does a database step (schema, migrations, app records, post-install hooks and
-template user) and a package step (`package.json` files, the lockfile, `mj.config.cjs`,
-`angular.json`). A Docker build has no database, so run the two steps separately:
+`mj app install` and `mj app upgrade` each have a database step (schema, migrations, app records,
+post-install/post-upgrade hooks) and a package step (`package.json` files, the lockfile,
+`mj.config.cjs`, `angular.json`). A Docker build has no database, so run the two steps separately:
 
-- `--packages-only` — run in the Dockerfile. Runs only the package step, for the app and every
-  dependency app. It opens no database connection and needs no database settings in
-  `mj.config.cjs` or `.env`. It writes no app records and runs no hooks.
-- `--database-only` — run at container start, with the same source and `--version`. Runs only the
-  database step, for the app and every dependency app. It changes no files and runs no package
-  install.
+- `--packages-only` — run in the Dockerfile. Runs only the package step, for the app and any
+  required dependencies. It opens no database connection and needs no database settings in
+  `mj.config.cjs` or `.env`. It writes no app records and runs no hooks. For `mj app upgrade`,
+  pass the app's repository URL or local folder (or pass `--source <url|folder>` alongside the app
+  name) because there is no database to look up the app's repository.
+- `--database-only` — run at container start, with the same target version. Runs only the database
+  step, for the app and any new dependencies. It changes no files and runs no package install.
 
-The two flags cannot be used together. With neither, `mj app install` runs both steps.
+The two flags cannot be used together. With neither, both commands run both steps.
 
 ```bash
+# Two-step install
 # Dockerfile (build time, no database)
 mj app install https://github.com/acme/mj-crm --version 1.2.0 --packages-only
 
 # Container entrypoint (database available)
 mj app install https://github.com/acme/mj-crm --version 1.2.0 --database-only --non-interactive
+
+# Two-step upgrade
+# Dockerfile (build time, no database)
+mj app upgrade https://github.com/acme/mj-crm --version 1.3.0 --packages-only
+# (or: mj app upgrade acme-crm --source https://github.com/acme/mj-crm --version 1.3.0 --packages-only)
+
+# Container entrypoint (database available)
+mj app upgrade acme-crm --version 1.3.0 --database-only --non-interactive
 ```
 
-`--database-only` does the same "already installed" check as a full install, so it fails for an app
-that is already `Active`. Run it once per new install, not on every container start.
+`mj app install --database-only` does the same "already installed" check as a full install, so it
+fails for an app that is already `Active`. `mj app upgrade --database-only` is a no-op once the
+app is already at the target version (unless `--reapply` is set).
 
 #### Private repositories
 
@@ -532,10 +543,14 @@ Related docs: [`packages/MJCLI/src/commands/baseline/PLAN.md`](src/commands/base
 
 ### mj bump
 
-Bump `@memberjunction/*` dependency versions in `package.json` files.
+Bump `@memberjunction/*` dependency versions in `package.json` files and exact `@memberjunction/*` override pins in `pnpm-workspace.yaml`.
+
+> If you edit MemberJunction versions in `package.json` manually instead of using `mj bump -r`, remember to also update any `@memberjunction/*` pins in `package.json` (`pnpm.overrides` / `overrides` / `resolutions`) or `pnpm-workspace.yaml` (`overrides:`) that were written by `mj app install` / `mj app upgrade`.
+>
+> **On npm:** When `mj bump` updates `@memberjunction/*` entries in root `package.json` `overrides`, it prints a follow-up `npm update <pinned-packages>` command. Run that command instead of `npm install` — on npm 10.x and 11.x, `npm install` alone does not re-resolve lockfile entries when only `overrides` change.
 
 ```bash
-# Bump current directory's package.json to the current CLI version
+# Bump current directory's package.json and pnpm-workspace.yaml overrides to the current CLI version
 mj bump
 
 # Dry-run recursively across subdirectories with verbose logging
@@ -549,7 +564,7 @@ mj bump -rqt v6.0.0 | xargs -n1 -I{} npm install --prefix {}
 |------|-------|-------------|
 | `--recursive` | `-r` | Bump versions in current directory and all subdirectories |
 | `--tag <ver>` | `-t` | Target version tag (defaults to the CLI's version) |
-| `--dry` | `-d` | Dry run without writing `package.json` changes |
+| `--dry` | `-d` | Dry run without writing `package.json` or `pnpm-workspace.yaml` changes |
 | `--quiet` | `-q` | Print only paths of updated packages |
 | `--verbose` | `-v` | Enable additional logging |
 
