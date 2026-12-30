@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/record-digests-engine",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "MemberJunction Core server runtime for Record Digests \u2014 7-step generation pipeline, explicit allowlist source providers, fail-closed FLS/RLS/Epoch security, ArtifactPermissionDelegate, Remote Operations, and Build Record Digest Action.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -20,14 +20,14 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@memberjunction/actions-base": "6.3.0-edge.7",
-    "@memberjunction/core": "6.3.0-edge.7",
-    "@memberjunction/core-entities": "6.3.0-edge.7",
-    "@memberjunction/global": "6.3.0-edge.7",
-    "@memberjunction/record-digests-base": "6.3.0-edge.7",
-    "@memberjunction/record-graph": "6.3.0-edge.7",
-    "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
-    "@memberjunction/actions": "6.3.0-edge.7"
+    "@memberjunction/actions-base": "6.3.0-edge.8",
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8",
+    "@memberjunction/record-digests-base": "6.3.0-edge.8",
+    "@memberjunction/record-graph": "6.3.0-edge.8",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.8",
+    "@memberjunction/actions": "6.3.0-edge.8"
   },
   "devDependencies": {
     "rimraf": "^5.0.10",

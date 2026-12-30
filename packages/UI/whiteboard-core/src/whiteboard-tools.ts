@@ -1,7 +1,8 @@
 import {
-  IsWhiteboardHexColor, WHITEBOARD_FONT_SIZES, WhiteboardBounds, WhiteboardFontFamily, WhiteboardItem,
+  IsWhiteboardHexColor, WHITEBOARD_FONT_SIZES, WhiteboardBounds, WhiteboardConnectorRouting, WhiteboardFontFamily, WhiteboardItem,
   WhiteboardItemPatch, WhiteboardPoint, WhiteboardShapeKind, WhiteboardState
 } from './whiteboard-state.js';
+import { ShouldDefaultConnectorToOrthogonal } from './whiteboard-card-routing.js';
 import {
   IsWhiteboardWidgetErrorCode, WHITEBOARD_WIDGET_ACTION_NAME_PATTERN, WHITEBOARD_WIDGET_MAX_ACTIONS,
   WHITEBOARD_WIDGET_MAX_STEPS, WHITEBOARD_WIDGET_OUTLINE_MAX_CHARS, WHITEBOARD_WIDGET_REPLY_MAX_CHARS,
@@ -886,10 +887,12 @@ function drawConnector(state: WhiteboardState, args: Record<string, unknown>): s
   const toX = asNumber(args['toX']);
   const toY = asNumber(args['toY']);
 
-  if (fromId && !state.GetItem(fromId)) {
+  const fromItem = fromId ? state.GetItem(fromId) : undefined;
+  const toItem = toId ? state.GetItem(toId) : undefined;
+  if (fromId && !fromItem) {
     return fail(`DrawConnector: no item with id "${fromId}".`);
   }
-  if (toId && !state.GetItem(toId)) {
+  if (toId && !toItem) {
     return fail(`DrawConnector: no item with id "${toId}".`);
   }
   const hasFrom = !!fromId || (fromX !== undefined && fromY !== undefined);
@@ -897,13 +900,30 @@ function drawConnector(state: WhiteboardState, args: Record<string, unknown>): s
   if (!hasFrom || !hasTo) {
     return fail('DrawConnector requires both endpoints: fromId or fromX/fromY, and toId or toX/toY.');
   }
+  const routingArg = asString(args['routing']);
+  let routing: WhiteboardConnectorRouting | undefined;
+  if (routingArg === 'orthogonal' || routingArg === 'curved') {
+    routing = routingArg;
+  }
+  else if (ShouldDefaultConnectorToOrthogonal(fromItem, toItem)) {
+    routing = 'orthogonal';
+  }
+  const rawWaypoints = args['waypoints'];
+  const waypoints: WhiteboardPoint[] | undefined = Array.isArray(rawWaypoints)
+    ? rawWaypoints
+      .filter((pt): pt is Record<string, unknown> => pt !== null && typeof pt === 'object' && !Array.isArray(pt))
+      .map((pt) => ({ X: asNumber(pt['x'] ?? pt['X']), Y: asNumber(pt['y'] ?? pt['Y']) }))
+      .filter((pt): pt is WhiteboardPoint => pt.X !== undefined && pt.Y !== undefined)
+    : undefined;
   const item = state.RunBatch(() =>
     state.AddItem({
       Kind: 'connector',
       FromItemID: fromId ?? null,
       ToItemID: toId ?? null,
       FromPoint: fromId ? null : { X: fromX as number, Y: fromY as number },
-      ToPoint: toId ? null : { X: toX as number, Y: toY as number }
+      ToPoint: toId ? null : { X: toX as number, Y: toY as number },
+      ...(routing ? { Routing: routing } : {}),
+      ...(waypoints && waypoints.length > 0 ? { Waypoints: waypoints } : {})
     }, 'agent'));
   if (!item) {
     return fail('The host application canceled this operation.');

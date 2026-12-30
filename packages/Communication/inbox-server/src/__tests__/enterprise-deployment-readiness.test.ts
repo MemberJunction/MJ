@@ -566,18 +566,40 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         Status: 'Active',
         IsActive: true,
       };
+      const cachedChannelRows = [
+        {
+          ID: CH_OUTLOOK_ID,
+          Name: 'OutlookGraph',
+          DriverClass: 'OutlookGraph',
+          CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
+          IsActive: true,
+        },
+      ];
+      const cachedAccountRows = [
+        {
+          ID: ACCOUNT_OUTLOOK_ID,
+          ChannelTypeID: CH_OUTLOOK_ID,
+          OwnerUserID: USER_AMITH_ID,
+          AccountScope: 'Personal',
+          IsActive: true,
+        },
+      ];
       const hostA = makeMockProvider(
         {
           'MJ: Vector Databases': [
             { ID: VDB_COLOCATED_ID, Name: 'Colocated DB', ClassKey: 'EnterpriseTestColocatedVDB' },
           ],
           'MJ: Redaction Modes': [activeRedactRow],
+          'MJ: Inbox Channel Types': cachedChannelRows,
+          'MJ: Inbox Accounts': cachedAccountRows,
         },
         { ColocatedHost: true },
       );
       const hostB = makeMockProvider(
         {
           'MJ: Redaction Modes': [activeRedactRow],
+          'MJ: Inbox Channel Types': cachedChannelRows,
+          'MJ: Inbox Accounts': cachedAccountRows,
         },
         { ColocatedHost: true },
       );
@@ -594,22 +616,32 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         VectorDatabaseClassKey: 'EnterpriseTestColocatedVDB',
       });
 
-      const resA = await sem.IndexMessage(hostA, userA, {
-        ID: MSG_ID,
-        ThreadID: THREAD_ID,
-        AccountID: ACCOUNT_OUTLOOK_ID,
-        OwnerUserID: USER_AMITH_ID,
-        Subject: 'Host A test',
-        BodyPlainText: 'Body A',
-      });
-      const resB = await sem.IndexMessage(hostB, userB, {
-        ID: MSG_ID,
-        ThreadID: THREAD_ID,
-        AccountID: ACCOUNT_OUTLOOK_ID,
-        OwnerUserID: USER_AMITH_ID,
-        Subject: 'Host B test',
-        BodyPlainText: 'Body B',
-      });
+      const resA = await sem.IndexMessage(
+        hostA,
+        userA,
+        {
+          ID: MSG_ID,
+          ThreadID: THREAD_ID,
+          AccountID: ACCOUNT_OUTLOOK_ID,
+          OwnerUserID: USER_AMITH_ID,
+          Subject: 'Host A test',
+          BodyPlainText: 'Body A',
+        },
+        { CachePolicy: 'EncryptedBodyCache' },
+      );
+      const resB = await sem.IndexMessage(
+        hostB,
+        userB,
+        {
+          ID: MSG_ID,
+          ThreadID: THREAD_ID,
+          AccountID: ACCOUNT_OUTLOOK_ID,
+          OwnerUserID: USER_AMITH_ID,
+          Subject: 'Host B test',
+          BodyPlainText: 'Body B',
+        },
+        { CachePolicy: 'EncryptedBodyCache' },
+      );
 
       expect(resA.Indexed).toBe(true);
       expect(resB.Indexed).toBe(true);
@@ -799,7 +831,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           },
         ],
         'MJ: Inbox Channel Types': [
-          { ID: CH_OUTLOOK_ID, Name: 'Microsoft 365 Outlook', DriverClass: 'OutlookGraph', IsActive: true },
+          { ID: CH_OUTLOOK_ID, Name: 'Microsoft 365 Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Threads': threadsTable,
         'MJ: Inbox Messages': messagesTable,
@@ -882,7 +914,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           },
         ],
         'MJ: Inbox Channel Types': [
-          { ID: CH_TEAMS_ID, Name: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+          { ID: CH_TEAMS_ID, Name: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
       });
       const user = makeUser(provider);
@@ -927,7 +959,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       const teamsCtx: InboxChannelProviderContext = {
         Provider: provider,
         Principal: { UserID: user.ID, ContextUser: user, RoleIDs: [ROLE_UI_ID] },
-        ChannelType: { ID: CH_TEAMS_ID, Name: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+        ChannelType: { ID: CH_TEAMS_ID, Name: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_TEAMS_ID,
           OwnerUserID: USER_AMITH_ID,
@@ -993,7 +1025,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       const outlookCtx: InboxChannelProviderContext = {
         Provider: provider,
         Principal: { UserID: user.ID, ContextUser: user, RoleIDs: [ROLE_UI_ID] },
-        ChannelType: { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+        ChannelType: { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_OUTLOOK_ID,
           OwnerUserID: USER_AMITH_ID,
@@ -1101,7 +1133,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       const outlookCtx: InboxChannelProviderContext = {
         Provider: provider,
         Principal: { UserID: user.ID, ContextUser: user, RoleIDs: [ROLE_UI_ID] },
-        ChannelType: { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+        ChannelType: { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_OUTLOOK_ID,
           OwnerUserID: USER_AMITH_ID,
@@ -1156,8 +1188,8 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           },
         ],
         'MJ: Inbox Channel Types': [
-          { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true },
-          { ID: 'ch-local', Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+          { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
+          { ID: 'ch-local', Name: 'Local', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Governance Policies': [makePolicy({ ConfigJSON: JSON.stringify({ InternalDomains: [] }) })],
         'MJ: Vector Databases': [

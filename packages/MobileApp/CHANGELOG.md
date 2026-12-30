@@ -1,5 +1,139 @@
 # @memberjunction/mobile-app
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- e114147: Declare `rxjs` in the mobile app, whose Metro configuration resolves it for the bundle. The required check "Detect missing and unused dependencies" now runs to its end: Knip may use 12 GB of memory, the check fails when Knip does not finish, and it also runs when a pull request changes only JavaScript files, `knip.json` or the workflow.
+- 3e3aceb: Smoke-test UX polish across Inbox and MobileApp: elevate Teams/Slack multi-party group-chat titles as primary in thread list rows with vendor channel icon badge, unread count pill, and speaker-prefixed snippets; allow Teams re-sync to upgrade legacy `"Teams: ..."` / generic thread subjects to clean chat topics or non-self participant titles; add a 250ms hover-close grace timer and popover hover bridge to slim-rail flyouts (`Accounts`, `Views`, `Channels & Folders`); and register native `InboxResource`, `ChatConversationsResource`, and `ChatCollectionsResource` drivers in MobileApp so **Apps → Inbox** and **Apps → Chat** open natively instead of falling back to "opens on desktop".
+- 092e1f1: Add production store PNG assets (`icon.png`, `adaptive-icon.png`, `splash-icon.png`, `notification-icon.png`, `favicon.png`) generated deterministically via `scripts/generate-assets.mjs`, remove hardcoded `app.memberjunction.example` Universal/App Link placeholders in favor of sanitized `EXPO_PUBLIC_UNIVERSAL_LINK_HOST` / brand configuration, add the `android-ci-validation` job to `.github/workflows/mobile-ci.yml`, and ship the `scripts/preflight-store-check.mjs` store-readiness verifier with unit tests.
+- afe32ab: Refactor Metro bundle-diet stubs into a declarative, self-documented manifest (`STUB_MANIFEST`) with rationale and owning package metadata, add bundle-diet guards verifying all stub targets exist and no server-only packages enter the mobile dependency graph, add `scripts/check-bundle-budget.mjs` (`check:bundle-budget`) with delta and top-module attribution diagnostics, harden the live integration test harness with fail-fast `globalSetup` preflight checks and an opt-in nightly non-blocking CI job, and refresh `PLAN_CHECKLIST.md` and `docs/SCREENS.md` to match current state on `next`.
+- c693312: Port and harden LiveKit-only realtime voice and MJ Meet room support (`cpv1-2A`) onto `origin/next`, backed by `@livekit/react-native`, `@memberjunction/livekit-room-core`, and `@memberjunction/mj-livekit-core`. Pin `@livekit/react-native-expo-plugin` to `1.1.0` so peer ranges and native WebRTC imports match `@livekit/react-native@2.12.0` and `@livekit/react-native-webrtc@144.2.0`. Add canonical `mj.callControl` L0 call-control messaging (`EndVoiceCall`, `StopScreenShare`, `StopCamera`) with server-side bridge host tools, server-originated/agent-only client authorization, and composed local tool handlers. Forward optional `ConversationID` through `StartLiveKitAgentRoomSession`, `MJLiveKitSessionBinding`, `MobileVoiceSession`, and `app/voice-mode.tsx` with server-side ownership validation and `CreateBridgeSessionTranscriptSink` transcript persistence. Expand Metro bundle-diet rules and polyfill deduplication (`web-streams-polyfill`, `buffer`, `expo/virtual/streams`, ES built-in shims, unused `@livekit/react-native` and server-only transitive modules) so exported iOS and Android Hermes `.hbc` bundles remain below the 12.0 MB target.
+- b4b514f: Add the extensible `BaseMobileModulePlugin` & `MobileModulePluginRegistry` framework SDK with built-in `MJInbox`, `MJApprovals`, and reference `BizAppsEvents` OpenApp plugins; upgrade Mobile Home (KPI pulse strip, 1-tap pending approvals, Continue on Desktop handoff) and Unified Inbox triage (filter chips, 10s Undo, 0px AI chrome); harden App Store / Google Play compliance (`PrivacyInfo.xcprivacy` verification, remove `READ_MEDIA_IMAGES`, eliminate hardcoded `id0` store URL); enforce zero-leak white-label branding across Face ID lock, version footer, and profile; and upgrade Login for Decision D2 dual-tier auth (`GET /auth/providers` discovery, Tier 1 server switcher, clickable https Terms/Privacy links, `__DEV__` dev-options gate, and Apple Sign In capability hook).
+- d95005e: Add accessible React Native UI components, lifecycle presenter, runtime factory, route (`/notetaker`), and Home/Voice/Chat entry points wired to `MobileNotetakerController` for typed note-taking with explicit disclosure, leave/swipe-back/overwrite confirmation guards, non-unmounting biometric `AppLockGate` overlay preservation, duplicate-free conversation save retries, and persist-only conversation note saves (no agent invocation). `MobileNotetakerController` now supports typed-notes-only mode without requiring fake/throwing shard stubs or unreachable queue UI; native microphone audio capture, hardware-backed AES-GCM shard storage, and live transcription are tracked for a dedicated follow-up native dev-client + server slice, and the shipped screen states that audio is not recorded or transcribed. Replace desktop-only placeholders in mobile dashboards for supported `View`, `Query`, `Artifact`, and spec-backed `Component` parts using `@memberjunction/viewing-core` (preserving saved view sort order and `GridState` columns), `@memberjunction/dashboards-core`, and `ComponentRenderer` (`DomComponentHost`) with memoized embedded specs, preserving graceful fallback only for desktop-only compiled Angular widgets, WebURL embeds, and unknown custom panels.
+- c494c62: Salvage Android OAuth redirect handling, Auth0 sign-out SSO handover, and deep-link chat handoff hardening from PR #6179:
+  - Intercept Android OAuth callback Intents (`<scheme>://auth?...` / `/auth?...`) in `app/+native-intent.tsx` and call `WebBrowser.maybeCompleteAuthSession()` in `useAuth0Auth` / `useMsalAuth` so Chrome Custom Tabs callbacks never hit `+not-found`.
+  - Add one-shot `fresh-login` (`prompt=login`) flag and optional `/v2/logout` (`auth0-session`) teardown so shared-device Auth0 sign-out hands over to the next user.
+  - Replace URL-query `autosendAttachment` with an in-memory one-time `pending-chat-handoff` store and gate URL `?autosend` and `/devchat` strictly behind `__DEV__`.
+  - Bound `UnregisterDeviceToken()` with a 3s timeout and wipe `MMKVStorageProvider` directly on sign-out, plus clean up stale `:4001` port references in docs.
+- 9d27548: Add concrete, PII-redacting crash telemetry sinks (`HttpTelemetrySink` and `MjApiTelemetrySink` with bounded retry ring-buffers) wired at app boot and auth lifecycle, add `AttachmentUploadResolver` on MJServer providing a narrowly scoped server-side upload path for `UI`-role users, wire `AttachmentUploadService` with progress and cancel UI into the mobile chat send path, and harden `native-brand-release.yml` preflight checks while preserving `dry_run: true` by default.
+- ae9b2c2: Upgrade Mobile Inbox to automatically load real Unified Inbox threads (`MJ: Inbox Threads`, `Status = 'Open' AND DeletionState = 'Active'`, ordered by `LastMessageAt DESC`) when installed on the connected tenant, add a mobile Thread Detail view reading `MJ: Inbox Messages` with quick Reply (`Inbox.QueueReply` / `Inbox.ReplyToThread` / `Inbox.SendMessage`), Mark Read, and Archive actions, and provide an `Inbox | Notifications` segmented toggle with graceful fallback to `MJ: User Notifications` on tenants without Unified Inbox.
+- 7b26f94: After sign-out, the mobile app no longer writes the signed-out session's metadata back to local storage. Before, a save that was waiting or running, or a sign-in cancelled by the sign-out, could store it again after sign-out cleared it. The next sign-in, to any workspace, now saves metadata only once it has loaded its own. The workspace-switch tests also no longer hang now and then on a save left over from an earlier test.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [3360bec]
+- Updated dependencies [c4d326f]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [40bc8ae]
+- Updated dependencies [e1a17be]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [66dc9a0]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [2d92085]
+- Updated dependencies [0e8dbd5]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [06ac398]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [b3db50e]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+- Updated dependencies [52f4165]
+- Updated dependencies [be9072d]
+- Updated dependencies [41dd067]
+- Updated dependencies [907d321]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [7d98275]
+- Updated dependencies [617a495]
+- Updated dependencies [e041051]
+- Updated dependencies [311ef47]
+- Updated dependencies [22a2db3]
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+  - @memberjunction/viewing-core@6.3.0-edge.8
+  - @memberjunction/conversations-runtime@6.3.0-edge.8
+  - @memberjunction/livekit-room-core@6.3.0-edge.8
+  - @memberjunction/dashboards-core@6.3.0-edge.8
+  - @memberjunction/react-runtime@6.3.0-edge.8
+  - @memberjunction/ui-primitives-core@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/markdown-core@6.3.0-edge.8
+  - @memberjunction/mj-livekit-core@6.3.0-edge.8
+  - @memberjunction/interactive-component-types@6.3.0-edge.8
+  - @memberjunction/theme-engine@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

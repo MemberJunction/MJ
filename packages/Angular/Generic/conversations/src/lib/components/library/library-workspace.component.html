@@ -607,60 +607,15 @@
                     <button
                       type="button"
                       class="starter-card"
-                      (click)="OpenCreateBlankDialog('query')"
-                      data-testid="hub-starter-query"
-                    >
-                      <div class="starter-glyph tone-query">
-                        <i class="fa-solid fa-database"></i>
-                      </div>
-                      <div class="starter-meta">
-                        <div class="starter-name">Data Query</div>
-                        <div class="starter-desc">Versioned SQL with visual Git diff</div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      class="starter-card"
-                      (click)="OpenCreateBlankDialog('image_production')"
-                      data-testid="hub-starter-image-production"
+                      (click)="OpenCreateMediaDialog()"
+                      data-testid="hub-starter-media-production"
                     >
                       <div class="starter-glyph tone-media">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <i class="fa-solid fa-photo-film"></i>
                       </div>
                       <div class="starter-meta">
-                        <div class="starter-name">Image Production</div>
-                        <div class="starter-desc">Variants, brand kits &amp; region reviews</div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      class="starter-card"
-                      (click)="OpenCreateBlankDialog('video_production')"
-                      data-testid="hub-starter-video-production"
-                    >
-                      <div class="starter-glyph tone-media">
-                        <i class="fa-solid fa-clapperboard"></i>
-                      </div>
-                      <div class="starter-meta">
-                        <div class="starter-name">Video Production</div>
-                        <div class="starter-desc">Beats, zero-LLM slots &amp; governed cuts</div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      class="starter-card"
-                      (click)="OpenCreateBlankDialog('audio_production')"
-                      data-testid="hub-starter-audio-production"
-                    >
-                      <div class="starter-glyph tone-media">
-                        <i class="fa-solid fa-microphone-lines"></i>
-                      </div>
-                      <div class="starter-meta">
-                        <div class="starter-name">Audio Production</div>
-                        <div class="starter-desc">Briefings, waveform &amp; WebVTT transcript</div>
+                        <div class="starter-name">Media Production</div>
+                        <div class="starter-desc">Video, audio &amp; image productions with Brand Kits</div>
                       </div>
                     </button>
 
@@ -1130,8 +1085,10 @@
   <div class="library-cards-grid">
     @for (item of items; track item.Id) {
       <article
+        #libraryItemCard
         class="library-item-card"
-        [class.selected]="ActiveItem?.Id === item.Id"
+        [class.selected]="IsItemSelected(item.Id)"
+        [attr.data-artifact-id]="item.Id"
         draggable="true"
         (dragstart)="OnItemDragStart(item, $event)"
         (dragend)="OnItemDragEnd()"
@@ -1343,7 +1300,7 @@
         @for (item of items; track item.Id) {
           <tr
             class="library-table-row"
-            [class.selected]="ActiveItem?.Id === item.Id"
+            [class.selected]="IsItemSelected(item.Id)"
             draggable="true"
             (dragstart)="OnItemDragStart(item, $event)"
             (dragend)="OnItemDragEnd()"
@@ -1506,9 +1463,9 @@
 <!-- ========================================================================= -->
 <mj-library-create-dialog
   [Provider]="Provider"
-  [IsOpen]="IsCreateDialogOpen"
   [InitialTab]="CreateDialogTab"
   [InitialStarterKind]="CreateDialogStarter"
+  [IsOpen]="IsCreateDialogOpen"
   [DefaultCollectionId]="SelectedCollectionId"
   [Collections]="CollectionTree"
   [AvailableItems]="AllItems"

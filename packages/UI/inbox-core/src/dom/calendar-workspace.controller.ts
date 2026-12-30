@@ -54,6 +54,8 @@ export interface InboxCalendarWorkspaceOptions {
   Sources: CalendarSourceSummary[];
   Events: CalendarEventModel[];
   IncompleteSources?: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+  /** True while calendar sources/events for the active window are being fetched. */
+  IsLoading?: boolean;
   ViewMode?: CalendarViewMode;
   AnchorDateKey?: string;
   Now?: Date;
@@ -73,6 +75,7 @@ export class MJInboxCalendarWorkspaceController {
   private sources: CalendarSourceSummary[];
   private events: CalendarEventModel[];
   private incompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+  private isLoading: boolean;
   private viewMode: CalendarViewMode;
   private anchorDateKey: string;
   private now: Date;
@@ -94,6 +97,7 @@ export class MJInboxCalendarWorkspaceController {
     this.sources = options.Sources.map((s) => ({ ...s }));
     this.events = [...options.Events];
     this.incompleteSources = [...(options.IncompleteSources ?? [])];
+    this.isLoading = Boolean(options.IsLoading);
     this.viewMode = options.ViewMode ?? 'week';
     this.hasFixedNow = Boolean(options.Now);
     this.now = options.Now ?? new Date();
@@ -170,6 +174,7 @@ export class MJInboxCalendarWorkspaceController {
     }
     if (options.Events) this.events = [...options.Events];
     if (options.IncompleteSources) this.incompleteSources = [...options.IncompleteSources];
+    if (options.IsLoading !== undefined) this.isLoading = Boolean(options.IsLoading);
     if (options.ViewMode) this.viewMode = options.ViewMode;
     if (options.AnchorDateKey) this.anchorDateKey = options.AnchorDateKey;
     if (options.Now) this.now = options.Now;
@@ -368,6 +373,17 @@ export class MJInboxCalendarWorkspaceController {
     const srcWrap = CreateEl(doc, 'div');
     srcWrap.appendChild(CreateEl(doc, 'div', 'mj-cal-section-label', 'My Calendars'));
     const srcList = CreateEl(doc, 'div', 'mj-cal-sources');
+    if (this.isLoading && this.sources.length === 0) {
+      for (let i = 0; i < 2; i++) {
+        const skelRow = CreateEl(doc, 'div', 'mj-cal-source-skeleton');
+        skelRow.setAttribute('aria-hidden', 'true');
+        skelRow.append(
+          CreateEl(doc, 'span', 'mj-cal-skeleton-dot'),
+          CreateEl(doc, 'span', 'mj-cal-skeleton-line'),
+        );
+        srcList.appendChild(skelRow);
+      }
+    }
     for (const src of this.sources) {
       const row = CreateEl(doc, 'label', 'mj-cal-source-row');
       row.dataset['testid'] = `cal-source-${src.SourceID}`;
@@ -484,15 +500,98 @@ export class MJInboxCalendarWorkspaceController {
       main.appendChild(banner);
     }
 
-    if (this.viewMode === 'agenda') {
-      main.appendChild(this.buildAgendaView(doc, todayKey, visibleEvents, selectedEvent));
-    } else {
-      const dateKeys =
-        this.viewMode === 'day' ? [this.anchorDateKey] : ComputeWorkweekDateKeys(this.anchorDateKey);
-      main.appendChild(this.buildTimeGridView(doc, dateKeys, todayKey, visibleEvents, selectedEvent));
+    const stageWrap = CreateEl(doc, 'div', 'mj-cal-stage-wrap');
+    if (this.isLoading) {
+      stageWrap.dataset['loading'] = 'true';
+      stageWrap.setAttribute('aria-busy', 'true');
     }
+    const contentEl =
+      this.viewMode === 'agenda'
+        ? this.buildAgendaView(doc, todayKey, visibleEvents, selectedEvent)
+        : this.buildTimeGridView(
+            doc,
+            this.viewMode === 'day' ? [this.anchorDateKey] : ComputeWorkweekDateKeys(this.anchorDateKey),
+            todayKey,
+            visibleEvents,
+            selectedEvent,
+          );
+    if (this.isLoading) {
+      // Prevent keyboard focus & Enter activation on covered stale event controls while loading (M8).
+      contentEl.setAttribute('inert', '');
+      (contentEl as HTMLElement & { inert?: boolean }).inert = true;
+    }
+    stageWrap.appendChild(contentEl);
+    if (this.isLoading) {
+      stageWrap.appendChild(this.buildLoadingOverlay(doc));
+    }
+    main.appendChild(stageWrap);
 
     return main;
+  }
+
+  private buildLoadingOverlay(doc: Document): HTMLElement {
+    const overlay = CreateEl(doc, 'div', 'mj-cal-loading-overlay');
+    overlay.dataset['testid'] = 'cal-loading-overlay';
+    overlay.setAttribute('role', 'status');
+    overlay.setAttribute('aria-live', 'polite');
+    overlay.setAttribute('aria-label', 'Loading calendar...');
+
+    const skeletonWrap = CreateEl(doc, 'div', 'mj-cal-skeleton-layer');
+    skeletonWrap.setAttribute('aria-hidden', 'true');
+    if (this.viewMode === 'agenda') {
+      const agendaSkel = CreateEl(doc, 'div', 'mj-cal-skeleton-agenda');
+      for (let i = 0; i < 4; i++) {
+        agendaSkel.appendChild(CreateEl(doc, 'div', 'mj-cal-skeleton-agenda-card'));
+      }
+      skeletonWrap.appendChild(agendaSkel);
+    } else {
+      const colCount = this.viewMode === 'day' ? 1 : 5;
+      const gridSkel = CreateEl(doc, 'div', 'mj-cal-skeleton-grid');
+      gridSkel.style.setProperty('--mj-cal-col-count', String(colCount));
+      const blockSpecs: ReadonlyArray<ReadonlyArray<{ TopPct: number; HeightPct: number }>> = [
+        [
+          { TopPct: 12, HeightPct: 14 },
+          { TopPct: 44, HeightPct: 18 },
+        ],
+        [
+          { TopPct: 24, HeightPct: 16 },
+          { TopPct: 62, HeightPct: 13 },
+        ],
+        [
+          { TopPct: 16, HeightPct: 20 },
+          { TopPct: 52, HeightPct: 14 },
+        ],
+        [
+          { TopPct: 30, HeightPct: 15 },
+          { TopPct: 66, HeightPct: 16 },
+        ],
+        [
+          { TopPct: 18, HeightPct: 14 },
+          { TopPct: 48, HeightPct: 17 },
+        ],
+      ];
+      for (let c = 0; c < colCount; c++) {
+        const col = CreateEl(doc, 'div', 'mj-cal-skeleton-col');
+        const specs = blockSpecs[c % blockSpecs.length] ?? [];
+        for (const spec of specs) {
+          const blk = CreateEl(doc, 'div', 'mj-cal-skeleton-block');
+          blk.style.top = `${spec.TopPct}%`;
+          blk.style.height = `${spec.HeightPct}%`;
+          col.appendChild(blk);
+        }
+        gridSkel.appendChild(col);
+      }
+      skeletonWrap.appendChild(gridSkel);
+    }
+
+    const pill = CreateEl(doc, 'div', 'mj-cal-loading-pill');
+    pill.dataset['testid'] = 'cal-loading-indicator';
+    const spinner = CreateEl(doc, 'span', 'mj-cal-spinner');
+    spinner.setAttribute('aria-hidden', 'true');
+    pill.append(spinner, CreateEl(doc, 'span', 'mj-cal-loading-text', 'Loading calendar...'));
+
+    overlay.append(skeletonWrap, pill);
+    return overlay;
   }
 
   private buildTimeGridView(

@@ -1,5 +1,19 @@
 # @memberjunction/predictive-studio-sidecar
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- fa1e499: Add pure-TypeScript `@memberjunction/financial-math` (exact `Decimal.js` money/amortization primitives, Excel-compatible TVM & statistical functions, DCF valuation, and deterministic Cholesky-correlated Monte Carlo + tornado sensitivity), wire all 36 financial & statistical functions (plus 12 legacy Excel aliases) into `SpreadsheetEngine`, and expose SciPy-backed `POST /quant/optimize` (LP/MILP via HiGHS) and `POST /quant/sobol` (Sobol QMC) endpoints and typed client methods in `@memberjunction/predictive-studio-sidecar` with zero added Python dependencies.
+- 06ac398: Predictive Studio adds `quantile_lgbm`, `quantile_linear`, `damped_holt_winters_ets`, and `fourier_ridge_ar1` as sidecar/core/engine-level drivers, matching the existing series drivers `ar1_const`, `trend_season_ols`, and `trend_season_ar1`. This patch leaves the database catalog rows in `MJ: ML Algorithms` unchanged.
+
+  Quantile regression supports conformal calibration, pinball loss, CRPS and a P10–P90 coverage check that accounts for holdout size. The dashboard shows quantile levels and preserves them when editing a unit. Seasonal forecasts support conformal intervals by horizon. The sidecar can also find the smallest joint driver shock that breaches a weekly cash floor.
+
+  `ArtifactEmbedFrameComponent` now forwards `QueryParameters` as `ComponentProps` (`{ Parameters, Input }`) when mounting `<mj-react-component>` for `InteractiveComponent` live blocks in MJ Docs and MJ Slides, and `utilities.ops.Execute` routes server-registered remote operations via `IRemoteOperationProvider.RouteOperation` when no local `BaseRemotableOperation` is registered in the browser bundle.
+
+- Updated dependencies [06ac398]
+  - @memberjunction/predictive-studio-core@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

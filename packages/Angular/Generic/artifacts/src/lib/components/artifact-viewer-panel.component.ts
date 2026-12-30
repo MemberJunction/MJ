@@ -1,4 +1,5 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ViewChild, ChangeDetectorRef, HostListener, inject, Type } from '@angular/core';
+import { ComputeDiagramRevision, ImportDiagramFromJson } from '@memberjunction/diagram-core';
 import type { ArtifactPageSource } from './publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
@@ -1082,6 +1083,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     allVersions: MJArtifactVersionEntity[];
     visibleVersions: MJArtifactVersionEntity[];
     extraResults: RunViewResult<MJArtifactVersionEntity>[];
+    discoveryFailed?: boolean;
+    discoveryError?: string;
   }> {
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
     const batch: RunViewParams[] = [this.buildVersionListQuery(artifactId)];
@@ -1098,26 +1101,47 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     const versionsRes = batchRes?.[0];
     const scopedDetailsRes = scope ? batchRes?.[1] : undefined;
     const extraResults = (batchRes?.slice(extraStartIdx) ?? []) as RunViewResult<MJArtifactVersionEntity>[];
-    const allVersions = (versionsRes?.Success && versionsRes.Results ? versionsRes.Results : []) as MJArtifactVersionEntity[];
+    if (!versionsRes?.Success) {
+      return {
+        allVersions: [],
+        visibleVersions: [],
+        extraResults,
+        discoveryFailed: true,
+        discoveryError: versionsRes?.ErrorMessage || 'Failed to query existing artifact versions.',
+      };
+    }
+    const allVersions = (versionsRes.Results ?? []) as MJArtifactVersionEntity[];
     if (!scope || allVersions.length === 0) {
-      return { allVersions, visibleVersions: allVersions, extraResults };
+      return { allVersions, visibleVersions: allVersions, extraResults, discoveryFailed: false };
     }
     if (!scopedDetailsRes?.Success) {
-      return { allVersions, visibleVersions: [], extraResults };
+      return {
+        allVersions,
+        visibleVersions: [],
+        extraResults,
+        discoveryFailed: true,
+        discoveryError: scopedDetailsRes?.ErrorMessage || 'Failed to query scoped conversation details.',
+      };
     }
     const linkQuery = this.buildConversationLinkQuery(versionIdsOf(allVersions));
     const linkRes = linkQuery
       ? await rv.RunView<ConversationLinkRow>(linkQuery, this.CurrentUser)
       : undefined;
     if (linkQuery && !linkRes?.Success) {
-      return { allVersions, visibleVersions: [], extraResults };
+      return {
+        allVersions,
+        visibleVersions: [],
+        extraResults,
+        discoveryFailed: true,
+        discoveryError: linkRes?.ErrorMessage || 'Failed to query conversation artifact links.',
+      };
     }
     const visibleVersions = ConversationEngine.FilterArtifactVersionsByScope(
       allVersions,
       linkRes?.Results ?? [],
       toLowerIdSet(scopedDetailsRes.Results ?? []),
     );
-    return { allVersions, visibleVersions, extraResults };
+    return { allVersions, visibleVersions, extraResults, discoveryFailed: false };
   }
 
   /** The collection rows of the given versions, or null when there are no versions to ask about. */
@@ -1800,6 +1824,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     VersionName: string;
     Configuration: string | null;
     SerializedContent: string;
+    IsServerSavedVersionSync: boolean;
   }> = [];
   private pluginContentSavePromise: Promise<void> | null = null;
 
@@ -1808,12 +1833,23 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    * inline-editable viewer plugin emits `ContentCommitted`. Captures the outgoing artifact
    * context synchronously so rapid switches/unmounts commit against the outgoing artifact,
    * serializes overlapping commits with per-artifact latest-wins semantics, preserves
-   * `Configuration` across versions, and detects Media version conflicts cleanly.
+   * `Configuration` across versions, and detects Media/Diagram version conflicts cleanly.
    */
-  public async OnPluginContentCommitted(serializedContent: string): Promise<void> {
+  public async OnPluginContentCommitted(
+    serializedContent: string,
+    options?: { IsServerSavedVersionSync?: boolean },
+  ): Promise<void> {
     if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
       return;
     }
+
+    const pluginInstance = this.PluginViewer?.pluginInstance as
+      | { IsServerSavedVersionSyncActive?: boolean }
+      | null
+      | undefined;
+    const isServerSavedVersionSync = Boolean(
+      options?.IsServerSavedVersionSync || pluginInstance?.IsServerSavedVersionSyncActive,
+    );
 
     const commitItem = {
       ArtifactID: this.Artifact.ID,
@@ -1826,6 +1862,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       VersionName: this.artifactVersion?.Name || this.Artifact.Name,
       Configuration: this.artifactVersion?.Configuration ?? null,
       SerializedContent: serializedContent,
+      IsServerSavedVersionSync: isServerSavedVersionSync,
     };
 
     if (!this.pendingPluginContentSaves) {
@@ -1847,6 +1884,17 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     this.isSavingPluginContent = true;
     this.pluginContentSavePromise = this.drainPluginContentSaveQueue();
     return this.pluginContentSavePromise;
+  }
+
+  private areDiagramPayloadsEquivalent(persisted: string, incoming: string): boolean {
+    try {
+      return (
+        ComputeDiagramRevision(ImportDiagramFromJson(persisted)) ===
+        ComputeDiagramRevision(ImportDiagramFromJson(incoming))
+      );
+    } catch {
+      return false;
+    }
   }
 
   private async drainPluginContentSaveQueue(): Promise<void> {
@@ -1872,6 +1920,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     VersionName: string;
     Configuration: string | null;
     SerializedContent: string;
+    IsServerSavedVersionSync: boolean;
   }): Promise<void> {
     try {
       const rv = RunView.FromMetadataProvider(item.Provider);
@@ -1882,7 +1931,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
       // Check whether the plugin itself already saved the new version row in the database, plus
       // the unscoped MAX(VersionNumber) so nextVersionNum never collides with another branch's version.
-      const [{ allVersions, visibleVersions }, unscopedMaxCheck] = await Promise.all([
+      const [snapshot, unscopedMaxCheck] = await Promise.all([
         this.loadScopedVersionSnapshot(item.ArtifactID, item.Scope),
         rv.RunView<{ ID: string; VersionNumber: number }>(
           {
@@ -1896,6 +1945,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
           item.CurrentUser,
         ),
       ]);
+      const { allVersions, visibleVersions } = snapshot;
 
       if (!unscopedMaxCheck.Success) {
         const errMsg =
@@ -1910,6 +1960,17 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         unscopedMaxCheck.Results?.[0]?.VersionNumber ?? 0,
       );
 
+      // Abort save if version discovery failed and could not establish the baseline (Astra H3),
+      // while preserving legitimate conversation-scope exclusions (where allVersions.length > 0).
+      if (snapshot.discoveryFailed || (dbMaxVersion > currentMaxVersion && allVersions.length === 0)) {
+        const errMsg =
+          snapshot.discoveryError ||
+          'Unable to verify the latest artifact version before saving. Please reload and try again.';
+        LogError(errMsg);
+        this.notificationService.CreateSimpleNotification(errMsg, 'error', 5000);
+        return;
+      }
+
       if (visibleVersions.length > 0) {
         const newestInDb = visibleVersions[0];
         if ((newestInDb.VersionNumber || 0) > currentMaxVersion) {
@@ -1918,12 +1979,19 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
           const persistedContent =
             typeof activeVer.Content === 'string' ? activeVer.Content : null;
 
-          // Non-Media plugins (Docs, Sheets, Slides, Diagrams) persist their own version rows via Yjs /
-          // plugin save paths (often stamping updated metadata like UpdatedAt) and emit
-          // ContentCommitted as a post-save sync signal. Only Media plugins rely on the panel as
-          // their sole writer and therefore enforce strict content-equality conflict detection.
+          // Media plugins and local/solo Diagram saves rely on the panel as their writer and MUST
+          // enforce conflict detection so a newer concurrent version from another user/agent is
+          // never silently adopted in place of the local edit (H3). Diagrams compare via semantic
+          // revision hash so server-persisted Yjs compactions adopt cleanly, and live VersionSaved$
+          // announcements from the collab server adopt cleanly even if post-compaction live edits
+          // have already occurred in memory (Astra M2).
           const isMediaArtifact = IsMediaArtifactTypeName(item.Artifact.Type);
-          if (!isMediaArtifact || (persistedContent !== null && persistedContent === item.SerializedContent)) {
+          const isDiagramArtifact = (item.Artifact.Type ?? '').trim().toLowerCase() === 'diagram';
+          const matchesPersisted =
+            persistedContent !== null &&
+            (persistedContent === item.SerializedContent ||
+              (isDiagramArtifact && this.areDiagramPayloadsEquivalent(persistedContent, item.SerializedContent)));
+          if ((!isMediaArtifact && !isDiagramArtifact) || matchesPersisted || item.IsServerSavedVersionSync) {
             if (activeVer.ID) {
               this.fullVersionCache.set(String(activeVer.ID).toLowerCase(), activeVer);
             }

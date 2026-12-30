@@ -18,7 +18,7 @@
 import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject, ViewChild } from '@angular/core';
 import { Subject } from 'rxjs';
 import { CompositeKey, RunView } from '@memberjunction/core';
-import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
+import { MJEnvironmentEntityExtended, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { TagCloudScope } from '@memberjunction/tag-engine-base';
@@ -69,6 +69,25 @@ export class VisualizeResourceComponent extends BaseResourceComponent implements
     // ================================================================
     // Resource overrides
     // ================================================================
+
+    public get EnvironmentId(): string {
+        const cfgEnv = this.Data?.Configuration?.['environmentId'];
+        if (typeof cfgEnv === 'string' && cfgEnv.trim().length > 0) {
+            return cfgEnv.trim();
+        }
+        return MJEnvironmentEntityExtended.DefaultEnvironmentID;
+    }
+
+    public get CollectionId(): string | null {
+        const queryCollection = this.GetQueryParams()['collectionId'];
+        if (typeof queryCollection === 'string' && queryCollection.trim().length > 0) {
+            return queryCollection.trim();
+        }
+        const cfgCollection = this.Data?.Configuration?.['collectionId'];
+        return typeof cfgCollection === 'string' && cfgCollection.trim().length > 0
+            ? cfgCollection.trim()
+            : null;
+    }
 
     async GetResourceDisplayName(_data: ResourceData): Promise<string> {
         return 'Visualize';

@@ -90,5 +90,24 @@
       "lastModified": "2026-12-10T03:05:23.237Z",
       "checksum": "9166e2b2da86c58bcfd130c64908f0ae8262a9c8f807b8ba6497b4adfe150de5"
     }
+  },
+  {
+    "fields": {
+      "Name": "agent.wake.immediate-worker",
+      "Description": "Executes immediate AgentWake routines enqueued on agent.wake.immediate via UserRoutineDispatcherDriver.",
+      "TopicID": "@lookup:MJ: Work Queue Topics.Name=agent.wake.immediate",
+      "PartitionMode": "None",
+      "MaxAttempts": 3,
+      "BackoffBaseSeconds": 2,
+      "BackoffMaxSeconds": 30,
+      "LeaseSeconds": 120,
+      "HeartbeatMode": "Auto",
+      "HostType": "MJWorker",
+      "HandlerKey": "agent.wake.immediate",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "0A178E13-2148-49A4-9B69-1E3FF847A8B4"
+    }
   }
 ]

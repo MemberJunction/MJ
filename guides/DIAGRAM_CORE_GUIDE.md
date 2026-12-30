@@ -160,8 +160,15 @@ const controller = new MJDiagramCanvasController(hostElement, {
 
 ---
 
-## 8. Related Guides
+## 8. Whiteboard & Knowledge Graph Synergy
+
+For **MJ Whiteboard** native `Diagram` / `Workflow` embedded widgets (`WhiteboardArtifactItem`, `WhiteboardWidgetBroker` native factories, slot-bound signed frozen fallbacks, shared orthogonal obstacle-avoiding card connectors, and magnetic alignment snap guides) and **Knowledge Hub** 1-click **"Send Subgraph to MJ Diagram"** (accessible keyboard/pointer multiselect, scope preview, allowlisted DTO conversion, creation-time reauthorization, single-flight double-click guard, and Library deep-link retry), see the **[MJ Diagrams — Whiteboard & Knowledge Graph Synergy Guide](DIAGRAM_SYNERGY_GUIDE.md)**.
+
+---
+
+## 9. Related Guides
 
 - **[Docs, Sheets, Slides, Diagrams & Library Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md)** — Full 4-pillar (+ Media) collaborative office suite, Yjs collaboration rooms, `DiagramToolLibrary`, frozen FLS embeds, and Library transfer.
 - **[Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md)** — Unified Workflow Studio authoring, decorative annotation palette, and the permanent Shipped Workflow Visual Quality SOP.
 - **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md)** — Editable custom ERDs, live data-bound entity/org-chart diagrams, React parity, and ICF examples.
+- **[MJ Diagrams — Whiteboard & Knowledge Graph Synergy Guide](DIAGRAM_SYNERGY_GUIDE.md)** — Native Whiteboard Diagram/Workflow widgets, shared orthogonal connectors, snap guides, and 1-click Knowledge Hub "Send Subgraph to MJ Diagram".

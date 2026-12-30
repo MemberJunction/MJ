@@ -151,6 +151,7 @@ function createInMemoryInboxProvider(tables: Record<string, Array<Record<string,
   for (const name of Object.keys(tables)) {
     entitiesByName.set(name.toLowerCase(), {
       Name: name,
+      FieldLevelSecurityApplies: false,
       Fields: [],
       CheckPermissions: () => true,
     });
@@ -317,7 +318,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
     it('fails closed on Outlook Email AddMessageReaction and RemoveMessageReaction with zero Microsoft Graph HTTP requests', async () => {
       const outlook = new OutlookGraphInboxProvider();
       const shared = new SharedMailboxInboxProvider();
-      const ctx = makeChannelContext({ DriverClass: 'OutlookGraph', AccountID: ACCT_OUTLOOK_ID });
+      const ctx = makeChannelContext({ DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
       const calls: Array<{ url: string }> = [];
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -406,7 +407,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
   describe('Microsoft Teams & Slack provider reactions', () => {
     it('TeamsDelegatedChatInboxProvider supports both chat and team channel reaction endpoints and rejects disallowed emojis', async () => {
       const teams = new TeamsDelegatedChatInboxProvider();
-      const ctx = makeChannelContext({ DriverClass: 'TeamsDelegatedChat', AccountID: ACCT_OUTLOOK_ID });
+      const ctx = makeChannelContext({ DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
       const calls: Array<{ url: string; body?: string }> = [];
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -454,7 +455,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
 
     it('SlackInboxProvider calls reactions.add / reactions.remove with shortcode mapping and parses Slack reactions', async () => {
       const slack = new SlackInboxProvider();
-      const ctx = makeChannelContext({ DriverClass: 'Slack', AccountID: ACCT_OUTLOOK_ID });
+      const ctx = makeChannelContext({ DriverClass: 'Slack', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
       const calls: Array<{ url: string; body?: string }> = [];
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -536,10 +537,10 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
     function buildServiceAndTables() {
       const tables: Record<string, Array<Record<string, unknown>>> = {
         'MJ: Inbox Channel Types': [
-          { ID: CT_OUTLOOK_ID, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{}' },
-          { ID: CT_GMAIL_ID, Name: 'GmailOAuth', DisplayName: 'Gmail', DriverClass: 'GmailOAuth', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{}' },
-          { ID: CT_TEAMS_ID, Name: 'TeamsDelegatedChat', DisplayName: 'Teams', DriverClass: 'TeamsDelegatedChat', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{}' },
-          { ID: CT_SLACK_ID, Name: 'Slack', DisplayName: 'Slack', DriverClass: 'Slack', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{}' },
+          { ID: CT_OUTLOOK_ID, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache","CachePolicy":"EncryptedBodyCache"}' },
+          { ID: CT_GMAIL_ID, Name: 'GmailOAuth', DisplayName: 'Gmail', DriverClass: 'GmailOAuth', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache","CachePolicy":"EncryptedBodyCache"}' },
+          { ID: CT_TEAMS_ID, Name: 'TeamsDelegatedChat', DisplayName: 'Teams', DriverClass: 'TeamsDelegatedChat', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache","CachePolicy":"EncryptedBodyCache"}' },
+          { ID: CT_SLACK_ID, Name: 'Slack', DisplayName: 'Slack', DriverClass: 'Slack', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache","CachePolicy":"EncryptedBodyCache"}' },
           { ID: CT_COLLAB_ID, Name: 'MJCollaboration', DisplayName: 'MJ Collaboration', DriverClass: 'MJCollaboration', Category: 'First Party', IsActive: true, CapabilitiesJSON: '{}' },
         ],
         'MJ: Inbox Accounts': [
@@ -550,13 +551,16 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
         'MJ: Inbox Threads': [
           { ID: THR_OUTLOOK_ID, AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'conv-outlook-1', Subject: 'Brie Tasting', Status: 'Open', IsRead: true },
           { ID: THR_GMAIL_ID, AccountID: ACCT_GMAIL_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'gmail-t-1', Subject: 'Vendor Quote', Status: 'Open', IsRead: true },
-          { ID: THR_COLLAB_ID, AccountID: ACCT_COLLAB_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'collab-1', Subject: 'Design Review', Status: 'Open', IsRead: true },
+          { ID: THR_COLLAB_ID, AccountID: ACCT_COLLAB_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'c011ab00-0000-4000-8000-000000000002', Subject: 'Design Review', Status: 'Open', IsRead: true },
         ],
         'MJ: Inbox Messages': [
           { ID: MSG_OUTLOOK_ID, ThreadID: THR_OUTLOOK_ID, AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'AAMk-live-1', SourceChannelKind: 'Email', Direction: 'Inbound', MessageKind: 'Original', IsDraft: false, BodyPlainText: 'Ready for tasting.', MetadataJSON: '{}' },
           { ID: MSG_GMAIL_ID, ThreadID: THR_GMAIL_ID, AccountID: ACCT_GMAIL_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'gmail-m-1', SourceChannelKind: 'Email', Direction: 'Inbound', MessageKind: 'Original', IsDraft: false, BodyPlainText: 'Quote attached.', MetadataJSON: '{}' },
           { ID: MSG_DRAFT_ID, ThreadID: THR_OUTLOOK_ID, AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'draft-local-1', SourceChannelKind: 'Email', Direction: 'Outbound', MessageKind: 'Draft', IsDraft: true, BodyPlainText: 'Work in progress.', MetadataJSON: '{}' },
           { ID: MSG_COLLAB_ID, ThreadID: THR_COLLAB_ID, AccountID: ACCT_COLLAB_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'collab-m-1', SourceChannelKind: 'Collaboration', Direction: 'Inbound', MessageKind: 'Original', IsDraft: false, BodyPlainText: 'Great work team!', MetadataJSON: '{}' },
+        ],
+        'MJ: Conversations': [
+          { ID: 'c011ab00-0000-4000-8000-000000000002', UserID: USER_CLAIRE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Design Review', IsArchived: false },
         ],
         'MJ: Inbox Governance Policies': [],
         'MJ: Inbox Entity Links': [],
@@ -704,6 +708,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
 
       const outlookChannelMap = service.ResolveChannelTypeReactionCapabilities({
         DriverClass: 'OutlookGraph',
+        CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
         Name: 'OutlookGraph',
       });
       expect(outlookChannelMap.Default).toEqual({
@@ -717,7 +722,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
     it('Round 1 adversarial regressions (fail-closed Outlook Email, H2 Org Shared viewer projection, M2 serialization, M4 mismatched identity removal, M5 Slack guards)', async () => {
       // Outlook Email fails closed before hitting Graph so HTTP 400 /setReaction never triggers
       const outlook = new OutlookGraphInboxProvider();
-      const outlookCtx = makeChannelContext({ DriverClass: 'OutlookGraph', AccountID: ACCT_OUTLOOK_ID });
+      const outlookCtx = makeChannelContext({ DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
 
       try {
@@ -794,7 +799,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
 
       // M5: SlackInboxProvider.SyncAccount fails loudly and DispatchMessage preserves thread_ts & rejects attachments
       const slack = new SlackInboxProvider();
-      const slackCtx = makeChannelContext({ DriverClass: 'Slack', AccountID: ACCT_OUTLOOK_ID });
+      const slackCtx = makeChannelContext({ DriverClass: 'Slack', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
       await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/not yet implemented/i);
       await expect(
         slack.DispatchMessage(slackCtx, {

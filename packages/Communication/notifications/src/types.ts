@@ -222,6 +222,8 @@ export interface SendNotificationParams {
    * recipient's roles as scopes itself. Omit it and only global rows apply.
    */
   scope?: NotificationScope;
+  /** Optional MJ: Communication Senders ID overriding the default email notification sender. */
+  senderId?: string;
 }
 
 /**

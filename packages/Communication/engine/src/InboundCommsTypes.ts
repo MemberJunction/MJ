@@ -1,3 +1,4 @@
+import type { IMetadataProvider } from '@memberjunction/core';
 /**
  * @fileoverview Channel-neutral inbound communication message contracts, address normalization,
  * CTIA SMS compliance keyword classification (`STOP`/`HELP`/`START`), and Twilio MMS media
@@ -103,6 +104,29 @@ const SMS_START_KEYWORDS = new Set(['start', 'yes', 'unstop']);
  * Matches single-keyword messages (case-insensitive, ignoring surrounding whitespace and
  * trailing punctuation) so ordinary sentences containing the word "stop" are NOT misclassified.
  */
+/**
+ * Returns true when an SMS body is specifically a bare single-word `"yes"` (ignoring whitespace
+ * and trailing punctuation). Used so `"yes"` is ONLY treated as a CTIA `START` opt-in keyword
+ * when the sender currently has an Active `User Unsubscribe` suppression row — preventing false
+ * resubscribe replies when a non-suppressed user replies `"yes"` to a challenge prompt.
+ */
+export function IsSmsYesKeyword(body: string | null | undefined): boolean {
+    if (!body) {
+        return false;
+    }
+    const trimmed = body.trim();
+    let end = trimmed.length;
+    while (end > 0) {
+        const ch = trimmed[end - 1];
+        if (ch === '.' || ch === '!' || ch === '?') {
+            end--;
+        } else {
+            break;
+        }
+    }
+    return trimmed.slice(0, end).trim().toLowerCase() === 'yes';
+}
+
 export function ClassifySmsComplianceKeyword(body: string | null | undefined): SmsComplianceKeyword {
     if (!body) {
         return null;
@@ -352,7 +376,8 @@ export interface InboundCommsRouteResult {
 
 /** Callback registered by the host server to route normalized inbound messages into agent wakes. */
 export type InboundCommsRouterCallback = (
-    message: InboundCommsMessage
+    message: InboundCommsMessage,
+    provider?: IMetadataProvider
 ) => Promise<InboundCommsRouteResult>;
 
 /** Hex prefix length of the HMAC-SHA256 digest embedded in `X-MJ-Agent-Origin`. */

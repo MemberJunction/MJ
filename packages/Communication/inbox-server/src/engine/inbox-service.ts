@@ -146,6 +146,37 @@ import {
   UnresolvedRedactionError,
   type RedactionSpan,
 } from '../promotion/promotion-service.js';
+import {
+  BuildChunkedSqlNotInClauses,
+  ChunkValues,
+  INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+  INBOX_SQL_IN_CHUNK_SIZE,
+} from '../registries/collaboration-scope-guard.js';
+
+/** Shared account + channel provenance metadata used for summary rendering and live driver access enforcement. */
+interface InboxAccountChannelProvenance {
+  ChannelTypeID: string;
+  ChannelDisplayName: string;
+  ChannelDriverClass: string;
+  ChannelCategory: MJInboxChannelTypeEntity['Category'];
+  ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+  AccountAddress: string;
+  AccountScope: MJInboxAccountEntity['AccountScope'];
+  /** True only when the account's channel type row and non-empty DriverClass were cleanly loaded. */
+  ChannelResolved: boolean;
+  /** Resolved fail-closed effective CachePolicy for the account's channel. */
+  CachePolicy: InboxCachePolicy;
+}
+
+/** Pre-pagination exclusion result applied across ListThreads, Search, and GetViewCounts. */
+interface InboxDriverAccessExclusions {
+  ProvenanceByAccount: UUIDMap<InboxAccountChannelProvenance>;
+  ExcludedAccountIds: UUIDSet;
+  ExcludedThreadIds: UUIDSet;
+  Clauses: string[];
+  /** True when at least one candidate account existed and every candidate account failed provenance/driver validation. */
+  AllCandidateAccountsExcluded: boolean;
+}
 import { BuildLocalJsonSourceCapabilities } from '../registries/local-json-multisource-helpers.js';
 import {
   EvaluateDeterministicRules,
@@ -168,6 +199,7 @@ import {
   InboxChannelError,
   InboxChannelRegistry,
   IsConfirmedTeamsOutboundMessage,
+  IsInboxNoCachePolicy,
   IsSafeAttachmentThumbnailMime,
   IsUuidIdentifier,
   MAX_ATTACHMENT_THUMBNAIL_BYTES,
@@ -178,11 +210,16 @@ import {
   ParseAccountSourceSyncOptions,
   ParseAccountSyncLookbackDays,
   ReclassifyRecipientsFromAddresses,
+  ResolveAccountEffectiveCachePolicy,
+  ResolveAccountsEffectiveCachePolicies,
+  ResolveEffectiveInboxCachePolicy,
   ResolveOrgMaxSyncLookbackDays,
   ResolveOutboundSenderDisplayName,
   ResolveSourceChannelKind,
+  ScrubNoCacheMetadataJsonString,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
+  type InboxCachePolicy,
   type TeamsUnreadOverrideMetadata,
   type InboxChannelCapabilities,
   type ProviderActionDescriptor,
@@ -267,6 +304,7 @@ import {
   ReplaceAttachmentVectorIds,
   ReplaceMessageVectorIds,
   GetInboxSemanticVectorService,
+  ResolveVerifiedInboxCachePoliciesForIndexing,
   type InboxSemanticSearchHit,
 } from '../search/inbox-semantic-search.js';
 import {
@@ -388,6 +426,122 @@ export const INBOX_HMAC_SECRET_ENV = 'INBOX_HMAC_SECRET';
 
 /** Approval request expiration window in milliseconds (24 hours). */
 const APPROVAL_REQUEST_TTL_MS = 24 * 60 * 60 * 1000; // gives human reviewers 1 day to approve/reject agent sends
+const NOCACHE_PENDING_PAYLOADS_KEY = 'MJ_INBOX_NOCACHE_PENDING_PAYLOADS_V1';
+// Bounds process-memory ephemeral outbound buffer for pending-approval NoCache messages without persisting body text to any DB table.
+const MAX_NOCACHE_PENDING_PAYLOAD_ENTRIES = 10000;
+
+interface NoCachePendingOutboundPayload {
+  readonly MessageID: string;
+  readonly OwnerUserID: string;
+  readonly BodyPlainText: string;
+  readonly BodyHTML: string | null;
+  readonly ExpiresAtMs: number;
+}
+
+function getNoCachePendingPayloadMap(): Map<string, NoCachePendingOutboundPayload> {
+  const store = GetGlobalObjectStore();
+  if (store) {
+    let map = store[NOCACHE_PENDING_PAYLOADS_KEY] as Map<string, NoCachePendingOutboundPayload> | undefined;
+    if (!map) {
+      map = new Map<string, NoCachePendingOutboundPayload>();
+      store[NOCACHE_PENDING_PAYLOADS_KEY] = map;
+    }
+    return map;
+  }
+  return new Map<string, NoCachePendingOutboundPayload>();
+}
+
+function pruneExpiredNoCachePendingPayloads(
+  map: Map<string, NoCachePendingOutboundPayload>,
+  nowMs: number,
+): void {
+  for (const [k, entry] of map.entries()) {
+    if (entry.ExpiresAtMs <= nowMs) {
+      map.delete(k);
+    }
+  }
+}
+
+function setNoCachePendingOutboundPayload(
+  messageId: string,
+  ownerUserId: string,
+  bodyPlainText: string,
+  bodyHtml: string | null,
+): void {
+  const map = getNoCachePendingPayloadMap();
+  const nowMs = Date.now();
+  pruneExpiredNoCachePendingPayloads(map, nowMs);
+  while (map.size >= MAX_NOCACHE_PENDING_PAYLOAD_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+  map.set(messageId.trim().toLowerCase(), {
+    MessageID: messageId,
+    OwnerUserID: ownerUserId,
+    BodyPlainText: bodyPlainText,
+    BodyHTML: bodyHtml,
+    ExpiresAtMs: nowMs + APPROVAL_REQUEST_TTL_MS,
+  });
+}
+
+function getNoCachePendingOutboundPayload(
+  messageId: string,
+  ownerUserId: string,
+): { BodyPlainText: string; BodyHTML: string | null } | null {
+  const map = getNoCachePendingPayloadMap();
+  const key = messageId.trim().toLowerCase();
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (entry.ExpiresAtMs <= Date.now()) {
+    map.delete(key);
+    return null;
+  }
+  if (!UUIDsEqual(entry.OwnerUserID, ownerUserId)) {
+    return null;
+  }
+  return { BodyPlainText: entry.BodyPlainText, BodyHTML: entry.BodyHTML };
+}
+
+function deleteNoCachePendingOutboundPayload(messageId: string | null | undefined): void {
+  if (!messageId) return;
+  getNoCachePendingPayloadMap().delete(messageId.trim().toLowerCase());
+}
+
+/**
+ * Clear one or all ephemeral in-memory NoCache pending-approval payloads (strictly for test
+ * isolation and restart-expiry verification; payloads are never persisted to any database table).
+ */
+export function ClearNoCachePendingOutboundPayload(messageId?: string): void {
+  const map = getNoCachePendingPayloadMap();
+  if (messageId) {
+    map.delete(messageId.trim().toLowerCase());
+  } else {
+    map.clear();
+  }
+}
+
+function scrubNoCacheMessageFieldsInPlace(msg: MJInboxMessageEntity): boolean {
+  let changed = false;
+  if (msg.BodyPlainText != null) {
+    msg.BodyPlainText = null;
+    changed = true;
+  }
+  if (msg.BodyHTML != null) {
+    msg.BodyHTML = null;
+    changed = true;
+  }
+  if (msg.CanonicalDigest != null) {
+    msg.CanonicalDigest = null;
+    changed = true;
+  }
+  const scrubbedMeta = ScrubNoCacheMetadataJsonString(msg.MetadataJSON);
+  if (scrubbedMeta.Changed) {
+    msg.MetadataJSON = scrubbedMeta.Value;
+    changed = true;
+  }
+  return changed;
+}
 
 /** Default thread query page size. */
 const DEFAULT_THREAD_LIMIT = 50; // calm inbox stream page size
@@ -2433,6 +2587,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Success: boolean;
     MessageID: string;
     Reactions: InboxMessageReaction[];
+    ErrorCode?: string;
     ErrorMessage?: string;
   }> {
     const messageId = input.MessageID?.trim() ?? '';
@@ -2504,6 +2659,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Success: boolean;
     MessageID: string;
     Reactions: InboxMessageReaction[];
+    ErrorCode?: string;
     ErrorMessage?: string;
   }> {
     const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
@@ -2511,15 +2667,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Message not found.' };
     }
 
-    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-    if (!access) {
+    const accessResult = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+    if (accessResult.Status !== 'ok') {
       return {
         Success: false,
         MessageID: messageId,
         Reactions: [],
-        ErrorMessage: 'Message thread is not accessible to caller.',
+        ...(accessResult.Status === 'scope_restricted'
+          ? {
+              ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+              ErrorMessage: accessResult.ErrorMessage,
+            }
+          : {
+              ErrorMessage: 'Message thread is not accessible to caller.',
+            }),
       };
     }
+    const access = accessResult;
     if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
       return {
         Success: false,
@@ -3201,7 +3365,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveAgentId = trustedAgentId ?? AgentExecutionContext.Instance.ActiveAgentID;
     const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, effectiveAgentId);
     if (gated.Status === 'not_found') {
-      return { Success: false, ThreadID: threadId, ErrorMessage: 'Thread not found.' };
+      return {
+        Success: false,
+        ThreadID: threadId,
+        ...(gated.ScopeRestricted
+          ? {
+              ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+              ErrorMessage: gated.ErrorMessage,
+            }
+          : {
+              ErrorMessage: 'Thread not found.',
+            }),
+      };
     }
     if (gated.Status === 'not_bound') {
       return {
@@ -3210,6 +3385,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorCode: gated.Denial.ErrorCode,
         ErrorMessage: gated.Denial.ErrorMessage,
         BindingDenial: gated.Denial,
+      };
+    }
+
+    const triageChannelType = gated.Account
+      ? await this.loadChannelType(provider, user, gated.Account.ChannelTypeID)
+      : null;
+    const triageCachePolicy = ResolveEffectiveInboxCachePolicy({
+      ChannelType: triageChannelType,
+      ChannelRegistry: this.ChannelRegistry,
+    });
+    if (IsInboxNoCachePolicy(triageCachePolicy)) {
+      return {
+        Success: false,
+        ThreadID: gated.Thread.ID,
+        ErrorCode: 'NOCACHE_POLICY_BLOCKED',
+        ErrorMessage: 'AI triage is disabled for NoCache channels to prevent persisting derived body content.',
       };
     }
 
@@ -3377,7 +3568,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const realMessages = messages.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
     const targetMsg = explicitMsg ?? realMessages[realMessages.length - 1] ?? messages[messages.length - 1] ?? null;
 
-    const bodyText = this.buildTriageBodyText(input.TriggerSource, targetMsg, realMessages, thread);
+    const effectiveCachePolicy = ResolveEffectiveInboxCachePolicy({
+      ChannelType: channelType,
+      Driver: channelDriver,
+      ChannelRegistry: this.ChannelRegistry,
+    });
+    const isNoCache = IsInboxNoCachePolicy(effectiveCachePolicy);
+    const bodyText = isNoCache ? '' : this.buildTriageBodyText(input.TriggerSource, targetMsg, realMessages, thread);
     const channelKind = ResolveSourceChannelKind({
       ThreadMessages: messages,
       ThreadProviderID: thread.ProviderThreadID,
@@ -3425,7 +3622,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       MessageID: targetMsg?.ID ?? explicitMessageId ?? null,
       TriggerSource: input.TriggerSource,
       Subject: targetMsg?.Subject ?? thread.Subject ?? null,
-      Snippet: thread.Snippet ?? null,
+      Snippet: isNoCache ? null : (thread.Snippet ?? null),
       SenderName: targetMsg?.SenderName ?? null,
       SenderAddress: targetMsg?.SenderAddress ?? null,
       RecipientAddresses: recipientAddresses,
@@ -3438,7 +3635,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IsSharedGrant: IsSharedGrant,
       IsSharedNonOwner: isSharedNonOwnerThread(thread, user.ID, IsSharedGrant),
       ExistingCollapsedCount: thread.CollapsedCount ?? 0,
-      ExistingTriageSummary: thread.TriageSummary ?? null,
+      ExistingTriageSummary: isNoCache ? null : (thread.TriageSummary ?? null),
       ActiveRules: activeRules,
       ResolvedPolicy: resolvedPolicy,
       UserSettings: userSettings,
@@ -3448,6 +3645,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       UserRoleNames: user.UserRoles?.map((r) => r.Role) ?? [],
       ImportedSourceTags: effectiveImportedSourceTags,
       IsVIP: Boolean(committedState?.IsVIP),
+      CachePolicy: effectiveCachePolicy,
       ...(coreAlreadyApplied ? { CoreAlreadyApplied: true } : {}),
       ...(committedState ? { CommittedTriageState: committedState } : {}),
     };
@@ -4262,6 +4460,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     resolvedPolicy: ResolvedInboxPolicyResult,
     input: ApplyTriageWorkflowOutcomeInput,
   ): Promise<InboxAppliedTriageOutcome> {
+    const isNoCache = IsInboxNoCachePolicy(
+      ResolveEffectiveInboxCachePolicy({
+        ChannelType: channelType,
+        ChannelRegistry: this.ChannelRegistry,
+      }),
+    );
+    if (isNoCache) {
+      return this.buildFailedAppliedTriageOutcome(
+        thread.ID,
+        latestMsg?.ID ?? null,
+        'AI triage is disabled for NoCache channels to prevent persisting derived body content.',
+        input.AIClassification?.PromptRunID ?? null,
+      );
+    }
     const triage = input.AIClassification;
     const ruleOutcome = input.RuleOutcome ?? null;
     if (!triage || triage.Skipped || triage.ErrorMessage) {
@@ -4476,6 +4688,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     ruleOutcome: Pick<InboxRuleEvaluationResult, 'MatchedRuleIDs' | 'MatchedRuleNames'> | null,
     triageResult: InboxTriageResult | null,
     executedActions: InboxExecutedAutomationSummary[],
+    isNoCache: boolean = false,
   ): InboxTriageProvenance {
     const inferredTier =
       triageResult?.TriageTier ??
@@ -4487,11 +4700,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     return {
       MatchedRuleIDs: ruleOutcome?.MatchedRuleIDs ?? [],
       MatchedRuleNames: ruleOutcome?.MatchedRuleNames ?? [],
-      Reasoning: triageResult?.Reasoning ?? null,
+      Reasoning: isNoCache ? null : (triageResult?.Reasoning ?? null),
       Confidence: triageResult?.Confidence ?? null,
       Disposition: triageResult?.Disposition ?? null,
-      FollowUp: triageResult?.FollowUp ?? null,
-      DraftProposal: triageResult?.DraftProposal ?? null,
+      FollowUp: isNoCache ? null : (triageResult?.FollowUp ?? null),
+      DraftProposal: isNoCache ? null : (triageResult?.DraftProposal ?? null),
       RecommendedActions: triageResult?.RecommendedActions ?? [],
       SmartOverrideApplied: Boolean(triageResult?.SmartOverrideApplied),
       PromptRunID: triageResult?.PromptRunID ?? null,
@@ -4645,7 +4858,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       patch.TriagePriority = triageResult.Priority;
       dirty = true;
     }
-    if (triageResult.Summary) {
+    const isNoCacheChannel = IsInboxNoCachePolicy(
+      ResolveEffectiveInboxCachePolicy({
+        ChannelType: ctx.ChannelType,
+        Driver: ctx.ChannelDriver,
+        ChannelRegistry: this.ChannelRegistry,
+      }),
+    );
+    if (isNoCacheChannel) {
+      if (ctx.Thread.TriageSummary != null) {
+        patch.TriageSummary = null;
+        dirty = true;
+      }
+    } else if (triageResult.Summary) {
       summary = TruncateToEntityFieldMaxLength(
         ctx.Provider,
         'MJ: Inbox Threads',
@@ -4974,6 +5199,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 ),
               };
             } else {
+              const provenanceIsNoCache = IsInboxNoCachePolicy(
+                ResolveEffectiveInboxCachePolicy({
+                  ChannelType: ctx.ChannelType,
+                  Driver: ctx.ChannelDriver,
+                  ChannelRegistry: this.ChannelRegistry,
+                }),
+              );
               finalProvenance = this.buildTriageProvenanceRecord(
                 ruleOutcome,
                 triageResult,
@@ -4981,6 +5213,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                   existingProv?.ExecutedActions ?? [],
                   workflowExecution.ExecutedActions,
                 ),
+                provenanceIsNoCache,
               );
             }
             metaPatch['triageProvenance'] = finalProvenance;
@@ -6269,21 +6502,37 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             >(),
           ),
     ]);
-    const accountCache = new UUIDMap<MJInboxAccountEntity | null>();
+    const accountPromiseCache = new UUIDMap<Promise<MJInboxAccountEntity | null>>();
+    const channelTypePromiseCache = new UUIDMap<Promise<MJInboxChannelTypeEntity | null>>();
 
     const evaluateThread = async (thread: MJInboxThreadEntity): Promise<InboxSimulatedThreadDiff> => {
       const summary = summaryByThread.Get(thread.ID);
       const latestMsg = latestMsgByThread.Get(thread.ID) ?? null;
-      let account = accountCache.Get(thread.AccountID);
-      if (account === undefined) {
-        account = await this.loadAccount(provider, user, thread.AccountID);
-        accountCache.Set(thread.AccountID, account);
+      let accountPromise = accountPromiseCache.Get(thread.AccountID);
+      if (!accountPromise) {
+        accountPromise = this.loadAccount(provider, user, thread.AccountID);
+        accountPromiseCache.Set(thread.AccountID, accountPromise);
       }
+      const account = await accountPromise;
       const isOrgShared = account?.AccountScope === 'Org Shared';
       // Astra R4-M9: Use the account-specific effective policy (Org policy for Org Shared accounts,
       // full user policy for personal accounts) and treat IncludeAITriage strictly as an opt-in
       // without overriding EnableAITriage: false!
       const accountPolicy = isOrgShared ? orgPolicy : personalPolicy;
+      let simChannelType: MJInboxChannelTypeEntity | null = null;
+      if (account?.ChannelTypeID) {
+        let chPromise = channelTypePromiseCache.Get(account.ChannelTypeID);
+        if (!chPromise) {
+          chPromise = this.loadChannelType(provider, user, account.ChannelTypeID);
+          channelTypePromiseCache.Set(account.ChannelTypeID, chPromise);
+        }
+        simChannelType = await chPromise;
+      }
+      const simCachePolicy = ResolveEffectiveInboxCachePolicy({
+        ChannelType: simChannelType,
+        ChannelRegistry: this.ChannelRegistry,
+      });
+      const simIsNoCache = IsInboxNoCachePolicy(simCachePolicy);
       const channelKind = summary?.SourceChannelKind ?? latestMsg?.SourceChannelKind ?? 'Email';
       const sender = latestMsg?.SenderAddress ?? summary?.SenderAddress ?? '';
       const subject = latestMsg?.Subject ?? thread.Subject ?? '(No subject)';
@@ -6341,11 +6590,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         MessageID: latestMsg?.ID ?? null,
         TriggerSource: 'Ingestion',
         Subject: subject,
-        Snippet: thread.Snippet ?? null,
+        Snippet: simIsNoCache ? null : (thread.Snippet ?? null),
         SenderName: latestMsg?.SenderName ?? summary?.SenderName ?? null,
         SenderAddress: sender,
         RecipientAddresses: evalInput.RecipientAddresses,
-        BodyText: latestMsg?.BodyPlainText ?? thread.Snippet ?? subject,
+        BodyText: simIsNoCache ? '' : (latestMsg?.BodyPlainText ?? thread.Snippet ?? subject),
         ChannelKind: channelKind,
         IsExternalAudience: thread.IsExternalAudience,
         Direction: evalInput.Direction,
@@ -6354,7 +6603,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         IsSharedGrant: false,
         IsSharedNonOwner: false,
         ExistingCollapsedCount: thread.CollapsedCount ?? 0,
-        ExistingTriageSummary: thread.TriageSummary ?? null,
+        ExistingTriageSummary: simIsNoCache ? null : (thread.TriageSummary ?? null),
         ActiveRules: applicableAfter,
         ResolvedPolicy: accountPolicy,
         UserSettings: isOrgShared ? null : userSettings,
@@ -6364,6 +6613,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         UserRoleNames: userRoleNames,
         ImportedSourceTags: [...baseTags],
         IsVIP: false,
+        CachePolicy: simCachePolicy,
       };
       const skipPolicy = ResolveAuthoritativeTriageSkipPolicy('Ingestion', simTriageContext, afterSnapshot);
       if (includeAI && !skipPolicy.SkipAI) {
@@ -8327,6 +8577,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       commonClauses.push(`(${likeParts.join(' OR ')})`);
     }
 
+    const driverExclusions = await this.resolveDriverAccessExclusions(
+      provider,
+      user,
+      partition,
+      sharedSet,
+      inactiveAccountIds,
+      agentAllowedIds,
+      filters.AccountID,
+      allowedAccountIds,
+    );
+    if (driverExclusions.AllCandidateAccountsExcluded) {
+      return emptyResultWithOptionalCounts();
+    }
+    if (driverExclusions.Clauses.length > 0) {
+      commonClauses.push(...driverExclusions.Clauses);
+    }
+
     const startRow = Math.max(0, Math.floor(filters.StartRow ?? 0));
     const page = await this.queryPartitionedThreads(
       provider,
@@ -8347,13 +8614,39 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (agentAllowedIds) {
       visibleThreads = visibleThreads.filter((t) => agentAllowedIds.Has(t.AccountID));
     }
+    if (driverExclusions.ExcludedAccountIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedAccountIds.Has(t.AccountID));
+    }
+    if (driverExclusions.ExcludedThreadIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedThreadIds.Has(t.ID));
+    }
+    const provenanceByAccount = await this.ensureProvenanceForThreads(
+      provider,
+      user,
+      visibleThreads,
+      sharedSet,
+      driverExclusions.ProvenanceByAccount,
+    );
+    visibleThreads = await this.filterThreadsByDriverAccess(provider, user, visibleThreads, provenanceByAccount);
     const visibleTotal =
       visibleThreads.length < page.Threads.length
         ? Math.max(visibleThreads.length, page.TotalCount - (page.Threads.length - visibleThreads.length))
         : page.TotalCount;
-    await this.scrubRevokedThreadTriageSummaries(provider, user, visibleThreads, sharedSet);
-    const [summaries, viewCounts] = await Promise.all([
-      this.buildThreadSummaries(provider, user, visibleThreads, sharedSet),
+    const suppressedTriageSummaryThreadIds = await this.scrubRevokedThreadTriageSummaries(
+      provider,
+      user,
+      visibleThreads,
+      sharedSet,
+    );
+    const [summaryResult, viewCounts] = await Promise.all([
+      this.buildThreadSummaries(
+        provider,
+        user,
+        visibleThreads,
+        sharedSet,
+        suppressedTriageSummaryThreadIds,
+        provenanceByAccount,
+      ),
       filters.IncludeViewCounts
         ? this.GetViewCounts(provider, user, {
             AccountID: filters.AccountID,
@@ -8364,8 +8657,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         : Promise.resolve(undefined),
     ]);
     return {
-      Threads: visibleThreads,
-      ThreadSummaries: summaries,
+      Threads: summaryResult.Threads,
+      ThreadSummaries: summaryResult.ThreadSummaries,
       TotalCount: visibleTotal,
       ...(viewCounts ? { ViewCounts: viewCounts } : {}),
     };
@@ -8386,6 +8679,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IncludeInactiveAccounts?: boolean;
       TrustedAgentID?: string | null;
     } = {},
+  ): Promise<InboxViewCountsSummary> {
+    return this.computeViewCountsInternal(provider, user, filters);
+  }
+
+  private async computeViewCountsInternal(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+      IncludeInactiveAccounts?: boolean;
+      TrustedAgentID?: string | null;
+    } = {},
+    precomputedExclusions?: InboxDriverAccessExclusions,
   ): Promise<InboxViewCountsSummary> {
     const empty: InboxViewCountsSummary = {
       Inbox: 0,
@@ -8442,6 +8749,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    const driverExclusions =
+      precomputedExclusions ??
+      (await this.resolveDriverAccessExclusions(
+        provider,
+        user,
+        partition,
+        sharedSet,
+        inactiveAccountIds,
+        agentAllowedIds,
+        filters.AccountID,
+        allowedAccountIds,
+      ));
+    if (driverExclusions.AllCandidateAccountsExcluded) {
+      return empty;
+    }
+
     const nowIso = new Date().toISOString();
     const baseClauses: string[] = [`DeletionState = 'Active'`];
     if (inactiveAccountIds.Size > 0) {
@@ -8454,6 +8777,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     if (filters.AccountID) {
       baseClauses.push(`AccountID = '${EscapeSQLString(filters.AccountID)}'`);
+    }
+    if (driverExclusions.Clauses.length > 0) {
+      baseClauses.push(...driverExclusions.Clauses);
     }
 
     const openClause = buildThreadStatusFilterClause('Open', nowIso);
@@ -8469,7 +8795,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       { Key: 'Archive', Extra: archivedClause },
     ];
 
-    const [sentThreadIds, attachmentThreadIds] = await Promise.all([
+    const [rawSentThreadIds, rawAttachmentThreadIds] = await Promise.all([
       this.findSentThreadIds(provider, user, partition, sharedSet, filters.AccountID),
       this.findAttachmentThreadIds(
         provider,
@@ -8480,6 +8806,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         allowedAccountIds,
       ),
     ]);
+    const sentThreadIds =
+      driverExclusions.ExcludedThreadIds.Size > 0
+        ? rawSentThreadIds.filter((id) => !driverExclusions.ExcludedThreadIds.Has(id))
+        : rawSentThreadIds;
+    const attachmentThreadIds =
+      driverExclusions.ExcludedThreadIds.Size > 0
+        ? rawAttachmentThreadIds.filter((id) => !driverExclusions.ExcludedThreadIds.Has(id))
+        : rawAttachmentThreadIds;
     const sentExtra =
       sentThreadIds.length > 0
         ? `Status <> 'Trash' AND ID IN (${sentThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`
@@ -8719,16 +9053,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     threads: ReadonlyArray<MJInboxThreadEntity>,
     sharedSet: UUIDSet,
-  ): Promise<void> {
+  ): Promise<UUIDSet> {
+    const suppressedThreadIds = new UUIDSet();
     const withSummaries = threads.filter((t) => Boolean(t.TriageSummary && t.TriageSummary.trim()));
-    if (withSummaries.length === 0 || !provider.EntityByName('MJ: Inbox Messages')) return;
+    if (withSummaries.length === 0 || !provider.EntityByName('MJ: Inbox Messages')) {
+      return suppressedThreadIds;
+    }
     const rv = RunView.FromMetadataProvider(provider);
     const ownThreads = withSummaries.filter((t) => !sharedSet.Has(t.AccountID));
     const sharedThreads = withSummaries.filter((t) => sharedSet.Has(t.AccountID));
     const ownIds = ownThreads.map((t) => t.ID);
     const sharedIds = sharedThreads.map((t) => t.ID);
     const rows: Array<{ ThreadID?: string; MetadataJSON?: string | null }> = [];
-    const failedThreadIds = new Set<string>();
 
     if (ownIds.length > 0) {
       try {
@@ -8745,10 +9081,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           rows.push(...res.Results);
         } else {
           // Fail closed: withhold unverified persisted triage summaries when provenance lookup fails (R3-H1).
-          for (const id of ownIds) failedThreadIds.add(id.toLowerCase());
+          for (const id of ownIds) suppressedThreadIds.Add(id);
         }
       } catch {
-        for (const id of ownIds) failedThreadIds.add(id.toLowerCase());
+        for (const id of ownIds) suppressedThreadIds.Add(id);
       }
     }
     if (sharedIds.length > 0) {
@@ -8766,16 +9102,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (res.Success && Array.isArray(res.Results)) {
           rows.push(...res.Results);
         } else {
-          for (const id of sharedIds) failedThreadIds.add(id.toLowerCase());
+          for (const id of sharedIds) suppressedThreadIds.Add(id);
         }
       } catch {
-        for (const id of sharedIds) failedThreadIds.add(id.toLowerCase());
-      }
-    }
-
-    for (const thread of withSummaries) {
-      if (failedThreadIds.has(thread.ID.trim().toLowerCase())) {
-        thread.TriageSummary = null;
+        for (const id of sharedIds) suppressedThreadIds.Add(id);
       }
     }
 
@@ -8789,16 +9119,109 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       list.push(...prov.SourceManifest);
       manifestsByThread.set(key, list);
     }
-    if (manifestsByThread.size === 0) return;
+    if (manifestsByThread.size === 0) {
+      return suppressedThreadIds;
+    }
 
     const verifyCache = new Map<string, ReturnType<DeterministicT0Resolver['VerifyLiveRecordAccess']>>();
     for (const thread of withSummaries) {
-      if (!thread.TriageSummary) continue;
+      if (suppressedThreadIds.Has(thread.ID)) continue;
       const manifest = manifestsByThread.get(thread.ID.trim().toLowerCase());
       if (!manifest || manifest.length === 0) continue;
       if (await this.isSourceManifestRevokedOrStale(provider, user, manifest, verifyCache)) {
-        thread.TriageSummary = null;
+        suppressedThreadIds.Add(thread.ID);
       }
+    }
+    return suppressedThreadIds;
+  }
+
+  /**
+   * Build an affirmative set of account IDs verified to use `EncryptedBodyCache`.
+   * Any lookup error, missing entity metadata, missing account/channel row, or unrecognized
+   * capability declaration excludes that account (fail-closed to `NoCache`).
+   */
+  private async loadVerifiedCachedAccountIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    authorizedSharedIds: ReadonlyArray<string>,
+  ): Promise<UUIDSet> {
+    const out = new UUIDSet();
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+    const loadedAccounts: Array<Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID'>> = [];
+    const seen = new UUIDSet();
+    const ownRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID'>>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        Fields: ['ID', 'ChannelTypeID'],
+        ExtraFilter: '',
+        ResultType: 'simple',
+      },
+      user,
+    );
+    if (ownRes.Success) {
+      for (const a of ownRes.Results) {
+        if (a.ID && !seen.Has(a.ID)) {
+          seen.Add(a.ID);
+          loadedAccounts.push(a);
+        }
+      }
+    }
+    if (authorizedSharedIds.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID'>>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          Fields: ['ID', 'ChannelTypeID'],
+          ExtraFilter: `ID IN (${authorizedSharedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (sharedRes.Success) {
+        for (const a of sharedRes.Results) {
+          if (a.ID && !seen.Has(a.ID)) {
+            seen.Add(a.ID);
+            loadedAccounts.push(a);
+          }
+        }
+      }
+    }
+    if (loadedAccounts.length === 0) return out;
+    const channelTypeIds = new UUIDSet(
+      loadedAccounts.map((a) => a.ChannelTypeID).filter((id): id is string => Boolean(id?.trim())),
+    );
+    const channelById = new UUIDMap<Pick<MJInboxChannelTypeEntity, 'ID' | 'DriverClass' | 'CapabilitiesJSON'>>();
+    if (channelTypeIds.Size > 0) {
+      const chRes = await rv.RunView<Pick<MJInboxChannelTypeEntity, 'ID' | 'DriverClass' | 'CapabilitiesJSON'>>(
+        {
+          EntityName: 'MJ: Inbox Channel Types',
+          Fields: ['ID', 'DriverClass', 'CapabilitiesJSON'],
+          ExtraFilter: `ID IN (${[...channelTypeIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (!chRes.Success) {
+        return out;
+      }
+      for (const ch of chRes.Results) {
+        if (ch.ID) channelById.Set(ch.ID, ch);
+      }
+    }
+      for (const acct of loadedAccounts) {
+        const ch = acct.ChannelTypeID ? (channelById.Get(acct.ChannelTypeID) ?? null) : null;
+        const policy = ResolveEffectiveInboxCachePolicy({
+          ChannelType: ch,
+          ChannelRegistry: this.ChannelRegistry,
+        });
+        if (!IsInboxNoCachePolicy(policy)) {
+          out.Add(acct.ID);
+        }
+      }
+      return out;
+    } catch {
+      return new UUIDSet();
     }
   }
 
@@ -8910,21 +9333,43 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
     }
 
+    const verifiedCachedAccountIds = await this.loadVerifiedCachedAccountIds(provider, user, partition.AuthorizedIDs);
+    const verifiedCachedIncludeClause =
+      verifiedCachedAccountIds.Size > 0
+        ? `AccountID IN (${[...verifiedCachedAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`
+        : null;
+
     const escaped = EscapeSQLString(EscapeInboxLikePattern(query));
     const deniedThreadFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Threads');
-    const threadLikeParts = ['Subject', 'Snippet']
-      .filter((f) => !deniedThreadFields.has(f.toLowerCase()))
-      .map((f) => `${f} LIKE '%${escaped}%' ESCAPE '\\'`);
+    const threadLikeParts: string[] = [];
+    for (const f of ['Subject', 'Snippet']) {
+      if (deniedThreadFields.has(f.toLowerCase())) continue;
+      if (f === 'Snippet') {
+        if (verifiedCachedIncludeClause) {
+          threadLikeParts.push(`(${f} LIKE '%${escaped}%' ESCAPE '\\' AND ${verifiedCachedIncludeClause})`);
+        }
+      } else {
+        threadLikeParts.push(`${f} LIKE '%${escaped}%' ESCAPE '\\'`);
+      }
+    }
 
     const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
     const deniedMessageFields = canReadMessages
       ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
       : new Set<string>();
-    const msgLikeParts = canReadMessages
-      ? ['BodyPlainText', 'Subject', 'SenderAddress', 'SenderName']
-          .filter((f) => !deniedMessageFields.has(f.toLowerCase()))
-          .map((f) => `${f} LIKE '%${escaped}%' ESCAPE '\\'`)
-      : [];
+    const msgLikeParts: string[] = [];
+    if (canReadMessages) {
+      for (const f of ['BodyPlainText', 'Subject', 'SenderAddress', 'SenderName']) {
+        if (deniedMessageFields.has(f.toLowerCase())) continue;
+        if (f === 'BodyPlainText') {
+          if (verifiedCachedIncludeClause) {
+            msgLikeParts.push(`(${f} LIKE '%${escaped}%' ESCAPE '\\' AND ${verifiedCachedIncludeClause})`);
+          }
+        } else {
+          msgLikeParts.push(`${f} LIKE '%${escaped}%' ESCAPE '\\'`);
+        }
+      }
+    }
 
     if (threadLikeParts.length === 0 && msgLikeParts.length === 0) {
       return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
@@ -8983,7 +9428,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const canReadSemanticMessages = callerCanReadMessageBody && callerCanReadMessageSubject;
     const canReadSemanticAttachments = callerCanReadMessageBody && callerCanReadMessageMetadata;
 
-    if (semanticService.IsConfigured && (canReadSemanticMessages || canReadSemanticAttachments)) {
+    if (
+      semanticService.IsConfigured &&
+      verifiedCachedAccountIds.Size > 0 &&
+      (canReadSemanticMessages || canReadSemanticAttachments)
+    ) {
       const personalAccountIds = await this.loadActivePersonalAccountIdsForSemanticSearch(
         provider,
         user,
@@ -8991,9 +9440,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         inactiveAccountIds,
         agentAllowedIds,
         filters.AccountID,
+        verifiedCachedAccountIds,
       );
       const authorizedSharedForSearch = partition.AuthorizedIDs.filter((id) => {
         if (inactiveAccountIds.Has(id)) return false;
+        if (!verifiedCachedAccountIds.Has(id)) return false;
         if (agentAllowedIds && !agentAllowedIds.Has(id)) return false;
         if (filters.AccountID && !UUIDsEqual(id, filters.AccountID)) return false;
         return true;
@@ -9037,6 +9488,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     commonClauses.push(`(${textClauses.join(' OR ')})`);
 
+    const driverExclusions = await this.resolveDriverAccessExclusions(
+      provider,
+      user,
+      partition,
+      sharedSet,
+      inactiveAccountIds,
+      agentAllowedIds,
+      filters.AccountID,
+      agentAllowedIds ? [...agentAllowedIds] : null,
+    );
+    if (driverExclusions.AllCandidateAccountsExcluded) {
+      return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
+    }
+    if (driverExclusions.Clauses.length > 0) {
+      commonClauses.push(...driverExclusions.Clauses);
+    }
+
     const page = await this.queryPartitionedThreads(
       provider,
       user,
@@ -9054,9 +9522,43 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (agentAllowedIds) {
       visibleThreads = visibleThreads.filter((t) => agentAllowedIds.Has(t.AccountID));
     }
-    await this.scrubRevokedThreadTriageSummaries(provider, user, visibleThreads, sharedSet);
-    const summaries = await this.buildThreadSummaries(provider, user, visibleThreads, sharedSet);
-    return { Threads: visibleThreads, ThreadSummaries: summaries, TotalCount: visibleThreads.length };
+    if (driverExclusions.ExcludedAccountIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedAccountIds.Has(t.AccountID));
+    }
+    if (driverExclusions.ExcludedThreadIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedThreadIds.Has(t.ID));
+    }
+    const provenanceByAccount = await this.ensureProvenanceForThreads(
+      provider,
+      user,
+      visibleThreads,
+      sharedSet,
+      driverExclusions.ProvenanceByAccount,
+    );
+    visibleThreads = await this.filterThreadsByDriverAccess(provider, user, visibleThreads, provenanceByAccount);
+    const visibleTotal =
+      visibleThreads.length < page.Threads.length
+        ? Math.max(visibleThreads.length, page.TotalCount - (page.Threads.length - visibleThreads.length))
+        : page.TotalCount;
+    const suppressedTriageSummaryThreadIds = await this.scrubRevokedThreadTriageSummaries(
+      provider,
+      user,
+      visibleThreads,
+      sharedSet,
+    );
+    const summaryResult = await this.buildThreadSummaries(
+      provider,
+      user,
+      visibleThreads,
+      sharedSet,
+      suppressedTriageSummaryThreadIds,
+      provenanceByAccount,
+    );
+    return {
+      Threads: summaryResult.Threads,
+      ThreadSummaries: summaryResult.ThreadSummaries,
+      TotalCount: visibleTotal,
+    };
   }
 
   /**
@@ -9092,7 +9594,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, trustedAgentId);
     if (gated.Status === 'not_found') {
-      return { Thread: null, Messages: [], Links: [], ReanchoredLinks: [], Tags: [], AudienceHash: null };
+      return {
+        Thread: null,
+        Messages: [],
+        Links: [],
+        ReanchoredLinks: [],
+        Tags: [],
+        AudienceHash: null,
+        ...(gated.ScopeRestricted
+          ? {
+              ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+              ErrorMessage: gated.ErrorMessage,
+            }
+          : {}),
+      };
     }
     if (gated.Status === 'not_bound') {
       return {
@@ -9123,7 +9638,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const canExposeAnchorQuote = canReadBody && canReadLinkAnchor;
 
     const rv = RunView.FromMetadataProvider(provider);
-    const [rawMessagesOutcome, linkRes, tags, resolvedPolicy] = await Promise.all([
+    const [rawMessagesOutcome, linkRes, tags, resolvedPolicy, channelType] = await Promise.all([
       canReadMessages
         ? this.loadThreadMessagesWithStatus(provider, user, rawThread.ID, IsSharedGrant)
         : Promise.resolve({ Success: true, Messages: [] as MJInboxMessageEntity[] }),
@@ -9139,22 +9654,91 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         : Promise.resolve({ Success: true, Results: [] as MJInboxEntityLinkEntity[] }),
       this.loadTagsForThread(provider, user, rawThread.ID),
       LoadAndResolveEffectiveInboxPolicy(provider, user),
+      account ? this.loadChannelType(provider, user, account.ChannelTypeID) : Promise.resolve(null),
     ]);
 
+    const channelDriver = channelType ? this.tryResolveChannelDriver(channelType) : null;
+    const effectiveCachePolicy = ResolveEffectiveInboxCachePolicy({
+      ChannelType: channelType,
+      Driver: channelDriver,
+      ChannelRegistry: this.ChannelRegistry,
+    });
+    const isNoCacheThread = IsInboxNoCachePolicy(effectiveCachePolicy);
+    // H8: Suppress stored body-quote anchor excerpts on NoCache threads BEFORE re-anchoring or link projection.
+    const effectiveCanExposeAnchorQuote = canExposeAnchorQuote && !isNoCacheThread;
+
     const rawMessages = rawMessagesOutcome.Messages;
-    if (!canReadMessages || !rawMessagesOutcome.Success) {
-      // R3-H1: Fail closed when messages cannot be read or failed to load so stale TriageSummary is never served unverified!
-      rawThread.TriageSummary = null;
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account?.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
+    );
+
+    // M8: Create detached caller-projected read models IMMEDIATELY after loading so normalization,
+    // revocation scrubbing, and live NoCache hydration NEVER mutate backing entity instances in place.
+    const threadInitialOverrides: Record<string, unknown> = {};
+    if (!canReadMessages || !rawMessagesOutcome.Success || isNoCacheThread) {
+      // R3-H1 + H8: Fail closed when messages cannot be read, failed to load, or channel is NoCache.
+      threadInitialOverrides['TriageSummary'] = null;
     }
-    const rawMessagesById = new Map<string, MJInboxMessageEntity>();
-    for (const m of rawMessages) {
-      if (typeof m.BodyPlainText === 'string') {
-        m.BodyPlainText = NormalizeCanonicalText(m.BodyPlainText);
+    if (isNoCacheThread) {
+      threadInitialOverrides['Snippet'] = null;
+    }
+    const thread = await this.cloneDetachedProjectedEntity(
+      provider,
+      user,
+      'MJ: Inbox Threads',
+      rawThread,
+      threadInitialOverrides,
+    );
+
+    // Capture original pre-scrub MetadataJSON before NoCache hydration strips draftSourceManifest
+    // and triageProvenance so the revocation check below can still detect revoked draft sources and
+    // clear revoked draft subjects on detached read models (H8).
+    const rawMetadataByMsgId = new Map<string, string | null>();
+    if (isNoCacheThread) {
+      for (const rm of rawMessages) {
+        if (rm.ID) {
+          rawMetadataByMsgId.set(rm.ID.trim().toLowerCase(), rm.MetadataJSON ?? null);
+        }
       }
-      if (typeof m.Subject === 'string') {
-        m.Subject = NormalizeCanonicalText(m.Subject);
-      }
-      rawMessagesById.set(m.ID.toLowerCase(), m);
+    }
+    const messages: MJInboxMessageEntity[] = isNoCacheThread
+      ? await this.hydrateNoCacheMessagesInMemory({
+          Provider: provider,
+          User: user,
+          Account: account,
+          ChannelType: channelType,
+          ChannelDriver: channelDriver,
+          ThreadProviderID: rawThread.ProviderThreadID,
+          Messages: rawMessages,
+          CanReadBody: canReadBody,
+          CanReadBodyHtml: canReadMessages && !deniedMsgFields.has('bodyhtml'),
+          InternalDomains: effectiveInternalDomains,
+          InternalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+        })
+      : await Promise.all(
+          rawMessages.map((m) => {
+            const normOverrides: Record<string, unknown> = {};
+            if (canReadBody && typeof m.BodyPlainText === 'string') {
+              normOverrides['BodyPlainText'] = NormalizeCanonicalText(m.BodyPlainText);
+            }
+            if (!deniedMsgFields.has('subject') && typeof m.Subject === 'string') {
+              normOverrides['Subject'] = NormalizeCanonicalText(m.Subject);
+            }
+            return this.cloneDetachedProjectedEntity(
+              provider,
+              user,
+              'MJ: Inbox Messages',
+              m,
+              normOverrides,
+            );
+          }),
+        );
+
+    const projectedMessagesById = new Map<string, MJInboxMessageEntity>();
+    for (const m of messages) {
+      projectedMessagesById.set(m.ID.toLowerCase(), m);
     }
 
     const sharedVerifyResolver = new DeterministicT0Resolver();
@@ -9166,25 +9750,36 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       canReadLinkDisplayName,
       sharedVerifyResolver,
       sharedVerifyCache,
-      canExposeAnchorQuote && !['targetentityid', 'targetrecordid', 'resolverid', 'state', 'messageid', 'confidence']
-        .some(field => deniedLinkFields.has(field)) ? rawMessagesById : undefined,
+      effectiveCanExposeAnchorQuote &&
+        !['targetentityid', 'targetrecordid', 'resolverid', 'state', 'messageid', 'confidence'].some((field) =>
+          deniedLinkFields.has(field),
+        )
+        ? projectedMessagesById
+        : undefined,
     );
 
     const reanchoredLinks = verifiedLinks.map(({ Link: link, VerifiedDisplayName, Mention }): ReanchoredInboxLink => {
       let anchorResult: ReanchorResult | null = null;
       const parsedAnchor =
-        canExposeAnchorQuote && link.TextQuoteAnchorJSON
+        effectiveCanExposeAnchorQuote && link.TextQuoteAnchorJSON
           ? ParseInboxTextQuoteAnchor(link.TextQuoteAnchorJSON)
           : null;
-      if (canExposeAnchorQuote && parsedAnchor && link.MessageID) {
-        const msg = rawMessagesById.get(link.MessageID.toLowerCase());
+      if (effectiveCanExposeAnchorQuote && parsedAnchor && link.MessageID) {
+        const msg = projectedMessagesById.get(link.MessageID.toLowerCase());
         if (msg?.BodyPlainText) {
           anchorResult = ReanchorTextQuote(parsedAnchor, msg.BodyPlainText, this.hmacSecret);
         }
       }
       return {
-        ...(Mention ?? (link.LinkKind === 'Inline T0' ? { SourceOrigin: 'DeterministicT0', VisualCategory: 'EntityRecord',
-          IsConfirmed: link.State === 'Confirmed', IsAIMatched: false } : {})),
+        ...(Mention ??
+          (link.LinkKind === 'Inline T0'
+            ? {
+                SourceOrigin: 'DeterministicT0',
+                VisualCategory: 'EntityRecord',
+                IsConfirmed: link.State === 'Confirmed',
+                IsAIMatched: false,
+              }
+            : {})),
         LinkID: link.ID,
         MessageID: link.MessageID ?? null,
         TargetEntityID: link.TargetEntityID,
@@ -9193,7 +9788,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         LinkKind: link.LinkKind,
         State: link.State,
         Confidence: link.Confidence,
-        MatchedText: canExposeAnchorQuote ? (parsedAnchor?.Exact ?? null) : null,
+        MatchedText: effectiveCanExposeAnchorQuote ? (parsedAnchor?.Exact ?? null) : null,
         Anchor: anchorResult,
       };
     });
@@ -9209,22 +9804,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const links = await Promise.all(
       verifiedLinks.map(({ Link: link, VerifiedDisplayName }) =>
         this.projectEntityLinkForCaller(provider, user, link, {
-          CanExposeAnchorQuote: canExposeAnchorQuote,
-          CanReadLinkAnchor: canReadLinkAnchor,
+          CanExposeAnchorQuote: effectiveCanExposeAnchorQuote,
+          CanReadLinkAnchor: canReadLinkAnchor && !isNoCacheThread,
           CanReadLinkDisplayName: canReadLinkDisplayName,
           VerifiedDisplayName: VerifiedDisplayName,
         }),
       ),
     );
-
-    const thread = IsSharedGrant
-      ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
-      : rawThread;
-    const messages = IsSharedGrant
-      ? await Promise.all(
-          rawMessages.map((m) => this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m)),
-        )
-      : rawMessages;
 
     // R4-H11: Compute GetThread AudienceHash + authoritative caller-visible AudienceRecipients
     // AFTER shared-user FLS projection and ONLY when the caller can read message audience fields.
@@ -9233,12 +9819,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       rawMessagesOutcome.Success &&
       !deniedMsgFields.has('recipientsjson') &&
       !deniedMsgFields.has('senderaddress');
-    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
-      resolvedPolicy.EffectivePolicy.InternalDomains,
-      account?.AddressOrHandle,
-      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
-    );
-
     // Lazy self-heal for stale email IsExternalAudience flags (e.g. threads synced before
     // InternalDomains configuration or outside the active sync window). Strictly owner-only
     // (!IsSharedGrant) and email-only so a shared viewer's broader policy can NEVER de-escalate
@@ -9259,14 +9839,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         rawThread.IsExternalAudience !== recomputed.IsExternalAudience ||
         (rawThread.ExternalParticipantsJSON ?? null) !== nextExtJson
       ) {
-        rawThread.IsExternalAudience = recomputed.IsExternalAudience;
-        rawThread.ExternalParticipantsJSON = nextExtJson;
         thread.IsExternalAudience = recomputed.IsExternalAudience;
         thread.ExternalParticipantsJSON = nextExtJson;
-        try {
-          await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => rawThread.Save());
-        } catch {
-          // Best-effort lazy heal: never fail GetThread on read-only permissions
+        // M8: Never mutate or persist backing thread rows during GetThread on NoCache channels.
+        if (!isNoCacheThread) {
+          rawThread.IsExternalAudience = recomputed.IsExternalAudience;
+          rawThread.ExternalParticipantsJSON = nextExtJson;
+          try {
+            await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => rawThread.Save());
+          } catch {
+            // Best-effort lazy heal: never fail GetThread on read-only permissions
+          }
         }
       }
     }
@@ -9293,24 +9876,49 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const audienceHash = threadAudience.AudienceHash;
     const audienceRecipients = threadAudience.AudienceRecipients;
 
-    // Revalidate persisted draftSourceManifest AND triageProvenance.SourceManifest via unified verifier (R3-H1).
+    // Revalidate persisted draftSourceManifest AND triageProvenance.SourceManifest via unified verifier (R3-H1 / H8).
+    // On NoCache threads, inspect the pre-scrub raw metadata so stripping draftSourceManifest cannot bypass
+    // revoked-source draft subject suppression, then apply final NoCache metadata sanitization.
     const checkManifestRevoked = async (manifest: unknown): Promise<boolean> =>
       this.isSourceManifestRevokedOrStale(provider, user, manifest, sharedVerifyCache);
     for (const msg of messages) {
-      if (!msg.MetadataJSON || !msg.MetadataJSON.trim()) continue;
-      let parsedMeta: Record<string, unknown> | null = null;
-      try {
-        const raw = JSON.parse(msg.MetadataJSON) as unknown;
-        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-          parsedMeta = raw as Record<string, unknown>;
+      const preScrubMetaRaw = isNoCacheThread ? (rawMetadataByMsgId.get(msg.ID.trim().toLowerCase()) ?? null) : null;
+      let preScrubParsed: Record<string, unknown> | null = null;
+      if (preScrubMetaRaw && preScrubMetaRaw.trim()) {
+        try {
+          const parsedRaw = JSON.parse(preScrubMetaRaw) as unknown;
+          if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
+            preScrubParsed = parsedRaw as Record<string, unknown>;
+          }
+        } catch {
+          preScrubParsed = null;
         }
-      } catch {
-        parsedMeta = null;
       }
-      if (!parsedMeta) continue;
+      let parsedMeta: Record<string, unknown> | null = null;
+      if (msg.MetadataJSON && msg.MetadataJSON.trim()) {
+        try {
+          const raw = JSON.parse(msg.MetadataJSON) as unknown;
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            parsedMeta = raw as Record<string, unknown>;
+          }
+        } catch {
+          parsedMeta = null;
+        }
+      }
+      if (!parsedMeta && !preScrubParsed) {
+        if (isNoCacheThread && msg.MetadataJSON) {
+          msg.MetadataJSON = ScrubNoCacheMetadataJsonString(msg.MetadataJSON).Value;
+        }
+        continue;
+      }
       let metaChanged = false;
-      const nextMeta: Record<string, unknown> = { ...parsedMeta };
-      if (msg.IsDraft && await checkManifestRevoked(parsedMeta['draftSourceManifest'])) {
+      const nextMeta: Record<string, unknown> = { ...(parsedMeta ?? {}) };
+      const draftManifestToCheck = isNoCacheThread
+        ? (preScrubParsed?.['draftSourceManifest'] !== undefined
+            ? preScrubParsed['draftSourceManifest']
+            : parsedMeta?.['draftSourceManifest'])
+        : parsedMeta?.['draftSourceManifest'];
+      if (msg.IsDraft && draftManifestToCheck !== undefined && await checkManifestRevoked(draftManifestToCheck)) {
         msg.Subject = null;
         msg.BodyPlainText = null;
         msg.BodyHTML = null;
@@ -9318,7 +9926,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         delete nextMeta['draftSourceManifest'];
         metaChanged = true;
       }
-      const rawProv = parsedMeta['triageProvenance'];
+      const rawProv = isNoCacheThread
+        ? (preScrubParsed?.['triageProvenance'] !== undefined
+            ? preScrubParsed['triageProvenance']
+            : parsedMeta?.['triageProvenance'])
+        : parsedMeta?.['triageProvenance'];
       if (rawProv && typeof rawProv === 'object' && !Array.isArray(rawProv)) {
         const provObj = rawProv as Record<string, unknown>;
         if (await checkManifestRevoked(provObj['SourceManifest'])) {
@@ -9335,7 +9947,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
       }
       if (metaChanged) {
-        msg.MetadataJSON = JSON.stringify(nextMeta);
+        const serialized = JSON.stringify(nextMeta);
+        msg.MetadataJSON = isNoCacheThread ? ScrubNoCacheMetadataJsonString(serialized).Value : serialized;
+      } else if (isNoCacheThread && msg.MetadataJSON) {
+        msg.MetadataJSON = ScrubNoCacheMetadataJsonString(msg.MetadataJSON).Value;
       }
       // Project reactions per-viewer on Org Shared mailboxes so ReactedByMe never leaks across callers (H2).
       if (account?.AccountScope === 'Org Shared' && Array.isArray(nextMeta['reactions'])) {
@@ -9372,7 +9987,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       preProjectionAnchoredLinkIds,
     );
 
-    const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
     const resolvedChannelKind = ResolveSourceChannelKind({
       ThreadMessages: rawMessages,
       ThreadProviderID: rawThread.ProviderThreadID,
@@ -9536,7 +10150,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     if (gated.Status === 'not_found') {
-      return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Thread not found.' };
+      return {
+        Success: false,
+        ErrorCode: gated.ScopeRestricted ? INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE : 'NOT_FOUND',
+        ErrorMessage: gated.ScopeRestricted && gated.ErrorMessage ? gated.ErrorMessage : 'Thread not found.',
+      };
     }
 
     const principal = CreatePrincipalContext(user);
@@ -10431,7 +11049,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     BodyPlainText?: string;
     Cautions?: string[];
     PromptRunID?: string;
-    ErrorCode?: 'NOT_FOUND' | 'DRAFT_BLOCKED' | 'SAVE_FAILED' | 'AGENT_NOT_BOUND';
+    ErrorCode?:
+      | 'NOT_FOUND'
+      | 'DRAFT_BLOCKED'
+      | 'SAVE_FAILED'
+      | 'AGENT_NOT_BOUND'
+      | typeof INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE;
     ErrorMessage?: string;
     BindingDenial?: InboxAgentBindingDenial;
   }> {
@@ -10445,7 +11068,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     if (!data.Thread) {
-      return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Thread not found.' };
+      const isScopeRestricted = data.ErrorCode === INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE;
+      return {
+        Success: false,
+        ErrorCode: isScopeRestricted ? INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE : 'NOT_FOUND',
+        ErrorMessage: data.ErrorMessage ?? 'Thread not found.',
+      };
     }
 
     const [account, policy] = await Promise.all([
@@ -10513,6 +11141,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       recipientEmails,
       audienceResolved,
     );
+    const draftCachePolicy = ResolveEffectiveInboxCachePolicy({
+      ChannelType: channelType,
+      ChannelRegistry: this.ChannelRegistry,
+    });
+    const draftIsNoCache = IsInboxNoCachePolicy(draftCachePolicy);
+    if (draftIsNoCache && input.PersistDraft) {
+      return {
+        Success: false,
+        ErrorCode: 'DRAFT_BLOCKED',
+        ErrorMessage: 'Persisting drafts is disabled for NoCache channels to prevent storing uncached message content.',
+      };
+    }
     const directBody = typeof input.BodyPlainText === 'string' ? input.BodyPlainText.trim() : '';
     let draft: {
       Success: boolean;
@@ -10566,6 +11206,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Cautions: directCautions,
       };
     } else {
+      if (draftIsNoCache) {
+        return {
+          Success: false,
+          ErrorCode: 'DRAFT_BLOCKED',
+          ErrorMessage: 'AI draft generation is disabled for NoCache channels to prevent sending uncached content to LLM prompts.',
+        };
+      }
       const userStylePrefs = await this.loadUserDraftStylePreferences(provider, user);
       draft = await this.AIService.GenerateDraftReply(provider, user, policy, {
         ChannelKind: sourceChannelKind,
@@ -10773,6 +11420,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Recipients: InboxRecipient[];
     HasExternalRecipient: boolean;
     AudienceHash?: string;
+    ErrorCode?: string;
     ErrorMessage?: string;
   }> {
     const isReplyLike = input.MessageKind === 'Reply' || input.MessageKind === 'Reply All';
@@ -10826,13 +11474,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let existingThreadIsShared = false;
     let threadMessages: MJInboxMessageEntity[] = [];
     if (effectiveThreadId) {
-      const access = await this.LoadAccessibleThread(provider, user, effectiveThreadId, true);
-      if (!access) {
+      const access = await this.loadAccessibleThreadWithStatus(provider, user, effectiveThreadId, true);
+      if (access.Status !== 'ok') {
         return {
           Success: false,
           Recipients: [],
           HasExternalRecipient: false,
-          ErrorMessage: `Thread '${effectiveThreadId}' not found or not accessible to caller.`,
+          ...(access.Status === 'scope_restricted'
+            ? {
+                ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                ErrorMessage: access.ErrorMessage,
+              }
+            : {
+                ErrorMessage: `Thread '${effectiveThreadId}' not found or not accessible to caller.`,
+              }),
         };
       }
       existingThread = access.Thread;
@@ -11246,12 +11901,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let existingThreadIsShared = false;
     let threadMessages: MJInboxMessageEntity[] = [];
     if (input.ThreadID) {
-      const access = await this.LoadAccessibleThread(provider, user, input.ThreadID, true);
-      if (!access) {
+      const access = await this.loadAccessibleThreadWithStatus(provider, user, input.ThreadID, true);
+      if (access.Status !== 'ok') {
         return {
           Success: false,
           OutboxState: 'None',
-          ErrorMessage: `Thread '${input.ThreadID}' not found or not accessible to caller.`,
+          ...(access.Status === 'scope_restricted'
+            ? {
+                ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                ErrorMessage: access.ErrorMessage,
+              }
+            : {
+                ErrorMessage: `Thread '${input.ThreadID}' not found or not accessible to caller.`,
+              }),
         };
       }
       existingThread = access.Thread;
@@ -11539,6 +12201,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       MessageID?: string;
       UndoWindowSeconds?: number;
       SendsAt?: Date;
+      TransientNoCachePayload?: { BodyPlainText: string; BodyHTML: string | null };
     }> => {
       let recentAgentSends = 0;
       if (isAgentInitiated) {
@@ -11686,6 +12349,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         };
       }
 
+      const sendCachePolicy = ResolveEffectiveInboxCachePolicy({
+        ChannelType: channelType,
+        Driver: driver,
+        ChannelRegistry: this.ChannelRegistry,
+      });
+      const sendIsNoCache = IsInboxNoCachePolicy(sendCachePolicy);
       const activeThread =
         existingThread ??
         (await this.createOutboundThread(
@@ -11696,6 +12365,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           normalizedBody,
           hasExternal,
           composeTargetProviderThreadId,
+          sendIsNoCache,
         ));
       if (!activeThread) {
         return { EarlyReturn: { Success: false, OutboxState: 'None', ErrorMessage: 'Failed to create outbound thread.' } };
@@ -11720,12 +12390,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       msg.SenderName = ResolveOutboundSenderDisplayName(account, user);
       msg.SenderAddress = account.AddressOrHandle ?? user.Email;
       msg.RecipientsJSON = JSON.stringify(recipients);
-      msg.Subject = normalizedSubject;
-      msg.BodyPlainText = normalizedBody;
-      msg.BodyHTML = input.BodyHTML?.trim()
+      const outboundHtml = input.BodyHTML?.trim()
         ? NormalizeOutboundInboxHtml(input.BodyHTML)
         : RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
-      msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
+      msg.Subject = normalizedSubject;
+      if (sendIsNoCache) {
+        // H2: Zero-persistence contract — never write BodyPlainText, BodyHTML, or CanonicalDigest to DB on NoCache.
+        msg.BodyPlainText = null;
+        msg.BodyHTML = null;
+        msg.CanonicalDigest = null;
+      } else {
+        msg.BodyPlainText = normalizedBody;
+        msg.BodyHTML = outboundHtml;
+        msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
+      }
       if (normalizedAttachments.length > 0) {
         msg.AttachmentsJSON = JSON.stringify(
           normalizedAttachments.map((att) => ({
@@ -11748,11 +12426,37 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       msg.ActionExecutionLogID = input.ActionExecutionLogID ?? null;
       msg.GovernanceDecisionJSON = JSON.stringify(decision);
       const boundThreadProviderId = NormalizeThreadProviderTarget(activeThread.ProviderThreadID);
+      const authoritativeReplySourceRes = sendIsNoCache
+        ? await this.resolveAuthoritativeReplySourceBodyMap({
+            Provider: provider,
+            User: user,
+            Account: account,
+            ChannelType: channelType,
+            Driver: driver,
+            ThreadProviderID: activeThread.ProviderThreadID,
+            ThreadMessages: threadMessages,
+            CurrentMessageID: msg.ID,
+            MessageKind: input.MessageKind,
+            InternalDomains: audienceRes.EffectiveInternalDomains,
+            InternalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+          })
+        : { Ok: true as const, Bodies: undefined };
+      if (authoritativeReplySourceRes.Ok === false) {
+        return {
+          EarlyReturn: {
+            Success: false,
+            OutboxState: 'None',
+            AudienceHash: audienceHash,
+            ErrorMessage: authoritativeReplySourceRes.ErrorMessage,
+          },
+        };
+      }
       const resolvedReplySource = resolveBoundReplySource(
         threadMessages,
         msg.ID,
         input.MessageKind,
         this.hmacSecret,
+        authoritativeReplySourceRes.Bodies,
       );
       if (resolvedReplySource.Valid === false) {
         return {
@@ -11776,6 +12480,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ...(normalizedAttachments.length > 0 ? { outboundAttachments: normalizedAttachments } : {}),
       });
 
+      const transientOutboundPayload = { BodyPlainText: normalizedBody, BodyHTML: outboundHtml };
       if (isAgentInitiated && !decision.AllowedToSend) {
         const approvalOutcome = await this.saveAgentApprovalOrPlainDraft(
           provider,
@@ -11790,11 +12495,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           input.TrustedAgentRunID ?? null,
           resolvedReplySource.BoundSource,
           resolvedReplySource.SourceMessage,
+          sendCachePolicy,
+          transientOutboundPayload,
         );
         return { EarlyReturn: approvalOutcome };
       }
 
-      const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
+      // H2: On NoCache, dispatch immediately (undoWindowSec = 0) with the transient in-memory payload
+      // so body text is never persisted to MJ: Inbox Messages during an undo grace window.
+      const undoWindowSec = sendIsNoCache ? 0 : Math.max(0, decision.UndoWindowSeconds);
       const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
       msg.AuthoredBy = isAgentInitiated ? 'Agent Auto Send' : 'Human';
       msg.IsDraft = false;
@@ -11817,6 +12526,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         MessageID: msg.ID,
         UndoWindowSeconds: undoWindowSec,
         SendsAt: sendsAt,
+        TransientNoCachePayload: sendIsNoCache ? transientOutboundPayload : undefined,
       };
     };
 
@@ -11844,7 +12554,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     // instead of marking Sent without calling DispatchMessage. Thread activity fields
     // (MessageCount, LastMessageAt, IsExternalAudience) update only on actual dispatch.
     if (undoWindowSec === 0) {
-      const dispatchOutcome = await this.claimAndDispatchMessage(provider, user, messageId, new Date(), false);
+      const dispatchOutcome = await this.claimAndDispatchMessage(
+        provider,
+        user,
+        messageId,
+        new Date(),
+        false,
+        undefined,
+        reservation.TransientNoCachePayload,
+      );
       if (!dispatchOutcome.Dispatched) {
         return {
           Success: false,
@@ -11912,6 +12630,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           ErrorMessage: 'Cannot revert a message with an unknown or ambiguous dispatch failure; verify delivery in the channel first.',
         };
       }
+      const revertCachePolicy = await ResolveAccountEffectiveCachePolicy(
+        provider,
+        user,
+        msg.AccountID,
+        this.ChannelRegistry,
+      );
+      if (IsInboxNoCachePolicy(revertCachePolicy)) {
+        return {
+          Success: false,
+          ErrorMessage: 'Cannot revert a failed NoCache message to a persisted draft.',
+        };
+      }
       const isShared = await this.isSharedAccountId(provider, user, msg.AccountID);
       return this.writeGrantAuthorizedOwnedMessageUpdate(provider, user, msg, isShared, (record) => {
         record.OutboxState = 'None';
@@ -11936,7 +12666,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       BodyHTML?: string | null;
       Recipients?: unknown;
     },
-  ): Promise<{ Success: boolean; MessageID?: string; AudienceHash?: string; ErrorMessage?: string }> {
+  ): Promise<{ Success: boolean; MessageID?: string; AudienceHash?: string; ErrorCode?: string; ErrorMessage?: string }> {
     if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Messages')) {
       return { Success: false, ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.' };
     }
@@ -11962,6 +12692,41 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           ErrorMessage: `Message cannot be edited in state '${msg.OutboxState}'.`,
         };
       }
+      let verifiedDraftThreadAccess: { Thread: MJInboxThreadEntity; IsSharedGrant: boolean } | null = null;
+      if (msg.ThreadID) {
+        const draftAccess = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+        if (draftAccess.Status !== 'ok') {
+          return {
+            Success: false,
+            ...(draftAccess.Status === 'scope_restricted'
+              ? {
+                  ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                  ErrorMessage: draftAccess.ErrorMessage,
+                }
+              : {
+                  ErrorMessage: 'Draft thread not found or not accessible.',
+                }),
+          };
+        }
+        verifiedDraftThreadAccess = {
+          Thread: draftAccess.Thread,
+          IsSharedGrant: draftAccess.IsSharedGrant,
+        };
+      }
+
+      const updateDraftCachePolicy = await ResolveAccountEffectiveCachePolicy(
+        provider,
+        user,
+        msg.AccountID,
+        this.ChannelRegistry,
+      );
+      const updateDraftIsNoCache = IsInboxNoCachePolicy(updateDraftCachePolicy);
+      if (updateDraftIsNoCache && (patch.BodyPlainText !== undefined || patch.BodyHTML !== undefined)) {
+        return {
+          Success: false,
+          ErrorMessage: 'Draft persistence is disabled for NoCache channels.',
+        };
+      }
 
       let normalizedRecipientsJson: string | undefined;
       let nextAudienceHash: string | undefined = msg.AudienceHash ?? undefined;
@@ -11981,11 +12746,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (structuralErr) {
           return { Success: false, ErrorMessage: structuralErr };
         }
-        const [account, resolvedPolicy, threadAccess] = await Promise.all([
+        const [account, resolvedPolicy] = await Promise.all([
           this.loadAccount(provider, user, msg.AccountID),
           LoadAndResolveEffectiveInboxPolicy(provider, user),
-          msg.ThreadID ? this.LoadAccessibleThread(provider, user, msg.ThreadID, true) : Promise.resolve(null),
         ]);
+        const threadAccess = verifiedDraftThreadAccess;
         const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
         const driver = channelType ? this.ChannelRegistry.ResolveDriver(channelType) : null;
         if (account && channelType && driver) {
@@ -12153,6 +12918,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 }
               : {}),
           });
+        }
+        if (updateDraftIsNoCache) {
+          scrubNoCacheMessageFieldsInPlace(record);
         }
         if (contentChanged && record.AuthoredBy === 'Agent Draft Unedited') {
           record.AuthoredBy = 'Agent Draft Edited';
@@ -12352,11 +13120,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
 
       const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-      const draftThreadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-      const draftThread = draftThreadAccess?.Thread ?? null;
-      if (!draftThread) {
-        return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft thread not found or not accessible.' };
+      const draftThreadAccessRes = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+      if (draftThreadAccessRes.Status !== 'ok') {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ...(draftThreadAccessRes.Status === 'scope_restricted'
+            ? {
+                ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                ErrorMessage: draftThreadAccessRes.ErrorMessage,
+              }
+            : {
+                ErrorMessage: 'Draft thread not found or not accessible.',
+              }),
+        };
       }
+      const draftThreadAccess = draftThreadAccessRes;
+      const draftThread = draftThreadAccess.Thread;
       const normalizedDraftThreadTarget = NormalizeThreadProviderTarget(draftThread.ProviderThreadID);
       const draftThreadMessagesRes = await this.loadThreadMessagesWithStatus(
         provider,
@@ -12654,11 +13434,41 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ChannelType: channelType,
       });
 
+      const sendDraftCachePolicy = ResolveEffectiveInboxCachePolicy({
+        ChannelType: channelType,
+        Driver: driver,
+        ChannelRegistry: this.ChannelRegistry,
+      });
+      const sendDraftIsNoCache = IsInboxNoCachePolicy(sendDraftCachePolicy);
+      const authoritativeDraftReplyRes = sendDraftIsNoCache
+        ? await this.resolveAuthoritativeReplySourceBodyMap({
+            Provider: provider,
+            User: user,
+            Account: account,
+            ChannelType: channelType,
+            Driver: driver,
+            ThreadProviderID: draftThread?.ProviderThreadID,
+            ThreadMessages: draftThreadMessages,
+            CurrentMessageID: msg.ID,
+            MessageKind: effectiveMessageKind,
+            InternalDomains: audienceRes.EffectiveInternalDomains,
+            InternalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+          })
+        : { Ok: true as const, Bodies: undefined };
+      if (authoritativeDraftReplyRes.Ok === false) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          AudienceHash: audienceHash,
+          ErrorMessage: authoritativeDraftReplyRes.ErrorMessage,
+        };
+      }
       const resolvedDraftReplySource = resolveBoundReplySource(
         draftThreadMessages,
         msg.ID,
         effectiveMessageKind,
         this.hmacSecret,
+        authoritativeDraftReplyRes.Bodies,
       );
       if (resolvedDraftReplySource.Valid === false) {
         return {
@@ -12670,12 +13480,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
 
       const canBackfillBodyHtml =
+        !sendDraftIsNoCache &&
         options?.BodyHTML === undefined &&
         !shouldClearBodyHtml &&
         !(msg.BodyHTML && msg.BodyHTML.trim()) &&
         normalizedBody.trim().length > 0 &&
         !this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', ['BodyHTML']);
-      const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
+      const explicitDraftBodyReplaced = shouldClearBodyHtml || options?.BodyPlainText !== undefined;
+      const sendDraftTransientHtml =
+        options?.BodyHTML !== undefined
+          ? options.BodyHTML
+            ? NormalizeOutboundInboxHtml(options.BodyHTML)
+            : options.BodyHTML
+          : explicitDraftBodyReplaced || sendDraftIsNoCache
+            ? RenderInboxMarkdownToSafeHtml(normalizedBody) || null
+            : RenderInboxMarkdownToSafeHtml(normalizedBody) || msg.BodyHTML || null;
+      const undoWindowSec = sendDraftIsNoCache ? 0 : Math.max(0, decision.UndoWindowSeconds);
       const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
       const isSharedAccount = account.AccountScope === 'Org Shared';
       const writeRes = await this.writeGrantAuthorizedOwnedMessageUpdate(
@@ -12690,13 +13510,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           if (options?.Subject !== undefined || normalizedSubject !== (record.Subject ?? '')) {
             record.Subject = normalizedSubject;
           }
-          if (options?.BodyPlainText !== undefined || normalizedBody !== (record.BodyPlainText ?? '')) {
-            record.BodyPlainText = normalizedBody;
-          }
-          if (options?.BodyHTML !== undefined) {
-            record.BodyHTML = options.BodyHTML ? NormalizeOutboundInboxHtml(options.BodyHTML) : options.BodyHTML;
-          } else if (shouldClearBodyHtml || canBackfillBodyHtml) {
-            record.BodyHTML = RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
+          if (sendDraftIsNoCache) {
+            record.BodyPlainText = null;
+            record.BodyHTML = null;
+            record.CanonicalDigest = null;
+          } else {
+            if (options?.BodyPlainText !== undefined || normalizedBody !== (record.BodyPlainText ?? '')) {
+              record.BodyPlainText = normalizedBody;
+            }
+            if (options?.BodyHTML !== undefined) {
+              record.BodyHTML = options.BodyHTML ? NormalizeOutboundInboxHtml(options.BodyHTML) : options.BodyHTML;
+            } else if (shouldClearBodyHtml || canBackfillBodyHtml) {
+              record.BodyHTML = RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
+            }
           }
           if (resolvedDraftAttachments.Modified) {
             record.AttachmentsJSON =
@@ -12712,7 +13538,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                   )
                 : null;
           }
-          record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
+          record.CanonicalDigest = sendDraftIsNoCache ? null : ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
           record.RecipientsJSON = JSON.stringify(classified);
           record.AudienceHash = audienceHash;
           // R4-H9 + R5-H11: Persist strictly validated boolean caller acknowledgement ONLY.
@@ -12752,6 +13578,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               ? { calendarResponse: effectiveCalendarResponse }
               : {}),
           });
+          if (sendDraftIsNoCache) {
+            scrubNoCacheMessageFieldsInPlace(record);
+          }
         },
       );
       if (!writeRes.Success) {
@@ -12759,7 +13588,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
 
       if (undoWindowSec === 0) {
-        const res = await this.claimAndDispatchMessageInner(provider, user, msg.ID, new Date(), false);
+        const res = await this.claimAndDispatchMessageInner(
+          provider,
+          user,
+          msg.ID,
+          new Date(),
+          false,
+          undefined,
+          sendDraftIsNoCache ? { BodyPlainText: normalizedBody, BodyHTML: sendDraftTransientHtml } : undefined,
+        );
         return {
           Success: res.Dispatched,
           ThreadID: msg.ThreadID,
@@ -12813,10 +13650,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         return { Success: false, ErrorMessage: `Message cannot be undone in state '${msg.OutboxState}'.` };
       }
       const cancelled = await this.atomicallyCancelQueuedMessage(provider, user, msg);
-      if (!cancelled) {
+      if (!cancelled.Cancelled) {
         return {
           Success: false,
-          ErrorMessage: 'Message could not be cancelled (already claimed for sending or cancelled).',
+          ErrorMessage:
+            cancelled.ErrorMessage ?? 'Message could not be cancelled (already claimed for sending or cancelled).',
         };
       }
       return { Success: true };
@@ -12960,6 +13798,26 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
         const req = reqRes.Results[0];
         if (req.Status === 'Approved') {
+          const msgCachePolicy = await ResolveAccountEffectiveCachePolicy(
+            provider,
+            user,
+            msg.AccountID,
+            this.ChannelRegistry,
+          );
+          const msgIsNoCache = IsInboxNoCachePolicy(msgCachePolicy);
+          const transientPayload = msgIsNoCache ? getNoCachePendingOutboundPayload(msg.ID, user.ID) : null;
+          if (msgIsNoCache && !transientPayload) {
+            const missingReason =
+              'NoCache approval payload is no longer available in ephemeral memory (process restarted or expired); please re-submit.';
+            const cancelled = await this.cancelMessageWithReason(provider, user, msg.ID, missingReason);
+            if (cancelled.Success) {
+              cancelledCount++;
+            } else if (cancelled.ErrorMessage) {
+              errors.push(`Failed to cancel message '${msg.ID}': ${cancelled.ErrorMessage}`);
+            }
+            errors.push(`Message '${msg.ID}': ${missingReason}`);
+            continue;
+          }
           const liveThreadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
           const liveThreadMessages = liveThreadAccess
             ? await this.loadThreadMessages(
@@ -12970,13 +13828,30 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 true,
               )
             : [];
-          const verification = this.verifyBoundApprovalRequest(
-            req,
-            msg,
-            liveThreadAccess?.Thread ?? null,
-            liveThreadMessages,
-            user,
-          );
+          const authoritativeSourceRes =
+            msgIsNoCache && liveThreadAccess
+              ? await this.resolveAuthoritativeReplySourceBodyMapForAccount(
+                  provider,
+                  user,
+                  msg.AccountID,
+                  liveThreadAccess.Thread.ProviderThreadID,
+                  liveThreadMessages,
+                  msg.ID,
+                  msg.MessageKind,
+                  parseBoundReplySourceFromMetadata(msg.MetadataJSON).Value?.MessageID ?? null,
+                )
+              : { Ok: true as const, Bodies: undefined };
+          const verification = authoritativeSourceRes.Ok === false
+            ? { Valid: false, Reason: authoritativeSourceRes.ErrorMessage, AlreadyConsumed: false, SameMessage: false }
+            : this.verifyBoundApprovalRequest(
+                req,
+                msg,
+                liveThreadAccess?.Thread ?? null,
+                liveThreadMessages,
+                user,
+                transientPayload?.BodyPlainText,
+                authoritativeSourceRes.Bodies,
+              );
           if (!verification.Valid) {
             // If another replica already consumed this approval for the exact same message,
             // skip cleanly instead of cancelling or overwriting an in-flight/sent message (F-4).
@@ -12991,6 +13866,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             );
             if (cancelled.Success) {
               cancelledCount++;
+            } else if (cancelled.ErrorMessage) {
+              errors.push(`Failed to cancel message '${msg.ID}': ${cancelled.ErrorMessage}`);
             }
             errors.push(`Message '${msg.ID}': ${verification.Reason ?? 'Approval binding validation failed.'}`);
             continue;
@@ -13013,12 +13890,29 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 isSharedGrant,
                 true,
               );
+              const freshAuthoritativeSourceRes = msgIsNoCache
+                ? await this.resolveAuthoritativeReplySourceBodyMapForAccount(
+                    provider,
+                    user,
+                    claimedMsg.AccountID,
+                    liveThread.ProviderThreadID,
+                    freshMessages,
+                    claimedMsg.ID,
+                    claimedMsg.MessageKind,
+                    parseBoundReplySourceFromMetadata(claimedMsg.MetadataJSON).Value?.MessageID ?? null,
+                  )
+                : { Ok: true as const, Bodies: undefined };
+              if (freshAuthoritativeSourceRes.Ok === false) {
+                return { Ok: false, ErrorMessage: freshAuthoritativeSourceRes.ErrorMessage };
+              }
               const recheck = this.verifyBoundApprovalRequest(
                 req,
                 claimedMsg,
                 liveThread,
                 freshMessages,
                 user,
+                transientPayload?.BodyPlainText,
+                freshAuthoritativeSourceRes.Bodies,
               );
               if (!recheck.Valid) {
                 return { Ok: false, ErrorMessage: recheck.Reason ?? 'Approval binding validation failed.' };
@@ -13029,6 +13923,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               }
               return { Ok: true };
             },
+            transientPayload ?? undefined,
           );
           if (outcome.Dispatched) {
             sentCount++;
@@ -13088,11 +13983,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       LogError(`CancelPendingForInactiveUser query failed for '${ownerUserId}': ${res.ErrorMessage ?? 'unknown error'}`);
       return 0;
     }
+    const policyByAccount = await ResolveAccountsEffectiveCachePolicies(
+      provider,
+      discoveryUser,
+      res.Results.map((m) => m.AccountID),
+      this.ChannelRegistry,
+    );
     let cancelled = 0;
     for (const msg of res.Results) {
+      deleteNoCachePendingOutboundPayload(msg.ID);
       msg.OutboxState = 'Cancelled';
       msg.IsDraft = true;
       msg.OutboxError = 'Owner user account is deactivated; outbound dispatch cancelled.';
+      if (IsInboxNoCachePolicy(policyByAccount.Get(msg.AccountID))) {
+        scrubNoCacheMessageFieldsInPlace(msg);
+      }
       const saved = await RunInInboxServerWriteScope(discoveryUser.ID, ['MJ: Inbox Messages'], () => msg.Save());
       if (saved) {
         cancelled++;
@@ -13569,6 +14474,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     | { Ok: true; TargetMessage: MJInboxMessageEntity; SourceSubject: string; SourceText: string }
     | { Ok: false; ErrorMessage: string }
   > {
+    const promoPolicy = await ResolveAccountEffectiveCachePolicy(
+      provider,
+      user,
+      rawThread.AccountID,
+      this.ChannelRegistry,
+    );
+    if (IsInboxNoCachePolicy(promoPolicy)) {
+      return {
+        Ok: false,
+        ErrorMessage: 'Promotion snapshots are disabled for NoCache channels to prevent copying uncached content.',
+      };
+    }
     const resolved = resolveAttachableThreadMessage(rawMessages, messageId, threadId);
     if (resolved.Ok === false) {
       return resolved;
@@ -15228,6 +16145,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     const { Thread: thread, IsSharedGrant } = gated;
+    if (patch.TriageSummary != null && patch.TriageSummary.trim().length > 0) {
+      const updatePolicy = await ResolveAccountEffectiveCachePolicy(
+        provider,
+        user,
+        thread.AccountID,
+        this.ChannelRegistry,
+      );
+      if (IsInboxNoCachePolicy(updatePolicy)) {
+        return {
+          Success: false,
+          ErrorMessage: 'TriageSummary persistence is disabled for NoCache threads.',
+        };
+      }
+    }
     const previousStatus = thread.Status;
     if (patch.Status === 'Open' && previousStatus === 'Snoozed' && normalizedSnoozedUntil === undefined) {
       // H7: Authorize the implicit SnoozedUntil = null mutation against FLS BEFORE either personal or shared save.
@@ -16926,6 +17857,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     } catch {
       channelDriver = null;
     }
+    const ingestionCachePolicy = ResolveEffectiveInboxCachePolicy({
+      ChannelType: channelType,
+      Driver: channelDriver,
+      ChannelRegistry: this.ChannelRegistry,
+    });
+    const ingestionIsNoCache = IsInboxNoCachePolicy(ingestionCachePolicy);
 
     // Astra R4-H7 + Opus R5-M7: Never substitute [] and bypass SkipAITriage or hard org policies
     // when active rules cannot be loaded — record the failure and skip triage (stamping a retryable
@@ -17029,7 +17966,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const deterministicLinks: InlineEntityLinkDraft[] = [];
       // 1. Enabled Entity Resolvers (T0 with persisted TextQuoteAnchorJSON + sender disambiguation) — skipped on triage-only retry.
       if (!isTriageOnlyRetry) {
-      const bodyText = msg.BodyPlainText ?? '';
+      const bodyText = ingestionIsNoCache ? '' : (msg.BodyPlainText ?? '');
       const resolverSender: InboxResolverSender = {
         SenderAddress: msg.SenderAddress,
         SenderName: msg.SenderName,
@@ -17138,8 +18075,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
       // 1b. Pre-filtered semantic vector indexing + attachment ContentPipeline (R1-H14, R2-H5, R2-H7)
       const semanticService = GetInboxSemanticVectorService();
-      await semanticService.EnsureAutoConfigured(provider, user);
-      if (semanticService.IsConfigured && !msg.IsDraft) {
+      if (!ingestionIsNoCache) {
+        await semanticService.EnsureAutoConfigured(provider, user);
+      }
+      if (!ingestionIsNoCache && semanticService.IsConfigured && !msg.IsDraft) {
+        const verifiedIndexingScope = await ResolveVerifiedInboxCachePoliciesForIndexing(
+          provider,
+          user,
+          [msg.AccountID],
+          this.ChannelRegistry,
+        );
         let durableVectorIds = new Set<string>(ExtractIndexedVectorIdsFromMetadata(msg.MetadataJSON));
         const durableContentItemIds = new Set<string>(ExtractIndexedContentItemIdsFromMetadata(msg.MetadataJSON));
         const indexGenByVid: Record<string, number> = ExtractIndexedVectorGenerationsFromMetadata(msg.MetadataJSON);
@@ -17149,16 +18094,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         const supersededVectorIds = new Set<string>();
         let inventoryDirty = false;
         try {
-          const msgIndexRes = await semanticService.IndexMessage(provider, user, {
-            ID: msg.ID,
-            ThreadID: thread.ID,
-            AccountID: msg.AccountID,
-            OwnerUserID: isOrgShared ? '' : msg.OwnerUserID,
-            Subject: msg.Subject,
-            BodyPlainText: msg.BodyPlainText,
-            ReceivedAt: msg.ReceivedAt,
-            SentAt: msg.SentAt,
-          });
+          const msgIndexRes = await semanticService.IndexMessage(
+            provider,
+            user,
+            {
+              ID: msg.ID,
+              ThreadID: thread.ID,
+              AccountID: msg.AccountID,
+              OwnerUserID: isOrgShared ? '' : msg.OwnerUserID,
+              Subject: msg.Subject,
+              BodyPlainText: msg.BodyPlainText,
+              ReceivedAt: msg.ReceivedAt,
+              SentAt: msg.SentAt,
+            },
+            { CachePolicy: ingestionCachePolicy, VerifiedPolicyScope: verifiedIndexingScope },
+          );
           const nextMsgVids = msgIndexRes.VectorIDs ?? (msgIndexRes.VectorID ? [msgIndexRes.VectorID] : []);
           if (nextMsgVids.length > 0) {
             const replacedMsg = ReplaceMessageVectorIds(durableVectorIds, msg.ID, nextMsgVids);
@@ -17214,6 +18164,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 FileName: att.FileName,
                 MimeType: att.MimeType,
                 ExtractedText: att.ExtractedText,
+                CachePolicy: ingestionCachePolicy,
+                VerifiedPolicyScope: verifiedIndexingScope,
                 OnContentItemCreated: (cid) => {
                   durableContentItemIds.add(cid);
                   inventoryDirty = true;
@@ -17434,7 +18386,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               );
             }
           } else {
-            if (workflowRes.SemanticAIAllowed && !workflowRes.DisabledBySetting && !workflowRes.RetryablePendingReason &&
+            if (!ingestionIsNoCache && workflowRes.SemanticAIAllowed && !workflowRes.DisabledBySetting && !workflowRes.RetryablePendingReason &&
                 !isTriageOnlyRetry && resolvedPolicy.EffectivePolicy.EnableAITriage && !msg.IsDraft &&
                 thread.DeletionState === 'Active' && thread.Status !== 'Trash' && IsSemanticPrincipal(principal)) {
               try {
@@ -17990,6 +18942,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           fallbackAudience,
           effectiveInternalDomains,
         );
+        const extDraftPolicy = ResolveEffectiveInboxCachePolicy({
+          ChannelType: channelType,
+          ChannelRegistry: this.ChannelRegistry,
+        });
+        if (IsInboxNoCachePolicy(extDraftPolicy)) {
+          throw new Error('Draft persistence is disabled for NoCache channels.');
+        }
         const draft = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
         draft.ThreadID = thread.ID;
         draft.AccountID = thread.AccountID;
@@ -18069,9 +19028,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       liveThread: MJInboxThreadEntity,
       isSharedGrant: boolean,
     ) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
+    transientNoCachePayload?: { BodyPlainText: string; BodyHTML: string | null },
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; AudienceHash?: string; ErrorMessage?: string }> {
     return withMessageLock(messageId, () =>
-      this.claimAndDispatchMessageInner(provider, user, messageId, now, approvedByHuman, beforeDispatch),
+      this.claimAndDispatchMessageInner(
+        provider,
+        user,
+        messageId,
+        now,
+        approvedByHuman,
+        beforeDispatch,
+        transientNoCachePayload,
+      ),
     );
   }
 
@@ -18086,6 +19054,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       liveThread: MJInboxThreadEntity,
       isSharedGrant: boolean,
     ) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
+    transientNoCachePayload?: { BodyPlainText: string; BodyHTML: string | null },
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; AudienceHash?: string; ErrorMessage?: string }> {
     const expectedState: MJInboxMessageEntity['OutboxState'] = approvedByHuman ? 'Pending Approval' : 'Queued Undo';
     const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
@@ -18112,36 +19081,68 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!account || !channelType) {
       return { Dispatched: false, OutboxState: msg.OutboxState, ErrorMessage: 'Account or channel type unavailable at dispatch.' };
     }
+    const resolvedDriverOrNull = this.tryResolveChannelDriver(channelType);
+    const dispatchCachePolicy = ResolveEffectiveInboxCachePolicy({
+      ChannelType: channelType,
+      Driver: resolvedDriverOrNull,
+      ChannelRegistry: this.ChannelRegistry,
+    });
+    const dispatchIsNoCache = IsInboxNoCachePolicy(dispatchCachePolicy);
+
+    const cancelAndFailDispatch = async (
+      reason: string,
+      forceNoCache: boolean = dispatchIsNoCache,
+      extra?: { AudienceHash?: string | null },
+    ): Promise<{
+      Dispatched: false;
+      OutboxState: MJInboxMessageEntity['OutboxState'];
+      AudienceHash?: string | null;
+      ErrorMessage: string;
+    }> => {
+      const cancelRes = await this.cancelLoadedMessage(provider, user, msg, reason, forceNoCache);
+      return {
+        Dispatched: false,
+        OutboxState: cancelRes.Saved ? 'Cancelled' : msg.OutboxState,
+        ...(extra?.AudienceHash !== undefined ? { AudienceHash: extra.AudienceHash } : {}),
+        ErrorMessage: cancelRes.Saved
+          ? reason
+          : `${reason} (failed to persist cancellation/scrub: ${cancelRes.ErrorMessage ?? 'unknown error'})`,
+      };
+    };
+
     if (!account.IsActive || !channelType.IsActive) {
-      await this.cancelLoadedMessage(msg, 'Account or channel type is inactive at dispatch.');
-      return { Dispatched: false, OutboxState: 'Cancelled', ErrorMessage: 'Account or channel type is inactive at dispatch.' };
+      return cancelAndFailDispatch('Account or channel type is inactive at dispatch.');
     }
     if (!this.canSendFromAccount(user, account)) {
-      await this.cancelLoadedMessage(msg, 'Caller lost send grant on account before dispatch.');
-      return { Dispatched: false, OutboxState: 'Cancelled', ErrorMessage: 'Caller lost send grant on account before dispatch.' };
+      return cancelAndFailDispatch('Caller lost send grant on account before dispatch.');
+    }
+
+    const effectiveNoCachePayload = dispatchIsNoCache
+      ? (transientNoCachePayload ?? getNoCachePendingOutboundPayload(msg.ID, user.ID))
+      : null;
+    if (dispatchIsNoCache && !effectiveNoCachePayload) {
+      return cancelAndFailDispatch(
+        'Dispatch blocked: NoCache outbound payload is no longer available in ephemeral memory (process restarted or expired).',
+        true,
+      );
     }
 
     // Re-evaluate monotonic governance + live thread target + live conversation audience + AudienceHash
     // right before dispatch to defeat direct CRUD tampering, policy tightening, thread redirection,
     // or participant additions during the grace or approval window.
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-    const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-    const thread = threadAccess?.Thread ?? null;
-    if (!thread) {
-      await this.cancelLoadedMessage(msg, 'Dispatch blocked: target Inbox thread is missing or inaccessible at dispatch.');
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: 'Dispatch blocked: target Inbox thread is missing or inaccessible at dispatch.',
-      };
+    const threadAccessRes = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+    if (threadAccessRes.Status !== 'ok') {
+      const reason =
+        threadAccessRes.Status === 'scope_restricted'
+          ? `Dispatch blocked: ${threadAccessRes.ErrorMessage}`
+          : 'Dispatch blocked: target Inbox thread is missing or inaccessible at dispatch.';
+      return cancelAndFailDispatch(reason);
     }
+    const threadAccess = threadAccessRes;
+    const thread = threadAccess.Thread;
     if (!UUIDsEqual(thread.AccountID, msg.AccountID)) {
-      await this.cancelLoadedMessage(msg, 'Dispatch blocked: target Inbox thread account does not match message account.');
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: 'Dispatch blocked: target Inbox thread account does not match message account.',
-      };
+      return cancelAndFailDispatch('Dispatch blocked: target Inbox thread account does not match message account.');
     }
     const isSharedGrant = Boolean(threadAccess?.IsSharedGrant);
     const threadMessagesRes = await this.loadThreadMessagesWithStatus(
@@ -18152,67 +19153,66 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       true,
     );
     if (!threadMessagesRes.Success) {
-      const reason = 'Dispatch blocked: unable to load complete thread history for audience verification.';
-      await this.cancelLoadedMessage(msg, reason);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: reason,
-      };
+      return cancelAndFailDispatch('Dispatch blocked: unable to load complete thread history for audience verification.');
     }
     const threadMessages = threadMessagesRes.Messages;
     const threadProviderId = NormalizeThreadProviderTarget(thread.ProviderThreadID);
     const boundTarget = parseBoundThreadProviderIdFromMetadata(msg.MetadataJSON);
     if (!boundTarget.Valid) {
-      await this.cancelLoadedMessage(msg, 'Dispatch blocked: stored boundThreadProviderId metadata is malformed.');
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: 'Dispatch blocked: stored boundThreadProviderId metadata is malformed.',
-      };
+      return cancelAndFailDispatch('Dispatch blocked: stored boundThreadProviderId metadata is malformed.');
     }
     if (!approvedByHuman && !boundTarget.Present) {
-      await this.cancelLoadedMessage(msg, 'Dispatch blocked: queued message is missing boundThreadProviderId metadata.');
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: 'Dispatch blocked: queued message is missing boundThreadProviderId metadata.',
-      };
+      return cancelAndFailDispatch('Dispatch blocked: queued message is missing boundThreadProviderId metadata.');
     }
     if (boundTarget.Present && boundTarget.Value !== threadProviderId) {
       const reason =
         `Dispatch blocked: thread provider target changed after queuing ` +
         `(expected '${boundTarget.Value ?? 'new-thread'}', live '${threadProviderId ?? 'new-thread'}').`;
-      await this.cancelLoadedMessage(msg, reason);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: reason,
-      };
+      return cancelAndFailDispatch(reason);
     }
-    const boundSourceCheck = verifyBoundReplySourceAgainstThread(msg, thread, threadMessages, this.hmacSecret);
+    const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const authoritativeReplySourceRes = dispatchIsNoCache
+      ? await this.resolveAuthoritativeReplySourceBodyMap({
+          Provider: provider,
+          User: user,
+          Account: account,
+          ChannelType: channelType,
+          Driver: driver,
+          ThreadProviderID: thread.ProviderThreadID,
+          ThreadMessages: threadMessages,
+          CurrentMessageID: msg.ID,
+          MessageKind: msg.MessageKind,
+          BoundSourceMessageID: parseBoundReplySourceFromMetadata(msg.MetadataJSON).Value?.MessageID ?? null,
+          InternalDomains: ResolveEffectiveInternalDomains(
+            resolvedPolicy.EffectivePolicy.InternalDomains,
+            account.AddressOrHandle,
+            { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
+          ),
+          InternalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+        })
+      : { Ok: true as const, Bodies: undefined };
+    if (authoritativeReplySourceRes.Ok === false) {
+      return cancelAndFailDispatch(authoritativeReplySourceRes.ErrorMessage);
+    }
+    const boundSourceCheck = verifyBoundReplySourceAgainstThread(
+      msg,
+      thread,
+      threadMessages,
+      this.hmacSecret,
+      authoritativeReplySourceRes.Bodies,
+    );
     if (boundSourceCheck.Valid === false) {
-      await this.cancelLoadedMessage(msg, boundSourceCheck.Reason);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: boundSourceCheck.Reason,
-      };
+      return cancelAndFailDispatch(boundSourceCheck.Reason);
     }
     const composeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
     const calendarResponse = parseCalendarResponseFromMetadata(msg.MetadataJSON);
     const parsedAttachments = parseOutboundAttachmentsStrict(msg.MetadataJSON);
     if (parsedAttachments.Valid === false) {
-      const reason = `Dispatch blocked: stored outboundAttachments metadata is malformed (${parsedAttachments.ErrorMessage}).`;
-      await this.cancelLoadedMessage(msg, reason);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: reason,
-      };
+      return cancelAndFailDispatch(
+        `Dispatch blocked: stored outboundAttachments metadata is malformed (${parsedAttachments.ErrorMessage}).`,
+      );
     }
     const pendingAttachments = parsedAttachments.Attachments;
-    const driver = this.ChannelRegistry.ResolveDriver(channelType);
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       resolvedPolicy.EffectivePolicy.InternalDomains,
       account.AddressOrHandle,
@@ -18249,12 +19249,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       mode: 'dispatch',
     });
     if (audienceRes.Ok === false) {
-      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${audienceRes.ErrorMessage}`);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: `Dispatch blocked: ${audienceRes.ErrorMessage}`,
-      };
+      return cancelAndFailDispatch(`Dispatch blocked: ${audienceRes.ErrorMessage}`);
     }
     const classified = audienceRes.Recipients;
     const hasExternal = audienceRes.HasExternalRecipient;
@@ -18274,23 +19269,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${reason}`);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        AudienceHash: liveAudienceHash,
-        ErrorMessage: `Dispatch blocked: ${reason}`,
-      };
+      return cancelAndFailDispatch(`Dispatch blocked: ${reason}`, dispatchIsNoCache, { AudienceHash: liveAudienceHash });
     }
     if (!dispatchValidation.Valid) {
       const reason = dispatchValidation.ErrorMessage || 'Outbound operation is not supported by this channel.';
-      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${reason}`);
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        AudienceHash: liveAudienceHash,
-        ErrorMessage: `Dispatch blocked: ${reason}`,
-      };
+      return cancelAndFailDispatch(`Dispatch blocked: ${reason}`, dispatchIsNoCache, { AudienceHash: liveAudienceHash });
     }
 
     // Backward-compatible de-escalation shim: if a queued/approved message was hashed before
@@ -18307,13 +19290,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           )),
     );
     if (!audienceHashValid) {
-      await this.cancelLoadedMessage(msg, 'Dispatch blocked: AudienceHash missing or does not match current recipients.');
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        AudienceHash: liveAudienceHash,
-        ErrorMessage: 'Dispatch blocked: AudienceHash missing or does not match current recipients.',
-      };
+      return cancelAndFailDispatch(
+        'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+        dispatchIsNoCache,
+        { AudienceHash: liveAudienceHash },
+      );
     }
 
     // If a human explicitly authorized sending an agent-created draft (SendAuthorizedByUserID),
@@ -18328,15 +19309,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       resolvedPolicy.EffectivePolicy.RequireExternalSendConfirm &&
       !msg.ExternalAcknowledged
     ) {
-      await this.cancelLoadedMessage(
-        msg,
+      return cancelAndFailDispatch(
         'Dispatch blocked: external recipient(s) detected at dispatch without ExternalAcknowledged.',
       );
-      return {
-        Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: 'Dispatch blocked: external recipient(s) detected at dispatch without ExternalAcknowledged.',
-      };
     }
     const checkAndClaim = async (): Promise<{
       Claimed: boolean;
@@ -18368,12 +19343,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       );
 
       if (!decision.ChannelAllowed || (!approvedByHuman && isAgentSend && !decision.AllowedToSend)) {
+        const reason = `Dispatch blocked by re-evaluated governance policy: ${decision.Reasons.join(' ')}`;
         msg.GovernanceDecisionJSON = JSON.stringify(decision);
-        await this.cancelLoadedMessage(msg, `Dispatch blocked by re-evaluated governance policy: ${decision.Reasons.join(' ')}`);
+        const cancelRes = await this.cancelLoadedMessage(provider, user, msg, reason, dispatchIsNoCache);
         return {
           Claimed: false,
-          OutboxState: 'Cancelled',
-          ErrorMessage: `Dispatch blocked by re-evaluated governance policy: ${decision.Reasons.join(' ')}`,
+          OutboxState: cancelRes.Saved ? 'Cancelled' : msg.OutboxState,
+          ErrorMessage: cancelRes.Saved
+            ? reason
+            : `${reason} (failed to persist cancellation/scrub: ${cancelRes.ErrorMessage ?? 'unknown error'})`,
         };
       }
 
@@ -18406,10 +19384,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const gate = await beforeDispatch(msg, thread, isSharedGrant);
       if (!gate.Ok) {
         const reason = gate.ErrorMessage ?? 'Pre-dispatch approval gate rejected send.';
-        await this.cancelLoadedMessage(msg, reason);
-        return { Dispatched: false, OutboxState: 'Cancelled', ErrorMessage: reason };
+        return cancelAndFailDispatch(reason);
       }
     }
+
+    const dispatchBodyPlainText = dispatchIsNoCache
+      ? (effectiveNoCachePayload?.BodyPlainText ?? '')
+      : (msg.BodyPlainText ?? '');
+    const dispatchBodyHtml = dispatchIsNoCache
+      ? (effectiveNoCachePayload?.BodyHTML ?? null)
+      : msg.BodyHTML;
 
     let receipt;
     try {
@@ -18419,8 +19403,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         MessageKind: msg.MessageKind,
         Recipients: classified,
         Subject: msg.Subject ?? '',
-        BodyPlainText: msg.BodyPlainText ?? '',
-        BodyHTML: msg.BodyHTML,
+        BodyPlainText: dispatchBodyPlainText,
+        BodyHTML: dispatchBodyHtml,
         Attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         ComposeTarget: composeTarget,
         CalendarResponse: calendarResponse,
@@ -18435,19 +19419,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       // returns the fresh AudienceHash so the client enters immediate refusal-recovery instead of
       // stranding the message as an unrecoverable Failed row.
       if (err instanceof InboxAudienceMismatchError) {
-        await this.cancelLoadedMessage(msg, errorMessage);
-        return {
-          Dispatched: false,
-          OutboxState: 'Cancelled',
+        return cancelAndFailDispatch(errorMessage, dispatchIsNoCache, {
           AudienceHash: err.CurrentAudienceHash ?? liveAudienceHash,
-          ErrorMessage: errorMessage,
-        };
+        });
       }
       const failureKind: InboxDispatchFailureKind =
         err instanceof InboxChannelError
           ? err.FailureKind
           : ClassifyProviderFailureKind(errorMessage);
       const existingDecision = parseJsonObject(msg.GovernanceDecisionJSON);
+      const prevState = msg.OutboxState;
       msg.OutboxState = 'Failed';
       msg.IsDraft = false;
       msg.OutboxError = `[${failureKind.toUpperCase()}] ${errorMessage}`;
@@ -18456,15 +19437,28 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         DispatchFailureKind: failureKind,
         DispatchFailedAt: new Date().toISOString(),
       });
+      if (dispatchIsNoCache) {
+        scrubNoCacheMessageFieldsInPlace(msg);
+      }
       const failSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
       if (!failSaved) {
-        LogError(
-          `InboxService failed to persist OutboxState='Failed' on message '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        );
+        msg.OutboxState = prevState;
+        const saveErr = msg.LatestResult?.CompleteMessage ?? 'unknown error';
+        LogError(`InboxService failed to persist OutboxState='Failed' on message '${msg.ID}': ${saveErr}`);
+        if (dispatchIsNoCache) {
+          return {
+            Dispatched: false,
+            OutboxState: prevState,
+            ErrorMessage: `${errorMessage} (failed to persist NoCache scrub on Failed state: ${saveErr})`,
+          };
+        }
+      } else {
+        deleteNoCachePendingOutboundPayload(msg.ID);
       }
       return { Dispatched: false, OutboxState: 'Failed', ErrorMessage: errorMessage };
     }
 
+    deleteNoCachePendingOutboundPayload(msg.ID);
     msg.ProviderMessageID = receipt.ProviderMessageID;
     if (receipt.InternetMessageID || pendingAttachments.length > 0) {
       msg.MetadataJSON = stripOutboundAttachmentsFromMetadata(
@@ -18475,6 +19469,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     const parsedSentAt = receipt.SentAt ? new Date(receipt.SentAt) : new Date();
     const sentAt = Number.isNaN(parsedSentAt.getTime()) ? new Date() : parsedSentAt;
+    const dispatchedBodyForSnippet = dispatchIsNoCache ? null : msg.BodyPlainText;
     msg.OutboxState = 'Sent';
     msg.IsDraft = false;
     msg.SentAt = sentAt;
@@ -18482,6 +19477,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     msg.OutboxError = null;
     msg.ExternalAcknowledged = msg.ExternalAcknowledged || approvedByHuman;
     msg.GovernanceDecisionJSON = JSON.stringify(decision);
+    if (dispatchIsNoCache) {
+      scrubNoCacheMessageFieldsInPlace(msg);
+    }
 
     const sentSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
     if (!sentSaved) {
@@ -18509,7 +19507,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         sentAt,
         isSharedGrant || account.AccountScope === 'Org Shared',
         msg.Subject,
-        msg.BodyPlainText,
+        dispatchedBodyForSnippet,
+        dispatchIsNoCache,
       );
     }
     return { Dispatched: true, OutboxState: 'Sent', ProviderMessageID: receipt.ProviderMessageID };
@@ -18528,7 +19527,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     trustedAgentRunId: string | null,
     boundReplySource: BoundReplySource | null,
     replySourceMessage: MJInboxMessageEntity | null,
+    cachePolicy: InboxCachePolicy = 'NoCache',
+    transientOutboundPayload?: { BodyPlainText: string; BodyHTML: string | null },
   ): Promise<InboxSendOutcome> {
+    const isNoCache = IsInboxNoCachePolicy(cachePolicy);
+    const effectiveBodyPlainText = transientOutboundPayload?.BodyPlainText ?? msg.BodyPlainText ?? '';
+    const effectiveBodyHtml =
+      transientOutboundPayload !== undefined ? transientOutboundPayload.BodyHTML : (msg.BodyHTML ?? null);
     const projectedSource =
       replySourceMessage && isSharedAccount
         ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', replySourceMessage)
@@ -18538,10 +19543,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           SenderName: projectedSource.SenderName ?? null,
           SenderAddress: projectedSource.SenderAddress ?? null,
           Subject: projectedSource.Subject ?? null,
-          BodyPreview: NormalizeCanonicalText(projectedSource.BodyPlainText ?? '').slice(
-            0,
-            APPROVAL_BODY_PREVIEW_MAX_LENGTH,
-          ),
+          BodyPreview: isNoCache
+            ? ''
+            : NormalizeCanonicalText(projectedSource.BodyPlainText ?? '').slice(
+                0,
+                APPROVAL_BODY_PREVIEW_MAX_LENGTH,
+              ),
         }
       : null;
 
@@ -18561,7 +19568,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       user,
       msg.ID,
       msg.Subject ?? '',
-      msg.BodyPlainText ?? '',
+      effectiveBodyPlainText,
       recipients,
       reasons,
       trustedAgentId,
@@ -18575,6 +19582,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Attachments: parsedAttachments.Attachments,
       },
       replySourcePreview,
+      cachePolicy,
     );
 
     msg.AuthoredBy = 'Agent Draft Unedited';
@@ -18582,6 +19590,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     // Never mark Pending Approval without a real persisted MJ: AI Agent Requests record!
     if (!approvalResult.ApprovalRequestID) {
+      // H2: On NoCache, refuse plain-draft fallback completely (zero DB row written).
+      if (isNoCache) {
+        return {
+          Success: false,
+          ThreadID: activeThread.ID,
+          OutboxState: 'None',
+          AudienceHash: audienceHash,
+          ErrorMessage: `Could not create approval request (${approvalResult.ErrorMessage ?? 'missing trusted AgentID'}). Plain-draft persistence is disabled for NoCache channels.`,
+        };
+      }
       msg.OutboxState = 'None';
       msg.ApprovalRequestID = null;
       const draftSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
@@ -18606,6 +19624,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
+    if (isNoCache) {
+      scrubNoCacheMessageFieldsInPlace(msg);
+    }
     msg.OutboxState = 'Pending Approval';
     msg.ApprovalRequestID = approvalResult.ApprovalRequestID;
     const pendingSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
@@ -18615,6 +19636,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         OutboxState: 'None',
         ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to save pending-approval draft.',
       };
+    }
+    if (isNoCache) {
+      setNoCachePendingOutboundPayload(msg.ID, user.ID, effectiveBodyPlainText, effectiveBodyHtml);
     }
     return {
       Success: true,
@@ -18636,13 +19660,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     isSharedAccount: boolean,
     dispatchedSubject: string | null | undefined,
     dispatchedBodyPlainText: string | null | undefined,
+    isNoCache: boolean = false,
   ): Promise<void> {
     const dispatchFields: InboxThreadDispatchFields = {
       ReceiptProviderThreadId: receiptProviderThreadId,
       HasExternal: hasExternal,
       SentAt: sentAt,
       Subject: formatThreadSubject(provider, dispatchedSubject),
-      Snippet: formatThreadSnippet(provider, dispatchedBodyPlainText),
+      Snippet: isNoCache ? null : formatThreadSnippet(provider, dispatchedBodyPlainText),
+      ForceClearSnippet: isNoCache,
     };
 
     if (isSharedAccount || (thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID))) {
@@ -18731,7 +19757,132 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         LockedByLowerTier: internalDomainsLockedByLowerTier,
       }),
       ...(typeof maxSyncLookbackDays === 'number' ? { MaxSyncLookbackDays: maxSyncLookbackDays } : {}),
+      ...(this.tryResolveChannelDriver(channelType) ? { ChannelDriver: this.tryResolveChannelDriver(channelType)! } : {}),
     };
+  }
+
+  private async cloneDetachedProjectedEntity<T extends BaseEntity>(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    entityName: string,
+    entity: T,
+    overrides: Record<string, unknown>,
+  ): Promise<T> {
+    if (typeof entity.GetAll === 'function') {
+      const entityInfo = provider.EntityByName(entityName);
+      // fls-guard: merge read-model overrides and project for the caller via ProjectEntityValuesForUser so FLS-denied fields can NEVER be re-introduced
+      const raw = entity.GetAll();
+      const candidate: Record<string, unknown> = { ...raw };
+      for (const [k, v] of Object.entries(overrides)) {
+        if (v === undefined) {
+          delete candidate[k];
+        } else {
+          candidate[k] = v;
+        }
+      }
+      const merged: Record<string, unknown> = entityInfo
+        ? (ProjectEntityValuesForUser(provider, entityInfo, candidate, user) ?? { ...candidate })
+        : { ...candidate };
+      if (typeof provider.GetEntityObject === 'function') {
+        const scoped = await provider.GetEntityObject<T>(entityName, user);
+        if (typeof scoped.LoadFromData === 'function') {
+          await scoped.LoadFromData(merged);
+          return scoped;
+        }
+      }
+      return merged as unknown as T;
+    }
+    const copy: Record<string, unknown> = { ...(entity as unknown as Record<string, unknown>) };
+    for (const [k, v] of Object.entries(overrides)) {
+      if (v === undefined) {
+        delete copy[k];
+      } else {
+        copy[k] = v;
+      }
+    }
+    return copy as unknown as T;
+  }
+
+  private async hydrateNoCacheMessagesInMemory(input: {
+    Provider: IMetadataProvider;
+    User: UserInfo;
+    Account: MJInboxAccountEntity | null;
+    ChannelType: MJInboxChannelTypeEntity | null;
+    ChannelDriver: BaseInboxChannelProvider | null;
+    ThreadProviderID: string | null | undefined;
+    Messages: ReadonlyArray<MJInboxMessageEntity>;
+    CanReadBody: boolean;
+    CanReadBodyHtml: boolean;
+    InternalDomains: ReadonlyArray<string>;
+    InternalDomainsLockedByLowerTier: boolean;
+  }): Promise<MJInboxMessageEntity[]> {
+    const eligiblePids: string[] = [];
+    for (const m of input.Messages) {
+      const isCommitted =
+        !m.IsDraft && (!m.OutboxState || m.OutboxState === 'None' || m.OutboxState === 'Sent');
+      if (isCommitted && m.ProviderMessageID?.trim()) {
+        eligiblePids.push(m.ProviderMessageID.trim());
+      }
+    }
+    let liveBodies = new Map<string, { BodyPlainText: string | null; BodyHTML?: string | null }>();
+    if (
+      (input.CanReadBody || input.CanReadBodyHtml) &&
+      eligiblePids.length > 0 &&
+      input.Account &&
+      input.ChannelType &&
+      input.ChannelDriver &&
+      input.ThreadProviderID?.trim()
+    ) {
+      const channelCtx = this.buildChannelContext(
+        input.Provider,
+        input.User,
+        input.ChannelType,
+        input.Account,
+        input.InternalDomains,
+        input.InternalDomainsLockedByLowerTier,
+      );
+      try {
+        liveBodies = await input.ChannelDriver.HydrateMessageBodies(channelCtx, {
+          ThreadProviderID: input.ThreadProviderID.trim(),
+          ProviderMessageIDs: eligiblePids,
+        });
+      } catch {
+        liveBodies = new Map();
+      }
+    }
+
+    return Promise.all(
+      input.Messages.map(async (m) => {
+        const isCommitted =
+          !m.IsDraft && (!m.OutboxState || m.OutboxState === 'None' || m.OutboxState === 'Sent');
+        const rawPid = m.ProviderMessageID?.trim() ?? '';
+        const live =
+          isCommitted && rawPid ? (liveBodies.get(rawPid) ?? liveBodies.get(rawPid.toLowerCase())) : undefined;
+        const scrubbedMeta = ScrubNoCacheMetadataJsonString(m.MetadataJSON);
+        const overrides: Record<string, unknown> = {
+          ...(typeof m.Subject === 'string' ? { Subject: NormalizeCanonicalText(m.Subject) } : {}),
+          CanonicalDigest: null,
+          ...(scrubbedMeta.Changed ? { MetadataJSON: scrubbedMeta.Value } : {}),
+          BodyPlainText: input.CanReadBody
+            ? live?.BodyPlainText != null
+              ? NormalizeCanonicalText(live.BodyPlainText)
+              : null
+            : undefined,
+          BodyHTML: input.CanReadBodyHtml
+            ? live?.BodyHTML !== undefined
+              ? live.BodyHTML
+              : null
+            : undefined,
+        };
+        return this.cloneDetachedProjectedEntity(
+          input.Provider,
+          input.User,
+          'MJ: Inbox Messages',
+          m,
+          overrides,
+        );
+      }),
+    );
   }
 
   private canSendFromAccount(user: UserInfo, account: MJInboxAccountEntity): boolean {
@@ -18827,8 +19978,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean }
   > {
     const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, trustedAgentId);
+    if (gated.Status === 'not_bound') {
+      return { Status: 'not_bound', Denial: gated.Denial };
+    }
     if (gated.Status !== 'ok') {
-      return gated;
+      return { Status: 'not_found' };
     }
     return { Status: 'ok', Thread: gated.Thread, IsSharedGrant: gated.IsSharedGrant };
   }
@@ -18840,16 +19994,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     trustedAgentId?: string | null,
     bypassCache: boolean = false,
   ): Promise<
-    | { Status: 'not_found' }
+    | { Status: 'not_found'; ScopeRestricted?: boolean; ErrorMessage?: string }
     | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
     | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean; Account: MJInboxAccountEntity | null }
   > {
     try {
-      const access = await this.LoadAccessibleThread(provider, user, threadId, bypassCache);
-      if (!access) {
+      const authorized = await this.loadCallerAuthorizedThread(provider, user, threadId, bypassCache);
+      if (authorized.Status !== 'ok') {
         return { Status: 'not_found' };
       }
-      const account = await this.loadAccount(provider, user, access.Thread.AccountID);
+      const account = (await this.loadAccount(provider, user, authorized.Thread.AccountID)) ?? authorized.Account;
       if (trustedAgentId && trustedAgentId.trim()) {
         if (!account) {
           return { Status: 'not_found' };
@@ -18859,7 +20013,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           return { Status: 'not_bound', Denial: gate.Denial };
         }
       }
-      return { Status: 'ok', Thread: access.Thread, IsSharedGrant: access.IsSharedGrant, Account: account };
+      const driverVerdict = await this.validateThreadDriverAccess(
+        provider,
+        user,
+        authorized.Thread,
+        account ?? authorized.Account,
+        authorized.SystemUser,
+      );
+      if (!driverVerdict.Allowed) {
+        return {
+          Status: 'not_found',
+          ...(driverVerdict.ScopeRestricted && driverVerdict.ErrorMessage
+            ? { ScopeRestricted: true, ErrorMessage: driverVerdict.ErrorMessage }
+            : {}),
+        };
+      }
+      return { Status: 'ok', Thread: authorized.Thread, IsSharedGrant: authorized.IsSharedGrant, Account: account };
     } catch (err) {
       if (err instanceof AgentInboxBindingError) {
         return { Status: 'not_bound', Denial: err.Denial };
@@ -19246,6 +20415,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     inactiveAccountIds: UUIDSet,
     agentAllowedIds: UUIDSet | null,
     filterAccountId?: string,
+    verifiedCachedAccountIds?: UUIDSet,
   ): Promise<string[]> {
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<{ ID: string; AccountScope?: string }>(
@@ -19263,11 +20433,32 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (!row.ID || sharedSet.Has(row.ID)) continue;
       if (row.AccountScope === 'Org Shared') continue;
       if (inactiveAccountIds.Has(row.ID)) continue;
+      if (verifiedCachedAccountIds !== undefined && !verifiedCachedAccountIds.Has(row.ID)) continue;
       if (agentAllowedIds && !agentAllowedIds.Has(row.ID)) continue;
       if (filterAccountId && !UUIDsEqual(row.ID, filterAccountId)) continue;
       out.push(row.ID);
     }
-    return out;
+    if (verifiedCachedAccountIds !== undefined) {
+      return out;
+    }
+    return this.filterCachedAccountsForSemanticSearch(provider, user, out);
+  }
+
+  private async filterCachedAccountsForSemanticSearch(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountIds: ReadonlyArray<string>,
+  ): Promise<string[]> {
+    if (accountIds.length === 0) {
+      return [];
+    }
+    const policyMap = await ResolveAccountsEffectiveCachePolicies(
+      provider,
+      user,
+      accountIds,
+      this.ChannelRegistry,
+    );
+    return accountIds.filter((id) => !IsInboxNoCachePolicy(policyMap.Get(id)));
   }
 
   private async verifyLiveSemanticHitMessages(
@@ -20102,9 +21293,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     threads: ReadonlyArray<MJInboxThreadEntity>,
     sharedSet: UUIDSet,
-  ): Promise<InboxThreadSummary[]> {
+    suppressedTriageSummaryThreadIds?: UUIDSet,
+    preloadedProvenanceByAccount?: UUIDMap<InboxAccountChannelProvenance>,
+  ): Promise<{ Threads: MJInboxThreadEntity[]; ThreadSummaries: InboxThreadSummary[] }> {
     if (threads.length === 0) {
-      return [];
+      return { Threads: [], ThreadSummaries: [] };
     }
     const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
     const deniedMsgFields = canReadMessages
@@ -20215,17 +21408,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         user,
         threads.map((t) => t.ID),
       ),
-      this.loadAccountChannelProvenanceMap(
-        provider,
-        user,
-        threads.map((t) => t.AccountID),
-        sharedSet,
-      ),
+      preloadedProvenanceByAccount
+        ? Promise.resolve(preloadedProvenanceByAccount)
+        : this.loadAccountChannelProvenanceMap(
+            provider,
+            user,
+            threads.map((t) => t.AccountID),
+            sharedSet,
+          ),
     ]);
 
     const nowMs = Date.now();
     const userTokens = buildUserMentionTokens(user);
-    return threads.map((thread): InboxThreadSummary => {
+    const summaries = threads.map((thread): InboxThreadSummary => {
       const msgs = sortMessagesByEffectiveTime(messagesByThread.Get(thread.ID) ?? []);
       const nonDrafts = msgs.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
       const eligibleMsgs = nonDrafts.filter(
@@ -20270,6 +21465,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       let hasSent = false;
       let attachmentCount = 0;
       let recentCount = 0;
+      const provenance = provenanceByAccount.Get(thread.AccountID);
+      const threadIsNoCache = !provenance || IsInboxNoCachePolicy(provenance.CachePolicy);
       let mentionsUser = false;
       let channelIconUrl: string | null = null;
       for (const m of nonDrafts) {
@@ -20330,15 +21527,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             recentCount++;
           }
         }
-        if (canReadBody && !mentionsUser && m.Direction === 'Inbound' && typeof m.BodyPlainText === 'string') {
+        if (
+          canReadBody &&
+          !mentionsUser &&
+          !threadIsNoCache &&
+          m.Direction === 'Inbound' &&
+          typeof m.BodyPlainText === 'string'
+        ) {
           const lowerBody = m.BodyPlainText.toLowerCase();
           if (userTokens.some((tok) => lowerBody.includes(tok))) {
             mentionsUser = true;
           }
         }
       }
-
-      const provenance = provenanceByAccount.Get(thread.AccountID);
       const sourceChannelKind = ResolveSourceChannelKind({
         ThreadMessages: msgs,
         ThreadProviderID: thread.ProviderThreadID,
@@ -20375,9 +21576,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
-      const providerCapabilities = provenance
+      const rawProviderCapabilities = provenance
         ? this.ResolveProviderCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : null;
+      const providerCapabilities = rawProviderCapabilities && provenance
+        ? { ...rawProviderCapabilities, CachePolicy: provenance.CachePolicy }
+        : rawProviderCapabilities;
       let latestMeetingInvite: InboxMeetingInviteModel | null = null;
       const isPersonalSharedSummaryViewer =
         provenance?.AccountScope !== 'Org Shared' &&
@@ -20425,6 +21629,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           : {}),
       };
     });
+    const projectedThreads = await Promise.all(
+      threads.map(async (thread) => {
+        const provenance = provenanceByAccount.Get(thread.AccountID);
+        const threadIsNoCache = !provenance || IsInboxNoCachePolicy(provenance.CachePolicy);
+        const suppressTriage = Boolean(suppressedTriageSummaryThreadIds?.Has(thread.ID));
+        const needsNoCacheScrub = threadIsNoCache && (thread.Snippet != null || thread.TriageSummary != null);
+        const needsTriageScrub = suppressTriage && thread.TriageSummary != null;
+        if (needsNoCacheScrub || needsTriageScrub) {
+          return this.cloneDetachedProjectedEntity(provider, user, 'MJ: Inbox Threads', thread, {
+            ...(threadIsNoCache ? { Snippet: null } : {}),
+            TriageSummary: null,
+          });
+        }
+        return thread;
+      }),
+    );
+    return { Threads: projectedThreads, ThreadSummaries: summaries };
   }
 
   private async loadAccountChannelProvenanceMap(
@@ -20432,26 +21653,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     accountIds: ReadonlyArray<string>,
     sharedSet: UUIDSet,
-  ): Promise<
-    UUIDMap<{
-      ChannelTypeID: string;
-      ChannelDisplayName: string;
-      ChannelDriverClass: string;
-      ChannelCategory: MJInboxChannelTypeEntity['Category'];
-      ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
-      AccountAddress: string;
-      AccountScope: MJInboxAccountEntity['AccountScope'];
-    }>
-  > {
-    const out = new UUIDMap<{
-      ChannelTypeID: string;
-      ChannelDisplayName: string;
-      ChannelDriverClass: string;
-      ChannelCategory: MJInboxChannelTypeEntity['Category'];
-      ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
-      AccountAddress: string;
-      AccountScope: MJInboxAccountEntity['AccountScope'];
-    }>();
+  ): Promise<UUIDMap<InboxAccountChannelProvenance>> {
+    const out = new UUIDMap<InboxAccountChannelProvenance>();
     const ownAccountIds = new UUIDSet();
     const sharedAccountIds = new UUIDSet();
     for (const id of accountIds) {
@@ -20474,8 +21677,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const rv = RunView.FromMetadataProvider(provider);
     const loadedAccounts: AccountProvenanceRow[] = [];
-    if (ownAccountIds.Size > 0) {
-      const ownIds = [...ownAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    for (const chunk of ChunkValues([...ownAccountIds], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const ownIds = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
@@ -20489,17 +21692,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     if (sharedAccountIds.Size > 0) {
       const systemUser = await this.resolveSystemUser(provider, user);
-      const sharedIds = [...sharedAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      const res = await rv.RunView<AccountProvenanceRow>(
-        {
-          EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
-          ExtraFilter: `ID IN (${sharedIds})`,
-          ResultType: 'simple',
-        },
-        systemUser,
-      );
-      if (res.Success) loadedAccounts.push(...res.Results);
+      for (const chunk of ChunkValues([...sharedAccountIds], INBOX_SQL_IN_CHUNK_SIZE)) {
+        const sharedIds = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const res = await rv.RunView<AccountProvenanceRow>(
+          {
+            EntityName: 'MJ: Inbox Accounts',
+            Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
+            ExtraFilter: `ID IN (${sharedIds})`,
+            ResultType: 'simple',
+          },
+          systemUser,
+        );
+        if (res.Success) loadedAccounts.push(...res.Results);
+      }
     }
     if (loadedAccounts.length === 0) {
       return out;
@@ -20510,8 +21715,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (acct.ChannelTypeID) channelTypeIds.Add(acct.ChannelTypeID);
     }
     const channelById = new UUIDMap<ChannelProvenanceRow>();
-    if (channelTypeIds.Size > 0) {
-      const chIds = [...channelTypeIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const failedChannelTypeIds = new UUIDSet();
+    for (const chunk of ChunkValues([...channelTypeIds], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const chIds = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const chRes = await rv.RunView<ChannelProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Channel Types',
@@ -20525,21 +21731,37 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         for (const ch of chRes.Results) {
           if (ch.ID) channelById.Set(ch.ID, ch);
         }
+      } else {
+        for (const id of chunk) failedChannelTypeIds.Add(id);
       }
     }
 
     for (const acct of loadedAccounts) {
-      if (!acct.ID || !acct.ChannelTypeID) continue;
-      const ch = channelById.Get(acct.ChannelTypeID);
+      if (!acct.ID) continue;
+      const channelTypeId = (acct.ChannelTypeID ?? '').trim();
+      const ch = channelTypeId ? channelById.Get(channelTypeId) : undefined;
+      const driverClass = (ch?.DriverClass || '').trim();
+      const channelResolved = Boolean(
+        channelTypeId &&
+          !failedChannelTypeIds.Has(channelTypeId) &&
+          ch &&
+          driverClass.length > 0,
+      );
       const shape = parseChannelShapeFromCapabilities(ch?.CapabilitiesJSON);
+      const effectiveCachePolicy = ResolveEffectiveInboxCachePolicy({
+        ChannelType: ch ?? null,
+        ChannelRegistry: this.ChannelRegistry,
+      });
       out.Set(acct.ID, {
-        ChannelTypeID: acct.ChannelTypeID,
+        ChannelTypeID: channelTypeId,
         ChannelDisplayName: (ch?.DisplayName || ch?.Name || acct.ChannelType || '').trim(),
-        ChannelDriverClass: (ch?.DriverClass || '').trim(),
+        ChannelDriverClass: driverClass,
         ChannelCategory: ch?.Category ?? 'Custom',
         ChannelShape: shape,
         AccountAddress: (acct.AddressOrHandle ?? '').trim(),
         AccountScope: acct.AccountScope ?? 'Personal',
+        ChannelResolved: channelResolved,
+        CachePolicy: effectiveCachePolicy,
       });
     }
     return out;
@@ -21125,40 +22347,58 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     provider: IMetadataProvider,
     user: UserInfo,
     msg: MJInboxMessageEntity,
-  ): Promise<boolean> {
-    if (provider instanceof DatabaseProviderBase) {
-      const cancelled = await this.executeGuardedOutboxProc(provider, user, 'spInboxCancelMessageByState', [
-        { Name: 'ID', Value: msg.ID },
-        { Name: 'OwnerUserID', Value: user.ID },
-        { Name: 'ExpectedState', Value: 'Queued Undo' },
-        { Name: 'Reason', Value: null },
-      ]);
-      if (!cancelled) {
-        return false;
-      }
-      msg.OutboxState = 'Cancelled';
-      msg.IsDraft = true;
-      return true;
-    }
-
-    if (msg.OutboxState !== 'Queued Undo') {
-      return false;
-    }
-    msg.OutboxState = 'Cancelled';
-    msg.IsDraft = true;
-    return await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+  ): Promise<{ Cancelled: boolean; ErrorMessage?: string }> {
+    return this.atomicallyCancelMessageByState(provider, user, user.ID, msg, 'Queued Undo', null);
   }
 
-  private async cancelLoadedMessage(msg: MJInboxMessageEntity, reason: string): Promise<void> {
+  private async cancelLoadedMessage(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    msg: MJInboxMessageEntity,
+    reason: string,
+    preResolvedIsNoCache?: boolean,
+  ): Promise<{ Saved: boolean; ErrorMessage?: string }> {
+    const isNoCache =
+      preResolvedIsNoCache !== undefined
+        ? preResolvedIsNoCache
+        : IsInboxNoCachePolicy(
+            await ResolveAccountEffectiveCachePolicy(provider, user, msg.AccountID, this.ChannelRegistry),
+          );
+    const prevState = msg.OutboxState;
+    const prevIsDraft = msg.IsDraft;
+    const prevError = msg.OutboxError;
+    const prevBodyPlainText = msg.BodyPlainText;
+    const prevBodyHtml = msg.BodyHTML;
+    const prevDigest = msg.CanonicalDigest;
+    const prevMetadata = msg.MetadataJSON;
     msg.OutboxState = 'Cancelled';
     msg.IsDraft = true;
     msg.OutboxError = reason;
-    const saved = await RunInInboxServerWriteScope(msg.OwnerUserID, ['MJ: Inbox Messages'], () => msg.Save());
-    if (!saved) {
-      LogError(
-        `InboxService.cancelLoadedMessage failed for '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-      );
+    if (isNoCache) {
+      scrubNoCacheMessageFieldsInPlace(msg);
     }
+    let saved = false;
+    let thrownErr: string | undefined;
+    try {
+      saved = await RunInInboxServerWriteScope(msg.OwnerUserID, ['MJ: Inbox Messages'], () => msg.Save());
+    } catch (err) {
+      saved = false;
+      thrownErr = err instanceof Error ? err.message : String(err);
+    }
+    if (!saved) {
+      msg.OutboxState = prevState;
+      msg.IsDraft = prevIsDraft;
+      msg.OutboxError = prevError;
+      msg.BodyPlainText = prevBodyPlainText;
+      msg.BodyHTML = prevBodyHtml;
+      msg.CanonicalDigest = prevDigest;
+      msg.MetadataJSON = prevMetadata;
+      const errMsg = thrownErr ?? msg.LatestResult?.CompleteMessage ?? 'unknown error';
+      LogError(`InboxService.cancelLoadedMessage failed for '${msg.ID}': ${errMsg}`);
+      return { Saved: false, ErrorMessage: errMsg };
+    }
+    deleteNoCachePendingOutboundPayload(msg.ID);
+    return { Saved: true };
   }
 
   private async cancelMessageWithReason(
@@ -21172,11 +22412,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (!fresh || fresh.OutboxState !== 'Pending Approval') {
         return { Success: false };
       }
-      const cancelled = await this.atomicallyCancelPendingApprovalMessage(provider, user, fresh, reason);
-      if (!cancelled) {
-        return { Success: false };
-      }
-      return { Success: true };
+      const res = await this.atomicallyCancelPendingApprovalMessage(provider, user, fresh, reason);
+      return { Success: res.Cancelled, ErrorMessage: res.ErrorMessage };
     });
   }
 
@@ -21231,7 +22468,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (this.canSendFromAccount(user, account)) {
       return false;
     }
-    return this.atomicallyCancelMessageByState(
+    const res = await this.atomicallyCancelMessageByState(
       provider,
       systemUser,
       user.ID,
@@ -21239,6 +22476,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       expectedState,
       'Caller lost send grant on account before dispatch.',
     );
+    return res.Cancelled;
   }
 
   private async atomicallyCancelPendingApprovalMessage(
@@ -21246,7 +22484,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     msg: MJInboxMessageEntity,
     reason: string,
-  ): Promise<boolean> {
+  ): Promise<{ Cancelled: boolean; ErrorMessage?: string }> {
     return this.atomicallyCancelMessageByState(provider, user, user.ID, msg, 'Pending Approval', reason);
   }
 
@@ -21256,46 +22494,277 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     ownerUserId: string,
     msg: MJInboxMessageEntity,
     expectedState: MJInboxMessageEntity['OutboxState'],
-    reason: string,
-  ): Promise<boolean> {
+    reason: string | null,
+  ): Promise<{ Cancelled: boolean; ErrorMessage?: string }> {
     if (expectedState !== 'Queued Undo' && expectedState !== 'Pending Approval') {
-      return false;
+      return { Cancelled: false };
     }
+    const isNoCache = IsInboxNoCachePolicy(
+      await ResolveAccountEffectiveCachePolicy(provider, executionUser, msg.AccountID, this.ChannelRegistry),
+    );
     if (provider instanceof DatabaseProviderBase) {
-      const cancelled = await this.executeGuardedOutboxProc(
-        provider,
-        executionUser,
-        'spInboxCancelMessageByState',
-        [
-          { Name: 'ID', Value: msg.ID },
-          { Name: 'OwnerUserID', Value: ownerUserId },
-          { Name: 'ExpectedState', Value: expectedState },
-          { Name: 'Reason', Value: reason },
-        ],
-      );
-      if (!cancelled) {
-        return false;
+      if (!isNoCache) {
+        const cancelled = await this.executeGuardedOutboxProc(
+          provider,
+          executionUser,
+          'spInboxCancelMessageByState',
+          [
+            { Name: 'ID', Value: msg.ID },
+            { Name: 'OwnerUserID', Value: ownerUserId },
+            { Name: 'ExpectedState', Value: expectedState },
+            { Name: 'Reason', Value: reason },
+          ],
+        );
+        if (!cancelled) {
+          return { Cancelled: false };
+        }
+        msg.OutboxState = 'Cancelled';
+        msg.IsDraft = true;
+        if (reason !== null) {
+          msg.OutboxError = reason;
+        }
+        return { Cancelled: true };
       }
-      msg.OutboxState = 'Cancelled';
-      msg.IsDraft = true;
-      msg.OutboxError = reason;
-      return true;
+
+      // H3: Under NoCache, wrap the guarded outbox state transition AND fresh DB reload + mandatory
+      // body/metadata scrub inside a real provider-arbitrated DB transaction so any scrub reload or
+      // Save() failure rolls back spInboxCancelMessageByState atomically (never commits a cancelled
+      // row with retained body/digest/preview columns).
+      if (!SupportsInboxEntityTransactions(provider)) {
+        return {
+          Cancelled: false,
+          ErrorMessage: `Cannot atomically cancel and scrub NoCache message '${msg.ID}' without database transaction support.`,
+        };
+      }
+      class NoCacheCancelRollbackError extends Error {
+        constructor(message: string) {
+          super(message);
+          this.name = 'NoCacheCancelRollbackError';
+        }
+      }
+      try {
+        const txResult = await RunInEntityTransaction(
+          provider as unknown as Parameters<typeof RunInEntityTransaction>[0],
+          async () => {
+            const cancelled = await this.executeGuardedOutboxProc(
+              provider,
+              executionUser,
+              'spInboxCancelMessageByState',
+              [
+                { Name: 'ID', Value: msg.ID },
+                { Name: 'OwnerUserID', Value: ownerUserId },
+                { Name: 'ExpectedState', Value: expectedState },
+                { Name: 'Reason', Value: reason },
+              ],
+            );
+            if (!cancelled) {
+              return { Cancelled: false as const, ScrubbedMetadataJSON: msg.MetadataJSON };
+            }
+            const rv = RunView.FromMetadataProvider(provider);
+            const freshRes = await rv.RunView<MJInboxMessageEntity>(
+              {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `ID = '${EscapeSQLString(msg.ID)}'`,
+                MaxRows: 1,
+                BypassCache: true,
+                ResultType: 'entity_object',
+              },
+              executionUser,
+            );
+            const freshMsg = freshRes.Success ? freshRes.Results[0] : undefined;
+            if (!freshMsg) {
+              throw new NoCacheCancelRollbackError(
+                `Failed to reload NoCache message '${msg.ID}' inside cancellation transaction: ${freshRes.ErrorMessage ?? 'record not found'}`,
+              );
+            }
+            if (scrubNoCacheMessageFieldsInPlace(freshMsg)) {
+              const scrubSaved = await RunInInboxServerWriteScope(ownerUserId, ['MJ: Inbox Messages'], () =>
+                freshMsg.Save(),
+              );
+              if (!scrubSaved) {
+                const saveErr = freshMsg.LatestResult?.CompleteMessage ?? 'unknown error';
+                throw new NoCacheCancelRollbackError(
+                  `Failed to atomically scrub NoCache fields on cancelled message '${msg.ID}': ${saveErr}`,
+                );
+              }
+            }
+            return { Cancelled: true as const, ScrubbedMetadataJSON: freshMsg.MetadataJSON };
+          },
+        );
+        if (!txResult.Cancelled) {
+          return { Cancelled: false };
+        }
+        msg.OutboxState = 'Cancelled';
+        msg.IsDraft = true;
+        if (reason !== null) {
+          msg.OutboxError = reason;
+        }
+        msg.BodyPlainText = null;
+        msg.BodyHTML = null;
+        msg.CanonicalDigest = null;
+        msg.MetadataJSON = txResult.ScrubbedMetadataJSON;
+        deleteNoCachePendingOutboundPayload(msg.ID);
+        return { Cancelled: true };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        LogError(`InboxService.atomicallyCancelMessageByState rolled back for '${msg.ID}': ${errMsg}`);
+        return { Cancelled: false, ErrorMessage: errMsg };
+      }
     }
 
     if (msg.OutboxState !== expectedState) {
-      return false;
+      return { Cancelled: false };
     }
+    const prevState = msg.OutboxState;
+    const prevIsDraft = msg.IsDraft;
+    const prevError = msg.OutboxError;
+    const prevBodyPlainText = msg.BodyPlainText;
+    const prevBodyHtml = msg.BodyHTML;
+    const prevDigest = msg.CanonicalDigest;
+    const prevMetadata = msg.MetadataJSON;
     msg.OutboxState = 'Cancelled';
     msg.IsDraft = true;
-    msg.OutboxError = reason;
-    const saved = await RunInInboxServerWriteScope(ownerUserId, ['MJ: Inbox Messages'], () => msg.Save());
-    if (!saved) {
-      LogError(
-        `InboxService.atomicallyCancelMessageByState failed for '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-      );
-      return false;
+    if (reason !== null) {
+      msg.OutboxError = reason;
     }
-    return true;
+    if (isNoCache) {
+      scrubNoCacheMessageFieldsInPlace(msg);
+    }
+    let saved = false;
+    let thrownErr: string | undefined;
+    try {
+      saved = await RunInInboxServerWriteScope(ownerUserId, ['MJ: Inbox Messages'], () => msg.Save());
+    } catch (err) {
+      saved = false;
+      thrownErr = err instanceof Error ? err.message : String(err);
+    }
+    if (!saved) {
+      msg.OutboxState = prevState;
+      msg.IsDraft = prevIsDraft;
+      msg.OutboxError = prevError;
+      msg.BodyPlainText = prevBodyPlainText;
+      msg.BodyHTML = prevBodyHtml;
+      msg.CanonicalDigest = prevDigest;
+      msg.MetadataJSON = prevMetadata;
+      const saveErr = thrownErr ?? msg.LatestResult?.CompleteMessage ?? 'unknown error';
+      LogError(`InboxService.atomicallyCancelMessageByState failed for '${msg.ID}': ${saveErr}`);
+      return {
+        Cancelled: false,
+        ErrorMessage: `Failed to persist cancellation for message '${msg.ID}': ${saveErr}`,
+      };
+    }
+    deleteNoCachePendingOutboundPayload(msg.ID);
+    return { Cancelled: true };
+  }
+
+  private async resolveAuthoritativeReplySourceBodyMapForAccount(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountId: string,
+    threadProviderId: string | null | undefined,
+    threadMessages: ReadonlyArray<MJInboxMessageEntity>,
+    currentMessageId: string,
+    messageKind: MJInboxMessageEntity['MessageKind'],
+    boundSourceMessageId?: string | null,
+  ): Promise<{ Ok: true; Bodies?: Map<string, string> } | { Ok: false; ErrorMessage: string }> {
+    if (!isReplyOrForwardMessageKind(messageKind)) {
+      return { Ok: true, Bodies: undefined };
+    }
+    const [account, resolvedPolicy] = await Promise.all([
+      this.loadAccount(provider, user, accountId),
+      LoadAndResolveEffectiveInboxPolicy(provider, user),
+    ]);
+    if (!account) {
+      return {
+        Ok: false,
+        ErrorMessage: 'Unable to live-hydrate NoCache reply source body: Inbox account unavailable.',
+      };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    const driver = channelType ? this.tryResolveChannelDriver(channelType) : null;
+    if (!channelType || !driver) {
+      return {
+        Ok: false,
+        ErrorMessage: 'Unable to live-hydrate NoCache reply source body: Inbox channel driver unavailable.',
+      };
+    }
+    return this.resolveAuthoritativeReplySourceBodyMap({
+      Provider: provider,
+      User: user,
+      Account: account,
+      ChannelType: channelType,
+      Driver: driver,
+      ThreadProviderID: threadProviderId,
+      ThreadMessages: threadMessages,
+      CurrentMessageID: currentMessageId,
+      MessageKind: messageKind,
+      BoundSourceMessageID: boundSourceMessageId,
+      InternalDomains: ResolveEffectiveInternalDomains(
+        resolvedPolicy.EffectivePolicy.InternalDomains,
+        account.AddressOrHandle,
+        { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
+      ),
+      InternalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+    });
+  }
+
+  private async resolveAuthoritativeReplySourceBodyMap(input: {
+    Provider: IMetadataProvider;
+    User: UserInfo;
+    Account: MJInboxAccountEntity;
+    ChannelType: MJInboxChannelTypeEntity;
+    Driver: BaseInboxChannelProvider;
+    ThreadProviderID: string | null | undefined;
+    ThreadMessages: ReadonlyArray<MJInboxMessageEntity>;
+    CurrentMessageID: string;
+    MessageKind: MJInboxMessageEntity['MessageKind'];
+    BoundSourceMessageID?: string | null;
+    InternalDomains: ReadonlyArray<string>;
+    InternalDomainsLockedByLowerTier: boolean;
+  }): Promise<{ Ok: true; Bodies?: Map<string, string> } | { Ok: false; ErrorMessage: string }> {
+    if (!isReplyOrForwardMessageKind(input.MessageKind)) {
+      return { Ok: true, Bodies: undefined };
+    }
+    const sourceMsg = input.BoundSourceMessageID
+      ? input.ThreadMessages.find((m) => UUIDsEqual(m.ID, input.BoundSourceMessageID!))
+      : [...input.ThreadMessages].reverse().find((m) => isRealProviderReplyTarget(m, input.CurrentMessageID));
+    if (!sourceMsg || !sourceMsg.ProviderMessageID?.trim()) {
+      return { Ok: true, Bodies: undefined };
+    }
+    const out = new Map<string, string>();
+    const pid = sourceMsg.ProviderMessageID.trim();
+    const channelCtx = this.buildChannelContext(
+      input.Provider,
+      input.User,
+      input.ChannelType,
+      input.Account,
+      input.InternalDomains,
+      input.InternalDomainsLockedByLowerTier,
+    );
+    try {
+      const hydrated = await input.Driver.HydrateMessageBodies(channelCtx, {
+        ThreadProviderID: input.ThreadProviderID?.trim() ?? '',
+        ProviderMessageIDs: [pid],
+      });
+      const live = hydrated.get(pid) ?? hydrated.get(pid.toLowerCase());
+      if (live && live.BodyPlainText != null) {
+        out.set(sourceMsg.ID.trim().toLowerCase(), NormalizeCanonicalText(live.BodyPlainText));
+        return { Ok: true, Bodies: out };
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      return {
+        Ok: false,
+        ErrorMessage: `Unable to live-hydrate NoCache reply source body for cryptographic binding verification: ${errMsg}`,
+      };
+    }
+    // M9: Fail closed when live reply-source hydration returns no content instead of substituting
+    // a metadata-only fingerprint that cannot detect modified source text.
+    return {
+      Ok: false,
+      ErrorMessage:
+        'Unable to live-hydrate NoCache reply source body for cryptographic binding verification (source message unavailable or access revoked).',
+    };
   }
 
   private verifyBoundApprovalRequest(
@@ -21304,6 +22773,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     thread: MJInboxThreadEntity | null,
     threadMessages: ReadonlyArray<MJInboxMessageEntity>,
     user: UserInfo,
+    transientBodyPlainText?: string,
+    authoritativeSourceBodyById?: ReadonlyMap<string, string>,
   ): { Valid: boolean; Reason?: string; AlreadyConsumed?: boolean; SameMessage?: boolean } {
     if (req.Status !== 'Approved') {
       return { Valid: false, Reason: `Approval request is not approved (status '${req.Status}').` };
@@ -21357,7 +22828,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Reason: 'Target thread changed after approval (boundThreadProviderId mismatch).',
       };
     }
-    const boundSourceCheck = verifyBoundReplySourceAgainstThread(msg, thread, threadMessages, this.hmacSecret);
+    const boundSourceCheck = verifyBoundReplySourceAgainstThread(
+      msg,
+      thread,
+      threadMessages,
+      this.hmacSecret,
+      authoritativeSourceBodyById,
+    );
     if (boundSourceCheck.Valid === false) {
       return { Valid: false, Reason: boundSourceCheck.Reason };
     }
@@ -21372,7 +22849,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       msg.ID,
       parseRecipientsStrict(msg.RecipientsJSON),
       msg.Subject ?? '',
-      msg.BodyPlainText ?? '',
+      transientBodyPlainText ?? msg.BodyPlainText ?? '',
       this.hmacSecret,
       {
         MessageKind: msg.MessageKind,
@@ -21459,8 +22936,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threadId: string,
     bypassCache: boolean = false,
   ): Promise<{ Thread: MJInboxThreadEntity; IsSharedGrant: boolean } | null> {
-    if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
+    const res = await this.loadAccessibleThreadWithStatus(provider, user, threadId, bypassCache);
+    if (res.Status !== 'ok') {
       return null;
+    }
+    return { Thread: res.Thread, IsSharedGrant: res.IsSharedGrant };
+  }
+
+  private async loadCallerAuthorizedThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    bypassCache: boolean = false,
+  ): Promise<
+    | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean; Account: MJInboxAccountEntity; SystemUser: UserInfo }
+    | { Status: 'not_found' }
+  > {
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Status: 'not_found' };
     }
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
@@ -21478,7 +22971,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         systemUser,
       );
       if (!sysRes.Success || sysRes.Results.length === 0) {
-        return null;
+        return { Status: 'not_found' };
       }
       thread = sysRes.Results[0];
     }
@@ -21494,19 +22987,443 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       systemUser,
     );
     if (!acctRes.Success || acctRes.Results.length === 0) {
-      return null;
+      return { Status: 'not_found' };
     }
     const account = acctRes.Results[0];
     if (account.AccountScope === 'Org Shared') {
       if (!this.canSendFromAccount(user, account)) {
-        return null;
+        return { Status: 'not_found' };
       }
-      return { Thread: thread, IsSharedGrant: true };
+      return { Status: 'ok', Thread: thread, IsSharedGrant: true, Account: account, SystemUser: systemUser };
     }
     if (!owned) {
+      return { Status: 'not_found' };
+    }
+    return { Status: 'ok', Thread: owned, IsSharedGrant: false, Account: account, SystemUser: systemUser };
+  }
+
+  private async loadAccessibleThreadWithStatus(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    bypassCache: boolean = false,
+  ): Promise<
+    | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean; Account: MJInboxAccountEntity }
+    | { Status: 'not_found' }
+    | { Status: 'scope_restricted'; ErrorMessage: string }
+  > {
+    const authorized = await this.loadCallerAuthorizedThread(provider, user, threadId, bypassCache);
+    if (authorized.Status !== 'ok') {
+      return { Status: 'not_found' };
+    }
+    const driverVerdict = await this.validateThreadDriverAccess(
+      provider,
+      user,
+      authorized.Thread,
+      authorized.Account,
+      authorized.SystemUser,
+    );
+    if (!driverVerdict.Allowed) {
+      if (driverVerdict.ScopeRestricted && driverVerdict.ErrorMessage) {
+        return { Status: 'scope_restricted', ErrorMessage: driverVerdict.ErrorMessage };
+      }
+      return { Status: 'not_found' };
+    }
+    return {
+      Status: 'ok',
+      Thread: authorized.Thread,
+      IsSharedGrant: authorized.IsSharedGrant,
+      Account: authorized.Account,
+    };
+  }
+
+  private tryResolveChannelDriverByClass(driverClass: string): BaseInboxChannelProvider | null {
+    const trimmed = driverClass.trim();
+    if (!trimmed) {
       return null;
     }
-    return { Thread: owned, IsSharedGrant: false };
+    try {
+      return this.ChannelRegistry.ResolveDriver(trimmed);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fail-closed single-thread driver access gate (H1).
+   * Only returns `Allowed: true` when the account's channel type and driver cleanly resolve AND
+   * either the driver does not require live validation or its `ValidateThreadAccess` allows the thread.
+   */
+  private async validateThreadDriverAccess(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    account: MJInboxAccountEntity,
+    systemUser: UserInfo,
+  ): Promise<{ Allowed: boolean; ScopeRestricted?: boolean; ErrorMessage?: string }> {
+    const channelTypeId = (account.ChannelTypeID ?? '').trim();
+    if (!channelTypeId) {
+      return { Allowed: false };
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const channelTypeRes = await rv.RunView<MJInboxChannelTypeEntity>(
+      {
+        EntityName: 'MJ: Inbox Channel Types',
+        ExtraFilter: `ID = '${EscapeSQLString(channelTypeId)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      systemUser,
+    );
+    if (!channelTypeRes.Success || channelTypeRes.Results.length === 0) {
+      return { Allowed: false };
+    }
+    const channelType = channelTypeRes.Results[0];
+    if (!channelType) {
+      return { Allowed: false };
+    }
+    const driver = this.tryResolveChannelDriver(channelType);
+    if (!driver) {
+      return { Allowed: false };
+    }
+    if (!driver.RequiresLiveThreadAccessValidation) {
+      return { Allowed: true };
+    }
+    const channelCtx = this.buildChannelContext(provider, user, channelType, account, []);
+    return driver.ValidateThreadAccess(channelCtx, thread.ProviderThreadID);
+  }
+
+  /**
+   * Loads account and channel entities in bounded SQL chunks (M6) for accounts requiring live driver validation.
+   */
+  private async loadAccountsAndChannelTypesChunked(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    accountIds: ReadonlyArray<string>,
+    channelTypeIds: ReadonlyArray<string>,
+  ): Promise<{
+    AccountsById: UUIDMap<MJInboxAccountEntity>;
+    ChannelTypesById: UUIDMap<MJInboxChannelTypeEntity>;
+  }> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const accountsById = new UUIDMap<MJInboxAccountEntity>();
+    const channelTypesById = new UUIDMap<MJInboxChannelTypeEntity>();
+
+    for (const chunk of ChunkValues([...new UUIDSet(accountIds)], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const res = await rv.RunView<MJInboxAccountEntity>(
+        { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID IN (${inList})`, ResultType: 'entity_object' },
+        systemUser,
+      );
+      if (res.Success) {
+        for (const a of res.Results) accountsById.Set(a.ID, a);
+      }
+    }
+    for (const chunk of ChunkValues([...new UUIDSet(channelTypeIds)], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const res = await rv.RunView<MJInboxChannelTypeEntity>(
+        { EntityName: 'MJ: Inbox Channel Types', ExtraFilter: `ID IN (${inList})`, ResultType: 'entity_object' },
+        systemUser,
+      );
+      if (res.Success) {
+        for (const c of res.Results) channelTypesById.Set(c.ID, c);
+      }
+    }
+    return { AccountsById: accountsById, ChannelTypesById: channelTypesById };
+  }
+
+  /**
+   * Computes pre-pagination SQL exclusion clauses for unresolved-provenance accounts (H2) and
+   * driver-restricted threads (M1), ensuring consistent pagination totals across pages and full
+   * parity across `ListThreads`, `Search`, and `GetViewCounts`.
+   */
+  private async resolveDriverAccessExclusions(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    partition: { AuthorizedIDs: string[]; UnauthorizedIDs: string[]; AllIDs: string[] },
+    sharedSet: UUIDSet,
+    inactiveAccountIds: UUIDSet,
+    agentAllowedIds: UUIDSet | null,
+    filterAccountId: string | undefined,
+    allowedAccountIds: ReadonlyArray<string> | null,
+  ): Promise<InboxDriverAccessExclusions> {
+    const excludedAccountIds = new UUIDSet();
+    const excludedThreadIds = new UUIDSet();
+
+    const candidateAccountIds = new UUIDSet();
+    if (filterAccountId && filterAccountId.trim()) {
+      candidateAccountIds.Add(filterAccountId.trim());
+    } else if (allowedAccountIds) {
+      for (const id of allowedAccountIds) {
+        if (id && !inactiveAccountIds.Has(id)) candidateAccountIds.Add(id);
+      }
+    } else {
+      const rv = RunView.FromMetadataProvider(provider);
+      const ownAcctRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          Fields: ['ID'],
+          ExtraFilter: `OwnerUserID = '${EscapeSQLString(user.ID)}'`,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (!ownAcctRes.Success) {
+        LogError(
+          `[InboxService.resolveDriverAccessExclusions] Owned accounts query failed: ${ownAcctRes.ErrorMessage || 'query failed'}`,
+        );
+        return {
+          ProvenanceByAccount: new UUIDMap<InboxAccountChannelProvenance>(),
+          ExcludedAccountIds: excludedAccountIds,
+          ExcludedThreadIds: excludedThreadIds,
+          Clauses: [],
+          AllCandidateAccountsExcluded: true,
+        };
+      }
+      for (const row of ownAcctRes.Results) {
+        if (!row.ID) continue;
+        if (inactiveAccountIds.Has(row.ID)) continue;
+        if (agentAllowedIds && !agentAllowedIds.Has(row.ID)) continue;
+        candidateAccountIds.Add(row.ID);
+      }
+      for (const sharedId of partition.AuthorizedIDs) {
+        if (!sharedId) continue;
+        if (inactiveAccountIds.Has(sharedId)) continue;
+        if (agentAllowedIds && !agentAllowedIds.Has(sharedId)) continue;
+        candidateAccountIds.Add(sharedId);
+      }
+    }
+
+    if (candidateAccountIds.Size === 0) {
+      return {
+        ProvenanceByAccount: new UUIDMap<InboxAccountChannelProvenance>(),
+        ExcludedAccountIds: excludedAccountIds,
+        ExcludedThreadIds: excludedThreadIds,
+        Clauses: [],
+        AllCandidateAccountsExcluded: false,
+      };
+    }
+
+    const candidateIdList = [...candidateAccountIds];
+    const provenanceByAccount = await this.loadAccountChannelProvenanceMap(
+      provider,
+      user,
+      candidateIdList,
+      sharedSet,
+    );
+
+    const validatedDriverAccounts: Array<{ AccountID: string; Driver: BaseInboxChannelProvider; ChannelTypeID: string }> = [];
+    for (const acctId of candidateIdList) {
+      const prov = provenanceByAccount.Get(acctId);
+      if (!prov || !prov.ChannelResolved) {
+        excludedAccountIds.Add(acctId);
+        continue;
+      }
+      const driver = this.tryResolveChannelDriverByClass(prov.ChannelDriverClass);
+      if (!driver) {
+        excludedAccountIds.Add(acctId);
+        continue;
+      }
+      if (driver.RequiresLiveThreadAccessValidation) {
+        validatedDriverAccounts.push({
+          AccountID: acctId,
+          Driver: driver,
+          ChannelTypeID: prov.ChannelTypeID,
+        });
+      }
+    }
+
+    if (validatedDriverAccounts.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const { AccountsById, ChannelTypesById } = await this.loadAccountsAndChannelTypesChunked(
+        provider,
+        systemUser,
+        validatedDriverAccounts.map((a) => a.AccountID),
+        validatedDriverAccounts.map((a) => a.ChannelTypeID),
+      );
+      const rv = RunView.FromMetadataProvider(provider);
+      for (const entry of validatedDriverAccounts) {
+        const acct = AccountsById.Get(entry.AccountID);
+        const ct = ChannelTypesById.Get(entry.ChannelTypeID);
+        if (!acct || !ct) {
+          excludedAccountIds.Add(entry.AccountID);
+          continue;
+        }
+        const queryUser = sharedSet.Has(entry.AccountID) ? systemUser : user;
+        const threadHeadersRes = await rv.RunView<{ ID: string; ProviderThreadID?: string | null }>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            Fields: ['ID', 'ProviderThreadID'],
+            ExtraFilter: `AccountID = '${EscapeSQLString(entry.AccountID)}' AND DeletionState = 'Active'`,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          queryUser,
+        );
+        if (!threadHeadersRes.Success) {
+          excludedAccountIds.Add(entry.AccountID);
+          continue;
+        }
+        if (threadHeadersRes.Results.length === 0) {
+          continue;
+        }
+        const providerThreadIds = threadHeadersRes.Results
+          .map((t) => (t.ProviderThreadID ?? '').trim())
+          .filter((id) => id.length > 0);
+        const channelCtx = this.buildChannelContext(provider, user, ct, acct, []);
+        const allowedSet = await entry.Driver.FilterAccessibleThreadProviderIDs(channelCtx, providerThreadIds);
+        if (allowedSet === null) {
+          excludedAccountIds.Add(entry.AccountID);
+          continue;
+        }
+        for (const t of threadHeadersRes.Results) {
+          const rawProviderId = (t.ProviderThreadID ?? '').trim();
+          if (!rawProviderId || !allowedSet.Has(rawProviderId)) {
+            excludedThreadIds.Add(t.ID);
+          }
+        }
+      }
+    }
+
+    const clauses: string[] = [
+      ...BuildChunkedSqlNotInClauses('AccountID', [...excludedAccountIds]),
+      ...BuildChunkedSqlNotInClauses('ID', [...excludedThreadIds]),
+    ];
+    return {
+      ProvenanceByAccount: provenanceByAccount,
+      ExcludedAccountIds: excludedAccountIds,
+      ExcludedThreadIds: excludedThreadIds,
+      Clauses: clauses,
+      AllCandidateAccountsExcluded:
+        candidateIdList.length > 0 && excludedAccountIds.Size >= candidateIdList.length,
+    };
+  }
+
+  private async ensureProvenanceForThreads(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threads: ReadonlyArray<MJInboxThreadEntity>,
+    sharedSet: UUIDSet,
+    existing: UUIDMap<InboxAccountChannelProvenance>,
+  ): Promise<UUIDMap<InboxAccountChannelProvenance>> {
+    if (threads.length === 0) {
+      return existing;
+    }
+    const missingAccountIds = new UUIDSet();
+    for (const t of threads) {
+      if (t.AccountID && !existing.Get(t.AccountID)) {
+        missingAccountIds.Add(t.AccountID);
+      }
+    }
+    if (missingAccountIds.Size === 0) {
+      return existing;
+    }
+    const extra = await this.loadAccountChannelProvenanceMap(
+      provider,
+      user,
+      [...missingAccountIds],
+      sharedSet,
+    );
+    const merged = new UUIDMap<InboxAccountChannelProvenance>();
+    for (const [k, v] of existing) {
+      merged.Set(k, v);
+    }
+    for (const [k, v] of extra) {
+      merged.Set(k, v);
+    }
+    return merged;
+  }
+
+  /**
+   * Fail-closed defense-in-depth batch filter (H2).
+   * Retains a thread ONLY when its account resolved cleanly to an unrestricted channel driver OR
+   * its live-validating channel driver explicitly returned its `ProviderThreadID` in the allowlist.
+   */
+  private async filterThreadsByDriverAccess(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threads: MJInboxThreadEntity[],
+    provenanceByAccount?: UUIDMap<InboxAccountChannelProvenance>,
+  ): Promise<MJInboxThreadEntity[]> {
+    if (threads.length === 0) {
+      return [];
+    }
+    if (!provenanceByAccount) {
+      return [];
+    }
+    const accountIds = new UUIDSet();
+    for (const t of threads) {
+      if (t.AccountID) accountIds.Add(t.AccountID);
+    }
+    if (accountIds.Size === 0) {
+      return [];
+    }
+
+    const unrestrictedAccounts = new UUIDSet();
+    const filteredDriverAccounts: Array<{ AccountID: string; Driver: BaseInboxChannelProvider; ChannelTypeID: string }> = [];
+    for (const acctId of accountIds) {
+      const prov = provenanceByAccount.Get(acctId);
+      if (!prov || !prov.ChannelResolved) {
+        continue;
+      }
+      const driver = this.tryResolveChannelDriverByClass(prov.ChannelDriverClass);
+      if (!driver) {
+        continue;
+      }
+      if (!driver.RequiresLiveThreadAccessValidation) {
+        unrestrictedAccounts.Add(acctId);
+      } else {
+        filteredDriverAccounts.push({
+          AccountID: acctId,
+          Driver: driver,
+          ChannelTypeID: prov.ChannelTypeID,
+        });
+      }
+    }
+
+    const allowedByAccountId = new UUIDMap<UUIDSet>();
+    if (filteredDriverAccounts.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const { AccountsById, ChannelTypesById } = await this.loadAccountsAndChannelTypesChunked(
+        provider,
+        systemUser,
+        filteredDriverAccounts.map((a) => a.AccountID),
+        filteredDriverAccounts.map((a) => a.ChannelTypeID),
+      );
+
+      const threadsByAccountId = GroupByUUID(threads, (t) => t.AccountID);
+      for (const entry of filteredDriverAccounts) {
+        const acct = AccountsById.Get(entry.AccountID);
+        const ct = ChannelTypesById.Get(entry.ChannelTypeID);
+        if (!acct || !ct) {
+          continue;
+        }
+        const acctThreads = threadsByAccountId.Get(entry.AccountID) ?? [];
+        const providerThreadIds = acctThreads
+          .map((t) => (t.ProviderThreadID ?? '').trim())
+          .filter((id) => id.length > 0);
+        const channelCtx = this.buildChannelContext(provider, user, ct, acct, []);
+        const allowedSet = await entry.Driver.FilterAccessibleThreadProviderIDs(channelCtx, providerThreadIds);
+        if (allowedSet !== null) {
+          allowedByAccountId.Set(entry.AccountID, allowedSet);
+        }
+      }
+    }
+
+    return threads.filter((t) => {
+      if (!t.AccountID) {
+        return false;
+      }
+      if (unrestrictedAccounts.Has(t.AccountID)) {
+        return true;
+      }
+      const allowedSet = allowedByAccountId.Get(t.AccountID);
+      if (!allowedSet) {
+        return false;
+      }
+      const rawProviderId = t.ProviderThreadID?.trim() ?? '';
+      return rawProviderId.length > 0 && allowedSet.Has(rawProviderId);
+    });
   }
 
   private async loadAccessibleMessage(
@@ -21823,6 +23740,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     bodyText: string,
     isExternal: boolean,
     explicitProviderThreadId?: string | null,
+    isNoCache: boolean = false,
   ): Promise<MJInboxThreadEntity | null> {
     const isOrgShared = account.AccountScope === 'Org Shared';
     const saveUser = isOrgShared ? await this.resolveSystemUser(provider, user) : user;
@@ -21832,7 +23750,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     thread.OwnerUserID = ownerUserId;
     thread.ProviderThreadID = explicitProviderThreadId?.trim() || `local-thr-${randomUUID()}`;
     thread.Subject = formatThreadSubject(provider, subject);
-    thread.Snippet = formatThreadSnippet(provider, bodyText);
+    thread.Snippet = isNoCache ? null : formatThreadSnippet(provider, bodyText);
     thread.LastMessageAt = new Date();
     thread.UnreadCount = 0;
     thread.MessageCount = 0;
@@ -21899,6 +23817,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     trustedAgentRunId: string | null,
     dispatchOptions?: ApprovalBindingDispatchOptions,
     replySourcePreview?: ApprovalReplySourcePreview | null,
+    cachePolicy: InboxCachePolicy = 'NoCache',
   ): Promise<{ ApprovalRequestID: string | null; ErrorMessage?: string }> {
     const agentId = trustedAgentId || (await this.resolveApprovalAgentId(provider, user, trustedAgentRunId));
     if (!agentId) {
@@ -21934,6 +23853,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     req.RequestedAt = new Date();
     req.RequestForUserID = user.ID;
     req.Status = 'Requested';
+    const isNoCache = IsInboxNoCachePolicy(cachePolicy);
     req.Request =
       JSON.stringify({
         Type: 'InboxSendApproval',
@@ -21941,7 +23861,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         MessageKind: normalizedMessageKind,
         Subject: subject,
         Recipients: recipients,
-        BodyPreview: bodyText.slice(0, APPROVAL_BODY_PREVIEW_MAX_LENGTH),
+        ...(isNoCache
+          ? { CachePolicy: 'NoCache' }
+          : { BodyPreview: bodyText.slice(0, APPROVAL_BODY_PREVIEW_MAX_LENGTH) }),
         ThreadProviderID: normalizedThreadProviderId,
         ComposeTarget: normalizedComposeTarget,
         CalendarResponse: normalizedCalendarResponse,
@@ -21954,7 +23876,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               SenderName: replySourcePreview?.SenderName ?? null,
               SenderAddress: replySourcePreview?.SenderAddress ?? null,
               Subject: replySourcePreview?.Subject ?? null,
-              BodyPreview: replySourcePreview?.BodyPreview ?? '',
+              ...(isNoCache ? {} : { BodyPreview: replySourcePreview?.BodyPreview ?? '' }),
             }
           : null,
         Reasons: reasons,
@@ -22931,6 +24853,7 @@ function resolveBoundReplySource(
   currentMessageId: string,
   messageKind: MJInboxMessageEntity['MessageKind'],
   hmacSecret: string,
+  authoritativeSourceBodyById?: ReadonlyMap<string, string>,
 ): ResolvedReplySourceAtQueue {
   if (!isReplyOrForwardMessageKind(messageKind)) {
     return { Valid: true, BoundSource: null, SourceMessage: null };
@@ -22942,8 +24865,14 @@ function resolveBoundReplySource(
     return { Valid: true, BoundSource: null, SourceMessage: null };
   }
   const providerMessageId = sourceMsg.ProviderMessageID.trim();
-  const liveDigest = ComputeCanonicalDigest(sourceMsg.BodyPlainText ?? '', hmacSecret);
-  if (sourceMsg.CanonicalDigest && !constantTimeDigestEquals(sourceMsg.CanonicalDigest, liveDigest)) {
+  const authoritativeBody = authoritativeSourceBodyById?.get(sourceMsg.ID.trim().toLowerCase());
+  const sourceTextForDigest = authoritativeBody !== undefined ? authoritativeBody : (sourceMsg.BodyPlainText ?? '');
+  const liveDigest = ComputeCanonicalDigest(sourceTextForDigest, hmacSecret);
+  if (
+    authoritativeBody === undefined &&
+    sourceMsg.CanonicalDigest &&
+    !constantTimeDigestEquals(sourceMsg.CanonicalDigest, liveDigest)
+  ) {
     return {
       Valid: false,
       ErrorMessage: `Cannot bind reply/forward source message '${sourceMsg.ID}': stored CanonicalDigest does not match live body.`,
@@ -22969,6 +24898,7 @@ function verifyBoundReplySourceAgainstThread(
   thread: MJInboxThreadEntity,
   threadMessages: ReadonlyArray<MJInboxMessageEntity>,
   hmacSecret: string,
+  authoritativeSourceBodyById?: ReadonlyMap<string, string>,
 ): VerifiedBoundReplySource {
   const parsed = parseBoundReplySourceFromMetadata(msg.MetadataJSON);
   if (!parsed.Valid) {
@@ -23019,7 +24949,9 @@ function verifyBoundReplySourceAgainstThread(
       Reason: `Dispatch blocked: bound reply/forward source ProviderMessageID changed for message '${bound.MessageID}'.`,
     };
   }
-  const liveBodyDigest = ComputeCanonicalDigest(liveSource.BodyPlainText ?? '', hmacSecret);
+  const authoritativeBody = authoritativeSourceBodyById?.get(liveSource.ID.trim().toLowerCase());
+  const sourceTextForDigest = authoritativeBody !== undefined ? authoritativeBody : (liveSource.BodyPlainText ?? '');
+  const liveBodyDigest = ComputeCanonicalDigest(sourceTextForDigest, hmacSecret);
   if (!constantTimeDigestEquals(liveBodyDigest, bound.CanonicalDigest)) {
     return {
       Valid: false,
@@ -23027,6 +24959,7 @@ function verifyBoundReplySourceAgainstThread(
     };
   }
   if (
+    authoritativeBody === undefined &&
     liveSource.CanonicalDigest &&
     !constantTimeDigestEquals(liveSource.CanonicalDigest, bound.CanonicalDigest)
   ) {
@@ -23548,7 +25481,8 @@ interface InboxThreadDispatchFields {
   HasExternal: boolean;
   SentAt: Date;
   Subject: string;
-  Snippet: string;
+  Snippet: string | null;
+  ForceClearSnippet?: boolean;
 }
 
 function applyDispatchFieldsToThread(
@@ -23562,7 +25496,10 @@ function applyDispatchFieldsToThread(
   }
   if (isFirstCountedMessage) {
     target.Subject = fields.Subject;
-    target.Snippet = fields.Snippet;
+    target.Snippet = fields.ForceClearSnippet ? null : fields.Snippet;
+    if (fields.ForceClearSnippet) {
+      target.TriageSummary = null;
+    }
     target.IsExternalAudience = fields.HasExternal;
     target.LastMessageAt = fields.SentAt;
     target.IsRead = true;
@@ -23574,9 +25511,15 @@ function applyDispatchFieldsToThread(
   }
   if (shouldAdvanceLastMessageAt(target.LastMessageAt, fields.SentAt)) {
     target.LastMessageAt = fields.SentAt;
-    target.Snippet = fields.Snippet;
+    target.Snippet = fields.ForceClearSnippet ? null : fields.Snippet;
+    if (fields.ForceClearSnippet) {
+      target.TriageSummary = null;
+    }
     target.IsRead = true;
     target.UnreadCount = 0;
+  } else if (fields.ForceClearSnippet) {
+    target.Snippet = null;
+    target.TriageSummary = null;
   }
 }
 
