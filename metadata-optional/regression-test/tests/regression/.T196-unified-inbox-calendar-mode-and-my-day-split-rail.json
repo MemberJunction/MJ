@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T196 - Unified Inbox Calendar mode and My Day split rail",
+    "Description": "Open the Unified Inbox app (/app/inbox). Pages can take 10-30s to load — wait, don't navigate away. Click the 'My Day' toggle button in the top bar to open the collapsible My Day split rail as the only action of that step. Verify the My Day split rail renders on the right side alongside the Inbox reader. On the next step, click 'Open Full Calendar' inside the My Day split rail (or the Calendar mode button in the top bar) to switch to Calendar mode (/app/inbox?view=calendar). Verify the Calendar toolbar renders Today, Week, Day, and Agenda buttons alongside the mini-month calendar and My Calendars list. Click the Agenda button as the only action of that step. On the next step, click the Day button as the only action of that step. On the next step, click the Inbox mode button in the top bar to switch back to Inbox, then close the My Day split rail if open.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Unified Inbox app (/app/inbox). Pages can take 10-30s to load — wait, don't navigate away. Click the 'My Day' toggle button in the top bar to open the collapsible My Day split rail as the only action of that step. Verify the My Day split rail renders on the right side alongside the Inbox reader. On the next step, click 'Open Full Calendar' inside the My Day split rail (or the Calendar mode button in the top bar) to switch to Calendar mode (/app/inbox?view=calendar). Verify the Calendar toolbar renders Today, Week, Day, and Agenda buttons alongside the mini-month calendar and My Calendars list. Click the Agenda button as the only action of that step. On the next step, click the Day button as the only action of that step. On the next step, click the Inbox mode button in the top bar to switch back to Inbox, then close the My Day split rail if open.\",\n  \"startUrl\": \"http://localhost:4200/app/inbox\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t196@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/inbox\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Opening the My Day toggle button displays the collapsible My Day split rail beside the Inbox reader\",\n    \"Navigating to Calendar mode renders the mini-month sidebar, My Calendars section, and Week/Day/Agenda view controls\",\n    \"Switching between Agenda, Day, and Inbox views and closing the My Day split rail works cleanly without errors, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 20,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 20
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/app/inbox"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,inbox,calendar",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "E784E169-852C-4F12-ADF9-8AB9CE8F2781"
+  }
+}

@@ -24,7 +24,13 @@ import {
     BatchMessageOperationFailure,
     CalendarEvent,
     CalendarEventAttendee,
+    CalendarCapabilities,
     CalendarEventResult,
+    CalendarOnlineMeetingProvider,
+    CalendarShowAs,
+    CalendarSummary,
+    ListCalendarsParams,
+    ListCalendarsResult,
     CalendarTargetError,
     CalendarUpdateError,
     CancelCalendarEventParams,
@@ -157,6 +163,9 @@ export interface LocalJsonStoredEvent {
     IsCancelled: boolean;
     OnlineMeetingUrl: string | null;
     ShowAs: 'Free' | 'Tentative' | 'Busy' | 'OutOfOffice' | 'WorkingElsewhere';
+    CalendarID?: string;
+    IsPrivate?: boolean;
+    RecurrenceSummary?: string | null;
     LastModified: string;
     ConflictsWithEventIDs?: string[];
     IsRead?: boolean;
@@ -170,6 +179,7 @@ export interface LocalJsonMailboxState {
     Folders?: string[];
     Messages: LocalJsonStoredMessage[];
     Events: LocalJsonStoredEvent[];
+    Calendars?: CalendarSummary[];
     SlackChannels?: LocalJsonStoredSlackChannel[];
     SlackMessages?: LocalJsonStoredSlackMessage[];
     TeamsChats?: LocalJsonStoredTeamsChat[];
@@ -235,6 +245,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             'ReplyToMessage',
             'CreateDraft',
             'GetEvents',
+            'ListCalendars',
             'CreateEvent',
             'UpdateEvent',
             'CancelEvent',
@@ -622,21 +633,126 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         };
     }
 
-    private toGetEventsEvent(stored: LocalJsonStoredEvent): GetEventsEvent {
+    public override GetCalendarCapabilities(): CalendarCapabilities {
+        return {
+            SupportsCalendarRead: true,
+            SupportsCalendarWrite: true,
+            SupportsFreeBusy: true,
+            SupportsFindMeetingTimes: true,
+            SupportsRSVP: true,
+            SupportsRecurrence: true,
+            SupportsOnlineMeetingCreation: true,
+            OnlineMeetingProvider: 'mj_meet',
+            SupportsMultipleCalendars: true,
+            SupportsRoomResources: true,
+            SupportsIncrementalSync: true,
+        };
+    }
+
+    public override async ListCalendars(
+        params: ListCalendarsParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<ListCalendarsResult> {
+        try {
+            const mailbox = this.resolveMailboxIdentifier(params.Identifier, null, null);
+            const store = this.LoadOrSeedMailbox(mailbox, credentials);
+            const calendars: CalendarSummary[] = store.Calendars && store.Calendars.length > 0
+                ? [...store.Calendars]
+                : [
+                    {
+                        CalendarID: 'primary',
+                        Name: `Calendar (${mailbox})`,
+                        IsPrimary: true,
+                        CanEdit: true,
+                        OwnerEmail: mailbox,
+                        TimeZone: 'UTC',
+                    },
+                ];
+                        const knownIds = new Set(calendars.map((c) => c.CalendarID));
+            for (const evt of store.Events) {
+                const cid = evt.CalendarID?.trim() || 'primary';
+                if (!knownIds.has(cid)) {
+                    knownIds.add(cid);
+                    calendars.push({
+                        CalendarID: cid,
+                        Name: cid,
+                        IsPrimary: cid === 'primary',
+                        CanEdit: true,
+                        OwnerEmail: mailbox,
+                    });
+                }
+            }
+            return { Success: true, Calendars: calendars };
+        } catch (error) {
+            return {
+                Success: false,
+                Calendars: [],
+                ErrorMessage: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private mapStoredShowAs(showAs: LocalJsonStoredEvent['ShowAs']): CalendarShowAs {
+        switch (showAs) {
+            case 'Free': return 'free';
+            case 'Tentative': return 'tentative';
+            case 'OutOfOffice': return 'oof';
+            case 'WorkingElsewhere': return 'workingElsewhere';
+            case 'Busy':
+            default:
+                return 'busy';
+        }
+    }
+
+    private detectLocalMeetingProvider(url: string | null): CalendarOnlineMeetingProvider | null {
+        if (!url) return null;
+        const lower = url.toLowerCase();
+        if (lower.includes('teams.microsoft.com')) return 'teams';
+        if (lower.includes('meet.google.com')) return 'google_meet';
+        if (lower.includes('zoom.us')) return 'zoom';
+        if (lower.includes('meet.local.mock') || lower.includes('/meet/')) return 'mj_meet';
+        return 'other';
+    }
+
+    private toGetEventsEvent(stored: LocalJsonStoredEvent, actingMailbox?: string): GetEventsEvent {
         const organizerLower = stored.Organizer.trim().toLowerCase();
+        const actingLower = actingMailbox?.trim().toLowerCase() ?? '';
+        const selfAtt = actingLower
+            ? stored.Attendees.find((a) => a.Email.trim().toLowerCase() === actingLower)
+            : undefined;
+        const responseStatus = selfAtt
+            ? selfAtt.Response
+            : (actingLower && actingLower === organizerLower ? 'Accepted' : 'None');
+
         return {
             ExternalSystemRecordID: stored.ID,
             SeriesID: stored.SeriesID,
+            ICalUID: stored.ICalUID,
+            CalendarID: stored.CalendarID ?? 'primary',
             Subject: stored.Subject,
             Body: stored.Body,
             StartTime: new Date(stored.StartTime),
             EndTime: new Date(stored.EndTime),
+            IsAllDay: stored.IsAllDay,
             Location: stored.Location,
             Organizer: stored.Organizer,
             Attendees: stored.Attendees
                 .map((a) => a.Email)
                 .filter((email) => email.trim().toLowerCase() !== organizerLower),
+            AttendeeDetails: stored.Attendees.map((a) => ({
+                Email: a.Email,
+                Name: a.Name,
+                Type: a.Required ? 'Required' : 'Optional',
+                Response: a.Response,
+            })),
             IsCancelled: stored.IsCancelled,
+            OnlineMeetingUrl: stored.OnlineMeetingUrl,
+            OnlineMeetingProvider: this.detectLocalMeetingProvider(stored.OnlineMeetingUrl),
+            ShowAs: this.mapStoredShowAs(stored.ShowAs),
+            ResponseStatus: responseStatus,
+            IsPrivate: stored.IsPrivate,
+            RecurrenceSummary: stored.RecurrenceSummary ?? null,
+            LastModified: stored.LastModified ? new Date(stored.LastModified) : null,
         };
     }
 
@@ -1548,7 +1664,11 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
 
+            const requestedCalId = params.CalendarID?.trim() || 'primary';
             let events = state.Events.filter((evt) => {
+                if ((evt.CalendarID?.trim() || 'primary') !== requestedCalId) {
+                    return false;
+                }
                 if (!params.IncludeCancelled && evt.IsCancelled) {
                     return false;
                 }
@@ -1565,13 +1685,15 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
 
             events.sort((a, b) => Date.parse(a.StartTime) - Date.parse(b.StartTime));
             const cap = params.NumEvents > 0 ? params.NumEvents : 25;
+            const hasMore = events.length > cap;
             events = events.slice(0, cap);
 
             return {
                 Success: true,
-                Events: events.map((e) => this.toGetEventsEvent(e)),
+                Events: events.map((e) => this.toGetEventsEvent(e, mailbox)),
                 SourceData: events,
                 RecurrenceExpanded: false,
+                HasMore: hasMore,
             };
         } catch (error) {
             return {
@@ -1775,7 +1897,12 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 params.ContextData as MailboxContextData | undefined
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
-            const existing = state.Events.find((e) => UUIDsEqual(e.ID, params.EventID));
+            const requestedCalId = params.CalendarID?.trim();
+            const existing = state.Events.find(
+                (e) =>
+                    UUIDsEqual(e.ID, params.EventID) &&
+                    (!requestedCalId || (e.CalendarID?.trim() || 'primary') === requestedCalId)
+            );
             if (!existing) {
                 return {
                     Success: false,
@@ -2047,6 +2174,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 ID: eventId,
                 SeriesID: null,
                 ICalUID: `ical-${eventId}@local.mock`,
+                CalendarID: params.Target.CalendarID?.trim() || 'primary',
                 Subject: params.Event.Subject,
                 Body: params.Event.Body ?? '',
                 StartTime: params.Event.Start.toISOString(),

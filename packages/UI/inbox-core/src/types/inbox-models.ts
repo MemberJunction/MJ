@@ -5,7 +5,7 @@ import type { RecordPreviewData } from '@memberjunction/record-preview-core';
  */
 
 /** Built-in Inbox navigation views. */
-export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments';
+export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
 
 /** Stream list row density. */
 export type InboxDensity = 'comfortable' | 'compact';
@@ -538,6 +538,10 @@ export interface InboxWorkspaceLayoutPrefs {
   ReadingPaneWidth?: InboxReadingPaneWidthMode;
   /** Whether sending your own reply bumps the thread to the top (`'chat-only'` default, `'always'`, or `'never'`). */
   BumpOnOwnReply?: InboxBumpOnOwnReplyMode;
+  /** Whether the collapsible My Day / Today's Agenda split rail is expanded beside Inbox threads (default `false`). */
+  ShowMyDayRail?: boolean;
+  /** Preferred Calendar workspace view mode (`'day' | 'week' | 'agenda'`, default `'week'`). */
+  CalendarViewMode?: 'day' | 'week' | 'agenda';
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -658,7 +662,17 @@ export function NormalizeInboxLayoutPrefs(
     rawReadingPaneWidth === 'full' || rawReadingPaneWidth === 'focused'
       ? rawReadingPaneWidth
       : previous?.ReadingPaneWidth ?? 'full';
-  const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
+  const rawShowMyDayRail = raw?.ShowMyDayRail ?? raw?.showMyDayRail;
+  const showMyDayRail =
+    typeof rawShowMyDayRail === 'boolean'
+      ? rawShowMyDayRail
+      : previous?.ShowMyDayRail ?? false;
+  const rawCalendarViewMode = raw?.CalendarViewMode ?? raw?.calendarViewMode;
+  const calendarViewMode: 'week' | 'day' | 'agenda' =
+    rawCalendarViewMode === 'week' || rawCalendarViewMode === 'day' || rawCalendarViewMode === 'agenda'
+      ? rawCalendarViewMode
+      : previous?.CalendarViewMode ?? 'week';
+    const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
   const bumpOnOwnReply: InboxBumpOnOwnReplyMode =
     rawBumpOnOwnReply === 'chat-only' || rawBumpOnOwnReply === 'always' || rawBumpOnOwnReply === 'never'
       ? rawBumpOnOwnReply
@@ -695,6 +709,8 @@ export function NormalizeInboxLayoutPrefs(
     AlwaysShowEmailComposer: alwaysShowEmailComposer,
     ReadingPaneWidth: readingPaneWidth,
     BumpOnOwnReply: bumpOnOwnReply,
+    ShowMyDayRail: showMyDayRail,
+    CalendarViewMode: calendarViewMode,
   };
 }
 
@@ -738,6 +754,8 @@ export interface InboxUserSettings {
     EmailBackground: 'theme' | 'light';
     ReadingPaneWidth: InboxReadingPaneWidthMode;
     BumpOnOwnReply: InboxBumpOnOwnReplyMode;
+    ShowMyDayRail?: boolean;
+    CalendarViewMode?: 'day' | 'week' | 'agenda';
   };
   Sending: {
     ConfirmExternalSend: boolean;
@@ -1041,6 +1059,8 @@ export function InboxUserSettingsToLayoutPrefs(
     AlwaysShowEmailComposer: settings.Sending.AlwaysShowEmailComposer,
     ReadingPaneWidth: settings.Layout.ReadingPaneWidth,
     BumpOnOwnReply: settings.Layout.BumpOnOwnReply,
+    ShowMyDayRail: settings.Layout.ShowMyDayRail ?? false,
+    CalendarViewMode: settings.Layout.CalendarViewMode ?? 'week',
     AutoSyncIntervalSeconds: settings.Sync.AutoSyncIntervalSeconds,
     SyncTagsToSourceDefault: settings.Sync.SyncTagsToSource,
     WriteCorrelationIdToSourceDefault: settings.Sync.WriteCorrelationIdToSource,
@@ -1071,6 +1091,8 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       EmailBackground: prefs.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
       ReadingPaneWidth: prefs.ReadingPaneWidth ?? current.Layout.ReadingPaneWidth,
       BumpOnOwnReply: prefs.BumpOnOwnReply ?? current.Layout.BumpOnOwnReply,
+      ShowMyDayRail: prefs.ShowMyDayRail ?? current.Layout.ShowMyDayRail ?? false,
+      CalendarViewMode: prefs.CalendarViewMode ?? current.Layout.CalendarViewMode ?? 'week',
     },
     Sending: {
       ConfirmExternalSend: Boolean(prefs.RequireExternalConfirmation),

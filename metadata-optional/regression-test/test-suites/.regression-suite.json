@@ -3402,6 +3402,17 @@
         "primaryKey": {
           "ID": "476B4778-8A3A-496E-9C68-C720AACA2B95"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T196 - Unified Inbox Calendar mode and My Day split rail",
+          "Sequence": 227,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "4BB632DD-DC1B-4A9E-9930-1373DBE220C3"
+        }
       }
     ]
   },

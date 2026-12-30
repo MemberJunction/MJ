@@ -1,0 +1,369 @@
+import { NormalizeInboxLayoutPrefs } from '../../types/inbox-models.js';
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CreateIcfCalendarFixtureEvents,
+  CreateIcfCalendarFixtureSources,
+  CreateIcfFixtureDossier,
+} from '../../engines/calendar-icf-fixtures.js';
+import { MJInboxCalendarWorkspaceController } from '../calendar-workspace.controller.js';
+import { MJInboxMyDayRailController } from '../calendar-my-day-rail.controller.js';
+import { MJInboxCalendarEventModalController } from '../calendar-event-modal.controller.js';
+import { BuildMeetingInviteCard } from '../meeting-invite-card.js';
+import { InboxDomListenerBag } from '../dom-helpers.js';
+
+describe('L1 Calendar DOM Controllers', () => {
+  it('MJInboxCalendarWorkspaceController renders Week/Day/Agenda, opens Meeting Prep Dossier, and keeps Primary Action Button leftmost', async () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const pavilion = events.find((e) => e.ExternalEventID === 'icf-evt-pavilion-signoff')!;
+    const dossier = CreateIcfFixtureDossier(pavilion, sources[0]!, events);
+    const onRespond = vi.fn(async () => ({ Success: true }));
+    const onOpenRecord = vi.fn();
+    const onOpenThread = vi.fn();
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const ctrl = new MJInboxCalendarWorkspaceController({
+      Sources: sources,
+      Events: events,
+      ViewMode: 'week',
+      AnchorDateKey: '2026-10-15',
+      Now: new Date(2026, 9, 15, 12, 42, 0, 0),
+      Callbacks: {
+        OnLoadEventDossier: async () => dossier,
+        OnRespondToEvent: onRespond,
+        OnOpenRecord: onOpenRecord,
+        OnOpenThread: onOpenThread,
+      },
+    });
+    ctrl.Mount(host);
+
+    // Toolbar primary button (+ New Event) is leftmost inside toolbar-left
+    const toolbarLeft = host.querySelector('.mj-cal-toolbar-left')!;
+    expect(toolbarLeft.firstElementChild?.getAttribute('data-testid')).toBe('cal-new-event-btn');
+
+    // Click Pavilion Sign-Off event card -> opens Meeting Prep Dossier
+    const evtCard = host.querySelector<HTMLButtonElement>('[data-testid="cal-event-icf-evt-pavilion-signoff"]');
+    expect(evtCard).not.toBeNull();
+    evtCard!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const drawer = host.querySelector('[data-testid="cal-dossier-drawer"]');
+    expect(drawer).not.toBeNull();
+    expect(drawer!.textContent).toContain('ICF Pavilion Sign-Off & GlacierChain Sync');
+    expect(drawer!.textContent).toContain('Fromagerie Saint-Clair');
+    expect(drawer!.textContent).toContain('ORDER-44821');
+    // Join Teams primary button is leftmost in dossier actions
+    const actionsRow = drawer!.querySelector('.mj-cal-dossier-actions')!;
+    expect(actionsRow.firstElementChild?.getAttribute('data-testid')).toBe('cal-dossier-join-btn');
+    expect(actionsRow.firstElementChild?.textContent).toBe('Join Teams');
+
+    // Click Accept RSVP
+    const acceptBtn = drawer!.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-rsvp-Accept"]')!;
+    acceptBtn.click();
+    expect(onRespond).toHaveBeenCalledWith(expect.objectContaining({ ExternalEventID: 'icf-evt-pavilion-signoff' }), 'Accept');
+
+    // Click Connected Record & Related Thread (re-query live drawer after RSVP re-render)
+    const liveDrawer = host.querySelector('[data-testid="cal-dossier-drawer"]')!;
+    liveDrawer.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-record-ORDER-44821"]')!.click();
+    expect(onOpenRecord).toHaveBeenCalledWith('Orders', 'ORDER-44821');
+    liveDrawer.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-thread-icf-thread-pavilion"]')!.click();
+    expect(onOpenThread).toHaveBeenCalledWith('icf-thread-pavilion');
+
+    // Switch to Agenda & Day views
+    host.querySelector<HTMLButtonElement>('[data-testid="cal-view-agenda-btn"]')!.click();
+    expect(host.querySelector('[data-testid="cal-agenda-view"]')).not.toBeNull();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="cal-view-day-btn"]')!.click();
+    expect(host.querySelectorAll('.mj-cal-day-col').length).toBe(1);
+
+    ctrl.Destroy();
+    host.remove();
+  });
+
+  it('MJInboxMyDayRailController renders Up Next spotlight, Later Today overlap badge, and Open Full Calendar', () => {
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const onOpenFull = vi.fn();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const rail = new MJInboxMyDayRailController({
+      Events: events,
+      SelectedDateKey: '2026-10-15',
+      Now: new Date(2026, 9, 15, 12, 42, 0, 0),
+      Callbacks: { OnOpenFullCalendar: onOpenFull },
+    });
+    rail.Mount(host);
+
+    const spotlight = host.querySelector('[data-testid="myday-spotlight-card"]');
+    expect(spotlight?.textContent).toContain('Board Finance Check-in');
+    expect(spotlight?.textContent).toContain('In 18 min');
+    expect(host.textContent).toContain('Overlap');
+
+    host.querySelector<HTMLButtonElement>('[data-testid="myday-open-calendar-btn"]')!.click();
+    expect(onOpenFull).toHaveBeenCalledWith('2026-10-15');
+
+    rail.Destroy();
+    host.remove();
+  });
+
+  it('MJInboxCalendarEventModalController enforces Primary Action Button leftmost, capability-gates Teams vs Meet, and shows live conflict suggestions', async () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const onSubmit = vi.fn(async () => ({ Success: true }));
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const modal = new MJInboxCalendarEventModalController({ OnSubmit: onSubmit });
+    modal.Mount(host);
+    modal.Open({
+      Sources: sources,
+      ExistingEvents: events,
+      DefaultDateKey: '2026-10-15',
+      DefaultStartHour: 14, // overlaps 2:00 PM ICF Alpine Tasting & Pavilion Sign-Off!
+    });
+
+    // Primary Action Button ("Create Event") MUST be leftmost in modal footer!
+    const footer = host.querySelector('.mj-cal-modal-footer')!;
+    expect(footer.firstElementChild?.getAttribute('data-testid')).toBe('calendar-modal-submit-btn');
+    expect(footer.lastElementChild?.getAttribute('data-testid')).toBe('calendar-modal-cancel-btn');
+
+    // Conflict alert renders for 14:00 slot
+    expect(host.querySelector('[data-testid="calendar-modal-conflict-alert"]')).not.toBeNull();
+
+    // Outlook shows "Add Microsoft Teams link" & "Location or Conference Room"
+    expect(host.textContent).toContain('Add Microsoft Teams link');
+    expect(host.textContent).toContain('Location or Conference Room');
+
+    // Switching to Google hides room hint and updates toggle to "Add Google Meet link"
+    const srcSelect = host.querySelector<HTMLSelectElement>('[data-testid="calendar-modal-source-select"]')!;
+    srcSelect.value = sources[1]!.SourceID;
+    srcSelect.dispatchEvent(new Event('change'));
+    expect(host.textContent).toContain('Add Google Meet link');
+    expect(host.textContent).not.toContain('Location or Conference Room');
+
+    // Enter title & submit
+    const titleInput = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    titleInput.value = 'Lyon Cheese Cup Debrief';
+    titleInput.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!.click();
+    await Promise.resolve();
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        Subject: 'Lyon Cheese Cup Debrief',
+        SourceID: sources[1]!.SourceID,
+      }),
+    );
+
+    modal.Destroy();
+    host.remove();
+  });
+
+  it('BuildMeetingInviteCard renders live conflict banner and Propose New Time action', () => {
+    const bag = new InboxDomListenerBag();
+    const onPropose = vi.fn();
+    const card = BuildMeetingInviteCard({
+      Document: document,
+      Listeners: bag,
+      IsAttendeesExpanded: false,
+      OnToggleAttendees: () => undefined,
+      OnDismissError: () => undefined,
+      Message: {
+        ID: 'msg-invite-1',
+        ThreadID: 'thr-1',
+        AccountID: 'icf-outlook',
+        ProviderMessageID: 'prov-msg-1',
+        Direction: 'Inbound',
+        SenderDisplayName: 'Henri Moreau',
+        SenderAddress: 'henri.moreau@fromagerie-saint-clair.example',
+        Recipients: [{ Address: 'claire.dubois@icf-cheese.org', DisplayName: 'Claire Dubois', Kind: 'To' }],
+        Subject: 'ICF Pavilion Sign-Off',
+        BodyText: 'Join us at 2 PM',
+        SentAt: '2026-10-15T12:00:00Z',
+        IsRead: false,
+        OutboxState: 'None',
+      },
+      Invite: {
+        EventID: 'icf-evt-pavilion-signoff',
+        Title: 'ICF Pavilion Sign-Off & GlacierChain Sync',
+        StartAt: '2026-10-15T14:00:00Z',
+        EndAt: '2026-10-15T14:45:00Z',
+        IsAllDay: false,
+        IsCancelled: false,
+        CanRespond: true,
+        ResponseStatus: 'NotResponded',
+        Attendees: [],
+      },
+      ConflictCheck: {
+        CheckedAtIso: '2026-10-15T12:24:00Z',
+        IsComplete: true,
+        UncheckedSources: [],
+        Conflicts: [
+          {
+            SourceID: 'icf-outlook::primary',
+            SourceLabel: 'Outlook',
+            StartIso: '2026-10-15T14:00:00Z',
+            EndIso: '2026-10-15T14:30:00Z',
+            Status: 'busy',
+            Subject: 'Alpine Tasting Review',
+          },
+        ],
+        TentativeWarnings: [],
+        TimelineBlocks: [],
+        SuggestedSlots: [
+          {
+            StartIso: '2026-10-15T15:00:00Z',
+            EndIso: '2026-10-15T15:45:00Z',
+            DurationMinutes: 45,
+            Label: 'Thu, Oct 15, 3:00 – 3:45 PM',
+            AllSourcesFree: true,
+          },
+        ],
+      },
+      CheckedSourceCount: 2,
+      OnProposeNewTime: onPropose,
+    });
+
+    const conflictStrip = card.querySelector('[data-testid="inbox-meeting-conflict-msg-invite-1"]');
+    expect(conflictStrip?.getAttribute('data-tone')).toBe('conflict');
+    expect(conflictStrip?.textContent).toContain('Conflicts with Alpine Tasting Review');
+
+    const proposeBtn = card.querySelector<HTMLButtonElement>('[data-testid="inbox-meeting-propose-msg-invite-1"]')!;
+    proposeBtn.click();
+    expect(onPropose).toHaveBeenCalledTimes(1);
+    bag.Clear();
+  });
+
+  it('preserves ShowMyDayRail and CalendarViewMode through NormalizeInboxLayoutPrefs', () => {
+    const prefs = NormalizeInboxLayoutPrefs({ ShowMyDayRail: true, CalendarViewMode: 'agenda' });
+    expect(prefs.ShowMyDayRail).toBe(true);
+    expect(prefs.CalendarViewMode).toBe('agenda');
+    const updated = NormalizeInboxLayoutPrefs({ Density: 'compact' }, prefs);
+    expect(updated.ShowMyDayRail).toBe(true);
+    expect(updated.CalendarViewMode).toBe('agenda');
+  });
+
+  it('H5: multi-day all-day and overnight edits preserve civil date spans and end dates without UTC shift', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const sources = CreateIcfCalendarFixtureSources();
+    const base = CreateIcfCalendarFixtureEvents('2026-10-15')[0]!;
+    const submitted: Array<Record<string, unknown>> = [];
+
+    const modal = new MJInboxCalendarEventModalController({
+      OnSubmit: async (draft) => {
+        submitted.push(draft as unknown as Record<string, unknown>);
+        return { Success: true };
+      },
+    });
+    modal.Mount(host);
+
+    // Multi-day all-day Oct 15-18 (exclusive) -> should stay Oct 15-18 when saving a subject tweak!
+    const multiDayAllDay = {
+      ...base,
+      ID: 'allday-multi',
+      Subject: 'Lyon World Cheese Cup',
+      StartIso: '2026-10-15T00:00:00.000Z',
+      EndIso: '2026-10-18T00:00:00.000Z',
+      IsAllDay: true,
+    };
+    modal.Open({ Sources: sources, ExistingEvents: [], EventToEdit: multiDayAllDay });
+    const saveBtn = host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]');
+    saveBtn?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.['StartIso']).toBe('2026-10-15T00:00:00.000Z');
+    expect(submitted[0]?.['EndIso']).toBe('2026-10-18T00:00:00.000Z');
+    expect(submitted[0]?.['BodyChanged']).toBe(false);
+    expect(submitted[0]?.['AttendeesChanged']).toBe(false);
+
+    // Overnight timed event 11:00 PM Oct 15 -> 1:00 AM Oct 16
+    const ovStart = new Date(2026, 9, 15, 23, 0, 0, 0);
+    const ovEnd = new Date(2026, 9, 16, 1, 0, 0, 0);
+    const overnight = {
+      ...base,
+      ID: 'overnight-1',
+      Subject: 'Asia-Pacific Cold-Chain Call',
+      StartIso: ovStart.toISOString(),
+      EndIso: ovEnd.toISOString(),
+      IsAllDay: false,
+    };
+    modal.Open({ Sources: sources, ExistingEvents: [], EventToEdit: overnight });
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(submitted).toHaveLength(2);
+    expect(new Date(String(submitted[1]?.['EndIso'])).getTime()).toBeGreaterThan(
+      new Date(String(submitted[1]?.['StartIso'])).getTime(),
+    );
+    modal.Destroy();
+    host.remove();
+  });
+
+  it('H6, H7, M9 & L1: RSVP rolls back on rejection, A->B->A dossier race discards stale A, and Agenda header spans anchor..+6 days', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const evA = events.find((e) => !e.IsOrganizer && !e.IsAllDay) ?? events[0]!;
+    const evB = events.find((e) => e.ID !== evA.ID && !e.IsAllDay) ?? events[1]!;
+
+    let resolveFirstA!: (d: ReturnType<typeof CreateIcfFixtureDossier>) => void;
+    let callCount = 0;
+
+    const ctrl = new MJInboxCalendarWorkspaceController({
+      Sources: sources,
+      Events: events,
+      ViewMode: 'agenda',
+      AnchorDateKey: '2026-10-15',
+      Now: new Date(2026, 9, 15, 12, 42, 0, 0),
+      Callbacks: {
+        OnLoadEventDossier: (evt) => {
+          callCount++;
+          const d = CreateIcfFixtureDossier(evt, sources[0]!, events);
+          if (callCount === 1) {
+            return new Promise((resolve) => {
+              resolveFirstA = resolve;
+            });
+          }
+          return Promise.resolve({
+            ...d,
+            Event: { ...d.Event, Subject: callCount === 3 ? 'FRESH A DOSSIER' : d.Event.Subject },
+          });
+        },
+        OnRespondToEvent: async () => ({ Success: false, ErrorMessage: 'Provider rejected RSVP' }),
+      },
+    });
+    ctrl.Mount(host);
+
+    // L1: Agenda anchored on Thu Oct 15 should display Oct 15 – 21 (NOT Mon Oct 12 – 16!)
+    const rangeText = host.querySelector('.mj-cal-range-title')?.textContent ?? '';
+    expect(rangeText).toContain('15');
+    expect(rangeText).toContain('21');
+
+    // H7: A -> B -> A race where first A resolves LAST — fresh A must win!
+    ctrl.SelectEventByID(evA.ID);
+    ctrl.SelectEventByID(evB.ID);
+    ctrl.SelectEventByID(evA.ID);
+    await new Promise((r) => setTimeout(r, 10));
+    const staleDossier = CreateIcfFixtureDossier(evA, sources[0]!, events);
+    resolveFirstA({ ...staleDossier, Event: { ...staleDossier.Event, Subject: 'STALE A DOSSIER' } });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(host.querySelector('.mj-cal-dossier-title')?.textContent).not.toBe('STALE A DOSSIER');
+
+    // H6: Failed RSVP rolls back status & displays inline error
+    const origStatus = evA.ResponseStatus;
+    const declineBtn = host.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-rsvp-Decline"]');
+    if (declineBtn) {
+      declineBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(evA.ResponseStatus).toBe(origStatus);
+      expect(host.querySelector('[data-testid="cal-dossier-rsvp-error"]')?.textContent).toContain('Provider rejected RSVP');
+    }
+
+    ctrl.Destroy();
+    host.remove();
+  });
+});

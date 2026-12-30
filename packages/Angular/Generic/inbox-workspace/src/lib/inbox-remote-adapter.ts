@@ -170,6 +170,13 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceViewCounts,
+  type CalendarConflictCheckResult,
+  type CalendarEventDossierModel,
+  type CalendarEventDraftInput,
+  type CalendarEventModel,
+  type CalendarFreeBusyInterval,
+  type CalendarSourceSummary,
+  type CalendarSuggestedTimeSlot,
 } from '@memberjunction/inbox-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
@@ -1418,6 +1425,205 @@ export function ScrubRevokedThreadState(
   };
 }
 
+
+/** Lightweight client proxy for `Calendar.ListSources` server operation. */
+class CalendarListSourcesClientOperation extends BaseRemotableOperation<
+  { Refresh?: boolean },
+  { Success: boolean; Sources: CalendarSourceSummary[]; AllowProviderWriteback: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.ListSources';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Sources: CalendarSourceSummary[];
+    AllowProviderWriteback: boolean;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.ListSources executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.ListEvents` server operation. */
+class CalendarListEventsClientOperation extends BaseRemotableOperation<
+  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[]; IncludeCancelled?: boolean },
+  {
+    Success: boolean;
+    Events: CalendarEventModel[];
+    Sources: CalendarSourceSummary[];
+    IncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Calendar.ListEvents';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Events: CalendarEventModel[];
+    Sources: CalendarSourceSummary[];
+    IncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.ListEvents executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.GetEventDossier` server operation. */
+class CalendarGetEventDossierClientOperation extends BaseRemotableOperation<
+  { AccountID: string; CalendarID: string; ExternalEventID: string },
+  { Success: boolean; Dossier?: CalendarEventDossierModel; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.GetEventDossier';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Dossier?: CalendarEventDossierModel;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.GetEventDossier executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.GetFreeBusy` server operation. */
+class CalendarGetFreeBusyClientOperation extends BaseRemotableOperation<
+  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[] },
+  {
+    Success: boolean;
+    Intervals: CalendarFreeBusyInterval[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Calendar.GetFreeBusy';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Intervals: CalendarFreeBusyInterval[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.GetFreeBusy executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.SuggestTimes` server operation. */
+class CalendarSuggestTimesClientOperation extends BaseRemotableOperation<
+  {
+    WindowStartIso: string;
+    WindowEndIso: string;
+    SourceIDs?: string[];
+    DurationMinutes?: number;
+    BufferMinutes?: number;
+    MaxSlots?: number;
+  },
+  {
+    Success: boolean;
+    Slots: CalendarSuggestedTimeSlot[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Calendar.SuggestTimes';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Slots: CalendarSuggestedTimeSlot[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.SuggestTimes executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.CreateEvent` server operation. */
+class CalendarCreateEventClientOperation extends BaseRemotableOperation<
+  CalendarEventDraftInput,
+  { Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.CreateEvent';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Event?: CalendarEventModel;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.CreateEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.UpdateEvent` server operation. */
+class CalendarUpdateEventClientOperation extends BaseRemotableOperation<
+  CalendarEventDraftInput,
+  { Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.UpdateEvent';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Event?: CalendarEventModel;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.UpdateEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.CancelEvent` server operation. */
+class CalendarCancelEventClientOperation extends BaseRemotableOperation<
+  { AccountID: string; CalendarID: string; ExternalEventID: string; Comment?: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.CancelEvent';
+  protected override async InternalExecute(): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    throw new Error('Calendar.CancelEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.RespondToEvent` server operation. */
+class CalendarRespondToEventClientOperation extends BaseRemotableOperation<
+  { AccountID: string; CalendarID: string; ExternalEventID: string; Response: 'Accept' | 'TentativelyAccept' | 'Decline'; Comment?: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.RespondToEvent';
+  protected override async InternalExecute(): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    throw new Error('Calendar.RespondToEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.AttachEventToRecord` server operation. */
+class CalendarAttachEventToRecordClientOperation extends BaseRemotableOperation<
+  {
+    AccountID: string;
+    CalendarID: string;
+    ExternalEventID: string;
+    ExternalSeriesID?: string | null;
+    ICalUID?: string | null;
+    EntityName: string;
+    RecordID: string;
+  },
+  { Success: boolean; LinkID?: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.AttachEventToRecord';
+  protected override async InternalExecute(): Promise<{ Success: boolean; LinkID?: string; ErrorMessage?: string }> {
+    throw new Error('Calendar.AttachEventToRecord executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Inbox.CheckInviteConflicts` server operation. */
+class InboxCheckInviteConflictsClientOperation extends BaseRemotableOperation<
+  { MessageID: string; SourceIDs?: string[] },
+  { Success: boolean; Result?: CalendarConflictCheckResult; CheckedSourceCount: number; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.CheckInviteConflicts';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Result?: CalendarConflictCheckResult;
+    CheckedSourceCount: number;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Inbox.CheckInviteConflicts executes on the MJ server.');
+  }
+}
+
 export class InboxRemoteDataAdapter {
   private readonly avatarCache = new Map<string, string | null>();
   private readonly avatarInFlight = new Map<string, Promise<string | null>>();
@@ -2187,6 +2393,215 @@ export class InboxRemoteDataAdapter {
    * Lazily resolve a cached external user profile avatar via `Inbox.GetParticipantAvatar`,
    * backed by user-scoped {@link InboxEngine} caching (positive & negative TTL + in-flight dedupe).
    */
+  public async ListCalendarSources(refresh = false): Promise<{
+    Sources: CalendarSourceSummary[];
+    AllowProviderWriteback: boolean;
+  }> {
+    try {
+      const res = await new CalendarListSourcesClientOperation().Execute(
+        { Refresh: refresh },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return {
+          Sources: res.Output.Sources ?? [],
+          AllowProviderWriteback: res.Output.AllowProviderWriteback !== false,
+        };
+      }
+      return { Sources: [], AllowProviderWriteback: false };
+    } catch {
+      return { Sources: [], AllowProviderWriteback: false };
+    }
+  }
+
+  public async ListCalendarEvents(
+    windowStartIso: string,
+    windowEndIso: string,
+    sourceIDs?: string[],
+  ): Promise<{
+    Events: CalendarEventModel[];
+    Sources: CalendarSourceSummary[];
+    IncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+  }> {
+    try {
+      const res = await new CalendarListEventsClientOperation().Execute(
+        { WindowStartIso: windowStartIso, WindowEndIso: windowEndIso, SourceIDs: sourceIDs },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return {
+          Events: res.Output.Events ?? [],
+          Sources: res.Output.Sources ?? [],
+          IncompleteSources: res.Output.IncompleteSources ?? [],
+        };
+      }
+      return { Events: [], Sources: [], IncompleteSources: [] };
+    } catch {
+      return { Events: [], Sources: [], IncompleteSources: [] };
+    }
+  }
+
+  public async GetCalendarEventDossier(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+  ): Promise<CalendarEventDossierModel | null> {
+    try {
+      const res = await new CalendarGetEventDossierClientOperation().Execute(
+        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output?.Success ? (res.Output.Dossier ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async GetCalendarFreeBusy(windowStartIso: string, windowEndIso: string, sourceIDs?: string[]): Promise<{
+    Intervals: CalendarFreeBusyInterval[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+  }> {
+    try {
+      const res = await new CalendarGetFreeBusyClientOperation().Execute(
+        { WindowStartIso: windowStartIso, WindowEndIso: windowEndIso, SourceIDs: sourceIDs },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return {
+          Intervals: res.Output.Intervals ?? [],
+          IsComplete: Boolean(res.Output.IsComplete),
+          UncheckedSources: res.Output.UncheckedSources ?? [],
+        };
+      }
+      return { Intervals: [], IsComplete: false, UncheckedSources: [] };
+    } catch {
+      return { Intervals: [], IsComplete: false, UncheckedSources: [] };
+    }
+  }
+
+  public async SuggestCalendarTimes(
+    windowStartIso: string,
+    windowEndIso: string,
+    durationMinutes = 30,
+  ): Promise<CalendarSuggestedTimeSlot[]> {
+    try {
+      const res = await new CalendarSuggestTimesClientOperation().Execute(
+        { WindowStartIso: windowStartIso, WindowEndIso: windowEndIso, DurationMinutes: durationMinutes },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output?.Success ? (res.Output.Slots ?? []) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async CreateCalendarEvent(
+    draft: CalendarEventDraftInput,
+  ): Promise<{ Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarCreateEventClientOperation().Execute(draft, { provider: this.provider });
+      if (!res.Success || !res.Output) {
+        return { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to create calendar event.' };
+      }
+      return res.Output;
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async UpdateCalendarEvent(
+    draft: CalendarEventDraftInput,
+  ): Promise<{ Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarUpdateEventClientOperation().Execute(draft, { provider: this.provider });
+      if (!res.Success || !res.Output) {
+        return { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to update calendar event.' };
+      }
+      return res.Output;
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async CancelCalendarEvent(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+    comment?: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarCancelEventClientOperation().Execute(
+        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID, Comment: comment },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output
+        ? res.Output
+        : { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to cancel calendar event.' };
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async RespondToCalendarEvent(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+    response: 'Accept' | 'TentativelyAccept' | 'Decline',
+    comment?: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarRespondToEventClientOperation().Execute(
+        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID, Response: response, Comment: comment },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output
+        ? res.Output
+        : { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to submit RSVP.' };
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async AttachCalendarEventToRecord(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+    entityName: string,
+    recordID: string,
+    icalUID?: string | null,
+  ): Promise<{ Success: boolean; LinkID?: string; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarAttachEventToRecordClientOperation().Execute(
+        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID, EntityName: entityName, RecordID: recordID, ICalUID: icalUID },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output
+        ? res.Output
+        : { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to attach event to record.' };
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async CheckInviteConflicts(
+    messageID: string,
+    sourceIDs?: string[],
+  ): Promise<{ Result?: CalendarConflictCheckResult; CheckedSourceCount: number } | null> {
+    try {
+      const res = await new InboxCheckInviteConflictsClientOperation().Execute(
+        { MessageID: messageID, SourceIDs: sourceIDs },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return { Result: res.Output.Result, CheckedSourceCount: res.Output.CheckedSourceCount };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   public async GetParticipantAvatar(
     accountID: string,
     userIdentifier: string,
@@ -2790,7 +3205,7 @@ export class InboxRemoteDataAdapter {
   /** Cancel a queued Server Undo Outbox message. */
   public async CancelUndoOutbox(messageID: string): Promise<boolean> {
     const res = await new InboxCancelUndoOutboxOperation().Execute(
-      { MessageID: messageID },
+      { MessageID: messageID, TimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' },
       { provider: this.provider },
     );
     return Boolean(res.Success && res.Output?.Success);

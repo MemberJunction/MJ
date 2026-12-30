@@ -2487,6 +2487,69 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnLoadCalendarSources: async () => getAdapter().ListCalendarSources(),
+      OnLoadCalendarEvents: async (windowStartIso, windowEndIso) =>
+        getAdapter().ListCalendarEvents(windowStartIso, windowEndIso),
+      OnLoadCalendarDossier: async (event) =>
+        getAdapter().GetCalendarEventDossier(event.AccountID, event.CalendarID, event.ExternalEventID),
+      OnCreateCalendarEvent: async (draft) => {
+        const res = await getAdapter().CreateCalendarEvent(draft);
+        if (res.Success) {
+          this.Notification.emit({ Message: `Created "${draft.Subject}"`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to create event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnUpdateCalendarEvent: async (draft) => {
+        const res = await getAdapter().UpdateCalendarEvent(draft);
+        if (res.Success) {
+          this.Notification.emit({ Message: `Updated "${draft.Subject}"`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to update event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnCancelCalendarEvent: async (event) => {
+        const res = await getAdapter().CancelCalendarEvent(
+          event.AccountID,
+          event.CalendarID,
+          event.ExternalEventID,
+        );
+        if (res.Success) {
+          this.Notification.emit({ Message: `Cancelled "${event.Subject}"`, Style: 'info' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to cancel event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnRespondToCalendarEvent: async (event, response) => {
+        const res = await getAdapter().RespondToCalendarEvent(
+          event.AccountID,
+          event.CalendarID,
+          event.ExternalEventID,
+          response,
+        );
+        if (res.Success) {
+          const label = response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
+          this.Notification.emit({ Message: `RSVP updated: ${label}`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to submit RSVP.', Style: 'error' });
+        }
+        return res;
+      },
+      OnCheckInviteConflicts: async (messageID) => getAdapter().CheckInviteConflicts(messageID),
+      OnSearchCalendarAttendees: async (query) => {
+        const candidates = await getAdapter().SearchRecipientCandidates(
+          query,
+          this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
+        );
+        return candidates.map((c) => ({
+          Email: c.Address,
+          DisplayName: c.Name || c.Address,
+          SourceLabel: c.Source,
+        }));
+      },
       OnRespondToMeetingInvite: async (request) => {
         const res = await getAdapter().RespondToMeetingInvite(
           request.MessageID,

@@ -186,3 +186,52 @@ export function CalendarWallClock(when: Date, timeZone: string): string {
     const part = (type: Intl.DateTimeFormatPartTypes): string => parts.find((p) => p.type === type)?.value ?? '00';
     return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}:${part('second')}`;
 }
+
+/** Supported video-conferencing provider attached to a calendar event. */
+export type CalendarOnlineMeetingProvider = 'teams' | 'google_meet' | 'zoom' | 'mj_meet' | 'other';
+
+/** Free/busy availability status reported on a calendar event. */
+export type CalendarShowAs = 'free' | 'tentative' | 'busy' | 'oof' | 'workingElsewhere' | 'unknown';
+
+/**
+ * Metadata-driven capability surface declared by a communication provider for calendar operations.
+ * Callers and UI surfaces intersect this with per-user OAuth grants and governance policies to gate
+ * Teams/Meet links, RSVP buttons, recurrence display, room pickers, and calendar writeback.
+ */
+export interface CalendarCapabilities {
+    SupportsCalendarRead: boolean;
+    SupportsCalendarWrite: boolean;
+    SupportsFreeBusy: boolean;
+    SupportsFindMeetingTimes: boolean;
+    SupportsRSVP: boolean;
+    SupportsRecurrence: boolean;
+    SupportsOnlineMeetingCreation: boolean;
+    OnlineMeetingProvider: CalendarOnlineMeetingProvider | null;
+    SupportsMultipleCalendars: boolean;
+    SupportsRoomResources: boolean;
+    SupportsIncrementalSync: boolean;
+}
+
+/** Normalized metadata for one calendar belonging to a connected mailbox/account. */
+export interface CalendarSummary {
+    CalendarID: string;
+    Name: string;
+    Color?: string;
+    IsPrimary: boolean;
+    CanEdit: boolean;
+    OwnerEmail?: string;
+    TimeZone?: string;
+}
+
+/** Input for {@link BaseCommunicationProvider.ListCalendars}. */
+export type ListCalendarsParams = {
+    /** Mailbox or account identifier whose calendars should be listed. */
+    Identifier?: string;
+};
+
+/** Output for {@link BaseCommunicationProvider.ListCalendars}. */
+export type ListCalendarsResult = BaseMessageResult & {
+    Calendars: CalendarSummary[];
+    /** True when calendar discovery hit the bounded pagination limit and more calendars remain. */
+    HasMore?: boolean;
+};
