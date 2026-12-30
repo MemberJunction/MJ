@@ -3285,7 +3285,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT262 - Inbox Optional Mirror Snooze to Mailbox Folder (MJ Snoozed)",
-            "Sequence": 50,
+            "Sequence": 49,
             "Status": "Active"
           },
           "primaryKey": {
