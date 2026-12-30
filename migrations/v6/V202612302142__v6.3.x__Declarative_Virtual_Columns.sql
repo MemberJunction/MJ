@@ -5317,7 +5317,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
 
 /* SQL text to insert 16 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e8f9e080-fd18-470d-a9a4-4ab789763e80' OR (EntityID = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '04ed6a38-0e65-4bd4-a5b6-a22c227e71dc' OR (EntityID = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5351,7 +5351,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'e8f9e080-fd18-470d-a9a4-4ab789763e80',
+            '04ed6a38-0e65-4bd4-a5b6-a22c227e71dc',
             '6D3D08A7-12F2-42EA-BD15-128FBE4A4259', -- Entity: MJ: Application Roles
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259'),
             'RecordName',
@@ -5382,7 +5382,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '608d32cc-4727-4d46-97e5-87687510fb47' OR (EntityID = '0325A316-D1DC-4DC7-947B-358C96860725' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '02e25b09-da8f-45ee-a79f-b3d0d9239f53' OR (EntityID = '0325A316-D1DC-4DC7-947B-358C96860725' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5416,7 +5416,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '608d32cc-4727-4d46-97e5-87687510fb47',
+            '02e25b09-da8f-45ee-a79f-b3d0d9239f53',
             '0325A316-D1DC-4DC7-947B-358C96860725', -- Entity: MJ: Test Suite Tests
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0325A316-D1DC-4DC7-947B-358C96860725'),
             'RecordName',
@@ -5447,7 +5447,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '47cfa72e-7fbf-441d-9e69-8dbe72b47467' OR (EntityID = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '09f3d804-deba-4dcd-9643-9ab83809f133' OR (EntityID = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5481,7 +5481,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '47cfa72e-7fbf-441d-9e69-8dbe72b47467',
+            '09f3d804-deba-4dcd-9643-9ab83809f133',
             'DD6EE217-00EC-4DE8-A2E6-489A08D4E524', -- Entity: MJ: Task Dependencies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524'),
             'RecordName',
@@ -5512,7 +5512,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '45ecc940-7954-46b5-ac56-c60a4d156887' OR (EntityID = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '19e33865-6e30-4a1e-b89e-f6d70a19f714' OR (EntityID = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5546,7 +5546,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '45ecc940-7954-46b5-ac56-c60a4d156887',
+            '19e33865-6e30-4a1e-b89e-f6d70a19f714',
             '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2', -- Entity: MJ: AI Agent Personas
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2'),
             'RecordName',
@@ -5577,7 +5577,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2d71ff45-29c9-4051-b173-090bfbfef7db' OR (EntityID = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'adea3250-04e0-4eb5-8de1-acf14cd4587a' OR (EntityID = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5611,7 +5611,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '2d71ff45-29c9-4051-b173-090bfbfef7db',
+            'adea3250-04e0-4eb5-8de1-acf14cd4587a',
             'F6238F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: User Roles
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F6238F34-2837-EF11-86D4-6045BDEE16E6'),
             'RecordName',
@@ -5642,7 +5642,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '106960c9-5e2e-4d30-a191-d4751f2f3eca' OR (EntityID = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f4b285ec-65d3-43a5-b46d-ad26eea4d35e' OR (EntityID = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5676,7 +5676,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '106960c9-5e2e-4d30-a191-d4751f2f3eca',
+            'f4b285ec-65d3-43a5-b46d-ad26eea4d35e',
             '34248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Actions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '34248F34-2837-EF11-86D4-6045BDEE16E6'),
             'RecordName',
@@ -5707,7 +5707,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f68e2788-b2dd-4c64-aaaf-370529967e37' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '455c73bb-5403-46ca-96ff-7e6c7b85f261' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5741,7 +5741,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'f68e2788-b2dd-4c64-aaaf-370529967e37',
+            '455c73bb-5403-46ca-96ff-7e6c7b85f261',
             '35248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Invocations
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -5772,7 +5772,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fe9d433c-54fb-4373-9def-93eef8784dec' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '46a87ec8-1abb-4050-829f-3460abb1b177' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5806,7 +5806,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'fe9d433c-54fb-4373-9def-93eef8784dec',
+            '46a87ec8-1abb-4050-829f-3460abb1b177',
             '35248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Invocations
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6'),
             'RecordName',
@@ -5837,7 +5837,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7b075024-7da3-4c89-8672-7e1b360f851c' OR (EntityID = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd384b864-ae26-4ab4-a20d-c80c8a4c2266' OR (EntityID = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5871,7 +5871,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '7b075024-7da3-4c89-8672-7e1b360f851c',
+            'd384b864-ae26-4ab4-a20d-c80c8a4c2266',
             '39248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Filters
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '39248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -5902,7 +5902,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '852aae1c-c507-4c1a-a7b7-299e08ecb691' OR (EntityID = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '57fd30b1-7057-4e0a-8398-ad5df14c95c7' OR (EntityID = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5936,7 +5936,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '852aae1c-c507-4c1a-a7b7-299e08ecb691',
+            '57fd30b1-7057-4e0a-8398-ad5df14c95c7',
             '3E248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Action Execution Logs
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -5967,7 +5967,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '15071fc3-c023-43bd-82d2-7e0d7585a221' OR (EntityID = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ca267786-4f4e-4694-9d94-570b6cc791fe' OR (EntityID = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6001,7 +6001,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '15071fc3-c023-43bd-82d2-7e0d7585a221',
+            'ca267786-4f4e-4694-9d94-570b6cc791fe',
             '56248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Params
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '56248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -6032,7 +6032,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '006b6381-be4f-4610-91ea-4e062e149ad3' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'EntityFieldEntity')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3d19f014-35cb-44e6-b5e0-506520a77057' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'EntityFieldEntity')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6065,7 +6065,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '006b6381-be4f-4610-91ea-4e062e149ad3',
+            '3d19f014-35cb-44e6-b5e0-506520a77057',
             'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D', -- Entity: MJ: Entity Field Permissions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'),
             'EntityFieldEntity',
@@ -6095,7 +6095,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6c92ac17-6cd0-47af-b543-2b94730b139c' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0751ad71-d08a-4d9b-893d-416e36f0bff0' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6129,7 +6129,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '6c92ac17-6cd0-47af-b543-2b94730b139c',
+            '0751ad71-d08a-4d9b-893d-416e36f0bff0',
             'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D', -- Entity: MJ: Entity Field Permissions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'),
             'RecordName',
@@ -6160,7 +6160,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '430fc964-6b21-427f-9806-e006bb911dd6' OR (EntityID = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0c5e72e-cb8c-44e6-b08f-214645e140f0' OR (EntityID = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6194,7 +6194,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '430fc964-6b21-427f-9806-e006bb911dd6',
+            'f0c5e72e-cb8c-44e6-b08f-214645e140f0',
             '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A', -- Entity: MJ: AI Skill Actions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A'),
             'RecordName',
@@ -6225,7 +6225,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b4a0360a-a496-475a-808f-c85aa592e6a9' OR (EntityID = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2f2f4d01-57b5-48f0-ae7e-36415659d4a9' OR (EntityID = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6259,7 +6259,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'b4a0360a-a496-475a-808f-c85aa592e6a9',
+            '2f2f4d01-57b5-48f0-ae7e-36415659d4a9',
             '1F1EBDD5-84DA-4554-A029-87AFF327971D', -- Entity: MJ: AI Agent Skills
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1F1EBDD5-84DA-4554-A029-87AFF327971D'),
             'RecordName',
@@ -6290,7 +6290,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ea650f7c-e4fa-4567-ac11-b7b4c600035f' OR (EntityID = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ee81ff44-c9dd-434e-9ac2-159046756d98' OR (EntityID = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6324,7 +6324,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'ea650f7c-e4fa-4567-ac11-b7b4c600035f',
+            'ee81ff44-c9dd-434e-9ac2-159046756d98',
             'D5493024-2F38-47A5-A6F2-B468A64640AD', -- Entity: MJ: AI Model Personas
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'D5493024-2F38-47A5-A6F2-B468A64640AD'),
             'RecordName',
