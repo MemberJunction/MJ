@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
     KeyboardAvoidingView,
@@ -10,6 +10,7 @@ import {
     TextInput,
     View,
 } from 'react-native';
+import { UUIDsEqual } from '@memberjunction/global';
 import { Icons } from '@/components/Icon';
 import {
     LoadInboxThreadMessagesFromMJ,
@@ -18,13 +19,33 @@ import {
     type SendInboxReplyParams,
     type SendInboxReplyResult,
 } from '@/data/services/unified-inbox';
+import { CheckMobileInviteConflictsInMJ } from '@/data/services/mobile-calendar';
+import {
+    LoadUnifiedInboxThreadContextFromMJ,
+    RespondToUnifiedInboxInviteInMJ,
+    SubmitUnifiedInboxLinkFeedbackInMJ,
+} from '@/data/services/mobile-inbox-context';
+import type {
+    CalendarConflictCheckResult,
+    CalendarRsvpAction,
+    CalendarSuggestedTimeSlot,
+} from '@memberjunction/inbox-core/calendar';
 import {
     INBOX_CHANNEL_LABELS,
     type InboxChannel,
+    type InboxLinkedEntity,
     type InboxMessageItem,
     type InboxPriority,
     type InboxThreadItem,
 } from '@/inbox/inbox-triage-state';
+import {
+    MobileConnectedRecordsSheet,
+    ResolveSemanticLinkColors,
+} from '@/inbox/MobileConnectedRecordsSheet';
+import {
+    MobileThreadAttachments,
+    MobileThreadInviteCard,
+} from '@/inbox/MobileThreadInviteAndAttachments';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -46,6 +67,26 @@ export interface MobileInboxThreadDetailProps {
     readonly OnLoadMessages?: (threadId: string) => Promise<LoadInboxMessagesResult>;
     /** Optional reply sender override (defaults to {@link SendInboxThreadReplyToMJ}). */
     readonly OnSendReply?: (params: SendInboxReplyParams) => Promise<SendInboxReplyResult>;
+    /** Optional snooze callback. */
+    readonly OnSnooze?: (threadKey: string) => void;
+    /** Optional star toggle callback. */
+    readonly OnToggleStar?: (threadKey: string) => void;
+    /** Optional RSVP callback for embedded meeting invite cards. */
+    readonly OnRespondToInvite?: (threadKey: string, action: CalendarRsvpAction) => void;
+    /** Optional conflict-check result for embedded meeting invite cards. */
+    readonly InviteConflictCheck?: CalendarConflictCheckResult | null;
+    /** Number of blocking calendars checked for conflict strip summary. */
+    readonly InviteCheckedSourceCount?: number;
+    /** True while an invite RSVP mutation is in flight. */
+    readonly IsInviteRsvpPending?: boolean;
+    /** Non-null when an invite RSVP mutation failed. */
+    readonly InviteRsvpError?: string | null;
+    /** Optional callback when user confirms a suggested connected record link. */
+    readonly OnConfirmLinkedEntity?: (threadKey: string, link: InboxLinkedEntity) => void;
+    /** Optional callback when user dismisses a suggested connected record link. */
+    readonly OnDismissLinkedEntity?: (threadKey: string, link: InboxLinkedEntity) => void;
+    /** Optional initial open state of Connected Records sheet (for deep links / verification). */
+    readonly InitialConnectedSheetOpen?: boolean;
 }
 
 /** Resolves semantic accent color for an inbox channel badge (zero hardcoded hex). */
@@ -127,6 +168,16 @@ export function MobileInboxThreadDetail({
     InitialMessages,
     OnLoadMessages,
     OnSendReply,
+    OnSnooze,
+    OnToggleStar,
+    OnRespondToInvite,
+    InviteConflictCheck = null,
+    InviteCheckedSourceCount = 1,
+    IsInviteRsvpPending = false,
+    InviteRsvpError = null,
+    OnConfirmLinkedEntity,
+    OnDismissLinkedEntity,
+    InitialConnectedSheetOpen = false,
 }: MobileInboxThreadDetailProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
@@ -146,12 +197,36 @@ export function MobileInboxThreadDetail({
     const [replyStatus, setReplyStatus] = useState<string | null>(null);
 
     const [loadGeneration, setLoadGeneration] = useState<number>(0);
+    const [liveLinkedEntities, setLiveLinkedEntities] = useState<readonly InboxLinkedEntity[]>([]);
+    const [liveMeetingInvite, setLiveMeetingInvite] = useState<
+        NonNullable<InboxThreadItem['MeetingInvite']> | null
+    >(null);
+    const [liveAttachments, setLiveAttachments] = useState<
+        NonNullable<InboxThreadItem['Attachments']>
+    >([]);
+    const [liveConflictCheck, setLiveConflictCheck] = useState<CalendarConflictCheckResult | null>(null);
+    const [liveCheckedSourceCount, setLiveCheckedSourceCount] = useState<number>(1);
+    const [localInviteRsvpPending, setLocalInviteRsvpPending] = useState<boolean>(false);
+    const [localInviteRsvpError, setLocalInviteRsvpError] = useState<string | null>(null);
+    const [localInviteStatusOverride, setLocalInviteStatusOverride] = useState<
+        'Accepted' | 'Tentative' | 'Declined' | null
+    >(null);
 
+    // Reset draft composer ONLY when the thread identity itself changes (never when Star/Read updates Thread props!)
     useEffect(() => {
         setReplyText('');
         setReplyError(null);
         setReplyStatus(null);
+        setLiveLinkedEntities([]);
+        setLiveMeetingInvite(null);
+        setLiveAttachments([]);
+        setLiveConflictCheck(null);
+        setLocalInviteRsvpPending(false);
+        setLocalInviteRsvpError(null);
+        setLocalInviteStatusOverride(null);
+    }, [Thread.ThreadKey]);
 
+    useEffect(() => {
         if (InitialMessages !== undefined) {
             setMessages(InitialMessages);
             setLoading(false);
@@ -191,10 +266,121 @@ export function MobileInboxThreadDetail({
                 }
             });
 
+        // Also hydrate live server-FLS-projected LinkedEntities, MeetingInvite & Attachments via Inbox.GetThread
+        if (!OnLoadMessages) {
+            void LoadUnifiedInboxThreadContextFromMJ(Thread.ThreadKey).then((ctx) => {
+                if (cancelled || !ctx.Available) return;
+                setLiveLinkedEntities(ctx.LinkedEntities);
+                setLiveMeetingInvite(ctx.MeetingInvite);
+                setLiveAttachments(ctx.Attachments);
+            });
+        }
+
         return () => {
             cancelled = true;
         };
-    }, [InitialMessages, isUnifiedThread, OnLoadMessages, Thread, loadGeneration]);
+        // Intentionally keyed on Thread.ThreadKey (not object identity) so Star/Read toggles never re-fetch or wipe drafts.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [Thread.ThreadKey, InitialMessages, OnLoadMessages, isUnifiedThread, loadGeneration]);
+
+    const effectiveLinkedEntities = useMemo(
+        () => (Thread.LinkedEntities.length > 0 ? Thread.LinkedEntities : liveLinkedEntities),
+        [Thread.LinkedEntities, liveLinkedEntities],
+    );
+    const rawEffectiveInvite = Thread.MeetingInvite ?? liveMeetingInvite;
+    const effectiveMeetingInvite = useMemo(() => {
+        if (!rawEffectiveInvite) return null;
+        return localInviteStatusOverride
+            ? { ...rawEffectiveInvite, MyResponseStatus: localInviteStatusOverride }
+            : rawEffectiveInvite;
+    }, [rawEffectiveInvite, localInviteStatusOverride]);
+    const effectiveAttachments = useMemo(
+        () => (Thread.Attachments && Thread.Attachments.length > 0 ? Thread.Attachments : liveAttachments),
+        [Thread.Attachments, liveAttachments],
+    );
+
+    // Live cross-calendar conflict check for embedded meeting invites when not injected by props
+    useEffect(() => {
+        if (InviteConflictCheck !== null || !effectiveMeetingInvite?.MessageID || InitialMessages !== undefined) {
+            return undefined;
+        }
+        let cancelled = false;
+        void CheckMobileInviteConflictsInMJ(effectiveMeetingInvite.MessageID).then((res) => {
+            if (cancelled || !res.Success || !res.Result) return;
+            setLiveConflictCheck(res.Result);
+            setLiveCheckedSourceCount(res.CheckedSourceCount);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [InviteConflictCheck, effectiveMeetingInvite?.MessageID, InitialMessages]);
+
+    const handleEffectiveRespondToInvite = useCallback(
+        (action: CalendarRsvpAction) => {
+            if (OnRespondToInvite) {
+                OnRespondToInvite(Thread.ThreadKey, action);
+                return;
+            }
+            if (!effectiveMeetingInvite?.MessageID) return;
+            const prevStatus = localInviteStatusOverride;
+            const nextStatus: 'Accepted' | 'Tentative' | 'Declined' =
+                action === 'Accept'
+                    ? 'Accepted'
+                    : action === 'TentativelyAccept'
+                      ? 'Tentative'
+                      : 'Declined';
+            setLocalInviteRsvpPending(true);
+            setLocalInviteRsvpError(null);
+            setLocalInviteStatusOverride(nextStatus);
+            void RespondToUnifiedInboxInviteInMJ(effectiveMeetingInvite.MessageID, action).then((res) => {
+                setLocalInviteRsvpPending(false);
+                if (!res.Success) {
+                    setLocalInviteStatusOverride(prevStatus);
+                    setLocalInviteRsvpError(res.Error ?? 'Unable to send meeting response.');
+                }
+            });
+        },
+        [OnRespondToInvite, Thread.ThreadKey, effectiveMeetingInvite?.MessageID, localInviteStatusOverride],
+    );
+
+    const handleEffectiveLinkFeedback = useCallback(
+        (link: InboxLinkedEntity, action: 'confirm' | 'dismiss') => {
+            const isFromLiveDetail = Thread.LinkedEntities.length === 0 && Boolean(link.LinkID);
+            if (!isFromLiveDetail) {
+                if (action === 'confirm' && OnConfirmLinkedEntity) {
+                    OnConfirmLinkedEntity(Thread.ThreadKey, link);
+                    return;
+                }
+                if (action === 'dismiss' && OnDismissLinkedEntity) {
+                    OnDismissLinkedEntity(Thread.ThreadKey, link);
+                    return;
+                }
+            }
+            if (!link.LinkID) return;
+            const prevConfirmed = link.Confirmed;
+            const prevDismissed = link.Dismissed;
+            const targetLinkId = link.LinkID;
+            setLiveLinkedEntities((prev) =>
+                prev.map((l) =>
+                    l.LinkID && UUIDsEqual(l.LinkID, targetLinkId)
+                        ? action === 'confirm'
+                            ? { ...l, Confirmed: true, Dismissed: false }
+                            : { ...l, Dismissed: true, Confirmed: false }
+                        : l,
+                ),
+            );
+            void SubmitUnifiedInboxLinkFeedbackInMJ(targetLinkId, action).catch(() => {
+                setLiveLinkedEntities((prev) =>
+                    prev.map((l) =>
+                        l.LinkID && UUIDsEqual(l.LinkID, targetLinkId)
+                            ? { ...l, Confirmed: prevConfirmed, Dismissed: prevDismissed }
+                            : l,
+                    ),
+                );
+            });
+        },
+        [Thread.LinkedEntities.length, Thread.ThreadKey, OnConfirmLinkedEntity, OnDismissLinkedEntity],
+    );
 
     const handleRetryLoad = useCallback(() => {
         setLoadGeneration((prev) => prev + 1);
@@ -254,7 +440,17 @@ export function MobileInboxThreadDetail({
     const priorityColors = Thread.Priority
         ? ResolveInboxPriorityColors(Thread.Priority, Colors)
         : null;
+    const [connectedSheetOpen, setConnectedSheetOpen] = useState<boolean>(InitialConnectedSheetOpen);
+    const [selectedLinkRecordId, setSelectedLinkRecordId] = useState<string | null>(null);
     const canSendReply = replyText.trim().length > 0 && !sendingReply;
+
+    const handleProposeNewTime = useCallback((slots: readonly CalendarSuggestedTimeSlot[]) => {
+        const best = slots[0];
+        const proposal = best
+            ? `Could we move this meeting to ${best.Label}?`
+            : 'Could we propose an alternate time for this meeting?';
+        setReplyText((prev) => (prev.trim().length > 0 ? `${prev}\n${proposal}` : proposal));
+    }, []);
 
     return (
         <KeyboardAvoidingView
@@ -287,6 +483,31 @@ export function MobileInboxThreadDetail({
                             {Thread.IsUnread ? 'Mark Read' : 'Mark Unread'}
                         </Text>
                     </Pressable>
+                    {OnSnooze ? (
+                        <Pressable
+                            testID="inbox-detail-snooze"
+                            accessibilityRole="button"
+                            accessibilityLabel={`Snooze ${Thread.Subject}`}
+                            onPress={() => OnSnooze(Thread.ThreadKey)}
+                            style={styles.actionPill}
+                        >
+                            <Icons.Clock size={14} color={Colors.ink2} />
+                        </Pressable>
+                    ) : null}
+                    {OnToggleStar ? (
+                        <Pressable
+                            testID="inbox-detail-star"
+                            accessibilityRole="button"
+                            accessibilityLabel={Thread.IsStarred ? 'Unstar thread' : 'Star thread'}
+                            onPress={() => OnToggleStar(Thread.ThreadKey)}
+                            style={styles.actionPill}
+                        >
+                            <Icons.Star
+                                size={14}
+                                color={Thread.IsStarred ? Colors.agentAnalyst : Colors.ink2}
+                            />
+                        </Pressable>
+                    ) : null}
                     <Pressable
                         testID="inbox-detail-archive"
                         accessibilityRole="button"
@@ -343,24 +564,79 @@ export function MobileInboxThreadDetail({
                         ) : null}
                     </View>
 
-                    {Thread.LinkedEntities.length > 0 ? (
+                    {effectiveLinkedEntities.length > 0 ? (
                         <View style={styles.pillRow}>
-                            {Thread.LinkedEntities.map((linked) => (
-                                <Pressable
-                                    key={`${linked.EntityName}:${linked.RecordID}`}
-                                    accessibilityRole="button"
-                                    onPress={() => OnOpenEntityRecord?.(linked.EntityName, linked.RecordID)}
-                                    style={styles.entityPill}
-                                >
-                                    <Icons.Database size={11} color={Colors.brand} />
-                                    <Text style={styles.entityPillText} numberOfLines={1}>
-                                        {linked.Label}
-                                    </Text>
-                                </Pressable>
-                            ))}
+                            {effectiveLinkedEntities.map((linked) => {
+                                const tone = ResolveSemanticLinkColors(linked.SemanticKind, Colors);
+                                const hasRichContext = Boolean(
+                                    linked.Confidence != null ||
+                                        linked.Rationale ||
+                                        (linked.MetadataRows && linked.MetadataRows.length > 0) ||
+                                        OnConfirmLinkedEntity ||
+                                        OnDismissLinkedEntity,
+                                );
+                                return (
+                                    <Pressable
+                                        key={`${linked.EntityName}:${linked.RecordID}`}
+                                        testID={`inbox-detail-entity-${linked.RecordID}`}
+                                        accessibilityRole="button"
+                                        onPress={() => {
+                                            if (hasRichContext) {
+                                                setSelectedLinkRecordId(linked.RecordID);
+                                                setConnectedSheetOpen(true);
+                                            } else {
+                                                OnOpenEntityRecord?.(linked.EntityName, linked.RecordID);
+                                            }
+                                        }}
+                                        style={[
+                                            styles.entityPill,
+                                            { backgroundColor: tone.Bg, borderColor: tone.Border },
+                                        ]}
+                                    >
+                                        <Icons.Database size={11} color={tone.Text} />
+                                        <Text
+                                            style={[styles.entityPillText, { color: tone.Text }]}
+                                            numberOfLines={1}
+                                        >
+                                            {linked.Label}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                            <Pressable
+                                testID="inbox-detail-connected-sheet-trigger"
+                                accessibilityRole="button"
+                                onPress={() => {
+                                    setSelectedLinkRecordId(effectiveLinkedEntities[0]?.RecordID ?? null);
+                                    setConnectedSheetOpen(true);
+                                }}
+                                style={styles.metaPill}
+                            >
+                                <Text style={styles.metaPillText}>
+                                    Connected ({effectiveLinkedEntities.length})
+                                </Text>
+                            </Pressable>
                         </View>
                     ) : null}
                 </View>
+
+                {effectiveMeetingInvite ? (
+                    <MobileThreadInviteCard
+                        Invite={effectiveMeetingInvite}
+                        ConflictCheck={InviteConflictCheck ?? liveConflictCheck}
+                        CheckedSourceCount={
+                            InviteConflictCheck ? InviteCheckedSourceCount : liveCheckedSourceCount
+                        }
+                        IsRsvpPending={IsInviteRsvpPending || localInviteRsvpPending}
+                        RsvpError={InviteRsvpError ?? localInviteRsvpError}
+                        OnRespond={handleEffectiveRespondToInvite}
+                        OnProposeNewTime={handleProposeNewTime}
+                    />
+                ) : null}
+
+                {effectiveAttachments.length > 0 ? (
+                    <MobileThreadAttachments Attachments={effectiveAttachments} />
+                ) : null}
 
                 {loadError ? (
                     <View style={styles.errorBanner} testID="inbox-detail-error">
@@ -507,6 +783,26 @@ export function MobileInboxThreadDetail({
                     </View>
                 </View>
             ) : null}
+            <MobileConnectedRecordsSheet
+                Visible={connectedSheetOpen}
+                Links={effectiveLinkedEntities}
+                InitialSelectedRecordID={selectedLinkRecordId}
+                OnClose={() => setConnectedSheetOpen(false)}
+                OnConfirmLink={
+                    OnConfirmLinkedEntity || effectiveLinkedEntities.some((l) => Boolean(l.LinkID))
+                        ? (link) => handleEffectiveLinkFeedback(link, 'confirm')
+                        : undefined
+                }
+                OnDismissLink={
+                    OnDismissLinkedEntity || effectiveLinkedEntities.some((l) => Boolean(l.LinkID))
+                        ? (link) => handleEffectiveLinkFeedback(link, 'dismiss')
+                        : undefined
+                }
+                OnOpenRecord={(entityName, recordID) => {
+                    setConnectedSheetOpen(false);
+                    OnOpenEntityRecord?.(entityName, recordID);
+                }}
+            />
         </KeyboardAvoidingView>
     );
 }
@@ -545,8 +841,8 @@ const createStyles = (Colors: MobileColorPalette) =>
             flexDirection: 'row',
             alignItems: 'center',
             gap: 5,
-            paddingHorizontal: 10,
-            paddingVertical: 7,
+            paddingHorizontal: 8,
+            paddingVertical: 6,
             borderRadius: Radius.pill,
             backgroundColor: Colors.surface,
             borderWidth: StyleSheet.hairlineWidth,

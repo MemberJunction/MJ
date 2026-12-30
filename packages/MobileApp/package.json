@@ -35,6 +35,7 @@
     "@memberjunction/dashboards-core": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
+    "@memberjunction/inbox-core": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/livekit-room-core": "6.3.0-edge.7",
     "@memberjunction/markdown-core": "6.3.0-edge.7",
