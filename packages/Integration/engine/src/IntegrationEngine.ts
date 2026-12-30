@@ -1157,11 +1157,23 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // healthy process — possibly another worker — and must not be adopted. Only unowned runs or
         // runs whose lease has lapsed are orphan CANDIDATES. The claim sproc below re-evaluates the
         // same predicate atomically, so this filter is a cheap pre-screen, not the correctness gate.
-        const dialect = (prov as DatabaseProviderBase).Dialect;
+        const effectiveProv = prov instanceof Metadata ? Metadata.Provider : prov; // global-provider-ok: Metadata instances proxy Metadata.Provider; unwrap wrapper to inspect Dialect
+        const dialectCandidate =
+            effectiveProv instanceof DatabaseProviderBase
+                ? effectiveProv.Dialect
+                : effectiveProv && typeof effectiveProv === 'object' && 'Dialect' in effectiveProv
+                    ? (effectiveProv as { Dialect?: { CurrentTimestampInstant?: () => string; CurrentTimestampUTC?: () => string } }).Dialect
+                    : undefined;
+        const currentInstantSql =
+            typeof dialectCandidate?.CurrentTimestampInstant === 'function'
+                ? dialectCandidate.CurrentTimestampInstant()
+                : typeof dialectCandidate?.CurrentTimestampUTC === 'function'
+                    ? dialectCandidate.CurrentTimestampUTC()
+                    : 'CURRENT_TIMESTAMP';
         const rv = new RunView();
         const orphanedRuns = await rv.RunView<MJCompanyIntegrationRunEntity>({
             EntityName: 'MJ: Company Integration Runs',
-            ExtraFilter: `Status='In Progress' AND (OwnerToken IS NULL OR LeaseExpiresAt IS NULL OR LeaseExpiresAt < ${dialect.CurrentTimestampUTC()})`,
+            ExtraFilter: `Status='In Progress' AND (OwnerToken IS NULL OR LeaseExpiresAt IS NULL OR LeaseExpiresAt < ${currentInstantSql})`,
             ResultType: 'entity_object',
             BypassCache: true, // resume must see the live in-progress runs, not a stale cache
         }, contextUser);
@@ -1254,6 +1266,23 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const claimed = await ownership.Claim();
             if (!claimed) {
                 console.log(`[IntegrationEngine] Skipping resume of run ${runID.substring(0, 8)} — claim lost (another worker adopted it)`);
+                return;
+            }
+
+            // Direct flat-file upload runs cannot be resumed via a connector sync because the
+            // uploaded payload only exists in memory during the action/wizard request. Mark lapsed
+            // direct runs Failed and release ownership instead of running a bogus connector sync.
+            if (isDirectFlatFileRunConfig(run.ConfigData)) {
+                console.log(`[IntegrationEngine] Marking lapsed direct flat-file run ${runID.substring(0, 8)} as Failed`);
+                run.EndedAt = new Date();
+                run.Status = 'Failed';
+                run.Comments = 'Direct flat-file import did not finish before its lease expired. Re-upload the file and retry to complete idempotently.';
+                ownership.SyncEntityOwnershipFields(run, run.ProgressJSON ?? undefined);
+                const saved = await run.Save();
+                if (!saved) {
+                    console.warn(`[IntegrationEngine] Failed to mark lapsed direct flat-file run ${runID.substring(0, 8)} as Failed: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
+                await ownership.Release('Failed');
                 return;
             }
 
@@ -8752,4 +8781,25 @@ interface ValidationResult {
 /** Shape of a single validation error */
 interface ValidationError {
     Message: string;
+}
+
+/**
+ * Returns true when a CompanyIntegrationRun.ConfigData JSON payload marks a direct
+ * flat-file upload run (which cannot be resumed via a connector sync after lease expiry).
+ */
+function isDirectFlatFileRunConfig(configData: string | null | undefined): boolean {
+    if (!configData || configData.trim().length === 0) {
+        return false;
+    }
+    try {
+        const parsed: unknown = JSON.parse(configData);
+        return (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            (parsed as Record<string, unknown>)['RunType'] === 'flat-file-direct'
+        );
+    } catch {
+        return false;
+    }
 }

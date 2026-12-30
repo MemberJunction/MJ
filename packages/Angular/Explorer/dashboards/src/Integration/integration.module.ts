@@ -26,6 +26,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
 import { SchedulingModule } from '@memberjunction/ng-scheduling';
 import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent } from '@memberjunction/ng-integration-analytics';
 import { DashboardEditorModule } from '../dashboard-editor.module';
+import { FlatFileImportWizardWidgetComponent } from '@memberjunction/ng-flat-file-import';
 
 import { OverviewComponent, LoadIntegrationOverview } from './components/overview/overview.component';
 import { ConnectionsComponent } from './components/connections/connections.component';
@@ -35,6 +36,7 @@ import { ActivityComponent, LoadActivityComponent } from './components/activity/
 import { SchedulesComponent, LoadIntegrationSchedules } from './components/schedules/schedules.component';
 import { ConnectorAnalyticsComponent } from './components/connector-analytics/connector-analytics.component';
 import { VisualFieldEditorComponent, LoadVisualFieldEditorComponent } from './components/visual-editor/visual-editor.component';
+import { FlatFileImportWizardComponent, LoadFlatFileImportWizardComponent } from './components/flat-file-import/flat-file-import-wizard.component';
 import { IntegrationToastHostComponent } from './components/shared/integration-toast-host.component';
 import { IntegrationErrorBannerComponent } from './components/shared/integration-error-banner.component';
 import { IntegrationScheduleDrawerComponent } from './components/shared/integration-schedule-drawer.component';
@@ -47,7 +49,6 @@ import { IntegrationScheduleTimelineWidgetComponent, LoadIntegrationScheduleTime
 import { IntegrationDriftAlertsWidgetComponent, LoadIntegrationDriftAlertsWidget } from './widgets/integration-drift-alerts-widget.component';
 import { IntegrationConnectorHealthWidgetComponent, LoadIntegrationConnectorHealthWidget } from './widgets/integration-connector-health-widget.component';
 import { IntegrationActiveOpsWidgetComponent, LoadIntegrationActiveOpsWidget } from './widgets/integration-active-ops-widget.component';
-
 import { IntegrationDataService } from './services/integration-data.service';
 import { IntegrationFeedbackService } from './services/integration-feedback.service';
 import { IntegrationOverviewDataService } from './services/integration-overview-data.service';
@@ -59,7 +60,8 @@ import { IntegrationOverviewDataService } from './services/integration-overview-
     ActivityComponent,
     SchedulesComponent,
     ConnectorAnalyticsComponent,
-    VisualFieldEditorComponent
+    VisualFieldEditorComponent,
+    FlatFileImportWizardComponent
   ],
   imports: [
     CommonModule,
@@ -101,7 +103,8 @@ import { IntegrationOverviewDataService } from './services/integration-overview-
     IntegrationScheduleTimelineWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
-    IntegrationActiveOpsWidgetComponent
+    IntegrationActiveOpsWidgetComponent,
+    FlatFileImportWizardWidgetComponent
   ],
   providers: [
     IntegrationDataService,
@@ -115,6 +118,7 @@ import { IntegrationOverviewDataService } from './services/integration-overview-
     SchedulesComponent,
     ConnectorAnalyticsComponent,
     VisualFieldEditorComponent,
+    FlatFileImportWizardComponent,
     IntegrationToastHostComponent,
     IntegrationErrorBannerComponent,
     IntegrationScheduleDrawerComponent,
@@ -136,6 +140,7 @@ export class IntegrationModule {
     LoadActivityComponent();
     LoadIntegrationSchedules();
     LoadVisualFieldEditorComponent();
+    LoadFlatFileImportWizardComponent();
     LoadIntegrationKpiSummaryWidget();
     LoadIntegrationHealthGridWidget();
     LoadIntegrationRecentActivityWidget();

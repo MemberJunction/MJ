@@ -1,0 +1,520 @@
+[
+  {
+    "fields": {
+      "Name": "Preview Flat File Import",
+      "Description": "Parses CSV, TSV, or Excel (XLSX) flat files, computes deterministic layout fingerprints, matches saved layouts or suggests column mappings, and runs pre-flight dry-run validation without writing records.",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data&Parent=System",
+      "DriverClass": "Preview Flat File Import",
+      "Type": "Custom",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-magnifying-glass",
+      "Config": {
+        "sideEffectLevel": "read",
+        "outputTrustLevel": "Untrusted"
+      }
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FilesJSON",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
+            "IsRequired": true,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "CDDB613F-DFE3-4E64-87AE-23B28DCEDCB3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MappingSpecJSON",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized FlatFileMappingSpec to run full pre-flight validation against",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "537605EA-7F50-4012-954D-F7FECCAF7481"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetEntityNames",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON array or comma-separated list of target MJ entity names to constrain mapping suggestions",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8628E7A9-BB0E-4C41-8651-C4DFB9B239A1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional Company Integration ID used to look up saved reusable layout mappings",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "02083556-DB4F-4589-AFBE-8DB3F1801175"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UseAiSuggestions",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When 'true' (default), invokes the 'Flat File Column Mapping' MJ: AI Prompt via AIPromptRunner to propose semantic column mappings (falling back to deterministic heuristics if unavailable)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26344676-0706-4A0C-AA22-3F97C3C821AD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SheetsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized array of parsed FlatFileParsedSheet summaries with profiled columns and layout fingerprints (raw Rows omitted as [])",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "FDCEAC7C-2942-4BC1-A165-A3FFC220B24B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON object containing MatchedSavedLayout and ranked FlatFileColumnSuggestion entries",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "C18031DA-C282-48F1-8E52-54B20BAD09BF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRunReportJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized FlatFileDryRunReport with load order, per-entity counts, and validation issues",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "4CC1E84A-3ED9-47BD-A9B9-0D07A60B4899"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsValid",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean indicating whether pre-flight validation succeeded with zero blocking errors",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "459ADEF7-EF56-4757-BEE6-CB5B5525CDE7"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Flat file preview and validation completed"
+          },
+          "primaryKey": {
+            "ID": "A09CB4A4-46C8-419C-B385-16CF6C230FF5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PREFLIGHT_VALIDATION_ISSUES",
+            "IsSuccess": true,
+            "Description": "Flat file preview completed with one or more blocking pre-flight validation issues"
+          },
+          "primaryKey": {
+            "ID": "5D80506B-8231-429C-90A9-2C7A7A077066"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "IsSuccess": false,
+            "Description": "A required input parameter such as FilesJSON was missing"
+          },
+          "primaryKey": {
+            "ID": "B5EB65AD-35A2-48C3-8198-8710953A2065"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "An input parameter contained malformed JSON or invalid file descriptors"
+          },
+          "primaryKey": {
+            "ID": "6CABA70C-9668-4A47-B9C4-4836C34C84E9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "The caller lacks a valid ContextUser or permission required to preview the flat file import"
+          },
+          "primaryKey": {
+            "ID": "9E4B17C2-8B10-4D4B-A31F-62E8B45B07A1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "An unexpected error occurred while previewing the flat file import"
+          },
+          "primaryKey": {
+            "ID": "58191946-0C9F-497C-A679-25BE2B9BFD0E"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "0FA33442-D048-4313-B009-2C0AB750ADAC"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Run Flat File Import",
+      "Description": "Executes a pre-flight validated CSV, TSV, or Excel (XLSX) flat-file import through MemberJunction Integrations in metadata-driven FK topological order with saved layout persistence and idempotent retry support.",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data&Parent=System",
+      "DriverClass": "Run Flat File Import",
+      "Type": "Custom",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-import",
+      "Config": {
+        "disallowWhenTainted": true,
+        "outputTrustLevel": "SemiTrusted"
+      }
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the Company Integration under which the flat file import run and record maps are recorded",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "3D051A65-40EC-4B59-B3C4-8650031936AA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FilesJSON",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
+            "IsRequired": true,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "9C949A02-A487-461F-BCEF-B74F4E6BCE59"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MappingSpecJSON",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized FlatFileMappingSpec defining entity slices, column mappings, parent references, and row expansion rules",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "FFFACAFB-F2FC-443E-8661-45272E0ED1C2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRunOnly",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When 'true', runs full pre-flight validation without persisting any records",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BCD4FB73-4722-4F0E-B399-EF015911CDB7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RetryOfRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ID of a prior interrupted or failed Company Integration Run to retry idempotently",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "63ED784C-9764-4ABD-8C7C-07447A09A2CE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SaveLayoutForReuse",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When 'true', saves the confirmed mapping under the layout fingerprint on CompanyIntegration.Configuration",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4EE7207A-4595-4561-8676-7D7BC0FDD46D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ImportResultJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized FlatFileImportResult including per-entity counts, dry-run report, and error details",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "65E39E5B-1C80-4693-89F1-DE0C8132B405"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordsProcessed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total records processed across all entity load layers",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3885D93D-6495-44C6-9C79-587F68EB183D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordsCreated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of new records created",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C7D8EAB5-0F7B-46DF-8526-51AB6AD11D84"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordsUpdated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of existing mapped records updated",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "51999379-23FF-451B-B19D-C4D254226DE4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordsSkipped",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of unchanged records skipped idempotently",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E6FE8FF-4DC3-4499-A2D7-4BD56A7DE6A9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordsErrored",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of records that encountered write or reference errors",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EB4E7D4A-0D05-4C1F-BD05-7252C1E09463"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RejectedByPreflight",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Boolean indicating whether the import was rejected by pre-flight validation prior to writing any records",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5C460E23-F371-4D85-8965-5D17A15CAD4C"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Flat file import completed cleanly with zero record errors"
+          },
+          "primaryKey": {
+            "ID": "AA5E4EF8-71F4-4DCC-83D5-E13573ABA925"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PREFLIGHT_VALIDATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Pre-flight dry-run validation found blocking errors; zero records were written"
+          },
+          "primaryKey": {
+            "ID": "DAF5CF0A-7F9C-44B4-9D7D-7034BD87AB9B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PREFLIGHT_VALIDATION_ISSUES",
+            "IsSuccess": false,
+            "Description": "Dry-run validation found errors with RejectOnValidationError disabled; zero records were written"
+          },
+          "primaryKey": {
+            "ID": "8E621338-7C93-405D-BD71-63C593FE8BB8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "IMPORT_COMPLETED_WITH_ERRORS",
+            "IsSuccess": false,
+            "Description": "Import ran but one or more records encountered errors; safe to retry idempotently"
+          },
+          "primaryKey": {
+            "ID": "6060644E-DA45-4232-9EE0-F01505EEABEB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "IsSuccess": false,
+            "Description": "A required input parameter was missing"
+          },
+          "primaryKey": {
+            "ID": "E75FC753-E552-47C6-900D-31B7423E4E38"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "An input parameter contained malformed JSON or invalid values"
+          },
+          "primaryKey": {
+            "ID": "52F493B0-D1F1-4D71-8B3D-20D6A512FC03"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "The caller lacks a valid ContextUser or permission required to execute the flat file import"
+          },
+          "primaryKey": {
+            "ID": "C71F48B5-3E92-498E-96C3-44D27C9D15B8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "An unexpected error occurred during flat file import execution"
+          },
+          "primaryKey": {
+            "ID": "CF1566BC-0448-4F4E-9F21-32BF8F2A47E6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "83552A98-F968-4D16-9F7B-1A48F63FC8A1"
+    }
+  }
+]

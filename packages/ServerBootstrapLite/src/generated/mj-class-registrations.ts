@@ -1232,9 +1232,10 @@ import {
     TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (2 classes)
+// @memberjunction/integration-engine (3 classes)
 import {
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -3296,6 +3297,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3313,11 +3315,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetDimensionsAction,
     GetGLEntriesAction,
     GetQuickBooksAccountBalancesAction,
-    GetQuickBooksDimensionsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GetQuickBooksDimensionsAction,
     GetQuickBooksGLCodesAction,
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
@@ -3517,11 +3519,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphStage,
     HeadlessPageRenderer,
     HtmlExtractor,
-    ManagedPromptClassifier,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
     ManifestExtractor,
@@ -3721,11 +3723,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
-    MJSplitTestEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJSplitTestEntityServer,
     MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
     MJSplitTestVariantEntityServer,
@@ -3925,11 +3927,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
     ListObjectsAction,
-    ListStorageAccountsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ListStorageAccountsAction,
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
@@ -4129,11 +4131,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
-    CreateScheduledJobAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    CreateScheduledJobAction,
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
@@ -4248,7 +4250,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1894;
+export const CLASS_REGISTRATIONS_COUNT = 1895;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

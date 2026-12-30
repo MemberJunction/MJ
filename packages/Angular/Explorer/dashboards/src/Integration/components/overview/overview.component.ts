@@ -230,6 +230,15 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
     this.cdr.markForCheck();
   }
 
+  /** Navigate to the Flat File Import wizard surface via NavigationService. */
+  public async OpenFlatFileImport(): Promise<void> {
+    const navLabel = NavLabelForSurface('FlatFileImport');
+    const tabId = await this.navigationService.OpenNavItemByName(navLabel);
+    if (!tabId) {
+      console.warn(`[OverviewComponent] Could not open "${navLabel}" surface.`);
+    }
+  }
+
   public OnDashboardLoadFailed(err: DashboardEditorLoadError | null): void {
     this.IsLoadingDashboard = false;
     this.LoadError = err?.Message || 'Failed to load Integrations Overview dashboard.';
@@ -346,7 +355,7 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
     this.navigationService.SetAgentClientTools(this, [
       {
         Name: 'SwitchIntegrationSurface',
-        Description: 'Switch to a different Integration surface. Valid surfaces: Overview, Connections, Activity, Schedules, ConnectorAnalytics.',
+        Description: 'Switch to a different Integration surface. Valid surfaces: Overview, Connections, Activity, Schedules, ConnectorAnalytics, FlatFileImport.',
         ParameterSchema: { type: 'object', properties: { surface: { type: 'string' } }, required: ['surface'] },
         Handler: async (params: Record<string, unknown>) => this.toolSwitchSurface(params),
       },
@@ -371,7 +380,7 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
   private async toolSwitchSurface(params: Record<string, unknown>): Promise<AgentToolResult> {
     const surface = ResolveIntegrationSurface(params['surface']);
     if (!surface) {
-      return { Success: false, ErrorMessage: 'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics.' };
+      return { Success: false, ErrorMessage: 'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics, FlatFileImport.' };
     }
     const tabId = await this.navigationService.OpenNavItemByName(
       NavLabelForSurface(surface),

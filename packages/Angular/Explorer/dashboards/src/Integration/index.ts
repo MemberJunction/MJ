@@ -41,5 +41,8 @@ export * from './widgets/integration-drift-alerts-widget.component';
 export * from './widgets/integration-connector-health-widget.component';
 export * from './widgets/integration-active-ops-widget.component';
 
+// Flat file import wizard (Explorer L3 host for @memberjunction/ng-flat-file-import)
+export * from './components/flat-file-import/flat-file-import-wizard.component';
+
 // Module
 export * from './integration.module';

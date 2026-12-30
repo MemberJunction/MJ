@@ -1069,7 +1069,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (175 classes)
+// @memberjunction/ng-dashboards (176 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1149,6 +1149,7 @@ import {
     EntityIntegrationComponent,
     EventMonitorComponent,
     FeaturePipelinesResourceComponent,
+    FlatFileImportWizardComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
     GridWidthLabComponent,
@@ -2322,6 +2323,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EntityIntegrationComponent,
     EventMonitorComponent,
     FeaturePipelinesResourceComponent,
+    FlatFileImportWizardComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
     GridWidthLabComponent,
@@ -2448,7 +2450,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1138;
+export const CLASS_REGISTRATIONS_COUNT = 1139;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
