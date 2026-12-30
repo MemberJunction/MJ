@@ -1,3 +1,4 @@
+import { AgentsModule } from '@memberjunction/ng-agents';
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
@@ -46,6 +47,7 @@ import { CommsSendingDomainsTabComponent } from './Communication/compliance/comm
     CommunicationComplianceAdminResourceComponent
   ],
   imports: [
+    AgentsModule,
     CommonModule,
     FormsModule,
     ReactiveFormsModule,
