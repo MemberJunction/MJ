@@ -603,6 +603,10 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
         try {
             await globalPolicySaveMutex.Run(lockKey, async () => {
                 const expectedRev = Number(targetEntity.Revision ?? 1);
+                const submittedEditedSet = new Set(studio.EditedSourceKeys ?? []);
+                const submittedEnabledByKey = new Map<string, boolean>(
+                    (studio.Sources ?? []).map((s) => [s.SourceKey, Boolean(s.Enabled)]),
+                );
                 const { CommittedRevision, UpdatedSources } = await this.persistPolicyWithCas(
                     provider,
                     digestTypeId,
@@ -626,12 +630,34 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
                 }
                 InvalidateDigestTypesCache(provider);
 
-                // Reconcile visible workspace whenever this type is currently selected under the same provider
-                // (covers both immediate completion and A -> B -> A re-selection without stale Revision/checkboxes!)
+                // Reconcile visible workspace whenever this type is currently selected under the same provider,
+                // while preserving any newer independent edits made in the UI while this save was in flight (H13).
                 if (provider === this.ProviderToUse && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
                     const updatedType = liveType ?? targetEntity;
                     this.activeDigestTypeEntity = updatedType;
+                    const currentStudio = this.WorkspaceState.Studio;
+                    const currentEditedKeys = new Set(currentStudio?.EditedSourceKeys ?? []);
+                    const currentEnabledByKey = new Map<string, boolean>(
+                        (currentStudio?.Sources ?? []).map((s) => [s.SourceKey, Boolean(s.Enabled)]),
+                    );
                     const updatedStudio = this.buildStudioSurfaceData(updatedType);
+                    const preservedEditedKeys: string[] = [];
+                    updatedStudio.Sources = updatedStudio.Sources.map((src) => {
+                        const isCurrentlyEdited = currentEditedKeys.has(src.SourceKey);
+                        const currentVal = currentEnabledByKey.get(src.SourceKey);
+                        const wasSubmitted = submittedEditedSet.has(src.SourceKey);
+                        const submittedVal = submittedEnabledByKey.get(src.SourceKey);
+                        if (
+                            isCurrentlyEdited &&
+                            currentVal !== undefined &&
+                            (!wasSubmitted || currentVal !== submittedVal)
+                        ) {
+                            preservedEditedKeys.push(src.SourceKey);
+                            return { ...src, Enabled: currentVal };
+                        }
+                        return src;
+                    });
+                    updatedStudio.EditedSourceKeys = preservedEditedKeys;
                     this.WorkspaceState = {
                         ...this.WorkspaceState,
                         Studio: updatedStudio,

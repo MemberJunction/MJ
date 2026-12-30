@@ -54,10 +54,19 @@ const serverDigestTypeLock = new ServerRevisionLockMap();
 export class MJRecordDigestTypeServerEntity extends MJRecordDigestTypeEntity {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const revField = this.GetFieldByName('Revision');
-        if (this.IsSaved && revField?.Dirty && revField.OldValue != null) {
-            const expectedRevision = Number(revField.OldValue);
+        // H12: Enforce strict monotonic Revision CAS for EVERY saved policy transaction — NOT gated
+        // solely on revField.Dirty! If Client A already committed Revision 3 before Client B's
+        // TransactionGroup (proposing Revision 3 from baseline 2) arrives at the server, MJ loads
+        // Revision 3 and sees incoming 3 === stored 3 (Dirty === false). Requiring proposed Revision
+        // to equal liveRevision + 1 inside the transaction lock catches same-value stale writes too!
+        const isPolicyCasSave =
+            this.IsSaved &&
+            (this.TransactionGroup != null || (Boolean(revField?.Dirty) && revField?.OldValue != null));
+        if (isPolicyCasSave) {
             const nextRevision = Number(this.Revision);
-            if (!Number.isFinite(nextRevision) || nextRevision !== expectedRevision + 1) {
+            const expectedRevision =
+                revField?.Dirty && revField.OldValue != null ? Number(revField.OldValue) : nextRevision - 1;
+            if (!Number.isFinite(nextRevision) || nextRevision < 1 || nextRevision !== expectedRevision + 1) {
                 this.LatestResult?.Errors.push(
                     `Record Digest Type policy conflict: invalid revision transition ${expectedRevision} -> ${nextRevision}`,
                 );
@@ -85,7 +94,11 @@ export class MJRecordDigestTypeServerEntity extends MJRecordDigestTypeEntity {
                             contextUser,
                         );
                         const liveRevision = rows?.[0]?.Revision;
-                        if (liveRevision == null || Number(liveRevision) !== expectedRevision) {
+                        if (
+                            liveRevision == null ||
+                            Number(liveRevision) !== expectedRevision ||
+                            nextRevision !== Number(liveRevision) + 1
+                        ) {
                             throw new Error(
                                 `Record Digest Type policy conflict: expected revision ${expectedRevision}, but committed revision is ${String(liveRevision)}`,
                             );
@@ -101,7 +114,10 @@ export class MJRecordDigestTypeServerEntity extends MJRecordDigestTypeEntity {
                         'MJ: Record Digest Types',
                         contextUser,
                     );
-                    if ((await fresh.Load(digestTypeId)) && Number(fresh.Revision) !== expectedRevision) {
+                    if (
+                        (await fresh.Load(digestTypeId)) &&
+                        (Number(fresh.Revision) !== expectedRevision || nextRevision !== Number(fresh.Revision) + 1)
+                    ) {
                         throw new Error(
                             `Record Digest Type policy conflict: expected revision ${expectedRevision}, but committed revision is ${fresh.Revision}`,
                         );

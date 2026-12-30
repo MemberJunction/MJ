@@ -141,8 +141,7 @@ export class ForeignKeyDigestSourceProvider implements IRecordDigestSourceProvid
             if (this.isExcluded(nodeEntity.Name, node.RecordKey.ToCompactURLSegment(), context)) continue;
 
             const recordKeyStrPre = node.RecordKey.ToCompactURLSegment();
-            const rlsFilters = (nodeEntity as unknown as { RowLevelSecurityFilters?: unknown[] }).RowLevelSecurityFilters;
-            if (Array.isArray(rlsFilters) && rlsFilters.length > 0) {
+            if (RecordDigestSecurityService.EntityHasReadRLS(nodeEntity)) {
                 const canAudienceReadRow = await RecordDigestSecurityService.CanReadRootRecord(
                     nodeEntity.ID,
                     recordKeyStrPre,

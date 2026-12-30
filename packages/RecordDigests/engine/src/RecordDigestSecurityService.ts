@@ -7,8 +7,10 @@
 import {
     CompositeKey,
     type EntityInfo,
+    GetIndexRestrictedFieldNames,
     IMetadataProvider,
     LogError,
+    OmitDeniedFieldKeys,
     ProjectEntityValuesForUser,
     RunView,
     UserInfo,
@@ -99,32 +101,58 @@ export class RecordDigestSecurityService {
         }
         const buildProjected = ProjectEntityValuesForUser(provider, entityInfo, row, buildUser) ?? {};
         const audienceProjected = ProjectEntityValuesForUser(provider, entityInfo, buildProjected, audienceUser) ?? {};
-        // Conservative multi-role Deny-wins protection (C1): exclude encrypted fields and any field
-        // carrying an explicit ReadAccess='Deny' rule on another role, because a reader holding
-        // ReaderRoleID plus that Deny role would aggregate to CanRead=false under MJ Deny-wins rules.
-        const restrictedKeys = new Set<string>();
-        for (const field of entityInfo.Fields ?? []) {
-            if (field.Encrypt) {
-                restrictedKeys.add(field.Name.trim().toLowerCase());
-                if (field.CodeName) restrictedKeys.add(field.CodeName.trim().toLowerCase());
-                continue;
-            }
-            const rules = field.FieldPermissions ?? [];
-            if (rules.some((r) => (r.ReadAccess ?? '').trim().toLowerCase() === 'deny')) {
-                restrictedKeys.add(field.Name.trim().toLowerCase());
-                if (field.CodeName) restrictedKeys.add(field.CodeName.trim().toLowerCase());
-            }
+        // Conservative multi-role Deny-wins & IS-A inheritance protection (C1): combine MJ's
+        // canonical GetIndexRestrictedFieldNames (which walks IS-A parent entities) with explicit
+        // Encrypt and case-insensitive ReadAccess='Deny' scans so a reader holding ReaderRoleID
+        // plus any Deny role cannot see denied or encrypted columns.
+        const restricted = GetIndexRestrictedFieldNames(entityInfo);
+        const restrictedLower = new Set<string>();
+        for (const name of restricted) {
+            restrictedLower.add(name.trim().toLowerCase());
         }
-        if (restrictedKeys.size === 0) {
-            return audienceProjected;
+        let cursor: EntityInfo | null | undefined = entityInfo;
+        const visitedEntities = new Set<string>();
+        while (cursor) {
+            const key = (cursor.ID ?? cursor.Name ?? '').trim().toLowerCase();
+            if (key && visitedEntities.has(key)) break;
+            if (key) visitedEntities.add(key);
+            for (const field of cursor.Fields ?? []) {
+                if (field.Encrypt) {
+                    restrictedLower.add(field.Name.trim().toLowerCase());
+                    if (field.CodeName) restrictedLower.add(field.CodeName.trim().toLowerCase());
+                    continue;
+                }
+                const rules = field.FieldPermissions ?? [];
+                if (rules.some((r) => (r.ReadAccess ?? '').trim().toLowerCase() === 'deny')) {
+                    restrictedLower.add(field.Name.trim().toLowerCase());
+                    if (field.CodeName) restrictedLower.add(field.CodeName.trim().toLowerCase());
+                }
+            }
+            cursor = cursor.ParentEntityInfo;
+        }
+        const afterIndexOmit = OmitDeniedFieldKeys(audienceProjected, restricted);
+        if (restrictedLower.size === 0) {
+            return afterIndexOmit;
         }
         const safeOut: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(audienceProjected)) {
-            if (!restrictedKeys.has(k.trim().toLowerCase())) {
+        for (const [k, v] of Object.entries(afterIndexOmit)) {
+            if (!restrictedLower.has(k.trim().toLowerCase())) {
                 safeOut[k] = v;
             }
         }
         return safeOut;
+    }
+
+    /**
+     * Returns true when `entityInfo` declares any active read Row-Level Security filter
+     * (`EntityPermissionInfo.ReadRLSFilterID`) on its permissions metadata (C1).
+     */
+    public static EntityHasReadRLS(entityInfo: EntityInfo | null | undefined): boolean {
+        if (!entityInfo) {
+            return false;
+        }
+        const perms = entityInfo.Permissions ?? [];
+        return perms.some((p) => typeof p.ReadRLSFilterID === 'string' && p.ReadRLSFilterID.trim().length > 0);
     }
 
     /** Verifies whether `user` holds the required role (or is an Owner/System principal). */
@@ -420,18 +448,24 @@ export class RecordDigestArtifactPermissionDelegate extends BaseArtifactPermissi
                 return false;
             }
             const rv = RunView.FromMetadataProvider(context.Provider);
+            // C2: Resolve strictly the canonical published digest row for (DocumentID, ArtifactVersionID),
+            // excluding non-publishing attempts (Unchanged / Skipped / VersionNumber < 1) that carry a
+            // pointer to the prior ArtifactVersionID, and failing closed on ambiguous identity (>1 match).
             const digestRes = await rv.RunView<MJRecordDigestEntity>(
                 {
                     EntityName: DIGESTS_ENTITY,
-                    ExtraFilter: `DocumentID = '${EscapeSQLString(doc.ID)}' AND ArtifactVersionID = '${EscapeSQLString(versionId)}'`,
-                    MaxRows: 1,
+                    ExtraFilter: `DocumentID = '${EscapeSQLString(doc.ID)}' AND ArtifactVersionID = '${EscapeSQLString(versionId)}' AND VersionNumber >= 1 AND Status <> 'Unchanged'`,
+                    MaxRows: 2,
                     ResultType: 'entity_object',
                     BypassCache: true,
                 },
                 systemUser,
             );
-            const digest = digestRes.Success && digestRes.Results?.length ? digestRes.Results[0] : null;
-            if (!digest) {
+            if (!digestRes.Success || !digestRes.Results || digestRes.Results.length !== 1) {
+                return false;
+            }
+            const digest = digestRes.Results[0];
+            if (digest.VersionNumber < 1 || digest.Status === 'Unchanged') {
                 return false;
             }
             const digestType = await context.Provider.GetEntityObject<MJRecordDigestTypeEntity>(

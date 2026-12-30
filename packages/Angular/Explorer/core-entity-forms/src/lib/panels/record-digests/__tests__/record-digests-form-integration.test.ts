@@ -330,7 +330,7 @@ describe('Record Digests Entity Form Integration (Toolbar, Wildcard Panel, Real 
 
         // Open in MJ Docs CTA navigates directly to the underlying ArtifactID
         drawer.OpenInMJDocs();
-        expect(openArtifactSpy).toHaveBeenCalledWith('art-1111', 'ICF Member Executive Dossier — Claire Dubois');
+        expect(openArtifactSpy).toHaveBeenCalledWith('art-1111', 'ICF Member Executive Dossier — Claire Dubois', { queryParams: { version: '2' } });
 
         // H9: Deletion-only diff renders cleanly without mutating version content, and clears on toggle off
         vi.spyOn(RecordDigestCompareOperation.prototype, 'Execute').mockResolvedValue({

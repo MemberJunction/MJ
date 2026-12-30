@@ -680,7 +680,9 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         if (!artifactId || !this.navigationService) {
             return;
         }
-        this.navigationService.OpenArtifact(artifactId, this.ActiveArtifactTitle);
+        this.navigationService.OpenArtifact(artifactId, this.ActiveArtifactTitle, {
+            queryParams: { version: String(this.SelectedVersionNumber) },
+        });
         this.Close();
     }
 
@@ -1009,6 +1011,14 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
                 }, 350);
                 return;
             }
+            if (out?.Status === 'NotFound' && this.IsGenerating) {
+                // Retain cancellation intent (do NOT clear cancelRequestedForBuildSeq) and surface explicit warning
+                // so the in-flight build response can still cancel once reserved or report terminal outcome.
+                this.BuildStageText = 'Cancellation pending server confirmation…';
+                this.ErrorMessage = 'Cancellation could not be confirmed yet; the build may still finish on the server.';
+                this.cdr.markForCheck();
+                return;
+            }
             if (out?.Status && out.Status !== 'NotFound') {
                 this.ErrorMessage = `Digest build already reached status: ${out.Status}`;
             }
@@ -1038,12 +1048,20 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
                 },
                 { provider: this.Provider },
             );
-            if (this.destroyed || selGen !== this.activeSelectionGen) {
+            if (
+                this.destroyed ||
+                selGen !== this.activeSelectionGen ||
+                !UUIDsEqual(this.ActiveDigest?.RecordDigestID, targetDigestId)
+            ) {
                 return;
             }
             if (res.Success && res.Output?.Resolved) {
                 await this.loadDossierForType(targetTypeKey, targetVersion, targetDigestId);
-                if (!this.destroyed && selGen === this.activeSelectionGen) {
+                if (
+                    !this.destroyed &&
+                    selGen === this.activeSelectionGen &&
+                    UUIDsEqual(this.ActiveDigest?.RecordDigestID, targetDigestId)
+                ) {
                     this.DigestUpdated.emit();
                 }
             }
@@ -1284,7 +1302,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             a.ClaimNumber !== b.ClaimNumber ? a.ClaimNumber - b.ClaimNumber : a.Sequence - b.Sequence,
         );
         for (const c of sortedRawCits) {
-            const evKey = `${c.SourceKey}::${c.EvidenceLocator ?? ''}::${c.ExcerptText}`;
+            const evKey = `${c.OwnerApp ?? ''}::${c.SourceKey}::${c.SourceEntityID ?? ''}::${c.SourceRecordID ?? ''}::${c.EvidenceLocator ?? ''}::${c.ExcerptText}`;
             if (markerByEvidenceKey.has(evKey)) {
                 continue;
             }
@@ -1418,8 +1436,10 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             return;
         }
 
-        // H7: Preserve any explicit newer type or version selection made while the build was running
+        // H7: Preserve any explicit newer type or version selection made while the build was running,
+        // and advance activeSelectionGen so deferred disambiguation responses from the prior version cannot clobber the new digest.
         if (selGen === this.activeSelectionGen && this.SelectedTypeKey === typeKey) {
+            this.activeSelectionGen++;
             await this.loadDossierForType(typeKey);
         }
         if (!this.destroyed && seq === this.buildSeq) {

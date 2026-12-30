@@ -166,8 +166,31 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
      * a tab it no longer belongs to.
      */
     protected override onTabIdRebound(tabId: string): void {
-        for (const ref of this.cache.values()) {
-            this.rehomeChildToTab(ref.instance as BaseResourceComponent | undefined, tabId);
+        // H15: Evict any cached child whose ProviderToUse no longer matches the container's current provider;
+        // rehome surviving children and immediately recreate the active section if its provider changed.
+        let activeProviderStale = false;
+        for (const [sectionId, ref] of Array.from(this.cache.entries())) {
+            if (this.cachedProviders.get(sectionId) !== this.ProviderToUse) {
+                const idx = this.contentHost ? this.contentHost.indexOf(ref.hostView) : -1;
+                if (idx >= 0) {
+                    this.contentHost.detach(idx);
+                }
+                ref.destroy();
+                this.cache.delete(sectionId);
+                this.cachedProviders.delete(sectionId);
+                if (sectionId === this.currentSectionId) {
+                    this.currentSectionId = null;
+                    activeProviderStale = true;
+                }
+            } else {
+                this.rehomeChildToTab(ref.instance as BaseResourceComponent | undefined, tabId);
+            }
+        }
+        if (activeProviderStale && this.ActiveSection) {
+            const activeSectionDef = this.findSection(this.ActiveSection);
+            if (activeSectionDef) {
+                void this.renderSection(activeSectionDef);
+            }
         }
     }
     protected currentSectionId: string | null = null;
@@ -373,7 +396,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         if (section !== target.id) {
             this.pendingSectionAlias = section;
         }
-        if (target.id === this.ActiveSection) return;
+        if (target.id === this.ActiveSection && this.cachedProviders.get(target.id) === this.ProviderToUse) return;
         void this.selectSection(target, /*syncUrl*/ false);
     }
 
@@ -431,7 +454,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         // in the contentHost. OnSectionClick + OnQueryParamsChanged each
         // guard their own call site, but defense-in-depth here covers any
         // future caller (and the ngOnInit ↔ stream-replay race specifically).
-        if (section.id === this.ActiveSection) {
+        if (section.id === this.ActiveSection && this.cachedProviders.get(section.id) === this.ProviderToUse) {
             return;
         }
         const parentId = this.findParentSectionId(section.id);

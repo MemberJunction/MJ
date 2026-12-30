@@ -140,6 +140,10 @@ export interface QueueSurfaceData {
     ControlIntent?: 'None' | 'Pause' | 'Cancel';
     /** Total planned/processed records across the entire selected schedule period, separate from single-run TotalCount (H18). */
     PeriodTotalCount?: number;
+    /** Whether ProcessRun item materialization has committed (`TotalItemCount != null`), governing Queue Resume eligibility (H19). */
+    IsMaterialized?: boolean;
+    /** Explicit reason when spread schedule histogram hydration failed or is incomplete (H18). */
+    SlotHistogramUnavailableReason?: string | null;
     ScopeLabel: string;
     ScheduleLabel: string;
     MissedRunPolicy: string;

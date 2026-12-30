@@ -697,4 +697,102 @@ describe('Wave 3 security, version-level authorization, CAS, and disambiguation 
         expect(saveSpy).not.toHaveBeenCalled();
         vi.restoreAllMocks();
     });
+
+    it('H12: enforces Revision CAS inside TransactionGroup even when incoming Revision equals committed Revision (Dirty=false)', async () => {
+        const { vi } = await import('vitest');
+        const { BaseEntity } = await import('@memberjunction/core');
+        const { MJRecordDigestTypeServerEntity } = await import('../MJRecordDigestTypeServerEntity.js');
+        const typeId = '44444444-4444-4444-8444-444444444444';
+        const committedRevision = 3; // Client A already committed 2 -> 3 before Client B arrived proposing 3
+
+        const hooks: Array<() => Promise<void>> = [];
+        const txGroup = {
+            RegisterPreTransactionLock: vi.fn(),
+            RegisterBeforeSubmitHook: (cb: () => Promise<void>) => hooks.push(cb),
+        };
+        const staleClientB = Object.create(MJRecordDigestTypeServerEntity.prototype) as MJRecordDigestTypeServerEntity;
+        Object.defineProperties(staleClientB, {
+            ID: { get: () => typeId, configurable: true },
+            Revision: { get: () => 3, configurable: true },
+            IsSaved: { get: () => true, configurable: true },
+            TransactionGroup: { get: () => txGroup, configurable: true },
+            ContextCurrentUser: { get: () => ({ ID: 'u-b', Type: 'Owner' }), configurable: true },
+            ProviderToUse: {
+                get: () => ({
+                    GetEntityObject: async () => ({
+                        Revision: committedRevision,
+                        Load: async () => true,
+                    }),
+                }),
+                configurable: true,
+            },
+            LatestResult: { value: { Errors: [] as string[] }, configurable: true },
+        });
+        // Incoming Revision (3) matches DB Revision (3) so MJ marks Dirty = false!
+        (staleClientB as unknown as { GetFieldByName: (n: string) => unknown }).GetFieldByName = (n: string) =>
+            n === 'Revision' ? { Dirty: false, OldValue: 3, Value: 3 } : null;
+
+        const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        await staleClientB.Save();
+        expect(hooks.length).toBe(1);
+        await expect(hooks[0]()).rejects.toThrow(/policy conflict: expected revision 2, but committed revision is 3/i);
+        superSaveSpy.mockRestore();
+    });
+
+    it('H21: concurrent conflicting ResolveDisambiguation calls serialize so at most one succeeds', async () => {
+        const { vi } = await import('vitest');
+        const { WellKnownUserSource } = await import('@memberjunction/core');
+        const { RecordDigestEngine } = await import('../RecordDigestEngine.js');
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+        const user = { ID: 'u-1', Type: 'Owner', UserRoles: [] } as never;
+        const sysUser = { ID: 'sys-1', Type: 'Owner', UserRoles: [] } as never;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockResolvedValue({ Authorized: true });
+
+        let persistedJson = JSON.stringify([
+            { CandidateID: 'cand-race', DisplayName: 'Ambiguous Match', Status: 'Pending', MatchScore: 0.72 },
+        ]);
+        const digestId = '55555555-5555-4555-8555-555555555555';
+        const provider = {
+            ProviderType: 'Network',
+            CurrentUser: user,
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: Record Digests') {
+                    const row: Record<string, unknown> = {
+                        ID: digestId,
+                        DocumentID: '66666666-6666-4666-8666-666666666666',
+                        RecordDigestTypeID: '77777777-7777-4777-8777-777777777777',
+                        PendingDisambiguationsJSON: persistedJson,
+                        Load: async () => {
+                            row['PendingDisambiguationsJSON'] = persistedJson;
+                            return true;
+                        },
+                        Save: async () => {
+                            await new Promise((r) => setTimeout(r, 15));
+                            persistedJson = String(row['PendingDisambiguationsJSON']);
+                            return true;
+                        },
+                    };
+                    return row;
+                }
+                return { ID: 'mock-id', Load: async () => true };
+            }),
+        } as never;
+
+        const [r1, r2] = await Promise.all([
+            RecordDigestEngine.Instance.ResolveDisambiguation(
+                { RecordDigestID: digestId, CandidateID: 'cand-race', Decision: 'ConfirmSame' },
+                user,
+                provider,
+            ),
+            RecordDigestEngine.Instance.ResolveDisambiguation(
+                { RecordDigestID: digestId, CandidateID: 'cand-race', Decision: 'ConfirmDifferent' },
+                user,
+                provider,
+            ),
+        ]);
+        const resolvedCount = [r1, r2].filter((r) => r.Resolved).length;
+        expect(resolvedCount).toBe(1);
+        vi.restoreAllMocks();
+    });
 });

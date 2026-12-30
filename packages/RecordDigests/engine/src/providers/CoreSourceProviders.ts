@@ -154,28 +154,59 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
             return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
         }
         const linksEntity = context.Provider.EntityByName('MJ: Record Links');
-        if (linksEntity && !linksEntity.GetUserPermisions(audienceUser).CanRead) {
+        if (!linksEntity || !linksEntity.GetUserPermisions(audienceUser).CanRead) {
             return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
         }
+        const linksHasRls = RecordDigestSecurityService.EntityHasReadRLS(linksEntity);
         for (const rawRow of res.Results) {
-            const projectedLink = linksEntity
-                ? RecordDigestSecurityService.ProjectRowForBuildAndAudience(
-                      context.Provider,
-                      linksEntity,
-                      rawRow as unknown as Record<string, unknown>,
-                      context.BuildUser,
-                      audienceUser,
-                  )
-                : (rawRow as unknown as Record<string, unknown>);
+            if (linksHasRls) {
+                const canAudienceReadLink = await RecordDigestSecurityService.CanReadRootRecord(
+                    linksEntity.ID,
+                    rawRow.ID,
+                    audienceUser,
+                    context.Provider,
+                );
+                if (!canAudienceReadLink) {
+                    continue;
+                }
+            }
+            const projectedLink = RecordDigestSecurityService.ProjectRowForBuildAndAudience(
+                context.Provider,
+                linksEntity,
+                rawRow as unknown as Record<string, unknown>,
+                context.BuildUser,
+                audienceUser,
+            );
             if (!projectedLink) {
                 continue;
             }
+            const linkId = typeof projectedLink['ID'] === 'string' ? projectedLink['ID'] : '';
+            const targetEntityId = typeof projectedLink['TargetEntityID'] === 'string' ? projectedLink['TargetEntityID'] : '';
+            const targetRecordId = typeof projectedLink['TargetRecordID'] === 'string' ? projectedLink['TargetRecordID'] : '';
+            const linkType = typeof projectedLink['LinkType'] === 'string' ? projectedLink['LinkType'] : 'Related';
+            const linkText = typeof projectedLink['LinkText'] === 'string' ? projectedLink['LinkText'] : null;
+            const updatedAtRaw = projectedLink['__mj_UpdatedAt'];
+            if (!linkId || !targetEntityId || !targetRecordId) {
+                continue;
+            }
             const row = {
-                ...rawRow,
-                LinkText: typeof projectedLink['LinkText'] === 'string' ? projectedLink['LinkText'] : null,
+                ID: linkId,
+                LinkType: linkType,
+                LinkText: linkText,
+                TargetEntityID: targetEntityId,
+                TargetRecordID: targetRecordId,
+                __mj_UpdatedAt: updatedAtRaw instanceof Date || typeof updatedAtRaw === 'string' ? updatedAtRaw : undefined,
             };
             const targetEntity = context.Provider.EntityByID(row.TargetEntityID);
             if (!targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead || !targetEntity.GetUserPermisions(audienceUser).CanRead) {
+                continue;
+            }
+            // C1: Verify target-row readability for BOTH BuildUser and ReaderRole so RLS-hidden target rows never leak through graph links.
+            const [buildCanReadTarget, audienceCanReadTarget] = await Promise.all([
+                RecordDigestSecurityService.CanReadRootRecord(targetEntity.ID, row.TargetRecordID, context.BuildUser, context.Provider),
+                RecordDigestSecurityService.CanReadRootRecord(targetEntity.ID, row.TargetRecordID, audienceUser, context.Provider),
+            ]);
+            if (!buildCanReadTarget || !audienceCanReadTarget) {
                 continue;
             }
             if (excludedEntities.has(targetEntity.Name.toLowerCase())) {

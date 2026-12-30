@@ -49,7 +49,6 @@ const SPREAD_SCHEDULE_MODES = new Set([
     'Evenly Spread Weekly',
     'Evenly Spread Monthly',
     'Evenly Spread Quarterly',
-    'LastDay',
 ]);
 
 /**
@@ -433,6 +432,11 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             if (!res.Success) {
                 throw new Error(res.ErrorMessage || `Control action '${action}' failed.`);
             }
+            // H14: If the operator switched to another process while this control call was in flight,
+            // do NOT invoke loadSelectedProcessDetails(oldProcessId) or clobber the newly selected process banner!
+            if (!UUIDsEqual(this.SelectedProcessId, processId)) {
+                return;
+            }
 
             // H19: Reload the EXACT controlled ProcessRun by ID alongside process details to distinguish transition vs no-op
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
@@ -442,8 +446,14 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
                 MaxRows: 1,
                 ResultType: 'entity_object',
             });
+            if (!UUIDsEqual(this.SelectedProcessId, processId)) {
+                return;
+            }
             const reloadedRun = exactRes.Success && exactRes.Results?.length ? exactRes.Results[0] : null;
             await this.loadSelectedProcessDetails(processId);
+            if (!UUIDsEqual(this.SelectedProcessId, processId)) {
+                return;
+            }
 
             const authStatus = reloadedRun?.Status ?? res.Output?.status ?? prevStatus;
             const authIntent = reloadedRun?.ControlIntent ?? prevIntent;
@@ -456,7 +466,9 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
                 'info',
             );
         } catch (err) {
-            this.setBanner(err instanceof Error ? err.message : String(err), 'error');
+            if (UUIDsEqual(this.SelectedProcessId, processId)) {
+                this.setBanner(err instanceof Error ? err.message : String(err), 'error');
+            }
         }
     }
 
@@ -587,6 +599,7 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             runById.Set(r.ID, r);
         }
 
+        let histogramUnavailableReason: string | null = null;
         if (SPREAD_SCHEDULE_MODES.has(selectedProcess.ScheduleMode ?? '') && this.selectedProcessStates.length > 0) {
             const latestPeriod = this.selectedProcessStates[0].PeriodKey;
             const missingLinkedIds = this.selectedProcessStates
@@ -604,7 +617,11 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
                 if (gen !== this.detailGeneration || !UUIDsEqual(this.SelectedProcessId, processId)) {
                     return;
                 }
-                if (linkedRes.Success && linkedRes.Results) {
+                if (!linkedRes.Success) {
+                    histogramUnavailableReason =
+                        linkedRes.ErrorMessage || 'Could not load linked slot runs for the active schedule period.';
+                    this.LoadError = histogramUnavailableReason;
+                } else if (linkedRes.Results) {
                     for (const lr of linkedRes.Results) {
                         runById.Set(lr.ID, lr);
                     }
@@ -623,7 +640,13 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
         this.WorkspaceState = {
             ...this.WorkspaceState,
             ActiveTab: 'queue',
-            Queue: this.buildQueueSurfaceData(selectedProcess, this.activeProcessRunEntity, this.selectedProcessRuns, this.selectedProcessStates),
+            Queue: this.buildQueueSurfaceData(
+                selectedProcess,
+                this.activeProcessRunEntity,
+                this.selectedProcessRuns,
+                this.selectedProcessStates,
+                histogramUnavailableReason,
+            ),
         };
         this.publishQueueAgentContext();
         this.cdr.markForCheck();
@@ -634,8 +657,10 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
         latestRun: MJProcessRunEntity | null,
         runsForProcess: readonly MJProcessRunEntity[],
         scheduleStates: readonly MJProcessScheduleStateEntity[],
+        histogramUnavailableReason: string | null = null,
     ): QueueSurfaceData {
         const processed = Number(latestRun?.ProcessedItems ?? 0);
+        const isMaterialized = latestRun != null && latestRun.TotalItemCount != null;
         const total = Number(latestRun?.TotalItemCount ?? 0);
         const skipped = Number(latestRun?.UnchangedSkippedCount ?? 0);
         const settledCost = Number(latestRun?.SettledCostUSD ?? 0);
@@ -644,11 +669,9 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
         const maxConcurrency = Number(proc.MaxConcurrency ?? 0);
         const errorCount = Number(latestRun?.ErrorCount ?? 0);
 
-        const { Histogram, ActiveSlotIndex, DailyAverage, PeriodTotal } = this.buildSlotHistogram(
-            proc,
-            runsForProcess,
-            scheduleStates,
-        );
+        const { Histogram, ActiveSlotIndex, DailyAverage, PeriodTotal } = histogramUnavailableReason
+            ? { Histogram: [], ActiveSlotIndex: 0, DailyAverage: 0, PeriodTotal: 0 }
+            : this.buildSlotHistogram(proc, runsForProcess, scheduleStates);
 
         const scopeEntity = this.ProviderToUse.EntityByID(proc.EntityID)?.Name ?? 'Entity';
         const policies: QueueSchedulePolicyRow[] = this.FilteredProcesses.slice(0, MAX_POLICY_TABLE_ROWS).map((p) => {
@@ -673,6 +696,8 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             ControlGeneration: Number(latestRun?.ControlGeneration ?? 0),
             ControlIntent: (latestRun?.ControlIntent as QueueSurfaceData['ControlIntent']) ?? 'None',
             PeriodTotalCount: PeriodTotal,
+            IsMaterialized: isMaterialized,
+            SlotHistogramUnavailableReason: histogramUnavailableReason,
             ScopeLabel: scopeEntity,
             ScheduleLabel: proc.ScheduleMode ?? 'Manual',
             MissedRunPolicy: proc.MissedRunPolicy ?? 'Skip',

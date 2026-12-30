@@ -745,7 +745,13 @@ export class RecordDigestWorkspaceController {
         header.appendChild(ident);
 
         const intent = q.ControlIntent ?? 'None';
-        const canResume = q.RunStatus === 'Paused' && intent !== 'Cancel';
+        const isMaterialized = q.IsMaterialized ?? true;
+        // Exact parity with RecordProcessControlOperations.ts: allow Resume on Paused runs AND to withdraw
+        // a pending Pause intent on a Running run, while refusing unmaterialized Queue runs (H19).
+        const canResume =
+            intent !== 'Cancel' &&
+            (q.RunStatus === 'Paused' || (q.RunStatus === 'Running' && intent === 'Pause')) &&
+            (q.ExecutionMode !== 'Queue' || isMaterialized);
         // Server explicitly refuses Pause on Pending runs; only Running without a pending Pause/Cancel intent can Pause (H19)
         const canPause = q.RunStatus === 'Running' && intent !== 'Pause' && intent !== 'Cancel';
         const canCancel =
@@ -845,12 +851,23 @@ export class RecordDigestWorkspaceController {
         const hh = el('div', 'mj-rd-card-header');
         const unitLabel = q.RecordUnitLabel ?? 'records';
         const periodTotal = q.PeriodTotalCount ?? q.TotalCount;
-        hh.appendChild(el('h3', 'mj-rd-card-title', `Evenly Spread Slot Distribution (${periodTotal.toLocaleString()} ${unitLabel})`));
+        const histTitle = q.SlotHistogramUnavailableReason
+            ? 'Evenly Spread Slot Distribution (unavailable)'
+            : `Evenly Spread Slot Distribution (${periodTotal.toLocaleString()} ${unitLabel})`;
+        hh.appendChild(el('h3', 'mj-rd-card-title', histTitle));
         hh.appendChild(el('span', 'mj-rd-badge mj-rd-badge-info', 'Deterministic Hash · List-Edit Stable'));
         histCard.appendChild(hh);
 
         const hb = el('div', 'mj-rd-card-body');
-        if (q.SlotHistogram.length === 0) {
+        if (q.SlotHistogramUnavailableReason) {
+            hb.appendChild(
+                el(
+                    'p',
+                    'mj-rd-histogram-error',
+                    `Schedule slot histogram unavailable: ${q.SlotHistogramUnavailableReason}`,
+                ),
+            );
+        } else if (q.SlotHistogram.length === 0) {
             hb.appendChild(
                 el(
                     'p',
