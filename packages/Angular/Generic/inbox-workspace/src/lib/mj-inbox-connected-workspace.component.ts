@@ -11,7 +11,7 @@ import {
   inject,
 } from '@angular/core';
 import type { InboxDocumentUrlProvider } from './inbox-document-preview';
-import { BaseEntity, type BaseEntityEvent } from '@memberjunction/core';
+import { BaseEntity, type BaseEntityEvent, type IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -179,11 +179,11 @@ import {
     } @else {
     <mj-inbox-workspace
       #workspace
+      [LayoutPrefs]="LayoutPrefs"
       [Data]="WorkspaceData"
       [Callbacks]="WorkspaceCallbacks"
       [CurrentUserAddress]="CurrentUserEmail"
       [CurrentUserID]="CurrentUserID"
-      [LayoutPrefs]="LayoutPrefs"
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
@@ -225,11 +225,19 @@ export class MJInboxConnectedWorkspaceComponent
   private activeHasAttachmentsOnly = false;
   private activeSelectedThreadID: string | null = null;
   private isLoaded = false;
+  private hasStartedInitialRefresh = false;
   private hasEmittedWorkspaceLoaded = false;
   private isDestroyed = false;
   private isSyncingAll = false;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncTimerIntervalSec = -1;
+  private lastPersistedSettingsJson: string | null = null;
+  private hydratedForUserId: string | null = null;
+  private hasPendingSettingsFlush = false;
+  private isHydratingSettings = false;
+  private pendingLayoutDeltaBeforeHydration: Partial<InboxWorkspaceLayoutPrefs> | null = null;
+  private pageHideHandler: (() => void) | null = null;
+  private visibilityChangeHandler: (() => void) | null = null;
 
   // Per-thread hydration sequence, global revocation epoch, & in-flight map prevent stale pre-revocation responses.
   private readonly hydrateSeqByThread = new UUIDMap<number>();
@@ -350,18 +358,45 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
   @Input() public SchedulingOpen = false;
   @Input() public SchedulingSubView: InboxSchedulingSubView = 'team';
+  /** Flags indicating which navigation parameters came explicitly from URL deep links (so they override saved prefs). */
+  @Input() public ExplicitQueryParams: {
+    View?: boolean;
+    Channel?: boolean;
+    Thread?: boolean;
+    Scheduling?: boolean;
+  } | null = null;
   @Output() public readonly SchedulingModeChanged = new EventEmitter<{ Open: boolean; SubView: InboxSchedulingSubView }>();
 
   public SetSchedulingOpen(open: boolean): void {
     if (this.SchedulingOpen === open) return;
     this.SchedulingOpen = open;
+    if (!open && this.isLoaded) {
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        InitialView: this.activeView,
+        InitialUserViewID: this.activeView === 'calendar' ? null : this.activeUserViewID,
+        InitialChannelID: this.activeChannelID,
+        InitialThreadID: this.activeView === 'calendar' ? null : this.activeSelectedThreadID,
+      };
+    }
     this.SchedulingModeChanged.emit({ Open: open, SubView: this.SchedulingSubView });
+    this.saveLayoutPrefsToUserSettings({
+      ...this.LayoutPrefs,
+      SchedulingOpen: open,
+      SchedulingSubView: this.SchedulingSubView,
+    });
     this.cdr.markForCheck();
   }
 
   public OnSchedulingSubViewChanged(subView: InboxSchedulingSubView): void {
+    if (this.SchedulingSubView === subView) return;
     this.SchedulingSubView = subView;
     this.SchedulingModeChanged.emit({ Open: this.SchedulingOpen, SubView: subView });
+    this.saveLayoutPrefsToUserSettings({
+      ...this.LayoutPrefs,
+      SchedulingOpen: this.SchedulingOpen,
+      SchedulingSubView: subView,
+    });
     this.cdr.markForCheck();
   }
 
@@ -418,9 +453,16 @@ export class MJInboxConnectedWorkspaceComponent
   public async ngOnInit(): Promise<void> {
     this.WorkspaceCallbacks = this.buildCallbacks();
     this.subscribeToSpaceGrantRevokedEvents();
-    void this.loadLayoutPrefsFromUserSettings();
+    this.attachSettingsFlushListeners();
+    const loadedSynchronously = this.tryHydrateLayoutPrefsSync();
+    if (!loadedSynchronously) {
+      await this.loadLayoutPrefsFromUserSettings();
+      if (this.isDestroyed) return;
+    }
     void this.loadCategoriesForSettings();
-    await this.Refresh();
+    if (!this.hasStartedInitialRefresh) {
+      await this.Refresh();
+    }
     this.configureAutoSyncTimer();
   }
 
@@ -487,130 +529,539 @@ export class MJInboxConnectedWorkspaceComponent
     }
   }
 
+  private isEngineLoadedForUser(
+    engine: UserInfoEngine,
+    userId: string | null | undefined,
+  ): boolean {
+    if (!engine.Loaded) return false;
+    const loadedUserId = engine.LoadedForUserId;
+    if (userId && loadedUserId && !UUIDsEqual(loadedUserId, userId)) {
+      return false;
+    }
+    return true;
+  }
+
+  private isEngineLoadedForCurrentUser(
+    engine: UserInfoEngine,
+    provider: IMetadataProvider | null,
+  ): boolean {
+    return this.isEngineLoadedForUser(engine, provider?.CurrentUser?.ID);
+  }
+
+  private hasEngineUserMismatch(
+    engine: UserInfoEngine,
+    userId: string | null | undefined,
+  ): boolean {
+    const loadedUserId = engine.LoadedForUserId;
+    return Boolean(userId && loadedUserId && !UUIDsEqual(loadedUserId, userId));
+  }
+
+  private tryHydrateLayoutPrefsSync(): boolean {
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) return true;
+    const currentUserId = provider?.CurrentUser?.ID;
+    const loadedUserId = engine.LoadedForUserId;
+    const hasUserMismatch = Boolean(
+      currentUserId && loadedUserId && !UUIDsEqual(loadedUserId, currentUserId),
+    );
+    const canConfig = Boolean(
+      provider && 'RunViews' in provider && typeof provider.RunViews === 'function',
+    );
+    // On client Network providers, UserInfoEngine.Loaded becomes true before
+    // loadClientSensitiveEntities() finishes fetching MJ: User Settings. Always await
+    // Config(false) on Network providers so we never hydrate empty rows mid-load.
+    if (canConfig && provider?.ProviderType === 'Network') {
+      return false;
+    }
+    if (!this.isEngineLoadedForCurrentUser(engine, provider)) {
+      if (canConfig) {
+        return false;
+      }
+      // Never hydrate another user's cached preferences when Config() cannot reload for this user.
+      if (hasUserMismatch) {
+        return true;
+      }
+    }
+    try {
+      this.applyHydratedSettingsFromEngine(engine, provider);
+    } catch {
+      // Fall back silently to default layout bounds if user settings are unavailable.
+    }
+    return true;
+  }
+
   private async loadLayoutPrefsFromUserSettings(): Promise<void> {
     const engine = this.resolveUserInfoEngine();
     const provider = this.resolveProvider();
     if (!engine) return;
+    const expectedUserId = provider?.CurrentUser?.ID ?? null;
+    this.isHydratingSettings = true;
+    let hydrationSucceeded = false;
     try {
-      const initial = this.LayoutPrefs;
-      if (!engine.Loaded && provider && 'RunViews' in provider && typeof provider.RunViews === 'function') {
-        await engine.Config(false, provider.CurrentUser, provider);
-      }
-      // An interaction while settings loaded wins over a stale response.
-      if (this.isDestroyed || this.LayoutPrefs !== initial || provider !== this.resolveProvider()) return;
-      const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
-      const rawMirrorSnooze = engine.GetSetting(INBOX_MIRROR_SNOOZE_SETTING_KEY, provider?.CurrentUser);
-      const rawLegacyLayout = rawUnified?.trim()
-        ? undefined
-        : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
-      const rawLegacySteering = rawUnified?.trim()
-        ? undefined
-        : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
-      const hasPersistedSettings = Boolean(
-        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim() || rawMirrorSnooze?.trim(),
+      const currentUserId = provider?.CurrentUser?.ID;
+      const loadedUserId = engine.LoadedForUserId;
+      const hasUserMismatch = Boolean(
+        currentUserId && loadedUserId && !UUIDsEqual(loadedUserId, currentUserId),
       );
-      if (hasPersistedSettings) {
-        const parsedSettings = ParseInboxUserSettings(
-          rawUnified,
-          rawLegacyLayout,
-          rawLegacySteering,
-          rawMirrorSnooze,
-        );
-        this.userSettings = parsedSettings;
-        const legacyListCollapsed = extractLegacyListCollapsed(rawLegacyLayout);
-        this.LayoutPrefs = InboxUserSettingsToLayoutPrefs(parsedSettings, legacyListCollapsed);
-        this.configureAutoSyncTimer();
-      }
-      const nextSteering = this.userSettings.Triage.SteeringInstructions.trim();
-      const rawSnapshots = engine.GetSetting(
-        INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY,
-        provider?.CurrentUser,
+      const canConfig = Boolean(
+        provider && 'RunViews' in provider && typeof provider.RunViews === 'function',
       );
-      let lastPlanRevisionID: string | null = this.WorkspaceData.LastPlanRevisionID ?? null;
-      if (typeof rawSnapshots === 'string' && rawSnapshots.trim()) {
-        try {
-          const snaps = JSON.parse(rawSnapshots) as Array<{ PlanRevisionID?: unknown; RevisionID?: unknown }>;
-          const first = Array.isArray(snaps) && snaps.length > 0 ? snaps[0] : null;
-          if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
-            lastPlanRevisionID = first.PlanRevisionID.trim();
-          } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
-            lastPlanRevisionID = first.RevisionID.trim();
-          }
-        } catch {
-          // Ignore malformed snapshot JSON.
-        }
+      if (
+        canConfig &&
+        (provider?.ProviderType === 'Network' || !this.isEngineLoadedForCurrentUser(engine, provider))
+      ) {
+        await engine.Config(hasUserMismatch, provider!.CurrentUser, provider!);
       }
       if (
-        (nextSteering && nextSteering !== this.WorkspaceData.TriageSteering) ||
-        lastPlanRevisionID !== (this.WorkspaceData.LastPlanRevisionID ?? null)
+        this.isDestroyed ||
+        provider !== this.resolveProvider() ||
+        (expectedUserId && !UUIDsEqual(provider?.CurrentUser?.ID, expectedUserId)) ||
+        !this.isEngineLoadedForCurrentUser(engine, provider)
       ) {
-        this.WorkspaceData = {
-          ...this.WorkspaceData,
-          ...(nextSteering ? { TriageSteering: nextSteering } : {}),
-          LastPlanRevisionID: lastPlanRevisionID,
-        };
+        return;
       }
-      this.cdr.markForCheck();
+      this.applyHydratedSettingsFromEngine(engine, provider);
+      hydrationSucceeded = true;
     } catch {
       // Fall back silently to default layout bounds if user settings are unavailable.
+    } finally {
+      this.isHydratingSettings = false;
+      const queuedDelta = this.pendingLayoutDeltaBeforeHydration;
+      this.pendingLayoutDeltaBeforeHydration = null;
+      if (
+        hydrationSucceeded &&
+        queuedDelta &&
+        Object.keys(queuedDelta).length > 0 &&
+        !this.isDestroyed &&
+        provider === this.resolveProvider()
+      ) {
+        this.saveLayoutPrefsToUserSettings(NormalizeInboxLayoutPrefs(queuedDelta, this.LayoutPrefs));
+      }
     }
+  }
+
+  private applyHydratedSettingsFromEngine(
+    engine: UserInfoEngine,
+    provider: IMetadataProvider | null,
+  ): void {
+    const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
+    const sharedOverlay = readSharedUserSettingsOverlay(
+      engine,
+      provider?.CurrentUser?.ID,
+      rawUnified,
+    );
+    const rawMirrorSnooze = engine.GetSetting(INBOX_MIRROR_SNOOZE_SETTING_KEY, provider?.CurrentUser);
+    const rawLegacyLayout = rawUnified?.trim()
+      ? undefined
+      : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
+    const rawLegacySteering = rawUnified?.trim()
+      ? undefined
+      : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
+    const hasPersistedSettings = Boolean(
+      sharedOverlay ||
+        rawUnified?.trim() ||
+        rawLegacyLayout?.trim() ||
+        rawLegacySteering?.trim() ||
+        rawMirrorSnooze?.trim(),
+    );
+    if (hasPersistedSettings) {
+      const parsedSettings = sharedOverlay
+        ? ParseInboxUserSettings(SerializeInboxUserSettings(sharedOverlay))
+        : ParseInboxUserSettings(
+            rawUnified,
+            rawLegacyLayout,
+            rawLegacySteering,
+            rawMirrorSnooze,
+          );
+      this.userSettings = parsedSettings;
+      this.hydratedForUserId = provider?.CurrentUser?.ID ?? engine.LoadedForUserId ?? null;
+      if (rawUnified?.trim() || sharedOverlay) {
+        this.lastPersistedSettingsJson = SerializeInboxUserSettings(parsedSettings);
+      }
+      const legacyListCollapsed = extractLegacyListCollapsed(rawLegacyLayout);
+      this.LayoutPrefs = InboxUserSettingsToLayoutPrefs(
+        parsedSettings,
+        legacyListCollapsed ? true : undefined,
+      );
+      this.applyHydratedNavigationPreferences(parsedSettings);
+      this.configureAutoSyncTimer();
+    } else {
+      this.hydratedForUserId = provider?.CurrentUser?.ID ?? engine.LoadedForUserId ?? null;
+    }
+    const nextSteering = this.userSettings.Triage.SteeringInstructions.trim();
+    const rawSnapshots = engine.GetSetting(
+      INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY,
+      provider?.CurrentUser,
+    );
+    let lastPlanRevisionID: string | null = this.WorkspaceData.LastPlanRevisionID ?? null;
+    if (typeof rawSnapshots === 'string' && rawSnapshots.trim()) {
+      try {
+        const snaps = JSON.parse(rawSnapshots) as Array<{ PlanRevisionID?: unknown; RevisionID?: unknown }>;
+        const first = Array.isArray(snaps) && snaps.length > 0 ? snaps[0] : null;
+        if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
+          lastPlanRevisionID = first.PlanRevisionID.trim();
+        } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
+          lastPlanRevisionID = first.RevisionID.trim();
+        }
+      } catch {
+        // Ignore malformed snapshot JSON.
+      }
+    }
+    if (
+      (nextSteering && nextSteering !== this.WorkspaceData.TriageSteering) ||
+      lastPlanRevisionID !== (this.WorkspaceData.LastPlanRevisionID ?? null)
+    ) {
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        ...(nextSteering ? { TriageSteering: nextSteering } : {}),
+        LastPlanRevisionID: lastPlanRevisionID,
+      };
+    }
+    this.cdr.markForCheck();
+  }
+
+  private resolveLatestBaseUserSettings(
+    engine: UserInfoEngine,
+    provider: IMetadataProvider | null,
+  ): InboxUserSettings {
+    const currentUserId = provider?.CurrentUser?.ID ?? null;
+    const isSameHydratedUser =
+      !this.hydratedForUserId ||
+      !currentUserId ||
+      UUIDsEqual(this.hydratedForUserId, currentUserId);
+    const localFallback = isSameHydratedUser ? this.userSettings : ParseInboxUserSettings(null);
+    if (!this.isEngineLoadedForCurrentUser(engine, provider)) {
+      const sameUserOverlay = readSharedUserSettingsOverlayForUser(engine, currentUserId);
+      if (sameUserOverlay) {
+        return ParseInboxUserSettings(SerializeInboxUserSettings(sameUserOverlay));
+      }
+      return localFallback;
+    }
+    const rawFromEngine = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
+    const sharedOverlay = readSharedUserSettingsOverlay(
+      engine,
+      currentUserId,
+      rawFromEngine,
+    );
+    if (sharedOverlay) {
+      return ParseInboxUserSettings(SerializeInboxUserSettings(sharedOverlay));
+    }
+    const rawMirrorSnooze = engine.GetSetting(INBOX_MIRROR_SNOOZE_SETTING_KEY, provider?.CurrentUser);
+    const rawLegacyLayout = rawFromEngine?.trim()
+      ? undefined
+      : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
+    const rawLegacySteering = rawFromEngine?.trim()
+      ? undefined
+      : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
+    if (
+      rawFromEngine?.trim() ||
+      rawLegacyLayout?.trim() ||
+      rawLegacySteering?.trim() ||
+      rawMirrorSnooze?.trim()
+    ) {
+      return ParseInboxUserSettings(
+        rawFromEngine,
+        rawLegacyLayout,
+        rawLegacySteering,
+        rawMirrorSnooze,
+      );
+    }
+    return localFallback;
   }
 
   private async saveTriageSteeringToUserSettings(steering: string): Promise<boolean> {
     const cleaned = steering.trim().slice(0, 1500);
-    this.userSettings = {
-      ...this.userSettings,
-      Triage: {
-        ...this.userSettings.Triage,
-        SteeringInstructions: cleaned,
-      },
-    };
-    this.WorkspaceData = { ...this.WorkspaceData, TriageSteering: cleaned };
-    this.cdr.markForCheck();
     const engine = this.resolveUserInfoEngine();
     const provider = this.resolveProvider();
-    if (!engine) return true;
+    if (!engine) {
+      return false;
+    }
+    const initiatingUser = provider?.CurrentUser;
+    const initiatingUserId = initiatingUser?.ID ?? null;
+    if (this.hasEngineUserMismatch(engine, initiatingUserId)) {
+      return false;
+    }
     try {
-      await engine.SetSetting(
+      // Always await any in-flight flush (even if _pendingSettings was already cleared by an active
+      // FlushPendingSettings() call) and drain any follow-up debounced writes before saving steering.
+      if (typeof engine.FlushPendingSettings === 'function') {
+        do {
+          this.hasPendingSettingsFlush = false;
+          await engine.FlushPendingSettings();
+        } while (this.hasPendingSettingsFlush || engine.HasPendingSettings);
+      }
+      if (
+        (initiatingUserId && !UUIDsEqual(provider?.CurrentUser?.ID, initiatingUserId)) ||
+        this.hasEngineUserMismatch(engine, initiatingUserId)
+      ) {
+        return false;
+      }
+      const latestBase = this.resolveLatestBaseUserSettings(engine, provider);
+      const updated: InboxUserSettings = {
+        ...latestBase,
+        Triage: {
+          ...latestBase.Triage,
+          SteeringInstructions: cleaned,
+        },
+      };
+      const serialized = SerializeInboxUserSettings(updated);
+      const saved = await engine.SetSetting(
         INBOX_USER_SETTINGS_KEY,
-        SerializeInboxUserSettings(this.userSettings),
-        provider?.CurrentUser,
+        serialized,
+        initiatingUser,
       );
+      if (!saved) {
+        return false;
+      }
+      // If the provider or engine switched to another user while SetSetting() was awaiting,
+      // never publish the initiating user's settings into the new user's overlay or pending queue.
+      if (
+        (initiatingUserId && !UUIDsEqual(provider?.CurrentUser?.ID, initiatingUserId)) ||
+        this.hasEngineUserMismatch(engine, initiatingUserId)
+      ) {
+        return true;
+      }
+      let finalSettings = updated;
+      let finalSerialized = serialized;
+      // If a layout change queued a new debounced write while SetSetting() was in flight,
+      // stamp the saved steering onto that queued snapshot so its eventual flush preserves it.
+      if (this.hasPendingSettingsFlush || engine.HasPendingSettings) {
+        const engineMatchesUser = this.isEngineLoadedForUser(engine, initiatingUserId);
+        const queuedRaw = engineMatchesUser
+          ? engine.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser)
+          : undefined;
+        if (queuedRaw && queuedRaw !== serialized) {
+          const queuedParsed = ParseInboxUserSettings(
+            queuedRaw,
+            undefined,
+            undefined,
+            engineMatchesUser
+              ? engine.GetSetting(INBOX_MIRROR_SNOOZE_SETTING_KEY, initiatingUser)
+              : undefined,
+          );
+          finalSettings = {
+            ...queuedParsed,
+            Triage: {
+              ...queuedParsed.Triage,
+              SteeringInstructions: cleaned,
+            },
+          };
+          finalSerialized = SerializeInboxUserSettings(finalSettings);
+          engine.SetSettingDebounced(
+            INBOX_USER_SETTINGS_KEY,
+            finalSerialized,
+            initiatingUser,
+          );
+          this.hasPendingSettingsFlush = true;
+        }
+      }
+      this.userSettings = finalSettings;
+      const engineMatchesUserAfter = this.isEngineLoadedForUser(engine, initiatingUserId);
+      writeSharedUserSettingsOverlay(
+        engine,
+        initiatingUserId,
+        finalSettings,
+        engineMatchesUserAfter
+          ? engine.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser)
+          : undefined,
+      );
+      this.lastPersistedSettingsJson = finalSerialized;
+      if (!this.isDestroyed) {
+        this.WorkspaceData = { ...this.WorkspaceData, TriageSteering: cleaned };
+        this.cdr.markForCheck();
+      }
       return true;
     } catch {
       return false;
     }
   }
 
-  private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
-    const normalized = NormalizeInboxLayoutPrefs(prefs);
-    const previousMirrorSnooze = this.userSettings.Sync.MirrorSnoozeToFolder;
-    this.LayoutPrefs = normalized;
-    this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
-    this.configureAutoSyncTimer();
-    this.cdr.markForCheck();
-    const engine = this.resolveUserInfoEngine();
-    const provider = this.resolveProvider();
-    if (!engine) return;
-    try {
-      engine.SetSettingDebounced(
-        INBOX_USER_SETTINGS_KEY,
-        SerializeInboxUserSettings(this.userSettings),
-        provider?.CurrentUser,
-      );
-      if (this.userSettings.Sync.MirrorSnoozeToFolder !== previousMirrorSnooze) {
-        engine.SetSettingDebounced(
-          INBOX_MIRROR_SNOOZE_SETTING_KEY,
-          String(this.userSettings.Sync.MirrorSnoozeToFolder),
-          provider?.CurrentUser,
-        );
+  private applyHydratedNavigationPreferences(settings: InboxUserSettings): void {
+    const explicit = this.ExplicitQueryParams;
+    const pending = this.pendingLayoutDeltaBeforeHydration;
+    const hasExplicitView = Boolean(explicit?.View) || (explicit == null && this.initialView !== 'inbox');
+    const hasExplicitChannel = Boolean(explicit?.Channel) || (explicit == null && this.initialChannelID !== null);
+    const hasExplicitThread = Boolean(explicit?.Thread) || (explicit == null && this.initialThreadID !== null);
+    const hasExplicitScheduling = Boolean(explicit?.Scheduling) || (explicit == null && this.SchedulingOpen);
+    const hasAnyExplicitNav =
+      hasExplicitView || hasExplicitChannel || hasExplicitThread || hasExplicitScheduling;
+
+    if (!hasAnyExplicitNav) {
+      const prevSchedulingOpen = this.SchedulingOpen;
+      const prevSchedulingSubView = this.SchedulingSubView;
+      if (pending?.ActiveView === undefined) {
+        this.initialView = settings.Stream.ActiveView;
+        this.activeView = settings.Stream.ActiveView;
       }
-    } catch {
-      // Non-fatal; layout remains active in memory.
+      if (pending?.SchedulingOpen === undefined) {
+        this.SchedulingOpen = settings.Calendar.SchedulingOpen;
+      }
+      if (pending?.SchedulingSubView === undefined) {
+        this.SchedulingSubView = settings.Calendar.SchedulingSubView;
+      }
+      if (
+        this.SchedulingOpen !== prevSchedulingOpen ||
+        this.SchedulingSubView !== prevSchedulingSubView
+      ) {
+        this.SchedulingModeChanged.emit({
+          Open: this.SchedulingOpen,
+          SubView: this.SchedulingSubView,
+        });
+      }
+    }
+    if (!hasExplicitChannel && !hasExplicitThread && !hasExplicitScheduling && pending?.ChannelTypeID === undefined) {
+      this.initialChannelID = settings.Stream.ChannelTypeID;
+      this.activeChannelID = settings.Stream.ChannelTypeID;
+    }
+    if (!hasAnyExplicitNav && pending?.ActiveUserViewID === undefined) {
+      this.activeUserViewID =
+        this.activeView === 'calendar' ? null : settings.Stream.ActiveUserViewID;
+    }
+    if (pending?.HasAttachmentsOnly === undefined) {
+      this.activeHasAttachmentsOnly =
+        this.activeView === 'attachments' ? false : Boolean(settings.Stream.HasAttachmentsOnly);
     }
   }
 
+  private attachSettingsFlushListeners(): void {
+    if (typeof window !== 'undefined' && !this.pageHideHandler) {
+      this.pageHideHandler = () => this.flushPendingUserSettings();
+      window.addEventListener('pagehide', this.pageHideHandler);
+    }
+    if (typeof document !== 'undefined' && !this.visibilityChangeHandler) {
+      this.visibilityChangeHandler = () => {
+        if (document.visibilityState === 'hidden') {
+          this.flushPendingUserSettings();
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityChangeHandler);
+    }
+  }
+
+  private detachSettingsFlushListeners(): void {
+    if (typeof window !== 'undefined' && this.pageHideHandler) {
+      window.removeEventListener('pagehide', this.pageHideHandler);
+      this.pageHideHandler = null;
+    }
+    if (typeof document !== 'undefined' && this.visibilityChangeHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityChangeHandler);
+      this.visibilityChangeHandler = null;
+    }
+  }
+
+  private flushPendingUserSettings(): void {
+    if (!this.hasPendingSettingsFlush) return;
+    this.hasPendingSettingsFlush = false;
+    const engine = this.resolveUserInfoEngine();
+    if (engine && typeof engine.FlushPendingSettings === 'function') {
+      void engine.FlushPendingSettings();
+    }
+  }
+
+  private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
+    const previousLayout = this.LayoutPrefs;
+    const normalized = NormalizeInboxLayoutPrefs(prefs);
+    const delta = computeLayoutPrefsDelta(previousLayout, normalized);
+    this.LayoutPrefs = normalized;
+    this.configureAutoSyncTimer();
+    this.cdr.markForCheck();
+
+    // While cold Config() is still loading, buffer ONLY the user's explicit changed fields
+    // so we merge them onto the hydrated settings instead of overwriting persisted settings with defaults.
+    if (this.isHydratingSettings) {
+      const bufferedDelta: Partial<InboxWorkspaceLayoutPrefs> = { ...delta };
+      // Switching to a standard view during cold hydration must also explicitly clear any
+      // saved custom view / channel / attachments filter when merged onto hydrated settings.
+      if (delta.ActiveView !== undefined) {
+        if (normalized.ActiveUserViewID === null) {
+          bufferedDelta.ActiveUserViewID = null;
+        }
+        if (normalized.ChannelTypeID === null) {
+          bufferedDelta.ChannelTypeID = null;
+        }
+        if (!normalized.HasAttachmentsOnly) {
+          bufferedDelta.HasAttachmentsOnly = false;
+        }
+      }
+      this.pendingLayoutDeltaBeforeHydration = {
+        ...(this.pendingLayoutDeltaBeforeHydration ?? {}),
+        ...bufferedDelta,
+      };
+      return;
+    }
+
+    // No fields actually changed in this workspace — never overwrite another workspace's newer settings.
+    if (Object.keys(delta).length === 0) {
+      return;
+    }
+
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) {
+      this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
+      return;
+    }
+    const currentUser = provider?.CurrentUser;
+    const currentUserId = currentUser?.ID ?? null;
+    // Never enqueue or flush a write against an engine currently serving a different user.
+    if (this.hasEngineUserMismatch(engine, currentUserId)) {
+      this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
+      return;
+    }
+    // While another workspace for this user is executing a server-side triage apply/rollback and
+    // reloading authoritative settings, buffer layout deltas so a flush cannot overwrite
+    // the server-committed steering instructions mid-flight.
+    if (isUserSettingsServerMutationInFlight(engine, currentUserId)) {
+      enqueueServerMutationBufferedLayoutDelta(engine, currentUserId, delta);
+      this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
+      return;
+    }
+    const latestBase = this.resolveLatestBaseUserSettings(engine, provider);
+    const previousMirrorSnooze = latestBase.Sync.MirrorSnoozeToFolder;
+    const mergedLayout = NormalizeInboxLayoutPrefs(delta, InboxUserSettingsToLayoutPrefs(latestBase));
+    const mergedSettings = ApplyLayoutPrefsToInboxUserSettings(latestBase, mergedLayout);
+    this.userSettings = mergedSettings;
+    if (currentUserId) {
+      this.hydratedForUserId = currentUserId;
+    }
+    const serialized = SerializeInboxUserSettings(mergedSettings);
+    const mirrorSnoozeChanged = mergedSettings.Sync.MirrorSnoozeToFolder !== previousMirrorSnooze;
+    if (serialized === this.lastPersistedSettingsJson && !mirrorSnoozeChanged) {
+      return;
+    }
+    this.lastPersistedSettingsJson = serialized;
+    try {
+      engine.SetSettingDebounced(
+        INBOX_USER_SETTINGS_KEY,
+        serialized,
+        currentUser,
+      );
+      if (mirrorSnoozeChanged) {
+        engine.SetSettingDebounced(
+          INBOX_MIRROR_SNOOZE_SETTING_KEY,
+          String(mergedSettings.Sync.MirrorSnoozeToFolder),
+          currentUser,
+        );
+      }
+      this.hasPendingSettingsFlush = true;
+    } catch {
+      // Non-fatal; layout remains active in memory.
+    }
+    const engineMatchesUser = this.isEngineLoadedForUser(engine, currentUserId);
+    writeSharedUserSettingsOverlay(
+      engine,
+      currentUserId,
+      mergedSettings,
+      engineMatchesUser
+        ? engine.GetSetting(INBOX_USER_SETTINGS_KEY, currentUser)
+        : undefined,
+    );
+  }
+
   public ngOnDestroy(): void {
+    this.flushPendingUserSettings();
+    this.detachSettingsFlushListeners();
     this.isDestroyed = true;
     this.revocationSub?.unsubscribe();
     this.revocationSub = null;
@@ -972,6 +1423,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   /** Reload all channels, accounts, threads, rules, governance, and agent slots via RO-3. */
   public async Refresh(): Promise<void> {
+    this.hasStartedInitialRefresh = true;
     this.LoadError = null;
     const provider = this.resolveProvider();
     if (!provider) {
@@ -1003,56 +1455,186 @@ export class MJInboxConnectedWorkspaceComponent
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       this.activeView = this.initialView;
-      this.activeUserViewID = null;
       this.activeChannelID = this.initialChannelID;
+      const requestedView = this.activeView;
+      const requestedChannelID = this.activeChannelID;
+      const requestedUserViewID = this.activeUserViewID;
+      const targetHasAttachmentsOnly =
+        requestedView === 'attachments' ? false : this.activeHasAttachmentsOnly;
       this.loadedRowCount = 0;
 
       const loaded = await adapter.LoadWorkspaceData({
-        View: this.activeView,
-        ChannelTypeID: this.activeChannelID,
+        View: requestedView,
+        ChannelTypeID: requestedChannelID,
         Limit: DEFAULT_INBOX_PAGE_SIZE,
+        HasAttachmentsOnly: targetHasAttachmentsOnly,
       });
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
         return;
       }
 
+      const navChangedDuringLoad =
+        this.activeView !== requestedView ||
+        !UUIDsEqual(this.activeChannelID, requestedChannelID) ||
+        !UUIDsEqual(this.activeUserViewID, requestedUserViewID) ||
+        (this.activeView !== 'attachments' &&
+          this.activeHasAttachmentsOnly !== targetHasAttachmentsOnly);
+
+      // Validate saved channel against rail eligibility rules (active channel with active account, or unassigned OpenApp).
+      let staleChannelCleared = false;
+      if (this.activeChannelID && loaded.ChannelTypes.length > 0) {
+        const matchedChannel = loaded.ChannelTypes.find(
+          (c) => c.IsActive && UUIDsEqual(c.ID, this.activeChannelID),
+        );
+        const channelAccounts = matchedChannel
+          ? loaded.Accounts.filter((a) => UUIDsEqual(a.ChannelTypeID, matchedChannel.ID))
+          : [];
+        const hasActiveAccount = channelAccounts.some((a) => a.IsActive);
+        const isUnassignedOpenApp =
+          Boolean(matchedChannel) &&
+          matchedChannel!.Category === 'OpenApp' &&
+          channelAccounts.length === 0;
+        if (!matchedChannel || (!hasActiveAccount && !isUnassignedOpenApp)) {
+          this.activeChannelID = null;
+          this.initialChannelID = null;
+          this.LayoutPrefs = NormalizeInboxLayoutPrefs({ ChannelTypeID: null }, this.LayoutPrefs);
+          this.userSettings = {
+            ...this.userSettings,
+            Stream: { ...this.userSettings.Stream, ChannelTypeID: null },
+          };
+          staleChannelCleared = true;
+        }
+      }
+      if (this.activeView === 'calendar') {
+        this.activeUserViewID = null;
+      }
+      const matchedSavedCustomView = this.activeUserViewID
+        ? (loaded.UserViews ?? []).find((v) => v.IsCustom && UUIDsEqual(v.ID, this.activeUserViewID))
+        : undefined;
+      if (this.activeUserViewID && !matchedSavedCustomView) {
+        this.activeUserViewID = null;
+      }
+
+      let effectiveThreads = loaded.Threads;
+      let effectiveTotalCount = loaded.TotalThreadCount ?? loaded.Threads.length;
+      let effectiveViewCounts = loaded.ViewCounts;
+      const effectiveView = this.activeView;
+      const effectiveChannelID = this.activeChannelID;
+      const effectiveUserViewID = this.activeView === 'calendar' ? null : (matchedSavedCustomView?.ID ?? null);
+      const effectiveHasAttachmentsOnly =
+        effectiveView === 'attachments' ? false : this.activeHasAttachmentsOnly;
+
+      if (matchedSavedCustomView && this.activeView !== 'calendar') {
+        const [customPage, refreshedCounts] = await Promise.all([
+          adapter.ListThreadsForUserView(
+            matchedSavedCustomView.ID,
+            loaded.Accounts,
+            loaded.ChannelTypes,
+            0,
+            DEFAULT_INBOX_PAGE_SIZE,
+            this.activeChannelID,
+          ),
+          staleChannelCleared ? adapter.GetViewCounts(null) : Promise.resolve(null),
+        ]);
+        if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
+          return;
+        }
+        effectiveThreads = customPage.Threads;
+        effectiveTotalCount = customPage.TotalCount;
+        if (refreshedCounts) {
+          effectiveViewCounts = refreshedCounts;
+        }
+      } else if ((staleChannelCleared || navChangedDuringLoad) && this.activeView !== 'calendar') {
+        const fallbackPage = await adapter.ListThreadsForView(
+          effectiveView,
+          effectiveChannelID,
+          loaded.Accounts,
+          loaded.ChannelTypes,
+          0,
+          DEFAULT_INBOX_PAGE_SIZE,
+          staleChannelCleared || !UUIDsEqual(effectiveChannelID, requestedChannelID),
+          effectiveHasAttachmentsOnly,
+        );
+        if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
+          return;
+        }
+        effectiveThreads = fallbackPage.Threads;
+        effectiveTotalCount = fallbackPage.TotalCount;
+        effectiveViewCounts = fallbackPage.ViewCounts ?? effectiveViewCounts;
+      } else if (staleChannelCleared) {
+        const refreshedCounts = await adapter.GetViewCounts(null);
+        if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
+          return;
+        }
+        if (refreshedCounts) {
+          effectiveViewCounts = refreshedCounts;
+        }
+      }
+
       // Determine the ACTUAL effective selected thread (not naively loaded.Threads[0]!)
       const effectiveSelectedId =
-        this.activeView === 'calendar' ? null : this.resolveEffectiveSelectedThreadID(loaded.Threads);
+        this.activeView === 'calendar' ? null : this.resolveEffectiveSelectedThreadID(effectiveThreads);
       this.activeSelectedThreadID = effectiveSelectedId;
       const keepInitialGlobalSlots = effectiveSelectedId === null;
       this.slotContributionsThreadID = keepInitialGlobalSlots ? null : undefined;
 
       this.WorkspaceData = {
         ...loaded,
+        Threads: effectiveThreads,
+        TotalThreadCount: effectiveTotalCount,
+        ViewCounts: effectiveViewCounts,
+        TriageSteering: this.WorkspaceData.TriageSteering ?? loaded.TriageSteering,
+        LastPlanRevisionID: this.WorkspaceData.LastPlanRevisionID ?? loaded.LastPlanRevisionID,
         SlotContributions: keepInitialGlobalSlots ? loaded.SlotContributions : [],
         SlotContributionsThreadID: this.slotContributionsThreadID,
         InitialView: this.activeView,
+        InitialUserViewID:
+          this.activeView === 'calendar' ? null : (matchedSavedCustomView?.ID ?? null),
         InitialChannelID: this.activeChannelID,
         InitialThreadID: this.activeView === 'calendar' ? null : this.initialThreadID,
         IsLoading: false,
         LoadError: null,
       };
       this.isLoaded = true;
-      this.loadedRowCount = loaded.Threads.length;
+      this.loadedRowCount = effectiveThreads.length;
       this.cdr.markForCheck();
 
-      InboxEngine.SetCachedView(provider, this.activeView, this.activeUserViewID, this.activeChannelID, {
-        Threads: loaded.Threads,
-        TotalCount: loaded.TotalThreadCount ?? loaded.Threads.length,
-        LoadedOffset: loaded.Threads.length,
-      });
-      if (loaded.ViewCounts) {
-        InboxEngine.SetCachedViewCounts(provider, this.activeChannelID, loaded.ViewCounts);
+      InboxEngine.SetCachedView(
+        provider,
+        effectiveView,
+        effectiveUserViewID,
+        effectiveChannelID,
+        {
+          Threads: effectiveThreads,
+          TotalCount: effectiveTotalCount,
+          LoadedOffset: effectiveThreads.length,
+        },
+        Date.now(),
+        undefined,
+        effectiveHasAttachmentsOnly,
+      );
+      if (effectiveViewCounts) {
+        InboxEngine.SetCachedViewCounts(provider, effectiveChannelID, effectiveViewCounts);
       }
       this.scheduleNextPagePrefetch(
         provider,
-        this.activeView,
-        this.activeUserViewID,
-        this.activeChannelID,
-        loaded.Threads.length,
-        loaded.TotalThreadCount ?? loaded.Threads.length,
+        effectiveView,
+        effectiveUserViewID,
+        effectiveChannelID,
+        effectiveThreads.length,
+        effectiveTotalCount,
+        effectiveHasAttachmentsOnly,
       );
+
+      const navChangedDuringFallback =
+        this.activeView !== effectiveView ||
+        !UUIDsEqual(this.activeChannelID, effectiveChannelID) ||
+        !UUIDsEqual(this.activeUserViewID, effectiveUserViewID) ||
+        (this.activeView !== 'attachments' &&
+          this.activeHasAttachmentsOnly !== effectiveHasAttachmentsOnly);
+      if (navChangedDuringFallback && this.activeView !== 'calendar') {
+        void this.loadThreadsForActiveView(false);
+      }
 
       if (effectiveSelectedId) {
         await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
@@ -1090,12 +1672,16 @@ export class MJInboxConnectedWorkspaceComponent
     const nextView = state.View ?? this.activeView;
     const nextChannel =
       state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.activeChannelID;
-    const viewOrChannelChanged =
-      nextView !== this.activeView || !UUIDsEqual(nextChannel, this.activeChannelID);
+    const viewChanged = nextView !== this.activeView;
+    const channelChanged =
+      state.ChannelTypeID !== undefined && !UUIDsEqual(nextChannel, this.activeChannelID);
+    const viewOrChannelChanged = viewChanged || channelChanged;
 
-    if (viewOrChannelChanged && nextView !== this.activeView) {
+    if (viewOrChannelChanged) {
       this.activeUserViewID = null;
-      this.activeHasAttachmentsOnly = false;
+      if (viewChanged) {
+        this.activeHasAttachmentsOnly = false;
+      }
     }
     // Deep-linking to an explicit thread outside the currently active custom User View must
     // release the custom view filter so FetchThreadByID can load and reveal the target thread.
@@ -1176,12 +1762,22 @@ export class MJInboxConnectedWorkspaceComponent
 
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     const nextHasAttachmentsOnly = args.View === 'attachments' ? false : Boolean(args.HasAttachmentsOnly);
-    const viewOrChannelChanged =
+    const baseViewOrChannelChanged =
       args.View !== this.activeView ||
       !UUIDsEqual(args.ChannelID, this.activeChannelID) ||
       nextHasAttachmentsOnly !== this.activeHasAttachmentsOnly;
+    const streamState = this.workspaceComp?.GetStreamState();
+    const liveUserViewID =
+      args.View === 'calendar'
+        ? null
+        : baseViewOrChannelChanged && streamState !== undefined && streamState !== null
+          ? (streamState.ActiveUserViewID ?? null)
+          : this.activeUserViewID;
+    const userViewChanged = !UUIDsEqual(liveUserViewID, this.activeUserViewID);
+    const viewOrChannelChanged = baseViewOrChannelChanged || userViewChanged;
     const threadChanged = !UUIDsEqual(args.SelectedThreadID, this.activeSelectedThreadID);
     this.activeView = args.View;
+    this.activeUserViewID = liveUserViewID;
     this.activeChannelID = args.ChannelID;
     this.activeHasAttachmentsOnly = nextHasAttachmentsOnly;
     this.activeSelectedThreadID = args.SelectedThreadID;
@@ -1315,6 +1911,7 @@ export class MJInboxConnectedWorkspaceComponent
     append: boolean,
     skipAutoHydrate = false,
   ): Promise<void> {
+    if (!this.isLoaded) return;
     const provider = this.resolveProvider();
     if (!provider) return;
     const seq = ++this.viewQuerySeq;
@@ -2531,67 +3128,309 @@ export class MJInboxConnectedWorkspaceComponent
       OnSimulateTriagePlan: (request) => getAdapter().SimulateTriagePlan(request),
       OnApplyTriagePlan: async (request) => {
         const adapter = getAdapter();
-        const res = await adapter.ApplyTriagePlan(request);
-        if (res.Success) {
-          const rules = await adapter.ListRules();
-          if (!this.isDestroyed) {
-            this.WorkspaceData = {
-              ...this.WorkspaceData,
-              Rules: rules.length > 0 ? rules : this.WorkspaceData.Rules,
-              ...(res.UpdatedSteering && typeof request.ProposedSteeringText === 'string'
-                ? { TriageSteering: request.ProposedSteeringText.trim() }
-                : {}),
-              LastPlanRevisionID: res.PlanRevisionID ?? this.WorkspaceData.LastPlanRevisionID ?? null,
-            };
-            this.cdr.markForCheck();
+        const engineAtStart = this.resolveUserInfoEngine();
+        const providerAtStart = this.resolveProvider();
+        const initiatingUser = providerAtStart?.CurrentUser;
+        const initiatingUserId = initiatingUser?.ID ?? null;
+        // Start the per-(engine, user) barrier BEFORE flushing so sibling workspace clicks
+        // during the pre-flush or server apply cannot flush stale steering over the commit.
+        if (engineAtStart) {
+          beginUserSettingsServerMutationBarrier(engineAtStart, initiatingUserId);
+        }
+        let applyCommittedSteering = false;
+        let syncedSettingsAfterApply: InboxUserSettings | null = null;
+        try {
+          if (
+            engineAtStart &&
+            !this.hasEngineUserMismatch(engineAtStart, initiatingUserId) &&
+            typeof engineAtStart.FlushPendingSettings === 'function'
+          ) {
+            // Unconditionally await any already-running FlushPendingSettings() whose pending map
+            // was cleared when it started, plus drain any newly queued entries.
+            do {
+              this.hasPendingSettingsFlush = false;
+              await engineAtStart.FlushPendingSettings();
+            } while (this.hasPendingSettingsFlush || engineAtStart.HasPendingSettings);
+          }
+          const res = await adapter.ApplyTriagePlan(request);
+          if (res.Success) {
+            const nextSteering =
+              res.UpdatedSteering && typeof request.ProposedSteeringText === 'string'
+                ? request.ProposedSteeringText.trim().slice(0, 1500)
+                : null;
+            if (nextSteering !== null) {
+              applyCommittedSteering = true;
+            }
+            const samePrincipal =
+              !initiatingUserId || UUIDsEqual(providerAtStart?.CurrentUser?.ID, initiatingUserId);
+            // Sync server-side steering change immediately (even if component is later destroyed during ListRules),
+            // but never publish into a different user's overlay or pending queue if the provider switched users.
+            if (
+              nextSteering !== null &&
+              samePrincipal &&
+              (!engineAtStart || !this.hasEngineUserMismatch(engineAtStart, initiatingUserId))
+            ) {
+              const latestBase = engineAtStart
+                ? this.resolveLatestBaseUserSettings(engineAtStart, providerAtStart)
+                : this.userSettings;
+              const syncedSettings: InboxUserSettings = {
+                ...latestBase,
+                Triage: {
+                  ...latestBase.Triage,
+                  SteeringInstructions: nextSteering,
+                },
+              };
+              syncedSettingsAfterApply = syncedSettings;
+              this.userSettings = syncedSettings;
+              const serialized = SerializeInboxUserSettings(syncedSettings);
+              this.lastPersistedSettingsJson = serialized;
+              if (engineAtStart) {
+                const engineMatchesUser = this.isEngineLoadedForUser(engineAtStart, initiatingUserId);
+                if (this.hasPendingSettingsFlush || engineAtStart.HasPendingSettings) {
+                  engineAtStart.SetSettingDebounced(
+                    INBOX_USER_SETTINGS_KEY,
+                    serialized,
+                    initiatingUser,
+                  );
+                }
+                writeSharedUserSettingsOverlay(
+                  engineAtStart,
+                  initiatingUserId,
+                  syncedSettings,
+                  engineMatchesUser
+                    ? engineAtStart.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser)
+                    : undefined,
+                );
+              }
+            }
+            const rules = await adapter.ListRules();
+            if (
+              !this.isDestroyed &&
+              (!initiatingUserId || UUIDsEqual(this.resolveProvider()?.CurrentUser?.ID, initiatingUserId))
+            ) {
+              this.WorkspaceData = {
+                ...this.WorkspaceData,
+                Rules: rules.length > 0 ? rules : this.WorkspaceData.Rules,
+                ...(nextSteering !== null ? { TriageSteering: nextSteering } : {}),
+                LastPlanRevisionID: res.PlanRevisionID ?? this.WorkspaceData.LastPlanRevisionID ?? null,
+              };
+              this.cdr.markForCheck();
+            }
+          }
+          return res;
+        } finally {
+          if (engineAtStart) {
+            const bufferedDelta = endUserSettingsServerMutationBarrier(engineAtStart, initiatingUserId);
+            const canReapplyBuffered =
+              bufferedDelta &&
+              Object.keys(bufferedDelta).length > 0 &&
+              (!applyCommittedSteering || syncedSettingsAfterApply !== null) &&
+              (!initiatingUserId || UUIDsEqual(providerAtStart?.CurrentUser?.ID, initiatingUserId)) &&
+              !this.hasEngineUserMismatch(engineAtStart, initiatingUserId);
+            if (canReapplyBuffered) {
+              const base =
+                syncedSettingsAfterApply ??
+                this.resolveLatestBaseUserSettings(engineAtStart, providerAtStart);
+              const mergedLayout = NormalizeInboxLayoutPrefs(
+                bufferedDelta,
+                InboxUserSettingsToLayoutPrefs(base),
+              );
+              const mergedSettings = ApplyLayoutPrefsToInboxUserSettings(base, mergedLayout);
+              const serialized = SerializeInboxUserSettings(mergedSettings);
+              this.userSettings = mergedSettings;
+              this.lastPersistedSettingsJson = serialized;
+              engineAtStart.SetSettingDebounced(INBOX_USER_SETTINGS_KEY, serialized, initiatingUser);
+              this.hasPendingSettingsFlush = true;
+              const engineMatchesUser = this.isEngineLoadedForUser(engineAtStart, initiatingUserId);
+              writeSharedUserSettingsOverlay(
+                engineAtStart,
+                initiatingUserId,
+                mergedSettings,
+                engineMatchesUser
+                  ? engineAtStart.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser)
+                  : undefined,
+              );
+            }
           }
         }
-        return res;
       },
       OnRollbackTriagePlan: async (revisionID) => {
         const adapter = getAdapter();
-        const res = await adapter.RollbackTriagePlan(revisionID);
-        if (res.Success) {
-          const rules = await adapter.ListRules();
-          const engine = this.resolveUserInfoEngine();
-          const provider = this.resolveProvider();
-          let nextSteering = this.WorkspaceData.TriageSteering ?? '';
-          let nextRevisionID: string | null = null;
-          if (engine && provider && 'RunViews' in provider && typeof provider.RunViews === 'function') {
-            try {
-              await engine.Config(true, provider.CurrentUser, provider);
-              const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider.CurrentUser);
-              const rawLegacySteering = rawUnified?.trim()
-                ? undefined
-                : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider.CurrentUser);
-              const parsed = ParseInboxUserSettings(rawUnified, undefined, rawLegacySteering);
-              this.userSettings = parsed;
-              nextSteering = parsed.Triage.SteeringInstructions.trim();
-              const rawSnaps = engine.GetSetting(INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY, provider.CurrentUser);
-              if (typeof rawSnaps === 'string' && rawSnaps.trim()) {
-                const parsedSnaps = JSON.parse(rawSnaps) as Array<{ PlanRevisionID?: unknown; RevisionID?: unknown }>;
-                const first = Array.isArray(parsedSnaps) && parsedSnaps.length > 0 ? parsedSnaps[0] : null;
-                if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
-                  nextRevisionID = first.PlanRevisionID.trim();
-                } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
-                  nextRevisionID = first.RevisionID.trim();
+        const engine = this.resolveUserInfoEngine();
+        const provider = this.resolveProvider();
+        const initiatingUser = provider?.CurrentUser;
+        const initiatingUserId = initiatingUser?.ID ?? null;
+        // Start the per-(engine, user) barrier BEFORE flushing so sibling workspace clicks
+        // arriving during the initial flush, RollbackTriagePlan, ListRules, or Config(true)
+        // buffer cleanly and merge AFTER the authoritative post-rollback settings reload.
+        if (engine) {
+          beginUserSettingsServerMutationBarrier(engine, initiatingUserId);
+        }
+        let rollbackSucceeded = false;
+        let reloadedSettings: InboxUserSettings | null = null;
+        try {
+          if (
+            engine &&
+            !this.hasEngineUserMismatch(engine, initiatingUserId) &&
+            typeof engine.FlushPendingSettings === 'function'
+          ) {
+            // Unconditionally await any already-running FlushPendingSettings() whose pending map
+            // was cleared when it started, plus drain any newly queued entries.
+            do {
+              this.hasPendingSettingsFlush = false;
+              await engine.FlushPendingSettings();
+            } while (this.hasPendingSettingsFlush || engine.HasPendingSettings);
+          }
+          const res = await adapter.RollbackTriagePlan(revisionID);
+          if (res.Success) {
+            rollbackSucceeded = true;
+            const rules = await adapter.ListRules();
+            let nextSteering = this.WorkspaceData.TriageSteering ?? '';
+            let nextRevisionID: string | null = null;
+            const samePrincipal =
+              !initiatingUserId || UUIDsEqual(provider?.CurrentUser?.ID, initiatingUserId);
+            if (
+              engine &&
+              provider &&
+              samePrincipal &&
+              !this.hasEngineUserMismatch(engine, initiatingUserId) &&
+              'RunViews' in provider &&
+              typeof provider.RunViews === 'function'
+            ) {
+              try {
+                await engine.Config(true, initiatingUser, provider);
+                const sensitiveReloadSucceeded =
+                  provider.ProviderType !== 'Network' ||
+                  (Boolean(engine.ClientSensitiveLoadedForUserId) &&
+                    (!initiatingUserId ||
+                      UUIDsEqual(engine.ClientSensitiveLoadedForUserId, initiatingUserId)));
+                const engineMatchesUser =
+                  sensitiveReloadSucceeded &&
+                  (!initiatingUserId || UUIDsEqual(provider.CurrentUser?.ID, initiatingUserId)) &&
+                  this.isEngineLoadedForUser(engine, initiatingUserId);
+                if (engineMatchesUser) {
+                  const serverRowRaw =
+                    engine.GetSettingEntity(INBOX_USER_SETTINGS_KEY)?.Value ??
+                    engine.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser);
+                  const rawMirrorSnooze = engine.GetSetting(
+                    INBOX_MIRROR_SNOOZE_SETTING_KEY,
+                    initiatingUser,
+                  );
+                  const rawLegacySteering = !serverRowRaw?.trim()
+                    ? engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, initiatingUser)
+                    : undefined;
+                  const serverParsed = ParseInboxUserSettings(
+                    serverRowRaw,
+                    undefined,
+                    rawLegacySteering,
+                    rawMirrorSnooze,
+                  );
+                  let finalSettings = serverParsed;
+                  if (this.hasPendingSettingsFlush || engine.HasPendingSettings) {
+                    const queuedRaw = engine.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser);
+                    if (queuedRaw && queuedRaw !== serverRowRaw) {
+                      const queuedParsed = ParseInboxUserSettings(
+                        queuedRaw,
+                        undefined,
+                        undefined,
+                        rawMirrorSnooze,
+                      );
+                      finalSettings = {
+                        ...queuedParsed,
+                        Triage: {
+                          ...queuedParsed.Triage,
+                          SteeringInstructions: serverParsed.Triage.SteeringInstructions,
+                        },
+                      };
+                      engine.SetSettingDebounced(
+                        INBOX_USER_SETTINGS_KEY,
+                        SerializeInboxUserSettings(finalSettings),
+                        initiatingUser,
+                      );
+                      this.hasPendingSettingsFlush = true;
+                    }
+                  }
+                  reloadedSettings = finalSettings;
+                  this.userSettings = finalSettings;
+                  this.lastPersistedSettingsJson = SerializeInboxUserSettings(finalSettings);
+                  writeSharedUserSettingsOverlay(
+                    engine,
+                    initiatingUserId,
+                    finalSettings,
+                    engine.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser),
+                  );
+                  nextSteering = finalSettings.Triage.SteeringInstructions.trim();
+                  const rawSnaps = engine.GetSetting(
+                    INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY,
+                    initiatingUser,
+                  );
+                  if (typeof rawSnaps === 'string' && rawSnaps.trim()) {
+                    const parsedSnaps = JSON.parse(rawSnaps) as Array<{
+                      PlanRevisionID?: unknown;
+                      RevisionID?: unknown;
+                    }>;
+                    const first =
+                      Array.isArray(parsedSnaps) && parsedSnaps.length > 0 ? parsedSnaps[0] : null;
+                    if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
+                      nextRevisionID = first.PlanRevisionID.trim();
+                    } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
+                      nextRevisionID = first.RevisionID.trim();
+                    }
+                  }
                 }
+              } catch {
+                // Non-fatal; rules already reloaded from server.
               }
-            } catch {
-              // Non-fatal; rules already reloaded from server.
+            }
+            if (
+              !this.isDestroyed &&
+              (!initiatingUserId || UUIDsEqual(this.resolveProvider()?.CurrentUser?.ID, initiatingUserId))
+            ) {
+              this.WorkspaceData = {
+                ...this.WorkspaceData,
+                Rules: rules,
+                TriageSteering: nextSteering,
+                LastPlanRevisionID: nextRevisionID,
+              };
+              this.cdr.markForCheck();
             }
           }
-          if (!this.isDestroyed) {
-            this.WorkspaceData = {
-              ...this.WorkspaceData,
-              Rules: rules,
-              TriageSteering: nextSteering,
-              LastPlanRevisionID: nextRevisionID,
-            };
-            this.cdr.markForCheck();
+          return res;
+        } finally {
+          if (engine) {
+            const bufferedDelta = endUserSettingsServerMutationBarrier(engine, initiatingUserId);
+            // If rollback succeeded on the server but Config(true) failed to reload the restored
+            // settings, NEVER merge buffered layout changes onto stale pre-rollback steering.
+            const canReapplyBuffered =
+              bufferedDelta &&
+              Object.keys(bufferedDelta).length > 0 &&
+              (!rollbackSucceeded || reloadedSettings !== null) &&
+              (!initiatingUserId || UUIDsEqual(provider?.CurrentUser?.ID, initiatingUserId)) &&
+              !this.hasEngineUserMismatch(engine, initiatingUserId);
+            if (canReapplyBuffered) {
+              const base = reloadedSettings ?? this.resolveLatestBaseUserSettings(engine, provider);
+              const mergedLayout = NormalizeInboxLayoutPrefs(
+                bufferedDelta,
+                InboxUserSettingsToLayoutPrefs(base),
+              );
+              const mergedSettings = ApplyLayoutPrefsToInboxUserSettings(base, mergedLayout);
+              const serialized = SerializeInboxUserSettings(mergedSettings);
+              this.userSettings = mergedSettings;
+              this.lastPersistedSettingsJson = serialized;
+              engine.SetSettingDebounced(INBOX_USER_SETTINGS_KEY, serialized, initiatingUser);
+              this.hasPendingSettingsFlush = true;
+              const engineMatchesUser = this.isEngineLoadedForUser(engine, initiatingUserId);
+              writeSharedUserSettingsOverlay(
+                engine,
+                initiatingUserId,
+                mergedSettings,
+                engineMatchesUser
+                  ? engine.GetSetting(INBOX_USER_SETTINGS_KEY, initiatingUser)
+                  : undefined,
+              );
+            }
           }
         }
-        return res;
       },
       OnSetThreadTags: async (request) => {
         const res = await getAdapter().SetThreadTags(request.ThreadID, request.Tags, request.Mode);
@@ -2757,9 +3596,14 @@ export class MJInboxConnectedWorkspaceComponent
         const streamState = this.workspaceComp?.GetStreamState();
         if (streamState) {
           this.activeView = streamState.ActiveView;
+          this.initialView = streamState.ActiveView;
           this.activeChannelID = streamState.ChannelTypeID;
+          this.initialChannelID = streamState.ChannelTypeID;
           this.activeHasAttachmentsOnly =
             streamState.ActiveView === 'attachments' ? false : Boolean(streamState.HasAttachmentsOnly);
+        }
+        if (!this.isLoaded) {
+          return;
         }
         if (view) {
           await this.loadThreadsForUserView(view.ID);
@@ -2892,6 +3736,157 @@ export class MJInboxConnectedWorkspaceComponent
     this.activeUserViewID = userViewID;
     await this.loadThreadsForActiveView(false);
   }
+}
+
+interface SharedUserSettingsOverlayEntry {
+  Settings: InboxUserSettings;
+  BaseEngineRaw: string | undefined;
+}
+
+interface SharedServerMutationBarrierEntry {
+  ActiveCount: number;
+  BufferedLayoutDelta: Partial<InboxWorkspaceLayoutPrefs> | null;
+}
+
+const sharedUserSettingsOverlay = new WeakMap<
+  UserInfoEngine,
+  Map<string, SharedUserSettingsOverlayEntry>
+>();
+
+const sharedUserSettingsServerMutationBarriers = new WeakMap<
+  UserInfoEngine,
+  Map<string, SharedServerMutationBarrierEntry>
+>();
+
+function beginUserSettingsServerMutationBarrier(
+  engine: UserInfoEngine,
+  userId: string | null | undefined,
+): void {
+  let perUser = sharedUserSettingsServerMutationBarriers.get(engine);
+  if (!perUser) {
+    perUser = new Map<string, SharedServerMutationBarrierEntry>();
+    sharedUserSettingsServerMutationBarriers.set(engine, perUser);
+  }
+  const key = normalizeOverlayUserKey(userId);
+  const existing = perUser.get(key);
+  if (existing) {
+    existing.ActiveCount += 1;
+  } else {
+    perUser.set(key, { ActiveCount: 1, BufferedLayoutDelta: null });
+  }
+}
+
+function isUserSettingsServerMutationInFlight(
+  engine: UserInfoEngine,
+  userId: string | null | undefined,
+): boolean {
+  const entry = sharedUserSettingsServerMutationBarriers
+    .get(engine)
+    ?.get(normalizeOverlayUserKey(userId));
+  return Boolean(entry && entry.ActiveCount > 0);
+}
+
+function enqueueServerMutationBufferedLayoutDelta(
+  engine: UserInfoEngine,
+  userId: string | null | undefined,
+  delta: Partial<InboxWorkspaceLayoutPrefs>,
+): void {
+  const entry = sharedUserSettingsServerMutationBarriers
+    .get(engine)
+    ?.get(normalizeOverlayUserKey(userId));
+  if (!entry) return;
+  entry.BufferedLayoutDelta = {
+    ...(entry.BufferedLayoutDelta ?? {}),
+    ...delta,
+  };
+}
+
+function endUserSettingsServerMutationBarrier(
+  engine: UserInfoEngine,
+  userId: string | null | undefined,
+): Partial<InboxWorkspaceLayoutPrefs> | null {
+  const perUser = sharedUserSettingsServerMutationBarriers.get(engine);
+  if (!perUser) return null;
+  const key = normalizeOverlayUserKey(userId);
+  const entry = perUser.get(key);
+  if (!entry) return null;
+  entry.ActiveCount = Math.max(0, entry.ActiveCount - 1);
+  if (entry.ActiveCount > 0) {
+    return null;
+  }
+  const buffered = entry.BufferedLayoutDelta;
+  perUser.delete(key);
+  return buffered;
+}
+
+function normalizeOverlayUserKey(userId: string | null | undefined): string {
+  return (userId ?? '').trim().toLowerCase();
+}
+
+function readSharedUserSettingsOverlayForUser(
+  engine: UserInfoEngine,
+  userId: string | null | undefined,
+): InboxUserSettings | null {
+  const perUser = sharedUserSettingsOverlay.get(engine);
+  if (!perUser) return null;
+  const entry = perUser.get(normalizeOverlayUserKey(userId));
+  return entry ? entry.Settings : null;
+}
+
+function readSharedUserSettingsOverlay(
+  engine: UserInfoEngine,
+  userId: string | null | undefined,
+  currentEngineRaw: string | undefined,
+): InboxUserSettings | null {
+  const perUser = sharedUserSettingsOverlay.get(engine);
+  if (!perUser) return null;
+  const key = normalizeOverlayUserKey(userId);
+  const entry = perUser.get(key);
+  if (!entry) return null;
+  if (entry.BaseEngineRaw !== currentEngineRaw) {
+    perUser.delete(key);
+    return null;
+  }
+  return entry.Settings;
+}
+
+function writeSharedUserSettingsOverlay(
+  engine: UserInfoEngine,
+  userId: string | null | undefined,
+  settings: InboxUserSettings,
+  currentEngineRaw: string | undefined,
+): void {
+  let perUser = sharedUserSettingsOverlay.get(engine);
+  if (!perUser) {
+    perUser = new Map<string, SharedUserSettingsOverlayEntry>();
+    sharedUserSettingsOverlay.set(engine, perUser);
+  }
+  perUser.set(normalizeOverlayUserKey(userId), {
+    Settings: ParseInboxUserSettings(SerializeInboxUserSettings(settings)),
+    BaseEngineRaw: currentEngineRaw,
+  });
+}
+
+function computeLayoutPrefsDelta(
+  previous: InboxWorkspaceLayoutPrefs,
+  next: InboxWorkspaceLayoutPrefs,
+): Partial<InboxWorkspaceLayoutPrefs> {
+  const delta: Partial<InboxWorkspaceLayoutPrefs> = {};
+  const keys = Object.keys(next) as Array<keyof InboxWorkspaceLayoutPrefs>;
+  for (const key of keys) {
+    const prevVal = previous[key];
+    const nextVal = next[key];
+    if (Array.isArray(prevVal) && Array.isArray(nextVal)) {
+      const sameLen = prevVal.length === nextVal.length;
+      const sameItems = sameLen && prevVal.every((item, idx) => item === nextVal[idx]);
+      if (!sameItems) {
+        (delta as Record<string, unknown>)[key] = [...nextVal];
+      }
+    } else if (prevVal !== nextVal) {
+      (delta as Record<string, unknown>)[key] = nextVal;
+    }
+  }
+  return delta;
 }
 
 function extractLegacyListCollapsed(rawLegacyLayout: string | null | undefined): boolean {
