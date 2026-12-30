@@ -546,6 +546,7 @@ export const MEDIA_STUDIO_CSS = `
 
 .ms-region-pin {
   position: absolute;
+  z-index: 2;
   width: 24px;
   height: 24px;
   transform: translate(-50%, -50%);
@@ -574,11 +575,11 @@ export const MEDIA_STUDIO_CSS = `
 
 .ms-region-box {
   position: absolute;
+  z-index: 1;
   border: 2px solid var(--mj-brand-primary);
   background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
   border-radius: 6px;
-  pointer-events: auto;
-  cursor: pointer;
+  pointer-events: none;
   padding: 0;
 }
 

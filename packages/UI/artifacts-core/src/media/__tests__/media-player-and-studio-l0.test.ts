@@ -6,6 +6,7 @@ import {
   ComputeContainedImageRect,
   ComputeScrubFraction,
   CreateStarterMediaProjectSpec,
+  FindSlottedModuleForBeat,
   DownsamplePeaks,
   ExtractMediaSidecarFileIds,
   FindActiveCueIndex,
@@ -164,4 +165,33 @@ describe('L0 Media Studio state, status, timeline, and geometry', () => {
       Height: 200,
     });
   });
+
+  it('M-3: resolves slotted modules via beat.SlotModuleID and beat.BeatKey before BeatID fallback', () => {
+    const spec = CreateStarterMediaProjectSpec('video', 'ICF Module Lookup');
+    if (spec.MediaKind !== 'video') throw new Error('expected video');
+    spec.Video.BeatsById['b1#2'] = {
+      BeatID: 'b1#2',
+      BeatKey: 'hook_imported',
+      SlotModuleID: 'mod_second',
+      OrderKey: 'a',
+      Label: 'Renamed Imported Beat',
+      DurationTicks: 5000,
+    };
+    spec.Video.SlottedModulesById = {
+      mod_second: {
+        ModuleID: 'mod_second',
+        BeatKey: 'hook_imported',
+        SlotSchema: [{ Key: 'headline', Label: 'Headline', Type: 'text', DefaultValue: 'Hello' }],
+        SlotValues: { headline: 'Matched via SlotModuleID' },
+      },
+    };
+    const foundBySlotModId = FindSlottedModuleForBeat(spec, 'b1#2');
+    expect(foundBySlotModId?.ModuleID).toBe('mod_second');
+
+    // Without SlotModuleID, still matches via beat.BeatKey
+    delete spec.Video.BeatsById['b1#2'].SlotModuleID;
+    const foundByBeatKey = FindSlottedModuleForBeat(spec, 'b1#2');
+    expect(foundByBeatKey?.ModuleID).toBe('mod_second');
+  });
+
 });

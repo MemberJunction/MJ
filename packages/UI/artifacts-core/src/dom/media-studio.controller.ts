@@ -2128,22 +2128,15 @@ export class MJMediaStudioController {
       if (hasBox) {
         const box = CreateMsEl(
           doc,
-          'button',
+          'div',
           isSelected ? 'ms-region-box ms-region-box--active' : 'ms-region-box',
         );
-        box.type = 'button';
+        box.setAttribute('aria-hidden', 'true');
         box.style.left = `${ann.X * 100}%`;
         box.style.top = `${ann.Y * 100}%`;
         box.style.width = `${ann.Width! * 100}%`;
         box.style.height = `${ann.Height! * 100}%`;
         box.setAttribute('data-testid', `image-region-box-${ann.AnnotationID}`);
-        box.title = ann.Label || `Region #${idx + 1}`;
-        box.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          this.selectedRegionAnnotationId = ann.AnnotationID;
-          this.options.OnSelectRegionAnnotation?.(ann);
-          this.render();
-        });
         overlay.appendChild(box);
       }
 

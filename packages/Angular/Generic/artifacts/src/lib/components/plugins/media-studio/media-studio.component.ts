@@ -3313,8 +3313,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         if (this.signedMediaErrorRetryCount < 1) {
           this.signedMediaErrorRetryCount += 1;
           this.CurrentPlayheadMs = posMs;
-          this.lastTrackFileKey = '';
-          void this.hydrateSignedPlayerTracks(posMs);
+          void this.hydrateSignedPlayerTracks(posMs, true);
         } else {
           this.signedMediaError = 'Signed media access expired or could not be loaded.';
           this.resolvedPlayerTracks = [];
@@ -3336,7 +3335,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     return `p${id}:u${userId}`;
   }
 
-  private async hydrateSignedPlayerTracks(resumeAtMs?: number): Promise<void> {
+  private async hydrateSignedPlayerTracks(resumeAtMs?: number, isRecoveryRetry = false): Promise<void> {
     const provider = this.ProviderToUse;
     const fileId = this.MediaKind === 'audio' ? this.AudioFileID : this.SelectedVideoFileID;
     const key = [
@@ -3347,7 +3346,11 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       this.SidecarFileIds.CaptionsFileID ?? '',
       this.SidecarFileIds.PeaksFileID ?? '',
     ].join('|');
-    if (key === this.lastTrackFileKey) return;
+    if (!isRecoveryRetry && key === this.lastTrackFileKey) return;
+    if (!isRecoveryRetry && key !== this.lastTrackFileKey) {
+      // Reset recovery retry budget only when underlying file, user, or provider actually changes (H-1)
+      this.signedMediaErrorRetryCount = 0;
+    }
     this.lastTrackFileKey = key;
 
     // Always bump sequence & clear stale media before any early return (H8)
@@ -3416,7 +3419,6 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         this.TimelineTranscriptCues = parsedCaptionCues;
       }
       this.signedMediaError = null;
-      this.signedMediaErrorRetryCount = 0;
       this.resolvedPlayerTracks = [
         {
           Id: fileId,

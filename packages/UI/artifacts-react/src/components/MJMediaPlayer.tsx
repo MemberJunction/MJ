@@ -74,7 +74,7 @@ export interface MJMediaPlayerProps {
   OnEnded?: () => void;
   OnStateChanged?: (state: MediaPlaybackState) => void;
   OnTranscriptVisibilityChanged?: (visible: boolean) => void;
-  OnMediaError?: (code: number) => void;
+  OnMediaError?: (positionMs: number, errorCode?: number) => void;
   OnCaptionsError?: () => void;
   ClassName?: string;
   Style?: CSSProperties;

@@ -294,10 +294,17 @@ export function FindSlottedModuleForBeat(
 ): MediaSlottedBeatModuleSpec | null {
   const modules = spec.Video.SlottedModulesById;
   if (!modules) return null;
+  const beat = spec.Video.BeatsById[beatId];
+  if (beat?.SlotModuleID && modules[beat.SlotModuleID]) {
+    return modules[beat.SlotModuleID];
+  }
   if (modules[beatId]) return modules[beatId];
   return (
     Object.values(modules).find(
-      (mod) => mod.BeatKey === beatId || mod.ModuleID === beatId,
+      (mod) =>
+        mod.BeatKey === beatId ||
+        mod.ModuleID === beatId ||
+        (Boolean(beat?.BeatKey) && mod.BeatKey === beat!.BeatKey),
     ) ?? null
   );
 }
