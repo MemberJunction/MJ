@@ -5,7 +5,7 @@ import {
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
   MJInboxAccountEntity,
   MJInboxChannelTypeEntity,
@@ -69,6 +69,13 @@ const INVITE_CONFLICT_TIMELINE_PADDING_HOURS = 2; // shows surrounding context o
 const MS_PER_HOUR = 3_600_000;
 /** Days ahead searched when computing alternative free slot suggestions for an invite conflict. */
 const INVITE_SUGGESTION_HORIZON_DAYS = 3; // scans next 3 days for open counter-proposal slots
+/** TTL (ms) for caching a user's authorized secondary calendar IDs discovered via `ListCalendars`. */
+const AUTHORIZED_CALENDAR_CACHE_TTL_MS = 5 * 60 * 1_000; // 5-minute TTL eliminates redundant Graph ListCalendars round-trips on event save
+
+interface AuthorizedCalendarCacheEntry {
+  ExpiresAtMs: number;
+  CalendarIDs: Set<string>;
+}
 
 /** Resolved provider driver + credentials bound strictly to one owned user account. */
 export interface ResolvedCalendarAccountHandle {
@@ -264,9 +271,20 @@ export function BuildCalendarSourceID(accountId: string, calendarId: string): st
  */
 export class InboxCalendarService {
   private readonly customResolver?: CalendarAccountHandleResolver;
+  private readonly authorizedCalendarCache = new Map<string, AuthorizedCalendarCacheEntry>();
+  private readonly discoveryGenerationByAccount = new Map<string, number>();
+  private nextDiscoverySeq = 0;
+  private cacheClearEpoch = 0;
 
   constructor(customResolver?: CalendarAccountHandleResolver) {
     this.customResolver = customResolver;
+  }
+
+  /** Clears the per-account authorized calendar ID cache and invalidates in-flight discovery writes. */
+  public ClearAuthorizedCalendarCache(): void {
+    this.cacheClearEpoch++;
+    this.authorizedCalendarCache.clear();
+    this.discoveryGenerationByAccount.clear();
   }
 
   /** List all calendar sources accessible to `user`, with metadata-driven effective capabilities. */
@@ -278,12 +296,10 @@ export class InboxCalendarService {
       const policy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
       const allowWriteback = policy.EffectivePolicy.AllowProviderWriteback !== false;
       const handles = await this.resolveOwnedCalendarHandles(provider, user);
-      const sources: CalendarSourceSummary[] = [];
-
-      for (const handle of handles) {
-        const expanded = await this.expandHandleToSources(handle, allowWriteback);
-        sources.push(...expanded);
-      }
+      const expandedAll = await Promise.all(
+        handles.map((handle) => this.expandHandleToSources(handle, allowWriteback)),
+      );
+      const sources: CalendarSourceSummary[] = expandedAll.flat();
 
       return {
         Success: true,
@@ -339,7 +355,11 @@ export class InboxCalendarService {
 
       for (const handle of handles) {
         handleByAccountId.set(handle.Account.ID, handle);
-        const expanded = await this.expandHandleToSourcesWithStatus(handle, allowWriteback);
+      }
+      const expandedResults = await Promise.all(
+        handles.map((handle) => this.expandHandleToSourcesWithStatus(handle, allowWriteback)),
+      );
+      for (const expanded of expandedResults) {
         allSources.push(...expanded.Sources);
         incompleteSources.push(...expanded.DiscoveryErrors);
       }
@@ -1428,28 +1448,41 @@ export class InboxCalendarService {
     const handles: ResolvedCalendarAccountHandle[] = [];
     const discoveryErrors: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }> = [];
     const calendarDrivers = new Set(['OutlookGraph', 'Microsoft Graph', 'Gmail', 'GmailOAuth', 'LocalJson', 'LocalJsonMultiSource']);
-    for (const acct of acctRes.Results) {
-      if (!UUIDsEqual(acct.OwnerUserID, user.ID)) continue;
-      const channelType = typesById.get(acct.ChannelTypeID.toLowerCase());
-      if (!channelType) {
-        discoveryErrors.push({
-          SourceID: BuildCalendarSourceID(acct.ID, 'channel-type-missing'),
-          DisplayName: acct.DisplayLabel || acct.AddressOrHandle || acct.ID,
-          ErrorMessage: 'Inbox channel type for this account could not be resolved.',
-        });
-        continue;
-      }
-      const driverClass = channelType.DriverClass?.trim() ?? '';
-      const resolved = await this.resolveAccountHandle(provider, user, acct, channelType);
-      if (resolved) {
-        handles.push(resolved);
-      } else if (calendarDrivers.has(driverClass)) {
-        discoveryErrors.push({
-          SourceID: BuildCalendarSourceID(acct.ID, 'provider-unavailable'),
-          DisplayName: acct.DisplayLabel || acct.AddressOrHandle || driverClass,
-          ErrorMessage: `Calendar provider '${driverClass}' could not be initialized.`,
-        });
-      }
+    const ownedAccounts = acctRes.Results.filter((acct) => UUIDsEqual(acct.OwnerUserID, user.ID));
+    const resolvedEntries = await Promise.all(
+      ownedAccounts.map(async (acct) => {
+        const channelType = typesById.get(acct.ChannelTypeID.toLowerCase());
+        if (!channelType) {
+          return {
+            Handle: null as ResolvedCalendarAccountHandle | null,
+            Error: {
+              SourceID: BuildCalendarSourceID(acct.ID, 'channel-type-missing'),
+              DisplayName: acct.DisplayLabel || acct.AddressOrHandle || acct.ID,
+              ErrorMessage: 'Inbox channel type for this account could not be resolved.',
+            },
+          };
+        }
+        const driverClass = channelType.DriverClass?.trim() ?? '';
+        const resolved = await this.resolveAccountHandle(provider, user, acct, channelType);
+        if (resolved) {
+          return { Handle: resolved, Error: null };
+        }
+        if (calendarDrivers.has(driverClass)) {
+          return {
+            Handle: null as ResolvedCalendarAccountHandle | null,
+            Error: {
+              SourceID: BuildCalendarSourceID(acct.ID, 'provider-unavailable'),
+              DisplayName: acct.DisplayLabel || acct.AddressOrHandle || driverClass,
+              ErrorMessage: `Calendar provider '${driverClass}' could not be initialized.`,
+            },
+          };
+        }
+        return { Handle: null as ResolvedCalendarAccountHandle | null, Error: null };
+      }),
+    );
+    for (const entry of resolvedEntries) {
+      if (entry.Handle) handles.push(entry.Handle);
+      if (entry.Error) discoveryErrors.push(entry.Error);
     }
     return { Handles: handles, DiscoveryErrors: discoveryErrors };
   }
@@ -1467,8 +1500,38 @@ export class InboxCalendarService {
     user: UserInfo,
     accountId: string,
   ): Promise<ResolvedCalendarAccountHandle | null> {
-    const all = await this.resolveOwnedCalendarHandles(provider, user);
-    return all.find((h) => UUIDsEqual(h.Account.ID, accountId)) ?? null;
+    const cleanAccountId = accountId?.trim();
+    if (!cleanAccountId) return null;
+    const rv = RunView.FromMetadataProvider(provider);
+    const [acctRes, typeRes] = await Promise.all([
+      rv.RunView<MJInboxAccountEntity>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          ExtraFilter: `ID = '${EscapeSQLString(cleanAccountId)}' AND OwnerUserID = '${EscapeSQLString(user.ID)}' AND IsActive = 1`,
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        user,
+      ),
+      rv.RunView<MJInboxChannelTypeEntity>(
+        {
+          EntityName: 'MJ: Inbox Channel Types',
+          ExtraFilter: 'IsActive = 1',
+          ResultType: 'entity_object',
+        },
+        user,
+      ),
+    ]);
+    if (!acctRes.Success || !typeRes.Success || acctRes.Results.length === 0) {
+      return null;
+    }
+    const acct = acctRes.Results.find(
+      (a) => UUIDsEqual(a.ID, cleanAccountId) && UUIDsEqual(a.OwnerUserID, user.ID),
+    );
+    if (!acct) return null;
+    const channelType = typeRes.Results.find((ct) => UUIDsEqual(ct.ID, acct.ChannelTypeID));
+    if (!channelType) return null;
+    return this.resolveAccountHandle(provider, user, acct, channelType);
   }
 
   private async resolveAccountHandle(
@@ -1621,6 +1684,11 @@ export class InboxCalendarService {
     let calendars: CalendarSummary[] = [];
     const discoveryErrors: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }> = [];
     let listDiscoveryFailed = false;
+    const cacheKey = this.authorizedCalendarCacheKey(handle.Account.OwnerUserID, handle.Account.ID);
+    const clearEpochAtStart = this.cacheClearEpoch;
+    // Monotonically increasing sequence guarantees deleted/failed entries never reuse an older generation (Astra H7).
+    const discoveryGen = ++this.nextDiscoverySeq;
+    this.discoveryGenerationByAccount.set(cacheKey, discoveryGen);
 
     if (handle.HealthStatus === 'Healthy' && handle.Driver.SupportsOperation('ListCalendars')) {
       try {
@@ -1693,6 +1761,21 @@ export class InboxCalendarService {
         Capabilities: effectiveCaps,
       };
     });
+    if (
+      !listDiscoveryFailed &&
+      mapped.length > 0 &&
+      handle.HealthStatus === 'Healthy' &&
+      clearEpochAtStart === this.cacheClearEpoch &&
+      this.discoveryGenerationByAccount.get(cacheKey) === discoveryGen
+    ) {
+      this.recordAuthorizedCalendars(handle.Account.OwnerUserID, handle.Account.ID, mapped);
+    } else if (
+      this.discoveryGenerationByAccount.get(cacheKey) === discoveryGen &&
+      !this.authorizedCalendarCache.has(cacheKey)
+    ) {
+      // Clean up generation entry when failed/unhealthy discovery never populated the cache (Astra L1).
+      this.discoveryGenerationByAccount.delete(cacheKey);
+    }
     return { Sources: mapped, DiscoveryErrors: discoveryErrors };
   }
 
@@ -1966,10 +2049,52 @@ export class InboxCalendarService {
     }
   }
 
+  private authorizedCalendarCacheKey(ownerUserId: string, accountId: string): string {
+    return `${NormalizeUUID(ownerUserId)}::${NormalizeUUID(accountId)}`;
+  }
+
+  private recordAuthorizedCalendars(
+    ownerUserId: string,
+    accountId: string,
+    sources: ReadonlyArray<CalendarSourceSummary>,
+  ): void {
+    const nowMs = Date.now();
+    // Deterministically prune expired entries on write so stale accounts never accumulate indefinitely (M6).
+    for (const [existingKey, existingEntry] of this.authorizedCalendarCache.entries()) {
+      if (existingEntry.ExpiresAtMs <= nowMs) {
+        this.authorizedCalendarCache.delete(existingKey);
+        this.discoveryGenerationByAccount.delete(existingKey);
+      }
+    }
+    const key = this.authorizedCalendarCacheKey(ownerUserId, accountId);
+    const ids = new Set<string>();
+    for (const src of sources) {
+      if (src.CalendarID) ids.add(src.CalendarID);
+    }
+    this.authorizedCalendarCache.set(key, {
+      ExpiresAtMs: nowMs + AUTHORIZED_CALENDAR_CACHE_TTL_MS,
+      CalendarIDs: ids,
+    });
+  }
+
+  private hasCachedAuthorizedCalendar(ownerUserId: string, accountId: string, calendarId: string): boolean {
+    const key = this.authorizedCalendarCacheKey(ownerUserId, accountId);
+    const entry = this.authorizedCalendarCache.get(key);
+    if (!entry) return false;
+    if (entry.ExpiresAtMs <= Date.now()) {
+      this.authorizedCalendarCache.delete(key);
+      this.discoveryGenerationByAccount.delete(key);
+      return false;
+    }
+    return entry.CalendarIDs.has(calendarId);
+  }
+
   /**
    * Authorizes a target `calendarId` on `handle` by verifying non-primary calendars exist in the
    * authenticated user's own `ListCalendars()` discovery before opting into delegated secondary
-   * calendar targeting (`allowDelegatedSecondaryCalendar: true`). Blocks cross-user IDOR attempts.
+   * calendar targeting (`allowDelegatedSecondaryCalendar: true`). Uses the short-TTL discovery
+   * cache when warm (populated by `ListEvents`/`ListSources`) to avoid an extra Graph HTTP
+   * round-trip on every event save, falling back to live discovery on cache miss.
    */
   private async resolveAuthorizedCalendarCredentials(
     handle: ResolvedCalendarAccountHandle,
@@ -1980,6 +2105,19 @@ export class InboxCalendarService {
     const cleanCalId = calendarId.trim() || 'primary';
     if (cleanCalId === 'primary') {
       return { Authorized: true, Credentials: handle.Credentials };
+    }
+    if (
+      !discoveredSources &&
+      handle.HealthStatus === 'Healthy' &&
+      this.hasCachedAuthorizedCalendar(handle.Account.OwnerUserID, handle.Account.ID, cleanCalId)
+    ) {
+      return {
+        Authorized: true,
+        Credentials: {
+          ...handle.Credentials,
+          allowDelegatedSecondaryCalendar: true,
+        } as ProviderCredentialsBase,
+      };
     }
     const sources = discoveredSources ?? (await this.expandHandleToSources(handle, allowWriteback));
     const match = sources.find((s) => s.CalendarID === cleanCalId);
