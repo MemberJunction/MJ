@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612241200__v6.3.x__Declarative_Virtual_Columns.sql
+-- MemberJunction PostgreSQL Migration — V202612301750__v6.3.x__Declarative_Virtual_Columns.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
@@ -11,11 +11,18 @@ SET search_path TO __mj, public;
 SET standard_conforming_strings = on;
 
 -- Declared (virtual) columns.
+-- Everything below was written by the MemberJunction CodeGen tool: the settings and records of the
+-- declared columns, their EntityField rows, and the views, procedures and permissions of the 14
+-- entities that have one or copy one. Do not edit it by hand. Run CodeGen again and replace it all.
+-- Left out: the delete procedures of MJ: Actions, MJ: AI Agents and MJ: Applications, and two entity
+-- attributes, which CodeGen writes the same without this change.
+--
 -- The statements that change stored "Configuration" JSON are the ones CodeGen itself writes for
 -- PostgreSQL, because the converter cannot translate their SQL Server form.
-/* ============================================================================= */
-/* CodeGen output */
-/* ============================================================================= */
+--
+-- =============================================================================
+-- CodeGen output
+-- =============================================================================
 /* SQL text to apply declared settings of MJ: Action Execution Logs.EntityActionID */
 UPDATE __mj."EntityField" SET "IncludeRelatedEntityNameFieldInBaseView" = TRUE, "AutoUpdateRelatedEntityInfo" = FALSE
 WHERE
@@ -473,113 +480,113 @@ END $mj_field$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '409a72ea-8e01-43ca-8040-c5d23b60591d' OR ("EntityID" = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('409a72ea-8e01-43ca-8040-c5d23b60591d', '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' /* Entity: MJ: Application Roles */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259'), 'RecordName', 'Record Name', NULL, 'nvarchar', 306, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Application), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The application''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Application Roles","Field":"Application"},{"Entity":"MJ: Application Roles","Field":"ApplicationID"},{"Entity":"MJ: Application Roles","Field":"Role"},{"Entity":"MJ: Application Roles","Field":"RoleID"},{"Entity":"MJ: Applications","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '902ad3df-cf75-4695-b8f4-a9ef91d554ae' OR ("EntityID" = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('902ad3df-cf75-4695-b8f4-a9ef91d554ae', '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' /* Entity: MJ: Application Roles */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259'), 'RecordName', 'Record Name', NULL, 'nvarchar', 306, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Application), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The application''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Application Roles","Field":"Application"},{"Entity":"MJ: Application Roles","Field":"ApplicationID"},{"Entity":"MJ: Application Roles","Field":"Role"},{"Entity":"MJ: Application Roles","Field":"RoleID"},{"Entity":"MJ: Applications","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3cef0021-71dd-40cd-bd73-0499dc95810a' OR ("EntityID" = '0325A316-D1DC-4DC7-947B-358C96860725' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('3cef0021-71dd-40cd-bd73-0499dc95810a', '0325A316-D1DC-4DC7-947B-358C96860725' /* Entity: MJ: Test Suite Tests */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0325A316-D1DC-4DC7-947B-358C96860725'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1026, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Suite), ''''), NULLIF(TRIM(Test), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The suite''s name, then the test''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Test Suite Tests","Field":"Suite"},{"Entity":"MJ: Test Suite Tests","Field":"SuiteID"},{"Entity":"MJ: Test Suite Tests","Field":"Test"},{"Entity":"MJ: Test Suite Tests","Field":"TestID"},{"Entity":"MJ: Test Suites","Field":"Name"},{"Entity":"MJ: Tests","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '995770d3-a965-4865-a68c-1deec4232aa0' OR ("EntityID" = '0325A316-D1DC-4DC7-947B-358C96860725' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('995770d3-a965-4865-a68c-1deec4232aa0', '0325A316-D1DC-4DC7-947B-358C96860725' /* Entity: MJ: Test Suite Tests */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0325A316-D1DC-4DC7-947B-358C96860725'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1026, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Suite), ''''), NULLIF(TRIM(Test), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The suite''s name, then the test''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Test Suite Tests","Field":"Suite"},{"Entity":"MJ: Test Suite Tests","Field":"SuiteID"},{"Entity":"MJ: Test Suite Tests","Field":"Test"},{"Entity":"MJ: Test Suite Tests","Field":"TestID"},{"Entity":"MJ: Test Suites","Field":"Name"},{"Entity":"MJ: Tests","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '26cea838-e5da-4c8e-abaa-c6c0740b696f' OR ("EntityID" = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('26cea838-e5da-4c8e-abaa-c6c0740b696f', 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' /* Entity: MJ: Task Dependencies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1026, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' → '', NULLIF(TRIM(Task), ''''), NULLIF(TRIM(DependsOnTask), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The task''s name, then the name of the task it depends on."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Task Dependencies","Field":"DependsOnTask"},{"Entity":"MJ: Task Dependencies","Field":"DependsOnTaskID"},{"Entity":"MJ: Task Dependencies","Field":"Task"},{"Entity":"MJ: Task Dependencies","Field":"TaskID"},{"Entity":"MJ: Tasks","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '67d5f4e8-7596-485c-9967-b8de596b6539' OR ("EntityID" = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('67d5f4e8-7596-485c-9967-b8de596b6539', 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' /* Entity: MJ: Task Dependencies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1026, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' → '', NULLIF(TRIM(Task), ''''), NULLIF(TRIM(DependsOnTask), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The task''s name, then the name of the task it depends on."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Task Dependencies","Field":"DependsOnTask"},{"Entity":"MJ: Task Dependencies","Field":"DependsOnTaskID"},{"Entity":"MJ: Task Dependencies","Field":"Task"},{"Entity":"MJ: Task Dependencies","Field":"TaskID"},{"Entity":"MJ: Tasks","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cea30494-e623-422d-aa2f-92df36455dcc' OR ("EntityID" = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('cea30494-e623-422d-aa2f-92df36455dcc', '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' /* Entity: MJ: AI Agent Personas */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2'), 'RecordName', 'Record Name', NULL, 'nvarchar', 716, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Personas","Field":"Agent"},{"Entity":"MJ: AI Agent Personas","Field":"AgentID"},{"Entity":"MJ: AI Agent Personas","Field":"Persona"},{"Entity":"MJ: AI Agent Personas","Field":"PersonaID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6bafb27a-4c4e-4d41-bbe8-bbd49e4c3607' OR ("EntityID" = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('6bafb27a-4c4e-4d41-bbe8-bbd49e4c3607', '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' /* Entity: MJ: AI Agent Personas */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2'), 'RecordName', 'Record Name', NULL, 'nvarchar', 716, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Personas","Field":"Agent"},{"Entity":"MJ: AI Agent Personas","Field":"AgentID"},{"Entity":"MJ: AI Agent Personas","Field":"Persona"},{"Entity":"MJ: AI Agent Personas","Field":"PersonaID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '646d3f9b-b174-4453-98a6-8aeca30a1035' OR ("EntityID" = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('646d3f9b-b174-4453-98a6-8aeca30a1035', 'F6238F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: User Roles */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F6238F34-2837-EF11-86D4-6045BDEE16E6'), 'RecordName', 'Record Name', NULL, 'nvarchar', 306, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM([User]), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The user''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Roles","Field":"Name"},{"Entity":"MJ: User Roles","Field":"Role"},{"Entity":"MJ: User Roles","Field":"RoleID"},{"Entity":"MJ: User Roles","Field":"User"},{"Entity":"MJ: User Roles","Field":"UserID"},{"Entity":"MJ: Users","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8b1dfbb5-fa83-4c57-ab56-d9f1c70e93d6' OR ("EntityID" = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('8b1dfbb5-fa83-4c57-ab56-d9f1c70e93d6', 'F6238F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: User Roles */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F6238F34-2837-EF11-86D4-6045BDEE16E6'), 'RecordName', 'Record Name', NULL, 'nvarchar', 306, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM([User]), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The user''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Roles","Field":"Name"},{"Entity":"MJ: User Roles","Field":"Role"},{"Entity":"MJ: User Roles","Field":"RoleID"},{"Entity":"MJ: User Roles","Field":"User"},{"Entity":"MJ: User Roles","Field":"UserID"},{"Entity":"MJ: Users","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '072fbbf8-6211-4c55-a43e-1b12366c2c62' OR ("EntityID" = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('072fbbf8-6211-4c55-a43e-1b12366c2c62', '34248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Actions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '34248F34-2837-EF11-86D4-6045BDEE16E6'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Entity), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: Entities","Field":"Name"},{"Entity":"MJ: Entity Actions","Field":"Action"},{"Entity":"MJ: Entity Actions","Field":"ActionID"},{"Entity":"MJ: Entity Actions","Field":"Entity"},{"Entity":"MJ: Entity Actions","Field":"EntityID"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '68001a22-6c26-4ee2-a728-12855c4bb6ba' OR ("EntityID" = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('68001a22-6c26-4ee2-a728-12855c4bb6ba', '34248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Actions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '34248F34-2837-EF11-86D4-6045BDEE16E6'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Entity), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: Entities","Field":"Name"},{"Entity":"MJ: Entity Actions","Field":"Action"},{"Entity":"MJ: Entity Actions","Field":"ActionID"},{"Entity":"MJ: Entity Actions","Field":"Entity"},{"Entity":"MJ: Entity Actions","Field":"EntityID"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '48299abd-b575-4c1c-8aeb-af70a7a2808a' OR ("EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('48299abd-b575-4c1c-8aeb-af70a7a2808a', '35248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Invocations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5e521c3f-5a22-4f5d-803e-3b4418415864' OR ("EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('5e521c3f-5a22-4f5d-803e-3b4418415864', '35248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Invocations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f61bbc6c-5e99-4807-990d-c40b25231bef' OR ("EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('f61bbc6c-5e99-4807-990d-c40b25231bef', '35248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Invocations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1882, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(EntityAction), ''''), NULLIF(TRIM(InvocationType), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity action''s name, then the invocation type''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Action Invocation Types","Field":"Name"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityAction"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityActionID"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationType"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationTypeID"},{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6a605f56-c0d0-4746-82de-c06b62fe03be' OR ("EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('6a605f56-c0d0-4746-82de-c06b62fe03be', '35248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Invocations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '35248F34-2837-EF11-86D4-6045BDEE16E6'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1882, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(EntityAction), ''''), NULLIF(TRIM(InvocationType), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity action''s name, then the invocation type''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Action Invocation Types","Field":"Name"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityAction"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityActionID"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationType"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationTypeID"},{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c3b39277-1c67-4408-a8f4-ab622faac9e3' OR ("EntityID" = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('c3b39277-1c67-4408-a8f4-ab622faac9e3', '39248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Filters */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '39248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '49221a71-809b-4eb9-9d0e-7950b7fac0f8' OR ("EntityID" = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('49221a71-809b-4eb9-9d0e-7950b7fac0f8', '39248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Filters */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '39248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7466ec72-abf2-4032-b49a-632e315da0ee' OR ("EntityID" = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('7466ec72-abf2-4032-b49a-632e315da0ee', '3E248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Action Execution Logs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3E248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ec8d8fec-978b-49aa-b617-dd49ae93c5a9' OR ("EntityID" = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('ec8d8fec-978b-49aa-b617-dd49ae93c5a9', '3E248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Action Execution Logs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3E248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6810d378-c9ee-433c-af4d-ee339436bb56' OR ("EntityID" = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('6810d378-c9ee-433c-af4d-ee339436bb56', '56248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Params */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '56248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fdcf3e0a-57aa-4797-950b-1af70d20d8ba' OR ("EntityID" = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EntityAction')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('fdcf3e0a-57aa-4797-950b-1af70d20d8ba', '56248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Entity Action Params */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '56248F34-2837-EF11-86D4-6045BDEE16E6'), 'EntityAction', 'Entity Action', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '12f02248-df8f-4995-9b08-e4ff14ac2ffc' OR ("EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND "Name" = 'EntityFieldEntity')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('12f02248-df8f-4995-9b08-e4ff14ac2ffc', 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' /* Entity: MJ: Entity Field Permissions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'), 'EntityFieldEntity', 'Entity Field Entity', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'dc5d10af-386b-44c3-8776-642155cdbfb8' OR ("EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND "Name" = 'EntityFieldEntity')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('dc5d10af-386b-44c3-8776-642155cdbfb8', 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' /* Entity: MJ: Entity Field Permissions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'), 'EntityFieldEntity', 'Entity Field Entity', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fd7a3426-14fd-4c27-ba9d-444d84684d11' OR ("EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('fd7a3426-14fd-4c27-ba9d-444d84684d11', 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' /* Entity: MJ: Entity Field Permissions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1128, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(CONCAT_WS(''.'', NULLIF(TRIM(EntityFieldEntity), ''''), NULLIF(TRIM(EntityField), '''')), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The field as Entity.Field, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Field Permissions","Field":"EntityField"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldEntity"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldID"},{"Entity":"MJ: Entity Field Permissions","Field":"Role"},{"Entity":"MJ: Entity Field Permissions","Field":"RoleID"},{"Entity":"MJ: Entity Fields","Field":"Entity"},{"Entity":"MJ: Entity Fields","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '77e36169-8ec3-4cab-a399-ca6d6a0a6e83' OR ("EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('77e36169-8ec3-4cab-a399-ca6d6a0a6e83', 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' /* Entity: MJ: Entity Field Permissions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1128, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(CONCAT_WS(''.'', NULLIF(TRIM(EntityFieldEntity), ''''), NULLIF(TRIM(EntityField), '''')), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The field as Entity.Field, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Field Permissions","Field":"EntityField"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldEntity"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldID"},{"Entity":"MJ: Entity Field Permissions","Field":"Role"},{"Entity":"MJ: Entity Field Permissions","Field":"RoleID"},{"Entity":"MJ: Entity Fields","Field":"Entity"},{"Entity":"MJ: Entity Fields","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2c247ea4-7e10-4df7-a5a5-c9b6197f7827' OR ("EntityID" = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('2c247ea4-7e10-4df7-a5a5-c9b6197f7827', '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' /* Entity: MJ: AI Skill Actions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Skill), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The skill''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: AI Skill Actions","Field":"Action"},{"Entity":"MJ: AI Skill Actions","Field":"ActionID"},{"Entity":"MJ: AI Skill Actions","Field":"Skill"},{"Entity":"MJ: AI Skill Actions","Field":"SkillID"},{"Entity":"MJ: AI Skills","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f7b8f899-883b-45fa-a857-72ebdbe02576' OR ("EntityID" = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('f7b8f899-883b-45fa-a857-72ebdbe02576', '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' /* Entity: MJ: AI Skill Actions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1366, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Skill), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The skill''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: AI Skill Actions","Field":"Action"},{"Entity":"MJ: AI Skill Actions","Field":"ActionID"},{"Entity":"MJ: AI Skill Actions","Field":"Skill"},{"Entity":"MJ: AI Skill Actions","Field":"SkillID"},{"Entity":"MJ: AI Skills","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8e1428d2-d50f-4c42-b8ef-3c4579270c97' OR ("EntityID" = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('8e1428d2-d50f-4c42-b8ef-3c4579270c97', '1F1EBDD5-84DA-4554-A029-87AFF327971D' /* Entity: MJ: AI Agent Skills */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1F1EBDD5-84DA-4554-A029-87AFF327971D'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1026, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Skill), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the skill''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Skills","Field":"Agent"},{"Entity":"MJ: AI Agent Skills","Field":"AgentID"},{"Entity":"MJ: AI Agent Skills","Field":"Skill"},{"Entity":"MJ: AI Agent Skills","Field":"SkillID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Skills","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a06d75ec-6643-4694-94d1-cf9d16076e99' OR ("EntityID" = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('a06d75ec-6643-4694-94d1-cf9d16076e99', '1F1EBDD5-84DA-4554-A029-87AFF327971D' /* Entity: MJ: AI Agent Skills */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1F1EBDD5-84DA-4554-A029-87AFF327971D'), 'RecordName', 'Record Name', NULL, 'nvarchar', 1026, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Skill), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the skill''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Skills","Field":"Agent"},{"Entity":"MJ: AI Agent Skills","Field":"AgentID"},{"Entity":"MJ: AI Agent Skills","Field":"Skill"},{"Entity":"MJ: AI Agent Skills","Field":"SkillID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Skills","Field":"Name"}]}}');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1de24719-f489-405b-936d-9e223e110f35' OR ("EntityID" = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND "Name" = 'RecordName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('1de24719-f489-405b-936d-9e223e110f35', 'D5493024-2F38-47A5-A6F2-B468A64640AD' /* Entity: MJ: AI Model Personas */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'D5493024-2F38-47A5-A6F2-B468A64640AD'), 'RecordName', 'Record Name', NULL, 'nvarchar', 306, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Model), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The model''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Model Personas","Field":"Model"},{"Entity":"MJ: AI Model Personas","Field":"ModelID"},{"Entity":"MJ: AI Model Personas","Field":"Persona"},{"Entity":"MJ: AI Model Personas","Field":"PersonaID"},{"Entity":"MJ: AI Models","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}}');
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ff14c83a-eeef-4d36-bd99-13ae83db380e' OR ("EntityID" = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND "Name" = 'RecordName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt", "Configuration") VALUES ('ff14c83a-eeef-4d36-bd99-13ae83db380e', 'D5493024-2F38-47A5-A6F2-B468A64640AD' /* Entity: MJ: AI Model Personas */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'D5493024-2F38-47A5-A6F2-B468A64640AD'), 'RecordName', 'Record Name', NULL, 'nvarchar', 306, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW(), '{"DeclaredColumn":{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Model), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The model''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Model Personas","Field":"Model"},{"Entity":"MJ: AI Model Personas","Field":"ModelID"},{"Entity":"MJ: AI Model Personas","Field":"Persona"},{"Entity":"MJ: AI Model Personas","Field":"PersonaID"},{"Entity":"MJ: AI Models","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}}');
   END IF;
 END $$;
 
@@ -1494,26 +1501,26 @@ END $vw_regen$;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM PUBLIC;
 DO $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_UI"';
+    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_Integration"';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_UI"';
-    END IF;
 END $$;
 DO $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_UI"';
+    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_UI"';
     END IF;
 END $$;
 REVOKE SELECT ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
@@ -1532,14 +1539,14 @@ BEGIN
               WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
           )
     ) THEN
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
         END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
         END IF;
     END IF;
 END $$;
@@ -1624,6 +1631,11 @@ END $$;
 REVOKE INSERT ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
 DO $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_Developer"';
         EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
@@ -1633,11 +1645,6 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -1719,6 +1726,11 @@ END $$;
 REVOKE UPDATE ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
 DO $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "AgentID", "PersonaID", "IsDefault", "Sequence", "IsAllowed", "StyleOverride") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_Developer"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
@@ -1728,11 +1740,6 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID", "AgentID", "PersonaID", "IsDefault", "Sequence", "IsAllowed", "StyleOverride") ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID", "AgentID", "PersonaID", "IsDefault", "Sequence", "IsAllowed", "StyleOverride") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -1818,6 +1825,11 @@ END $$;
 REVOKE DELETE ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
 DO $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_Developer"';
         EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
@@ -1827,11 +1839,6 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -10545,1647 +10552,6 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteUserRole" TO "cdp_Integration"';
         EXECUTE 'GRANT DELETE ON TABLE "__mj"."UserRole" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."UserRole" TO "cdp_Integration"';
-    END IF;
-END $$;
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: Index for Foreign Keys
--- ============================================================
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'Action'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CategoryID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_action_category_id"
-            ON "__mj"."Action" ("CategoryID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'Action'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CodeApprovedByUserID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_action_code_approved_by_user_id"
-            ON "__mj"."Action" ("CodeApprovedByUserID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'Action'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'ParentID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_action_parent_id"
-            ON "__mj"."Action" ("ParentID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'Action'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'DefaultCompactPromptID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_action_default_compact_prompt_id"
-            ON "__mj"."Action" ("DefaultCompactPromptID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'Action'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CreatedByAgentID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_action_created_by_agent_id"
-            ON "__mj"."Action" ("CreatedByAgentID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'Action'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CompensationActionID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_action_compensation_action_id"
-            ON "__mj"."Action" ("CompensationActionID");
-    END IF;
-END
-$$;
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: fn_action_parent_id_get_hierarchy_meta
--- ============================================================
-
-------------------------------------------------------------
------ HIERARCHY METADATA FUNCTION FOR: Action.ParentID
-------------------------------------------------------------
-CREATE OR REPLACE FUNCTION "__mj"."fn_action_parent_id_get_hierarchy_meta"(
-    p_record_id UUID,
-    p_parent_id UUID
-) RETURNS TABLE (
-    "RootID" UUID,
-    "Depth" INTEGER,
-    "Path" TEXT,
-    "IsLeaf" BOOLEAN,
-    "ChildCount" INTEGER
-) AS $$
-    WITH RECURSIVE cte_ancestors AS (
-        SELECT
-            "ID",
-            "ParentID",
-            0 AS depth,
-            '/' || "ID"::TEXT || '/' AS path
-        FROM
-            "__mj"."Action"
-        WHERE
-            "ID" = p_record_id
-
-        UNION ALL
-
-        SELECT
-            p."ID",
-            p."ParentID",
-            c.depth + 1 AS depth,
-            '/' || p."ID"::TEXT || c.path AS path
-        FROM
-            "__mj"."Action" p
-        INNER JOIN
-            cte_ancestors c ON p."ID" = c."ParentID"
-        WHERE
-            c.depth < 100
-    )
-    SELECT
-        a."ID" AS "RootID",
-        a.depth::INTEGER AS "Depth",
-        a.path::TEXT AS "Path",
-        (ch.child_count = 0)::BOOLEAN AS "IsLeaf",
-        ch.child_count AS "ChildCount"
-    FROM
-        cte_ancestors a
-    CROSS JOIN LATERAL (
-        SELECT COUNT(1)::INTEGER AS child_count
-        FROM "__mj"."Action"
-        WHERE "ParentID" = p_record_id
-    ) ch
-    WHERE
-        a."ParentID" IS NULL OR p_parent_id IS NULL
-    ORDER BY
-        a.depth DESC
-    LIMIT 1;
-$$ LANGUAGE sql STABLE;
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: fn_action_parent_id_get_descendants
--- ============================================================
-
-------------------------------------------------------------
------ DESCENDANTS FUNCTION FOR: Action.ParentID
-------------------------------------------------------------
-CREATE OR REPLACE FUNCTION "__mj"."fn_action_parent_id_get_descendants"(
-    p_root_id UUID,
-    p_max_depth INTEGER DEFAULT NULL
-) RETURNS TABLE (
-    "ID" UUID,
-    "Depth" INTEGER,
-    "Path" TEXT,
-    "IsLeaf" BOOLEAN,
-    "ChildCount" INTEGER
-) AS $$
-    WITH RECURSIVE cte_descendants AS (
-        SELECT
-            "ID",
-            "ParentID",
-            0 AS relative_depth,
-            '/' || "ID"::TEXT || '/' AS path
-        FROM
-            "__mj"."Action"
-        WHERE
-            "ID" = p_root_id
-
-        UNION ALL
-
-        SELECT
-            c."ID",
-            c."ParentID",
-            p.relative_depth + 1 AS relative_depth,
-            p.path || c."ID"::TEXT || '/' AS path
-        FROM
-            "__mj"."Action" c
-        INNER JOIN
-            cte_descendants p ON c."ParentID" = p."ID"
-        WHERE
-            (p_max_depth IS NULL OR p.relative_depth < p_max_depth)
-            AND p.relative_depth < 100
-    )
-    SELECT
-        d."ID" AS "ID",
-        d.relative_depth AS "Depth",
-        d.path AS "Path",
-        (NOT EXISTS (SELECT 1 FROM "__mj"."Action" WHERE "ParentID" = d."ID"))::BOOLEAN AS "IsLeaf",
-        (SELECT COUNT(1)::INTEGER FROM "__mj"."Action" WHERE "ParentID" = d."ID") AS "ChildCount"
-    FROM
-        cte_descendants d;
-$$ LANGUAGE sql STABLE;
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: fn_action_parent_id_get_ancestors
--- ============================================================
-
-------------------------------------------------------------
------ ANCESTORS FUNCTION FOR: Action.ParentID
-------------------------------------------------------------
-CREATE OR REPLACE FUNCTION "__mj"."fn_action_parent_id_get_ancestors"(
-    p_record_id UUID
-) RETURNS TABLE (
-    "ID" UUID,
-    "LevelUp" INTEGER,
-    "Path" TEXT
-) AS $$
-    WITH RECURSIVE cte_ancestors AS (
-        SELECT
-            "ID",
-            "ParentID",
-            0 AS level_up,
-            '/' || "ID"::TEXT || '/' AS path
-        FROM
-            "__mj"."Action"
-        WHERE
-            "ID" = p_record_id
-
-        UNION ALL
-
-        SELECT
-            p."ID",
-            p."ParentID",
-            c.level_up + 1 AS level_up,
-            '/' || p."ID"::TEXT || c.path AS path
-        FROM
-            "__mj"."Action" p
-        INNER JOIN
-            cte_ancestors c ON p."ID" = c."ParentID"
-        WHERE
-            c.level_up < 100
-    )
-    SELECT
-        a."ID" AS "ID",
-        a.level_up AS "LevelUp",
-        a.path AS "Path"
-    FROM
-        cte_ancestors a;
-$$ LANGUAGE sql STABLE;
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: fn_action_parent_id_get_root_id
--- ============================================================
-
-------------------------------------------------------------
------ ROOT ID FUNCTION FOR: Action.ParentID
-------------------------------------------------------------
-CREATE OR REPLACE FUNCTION "__mj"."fn_action_parent_id_get_root_id"(
-    p_record_id UUID,
-    p_parent_id UUID
-) RETURNS UUID AS $$
-    WITH RECURSIVE cte_root_parent AS (
-        -- Anchor: Start from p_parent_id if not null, otherwise start from p_record_id
-        SELECT
-            "ID",
-            "ParentID",
-            "ID" AS root_parent_id,
-            0 AS depth
-        FROM
-            "__mj"."Action"
-        WHERE
-            "ID" = COALESCE(p_parent_id, p_record_id)
-
-        UNION ALL
-
-        -- Recursive: Keep going up the hierarchy
-        SELECT
-            c."ID",
-            c."ParentID",
-            c."ID" AS root_parent_id,
-            p.depth + 1 AS depth
-        FROM
-            "__mj"."Action" c
-        INNER JOIN
-            cte_root_parent p ON c."ID" = p."ParentID"
-        WHERE
-            p.depth < 100  -- Prevent infinite loops
-    )
-    SELECT root_parent_id
-    FROM cte_root_parent
-    WHERE "ParentID" IS NULL
-    ORDER BY root_parent_id
-    LIMIT 1;
-$$ LANGUAGE sql STABLE;
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: vwActions
--- ============================================================
-
-------------------------------------------------------------
------ BASE VIEW FOR ENTITY:      MJ: Actions
------               SCHEMA:      __mj
------               BASE TABLE:  Action
------               PRIMARY KEY: ID
-------------------------------------------------------------
-DO $vw_regen$
-DECLARE
-  vsql CONSTANT TEXT := $vsql$CREATE OR REPLACE VIEW "__mj"."vwActions"
-AS
-SELECT
-    a.*,
-    MJActionCategory_CategoryID."Name" AS "Category",
-    MJUser_CodeApprovedByUserID."Name" AS "CodeApprovedByUser",
-    MJAction_ParentID."Name" AS "Parent",
-    MJAIPrompt_DefaultCompactPromptID."Name" AS "DefaultCompactPrompt",
-    MJAIAgent_CreatedByAgentID."Name" AS "CreatedByAgent",
-    MJAction_CompensationActionID."Name" AS "CompensationAction",
-    hier_ParentID."RootID" AS "RootParentID",
-    hier_ParentID."Depth" AS "ParentIDDepth",
-    hier_ParentID."Path" AS "ParentIDPath",
-    hier_ParentID."IsLeaf" AS "ParentIDIsLeaf",
-    hier_ParentID."ChildCount" AS "ParentIDChildCount"
-FROM
-    "__mj"."Action" AS a
-LEFT OUTER JOIN
-    "__mj"."ActionCategory" AS MJActionCategory_CategoryID
-  ON
-    "a"."CategoryID" = MJActionCategory_CategoryID."ID"
-LEFT OUTER JOIN
-    "__mj"."User" AS MJUser_CodeApprovedByUserID
-  ON
-    "a"."CodeApprovedByUserID" = MJUser_CodeApprovedByUserID."ID"
-LEFT OUTER JOIN
-    "__mj"."Action" AS MJAction_ParentID
-  ON
-    "a"."ParentID" = MJAction_ParentID."ID"
-LEFT OUTER JOIN
-    "__mj"."AIPrompt" AS MJAIPrompt_DefaultCompactPromptID
-  ON
-    "a"."DefaultCompactPromptID" = MJAIPrompt_DefaultCompactPromptID."ID"
-LEFT OUTER JOIN
-    "__mj"."AIAgent" AS MJAIAgent_CreatedByAgentID
-  ON
-    "a"."CreatedByAgentID" = MJAIAgent_CreatedByAgentID."ID"
-LEFT OUTER JOIN
-    "__mj"."Action" AS MJAction_CompensationActionID
-  ON
-    "a"."CompensationActionID" = MJAction_CompensationActionID."ID"
-
-LEFT JOIN LATERAL "__mj"."fn_action_parent_id_get_hierarchy_meta"(a."ID", a."ParentID") AS hier_ParentID ON true
-$vsql$;
-  v_target_reloptions TEXT[];
-  v_target_owner_oid OID;
-  v_target_owner_name TEXT;
-  v_target_grants TEXT[];
-  v_target_comment TEXT;
-  v_needs_rls_opts BOOLEAN := FALSE;
-  v_current_user_oid OID;
-  v_revoke_grantee OID;
-  v_unrestorable_owners TEXT;
-  v_grant_stmt TEXT;
-  rec RECORD;
-BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
-      ARRAY(
-        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
-          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
-          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
-        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
-        WHERE g.grantee <> c.relowner
-        ORDER BY g.grantee, g.privilege_type
-      )
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
-  FROM pg_catalog.pg_class c
-  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = '__mj'
-    AND c.relname = 'vwActions'
-    AND c.relkind = 'v';
-
-  EXECUTE vsql;
-  IF v_target_reloptions IS NOT NULL AND array_length(v_target_reloptions, 1) > 0 THEN
-    EXECUTE format('ALTER VIEW %I.%I SET (%s)', '__mj', 'vwActions', array_to_string(v_target_reloptions, ', '));
-  END IF;
-  SELECT EXISTS (
-    WITH RECURSIVE ref_objs(obj_oid) AS (
-      SELECT DISTINCT d.refobjid
-      FROM pg_catalog.pg_class vc
-      JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
-      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
-      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
-      WHERE vn.nspname = '__mj'
-        AND vc.relname = 'vwActions'
-        AND vc.relkind = 'v'
-        AND d.classid = 'pg_catalog.pg_rewrite'::regclass
-        AND d.refclassid = 'pg_catalog.pg_class'::regclass
-        AND d.deptype = 'n'
-        AND d.refobjid <> vc.oid
-      UNION
-      SELECT DISTINCT d.refobjid
-      FROM ref_objs ro
-      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
-      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
-      WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
-        AND d.refclassid = 'pg_catalog.pg_class'::regclass
-        AND d.deptype = 'n'
-        AND d.refobjid <> ro.obj_oid
-    )
-    SELECT 1
-    FROM ref_objs ro
-    JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
-    WHERE tc.relkind IN ('r', 'p')
-      AND tc.relrowsecurity = TRUE
-      AND EXISTS (
-        SELECT 1 FROM pg_catalog.pg_policy p
-        WHERE p.polrelid = tc.oid
-          AND p.polname LIKE 'pol_rls_%'
-          AND p.polcmd = 'r'
-          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
-      )
-  ) INTO v_needs_rls_opts;
-  IF v_needs_rls_opts THEN
-    EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwActions');
-  END IF;
-EXCEPTION WHEN invalid_table_definition THEN
-  -- 42P16: column rename/reorder/type change. CREATE OR REPLACE can't handle
-  -- non-additive shape changes — must DROP CASCADE + recreate. CASCADE drops
-  -- every dependent view (anything that JOINs this view in its body), so we
-  -- capture each dependent's definition + grants + reloptions BEFORE the drop and replay
-  -- them afterward (best-effort). Without this, on a fresh-DB replay where
-  -- one entity's wrapper triggers (e.g. vwAIModelTypes shape changed since
-  -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
-  -- that the wrapper for this entity doesn't know how to recreate, and
-  -- those views stay permanently missing.
-  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
-  CREATE TEMP TABLE _vw_regen_deps (
-    schema_name TEXT,
-    view_name   TEXT,
-    relkind     CHAR(1),
-    relispop    BOOLEAN,
-    owner_oid   OID,
-    owner_name  TEXT,
-    definition  TEXT,
-    grants_sql  TEXT[],
-    reloptions  TEXT[],
-    comment     TEXT,
-    depth       INT
-  ) ON COMMIT DROP;
-
-  -- Every view that DROP ... CASCADE removes: direct dependents AND theirs, transitively.
-  -- Capturing only direct dependents restored vwTestRuns after a vwTestSuiteRuns regen but
-  -- not vwConversations / vwConversationDetails, which select from vwTestRuns — they and their
-  -- CRUD functions stayed permanently missing. depth is the LONGEST path from the target, so
-  -- replaying in depth order always recreates a view after every view it reads.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_dep_oids (
-    view_oid OID,
-    depth    INT
-  ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_dep_oids;
-  INSERT INTO _vw_regen_dep_oids (view_oid, depth)
-  WITH RECURSIVE deps(view_oid, depth) AS (
-      SELECT DISTINCT dc.oid, 1
-      FROM pg_depend d
-      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
-      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
-      JOIN pg_class tc ON tc.oid = d.refobjid
-      JOIN pg_namespace tn ON tn.oid = tc.relnamespace
-      WHERE tn.nspname = '__mj'
-        AND tc.relname = 'vwActions'
-        AND tc.relkind IN ('v', 'm')
-        AND dc.oid <> tc.oid
-    UNION
-      SELECT dc.oid, deps.depth + 1
-      FROM deps
-      JOIN pg_depend d ON d.refobjid = deps.view_oid
-      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
-      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
-      WHERE dc.oid <> deps.view_oid
-        AND deps.depth < 50
-  )
-  SELECT view_oid, MAX(depth) FROM deps GROUP BY view_oid;
-
-  -- Capture dependent FUNCTIONS too. CASCADE drops every function with
-  -- RETURNS SETOF <view> (the codegen-emitted spCreate/spUpdate/spDelete
-  -- pattern) when the target view is dropped. Without restoring them,
-  -- post-codegen CRUD validation reports those routines as missing —
-  -- e.g. "MJ: Recommendation Items → missing create routine
-  -- spCreateRecommendationItem" — even though the next codegen pass
-  -- emits them. The restored definitions are pg_get_functiondef() output
-  -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
-  -- trailing semicolon; replaying them verbatim recreates the function
-  -- with its original body, parameter list, and return type.
-  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
-  CREATE TEMP TABLE _vw_regen_fn_deps (
-    schema_name   TEXT,
-    fn_name       TEXT,
-    fn_oid        OID,
-    identity_args TEXT,
-    prokind       CHAR(1),
-    owner_oid     OID,
-    owner_name    TEXT,
-    definition    TEXT,
-    grants_sql    TEXT[]
-  ) ON COMMIT DROP;
-
-  -- Capture dependents. NOTES on the grants_sql build:
-  --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
-  --     unquoted role name (or 'unknown (OID=N)' if the oid no longer
-  --     exists). pg_get_userbyid is a public catalog function available to
-  --     every database user, including unprivileged accounts on managed
-  --     PostgreSQL services (Amazon RDS, Azure Database for PostgreSQL,
-  --     Cloud SQL) where pg_authid is restricted to the rds_superuser /
-  --     azure_pg_admin / cloudsqlsuperuser group. Earlier revisions joined
-  --     to pg_authid which works on self-hosted PG but fails with
-  --     "permission denied for table pg_authid" on managed services.
-  --   - The earlier (broken) approach cast (aclexplode).grantee::regrole::text
-  --     which RETURNS the role name pre-quoted when it contains uppercase
-  --     (e.g. cdp_Developer comes back already wrapped); calling quote_ident
-  --     on the already-quoted string double-wrapped and the GRANT failed at
-  --     replay with "role does not exist". Using
-  --     pg_get_userbyid returns a bare name and lets quote_ident wrap it
-  --     correctly exactly once.
-  --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
-  --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
-  --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
-  SELECT
-      dn.nspname,
-      dc.relname,
-      dc.relkind,
-      dc.relispopulated,
-      dc.relowner,
-      pg_catalog.pg_get_userbyid(dc.relowner),
-      rtrim(btrim(pg_catalog.pg_get_viewdef(dc.oid), E' \t\r\n'), ';'),
-      COALESCE((
-        SELECT array_agg(
-          'GRANT ' || g.privilege_type || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
-          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
-          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
-          ORDER BY g.grantee, g.privilege_type
-        )
-        FROM pg_catalog.aclexplode(coalesce(dc.relacl, pg_catalog.acldefault('r', dc.relowner))) g
-        WHERE g.grantee <> dc.relowner
-      ), ARRAY[]::TEXT[]),
-      dc.reloptions,
-      pg_catalog.obj_description(dc.oid, 'pg_class'),
-      o.depth
-  FROM _vw_regen_dep_oids o
-  JOIN pg_class dc ON dc.oid = o.view_oid
-  JOIN pg_namespace dn ON dn.oid = dc.relnamespace;
-
-  -- Capture dependent functions. Two paths matter on PG:
-  --   1. Functions whose RETURN type references the view (RETURNS SETOF
-  --      <view>) — pg_depend records this as type=pg_type → pg_class.
-  --   2. Functions whose body references the view (used by sql functions
-  --      and by some plpgsql edge cases) — pg_depend records this as
-  --      pg_proc → pg_class.
-  -- pg_get_functiondef returns a complete CREATE OR REPLACE FUNCTION
-  -- statement that we replay verbatim. We DO include RETURNS-only
-  -- references because that's the dominant codegen pattern (sp* CRUD
-  -- functions all RETURNS SETOF the matching vwX).
-  -- The set is the target view plus every view captured above, because CASCADE drops the
-  -- functions of each of them, not only the target's.
-  -- Capture effective target ACL via coalesce(pp.proacl, acldefault('f', pp.proowner))
-  -- so both explicit ACLs and proacl IS NULL get an exact target, and after recreate we
-  -- revoke all non-owner grantees added by ALTER DEFAULT PRIVILEGES before replaying.
-  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, identity_args, prokind, owner_oid, owner_name, definition, grants_sql)
-  SELECT DISTINCT
-      pn.nspname,
-      pp.proname,
-      pp.oid,
-      pg_catalog.pg_get_function_identity_arguments(pp.oid),
-      pp.prokind,
-      pp.proowner,
-      pg_catalog.pg_get_userbyid(pp.proowner),
-      pg_catalog.pg_get_functiondef(pp.oid),
-      COALESCE((
-        SELECT array_agg(
-          'GRANT ' || g.privilege_type || ' ON ' ||
-          (CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE ' ELSE 'FUNCTION ' END) ||
-          quote_ident(pn.nspname) || '.' || quote_ident(pp.proname) ||
-          '(' || pg_catalog.pg_get_function_identity_arguments(pp.oid) || ')' ||
-          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
-          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
-          ORDER BY g.grantee, g.privilege_type
-        )
-        FROM pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
-        WHERE g.grantee <> pp.proowner
-          AND g.privilege_type IN ('EXECUTE')
-      ), ARRAY[]::TEXT[])
-  FROM pg_proc pp
-  JOIN pg_namespace pn ON pn.oid = pp.pronamespace
-  WHERE pp.prokind IN ('f', 'p')
-    AND EXISTS (
-      SELECT 1
-      FROM pg_class c
-      WHERE (c.oid IN (SELECT view_oid FROM _vw_regen_dep_oids)
-             OR c.oid = (SELECT tc.oid FROM pg_class tc
-                         JOIN pg_namespace tn ON tn.oid = tc.relnamespace
-                         WHERE tn.nspname = '__mj'
-                           AND tc.relname = 'vwActions'
-                           AND tc.relkind IN ('v', 'm')))
-        AND (pp.prorettype = c.reltype
-             OR EXISTS (SELECT 1 FROM pg_depend d
-                        WHERE d.classid = 'pg_proc'::regclass
-                          AND d.objid = pp.oid
-                          AND d.refobjid = c.oid))
-  );
-
-  -- Pre-flight ownership check: refuse 42P16 CASCADE before dropping anything if the
-  -- target view or any captured dependent view or routine is owned by a role whose
-  -- privileges current_user does not inherit (USAGE), so OWNER TO and subsequent
-  -- reloptions/REVOKE/GRANT statements succeed cleanly.
-  SELECT r.oid INTO v_current_user_oid
-  FROM pg_catalog.pg_roles r
-  WHERE r.rolname = current_user;
-
-  SELECT string_agg(label, ', ' ORDER BY label)
-    INTO v_unrestorable_owners
-  FROM (
-    SELECT format('view %I.%I (owner %I)', '__mj', 'vwActions', v_target_owner_name) AS label
-    WHERE v_target_owner_oid IS NOT NULL
-      AND v_target_owner_oid <> v_current_user_oid
-      AND NOT pg_catalog.pg_has_role(current_user, v_target_owner_oid, 'USAGE')
-    UNION ALL
-    SELECT format('view %I.%I (owner %I)', v.schema_name, v.view_name, v.owner_name) AS label
-    FROM _vw_regen_deps v
-    WHERE v.owner_oid <> v_current_user_oid
-      AND NOT pg_catalog.pg_has_role(current_user, v.owner_oid, 'USAGE')
-    UNION ALL
-    SELECT format('%s %I.%I(%s) (owner %I)', CASE WHEN f.prokind = 'p' THEN 'procedure' ELSE 'function' END, f.schema_name, f.fn_name, f.identity_args, f.owner_name) AS label
-    FROM _vw_regen_fn_deps f
-    WHERE f.owner_oid <> v_current_user_oid
-      AND NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'USAGE')
-  ) u;
-
-  IF v_unrestorable_owners IS NOT NULL THEN
-    DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
-    DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
-    DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
-    RAISE EXCEPTION 'vw_regen(%.%): refusing 42P16 CASCADE because current_user (%) cannot restore ownership for: %',
-      '__mj', 'vwActions', current_user, v_unrestorable_owners;
-  END IF;
-
-  DROP VIEW IF EXISTS "__mj"."vwActions" CASCADE;
-  EXECUTE vsql;
-  IF v_target_owner_oid IS NOT NULL AND v_target_owner_oid <> v_current_user_oid THEN
-    EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', '__mj', 'vwActions', v_target_owner_name);
-  END IF;
-  IF v_target_reloptions IS NOT NULL AND array_length(v_target_reloptions, 1) > 0 THEN
-    EXECUTE format('ALTER VIEW %I.%I SET (%s)', '__mj', 'vwActions', array_to_string(v_target_reloptions, ', '));
-  END IF;
-  SELECT EXISTS (
-    WITH RECURSIVE ref_objs(obj_oid) AS (
-      SELECT DISTINCT d.refobjid
-      FROM pg_catalog.pg_class vc
-      JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
-      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
-      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
-      WHERE vn.nspname = '__mj'
-        AND vc.relname = 'vwActions'
-        AND vc.relkind = 'v'
-        AND d.classid = 'pg_catalog.pg_rewrite'::regclass
-        AND d.refclassid = 'pg_catalog.pg_class'::regclass
-        AND d.deptype = 'n'
-        AND d.refobjid <> vc.oid
-      UNION
-      SELECT DISTINCT d.refobjid
-      FROM ref_objs ro
-      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
-      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
-      WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
-        AND d.refclassid = 'pg_catalog.pg_class'::regclass
-        AND d.deptype = 'n'
-        AND d.refobjid <> ro.obj_oid
-    )
-    SELECT 1
-    FROM ref_objs ro
-    JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
-    WHERE tc.relkind IN ('r', 'p')
-      AND tc.relrowsecurity = TRUE
-      AND EXISTS (
-        SELECT 1 FROM pg_catalog.pg_policy p
-        WHERE p.polrelid = tc.oid
-          AND p.polname LIKE 'pol_rls_%'
-          AND p.polcmd = 'r'
-          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
-      )
-  ) INTO v_needs_rls_opts;
-  IF v_needs_rls_opts THEN
-    EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwActions');
-  END IF;
-
-  -- Give the target back the grants and comment that the drop removed, without what default
-  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
-  FOR v_revoke_grantee IN
-    SELECT DISTINCT g.grantee
-    FROM pg_catalog.pg_class c
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
-    WHERE n.nspname = '__mj'
-      AND c.relname = 'vwActions'
-      AND g.grantee <> c.relowner
-  LOOP
-    IF v_revoke_grantee = 0 THEN
-      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwActions');
-    ELSE
-      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwActions', pg_catalog.pg_get_userbyid(v_revoke_grantee));
-    END IF;
-  END LOOP;
-  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
-    EXECUTE v_grant_stmt;
-  END LOOP;
-  IF v_target_comment IS NOT NULL THEN
-    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwActions', v_target_comment);
-  END IF;
-
-  -- Replay captured dependents. Best-effort: log + continue on failure.
-  -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
-  -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
-  -- savepoint and rolls back EVERY statement in the block on any exception.
-  -- Ownership restoration runs unwrapped so failed ownership handover rolls
-  -- back loudly. Exact ACL replay revokes all non-owner grantees added by
-  -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
-    BEGIN
-      IF rec.relkind = 'm' THEN
-        -- When the matview belongs to another role, create it WITH NO DATA first,
-        -- restore ownership, then REFRESH MATERIALIZED VIEW so PostgreSQL executes
-        -- the matview query under the restored owner rather than current_user.
-        EXECUTE format(
-          'CREATE MATERIALIZED VIEW %I.%I AS %s%s',
-          rec.schema_name,
-          rec.view_name,
-          rec.definition,
-          CASE WHEN rec.relispop AND rec.owner_oid = v_current_user_oid THEN '' ELSE ' WITH NO DATA' END
-        );
-      ELSE
-        EXECUTE format('CREATE VIEW %I.%I AS %s', rec.schema_name, rec.view_name, rec.definition);
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
-    END;
-
-    IF rec.owner_oid <> v_current_user_oid AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
-      EXECUTE format(
-        'ALTER %s %I.%I OWNER TO %I',
-        CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END,
-        rec.schema_name,
-        rec.view_name,
-        rec.owner_name
-      );
-      IF rec.relkind = 'm' AND rec.relispop THEN
-        BEGIN
-          EXECUTE format('REFRESH MATERIALIZED VIEW %I.%I', rec.schema_name, rec.view_name);
-        EXCEPTION WHEN OTHERS THEN
-          RAISE NOTICE 'Best-effort refresh skipped dependent matview %.%: %', rec.schema_name, rec.view_name, SQLERRM;
-        END;
-      END IF;
-    END IF;
-
-    IF rec.relkind = 'v' AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
-      BEGIN
-        IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
-          EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
-        END IF;
-        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%!_Unfiltered' ESCAPE '!' THEN
-          EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
-        END IF;
-      EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE 'Best-effort reloptions restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
-      END;
-    END IF;
-
-    FOR v_revoke_grantee IN
-      SELECT DISTINCT g.grantee
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
-      WHERE n.nspname = rec.schema_name
-        AND c.relname = rec.view_name
-        AND g.grantee <> c.relowner
-    LOOP
-      BEGIN
-        IF v_revoke_grantee = 0 THEN
-          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', rec.schema_name, rec.view_name);
-        ELSE
-          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', rec.schema_name, rec.view_name, pg_catalog.pg_get_userbyid(v_revoke_grantee));
-        END IF;
-      EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE 'Best-effort revoke skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
-      END;
-    END LOOP;
-
-    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
-      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
-        BEGIN
-          EXECUTE v_grant_stmt;
-        EXCEPTION WHEN OTHERS THEN
-          RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
-        END;
-      END LOOP;
-    END IF;
-
-    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
-      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
-    END IF;
-  END LOOP;
-
-  -- Replay captured dependent functions AFTER all dependent views are
-  -- restored — most codegen-emitted sp* functions reference both the
-  -- target view AND the dependent views in their bodies/return types.
-  -- Wrapped per-function in its own savepoint so a single failure
-  -- doesn't poison subsequent restores or the just-recreated target.
-  -- Ownership restoration runs without swallowing errors; exact ACL replay
-  -- revokes all non-owner grantees added by default privileges (including PUBLIC)
-  -- before replaying the captured target grants.
-  FOR rec IN SELECT schema_name, fn_name, identity_args, prokind, owner_oid, owner_name, definition, grants_sql FROM _vw_regen_fn_deps LOOP
-    BEGIN
-      EXECUTE rec.definition;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
-    END;
-
-    IF rec.owner_oid <> v_current_user_oid AND EXISTS (
-      SELECT 1
-      FROM pg_catalog.pg_proc pp
-      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
-      WHERE pn.nspname = rec.schema_name
-        AND pp.proname = rec.fn_name
-        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
-    ) THEN
-      EXECUTE format(
-        'ALTER %s %I.%I(%s) OWNER TO %I',
-        CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
-        rec.schema_name,
-        rec.fn_name,
-        rec.identity_args,
-        rec.owner_name
-      );
-    END IF;
-
-    FOR v_revoke_grantee IN
-      SELECT DISTINCT g.grantee
-      FROM pg_catalog.pg_proc pp
-      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
-      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
-      WHERE pn.nspname = rec.schema_name
-        AND pp.proname = rec.fn_name
-        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
-        AND g.grantee <> pp.proowner
-    LOOP
-      BEGIN
-        IF v_revoke_grantee = 0 THEN
-          EXECUTE format(
-            'REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC',
-            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
-            rec.schema_name,
-            rec.fn_name,
-            rec.identity_args
-          );
-        ELSE
-          EXECUTE format(
-            'REVOKE ALL ON %s %I.%I(%s) FROM %I',
-            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
-            rec.schema_name,
-            rec.fn_name,
-            rec.identity_args,
-            pg_catalog.pg_get_userbyid(v_revoke_grantee)
-          );
-        END IF;
-      EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE 'Best-effort revoke skipped dependent function %.%(%): %', rec.schema_name, rec.fn_name, rec.identity_args, SQLERRM;
-      END;
-    END LOOP;
-
-    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 THEN
-      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
-        BEGIN
-          EXECUTE v_grant_stmt;
-        EXCEPTION WHEN OTHERS THEN
-          RAISE NOTICE 'Best-effort grant restore skipped dependent function %.% (%): %', rec.schema_name, rec.fn_name, v_grant_stmt, SQLERRM;
-        END;
-      END LOOP;
-    END IF;
-  END LOOP;
-
-  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
-  DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
-  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
-END $vw_regen$;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwActions" FROM PUBLIC;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActions" FROM "cdp_UI"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActions" FROM "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActions" FROM "cdp_Developer"';
-    END IF;
-END $$;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwActions" TO "cdp_UI"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwActions" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwActions" TO "cdp_Developer"';
-    END IF;
-END $$;
-REVOKE SELECT ON TABLE "__mj"."Action" FROM PUBLIC;
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_class vc
-        JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
-        WHERE vn.nspname = '__mj'
-          AND vc.relname = 'vwActions'
-          AND vc.relkind = 'v'
-          AND EXISTS (
-              SELECT 1
-              FROM unnest(vc.reloptions) AS opt
-              WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
-          )
-    ) THEN
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."Action" TO "cdp_UI"';
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."Action" TO "cdp_Integration"';
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."Action" TO "cdp_Developer"';
-        END IF;
-    END IF;
-END $$;
-DO $if_view_exists$
-BEGIN
-  IF to_regclass('"__mj"."vwActionsActive"') IS NOT NULL THEN
-    EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwActionsActive" FROM PUBLIC;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ''cdp_UI'') THEN
-        EXECUTE ''REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionsActive" FROM "cdp_UI"'';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ''cdp_Integration'') THEN
-        EXECUTE ''REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionsActive" FROM "cdp_Integration"'';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ''cdp_Developer'') THEN
-        EXECUTE ''REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionsActive" FROM "cdp_Developer"'';
-    END IF;
-END $$;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ''cdp_UI'') THEN
-        EXECUTE ''GRANT SELECT ON "__mj"."vwActionsActive" TO "cdp_UI"'';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ''cdp_Integration'') THEN
-        EXECUTE ''GRANT SELECT ON "__mj"."vwActionsActive" TO "cdp_Integration"'';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ''cdp_Developer'') THEN
-        EXECUTE ''GRANT SELECT ON "__mj"."vwActionsActive" TO "cdp_Developer"'';
-    END IF;
-END $$;';
-  END IF;
-END
-$if_view_exists$;
-
-
-DO $if_view_exists$
-BEGIN
-  IF to_regclass('"__mj"."vwActionsActive"') IS NOT NULL THEN
-    EXECUTE 'SELECT "__mj"."spRebindLayeredOuterView"(''__mj'', ''vwActionsActive'', ''vwActions'');';
-  END IF;
-END
-$if_view_exists$;
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: spCreateAction
--- ============================================================
-
-------------------------------------------------------------
------ CREATE FUNCTION FOR Action
-------------------------------------------------------------
-DO $do$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN SELECT oid::regprocedure AS sig
-             FROM pg_proc
-             WHERE proname = 'spCreateAction'
-               AND pronamespace = '__mj'::regnamespace
-    LOOP
-        EXECUTE 'DROP FUNCTION ' || r.sig::text;
-    END LOOP;
-END
-$do$;
-
-CREATE OR REPLACE FUNCTION "__mj"."spCreateAction"(
-    p_id UUID DEFAULT NULL,
-    p_categoryid_clear boolean DEFAULT false,
-    p_categoryid UUID DEFAULT NULL,
-    p_name varchar(425) DEFAULT NULL,
-    p_description_clear boolean DEFAULT false,
-    p_description TEXT DEFAULT NULL,
-    p_type varchar(20) DEFAULT NULL,
-    p_userprompt_clear boolean DEFAULT false,
-    p_userprompt TEXT DEFAULT NULL,
-    p_usercomments_clear boolean DEFAULT false,
-    p_usercomments TEXT DEFAULT NULL,
-    p_code_clear boolean DEFAULT false,
-    p_code TEXT DEFAULT NULL,
-    p_codecomments_clear boolean DEFAULT false,
-    p_codecomments TEXT DEFAULT NULL,
-    p_codeapprovalstatus varchar(20) DEFAULT NULL,
-    p_codeapprovalcomments_clear boolean DEFAULT false,
-    p_codeapprovalcomments TEXT DEFAULT NULL,
-    p_codeapprovedbyuserid_clear boolean DEFAULT false,
-    p_codeapprovedbyuserid UUID DEFAULT NULL,
-    p_codeapprovedat_clear boolean DEFAULT false,
-    p_codeapprovedat TIMESTAMPTZ DEFAULT NULL,
-    p_codelocked BOOLEAN DEFAULT NULL,
-    p_forcecodegeneration BOOLEAN DEFAULT NULL,
-    p_retentionperiod_clear boolean DEFAULT false,
-    p_retentionperiod int DEFAULT NULL,
-    p_status varchar(20) DEFAULT NULL,
-    p_driverclass_clear boolean DEFAULT false,
-    p_driverclass varchar(255) DEFAULT NULL,
-    p_parentid_clear boolean DEFAULT false,
-    p_parentid UUID DEFAULT NULL,
-    p_iconclass_clear boolean DEFAULT false,
-    p_iconclass varchar(100) DEFAULT NULL,
-    p_defaultcompactpromptid_clear boolean DEFAULT false,
-    p_defaultcompactpromptid UUID DEFAULT NULL,
-    p_config_clear boolean DEFAULT false,
-    p_config TEXT DEFAULT NULL,
-    p_runtimeactionconfiguration_clear boolean DEFAULT false,
-    p_runtimeactionconfiguration TEXT DEFAULT NULL,
-    p_maxexecutiontimems_clear boolean DEFAULT false,
-    p_maxexecutiontimems int DEFAULT NULL,
-    p_createdbyagentid_clear boolean DEFAULT false,
-    p_createdbyagentid UUID DEFAULT NULL,
-    p_compensationactionid_clear boolean DEFAULT false,
-    p_compensationactionid UUID DEFAULT NULL,
-    p_compensationinputmapping_clear boolean DEFAULT false,
-    p_compensationinputmapping TEXT DEFAULT NULL,
-    p_isidempotent BOOLEAN DEFAULT NULL
-) RETURNS SETOF "__mj"."vwActions" AS $$
-DECLARE
-    v_new_id UUID;
-BEGIN
-    v_new_id := COALESCE(p_id, gen_random_uuid());
-    INSERT INTO "__mj"."Action"
-        (
-            "ID",
-            "CategoryID",
-                "Name",
-                "Description",
-                "Type",
-                "UserPrompt",
-                "UserComments",
-                "Code",
-                "CodeComments",
-                "CodeApprovalStatus",
-                "CodeApprovalComments",
-                "CodeApprovedByUserID",
-                "CodeApprovedAt",
-                "CodeLocked",
-                "ForceCodeGeneration",
-                "RetentionPeriod",
-                "Status",
-                "DriverClass",
-                "ParentID",
-                "IconClass",
-                "DefaultCompactPromptID",
-                "Config",
-                "RuntimeActionConfiguration",
-                "MaxExecutionTimeMS",
-                "CreatedByAgentID",
-                "CompensationActionID",
-                "CompensationInputMapping",
-                "IsIdempotent"
-        )
-    VALUES
-        (
-            v_new_id,
-            CASE WHEN p_categoryid_clear = true THEN NULL ELSE COALESCE(p_categoryid, NULL) END,
-                p_name,
-                CASE WHEN p_description_clear = true THEN NULL ELSE COALESCE(p_description, NULL) END,
-                COALESCE(p_type, 'Generated'),
-                CASE WHEN p_userprompt_clear = true THEN NULL ELSE COALESCE(p_userprompt, NULL) END,
-                CASE WHEN p_usercomments_clear = true THEN NULL ELSE COALESCE(p_usercomments, NULL) END,
-                CASE WHEN p_code_clear = true THEN NULL ELSE COALESCE(p_code, NULL) END,
-                CASE WHEN p_codecomments_clear = true THEN NULL ELSE COALESCE(p_codecomments, NULL) END,
-                COALESCE(p_codeapprovalstatus, 'Pending'),
-                CASE WHEN p_codeapprovalcomments_clear = true THEN NULL ELSE COALESCE(p_codeapprovalcomments, NULL) END,
-                CASE WHEN p_codeapprovedbyuserid_clear = true THEN NULL ELSE COALESCE(p_codeapprovedbyuserid, NULL) END,
-                CASE WHEN p_codeapprovedat_clear = true THEN NULL ELSE COALESCE(p_codeapprovedat, NULL) END,
-                COALESCE(p_codelocked, FALSE),
-                COALESCE(p_forcecodegeneration, FALSE),
-                CASE WHEN p_retentionperiod_clear = true THEN NULL ELSE COALESCE(p_retentionperiod, NULL) END,
-                COALESCE(p_status, 'Pending'),
-                CASE WHEN p_driverclass_clear = true THEN NULL ELSE COALESCE(p_driverclass, NULL) END,
-                CASE WHEN p_parentid_clear = true THEN NULL ELSE COALESCE(p_parentid, NULL) END,
-                CASE WHEN p_iconclass_clear = true THEN NULL ELSE COALESCE(p_iconclass, NULL) END,
-                CASE WHEN p_defaultcompactpromptid_clear = true THEN NULL ELSE COALESCE(p_defaultcompactpromptid, NULL) END,
-                CASE WHEN p_config_clear = true THEN NULL ELSE COALESCE(p_config, NULL) END,
-                CASE WHEN p_runtimeactionconfiguration_clear = true THEN NULL ELSE COALESCE(p_runtimeactionconfiguration, NULL) END,
-                CASE WHEN p_maxexecutiontimems_clear = true THEN NULL ELSE COALESCE(p_maxexecutiontimems, NULL) END,
-                CASE WHEN p_createdbyagentid_clear = true THEN NULL ELSE COALESCE(p_createdbyagentid, NULL) END,
-                CASE WHEN p_compensationactionid_clear = true THEN NULL ELSE COALESCE(p_compensationactionid, NULL) END,
-                CASE WHEN p_compensationinputmapping_clear = true THEN NULL ELSE COALESCE(p_compensationinputmapping, NULL) END,
-                COALESCE(p_isidempotent, FALSE)
-        )
-    ;
-
-    RETURN QUERY
-    SELECT * FROM "__mj"."vwActions"
-    WHERE "ID" = v_new_id;
-END;
-$$ LANGUAGE plpgsql;
-DO $$
-DECLARE
-    r RECORD;
-BEGIN
-    FOR r IN
-        SELECT p.oid::regprocedure AS sig
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = '__mj'
-          AND p.proname = 'spCreateAction'
-          AND p.prokind IN ('f', 'p')
-    LOOP
-        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
-    END LOOP;
-END $$;
-REVOKE INSERT ON TABLE "__mj"."Action" FROM PUBLIC;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT ON TABLE "__mj"."Action" FROM "cdp_UI"';
-    END IF;
-END $$;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAction" TO "cdp_Integration"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."Action" TO "cdp_Integration"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."Action" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAction" TO "cdp_Developer"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."Action" TO "cdp_Developer"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."Action" TO "cdp_Developer"';
-    END IF;
-END $$;
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: spUpdateAction
--- ============================================================
-
-------------------------------------------------------------
------ UPDATE FUNCTION FOR Action
-------------------------------------------------------------
-DO $do$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN SELECT oid::regprocedure AS sig
-             FROM pg_proc
-             WHERE proname = 'spUpdateAction'
-               AND pronamespace = '__mj'::regnamespace
-    LOOP
-        EXECUTE 'DROP FUNCTION ' || r.sig::text;
-    END LOOP;
-END
-$do$;
-
-CREATE OR REPLACE FUNCTION "__mj"."spUpdateAction"(
-    p_id UUID,
-    p_categoryid_clear boolean DEFAULT false,
-    p_categoryid UUID DEFAULT NULL,
-    p_name varchar(425) DEFAULT NULL,
-    p_description_clear boolean DEFAULT false,
-    p_description TEXT DEFAULT NULL,
-    p_type varchar(20) DEFAULT NULL,
-    p_userprompt_clear boolean DEFAULT false,
-    p_userprompt TEXT DEFAULT NULL,
-    p_usercomments_clear boolean DEFAULT false,
-    p_usercomments TEXT DEFAULT NULL,
-    p_code_clear boolean DEFAULT false,
-    p_code TEXT DEFAULT NULL,
-    p_codecomments_clear boolean DEFAULT false,
-    p_codecomments TEXT DEFAULT NULL,
-    p_codeapprovalstatus varchar(20) DEFAULT NULL,
-    p_codeapprovalcomments_clear boolean DEFAULT false,
-    p_codeapprovalcomments TEXT DEFAULT NULL,
-    p_codeapprovedbyuserid_clear boolean DEFAULT false,
-    p_codeapprovedbyuserid UUID DEFAULT NULL,
-    p_codeapprovedat_clear boolean DEFAULT false,
-    p_codeapprovedat TIMESTAMPTZ DEFAULT NULL,
-    p_codelocked BOOLEAN DEFAULT NULL,
-    p_forcecodegeneration BOOLEAN DEFAULT NULL,
-    p_retentionperiod_clear boolean DEFAULT false,
-    p_retentionperiod int DEFAULT NULL,
-    p_status varchar(20) DEFAULT NULL,
-    p_driverclass_clear boolean DEFAULT false,
-    p_driverclass varchar(255) DEFAULT NULL,
-    p_parentid_clear boolean DEFAULT false,
-    p_parentid UUID DEFAULT NULL,
-    p_iconclass_clear boolean DEFAULT false,
-    p_iconclass varchar(100) DEFAULT NULL,
-    p_defaultcompactpromptid_clear boolean DEFAULT false,
-    p_defaultcompactpromptid UUID DEFAULT NULL,
-    p_config_clear boolean DEFAULT false,
-    p_config TEXT DEFAULT NULL,
-    p_runtimeactionconfiguration_clear boolean DEFAULT false,
-    p_runtimeactionconfiguration TEXT DEFAULT NULL,
-    p_maxexecutiontimems_clear boolean DEFAULT false,
-    p_maxexecutiontimems int DEFAULT NULL,
-    p_createdbyagentid_clear boolean DEFAULT false,
-    p_createdbyagentid UUID DEFAULT NULL,
-    p_compensationactionid_clear boolean DEFAULT false,
-    p_compensationactionid UUID DEFAULT NULL,
-    p_compensationinputmapping_clear boolean DEFAULT false,
-    p_compensationinputmapping TEXT DEFAULT NULL,
-    p_isidempotent BOOLEAN DEFAULT NULL
-) RETURNS SETOF "__mj"."vwActions" AS $$
-DECLARE
-    v_updated_count INTEGER;
-BEGIN
-    UPDATE "__mj"."Action"
-    SET
-        "CategoryID" = CASE WHEN p_categoryid_clear = true THEN NULL ELSE COALESCE(p_categoryid, "CategoryID") END,
-        "Name" = COALESCE(p_name, "Name"),
-        "Description" = CASE WHEN p_description_clear = true THEN NULL ELSE COALESCE(p_description, "Description") END,
-        "Type" = COALESCE(p_type, "Type"),
-        "UserPrompt" = CASE WHEN p_userprompt_clear = true THEN NULL ELSE COALESCE(p_userprompt, "UserPrompt") END,
-        "UserComments" = CASE WHEN p_usercomments_clear = true THEN NULL ELSE COALESCE(p_usercomments, "UserComments") END,
-        "Code" = CASE WHEN p_code_clear = true THEN NULL ELSE COALESCE(p_code, "Code") END,
-        "CodeComments" = CASE WHEN p_codecomments_clear = true THEN NULL ELSE COALESCE(p_codecomments, "CodeComments") END,
-        "CodeApprovalStatus" = COALESCE(p_codeapprovalstatus, "CodeApprovalStatus"),
-        "CodeApprovalComments" = CASE WHEN p_codeapprovalcomments_clear = true THEN NULL ELSE COALESCE(p_codeapprovalcomments, "CodeApprovalComments") END,
-        "CodeApprovedByUserID" = CASE WHEN p_codeapprovedbyuserid_clear = true THEN NULL ELSE COALESCE(p_codeapprovedbyuserid, "CodeApprovedByUserID") END,
-        "CodeApprovedAt" = CASE WHEN p_codeapprovedat_clear = true THEN NULL ELSE COALESCE(p_codeapprovedat, "CodeApprovedAt") END,
-        "CodeLocked" = COALESCE(p_codelocked, "CodeLocked"),
-        "ForceCodeGeneration" = COALESCE(p_forcecodegeneration, "ForceCodeGeneration"),
-        "RetentionPeriod" = CASE WHEN p_retentionperiod_clear = true THEN NULL ELSE COALESCE(p_retentionperiod, "RetentionPeriod") END,
-        "Status" = COALESCE(p_status, "Status"),
-        "DriverClass" = CASE WHEN p_driverclass_clear = true THEN NULL ELSE COALESCE(p_driverclass, "DriverClass") END,
-        "ParentID" = CASE WHEN p_parentid_clear = true THEN NULL ELSE COALESCE(p_parentid, "ParentID") END,
-        "IconClass" = CASE WHEN p_iconclass_clear = true THEN NULL ELSE COALESCE(p_iconclass, "IconClass") END,
-        "DefaultCompactPromptID" = CASE WHEN p_defaultcompactpromptid_clear = true THEN NULL ELSE COALESCE(p_defaultcompactpromptid, "DefaultCompactPromptID") END,
-        "Config" = CASE WHEN p_config_clear = true THEN NULL ELSE COALESCE(p_config, "Config") END,
-        "RuntimeActionConfiguration" = CASE WHEN p_runtimeactionconfiguration_clear = true THEN NULL ELSE COALESCE(p_runtimeactionconfiguration, "RuntimeActionConfiguration") END,
-        "MaxExecutionTimeMS" = CASE WHEN p_maxexecutiontimems_clear = true THEN NULL ELSE COALESCE(p_maxexecutiontimems, "MaxExecutionTimeMS") END,
-        "CreatedByAgentID" = CASE WHEN p_createdbyagentid_clear = true THEN NULL ELSE COALESCE(p_createdbyagentid, "CreatedByAgentID") END,
-        "CompensationActionID" = CASE WHEN p_compensationactionid_clear = true THEN NULL ELSE COALESCE(p_compensationactionid, "CompensationActionID") END,
-        "CompensationInputMapping" = CASE WHEN p_compensationinputmapping_clear = true THEN NULL ELSE COALESCE(p_compensationinputmapping, "CompensationInputMapping") END,
-        "IsIdempotent" = COALESCE(p_isidempotent, "IsIdempotent"),
-        "__mj_UpdatedAt" = NOW()
-    WHERE
-        "ID" = p_id;
-
-    GET DIAGNOSTICS v_updated_count = ROW_COUNT;
-
-    IF v_updated_count = 0 THEN
-        -- Nothing was updated, return empty result set
-        RETURN;
-    END IF;
-
-    -- Return the updated record from the base view
-    RETURN QUERY
-    SELECT * FROM "__mj"."vwActions"
-    WHERE "ID" = p_id;
-END;
-$$ LANGUAGE plpgsql;
-DO $$
-DECLARE
-    r RECORD;
-BEGIN
-    FOR r IN
-        SELECT p.oid::regprocedure AS sig
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = '__mj'
-          AND p.proname = 'spUpdateAction'
-          AND p.prokind IN ('f', 'p')
-    LOOP
-        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
-    END LOOP;
-END $$;
-REVOKE UPDATE ON TABLE "__mj"."Action" FROM PUBLIC;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."Action" FROM "cdp_UI"';
-    END IF;
-END $$;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAction" TO "cdp_Integration"';
-        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."Action" TO "cdp_Integration"';
-        EXECUTE 'GRANT SELECT ("ID", "CategoryID", "Name", "Description", "Type", "UserPrompt", "UserComments", "Code", "CodeComments", "CodeApprovalStatus", "CodeApprovalComments", "CodeApprovedByUserID", "CodeApprovedAt", "CodeLocked", "ForceCodeGeneration", "RetentionPeriod", "Status", "DriverClass", "ParentID", "IconClass", "DefaultCompactPromptID", "Config", "RuntimeActionConfiguration", "MaxExecutionTimeMS", "CreatedByAgentID", "CompensationActionID", "CompensationInputMapping", "IsIdempotent") ON TABLE "__mj"."Action" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAction" TO "cdp_Developer"';
-        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."Action" TO "cdp_Developer"';
-        EXECUTE 'GRANT SELECT ("ID", "CategoryID", "Name", "Description", "Type", "UserPrompt", "UserComments", "Code", "CodeComments", "CodeApprovalStatus", "CodeApprovalComments", "CodeApprovedByUserID", "CodeApprovedAt", "CodeLocked", "ForceCodeGeneration", "RetentionPeriod", "Status", "DriverClass", "ParentID", "IconClass", "DefaultCompactPromptID", "Config", "RuntimeActionConfiguration", "MaxExecutionTimeMS", "CreatedByAgentID", "CompensationActionID", "CompensationInputMapping", "IsIdempotent") ON TABLE "__mj"."Action" TO "cdp_Developer"';
-    END IF;
-END $$;
-
-
-------------------------------------------------------------
------ TRIGGER FOR __mj_UpdatedAt field for the Action table
-------------------------------------------------------------
-CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_action"()
-RETURNS TRIGGER AS $$
-BEGIN
-    IF NEW."__mj_UpdatedAt" IS NOT DISTINCT FROM OLD."__mj_UpdatedAt" THEN
-        NEW."__mj_UpdatedAt" := NOW();
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS "trg_update_action" ON "__mj"."Action";
-
-CREATE TRIGGER "trg_update_action"
-BEFORE UPDATE ON "__mj"."Action"
-FOR EACH ROW
-EXECUTE FUNCTION "__mj"."fn_trg_update_action"();
-
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Actions
--- Item: spDeleteAction
--- ============================================================
-
-------------------------------------------------------------
------ DELETE FUNCTION FOR Action
-------------------------------------------------------------
-DO $do$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN SELECT oid::regprocedure AS sig
-             FROM pg_proc
-             WHERE proname = 'spDeleteAction'
-               AND pronamespace = '__mj'::regnamespace
-    LOOP
-        EXECUTE 'DROP FUNCTION ' || r.sig::text;
-    END LOOP;
-END
-$do$;
-
-CREATE OR REPLACE FUNCTION "__mj"."spDeleteAction"(
-    p_id UUID
-) RETURNS TABLE("ID" UUID) AS $$
-#variable_conflict use_column
-DECLARE
-    v_affected_count INTEGER;
-    v_rec RECORD;
-BEGIN
-    -- Cascade: Set MJ: AI Agent Actions.ActionID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AIAgentAction"
-        WHERE "ActionID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."AIAgentAction"
-        SET "ActionID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: AI Agent Steps.ActionID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AIAgentStep"
-        WHERE "ActionID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."AIAgentStep"
-        SET "ActionID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Delete MJ: AI Skill Actions records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AISkillAction"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteAISkillAction"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Action Authorizations records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ActionAuthorization"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteActionAuthorization"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Action Contexts records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ActionContext"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteActionContext"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Action Execution Logs records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ActionExecutionLog"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteActionExecutionLog"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Action Libraries records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ActionLibrary"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteActionLibrary"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Action Params records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ActionParam"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteActionParam"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Action Result Codes records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ActionResultCode"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteActionResultCode"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Actions records via ParentID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."Action"
-        WHERE "ParentID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteAction"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Set MJ: Actions.CompensationActionID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."Action"
-        WHERE "CompensationActionID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."Action"
-        SET "CompensationActionID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Delete MJ: Entity Actions records via ActionID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."EntityAction"
-        WHERE "ActionID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteEntityAction"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Set MJ: Graph Metric Triggers.ActionID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."GraphMetricTrigger"
-        WHERE "ActionID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."GraphMetricTrigger"
-        SET "ActionID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: MCP Server Tools.GeneratedActionID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."MCPServerTool"
-        WHERE "GeneratedActionID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."MCPServerTool"
-        SET "GeneratedActionID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: Record Processes.ActionID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."RecordProcess"
-        WHERE "ActionID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."RecordProcess"
-        SET "ActionID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: Tasks.ActionID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."Task"
-        WHERE "ActionID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."Task"
-        SET "ActionID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-    
-    DELETE FROM "__mj"."Action"
-    WHERE "ID" = p_id;
-
-    GET DIAGNOSTICS v_affected_count = ROW_COUNT;
-
-    IF v_affected_count = 0 THEN
-        RETURN QUERY SELECT NULL::UUID AS "ID";
-    ELSE
-        RETURN QUERY SELECT p_id AS "ID";
-    END IF;
-END;
-$$ LANGUAGE plpgsql;
-DO $$
-DECLARE
-    r RECORD;
-BEGIN
-    FOR r IN
-        SELECT p.oid::regprocedure AS sig
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = '__mj'
-          AND p.proname = 'spDeleteAction'
-          AND p.prokind IN ('f', 'p')
-    LOOP
-        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
-    END LOOP;
-END $$;
-REVOKE DELETE ON TABLE "__mj"."Action" FROM PUBLIC;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE DELETE ON TABLE "__mj"."Action" FROM "cdp_UI"';
-    END IF;
-END $$;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAction" TO "cdp_Integration"';
-        EXECUTE 'GRANT DELETE ON TABLE "__mj"."Action" TO "cdp_Integration"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."Action" TO "cdp_Integration"';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAction" TO "cdp_Developer"';
-        EXECUTE 'GRANT DELETE ON TABLE "__mj"."Action" TO "cdp_Developer"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."Action" TO "cdp_Developer"';
     END IF;
 END $$;
 
