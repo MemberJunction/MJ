@@ -230,7 +230,10 @@ export function IsStatementGroundedInEvidence(
 
     // H13: Atomic-clause subject-predicate-object binding — prevents cross-clause entity/polarity swapping
     // (e.g. "The committee approved Alice and rejected Bob." MUST reject "The committee approved Bob.")!
-    const allAtomicClauses = citedItems.flatMap((it) => splitAtomicClauses(`${it.Title}. ${it.ExcerptText}`));
+    const allAtomicClauses = citedItems.flatMap((it) => {
+        const clauses = splitAtomicClauses(it.ExcerptText);
+        return clauses.length > 0 ? clauses.map((c) => `${it.Title} ${c}`) : [it.Title];
+    });
     const claimProperNouns = extractProperNounTokens(statementText);
     const claimNumbers = extractNumericLiterals(statementText);
     const claimPredicates = new Set<string>();
@@ -282,43 +285,72 @@ export function IsStatementGroundedInEvidence(
         }
     }
 
-    // H13: Directional Subject-Verb-Object order verification (rejects "Bob paid Alice $500." against "Alice paid Bob $500.")!
-    if (claimProperNouns.length >= 2) {
-        for (const verb of DIRECTIONAL_VERBS) {
-            const verbRe = new RegExp(`\\b${verb}\\b`);
-            const claimVerbMatch = verbRe.exec(claimLower);
-            if (!claimVerbMatch) continue;
-            const claimVerbIdx = claimVerbMatch.index;
-            const beforeEntities = claimProperNouns.filter((e) => {
-                const idx = claimLower.indexOf(e);
-                return idx >= 0 && idx < claimVerbIdx;
+    // H13: Single-clause co-location of ALL bound entities + numeric amounts + grammatical voice/SVO direction!
+    if (claimProperNouns.length > 0 && claimNumbers.length > 0 && allAtomicClauses.length > 1) {
+        const allBoundPresentInOneClause = allAtomicClauses.some((clause) => {
+            const clLower = clause.toLowerCase();
+            const clNums = new Set(extractNumericLiterals(clause));
+            if (!claimNumbers.every((n) => clNums.has(n))) return false;
+            return claimProperNouns.every((e) => {
+                const esc = e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                return new RegExp(`\\b${esc}\\b`).test(clLower);
             });
-            const afterEntities = claimProperNouns.filter((e) => {
-                const idx = claimLower.indexOf(e, claimVerbIdx + verb.length);
-                return idx > claimVerbIdx;
-            });
-            if (beforeEntities.length === 0 || afterEntities.length === 0) continue;
+        });
+        if (!allBoundPresentInOneClause) {
+            return {
+                Grounded: false,
+                Reason: 'Claim combines entities and numeric amounts from separate evidence clauses without single-clause support',
+            };
+        }
+    }
 
-            // Require at least one atomic clause in cited evidence matching the SAME subject -> verb -> object ordering!
+    if (claimProperNouns.length >= 2) {
+        const extractSemanticRoles = (textLower: string, verb: string, entities: string[]): { subjects: string[]; objects: string[] } | null => {
+            const verbRe = new RegExp(`\\b${verb}\\b`);
+            const m = verbRe.exec(textLower);
+            if (!m) return null;
+            const vIdx = m.index;
+            const passiveRe = new RegExp(`\\b(?:was|were|is|are|been|be|got|getting)\\s+(?:[a-z']+\\s+){0,2}${verb}\\b`);
+            const byMatch = /\bby\b/.exec(textLower.slice(vIdx + verb.length));
+            const isPassive = passiveRe.test(textLower) && byMatch !== null;
+            const before = entities.filter((e) => {
+                const idx = textLower.indexOf(e);
+                return idx >= 0 && idx < vIdx;
+            });
+            if (isPassive && byMatch) {
+                const byAbsIdx = vIdx + verb.length + byMatch.index;
+                const agentsAfterBy = entities.filter((e) => {
+                    const idx = textLower.indexOf(e, byAbsIdx + 2);
+                    return idx > byAbsIdx;
+                });
+                return { subjects: agentsAfterBy, objects: before };
+            }
+            const after = entities.filter((e) => {
+                const idx = textLower.indexOf(e, vIdx + verb.length);
+                return idx > vIdx;
+            });
+            return { subjects: before, objects: after };
+        };
+
+        for (const verb of DIRECTIONAL_VERBS) {
+            const claimRoles = extractSemanticRoles(claimLower, verb, claimProperNouns);
+            if (!claimRoles || claimRoles.subjects.length === 0 || claimRoles.objects.length === 0) continue;
+
             const orderSupported = allAtomicClauses.some((clause) => {
                 const clLower = clause.toLowerCase();
-                const clVerb = verbRe.exec(clLower);
-                if (!clVerb) return false;
-                const vIdx = clVerb.index;
-                const allBeforeMatch = beforeEntities.every((subj) => {
-                    const sIdx = clLower.indexOf(subj);
-                    return sIdx >= 0 && sIdx < vIdx;
-                });
-                const allAfterMatch = afterEntities.every((obj) => {
-                    const oIdx = clLower.indexOf(obj, vIdx + verb.length);
-                    return oIdx > vIdx;
-                });
-                return allBeforeMatch && allAfterMatch;
+                if (claimNumbers.length > 0) {
+                    const clNums = new Set(extractNumericLiterals(clause));
+                    if (!claimNumbers.every((n) => clNums.has(n))) return false;
+                }
+                const clRoles = extractSemanticRoles(clLower, verb, claimProperNouns);
+                if (!clRoles) return false;
+                return claimRoles.subjects.every((s) => clRoles.subjects.includes(s))
+                    && claimRoles.objects.every((o) => clRoles.objects.includes(o));
             });
             if (!orderSupported) {
                 return {
                     Grounded: false,
-                    Reason: `Directional relationship around '${verb}' does not match subject-object order in cited evidence`,
+                    Reason: `Directional relationship around '${verb}' does not match semantic subject-object direction and amount in a single evidence clause`,
                 };
             }
         }

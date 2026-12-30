@@ -150,4 +150,33 @@ describe('Astra R4 Seal RecordDigest Invariants (H9, H13, H21, H22, H23, H25)', 
         expect(IsStatementGroundedInEvidence('Bob paid Alice $500.', [payEv]).Grounded).toBe(false);
         expect(IsStatementGroundedInEvidence('Alice paid Bob $500.', [payEv]).Grounded).toBe(true);
     });
+
+    it('H13-R6: rejects cross-clause amount mixing and passive-voice direction inversion', () => {
+        const base: RecordDigestEvidenceItem = {
+            EvidenceID: 'ev-r6-1',
+            SourceKey: 'icf.finance',
+            SourceKind: 'ForeignKey',
+            OwnerApp: 'ICF',
+            EvidenceLocator: 'Ledger/1',
+            Title: 'Payments',
+            TrustTier: 'High',
+            IdentityStatus: 'Internal',
+            ConfidenceScore: 1,
+            ExcerptText: 'Alice paid Bob 500 dollars. Carol paid Dave 900 dollars.',
+            ObservedAtISO: '2026-04-01T00:00:00Z',
+            AccessRuleLabel: 'ICF Staff',
+            ContentFingerprint: 'fp-r6-1',
+        };
+        expect(IsStatementGroundedInEvidence('Alice paid Bob 900 dollars.', [base]).Grounded).toBe(false);
+        expect(IsStatementGroundedInEvidence('Alice paid Bob 500 dollars.', [base]).Grounded).toBe(true);
+
+        const passiveEv: RecordDigestEvidenceItem = {
+            ...base,
+            EvidenceID: 'ev-r6-2',
+            ExcerptText: 'Alice was paid $500 by Bob.',
+        };
+        expect(IsStatementGroundedInEvidence('Alice paid Bob $500.', [passiveEv]).Grounded).toBe(false);
+        expect(IsStatementGroundedInEvidence('Bob paid Alice $500.', [passiveEv]).Grounded).toBe(true);
+        expect(IsStatementGroundedInEvidence('Alice was paid $500 by Bob.', [passiveEv]).Grounded).toBe(true);
+    });
 });

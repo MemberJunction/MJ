@@ -1459,9 +1459,10 @@ import {
     RecordComparisonCompareServerOperation,
 } from '@memberjunction/record-comparison';
 
-// @memberjunction/record-digests-engine (12 classes)
+// @memberjunction/record-digests-engine (13 classes)
 import {
     BuildRecordDigestAction,
+    MJRecordDigestTypeServerEntity,
     RecordDigestAdvanceEpochServerOperation,
     RecordDigestArtifactPermissionDelegate,
     RecordDigestCancelServerOperation,
@@ -3830,6 +3831,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RecordClonePlanServerOperation,
     RecordComparisonCompareServerOperation,
     BuildRecordDigestAction,
+    MJRecordDigestTypeServerEntity,
     RecordDigestAdvanceEpochServerOperation,
     RecordDigestArtifactPermissionDelegate,
     RecordDigestCancelServerOperation,
@@ -3960,11 +3962,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentSkillsHelper,
     AgentStepExecutionHelper,
     AgentSubAgentHelper,
-    ArtifactWorkspaceChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
     CardsChannelServer,
     ChatStepHandler,
@@ -4164,11 +4166,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TestingFinalizeEvalTriageCycleAction,
     TestingRunSampledAgentRubricEvalsAction,
     TestingRunSampledEvalTriageWorkflowAction,
-    TestingTriageEvalRegressionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -4368,11 +4370,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TestingInspectEvidenceServerOperation,
     TestingPreviewPromotionServerOperation,
     ComputerUseAction,
-    ComputerUseTestDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ComputerUseTestDriver,
     DecisionFeaturePipelineDriver,
     FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,
@@ -4572,11 +4574,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetSignatureStatusAction,
     GetSkillDetailsAction,
     GetStockPriceAction,
-    GetUploadUrlAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetUploadUrlAction,
     GetViewTypeSchemaAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
@@ -4776,11 +4778,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
-    InboxListChannelsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxListChannelsServerOperation,
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
@@ -4939,7 +4941,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2137;
+export const CLASS_REGISTRATIONS_COUNT = 2138;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

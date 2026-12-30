@@ -263,6 +263,14 @@ export class RecordDigestsDashboardResourceComponent
         const hasTxGroup = typeof (provider as { CreateTransactionGroup?: unknown }).CreateTransactionGroup === 'function';
         if (hasTxGroup) {
             const tg = await provider.CreateTransactionGroup();
+            // H15: Queue dtype Revision CAS save FIRST in TransactionGroup so server-side MJRecordDigestTypeServerEntity locks + validates Revision before source mutations!
+            dtype.Revision = Number(dtype.Revision ?? 1) + 1;
+            dtype.TransactionGroup = tg;
+            if (!(await dtype.Save())) {
+                this.WorkspaceState = previousConfirmedState;
+                this.cdr.markForCheck();
+                throw new Error(`Failed queueing transactional revision bump for digest type '${dtype.TypeKey}'`);
+            }
             for (const change of dirtySources) {
                 change.entity.Enabled = change.nextEnabled;
                 change.entity.TransactionGroup = tg;
@@ -271,13 +279,6 @@ export class RecordDigestsDashboardResourceComponent
                     this.cdr.markForCheck();
                     throw new Error(`Failed queueing transactional save for source '${change.entity.OwnerApp}/${change.entity.SourceKey}'`);
                 }
-            }
-            dtype.Revision = Number(dtype.Revision ?? 1) + 1;
-            dtype.TransactionGroup = tg;
-            if (!(await dtype.Save())) {
-                this.WorkspaceState = previousConfirmedState;
-                this.cdr.markForCheck();
-                throw new Error(`Failed queueing transactional revision bump for digest type '${dtype.TypeKey}'`);
             }
             // H15: Final pre-submit CAS verification against latest persisted revision
             const verifyType = await provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types');

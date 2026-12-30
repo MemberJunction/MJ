@@ -489,8 +489,8 @@ export class QueueProcessRunDispatcher {
                     return { kind: 'empty' as const, status: run.Status };
                 }
 
-                // H24 & H3: BEFORE requiring fresh admission, check if a durable Completed digest request already exists for claimable.LogicalItemKey!
-                // If so, reconcile item completion & exact digest expenditure atomically without double-charging or needing a second reservation!
+                // H24 & H3: BEFORE requiring fresh admission, reconcile any durable terminal digest (Ready/Limited/Unchanged EVEN IF request is still Pending,
+                // OR Failed/Cancelled expired attempt whose reservation must be released before fresh admission)!
                 if (!runDryRun && claimable.LogicalItemKey) {
                     const reconciled = await this.tryReconcileDurableCompletedItem({
                         unit,
@@ -499,6 +499,9 @@ export class QueueProcessRunDispatcher {
                         contextUser: options.ContextUser,
                     });
                     if (reconciled) {
+                        if (reconciled.releasedForRetry) {
+                            return { kind: 'retry' as const, status: reconciled.status };
+                        }
                         return { kind: 'reconciled' as const, status: reconciled.status, itemStatus: reconciled.itemStatus, costCap: reconciled.costCapHit };
                     }
                 }
@@ -729,10 +732,14 @@ export class QueueProcessRunDispatcher {
                     // H24 & H3: Atomically reconcile stranded reservation & incurred spend; roll back item if header save fails!
                     let headerDirty = false;
                     let savedItemPrev: { Status: MJProcessRunItemEntity['Status']; LeaseToken: string | null; LeaseExpiresAt: Date | null; ReservedCostUSD: number; SettledCostUSD: number } | null = null;
+                    // H3: If THIS worker still owns the exact LeaseToken, 100% of rawCost is this distinct attempt's new spend!
+                    const stillOwnsAttempt = freshItem.Status === 'Leased' && freshItem.LeaseToken === leased.leaseToken;
                     const alreadyReconciledCost = Number(freshItem.SettledCostUSD ?? 0);
-                    const incrementalCost = Math.max(0, rawCost - alreadyReconciledCost);
+                    const incrementalCost = stillOwnsAttempt
+                        ? rawCost
+                        : Math.max(0, rawCost - alreadyReconciledCost);
 
-                    if (freshItem.Status === 'Leased' && freshItem.LeaseToken === leased.leaseToken) {
+                    if (stillOwnsAttempt) {
                         const prevRes = Number(freshItem.ReservedCostUSD ?? leased.reservedUSD);
                         savedItemPrev = {
                             Status: freshItem.Status,
@@ -938,15 +945,17 @@ export class QueueProcessRunDispatcher {
         run: MJProcessRunEntity;
         item: MJProcessRunItemEntity;
         contextUser: UserInfo;
-    }): Promise<{ status: string; itemStatus: MJProcessRunItemEntity['Status']; costCapHit: boolean } | null> {
+    }): Promise<{ status: string; itemStatus: MJProcessRunItemEntity['Status']; costCapHit: boolean; releasedForRetry?: boolean } | null> {
         const { unit, run, item, contextUser } = params;
         try {
             const rv = RunView.FromMetadataProvider(unit);
+            // H24: Query ALL request statuses (Pending, Completed, Failed, Cancelled) so post-publish Pending requests AND failed attempts both reconcile!
             const reqRes = await rv.RunView<{ ID: string; RecordDigestID: string | null; Status: string }>(
                 {
                     EntityName: 'MJ: Record Digest Requests',
                     Fields: ['ID', 'RecordDigestID', 'Status'],
-                    ExtraFilter: `IdempotencyKey = '${EscapeSQLString(item.LogicalItemKey)}' AND Status = 'Completed'`,
+                    ExtraFilter: `IdempotencyKey = '${EscapeSQLString(item.LogicalItemKey)}'`,
+                    OrderBy: '__mj_UpdatedAt DESC',
                     MaxRows: 1,
                     ResultType: 'simple',
                     BypassCache: true,
@@ -972,6 +981,42 @@ export class QueueProcessRunDispatcher {
                 return null;
             }
             const dig = digRes.Results[0];
+
+            // H24: If the prior expired lease's durable digest is terminally Failed/Cancelled, reconcile its actual spend & release its stranded reservation before fresh admission!
+            if ((dig.Status === 'Failed' || dig.Status === 'Cancelled') && item.Status === 'Leased') {
+                const prevRes = Number(item.ReservedCostUSD ?? 0);
+                const alreadySettledOnItem = Number(item.SettledCostUSD ?? 0);
+                const durableCost = Math.max(0, Number(dig.ActualCostUSD ?? 0));
+                const deltaCost = Math.max(0, durableCost - alreadySettledOnItem);
+                const prevSnap = {
+                    Status: item.Status,
+                    LeaseToken: item.LeaseToken,
+                    LeaseExpiresAt: item.LeaseExpiresAt,
+                    ReservedCostUSD: item.ReservedCostUSD,
+                    SettledCostUSD: item.SettledCostUSD,
+                };
+                item.Status = 'Queued';
+                item.LeaseToken = null;
+                item.LeaseExpiresAt = null;
+                item.ReservedCostUSD = 0;
+                item.SettledCostUSD = alreadySettledOnItem + deltaCost;
+                if (!(await item.Save())) {
+                    return null;
+                }
+                run.ReservedCostUSD = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevRes);
+                run.SettledCostUSD = Number(run.SettledCostUSD ?? 0) + deltaCost;
+                if (!(await run.Save())) {
+                    item.Status = prevSnap.Status;
+                    item.LeaseToken = prevSnap.LeaseToken;
+                    item.LeaseExpiresAt = prevSnap.LeaseExpiresAt;
+                    item.ReservedCostUSD = prevSnap.ReservedCostUSD;
+                    item.SettledCostUSD = prevSnap.SettledCostUSD;
+                    await item.Save().catch(() => undefined);
+                    throw new Error(`Failed persisting durable item reconciliation on Process Run '${run.ID}'`);
+                }
+                return { status: run.Status, itemStatus: 'Queued', costCapHit: false, releasedForRetry: true };
+            }
+
             if (dig.Status !== 'Ready' && dig.Status !== 'Limited' && dig.Status !== 'Unchanged') {
                 return null;
             }

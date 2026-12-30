@@ -533,6 +533,14 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     const digest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                     if ((await digest.Load(input.RecordDigestID!)) && (UUIDsEqual(digest.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
                         if (digest.Status === 'Queued' || digest.Status === 'Collecting' || digest.Status === 'Writing') {
+                            if (md instanceof DatabaseProviderBase) {
+                                const claimed = await this.tryConditionalSqlDigestStatusClaim(digest.ID, 'Cancelled', md, systemUser);
+                                if (!claimed) {
+                                    const re = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                                    await re.Load(digest.ID);
+                                    return { Cancelled: false, Status: re.Status };
+                                }
+                            }
                             digest.Status = 'Cancelled';
                             digest.CompletedAt = new Date();
                             if (!(await digest.Save())) {
@@ -854,6 +862,21 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                         if ((existingReq.Status === 'Pending' || existingReq.Status === 'Joined') && existingReq.RecordDigestID) {
                             const ownerDigest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                             if (await ownerDigest.Load(existingReq.RecordDigestID)) {
+                                // H8: If linked digest ALREADY published/completed before post-commit request bookkeeping finished, reconcile & return it ($0)!
+                                if (ownerDigest.Status === 'Ready' || ownerDigest.Status === 'Limited' || ownerDigest.Status === 'Unchanged') {
+                                    const canonicalId = ownerDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : ownerDigest.ID;
+                                    const canonicalDigest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                                    const targetDigest = (await canonicalDigest.Load(canonicalId)) ? canonicalDigest : ownerDigest;
+                                    existingReq.RecordDigestID = targetDigest.ID;
+                                    existingReq.Status = 'Completed';
+                                    existingReq.CompletedAt = existingReq.CompletedAt ?? new Date();
+                                    await existingReq.Save().catch(() => undefined);
+                                    const cits = await this.loadCitations(targetDigest.ID, provider, systemUser);
+                                    return {
+                                        kind: 'cached' as const,
+                                        output: { ...this.toBuildOutput(targetDigest, document, true, cits.length), ActualCostUSD: 0 },
+                                    };
+                                }
                                 const isActiveOwner = ownerDigest.Status === 'Queued' || ownerDigest.Status === 'Collecting' || ownerDigest.Status === 'Writing';
                                 const ownerAgeMs = ownerDigest.StartedAt ? Date.now() - new Date(ownerDigest.StartedAt).getTime() : 0;
                                 if (isActiveOwner && ownerAgeMs <= staleThresholdMs) {
@@ -1171,7 +1194,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 if ((await prev.Load(document.LatestDigestID)) && prev.SourceHash === sourceHash && prev.ArtifactVersionID) {
                     const prevEpochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(prev.EpochVectorJSON, provider, systemUser)).Authorized;
                     if (prevEpochOk && (prev.Status === 'Ready' || prev.Status === 'Limited')) {
-                        await this.finalizeReservedNonPublishingRun({
+                        const finalized = await this.finalizeReservedNonPublishingRun({
                             activeDigest,
                             document,
                             reservedGeneration,
@@ -1187,8 +1210,16 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                             sourceCount: sources.length,
                             held: allHeld,
                             asOfAt: prev.AsOfAt ?? new Date(),
+                            input,
+                            caller,
+                            provider,
+                            systemUser,
                         });
-                        await this.recordRequestOutcome(input, document.ID, prev.ID, caller, 'Completed', provider, systemUser);
+                        if (!finalized) {
+                            const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
+                            return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
+                        }
+                        await this.recordRequestOutcome(input, document.ID, prev.ID, caller, 'Completed', provider, systemUser).catch(() => undefined);
                         const prevCitations = await this.loadCitations(prev.ID, provider, systemUser);
                         return {
                             RecordDigestID: prev.ID,
@@ -1218,7 +1249,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
 
             // Step 5b: Refuse publication when hard cost ceiling breached OR when AllowPartialResults = false
             if (costCeilingBreached || (limitReason !== 'None' && !digestType.AllowPartialResults)) {
-                await this.finalizeReservedNonPublishingRun({
+                const finalized = await this.finalizeReservedNonPublishingRun({
                     activeDigest,
                     document,
                     reservedGeneration,
@@ -1234,9 +1265,17 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     sourceCount: sources.length,
                     held: allHeld,
                     asOfAt: null,
+                    input,
+                    caller,
+                    provider,
+                    systemUser,
                 });
-                await this.recordRequestOutcome(input, document.ID, activeDigest.ID, caller, 'Completed', provider, systemUser);
-                return this.toBuildOutput(activeDigest, document, false, 0);
+                if (!finalized) {
+                    const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
+                    return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
+                }
+                await this.recordRequestOutcome(input, document.ID, finalized.ID, caller, 'Completed', provider, systemUser).catch(() => undefined);
+                return this.toBuildOutput(finalized, document, false, 0);
             }
 
             // Step 6: Conditional locked transition Collecting -> Writing so Cancel() can NEVER be overwritten (H20) + check AbortSignal (H2)!
@@ -1263,7 +1302,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             });
             totalCostUSD += Math.max(0, synth.CostUSD);
             if (totalCostUSD > limits.MaxCostUSD + 1e-9) {
-                await this.finalizeReservedNonPublishingRun({
+                const finalized = await this.finalizeReservedNonPublishingRun({
                     activeDigest,
                     document,
                     reservedGeneration,
@@ -1279,9 +1318,17 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     sourceCount: sources.length,
                     held: allHeld,
                     asOfAt: null,
+                    input,
+                    caller,
+                    provider,
+                    systemUser,
                 });
-                await this.recordRequestOutcome(input, document.ID, activeDigest.ID, caller, 'Completed', provider, systemUser);
-                return this.toBuildOutput(activeDigest, document, false, 0);
+                if (!finalized) {
+                    const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
+                    return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
+                }
+                await this.recordRequestOutcome(input, document.ID, finalized.ID, caller, 'Completed', provider, systemUser).catch(() => undefined);
+                return this.toBuildOutput(finalized, document, false, 0);
             }
 
             const validation = ValidateAndFilterClaims(synth.Draft, allEvidence);
@@ -1311,10 +1358,13 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
             }
 
-            // H20: Serialize Step 7 publication under the SAME document lock as Cancel() and recheck BOTH digest & request cancellation!
+            // H20 & H8: Serialize Step 7 publication under docLock + DB row lock + conditional terminal ownership check!
             const txProvider = provider instanceof DatabaseProviderBase ? provider : null;
             const published = await docLock.Run(`doc:${document.ID}`, () =>
                 RunInEntityTransaction(txProvider, async () => {
+                    if (txProvider) {
+                        await this.lockDigestDocumentRow(document.ID, txProvider, systemUser);
+                    }
                     if (await this.isBuildCancelled(activeDigest.ID, input, caller, provider, systemUser)) {
                         return null;
                     }
@@ -1329,33 +1379,44 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                         provider,
                     });
 
+                    const targetStatus: MJRecordDigestEntity['Status'] = limitReason === 'None' ? 'Ready' : 'Limited';
+                    if (txProvider) {
+                        const claimedTerminal = await this.tryConditionalSqlDigestStatusClaim(activeDigest.ID, targetStatus, txProvider, systemUser);
+                        if (!claimedTerminal) {
+                            throw new RecordDigestBuildError('ABORT_CANCELLED_PUBLICATION', totalCostUSD, activeDigest.ID);
+                        }
+                    }
+
                     const latestActive = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                     const digest = (await latestActive.Load(activeDigest.ID)) ? latestActive : activeDigest;
-                    if (digest.Status === 'Cancelled') {
+                    if (digest.Status === 'Cancelled' || (await this.isBuildCancelled(activeDigest.ID, input, caller, provider, systemUser))) {
+                        if (txProvider) {
+                            throw new RecordDigestBuildError('ABORT_CANCELLED_PUBLICATION', totalCostUSD, activeDigest.ID);
+                        }
                         return null;
                     }
-                digest.VersionNumber = artifactInfo.VersionNumber;
-                digest.ArtifactVersionID = artifactInfo.ArtifactVersionID;
-                digest.SourceHash = sourceHash;
-                digest.RecipeHash = recipeHash;
-                digest.PolicyHash = policyHash;
-                digest.EpochVectorJSON = JSON.stringify(epochVector);
-                digest.InputManifestJSON = JSON.stringify({
-                    EvidenceIDs: allEvidence.map((e) => e.EvidenceID),
-                    RejectedClaims: validation.RejectedClaims,
-                });
-                digest.PendingDisambiguationsJSON = allHeld.length > 0 ? JSON.stringify(allHeld) : null;
-                digest.Status = limitReason === 'None' ? 'Ready' : 'Limited';
-                digest.LimitReason = limitReason;
-                digest.EstimatedCostUSD = totalCostUSD;
-                digest.ActualCostUSD = totalCostUSD;
-                digest.RecordsExamined = recordsExamined;
-                digest.SourceCount = sources.length;
-                digest.CompletedAt = new Date();
-                digest.AsOfAt = asOfAt;
-                if (!(await digest.Save())) {
-                    throw new Error(`Failed saving Record Digest: ${digest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                }
+                    digest.VersionNumber = artifactInfo.VersionNumber;
+                    digest.ArtifactVersionID = artifactInfo.ArtifactVersionID;
+                    digest.SourceHash = sourceHash;
+                    digest.RecipeHash = recipeHash;
+                    digest.PolicyHash = policyHash;
+                    digest.EpochVectorJSON = JSON.stringify(epochVector);
+                    digest.InputManifestJSON = JSON.stringify({
+                        EvidenceIDs: allEvidence.map((e) => e.EvidenceID),
+                        RejectedClaims: validation.RejectedClaims,
+                    });
+                    digest.PendingDisambiguationsJSON = allHeld.length > 0 ? JSON.stringify(allHeld) : null;
+                    digest.Status = targetStatus;
+                    digest.LimitReason = limitReason;
+                    digest.EstimatedCostUSD = totalCostUSD;
+                    digest.ActualCostUSD = totalCostUSD;
+                    digest.RecordsExamined = recordsExamined;
+                    digest.SourceCount = sources.length;
+                    digest.CompletedAt = new Date();
+                    digest.AsOfAt = asOfAt;
+                    if (!(await digest.Save())) {
+                        throw new Error(`Failed saving Record Digest: ${digest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
 
                 for (const cit of validation.Citations) {
                     const citRow = await provider.GetEntityObject<MJRecordDigestCitationEntity>(DIGEST_CITATIONS_ENTITY, systemUser);
@@ -1411,6 +1472,10 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             }
             return this.toBuildOutput(published, document, false, validation.Citations.length);
         } catch (error) {
+            if (error instanceof RecordDigestBuildError && error.message === 'ABORT_CANCELLED_PUBLICATION') {
+                const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
+                return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
+            }
             // H23: NEVER mutate an already-published digest!
             if (publicationCommitted) {
                 throw error;
@@ -1650,6 +1715,24 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         return target;
     }
 
+    private async tryConditionalSqlDigestStatusClaim(
+        activeDigestId: string,
+        nextStatus: string,
+        provider: DatabaseProviderBase,
+        systemUser: UserInfo,
+    ): Promise<boolean> {
+        const entity = provider.EntityByName(DIGESTS_ENTITY);
+        if (!entity) return true;
+        const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+        const q = (c: string) => provider.QuoteIdentifier(c);
+        const p = (i: number) => provider.BuildParameterPlaceholder(i);
+        const sql = provider.PlatformKey === 'postgresql'
+            ? `UPDATE ${table} SET ${q('Status')} = ${p(0)} WHERE ${q('ID')} = ${p(1)} AND ${q('Status')} IN ('Queued', 'Collecting', 'Writing') RETURNING ${q('ID')}`
+            : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('Status')} = ${p(0)} OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(1)} AND ${q('Status')} IN ('Queued', 'Collecting', 'Writing'); SELECT ID FROM @out`;
+        const rows = await provider.ExecuteSQL<{ ID: string }>(sql, [nextStatus, activeDigestId], { description: 'Conditional RecordDigest terminal transition' }, systemUser);
+        return Array.isArray(rows) && rows.length === 1;
+    }
+
     private async finalizeReservedNonPublishingRun(params: {
         activeDigest: MJRecordDigestEntity;
         document: MJRecordDigestDocumentEntity;
@@ -1666,28 +1749,49 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         sourceCount: number;
         held: RecordDigestDisambiguationCandidate[];
         asOfAt: Date | null;
-    }): Promise<void> {
-        const row = params.activeDigest;
-        row.VersionNumber = 0;
-        row.ArtifactVersionID = params.artifactVersionId;
-        row.SourceHash = params.sourceHash;
-        row.RecipeHash = params.recipeHash;
-        row.PolicyHash = params.policyHash;
-        row.EpochVectorJSON = JSON.stringify(params.epochVector);
-        row.PendingDisambiguationsJSON = params.held.length > 0 ? JSON.stringify(params.held) : null;
-        row.Status = params.status;
-        row.LimitReason = params.limitReason;
-        row.EstimatedCostUSD = params.costUSD;
-        row.ActualCostUSD = params.costUSD;
-        row.RecordsExamined = params.recordsExamined;
-        row.SourceCount = params.sourceCount;
-        row.CompletedAt = new Date();
-        if (params.asOfAt) {
-            row.AsOfAt = params.asOfAt;
-        }
-        await row.Save();
-        params.document.CurrentGeneration = Math.max(Number(params.document.CurrentGeneration ?? 0), params.reservedGeneration);
-        await params.document.Save();
+        input: RecordDigestGetOrBuildInput;
+        caller: UserInfo;
+        provider: IMetadataProvider;
+        systemUser: UserInfo;
+    }): Promise<MJRecordDigestEntity | null> {
+        const docLock = getDigestLock(params.provider);
+        return docLock.Run(`doc:${params.document.ID}`, async () => {
+            if (await this.isBuildCancelled(params.activeDigest.ID, params.input, params.caller, params.provider, params.systemUser)) {
+                return null;
+            }
+            if (params.provider instanceof DatabaseProviderBase) {
+                const claimed = await this.tryConditionalSqlDigestStatusClaim(params.activeDigest.ID, params.status, params.provider, params.systemUser);
+                if (!claimed) {
+                    return null;
+                }
+            }
+            const fresh = await params.provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, params.systemUser);
+            const row = (await fresh.Load(params.activeDigest.ID)) ? fresh : params.activeDigest;
+            if (row.Status === 'Cancelled') {
+                return null;
+            }
+            row.VersionNumber = 0;
+            row.ArtifactVersionID = params.artifactVersionId;
+            row.SourceHash = params.sourceHash;
+            row.RecipeHash = params.recipeHash;
+            row.PolicyHash = params.policyHash;
+            row.EpochVectorJSON = JSON.stringify(params.epochVector);
+            row.PendingDisambiguationsJSON = params.held.length > 0 ? JSON.stringify(params.held) : null;
+            row.Status = params.status;
+            row.LimitReason = params.limitReason;
+            row.EstimatedCostUSD = params.costUSD;
+            row.ActualCostUSD = params.costUSD;
+            row.RecordsExamined = params.recordsExamined;
+            row.SourceCount = params.sourceCount;
+            row.CompletedAt = new Date();
+            if (params.asOfAt) {
+                row.AsOfAt = params.asOfAt;
+            }
+            await row.Save();
+            params.document.CurrentGeneration = Math.max(Number(params.document.CurrentGeneration ?? 0), params.reservedGeneration);
+            await params.document.Save();
+            return row;
+        });
     }
 
     private async ensureManagedArtifactAndPublishVersion(params: {

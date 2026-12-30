@@ -9,3 +9,5 @@ export * from './RecordDigestSecurityService.js';
 export * from './RecordDigestEngine.js';
 export * from './RecordDigestOperations.js';
 export * from './BuildRecordDigestAction.js';
+
+export * from './MJRecordDigestTypeServerEntity.js';
