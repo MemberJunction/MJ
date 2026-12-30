@@ -13,6 +13,8 @@ const appNodeModules = path.join(appRoot, 'node_modules');
 const workspacePackages = [
   ['@memberjunction/financial-math', path.join(buildRoot, 'packages/FinancialMath')],
   ['@memberjunction/markdown-core', path.join(buildRoot, 'packages/MarkdownCore')],
+  ['@memberjunction/ui-primitives-core', path.join(buildRoot, 'packages/UI/primitives-core')],
+  ['@memberjunction/diagram-core', path.join(buildRoot, 'packages/UI/diagram-core')],
   ['@memberjunction/artifacts-core', path.join(buildRoot, 'packages/UI/artifacts-core')],
   ['@memberjunction/video-studio-core', path.join(buildRoot, 'packages/AI/VideoStudio/Core')],
 ];

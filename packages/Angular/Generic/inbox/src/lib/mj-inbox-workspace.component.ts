@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import {
   AfterAttachToRecordEventArgs,
+  AfterBulkThreadActionEventArgs,
   AfterCancelUndoOutboxEventArgs,
   AfterDraftReplyEventArgs,
   AfterGovernanceSaveEventArgs,
@@ -21,6 +22,7 @@ import {
   AfterThreadActionEventArgs,
   AfterThreadSelectEventArgs,
   BeforeAttachToRecordEventArgs,
+  BeforeBulkThreadActionEventArgs,
   BeforeCancelUndoOutboxEventArgs,
   BeforeDraftReplyEventArgs,
   BeforeGovernanceSaveEventArgs,
@@ -31,6 +33,7 @@ import {
   BeforeThreadActionEventArgs,
   BeforeThreadSelectEventArgs,
   CreateFailClosedGovernancePolicy,
+  InboxMultiSelectChangedEventArgs,
   InboxViewStateChangedEventArgs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
@@ -151,6 +154,9 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly AfterThreadSelect = new EventEmitter<AfterThreadSelectEventArgs>();
   @Output() public readonly BeforeThreadAction = new EventEmitter<BeforeThreadActionEventArgs>();
   @Output() public readonly AfterThreadAction = new EventEmitter<AfterThreadActionEventArgs>();
+  @Output() public readonly BeforeBulkThreadAction = new EventEmitter<BeforeBulkThreadActionEventArgs>();
+  @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
+  @Output() public readonly MultiSelectChanged = new EventEmitter<InboxMultiSelectChangedEventArgs>();
   @Output() public readonly BeforeSendMessage = new EventEmitter<BeforeSendMessageEventArgs>();
   @Output() public readonly AfterSendMessage = new EventEmitter<AfterSendMessageEventArgs>();
   @Output() public readonly BeforeReplySend = new EventEmitter<BeforeReplySendEventArgs>();
@@ -215,6 +221,14 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     return this.controller?.GetStreamState() ?? null;
   }
 
+  public GetMultiSelectedThreadIDs(): ReadonlyArray<string> {
+    return this.controller?.GetMultiSelectedThreadIDs() ?? [];
+  }
+
+  public ClearMultiSelection(): void {
+    this.controller?.ClearMultiSelection();
+  }
+
   public OpenComposeModal(): void {
     this.controller?.OpenComposeModal();
   }
@@ -259,6 +273,18 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
       OnAfterThreadAction: (e) => {
         cb.OnAfterThreadAction?.(e);
         this.AfterThreadAction.emit(e);
+      },
+      OnBeforeBulkThreadAction: (e) => {
+        cb.OnBeforeBulkThreadAction?.(e);
+        this.BeforeBulkThreadAction.emit(e);
+      },
+      OnAfterBulkThreadAction: (e) => {
+        cb.OnAfterBulkThreadAction?.(e);
+        this.AfterBulkThreadAction.emit(e);
+      },
+      OnMultiSelectChanged: (e) => {
+        cb.OnMultiSelectChanged?.(e);
+        this.MultiSelectChanged.emit(e);
       },
       OnBeforeSendMessage: (e) => {
         cb.OnBeforeSendMessage?.(e);

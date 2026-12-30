@@ -343,4 +343,196 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       fixture.destroy();
     }
   });
+
+  it('forwards Wave 4 multi-select events, bulk actions, and collapsed Aa formatting toolbar through L1A Angular wrapper', async () => {
+    const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, {
+      imports: [MJInboxWorkspaceComponent],
+    });
+    try {
+      const comp = fixture.componentInstance;
+      comp.Data = {
+        ...buildTestData(),
+        ChannelTypes: [
+          {
+            ID: 'ch-mail',
+            Name: 'Outlook',
+            DisplayName: 'Outlook',
+            DriverClass: 'OutlookGraph',
+            Category: 'FirstParty',
+            AuthMode: 'OAuth2',
+            Icon: 'fa-solid fa-envelope',
+            IsActive: true,
+            Capabilities: {
+              Shape: 'Mail',
+              ConversationModel: 'email-threaded',
+              SupportsRichHtml: true,
+              SupportsRichFormatting: true,
+              SupportsThreads: true,
+              SupportsAttachments: true,
+              SupportsOutboundAttachments: true,
+              ReadStateMode: 'Bidirectional',
+              CachePolicy: 'EncryptedBodyCache',
+              ExternalAudienceAware: true,
+            },
+          },
+          {
+            ID: 'ch-teams',
+            Name: 'Teams',
+            DisplayName: 'Teams',
+            DriverClass: 'TeamsDelegatedChat',
+            Category: 'FirstParty',
+            AuthMode: 'OAuth2',
+            Icon: 'fa-solid fa-comments',
+            IsActive: true,
+            Capabilities: {
+              Shape: 'Conversation',
+              ConversationModel: 'chat-stream',
+              SupportsRichHtml: true,
+              SupportsRichFormatting: true,
+              SupportsThreads: true,
+              SupportsAttachments: true,
+              ReadStateMode: 'Bidirectional',
+              CachePolicy: 'EncryptedBodyCache',
+              ExternalAudienceAware: true,
+            },
+          },
+        ],
+        Accounts: [
+          {
+            ID: 'acc-mail',
+            ChannelTypeID: 'ch-mail',
+            ChannelTypeName: 'Outlook',
+            DriverClass: 'OutlookGraph',
+            Category: 'FirstParty',
+            DisplayLabel: 'Claire Outlook',
+            AddressOrHandle: 'claire@icf.example',
+            AccountScope: 'Personal',
+            HealthStatus: 'Healthy',
+            IsActive: true,
+          },
+          {
+            ID: 'acc-teams',
+            ChannelTypeID: 'ch-teams',
+            ChannelTypeName: 'Teams',
+            DriverClass: 'TeamsDelegatedChat',
+            Category: 'FirstParty',
+            DisplayLabel: 'Claire Teams',
+            AddressOrHandle: 'claire@icf.example',
+            AccountScope: 'Personal',
+            HealthStatus: 'Healthy',
+            IsActive: true,
+          },
+        ],
+        Threads: [
+          {
+            ID: 't-1',
+            AccountID: 'acc-mail',
+            ChannelTypeID: 'ch-mail',
+            ChannelDisplayName: 'Outlook',
+            ChannelDriverClass: 'OutlookGraph',
+            ChannelCategory: 'FirstParty',
+            ChannelShape: 'Mail',
+            SourceChannelKind: 'Email',
+            Subject: 'Geneva Pavilion Catering',
+            Snippet: 'Finalizing pavilion menu',
+            SenderName: 'Marco Bellini',
+            SenderAddress: 'marco@icf.example',
+            Participants: [{ Name: 'Marco Bellini', Address: 'marco@icf.example', Role: 'To', IsExternal: false }],
+            LastActivityAt: '2026-12-27T12:00:00.000Z',
+            Status: 'Open',
+            IsRead: false,
+            IsStarred: false,
+            NeedsReply: true,
+            IsExternalAudience: false,
+            HasSentMessage: false,
+            MessageCount: 1,
+            MessagesPerHour: 1,
+            MentionsCurrentUser: false,
+            Tags: [],
+            EntityLinks: [],
+            IsHydrated: true,
+            Messages: [
+              {
+                ID: 'm-1',
+                ThreadID: 't-1',
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SourceChannelKind: 'Email',
+                SenderName: 'Marco Bellini',
+                SenderAddress: 'marco@icf.example',
+                Recipients: [{ Name: 'Claire Dubois', Address: 'claire@icf.example', Role: 'To', IsExternal: false }],
+                Subject: 'Geneva Pavilion Catering',
+                BodyPlainText: 'Finalizing pavilion menu',
+                SentOrReceivedAt: '2026-12-27T12:00:00.000Z',
+                IsExternalAudience: false,
+              },
+            ],
+          },
+          {
+            ID: 't-2',
+            AccountID: 'acc-teams',
+            ChannelTypeID: 'ch-teams',
+            ChannelDisplayName: 'Teams',
+            ChannelDriverClass: 'TeamsDelegatedChat',
+            ChannelCategory: 'FirstParty',
+            ChannelShape: 'Conversation',
+            SourceChannelKind: 'Teams',
+            Subject: 'ICF Teams Judging Sync',
+            Snippet: 'Confirming jury room assignment',
+            SenderName: 'Henrik Lindqvist',
+            SenderAddress: 'henrik@icf.example',
+            Participants: [{ Name: 'Henrik Lindqvist', Address: 'henrik@icf.example', Role: 'To', IsExternal: false }],
+            LastActivityAt: '2026-12-27T11:00:00.000Z',
+            Status: 'Open',
+            IsRead: false,
+            IsStarred: false,
+            NeedsReply: false,
+            IsExternalAudience: false,
+            HasSentMessage: false,
+            MessageCount: 1,
+            MessagesPerHour: 1,
+            MentionsCurrentUser: false,
+            Tags: [],
+            EntityLinks: [],
+            IsHydrated: true,
+            Messages: [],
+          },
+        ],
+      };
+      comp.LayoutPrefs = { AlwaysShowEmailComposer: true };
+
+      const multiChanges: string[][] = [];
+      const bulkCompleted: number[] = [];
+      comp.MultiSelectChanged.subscribe((e) => multiChanges.push([...e.SelectedThreadIDs]));
+      comp.AfterBulkThreadAction.subscribe((e) => bulkCompleted.push(e.Result.SucceededCount));
+      comp.Callbacks = { OnThreadAction: async () => true };
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+
+      // Formatting toolbar hidden by default; Aa toggle opens and closes it cleanly
+      const fmtToolbar = root.querySelector<HTMLElement>('.mj-he-toolbar[role="toolbar"]')!;
+      const fmtBtn = root.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-format-toggle"]')!;
+      expect(fmtToolbar.hidden).toBe(true);
+      fmtBtn.click();
+      expect(fmtToolbar.hidden).toBe(false);
+      expect(fmtBtn.getAttribute('aria-expanded')).toBe('true');
+
+      // Select both rows via checkboxes & star via Bulk Action Bar
+      root.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-t-1"]')!.click();
+      root.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-t-2"]')!.click();
+      expect(comp.GetMultiSelectedThreadIDs()).toEqual(['t-1', 't-2']);
+      expect(multiChanges[multiChanges.length - 1]).toEqual(['t-1', 't-2']);
+
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-star-btn"]')!.click();
+      await vi.waitFor(() => {
+        expect(bulkCompleted).toEqual([2]);
+      });
+
+      comp.ClearMultiSelection();
+      expect(comp.GetMultiSelectedThreadIDs()).toEqual([]);
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

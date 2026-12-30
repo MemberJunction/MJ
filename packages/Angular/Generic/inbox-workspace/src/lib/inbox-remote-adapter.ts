@@ -438,6 +438,11 @@ interface ParsedCapabilities {
   SupportsQuoteReply?: boolean;
   SupportsCalendar?: boolean;
   SupportsRichHtml?: boolean;
+  SupportsRichFormatting?: boolean;
+  SupportsArchive?: boolean;
+  SupportsSnooze?: boolean;
+  SupportsStar?: boolean;
+  SupportsTags?: boolean;
   SupportsThreads?: boolean;
   SupportsAttachments?: boolean;
   SupportsOutboundAttachments?: boolean;
@@ -4450,6 +4455,21 @@ export class InboxRemoteDataAdapter {
           ? { SupportsCalendar: caps.SupportsCalendar }
           : {}),
         SupportsRichHtml: caps.SupportsRichHtml ?? true,
+        ...(typeof caps.SupportsRichFormatting === 'boolean'
+          ? { SupportsRichFormatting: caps.SupportsRichFormatting }
+          : {}),
+        ...(typeof caps.SupportsArchive === 'boolean'
+          ? { SupportsArchive: caps.SupportsArchive }
+          : {}),
+        ...(typeof caps.SupportsSnooze === 'boolean'
+          ? { SupportsSnooze: caps.SupportsSnooze }
+          : {}),
+        ...(typeof caps.SupportsStar === 'boolean'
+          ? { SupportsStar: caps.SupportsStar }
+          : {}),
+        ...(typeof caps.SupportsTags === 'boolean'
+          ? { SupportsTags: caps.SupportsTags }
+          : {}),
         SupportsThreads: caps.SupportsThreads ?? true,
         SupportsAttachments: caps.SupportsAttachments ?? true,
         ...(typeof caps.SupportsOutboundAttachments === 'boolean'

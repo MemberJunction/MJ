@@ -273,8 +273,20 @@ interface NarrationLine {
 
 interface VideoNarrationSpec {
     Enabled?: boolean;  // Whether voiceover narration is enabled for this production (defaults to true when omitted).
+    InheritFromBrandKit?: boolean;  // When `true`, inherits voice/provider/tuning from the active Brand Kit unless overridden below.
+    ModelID?: string;  // Optional `MJ: AI Models.ID` pinning the TTS model from the active catalog.
+    ModelName?: string;  // Optional human-readable TTS model display name matching `ModelID`.
+    VendorID?: string;  // Optional `MJ: AI Vendors.ID` pinning the preferred vendor when multiple vendors serve the model.
+    VendorName?: string;  // Optional vendor display name matching `VendorID`.
     VoiceID: string;  // Provider voice identifier (from brand kit `IBrandVoice` or brief override).
-    Provider: string;  // TTS provider name (e.g., 'ElevenLabs', 'OpenAI').
+    VoiceName?: string;  // Optional human-readable voice display name matching `VoiceID`.
+    Provider: string;  // TTS provider name (e.g., 'ElevenLabs', 'OpenAI', 'Google').
+    Speed?: number;  // Optional speaking rate multiplier (`0.5` to `2.0`).
+    Stability?: number;  // Optional provider stability setting (`0` to `1`, e.g., ElevenLabs).
+    SimilarityBoost?: number;  // Optional provider similarity boost setting (`0` to `1`, e.g., ElevenLabs).
+    Style?: number;  // Optional provider style exaggeration setting (`0` to `1`, e.g., ElevenLabs).
+    UseSpeakerBoost?: boolean;  // Optional provider speaker boost toggle (e.g., ElevenLabs).
+    Instructions?: string;  // Optional delivery/tone instructions for instruction-capable TTS models (e.g., `gpt-4o-mini-tts`,...
     Script: NarrationLine[];  // Ordered narration lines, typically one per beat.
 }
 

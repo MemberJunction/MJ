@@ -156,6 +156,7 @@ export abstract class BaseMediaRunner<
     const driverParams: T & Partial<AIMediaRunOptions> = { ...params };
     delete driverParams.ContextUser;
     delete driverParams.ModelID;
+    delete driverParams.VendorID;
     delete driverParams.PromptID;
     delete driverParams.APIKeys;
     delete driverParams.ParentRunID;
@@ -189,7 +190,7 @@ export abstract class BaseMediaRunner<
       return prompt;
     }
     const promptParams = this.buildPromptParams(params, prompt);
-    const candidates = this.buildCandidates(prompt, params.ModelID, promptParams);
+    const candidates = this.buildCandidates(prompt, params.ModelID, params.VendorID, promptParams);
     if (typeof candidates === 'string') {
       return candidates;
     }
@@ -237,10 +238,11 @@ export abstract class BaseMediaRunner<
   private buildCandidates(
     prompt: MJAIPromptEntityExtended,
     modelId: string | undefined,
+    vendorId: string | undefined,
     promptParams: AIPromptParams
   ): ModelVendorCandidate[] | string {
     try {
-      const candidates = this.BuildModelVendorCandidates(prompt, modelId, undefined, undefined, promptParams.verbose);
+      const candidates = this.BuildModelVendorCandidates(prompt, modelId, undefined, vendorId, promptParams.verbose);
       return candidates.length > 0 ? candidates : `No ${this.RequiredModelType} model candidates found for prompt '${prompt.Name}'`;
     } catch (err: unknown) {
       return err instanceof Error ? err.message : String(err);
