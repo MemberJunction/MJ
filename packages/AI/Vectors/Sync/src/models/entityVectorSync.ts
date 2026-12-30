@@ -129,7 +129,8 @@ export class EntityVectorSyncer extends VectorBase {
       template, templateContent, obj.embedding, obj.embeddingModelAPIName, delayTimeMS,
       params.VectorizeBatchCount || pipelineConfig?.vectorizeBatchSize,
       pipelineConfig?.maxConcurrentEmbeddings,
-      vectorIndexEntity.Dimensions ?? undefined
+      vectorIndexEntity.Dimensions ?? undefined,
+      contextUser
     );
 
     // Parse the VectorIndex's ProviderConfig (opaque JSON blob) so Pinecone and
@@ -302,13 +303,14 @@ export class EntityVectorSyncer extends VectorBase {
     delayTimeMS: number,
     batchSize?: number,
     concurrencyLimit?: number,
-    embeddingDimensions?: number
+    embeddingDimensions?: number,
+    contextUser?: UserInfo
   ): AsyncBatchTransform<Record<string, unknown>, undefined, EmbeddingData> {
     return new AsyncBatchTransform<Record<string, unknown>, undefined, EmbeddingData>({
       batchSize: batchSize || 50,
       concurrencyLimit: concurrencyLimit ?? 2,
       processBatch: (batch: Record<string, unknown>[]): Promise<EmbeddingData[]> =>
-        this.renderAndEmbedBatch(batch, template, templateContent, embedding, embeddingModelAPIName, delayTimeMS, embeddingDimensions),
+        this.renderAndEmbedBatch(batch, template, templateContent, embedding, embeddingModelAPIName, delayTimeMS, embeddingDimensions, contextUser),
     });
   }
 
@@ -346,7 +348,8 @@ export class EntityVectorSyncer extends VectorBase {
     embedding: BaseEmbeddings,
     embeddingModelAPIName: string,
     delayTimeMS: number,
-    embeddingDimensions?: number
+    embeddingDimensions?: number,
+    contextUser?: UserInfo
   ): Promise<EmbeddingData[]> {
     TemplateEngineServer.Instance.SetupNunjucks();
     const validEntries: { text: string; record: Record<string, unknown> }[] = [];
@@ -355,7 +358,7 @@ export class EntityVectorSyncer extends VectorBase {
       // No pre-validation — entity records commonly have null fields (e.g. Bio, State)
       // and the Nunjucks templates handle missing data gracefully via {% if Field %} conditionals.
       // Pass SuppressWarnings=true since entity doc vectorization doesn't need warnings for missing fields.
-      const result: TemplateRenderResult = await TemplateEngineServer.Instance.RenderTemplate(template, templateContent, entityData, true, true);
+      const result: TemplateRenderResult = await TemplateEngineServer.Instance.RenderTemplate(template, templateContent, entityData, true, true, { ContextUser: contextUser });
       if (result.Success) {
         validEntries.push({ text: result.Output, record: entityData });
       } else {

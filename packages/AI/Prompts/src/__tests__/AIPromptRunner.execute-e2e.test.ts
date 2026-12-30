@@ -270,6 +270,11 @@ describe('ExecutePrompt — hierarchical child-prompt composition', () => {
     const renderCalls = (te as { __renderCalls: string[] }).__renderCalls;
     expect(renderCalls).toContain('tmpl-child');
     expect(renderCalls).toContain('tmpl-parent');
+    // Every render runs as the caller of that prompt.
+    const renderTemplate = (te as { RenderTemplate: ReturnType<typeof vi.fn> }).RenderTemplate;
+    for (const call of renderTemplate.mock.calls) {
+      expect(call[5]).toEqual(expect.objectContaining({ ContextUser: expect.objectContaining({ ID: 'u1' }) }));
+    }
     // Exactly one model call — the composed prompt runs once.
     expect(llmCallCount).toBe(1);
   });
