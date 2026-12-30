@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BuildSnoozeMirrorCacheKey,
+  GetSnoozeMirrorProviderScope,
+  GetSnoozeMirrorState,
+  INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+  MirrorGraphMessagesToSnoozeFolder,
+  RestoreGraphMirroredSnoozedMessages,
+  SNOOZE_MIRROR_HTTP_TIMEOUT_MS,
+  type InboxSnoozeMirrorOutcome,
+  type InboxSnoozeMirrorTarget,
+} from './snooze-mirror-helpers.js';
+import {
   EscapeSQLString,
   GetGlobalObjectStore,
   MJGlobal,
@@ -904,6 +915,8 @@ export interface InboxChannelCapabilities {
   SupportsSourceTags?: boolean;
   /** Whether the channel supports stamping MJ correlation metadata onto source messages (e.g. Graph openTypeExtension). */
   SupportsSourceCorrelationMetadata?: boolean;
+  /** Whether the channel supports opt-in mirroring of snoozed emails to an `MJ Snoozed` folder/label. */
+  SupportsSnoozeFolderMirror?: boolean;
 }
 
 /** Source-side tag/category/label descriptor returned by {@link BaseInboxChannelProvider.GetSourceTags}. */
@@ -1091,6 +1104,8 @@ export interface InboxChannelSyncResult {
   NewMessageIDs: string[];
   /** Optional map of persisted `MJ: Inbox Messages.ID` -> source tags/categories imported during sync. */
   SourceTagsByMessageID?: Record<string, string[]>;
+  /** IDs of previously `Snoozed` threads woken back to `Open` by new inbound messages in this sync batch. */
+  WokenSnoozedThreadIDs?: string[];
   /** Non-fatal partial persistence error when a message failed mid-batch. */
   ErrorMessage?: string;
   /** Account health status associated with {@link ErrorMessage}, if any. */
@@ -1599,6 +1614,15 @@ export interface InboxChannelActionInput {
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   SnoozedUntil?: Date | null;
   CursorTimestamp?: string | null;
+  /** Opt-in flag enabling mailbox folder/label mirroring (`MJ Snoozed`) on snooze/restore. */
+  MirrorSnoozeFolder?: boolean;
+  /**
+   * When true on `Reopen`, indicates an unsnooze/wake transition (NOT unarchiving an archived thread):
+   * providers must ONLY restore recorded snooze mirror targets and never touch unmirrored or outbound mail.
+   */
+  IsUnsnoozeOnly?: boolean;
+  /** Per-message snooze mirror targets carrying original/mirrored folder & message metadata. */
+  SnoozeMirrorTargets?: ReadonlyArray<InboxSnoozeMirrorTarget>;
 }
 
 /**
@@ -1608,6 +1632,7 @@ export interface InboxChannelActionResult {
   Success: boolean;
   PropagatedToSource: boolean;
   UpdatedCount?: number;
+  SnoozeMirrorOutcomes?: InboxSnoozeMirrorOutcome[];
   ErrorMessage?: string;
 }
 
@@ -2670,7 +2695,13 @@ async function upsertSyncedMessage(
     SkipDedupeCheck?: boolean;
   },
   syncBatchMemo?: { ReclassifiedEmailThreadIds: Set<string> },
-): Promise<{ CreatedThread: boolean; CreatedMessage: boolean; MessageID?: string }> {
+): Promise<{
+  CreatedThread: boolean;
+  CreatedMessage: boolean;
+  MessageID?: string;
+  ThreadID?: string;
+  WokeSnoozedThread?: boolean;
+}> {
   const rv = RunView.FromMetadataProvider(ctx.Provider);
   const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
   const lookupUser = isOrgShared
@@ -3231,6 +3262,7 @@ async function upsertSyncedMessage(
     if (!createdThread) {
       const currentLastMs = thread.LastMessageAt ? new Date(thread.LastMessageAt).getTime() : Number.NaN;
       const isNewestMessage = !Number.isFinite(currentLastMs) || eventTime.getTime() >= currentLastMs;
+      const isStrictlyNewerMessage = !Number.isFinite(currentLastMs) || eventTime.getTime() > currentLastMs;
       if (isNewestMessage) {
         thread.LastMessageAt = eventTime;
         thread.Snippet = threadSnippet;
@@ -3243,15 +3275,20 @@ async function upsertSyncedMessage(
         thread.IsRead = true;
         thread.UnreadCount = 0;
       }
-      if (
-        data.Direction === 'Inbound' &&
-        !effectiveIsRead &&
-        thread.Status !== 'Trash' &&
-        (thread.Status === 'Snoozed' || thread.Status === 'Archived' || thread.IsArchived)
-      ) {
-        thread.Status = 'Open';
-        thread.IsArchived = false;
-        thread.SnoozedUntil = null;
+      let wokeSnoozedThread = false;
+      if (data.Direction === 'Inbound' && thread.Status !== 'Trash') {
+        if (thread.Status === 'Snoozed' && isStrictlyNewerMessage) {
+          // Any new inbound reply newer than the thread's latest message wakes a Snoozed thread
+          // even if already read on another device, while ignoring older historical backfill.
+          wokeSnoozedThread = true;
+          thread.Status = 'Open';
+          thread.IsArchived = false;
+          thread.SnoozedUntil = null;
+        } else if (!effectiveIsRead && (thread.Status === 'Archived' || thread.IsArchived)) {
+          thread.Status = 'Open';
+          thread.IsArchived = false;
+          thread.SnoozedUntil = null;
+        }
       }
       if (
         shouldRefreshTeamsThreadSubject(
@@ -3298,9 +3335,16 @@ async function upsertSyncedMessage(
           `Failed to update synced thread '${thread.ID}': ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
         );
       }
+      return {
+        CreatedThread: createdThread,
+        CreatedMessage: true,
+        MessageID: msg.ID,
+        ThreadID: thread.ID,
+        ...(wokeSnoozedThread ? { WokeSnoozedThread: true } : {}),
+      };
     }
 
-    return { CreatedThread: createdThread, CreatedMessage: true, MessageID: msg.ID };
+    return { CreatedThread: createdThread, CreatedMessage: true, MessageID: msg.ID, ThreadID: thread.ID };
   });
 }
 
@@ -4257,6 +4301,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
+    SupportsSnoozeFolderMirror: true,
   };
 
   public override GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {
@@ -4923,7 +4968,44 @@ async function graphApplyAction(
   const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
     (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
   );
-  if (realIds.length === 0 || input.Action === 'Snooze') {
+  const mirrorTargets = (input.SnoozeMirrorTargets ?? []).filter(
+    (t) => t.ProviderMessageID.trim().length > 0 && !IsPlaceholderProviderMessageId(t.ProviderMessageID),
+  );
+  if (input.Action === 'Snooze') {
+    if (!input.MirrorSnoozeFolder || mirrorTargets.length === 0) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    const resolved = await resolveGraphRestEndpoint(ctx);
+    if (resolved.Ok === false) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        UpdatedCount: 0,
+        ErrorMessage: resolved.ErrorMessage,
+      };
+    }
+    const mailboxKey = ctx.Account.AddressOrHandle?.trim() || ctx.Account.ID;
+    const mirrorRes = await MirrorGraphMessagesToSnoozeFolder({
+      ProviderName: ctx.ChannelType.DriverClass || 'OutlookGraph',
+      CacheKey: BuildSnoozeMirrorCacheKey(
+        ctx.ChannelType.DriverClass || 'OutlookGraph',
+        ctx.Account.ID,
+        mailboxKey,
+        GetSnoozeMirrorProviderScope(ctx.Provider),
+      ),
+      MessagesBaseUrl: resolved.Endpoint.MessagesBaseUrl,
+      AccessToken: resolved.Endpoint.AccessToken,
+      Targets: mirrorTargets,
+    });
+    return {
+      Success: mirrorRes.Success,
+      PropagatedToSource: mirrorRes.PropagatedToSource,
+      UpdatedCount: mirrorRes.UpdatedCount,
+      SnoozeMirrorOutcomes: mirrorRes.Outcomes,
+      ...(mirrorRes.ErrorMessage ? { ErrorMessage: mirrorRes.ErrorMessage } : {}),
+    };
+  }
+  if (realIds.length === 0 && mirrorTargets.length === 0) {
     return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
   }
 
@@ -4939,8 +5021,55 @@ async function graphApplyAction(
 
   let updatedCount = 0;
   const errors: string[] = [];
+  const snoozeMirrorOutcomes: InboxSnoozeMirrorOutcome[] = [];
+  const handledMirrorMsgIds = new Set<string>();
+  const outboundProviderIds = new Set<string>(
+    mirrorTargets.filter((t) => t.Direction === 'Outbound').map((t) => t.ProviderMessageID.trim()),
+  );
 
-  for (const id of realIds) {
+  if (input.Action === 'Reopen' || input.Action === 'Archive') {
+    const activeMirrors =
+      input.MirrorSnoozeFolder === false ? [] : mirrorTargets.filter((t) => Boolean(t.ExistingMirror));
+    if (activeMirrors.length > 0) {
+      const restoreRes = await RestoreGraphMirroredSnoozedMessages({
+        MessagesBaseUrl: resolved.Endpoint.MessagesBaseUrl,
+        AccessToken: resolved.Endpoint.AccessToken,
+        Targets: activeMirrors,
+        ArchiveInsteadOfInbox: input.Action === 'Archive',
+      });
+      updatedCount += restoreRes.UpdatedCount;
+      snoozeMirrorOutcomes.push(...restoreRes.Outcomes);
+      if (restoreRes.ErrorMessage) {
+        errors.push(restoreRes.ErrorMessage);
+      }
+      for (const t of activeMirrors) {
+        handledMirrorMsgIds.add(t.ProviderMessageID.trim());
+        if (t.ExistingMirror?.MirroredMessageID) {
+          handledMirrorMsgIds.add(t.ExistingMirror.MirroredMessageID.trim());
+        }
+      }
+    }
+    // On unsnooze/wake (IsUnsnoozeOnly), operate EXCLUSIVELY on recorded mirror targets so unmirrored
+    // or outbound Sent Items messages are never moved into Inbox (H1).
+    if (input.Action === 'Reopen' && input.IsUnsnoozeOnly) {
+      return {
+        Success: errors.length === 0,
+        PropagatedToSource: updatedCount > 0,
+        UpdatedCount: updatedCount,
+        ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+        ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+      };
+    }
+  }
+
+  const remainingIds = realIds.filter((id) => {
+    if (handledMirrorMsgIds.has(id)) return false;
+    if ((input.Action === 'Archive' || input.Action === 'Reopen') && outboundProviderIds.has(id)) {
+      return false;
+    }
+    return true;
+  });
+  for (const id of remainingIds) {
     try {
       let url = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`;
       let method: 'PATCH' | 'POST' = 'PATCH';
@@ -4958,6 +5087,10 @@ async function graphApplyAction(
         continue;
       }
 
+      const timeoutSignal =
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(SNOOZE_MIRROR_HTTP_TIMEOUT_MS)
+          : undefined;
       const res = await fetch(url, {
         method,
         headers: {
@@ -4967,6 +5100,7 @@ async function graphApplyAction(
           Prefer: 'IdType="ImmutableId"',
         },
         body: JSON.stringify(body),
+        ...(timeoutSignal ? { signal: timeoutSignal } : {}),
       });
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
@@ -4985,6 +5119,7 @@ async function graphApplyAction(
     Success: errors.length === 0,
     PropagatedToSource: updatedCount > 0,
     UpdatedCount: updatedCount,
+    ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
     ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
   };
 }
@@ -7957,6 +8092,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: false,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
@@ -9434,6 +9570,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: false,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
@@ -10859,6 +10996,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
+    SupportsSnoozeFolderMirror: false,
   };
 
   public override GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {
@@ -11139,6 +11277,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
+    SupportsSnoozeFolderMirror: true,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
@@ -12507,14 +12646,47 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         if (res.Success) {
           driver.SnoozeMessages({ MessageIDs: ids, SnoozedUntil: null, ContextData: contextData }, credentials);
         }
-        return { Success: res.Success, PropagatedToSource: res.Success && (res.ArchivedCount ?? 0) > 0, UpdatedCount: res.ArchivedCount, ErrorMessage: res.ErrorMessage };
+        const clearedOutcomes: InboxSnoozeMirrorOutcome[] = (input.SnoozeMirrorTargets ?? [])
+          .filter((t) => Boolean(t.ExistingMirror))
+          .map((t) => ({ MessageID: t.MessageID, Action: 'cleared', Mirror: null }));
+        return {
+          Success: res.Success,
+          PropagatedToSource: res.Success && (res.ArchivedCount ?? 0) > 0,
+          UpdatedCount: res.ArchivedCount,
+          ...(clearedOutcomes.length > 0 && res.Success ? { SnoozeMirrorOutcomes: clearedOutcomes } : {}),
+          ErrorMessage: res.ErrorMessage,
+        };
       }
       case 'Reopen': {
-        return this.reopenEmailMessages(driver, credentials, mailbox, ids, contextData);
+        return this.reopenEmailMessages(
+          driver,
+          credentials,
+          mailbox,
+          ids,
+          contextData,
+          input.SnoozeMirrorTargets,
+          Boolean(input.IsUnsnoozeOnly),
+        );
       }
       case 'Snooze': {
         const res = driver.SnoozeMessages({ MessageIDs: ids, SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null, ContextData: contextData }, credentials);
-        return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
+        if (!input.MirrorSnoozeFolder) {
+          return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
+        }
+        const mirrorOutcomes = await this.mirrorLocalJsonSnoozedMessages(
+          driver,
+          credentials,
+          mailbox,
+          contextData,
+          input.SnoozeMirrorTargets ?? [],
+        );
+        const mirroredCount = mirrorOutcomes.filter((o) => o.Action === 'mirrored').length;
+        return {
+          Success: res.Success,
+          PropagatedToSource: (res.Success && res.UpdatedCount > 0) || mirroredCount > 0,
+          UpdatedCount: Math.max(res.UpdatedCount, mirroredCount),
+          ...(mirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: mirrorOutcomes } : {}),
+        };
       }
       case 'Star':
       case 'Unstar': {
@@ -12526,38 +12698,184 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
   }
 
+  private async mirrorLocalJsonSnoozedMessages(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    contextData: { Email: string },
+    targets: ReadonlyArray<InboxSnoozeMirrorTarget>,
+  ): Promise<InboxSnoozeMirrorOutcome[]> {
+    const eligible = targets.filter(
+      (t) => t.Direction !== 'Outbound' && (!t.ExistingMirror || GetSnoozeMirrorState(t.ExistingMirror) !== 'mirrored'),
+    );
+    if (eligible.length === 0) {
+      return [];
+    }
+    await driver.CreateFolder(
+      { FolderName: INBOX_SNOOZE_MIRROR_FOLDER_NAME, IfNotExists: true, ContextData: contextData },
+      credentials,
+    );
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const folderByMsgId = new Map<string, string>();
+    for (const msg of state.Messages) {
+      if (msg.ID) folderByMsgId.set(msg.ID, msg.Folder?.trim() || 'Inbox');
+    }
+    const nowIso = new Date().toISOString();
+    const outcomes: InboxSnoozeMirrorOutcome[] = [];
+    for (const target of eligible) {
+      const msgId = target.ProviderMessageID.trim();
+      const liveFolder = folderByMsgId.get(msgId);
+      if (!liveFolder) {
+        outcomes.push({ MessageID: target.MessageID, Action: 'skipped' });
+        continue;
+      }
+      const lowerLive = liveFolder.toLowerCase();
+      if (lowerLive === INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase()) {
+        if (target.IsRecoveryRetry && target.ExistingMirror && GetSnoozeMirrorState(target.ExistingMirror) === 'pending_mirror') {
+          const orig = target.ExistingMirror.OriginalFolderID?.trim() || 'Inbox';
+          outcomes.push({
+            MessageID: target.MessageID,
+            Action: 'mirrored',
+            Mirror: {
+              Provider: 'LocalJsonMultiSource',
+              FolderName: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+              MirroredFolderID: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+              OriginalFolderID: orig.toLowerCase() === INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase() ? 'Inbox' : orig,
+              MirroredMessageID: msgId,
+              OriginalMessageID: msgId,
+              MirroredAt: target.ExistingMirror.MirroredAt || nowIso,
+              State: 'mirrored',
+              ...(target.Generation || target.ExistingMirror.Generation
+                ? { Generation: target.Generation ?? target.ExistingMirror.Generation }
+                : {}),
+            },
+          });
+        } else {
+          outcomes.push({ MessageID: target.MessageID, Action: 'skipped' });
+        }
+        continue;
+      }
+      if (lowerLive === 'sent' || lowerLive === 'trash' || lowerLive === 'spam' || lowerLive === 'drafts') {
+        outcomes.push({ MessageID: target.MessageID, Action: 'skipped' });
+        continue;
+      }
+      const moveRes = await driver.MoveMessage(
+        { MessageIDs: [msgId], DestinationFolderID: INBOX_SNOOZE_MIRROR_FOLDER_NAME, ContextData: contextData },
+        credentials,
+      );
+      if (moveRes.Success) {
+        outcomes.push({
+          MessageID: target.MessageID,
+          Action: 'mirrored',
+          Mirror: {
+            Provider: 'LocalJsonMultiSource',
+            FolderName: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+            MirroredFolderID: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+            OriginalFolderID: liveFolder,
+            MirroredMessageID: msgId,
+            OriginalMessageID: msgId,
+            MirroredAt: nowIso,
+            State: 'mirrored',
+            ...(target.Generation ? { Generation: target.Generation } : {}),
+          },
+        });
+      } else {
+        outcomes.push({
+          MessageID: target.MessageID,
+          Action: 'failed',
+          ErrorMessage: moveRes.ErrorMessage,
+        });
+      }
+    }
+    return outcomes;
+  }
+
   private async reopenEmailMessages(
     driver: LocalJsonCommunicationProvider,
     credentials: LocalJsonCommunicationCredentials,
     mailbox: string,
     ids: ReadonlyArray<string>,
     contextData: { Email: string },
+    snoozeMirrorTargets?: ReadonlyArray<InboxSnoozeMirrorTarget>,
+    isUnsnoozeOnly: boolean = false,
   ): Promise<InboxChannelActionResult> {
     const state = driver.LoadOrSeedMailbox(mailbox, credentials);
-    const idSet = new UUIDSet(ids);
-    const inboundIds: string[] = [];
+    const idSet = new Set<string>(ids);
+    const mirrorByProviderId = new Map<string, InboxSnoozeMirrorTarget>();
+    for (const target of snoozeMirrorTargets ?? []) {
+      if (target.ExistingMirror) {
+        mirrorByProviderId.set(target.ProviderMessageID.trim(), target);
+      }
+    }
+    const inboundByDest = new Map<string, string[]>();
     const outboundIds: string[] = [];
+    const restoredOutcomes: InboxSnoozeMirrorOutcome[] = [];
+    const seenMirrorProviderIds = new Set<string>();
+
     for (const msg of state.Messages) {
-      if (!idSet.Has(msg.ID)) continue;
+      const mirrorTarget = mirrorByProviderId.get(msg.ID);
+      if (isUnsnoozeOnly && !mirrorTarget) continue;
+      if (!isUnsnoozeOnly && !idSet.has(msg.ID) && !mirrorTarget) continue;
+
+      if (mirrorTarget) {
+        seenMirrorProviderIds.add(msg.ID);
+      }
+
       if (msg.Direction === 'Outbound') {
-        outboundIds.push(msg.ID);
-      } else {
-        inboundIds.push(msg.ID);
+        if (!isUnsnoozeOnly) {
+          outboundIds.push(msg.ID);
+        }
+        continue;
+      }
+
+      if (mirrorTarget?.ExistingMirror) {
+        const currentFolder = (msg.Folder?.trim() || '').toLowerCase();
+        if (currentFolder !== INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase()) {
+          // User already moved message out of MJ Snoozed externally; respect external location.
+          restoredOutcomes.push({ MessageID: mirrorTarget.MessageID, Action: 'cleared', Mirror: null });
+          continue;
+        }
+      }
+
+      const rawDest = mirrorTarget?.ExistingMirror?.OriginalFolderID?.trim() || 'Inbox';
+      const dest =
+        rawDest.toLowerCase() === INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase() ? 'Inbox' : rawDest;
+      const list = inboundByDest.get(dest) ?? [];
+      list.push(msg.ID);
+      inboundByDest.set(dest, list);
+    }
+
+    // Any mirrored target whose message no longer exists in mailbox is cleanly cleared.
+    for (const [providerId, mt] of mirrorByProviderId.entries()) {
+      if (!seenMirrorProviderIds.has(providerId)) {
+        restoredOutcomes.push({ MessageID: mt.MessageID, Action: 'cleared', Mirror: null });
       }
     }
 
     let movedCount = 0;
-    if (inboundIds.length > 0) {
-      const inRes = await driver.MoveMessage(
-        { MessageIDs: inboundIds, DestinationFolderID: 'Inbox', ContextData: contextData },
+    for (const [destFolder, destIds] of inboundByDest.entries()) {
+      let inRes = await driver.MoveMessage(
+        { MessageIDs: destIds, DestinationFolderID: destFolder, ContextData: contextData },
         credentials,
       );
+      if (!inRes.Success && destFolder.toLowerCase() !== 'inbox') {
+        inRes = await driver.MoveMessage(
+          { MessageIDs: destIds, DestinationFolderID: 'Inbox', ContextData: contextData },
+          credentials,
+        );
+      }
       if (!inRes.Success) {
         return { Success: false, PropagatedToSource: false, UpdatedCount: movedCount, ErrorMessage: inRes.ErrorMessage };
       }
       movedCount += inRes.MovedCount ?? 0;
+      for (const mid of destIds) {
+        const mt = mirrorByProviderId.get(mid);
+        if (mt) {
+          restoredOutcomes.push({ MessageID: mt.MessageID, Action: 'restored', Mirror: null });
+        }
+      }
     }
-    if (outboundIds.length > 0) {
+    if (!isUnsnoozeOnly && outboundIds.length > 0) {
       const outRes = await driver.MoveMessage(
         { MessageIDs: outboundIds, DestinationFolderID: 'Sent', ContextData: contextData },
         credentials,
@@ -12568,15 +12886,17 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       movedCount += outRes.MovedCount ?? 0;
     }
 
-    const snoozeCleared = driver.SnoozeMessages(
-      { MessageIDs: [...inboundIds, ...outboundIds], SnoozedUntil: null, ContextData: contextData },
-      credentials,
-    );
-    const updatedCount = Math.max(movedCount, snoozeCleared.UpdatedCount);
+    const allIds = Array.from(new Set<string>([...ids, ...Array.from(inboundByDest.values()).flat(), ...outboundIds]));
+    const snoozeCleared =
+      allIds.length > 0
+        ? driver.SnoozeMessages({ MessageIDs: allIds, SnoozedUntil: null, ContextData: contextData }, credentials)
+        : { UpdatedCount: 0 };
+    const updatedCount = Math.max(movedCount, snoozeCleared.UpdatedCount, restoredOutcomes.length);
     return {
       Success: true,
       PropagatedToSource: updatedCount > 0,
       UpdatedCount: updatedCount,
+      ...(restoredOutcomes.length > 0 ? { SnoozeMirrorOutcomes: restoredOutcomes } : {}),
     };
   }
 }
@@ -12904,6 +13224,8 @@ export async function PersistNormalizedSyncItems(
   let syncedMessages = 0;
   const newMessageIds: string[] = [];
   const sourceTagsByMessageId: Record<string, string[]> = {};
+  const wokenSnoozedThreadIds: string[] = [];
+  const wokenSnoozedThreadIdSet = new UUIDSet();
   const handledTimestampsMs: number[] = [];
   let earliestFailedMs: number | null = null;
   let hasFailedWithoutTimestamp = false;
@@ -12964,6 +13286,10 @@ export async function PersistNormalizedSyncItems(
         syncedMessages++;
         if (outcome.MessageID) newMessageIds.push(outcome.MessageID);
       }
+      if (outcome.WokeSnoozedThread && outcome.ThreadID && !wokenSnoozedThreadIdSet.Has(outcome.ThreadID)) {
+        wokenSnoozedThreadIdSet.Add(outcome.ThreadID);
+        wokenSnoozedThreadIds.push(outcome.ThreadID);
+      }
       if (outcome.MessageID && item.SourceTags && item.SourceTags.length > 0) {
         sourceTagsByMessageId[outcome.MessageID] = item.SourceTags;
       }
@@ -13004,6 +13330,9 @@ export async function PersistNormalizedSyncItems(
     NewMessageIDs: newMessageIds,
     ...(Object.keys(sourceTagsByMessageId).length > 0
       ? { SourceTagsByMessageID: sourceTagsByMessageId }
+      : {}),
+    ...(wokenSnoozedThreadIds.length > 0
+      ? { WokenSnoozedThreadIDs: wokenSnoozedThreadIds }
       : {}),
     ...(errorMessages.length > 0
       ? {
@@ -13134,6 +13463,9 @@ async function persistFetchedMessages(
         const meetingInvite = meetingInvitesByMessageId?.get(providerMessageId);
         if (meetingInvite) {
           extraMeta['meetingInvite'] = meetingInvite;
+        }
+        if (sourceMeta?.ParentFolderID && sourceMeta.ParentFolderID.trim()) {
+          extraMeta['sourceFolderId'] = sourceMeta.ParentFolderID.trim();
         }
         return Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {};
       })(),

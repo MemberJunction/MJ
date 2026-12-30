@@ -120,6 +120,8 @@ export interface InboxChannelCapabilitiesModel {
   ReactionCapabilitiesByChannel?: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
+  /** Whether the channel supports opt-in mirroring of snoozed emails to an `MJ Snoozed` folder/label. */
+  SupportsSnoozeFolderMirror?: boolean;
 }
 
 /** Parameter types supported by declarative channel-provider actions. */
@@ -518,6 +520,8 @@ export interface InboxWorkspaceLayoutPrefs {
   SyncTagsToSourceDefault?: boolean;
   /** User default for stamping invisible MJ correlation IDs onto source messages (default true). */
   WriteCorrelationIdToSourceDefault?: boolean;
+  /** Opt-in preference (`Inbox.MirrorSnoozeToFolder`, default `false`) to mirror snoozed emails into an `MJ Snoozed` folder/label. */
+  MirrorSnoozeToFolder?: boolean;
   /** Outlook-style auto-mark-read mode (`on-open` default, `on-selection-change`, or `manual`). */
   AutoMarkReadMode?: InboxAutoMarkReadMode;
   /** Outlook-style linger duration in seconds before marking an opened unread thread read (`0` = instant, default `2`). */
@@ -618,6 +622,7 @@ export function NormalizeInboxLayoutPrefs(
       : previous?.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS;
   const syncTagsDef = raw?.SyncTagsToSourceDefault ?? raw?.syncTagsToSourceDefault;
   const writeCorrDef = raw?.WriteCorrelationIdToSourceDefault ?? raw?.writeCorrelationIdToSourceDefault;
+  const mirrorSnoozeDef = raw?.MirrorSnoozeToFolder ?? raw?.mirrorSnoozeToFolder;
   const rawAutoMark = raw?.AutoMarkReadMode ?? raw?.autoMarkReadMode;
   const autoMarkReadMode: InboxAutoMarkReadMode =
     rawAutoMark === 'on-open' || rawAutoMark === 'on-selection-change' || rawAutoMark === 'manual'
@@ -681,6 +686,8 @@ export function NormalizeInboxLayoutPrefs(
       typeof syncTagsDef === 'boolean' ? syncTagsDef : previous?.SyncTagsToSourceDefault ?? true,
     WriteCorrelationIdToSourceDefault:
       typeof writeCorrDef === 'boolean' ? writeCorrDef : previous?.WriteCorrelationIdToSourceDefault ?? true,
+    MirrorSnoozeToFolder:
+      typeof mirrorSnoozeDef === 'boolean' ? mirrorSnoozeDef : previous?.MirrorSnoozeToFolder ?? false,
     AutoMarkReadMode: autoMarkReadMode,
     AutoMarkReadDelaySeconds: autoMarkReadDelaySeconds,
     TrustedImageSenders: trustedImageSenders,
@@ -706,6 +713,9 @@ function normalizeTrustedSenderList(values: ReadonlyArray<unknown>): string[] {
 
 /** `MJ: User Settings` key storing unified personal Inbox preferences (layout, sending, sync, triage). */
 export const INBOX_USER_SETTINGS_KEY = 'Inbox/UserSettings';
+
+/** Standalone `MJ: User Settings` preference key for opt-in mailbox snooze folder mirroring (default `false`). */
+export const INBOX_MIRROR_SNOOZE_SETTING_KEY = 'Inbox.MirrorSnoozeToFolder';
 
 /** Legacy `MJ: User Settings` key storing pane layout preferences (transparently migrated on read). */
 export const LEGACY_INBOX_LAYOUT_SETTING_KEY = 'Inbox/LayoutState';
@@ -739,6 +749,7 @@ export interface InboxUserSettings {
     AutoSyncIntervalSeconds: number;
     SyncTagsToSource: boolean;
     WriteCorrelationIdToSource: boolean;
+    MirrorSnoozeToFolder: boolean;
   };
   Triage: {
     SteeringInstructions: string;
@@ -784,6 +795,7 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     AutoSyncIntervalSeconds: DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
     SyncTagsToSource: true,
     WriteCorrelationIdToSource: true,
+    MirrorSnoozeToFolder: false,
   }),
   Triage: Object.freeze({
     SteeringInstructions: '',
@@ -806,6 +818,7 @@ export function ParseInboxUserSettings(
   raw: string | null | undefined,
   legacyLayoutRaw?: string | null,
   legacySteeringRaw?: string | null,
+  standaloneMirrorSnoozeRaw?: string | null,
 ): InboxUserSettings {
   const base: InboxUserSettings = {
     Version: 1,
@@ -902,6 +915,17 @@ export function ParseInboxUserSettings(
           if (typeof sync['WriteCorrelationIdToSource'] === 'boolean') {
             base.Sync.WriteCorrelationIdToSource = sync['WriteCorrelationIdToSource'];
           }
+          if (typeof sync['MirrorSnoozeToFolder'] === 'boolean') {
+            base.Sync.MirrorSnoozeToFolder = sync['MirrorSnoozeToFolder'];
+          } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+            const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+            if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+            else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
+          }
+        } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+          const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+          if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+          else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
         }
         const triage = parsed['Triage'] as Record<string, unknown> | undefined;
         if (triage && typeof triage === 'object') {
@@ -969,6 +993,7 @@ export function ParseInboxUserSettings(
         AutoSyncIntervalSeconds: normalizedLegacy.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
         SyncTagsToSource: normalizedLegacy.SyncTagsToSourceDefault ?? true,
         WriteCorrelationIdToSource: normalizedLegacy.WriteCorrelationIdToSourceDefault ?? true,
+        MirrorSnoozeToFolder: normalizedLegacy.MirrorSnoozeToFolder ?? false,
       };
     } catch {
       // Keep defaults on malformed legacy layout JSON.
@@ -977,6 +1002,12 @@ export function ParseInboxUserSettings(
 
   if (typeof legacySteeringRaw === 'string' && legacySteeringRaw.trim()) {
     base.Triage.SteeringInstructions = legacySteeringRaw.trim().slice(0, MAX_INBOX_USER_STEERING_CHARS);
+  }
+
+  if (typeof standaloneMirrorSnoozeRaw === 'string') {
+    const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+    if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+    else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
   }
 
   return base;
@@ -1013,6 +1044,7 @@ export function InboxUserSettingsToLayoutPrefs(
     AutoSyncIntervalSeconds: settings.Sync.AutoSyncIntervalSeconds,
     SyncTagsToSourceDefault: settings.Sync.SyncTagsToSource,
     WriteCorrelationIdToSourceDefault: settings.Sync.WriteCorrelationIdToSource,
+    MirrorSnoozeToFolder: settings.Sync.MirrorSnoozeToFolder,
     AutoMarkReadMode: settings.Reading.AutoMarkReadMode,
     AutoMarkReadDelaySeconds: settings.Reading.AutoMarkReadDelaySeconds,
     TrustedImageSenders: [...settings.Privacy.TrustedImageSenders],
@@ -1051,6 +1083,7 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       AutoSyncIntervalSeconds: prefs.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
       SyncTagsToSource: prefs.SyncTagsToSourceDefault ?? current.Sync.SyncTagsToSource,
       WriteCorrelationIdToSource: prefs.WriteCorrelationIdToSourceDefault ?? current.Sync.WriteCorrelationIdToSource,
+      MirrorSnoozeToFolder: prefs.MirrorSnoozeToFolder ?? current.Sync.MirrorSnoozeToFolder,
     },
     Reading: {
       AutoMarkReadMode: prefs.AutoMarkReadMode ?? current.Reading.AutoMarkReadMode,
