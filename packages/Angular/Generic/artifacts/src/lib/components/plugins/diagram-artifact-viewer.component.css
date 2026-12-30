@@ -89,3 +89,17 @@
   margin: 0 auto;
   box-shadow: var(--mj-shadow-lg);
 }
+
+.mj-dav__solo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
