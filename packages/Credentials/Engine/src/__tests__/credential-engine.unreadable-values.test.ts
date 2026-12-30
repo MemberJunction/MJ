@@ -24,7 +24,7 @@ interface EngineInternals {
     _provider: IMetadataProvider | undefined;
     _credentials: MJCredentialEntity[];
     _credentialTypes: MJCredentialTypeEntity[];
-    logAccess: (credential: MJCredentialEntity | null, contextUser: UserInfo | undefined, details: { success: boolean }) => Promise<void>;
+    logAccess: (credential: MJCredentialEntity | null, contextUser: UserInfo | undefined, details: { success: boolean; errorMessage?: string }) => Promise<void>;
     updateLastUsedAt: () => Promise<void>;
 }
 
@@ -47,12 +47,14 @@ function seedEngine(values: string) {
         ExpiresAt: null,
     } as unknown as MJCredentialEntity];
     const accessLog: boolean[] = [];
+    const failures: string[] = [];
     internals.logAccess = async (_credential, _contextUser, details) => {
         accessLog.push(details.success);
+        if (details.errorMessage) failures.push(details.errorMessage);
     };
     const touch = vi.fn(async () => undefined);
     internals.updateLastUsedAt = touch;
-    return { engine, accessLog, touch };
+    return { engine, accessLog, touch, failures };
 }
 
 async function resolveError(values: string): Promise<CredentialValuesUnreadableError> {
@@ -83,7 +85,15 @@ describe('CredentialEngine unreadable values', () => {
         const error = await resolveError(CIPHERTEXT);
         expect(error.StillEncrypted).toBe(true);
         expect(error.CredentialID).toBe(CREDENTIAL_ID);
-        expect(error.message).toContain('still encrypted');
+        expect(error.message).toBe('Encryption key unavailable — contact administrator');
+    });
+
+    it('reports transiently even when the resolver fails', async () => {
+        const { engine } = seedEngine(CIPHERTEXT);
+        const ReportUnavailable = vi.fn(() => { throw new Error('private detail'); });
+        engine.SetEncryptionDiagnosticResolver({ ReportUnavailable });
+        await expect(engine.GetCredential('Callback Key', { contextUser: user })).rejects.toThrow('Encryption key unavailable — contact administrator');
+        expect(ReportUnavailable).toHaveBeenCalledWith(CIPHERTEXT, CREDENTIAL_ID);
     });
 
     it('rejects values that are not JSON without quoting them', async () => {
@@ -103,9 +113,10 @@ describe('CredentialEngine unreadable values', () => {
     });
 
     it('records a failed access and does not touch LastUsedAt', async () => {
-        const { engine, accessLog, touch } = seedEngine(CIPHERTEXT);
+        const { engine, accessLog, touch, failures } = seedEngine(CIPHERTEXT);
         await expect(engine.GetCredential('Callback Key', { contextUser: user })).rejects.toThrow(CredentialValuesUnreadableError);
         expect(accessLog).toEqual([false]);
+        expect(failures).toEqual(['ENCRYPTION_KEY_UNAVAILABLE']);
         expect(touch).not.toHaveBeenCalled();
     });
 });

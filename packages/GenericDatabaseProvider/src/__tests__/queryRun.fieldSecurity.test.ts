@@ -927,6 +927,16 @@ describe('ad-hoc SQL run in-process reads only what the caller may read unscoped
     });
     afterEach(() => vi.restoreAllMocks());
 
+    it('rejects an ordinary caller’s unpaged result above the default row ceiling', async () => {
+        const defaultMaxRows = 10_000;
+        provider.Rows = Array.from({ length: defaultMaxRows + 1 }, (_, ID) => ({ ID }));
+        const result = await provider.Run({ SQL: 'SELECT ID FROM vwProjects' }, staff);
+        expect(result.Success).toBe(false);
+        expect(provider.Executed).toEqual([`SELECT TOP ${defaultMaxRows + 1} ID FROM vwProjects`]);
+        expect(result.ErrorMessage).toBe('Resource limit exceeded.');
+        expect(result.Results).toEqual([]);
+    });
+
     it('refuses a caller denied a field on an entity the SQL reads, even for columns they may read', async () => {
         const result = await provider.Run({ SQL: 'SELECT ID, Name FROM vwPeople' }, staff);
         expect(result.Success).toBe(false);

@@ -9,6 +9,9 @@
  */
 import 'reflect-metadata';
 import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../config.js', () => ({ configInfo: { multiTenancy: { enabled: false, contextSource: 'header' } } }));
+
 import { BaseEntityResult, EntityInfo, TransactionVariable, UserInfo } from '@memberjunction/core';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {

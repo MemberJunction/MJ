@@ -64,7 +64,7 @@ public run(context: Context, body: any, callBack: NunjucksCallback) {
 ### Example 2: Extension with Body Content
 **Template Syntax:** 
 ```nunjucks
-{% AIPrompt model="gpt-4" %}
+{% AIPrompt %}
 Generate a greeting message for {{ userName }}
 {% endAIPrompt %}
 ```

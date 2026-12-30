@@ -26,6 +26,7 @@ import { BaseFileStorageAction } from "./base-file-storage.action";
  */
 @RegisterClass(BaseAction, "File Storage: Delete Directory")
 export class DeleteDirectoryAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /** {@inheritDoc BaseFileStorageAction.AccountAccess} — this action WRITES to the account. */
     protected override get AccountAccess(): StorageAccountAccess {

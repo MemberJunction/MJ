@@ -63,8 +63,19 @@ describe('ActionRecordProcessor.ProcessRecord — hands the log-row wait to the 
         const engine = ActionEngineServer.Instance;
         vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
         vi.spyOn(engine, 'Actions', 'get').mockReturnValue([{ ID: 'A-1' }] as never);
+        vi.spyOn(engine, 'CheckRunAuthorization').mockResolvedValue(null);
         vi.spyOn(engine, 'RunAction').mockResolvedValue(result as never);
     }
+
+    it('denies before mapping record values', async () => {
+        stubEngine({});
+        const engine = ActionEngineServer.Instance;
+        vi.mocked(engine.CheckRunAuthorization).mockResolvedValueOnce({ ActionID: 'A-1', Reason: 'denied' });
+        const prepare = vi.spyOn(ActionRecordProcessor, 'BuildActionParams');
+        expect(await new ActionRecordProcessor('A-1').ProcessRecord(record, ctx)).toMatchObject({ Status: 'Failed' });
+        expect(prepare).not.toHaveBeenCalled();
+        expect(engine.RunAction).not.toHaveBeenCalled();
+    });
 
     it('resolves while LogEntryPersisted is still pending, and hands it to the tracker as ActionExecutionLogPersisted', async () => {
         const LogEntryPersisted = new Promise<void>(() => { /* the log row never lands in this test */ });

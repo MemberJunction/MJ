@@ -64,6 +64,7 @@ interface LocalDevJWTClaims extends Record<string, unknown> {
   aud: string;
   sub: string;
   email: string;
+  email_verified: boolean;
   given_name: string;
   family_name: string;
   name: string;
@@ -432,6 +433,7 @@ export function MintLocalDevJwt(
     aud: LocalDevProvider.DEFAULT_AUDIENCE,
     sub: `local-dev|${user.ID}`,
     email: user.Email,
+    email_verified: true,
     given_name: firstName,
     family_name: lastName,
     name: fullName,

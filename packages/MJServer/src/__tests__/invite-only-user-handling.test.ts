@@ -244,7 +244,7 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
   });
 
   describe('configuration schema & normalization invariants', () => {
-    it('keeps non-invite-only defaults unchanged for backwards compatibility', () => {
+    it('leaves requireVerifiedEmail and inviteOnly off by default so existing Entra ID and local-dev installs continue to work', () => {
       const loaded = LoadConfig();
       expect(loaded.userHandling.inviteOnly).toBe(false);
       expect(loaded.userHandling.requireVerifiedEmail).toBe(false);
@@ -295,6 +295,14 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
   });
 
   describe('email verification policy', () => {
+    it('accepts omitted verification only with a server-confirmed internal identity or explicit policy when required', () => {
+      const input = { Payload: { mj_magic_link: true }, UserHandling: { requireVerifiedEmail: true } };
+      expect(EvaluateExternalEmailVerification(input).Allowed).toBe(false);
+      expect(EvaluateExternalEmailVerification({ ...input, VerifiedInternalIdentity: true }).Allowed).toBe(true);
+      expect(EvaluateExternalEmailVerification({
+        ...input, VerifiedInternalIdentity: true, Payload: { email_verified: false },
+      }).Allowed).toBe(false);
+    });
     it('normalizes email_verified and xms_edov claims through the shared normalizer', () => {
       expect(NormalizeEmailVerifiedClaim(undefined)).toBeUndefined();
       expect(NormalizeEmailVerifiedClaim(null)).toBeUndefined();

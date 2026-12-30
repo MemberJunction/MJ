@@ -59,18 +59,27 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 import { AIPromptExtension, AIPromptConfig } from '../extensions/AIPrompt.extension';
-import { RunAsTemplateRenderUser } from '../TemplateRenderUser';
+import { RunAsTemplateRenderUser, RunInRenderScope } from '../TemplateRenderUser.js';
+import { TemplateRenderBudget } from '../TemplateRenderPolicy.js';
 import { AIEngine } from '@memberjunction/aiengine';
 import { MJGlobal } from '@memberjunction/global';
-import { LogError } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 
 describe('AIPromptExtension', () => {
     let extension: AIPromptExtension;
-    const contextUser = { ID: 'user-1', Name: 'Test' };
+    const contextUser = { ID: 'user-1', Name: 'Test' } as UserInfo;
+    const provider = { EntityByName: () => ({ GetUserPermisions: () => ({ CanRead: true }) }) } as Partial<IMetadataProvider> as IMetadataProvider;
+    function runPrompt(...args: Parameters<AIPromptExtension['run']>): void {
+        RunInRenderScope({
+            closed: false,
+            Principal: { User: contextUser, Provider: provider },
+            Ancestors: [], Budget: new TemplateRenderBudget(),
+        }, contextUser, () => extension.run(...args));
+    }
 
     beforeEach(() => {
         vi.clearAllMocks();
-        extension = new AIPromptExtension(contextUser as unknown as Record<string, Function>);
+        extension = new AIPromptExtension(contextUser);
     });
 
     describe('constructor', () => {
@@ -169,7 +178,7 @@ describe('AIPromptExtension', () => {
             const body = () => 'Generate a greeting for Alice';
             const callback = vi.fn();
 
-            extension.run(context, params, body, callback);
+            runPrompt(context, params, body, callback);
 
             // Wait for async operations
             await new Promise(resolve => setTimeout(resolve, 100));
@@ -186,12 +195,12 @@ describe('AIPromptExtension', () => {
             const body = () => 'Some prompt';
             const callback = vi.fn();
 
-            extension.run(context, params, body, callback);
+            runPrompt(context, params, body, callback);
 
             await new Promise(resolve => setTimeout(resolve, 100));
 
             expect(callback).toHaveBeenCalled();
-            expect(LogError).toHaveBeenCalled();
+            expect(callback).toHaveBeenCalledWith(expect.any(Error));
         });
 
         it('should use highest power model when AIModel not specified', async () => {
@@ -219,7 +228,7 @@ describe('AIPromptExtension', () => {
             const body = () => 'Generate text';
             const callback = vi.fn();
 
-            extension.run(context, params, body, callback);
+            runPrompt(context, params, body, callback);
 
             await new Promise(resolve => setTimeout(resolve, 100));
 
@@ -254,7 +263,7 @@ describe('AIPromptExtension', () => {
             const body = () => 'Prompt';
             const callback = vi.fn();
 
-            extension.run(context, params, body, callback);
+            runPrompt(context, params, body, callback);
 
             await new Promise(resolve => setTimeout(resolve, 100));
 
@@ -289,7 +298,7 @@ describe('AIPromptExtension', () => {
             const body = () => 'Prompt';
             const callback = vi.fn();
 
-            extension.run(context, params, body, callback);
+            runPrompt(context, params, body, callback);
 
             await new Promise(resolve => setTimeout(resolve, 100));
 
@@ -323,7 +332,7 @@ describe('AIPromptExtension', () => {
             const body = () => 'Prompt';
             const callback = vi.fn();
 
-            extension.run(context, params, body, callback);
+            runPrompt(context, params, body, callback);
 
             await new Promise(resolve => setTimeout(resolve, 100));
 
@@ -354,7 +363,7 @@ describe('AIPromptExtension', () => {
             const body = () => 'Prompt';
             const callback = vi.fn();
 
-            extension.run(context, params, body, callback);
+            runPrompt(context, params, body, callback);
 
             await new Promise(resolve => setTimeout(resolve, 100));
 
@@ -370,11 +379,29 @@ describe('AIPromptExtension', () => {
             (AIEngine.Instance.Models as Array<Record<string, unknown>>).push(gptModel);
         });
 
+        it('never acts for the constructor user when there is no render scope', () => {
+            const callback = vi.fn();
+            extension.run({}, {}, () => 'Prompt', callback);
+            expect(callback).toHaveBeenCalledTimes(1);
+            expect(callback.mock.calls[0][0]).toBeInstanceOf(Error);
+            expect(AIEngine.Instance.Config).not.toHaveBeenCalled();
+        });
+
+        it('rejects malformed arguments and synchronous body errors exactly once', async () => {
+            for (const params of [null, [], { AIModel: 1 }, { AllowFormatting: {} }, {}]) {
+                const callback = vi.fn();
+                runPrompt({}, params, () => { throw new Error('body failed'); }, callback);
+                await vi.waitFor(() => expect(callback).toHaveBeenCalledOnce());
+                expect(callback.mock.calls[0][0]).toBeInstanceOf(Error);
+            }
+            expect(AIEngine.Instance.Config).not.toHaveBeenCalled();
+        });
+
         it('fails the render when the AI engine cannot be configured', async () => {
             (AIEngine.Instance.Config as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('metadata load needs a user'));
             const callback = vi.fn();
 
-            extension.run({}, { AIModel: 'gpt-4' }, () => 'Prompt', callback);
+            runPrompt({}, { AIModel: 'gpt-4' }, () => 'Prompt', callback);
             await new Promise(resolve => setTimeout(resolve, 50));
 
             expect(callback).toHaveBeenCalledTimes(1);
@@ -397,7 +424,7 @@ describe('AIPromptExtension', () => {
             (MJGlobal.Instance.ClassFactory.CreateInstance as ReturnType<typeof vi.fn>).mockReturnValue(mockLLM);
             const callback = vi.fn();
 
-            extension.run({}, { AIModel: 'gpt-4' }, () => 'Prompt', callback);
+            runPrompt({}, { AIModel: 'gpt-4' }, () => 'Prompt', callback);
             await new Promise(resolve => setTimeout(resolve, 50));
 
             expect(callback).toHaveBeenCalledTimes(1);

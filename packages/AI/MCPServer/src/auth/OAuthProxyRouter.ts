@@ -26,7 +26,7 @@ import {
   type AuthorizationStateManager,
 } from './AuthorizationStateManager.js';
 import { CreateJWTIssuer, type JWTIssuer } from './JWTIssuer.js';
-import { LoadMJServerModule } from './TokenValidator.js';
+import { LoadMJServerModule, ScreenAdmittedEmail } from './TokenValidator.js';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { LoadActiveScopes, GetDefaultScopes } from './ScopeService.js';
 import { RenderConsentPageAsync, RenderConsentDeniedPage } from './ConsentPage.js';
@@ -905,6 +905,7 @@ async function screenUpstreamEmail(
     EvaluateServerExternalEmailVerification,
     ScreenTokenEmailClaims,
     IssuerRequiresVerifiedEmail,
+    IsVerifiedEmailRequired, configInfo,
   } = await LoadMJServerModule();
   const configuredProvider = config.upstream.providerName
     ? AuthProviderFactory.Instance.GetByName(config.upstream.providerName)
@@ -924,9 +925,9 @@ async function screenUpstreamEmail(
     email: decoded.email,
     preferredUsername: decoded.preferred_username ?? decoded.unique_name ?? decoded.upn,
   };
-  const requireVerifiedEmail =
+  const providerRequired =
     IssuerRequiresVerifiedEmail(configuredProvider?.issuer) || IssuerRequiresVerifiedEmail(decoded.iss);
-  const screened = ScreenTokenEmailClaims(decoded, claims, requireVerifiedEmail);
+  const screened = ScreenAdmittedEmail(ScreenTokenEmailClaims, decoded, claims, IsVerifiedEmailRequired(configInfo.userHandling), providerRequired);
   if (!screened.Claims) {
     console.warn(`OAuth Proxy: Token refused: ${screened.Reason}`);
     return { error: 'The email address of this account is not verified' };
