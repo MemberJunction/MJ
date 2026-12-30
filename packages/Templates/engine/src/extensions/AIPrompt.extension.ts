@@ -1,12 +1,53 @@
 import nunjucks from "nunjucks";
-import { UserInfo } from "@memberjunction/core";
+import { type IMetadataProvider, UserInfo } from "@memberjunction/core";
 import { MJGlobal, RegisterClass } from "@memberjunction/global";
 import { NunjucksCallback, TemplateExtensionBase, Parser, Nodes, Lexer, ExtensionArgument } from "./TemplateExtensionBase.js";
-import { GetTemplateRunRefusal } from '../operations/TemplateRunAuthorization.js';
 import { CurrentRenderScope } from '../TemplateRenderUser.js';
+import { HardenNunjucksRuntime } from '../NunjucksSandbox.js';
 import { AIEngine } from "@memberjunction/aiengine";
 import { BaseLLM, GetAIAPIKey } from "@memberjunction/ai";
 import { MJAIModelEntityExtended } from "@memberjunction/ai-core-plus";
+
+// Ensure nunjucks compile and runtime guards are active before creating the inline wrapper env.
+HardenNunjucksRuntime();
+
+/** Usage reservation request issued before executing an inline `{% AIPrompt %}` LLM call. */
+export interface TemplatePromptUsageRequest {
+    readonly Kind: 'TemplatePrompt';
+    readonly User: UserInfo;
+    readonly Provider: IMetadataProvider;
+    readonly ModelID?: string;
+    readonly InputBytes?: number;
+}
+
+/** Settlement receipt passed to a {@link TemplatePromptUsageReservation} after the LLM call completes. */
+export interface TemplatePromptUsageReceipt {
+    readonly CostUsd?: number;
+    readonly TokensUsed?: number;
+    readonly DurationMs?: number;
+    readonly UnpricedUnits?: number;
+}
+
+export interface TemplatePromptUsageReservation {
+    Complete(receipt?: TemplatePromptUsageReceipt): Promise<void>;
+    Release(): Promise<void>;
+}
+
+export interface TemplatePromptUsagePolicy {
+    Reserve(request: TemplatePromptUsageRequest): Promise<TemplatePromptUsageReservation>;
+}
+
+let templatePromptUsagePolicy: TemplatePromptUsagePolicy | null = null;
+
+/** Installs the host prompt usage policy for inline `{% AIPrompt %}` template tags. */
+export function SetTemplatePromptUsagePolicy(policy: TemplatePromptUsagePolicy | null | undefined): void {
+    templatePromptUsagePolicy = policy ?? null;
+}
+
+/** Returns the installed template prompt usage policy, if any. */
+export function GetTemplatePromptUsagePolicy(): TemplatePromptUsagePolicy | null {
+    return templatePromptUsagePolicy;
+}
 
 /** Seeded `MJ: AI Prompts` name for the inline `{% AIPrompt %}` system wrapper. */
 export const INLINE_AI_PROMPT_WRAPPER_PROMPT_NAME = 'Template Engine - Inline AIPrompt System Wrapper';
@@ -53,8 +94,6 @@ export class AIPromptExtension extends TemplateExtensionBase {
             return;
         }
         this.Settle(callback as NunjucksCallback, async budget => {
-            const refusal = GetTemplateRunRefusal(user, principal.Provider);
-            if (refusal) throw new Error(refusal);
             const body = args.pop();
             if (typeof body !== 'function' || args.length > 1) throw new Error('Invalid prompt arguments');
             const config = this.ParseConfig(args.length ? args[0] : {});
@@ -136,25 +175,67 @@ export class AIPromptExtension extends TemplateExtensionBase {
         scope?.Budget.ThrowIfExpired();
         const model = await this.resolveModel(config, contextUser);
         scope?.Budget.ThrowIfExpired();
-        const llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, model.DriverClass, GetAIAPIKey(model.DriverClass));
-        const llmResult = await llm.ChatCompletion({
-            messages: [
-                {
-                    role: 'system',
-                    content: this.resolveSystemWrapperPrompt(Boolean(config.AllowFormatting)),
-                },
-                {
-                    role: 'user',
-                    content: `${prompt}`,
+        const systemWrapper = this.resolveSystemWrapperPrompt(Boolean(config.AllowFormatting));
+        const inputBytes = Buffer.byteLength(systemWrapper, 'utf8') + Buffer.byteLength(prompt, 'utf8');
+        const usagePolicy = GetTemplatePromptUsagePolicy();
+        const reservation = usagePolicy && scope?.Principal?.Provider
+            ? await usagePolicy.Reserve({
+                Kind: 'TemplatePrompt',
+                User: contextUser,
+                Provider: scope.Principal.Provider,
+                ModelID: model.ID,
+                InputBytes: inputBytes,
+            })
+            : undefined;
+        const startedAt = Date.now();
+        let completed = false;
+        let tokensUsed = 0;
+        let costUsd = 0;
+        let unpricedUnits = 0;
+        try {
+            const llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, model.DriverClass, GetAIAPIKey(model.DriverClass));
+            const llmResult = await llm.ChatCompletion({
+                messages: [
+                    {
+                        role: 'system',
+                        content: systemWrapper,
+                    },
+                    {
+                        role: 'user',
+                        content: `${prompt}`,
+                    }
+                ],
+                model: model.APINameOrName
+            });
+            if (llmResult?.success || llmResult?.data?.usage) {
+                completed = true;
+                const usage = llmResult.data?.usage;
+                tokensUsed = (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0);
+                if (usage?.cost != null && usage.costCurrency?.toUpperCase() === 'USD' && Number.isFinite(usage.cost) && usage.cost >= 0) {
+                    costUsd = usage.cost;
+                } else {
+                    unpricedUnits = 1;
                 }
-            ],
-            model: model.APINameOrName
-        });
-        if (!llmResult?.success) {
-            throw new Error(`AIPrompt: the model call did not succeed: ${llmResult?.errorMessage || 'the model returned no result'}`);
+            }
+            if (!llmResult?.success) {
+                throw new Error(`AIPrompt: the model call did not succeed: ${llmResult?.errorMessage || 'the model returned no result'}`);
+            }
+            const response = llmResult.data.choices[0].message.content;
+            return response.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+        } finally {
+            if (reservation) {
+                if (completed) {
+                    await reservation.Complete({
+                        CostUsd: costUsd,
+                        TokensUsed: tokensUsed,
+                        DurationMs: Date.now() - startedAt,
+                        UnpricedUnits: unpricedUnits,
+                    });
+                } else {
+                    await reservation.Release();
+                }
+            }
         }
-        const response = llmResult.data.choices[0].message.content;
-        return response.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
     }
 
     /** The model the tag names, or the highest-power Groq LLM when it names none. */

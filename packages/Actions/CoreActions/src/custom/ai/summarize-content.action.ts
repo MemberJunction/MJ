@@ -198,9 +198,11 @@ export class SummarizeContentAction extends BaseAction {
             runParams.ContextUser = params.ContextUser;
             runParams.SkipActionLog = true;
 
-            // Execute the action
+            // Execute the fixed inner fetch action as part of this already-authorized outer action.
             const engine = ActionEngineServer.Instance;
-            const result = await engine.RunAction(runParams);
+            const result = typeof engine.RunNestedAction === 'function'
+                ? await engine.RunNestedAction(runParams)
+                : await engine.RunAction(runParams);
 
             if (!result.Success) {
                 return {

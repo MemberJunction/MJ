@@ -17,7 +17,7 @@
  * reads honor per-user data isolation on the server.
  */
 
-import { RunView, type UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { RunView, RunWithUnboundedServerRead, type UserInfo, type IMetadataProvider } from '@memberjunction/core';
 
 /**
  * A single fetched row — a plain map of column name → value. Deliberately loose
@@ -110,7 +110,8 @@ export class RunViewDataAccess implements IFeatureDataAccess {
 
   /** @inheritdoc */
   public async fetchRows(params: FetchRowsParams): Promise<FetchRowsResult> {
-    const result = await this.runView.RunView<SourceRow>(
+    // Trusted server read: training and scoring datasets can exceed the client row limit.
+    const result = await RunWithUnboundedServerRead(() => this.runView.RunView<SourceRow>(
       {
         EntityName: params.EntityName,
         ExtraFilter: params.ExtraFilter ?? '',
@@ -120,7 +121,7 @@ export class RunViewDataAccess implements IFeatureDataAccess {
         ResultType: 'simple',
       },
       this.contextUser,
-    );
+    ));
 
     if (!result.Success) {
       return { Success: false, Rows: [], ErrorMessage: result.ErrorMessage };

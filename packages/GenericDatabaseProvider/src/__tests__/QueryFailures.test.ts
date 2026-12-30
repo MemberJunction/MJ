@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { IsClientSafeRefusal, MarkClientSafeRefusal, type UserInfo } from '@memberjunction/core';
-import { ReadLimits, ReadLimitError } from '../ReadLimits.js';
+import { GetInternalQueryFailureMessage, ReadLimits, ReadLimitError } from '../ReadLimits.js';
 import { RenderPipeline } from '../renderPipeline.js';
 import { QueryEngine, type MJQueryEntityExtended } from '@memberjunction/core-entities';
 import { QueryCompositionEngine } from '../queryCompositionEngine.js';
@@ -23,12 +23,13 @@ class TestableProvider extends GenericDatabaseProvider {
 describe('Read failure construction', () => {
     afterEach(() => vi.restoreAllMocks());
 
-    it('strips diagnostics, SQL, and parameters from failure objects', () => {
-        const error = new Error('SELECT private_message FROM internal_table');
+    it('strips diagnostics, SQL, and parameters from serialized failure objects while keeping internal server detail', () => {
+        const error = new Error('Invalid column name Foo; SELECT private_message FROM internal_table');
         const failed = ReadLimits.QueryFailure({ SQL: error.message }, error);
         expect(failed.Success).toBe(false);
         expect(failed.RenderedSQL).toBeUndefined();
         expect(JSON.stringify(failed)).not.toContain('private_message');
+        expect(GetInternalQueryFailureMessage(failed)).toBe(error.message);
         expect(ReadLimits.ViewFailure(error).ErrorMessage).not.toContain('private_message');
     });
 

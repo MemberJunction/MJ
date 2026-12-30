@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
-    BaseEntity, LimitsConfigResolver, MarkClientSafeRefusal, ResolvePublicOperationError,
+    BaseEntity, LimitsConfigResolver, MarkClientSafeRefusal, ResolvePublicOperationError, SetUnboundedServerReadRunner,
     type ReadLimitPolicy, type RunQueryParams, type RunQueryResult, type RunViewParams,
     type RunViewResult, type UserInfo,
 } from '@memberjunction/core';
@@ -15,6 +15,25 @@ export class ReadLimitError extends Error {
 }
 
 const requestBudget = new AsyncLocalStorage<ReadLimits>();
+const unboundedServerRead = new AsyncLocalStorage<true>();
+const internalQueryFailureMessages = new WeakMap<RunQueryResult, string>();
+
+// Core's RunWithUnboundedServerRead opens this scope; only in-process server code can call it.
+SetUnboundedServerReadRunner(work => unboundedServerRead.run(true, work));
+
+function isUnboundedServerRead(): boolean {
+    return unboundedServerRead.getStore() === true;
+}
+
+/**
+ * Returns the original provider error message captured for a failed {@link RunQueryResult}
+ * inside this server process. Kept off the enumerable result object so transport serialization
+ * never exposes raw SQL or database diagnostics to clients, while in-process server callers
+ * (such as ad-hoc query actions) can still classify timeouts, permission errors, and SQL typos.
+ */
+export function GetInternalQueryFailureMessage(result: RunQueryResult | null | undefined): string | undefined {
+    return result ? internalQueryFailureMessages.get(result) : undefined;
+}
 
 export function RunWithReadLimitsBudget<T>(work: () => T, policy?: ReadLimitPolicy | ReadLimits): T {
     return requestBudget.run(policy instanceof ReadLimits ? policy : new ReadLimits(policy), work);
@@ -43,6 +62,7 @@ export class ReadLimits {
     }
 
     public ChargeBatchItems(count: number): void {
+        if (isUnboundedServerRead()) return;
         this.AssertBatchSize(count);
         this.batchItems += count;
     }
@@ -53,9 +73,9 @@ export class ReadLimits {
         if (!Number.isSafeInteger(size) || size < 0 || this.batchItems + size > this.Policy.MaxBatchItems) throw new ReadLimitError();
     }
 
-    /** Only the explicitly supplied system principal may lift the external row ceiling. */
+    /** Only the explicitly supplied system principal or a trusted server unbounded-read scope may lift the external row ceiling. */
     public ViewRows(params: RunViewParams, user?: UserInfo, entityMax?: number): number {
-        if (IsSystemUser(user)) {
+        if (IsSystemUser(user) || isUnboundedServerRead()) {
             if (params.IgnoreMaxRows === true) return Infinity;
             if (params.MaxRows != null && params.MaxRows > 0) {
                 if (!Number.isSafeInteger(params.MaxRows)) throw new ReadLimitError();
@@ -77,7 +97,7 @@ export class ReadLimits {
     }
 
     public QueryRows(requested?: number, user?: UserInfo): number {
-        if (IsSystemUser(user)) return this.requestedRows(requested, Infinity);
+        if (IsSystemUser(user) || isUnboundedServerRead()) return this.requestedRows(requested, Infinity);
         return this.requestedRows(requested, this.Policy.MaxQueryRows);
     }
 
@@ -98,7 +118,7 @@ export class ReadLimits {
 
     /** Count JSON in UTF-8, row by row, so a large batch never needs a second full-size buffer. */
     public Charge<T>(rows: readonly T[], max: number, metadata?: object): void {
-        if (max === Infinity) return;
+        if (max === Infinity || isUnboundedServerRead()) return;
         this.AssertRows(rows.length, max);
         // JSON arrays have two brackets and a comma between consecutive items.
         let bytes = 2 + Math.max(0, rows.length - 1);
@@ -129,6 +149,9 @@ export class ReadLimits {
             QueryID: params.QueryID ?? '', QueryName: params.QueryName ?? '',
             ExecutionTime: 0, ErrorMessage: failure.Message,
         };
+        if (error?.message) {
+            internalQueryFailureMessages.set(result, error.message);
+        }
         return failure.Code === 'QUERY_EXECUTION_FAILED' ? result : MarkClientSafeRefusal(result);
     }
 }

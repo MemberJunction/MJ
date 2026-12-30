@@ -1,5 +1,15 @@
 export { RunAsActionRoot } from './ActionExecutionContext';
-import { LifecycleDispatches, SameActionProvider, CurrentActionPrincipal, RefuseAction, WithActionExecution, type ActionExecutionPolicy, type ActionExecutionPrincipal } from './ActionExecutionContext';
+import {
+   LifecycleDispatches,
+   TrustedNestedDispatches,
+   SameActionProvider,
+   CurrentActionPrincipal,
+   CurrentActionEntity,
+   RefuseAction,
+   WithActionExecution,
+   type ActionExecutionPolicy,
+   type ActionExecutionPrincipal,
+} from './ActionExecutionContext';
 import { CheckActionRunAuthorization, IsOwner, type ActionRunRefusal } from '@memberjunction/actions-base';
 import { BaseEntitySaveQueue, LogError, LogErrorEx, Metadata, UserInfo, IMetadataProvider, DatabaseProviderBase, GetSystemUserLookup } from "@memberjunction/core";
 import { MJActionEntity, MJActionExecutionLogEntity, MJActionEntity_IRuntimeActionConfiguration, MJActionCategoryEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
@@ -222,14 +232,37 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    }
 
    public async RunAction(params: RunActionParams): Promise<ActionResult> {
-      const agentID = this.agentDispatches.get(params);
+      const agentDispatch = this.agentDispatches.get(params);
       this.agentDispatches.delete(params);
-      return this.dispatch(params, agentID, LifecycleDispatches.delete(params));
+      return this.dispatch(
+         params,
+         agentDispatch?.AgentID,
+         LifecycleDispatches.delete(params),
+         TrustedNestedDispatches.delete(params),
+         agentDispatch?.RuntimeAdded === true
+      );
+   }
+
+   /**
+    * Server-only helper for an action (or trusted server bridge) that invokes a fixed inner helper
+    * action as part of an already-authorized outer action under the same principal and provider.
+    * Outside an active outer action, behaves identically to {@link RunAction} and requires full
+    * authorization.
+    */
+   public async RunNestedAction(params: RunActionParams): Promise<ActionResult> {
+      if (CurrentActionPrincipal()) {
+         TrustedNestedDispatches.add(params);
+      }
+      try {
+         return await this.RunAction(params);
+      } finally {
+         TrustedNestedDispatches.delete(params);
+      }
    }
 
    /** Only server agent runners supply the binding. The host policy verifies it independently. */
-   public async RunAgentAction(params: RunActionParams, agentID: string): Promise<ActionResult> {
-      this.agentDispatches.set(params, agentID);
+   public async RunAgentAction(params: RunActionParams, agentID: string, runtimeAdded = false): Promise<ActionResult> {
+      this.agentDispatches.set(params, { AgentID: agentID, RuntimeAdded: runtimeAdded });
       try {
          return await this.RunAction(params);
       } finally {
@@ -247,7 +280,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       return this.ContextUser ?? fallback;
    }
 
-   private readonly agentDispatches = new WeakMap<RunActionParams, string>();
+   private readonly agentDispatches = new WeakMap<RunActionParams, { readonly AgentID: string; readonly RuntimeAdded?: boolean }>();
    private executionPolicy: ActionExecutionPolicy = {
       Check: async ({ ActionID, Principal }) =>
          CheckActionRunAuthorization([ActionID], Principal.User, Principal.Provider, await this.metadataReadUser(Principal.Provider, Principal.User))
@@ -262,7 +295,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       return WithActionExecution(principal, this.executionPolicy, context => context.Authorize(action.ID));
    }
 
-   private async dispatch(params: RunActionParams, agentID?: string, lifecycle = false): Promise<ActionResult> {
+   private async dispatch(params: RunActionParams, agentID?: string, lifecycle = false, trustedNested = false, runtimeAdded = false): Promise<ActionResult> {
       if (!params.Action || params.Action.Status !== 'Active') {
          const actionName = params.Action?.Name ?? 'unknown';
          const statusLabel = params.Action?.Status ?? 'missing';
@@ -285,6 +318,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       const user = params.ContextUser;
       const signal = params.AbortSignal;
       const parent = CurrentActionPrincipal();
+      const parentAction = CurrentActionEntity();
       const provider = params.Provider ?? parent?.Provider ?? Metadata.Provider; // global-provider-ok: default for standalone server calls
       const id = params.Action.ID;
       const refused = (): ActionResult => ({
@@ -294,11 +328,16 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       });
       if (!user?.ID || !provider || !id) return refused();
       const principal = { User: user, Provider: provider };
-      if (parent && (!SameActionProvider(parent.Provider, provider) || !UUIDsEqual(parent.User.ID, user.ID))) return refused();
+      const sameParentPrincipal = !!parent && SameActionProvider(parent.Provider, provider) && UUIDsEqual(parent.User.ID, user.ID);
+      if (parent && !sameParentPrincipal) return refused();
       const action = await this.resolveExecutionAction(params.Action, principal);
       if (!action || action.Status !== 'Active') return refused();
-      // Automatic bindings are authorized at write time. Nested calls still use the host policy.
-      const policy = lifecycle ? { Check: async () => null } : this.executionPolicy;
+      // Automatic bindings are authorized at write time. Fixed server-declared nested helpers and
+      // schema-declared child->parent wrappers inherit the already-authorized outer action's grant
+      // for the same user and provider; caller-chosen nested actions still run the host policy.
+      const isDeclaredParentWrapper = sameParentPrincipal && !!parentAction?.ParentID && UUIDsEqual(parentAction.ParentID, action.ID);
+      const inheritOuterGrant = lifecycle || (sameParentPrincipal && (trustedNested || isDeclaredParentWrapper));
+      const policy = inheritOuterGrant ? { Check: async () => null } : this.executionPolicy;
       return WithActionExecution(principal, policy, async context => {
          const refusal = await context.Authorize(id);
          if (signal?.aborted) {
@@ -307,7 +346,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
          }
          if (refusal || !UUIDsEqual(action.ID, id) || action.Status !== 'Active') return refused();
          return this.runAuthorized({ ...params, Action: action, ContextUser: user, Provider: provider, AbortSignal: signal });
-      }, agentID, signal);
+      }, agentID, signal, action, runtimeAdded);
    }
 
    private async resolveExecutionAction(candidate: MJActionEntity, principal: ActionExecutionPrincipal): Promise<MJActionEntity | null> {
@@ -716,12 +755,18 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
             RuntimeActionBridgeBuilder
          );
          if (builder) {
+            const isApprovedStoredRuntimeAction =
+               params.Action.IsSaved === true &&
+               params.Action.Type === 'Runtime' &&
+               params.Action.Status === 'Active' &&
+               params.Action.CodeApprovalStatus === 'Approved';
             bridgeHandlers = builder.BuildHandlers({
                action: params.Action,
                config,
                contextUser: params.ContextUser,
                abortSignal: params.AbortSignal,
-               provider: params.Provider
+               provider: params.Provider,
+               trustAllowedActionsAsNested: isApprovedStoredRuntimeAction
             });
             preamble = builder.GetPreamble();
          }

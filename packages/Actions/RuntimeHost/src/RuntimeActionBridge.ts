@@ -724,14 +724,23 @@ async function handleInvokeAction(
         return p;
     });
 
-    const result = await engine.RunAction({
+    const dispatchParams = {
         Action: actionRecord,
         ContextUser: ctx.contextUser,
+        ...(ctx.provider ? { Provider: ctx.provider } : {}),
         Filters: [],
         Params: runParams,
         AbortSignal: ctx.abortSignal,
         SkipActionLog: false
-    });
+    };
+    // Actions named in an approved stored runtime action's own allowedActions run as part of the
+    // already-authorized outer action. Anything else (allowAnyAction, ad-hoc callers) gets its own check.
+    const declared = ctx.config.permissions.allowedActions.some((a) => UUIDsEqual(a.id, actionRecord.ID));
+    const useTrustedNested = ctx.trustAllowedActionsAsNested === true && declared
+        && typeof engine.RunNestedAction === 'function';
+    const result = useTrustedNested
+        ? await engine.RunNestedAction(dispatchParams)
+        : await engine.RunAction(dispatchParams);
 
     const outputParams: Record<string, unknown> = {};
     for (const p of result.Params ?? []) {
@@ -742,7 +751,7 @@ async function handleInvokeAction(
 
     return {
         Success: result.Success,
-        ResultCode: result.Result?.ResultCode ?? null,
+        ResultCode: result.Result?.ResultCode ?? result.ResultCode ?? null,
         Message: result.Message ?? null,
         OutputParams: outputParams
     };

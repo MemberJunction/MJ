@@ -192,6 +192,16 @@ describe('scheduled job ownership', () => {
         expect(await job.Save()).toBe(true);
     });
 
+    it('assigns the Owner who activates an ownerless shipped job', async () => {
+        const job = makeJob();
+        Object.assign(job.ContextCurrentUser, { IsOwner: true });
+        Object.assign(job, { Status: 'Active' });
+        job.StoredOwner = null;
+        job.OwnerUserID = null;
+        expect(await job.Save()).toBe(true);
+        expect(job.OwnerUserID).toBe(callerID);
+    });
+
     it('permits an Owner to explicitly clear ownership', async () => {
         const job = makeJob();
         Object.assign(job.ContextCurrentUser, { IsOwner: true });

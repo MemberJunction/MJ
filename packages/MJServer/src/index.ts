@@ -66,6 +66,7 @@ import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
 import { SetMessageSendPolicy } from '@memberjunction/core-actions';
+import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
 import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
@@ -719,6 +720,7 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   });
   SetPromptUsagePolicy(usage);
   SetMessageSendPolicy(usage);
+  SetTemplatePromptUsagePolicy(usage);
   CredentialEngine.Instance.SetEncryptionDiagnosticResolver({
     ReportUnavailable(encryptedValue) {
       const { keyId } = EncryptionEngine.Instance.ParseEncryptedValue(encryptedValue);

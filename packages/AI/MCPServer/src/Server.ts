@@ -201,7 +201,19 @@ export async function DispatchActionTool(
             })),
         };
         const result = await engine.RunAction(request);
-        if (!result.Success) return result.ResultCode === 'ACTION_NOT_AUTHORIZED' ? denied() : publicFailure();
+        if (!result.Success) {
+            if (result.ResultCode === 'ACTION_NOT_AUTHORIZED') return denied();
+            const resultCode = result.ResultCode ?? result.Result?.ResultCode;
+            const safeMessage = IsClientSafeRefusal(result) && result.Message?.trim()
+                ? UnwrapSQLExecutionError(StripExecutedSQL(result.Message.trim()))
+                : ResolvePublicOperationError({ Operation: 'Other' }).Message;
+            return JSON.stringify({
+                success: false,
+                ...(resultCode ? { resultCode } : {}),
+                error: safeMessage,
+                ...(result.LogEntry?.ID ? { runId: result.LogEntry.ID } : {}),
+            });
+        }
         return JSON.stringify({ success: true, resultCode: result.Result?.ResultCode, message: result.Message, runId: result.LogEntry?.ID });
     } catch (error) {
         return publicFailure(error instanceof Error ? error : undefined);

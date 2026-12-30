@@ -1762,7 +1762,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 (params.MaxRows != null && params.MaxRows > 0) ||
                 (params.IgnoreMaxRows !== true && (
                     Boolean(params.AfterKey) ||
-                    (entityInfo.UserViewMaxRows != null && entityInfo.UserViewMaxRows > 0 && entityInfo.UserViewMaxRows < limits.Policy.MaxViewRows)
+                    (entityInfo.UserViewMaxRows != null && entityInfo.UserViewMaxRows > 0)
                 ));
             const fetchRows = rowCeiling === Infinity
                 ? 0
@@ -3258,9 +3258,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         callerFields: string[] | null = null,
     ): Promise<RunViewWithCacheCheckResult<T>> {
         try {
-            const updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, clientMaxUpdatedAt, whereSQL, contextUser);
-            const rowLimit = GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
-            const deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, clientMaxUpdatedAt, contextUser, rowLimit);
+            let updatedRows: T[];
+            let deletedRecordIDs: string[];
+            try {
+                updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, clientMaxUpdatedAt, whereSQL, contextUser);
+                const rowLimit = GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
+                deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, clientMaxUpdatedAt, contextUser, rowLimit);
+            } catch (diffErr) {
+                if (diffErr instanceof ReadLimitError) {
+                    LogStatus(`Differential skipped for ${entityInfo.Name}: delta exceeded read limit. Falling back to full refresh.`);
+                    return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+                }
+                throw diffErr;
+            }
 
             // Validation: detect hidden deletes not tracked in RecordChanges
             const clientMaxUpdatedDate = this.parseClientTimestamp(clientMaxUpdatedAt);

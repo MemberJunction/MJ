@@ -50,6 +50,15 @@ export async function ValidateKey(key: MJAPIKeyEntity, context: ApiKeyWriteConte
     if (!user?.ID?.trim() || user.IsActive === false || !IsValidUUID(key.UserID)) return refuse(result);
     if (CallerIsOwner(user)) {
         if (deleting || UUIDsEqual(user.ID, key.UserID)) return result;
+        let requiresActiveTarget = !key.IsSaved;
+        if (key.IsSaved) {
+            const stored = await loadRow<MJAPIKeyEntity>(context, 'MJ: API Keys', key.ID);
+            const reassigned = !stored || !UUIDsEqual(stored.UserID, key.UserID);
+            const oldStatus = key.GetFieldByName('Status')?.OldValue;
+            const reactivating = key.Status === 'Active' && (stored?.Status !== 'Active' || oldStatus !== 'Active');
+            requiresActiveTarget = reassigned || reactivating;
+        }
+        if (!requiresActiveTarget) return result;
         const target = await loadRow<MJUserEntity>(context, 'MJ: Users', key.UserID);
         return target?.IsActive && UUIDsEqual(target.ID, key.UserID) ? result : refuse(result);
     }

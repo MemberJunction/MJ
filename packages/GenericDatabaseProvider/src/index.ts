@@ -31,5 +31,6 @@ export {
     ReadLimitError,
     RunWithReadLimitsBudget,
     GetOrCreateReadLimits,
+    GetInternalQueryFailureMessage,
 } from './ReadLimits.js';
 export { IsSystemUser, SystemUserID } from './systemUser.js';

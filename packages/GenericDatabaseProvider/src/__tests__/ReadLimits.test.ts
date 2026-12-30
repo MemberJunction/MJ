@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { UserInfo, type ReadLimitPolicy } from '@memberjunction/core';
+import { RunWithUnboundedServerRead, UserInfo, type ReadLimitPolicy } from '@memberjunction/core';
 import { GetOrCreateReadLimits, RunWithReadLimitsBudget, ReadLimits, ReadLimitError } from '../ReadLimits.js';
 import { SystemUserID } from '../systemUser.js';
 
@@ -64,5 +64,18 @@ describe('ReadLimits', () => {
         limits.Charge(['é'], 1);
         expect(() => limits.Charge(['é'], 1)).toThrow(ReadLimitError);
         limits.Charge(['a'], 1);
+    });
+
+    it('lets trusted server code read a full set inside an unbounded server read scope only', () => {
+        const limits = new ReadLimits(policy);
+        const endUser = new UserInfo();
+        expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
+        RunWithUnboundedServerRead(() => {
+            expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(Infinity);
+            expect(() => limits.ChargeBatchItems(policy.MaxBatchItems + 10)).not.toThrow();
+            expect(() => limits.Charge(['€', '€', '€'], 50_000)).not.toThrow();
+        });
+        expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
+        expect(() => new ReadLimits(policy).ChargeBatchItems(policy.MaxBatchItems + 1)).toThrow(ReadLimitError);
     });
 });

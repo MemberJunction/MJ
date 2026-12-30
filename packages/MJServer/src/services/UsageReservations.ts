@@ -1,7 +1,8 @@
 import type { PromptUsagePolicy, PromptUsageReceipt, PromptUsageRequest, PromptUsageReservation } from '@memberjunction/ai-agents';
 import { EvaluateRecipientPolicy, type MessageSendPolicy, type MessageSendRequest, type MessageSendReservation } from '@memberjunction/core-actions';
-import { LimitsConfigResolver, type IMetadataProvider, type MJLimitsBudgetsConfig, type UserInfo } from '@memberjunction/core';
-import { NormalizeUUID, UserScopedCacheKey } from '@memberjunction/global';
+import { LimitsConfigResolver, LogStatusEx, MarkClientSafeRefusal, type IMetadataProvider, type MJLimitsBudgetsConfig, type UserInfo } from '@memberjunction/core';
+import { AIEngineBase, BasePriceUnitType } from '@memberjunction/ai-engine-base';
+import { MJGlobal, NormalizeUUID, UUIDsEqual, UserScopedCacheKey } from '@memberjunction/global';
 
 /** Minimal Redis eval contract matching ioredis for atomic multi-key reservation scripts. */
 export interface RedisEvalClient {
@@ -128,7 +129,8 @@ export function ComputeDayBoundaryWindow(nowMs: number, timeZone?: string): DayB
 
 // The host accepts stored prompts in addition to the shared agent request kinds.
 export interface ServerPromptRequest extends Omit<PromptUsageRequest, 'Kind'> {
-    readonly Kind: PromptUsageRequest['Kind'] | 'StoredPrompt' | 'EmbedText';
+    readonly Kind: PromptUsageRequest['Kind'] | 'StoredPrompt' | 'EmbedText' | 'TemplatePrompt';
+    readonly VendorID?: string;
     readonly InputBytes?: number;
     readonly MaxTokens?: number;
 }
@@ -147,6 +149,7 @@ interface Adjustment {
     Delta: number;
     Limit?: number;
     Expires: number;
+    Label?: string;
 }
 
 // Integer millionths preserve sub-cent model pricing without floating-point Redis increments.
@@ -155,18 +158,26 @@ const EMBEDDING_ITEM_USD = 0.001; // A full 500-input batch holds fifty cents.
 // Expire abandoned Redis counters after a full day of inactivity, independently of the daily budget reset.
 const IN_FLIGHT_IDLE_MS = 24 * 60 * 60 * 1000;
 const MAX_IN_FLIGHT = 10; // Bound simultaneous vendor calls per user across all prompt kinds.
-const PROMPT_BLOCK = 4096; // Charge one configured estimate per 4 KiB of input or 4096 requested output tokens.
+const BYTES_PER_TOKEN = 4; // Approximate UTF-8 bytes per LLM token for pre-call budget holds.
+const DEFAULT_ESTIMATED_OUTPUT_TOKENS = 4_096; // Default output-token estimate when MaxTokens is omitted.
+const FALLBACK_INPUT_USD_PER_MILLION = 3; // Conservative fallback input rate ($/1M tokens) when model pricing is unavailable.
+const FALLBACK_OUTPUT_USD_PER_MILLION = 15; // Conservative fallback output rate ($/1M tokens) when model pricing is unavailable.
+const TOKENS_PER_MILLION = 1_000_000; // Per-million token divisor matching AI model pricing tables.
+const MIN_TOKEN_ESTIMATE_USD = 0.0001; // Minimum strictly positive hold for tiny sized prompts.
 const unavailable = () => new Error('Usage accounting is unavailable.');
-const denied = () => new Error('Usage limit exceeded.');
+const denied = (limitName?: string) => MarkClientSafeRefusal(
+    new Error(limitName ? `Usage limit exceeded: ${limitName}.` : 'Usage limit exceeded.')
+);
 
 // Check every dimension first. All keys share a user hash tag for Redis Cluster.
 // Each argument triple holds the increment, remaining ceiling (blank for reconciliation), and expiry.
+// Returns 1 on success, or negative 1-based key index (-i) when that key's limit would be exceeded.
 const applyUsage = `
 for i,key in ipairs(KEYS) do
     local n = i*3
     local limit = tonumber(ARGV[n-1])
     local used = tonumber(redis.call('GET', key) or '0')
-    if limit and used + tonumber(ARGV[n-2]) > limit then return 0 end
+    if limit and used + tonumber(ARGV[n-2]) > limit then return -i end
 end
 for i,key in ipairs(KEYS) do
     local n = i*3
@@ -215,17 +226,18 @@ export class UsageReservations implements PromptUsagePolicy, MessageSendPolicy {
             CurrentRunCostUsd: 0, CurrentRunStartedAtMs: now, NowMs: now,
         });
         if (result.LedgerUnavailable) throw unavailable();
-        if (result.Exceeded || (budgets.PerRun.MaxCostUsd != null && estimate > budgets.PerRun.MaxCostUsd)) throw denied();
+        if (result.Exceeded) throw denied('daily AI budget reached');
+        if (budgets.PerRun.MaxCostUsd != null && estimate > budgets.PerRun.MaxCostUsd) throw denied('per-run AI cost limit');
         const ledger = result.Ledger;
         const holds = this.holds(key, expires, estimate, ceiling - ledger.UserDailyCostUsd,
-            daily.MaxWallClockMs == null ? null : daily.MaxWallClockMs - ledger.UserDailyWallClockMs);
-        holds.push({ Key: prefix + ':inflight', Expires: now + IN_FLIGHT_IDLE_MS, Delta: 1, Limit: MAX_IN_FLIGHT });
+            daily.MaxWallClockMs == null ? null : daily.MaxWallClockMs - ledger.UserDailyWallClockMs, 'daily');
+        holds.push({ Key: prefix + ':inflight', Expires: now + IN_FLIGHT_IDLE_MS, Delta: 1, Limit: MAX_IN_FLIGHT, Label: `maximum concurrent AI requests (${MAX_IN_FLIGHT})` });
         const routine = budgets.PerRoutine;
         if (request.RoutineID && (routine.MaxCostUsd != null || routine.MaxWallClockMs != null)) {
             // Routine budgets span the lifetime of the routine, independently of the daily reset.
             holds.push(...this.holds(`${prefix}:routine:${NormalizeUUID(request.RoutineID)}`, 0, estimate,
                 routine.MaxCostUsd == null ? null : routine.MaxCostUsd - ledger.RoutineCostUsd,
-                routine.MaxWallClockMs == null ? null : routine.MaxWallClockMs - ledger.RoutineWallClockMs));
+                routine.MaxWallClockMs == null ? null : routine.MaxWallClockMs - ledger.RoutineWallClockMs, 'routine'));
         }
         await this.apply(holds);
         return this.promptReservation(holds, units, estimate);
@@ -235,20 +247,56 @@ export class UsageReservations implements PromptUsagePolicy, MessageSendPolicy {
         if (request.Kind === 'Embedding' || request.Kind === 'EmbedText') {
             return request.EstimatedCostUsd ?? EMBEDDING_ITEM_USD * units;
         }
+        const hasInput = request.InputBytes !== undefined;
+        const hasOutput = request.MaxTokens !== undefined;
         const input = request.InputBytes ?? 0;
-        const output = request.MaxTokens ?? (request.Kind === 'RoutinePrompt' ? 0 : tokenLimit ?? 0);
+        const defaultOutput = request.Kind === 'RoutinePrompt'
+            ? 0
+            : Math.min(tokenLimit ?? DEFAULT_ESTIMATED_OUTPUT_TOKENS, DEFAULT_ESTIMATED_OUTPUT_TOKENS);
+        const output = request.MaxTokens ?? (hasInput ? defaultOutput : 0);
         if (![input, output].every(value => Number.isSafeInteger(value) && value >= 0)) throw unavailable();
-        const blocks = Math.max(1, Math.ceil((input + output) / PROMPT_BLOCK));
-        const scaled = this.settings.EstimatedCostUsd * units * blocks;
+        if (!hasInput && !hasOutput) {
+            const baseline = this.settings.EstimatedCostUsd * units;
+            return request.EstimatedCostUsd == null ? baseline : Math.max(baseline, request.EstimatedCostUsd);
+        }
+        const inputTokens = Math.ceil(input / BYTES_PER_TOKEN);
+        const catalogUsd = this.estimateCatalogCost(request.ModelID, request.VendorID, inputTokens, output);
+        const fallbackUsd = (inputTokens * FALLBACK_INPUT_USD_PER_MILLION + output * FALLBACK_OUTPUT_USD_PER_MILLION) / TOKENS_PER_MILLION;
+        const scaled = Math.max(catalogUsd ?? fallbackUsd, MIN_TOKEN_ESTIMATE_USD) * units;
         return request.EstimatedCostUsd == null ? scaled : Math.max(scaled, request.EstimatedCostUsd);
     }
 
-    private holds(key: string, expires: number, estimate: number, remainingUsd: number | null, remainingMs: number | null): Adjustment[] {
+    /** The model's catalog price for these token counts, or undefined when no USD price is loaded. */
+    private estimateCatalogCost(modelID: string | undefined, vendorID: string | undefined, inputTokens: number, outputTokens: number): number | undefined {
+        if (!modelID?.trim()) return undefined;
+        try {
+            const engine = AIEngineBase.Instance;
+            const resolvedVendor = vendorID?.trim() || engine.ModelCosts?.find(
+                c => c.Status === 'Active' && UUIDsEqual(c.ModelID, modelID) && c.VendorID
+            )?.VendorID;
+            if (!resolvedVendor) return undefined;
+            const activeCost = engine.GetActiveModelCost(modelID, resolvedVendor);
+            if (!activeCost || activeCost.Currency?.toUpperCase() !== 'USD') return undefined;
+            const unitType = engine.ModelPriceUnitTypes.find(type => UUIDsEqual(type.ID, activeCost.UnitTypeID));
+            if (!unitType) return undefined;
+            const calculator = MJGlobal.Instance.ClassFactory.CreateInstance<BasePriceUnitType>(BasePriceUnitType, unitType.DriverClass);
+            const cost = calculator?.CalculateNormalizedCost(activeCost, inputTokens, outputTokens);
+            return cost != null && Number.isFinite(cost) && cost > 0 ? cost : undefined;
+        } catch (error) {
+            // Pricing metadata is not loaded yet; the caller uses the fallback token rates.
+            LogStatusEx({ message: `Usage hold uses fallback rates: model price lookup failed (${error instanceof Error ? error.message : String(error)})`, verboseOnly: true });
+            return undefined;
+        }
+    }
+
+    private holds(key: string, expires: number, estimate: number, remainingUsd: number | null, remainingMs: number | null, scopeLabel: string): Adjustment[] {
         // Reserve the smallest measurable duration until the driver reports elapsed time.
         return [
             { Key: key + ':usd', Expires: expires, Delta: Math.ceil(estimate * MICRO_USD),
-                Limit: remainingUsd == null ? undefined : Math.floor(remainingUsd * MICRO_USD) },
-            { Key: key + ':ms', Expires: expires, Delta: 1, Limit: remainingMs ?? undefined },
+                Limit: remainingUsd == null ? undefined : Math.floor(remainingUsd * MICRO_USD),
+                Label: `${scopeLabel} AI cost budget` },
+            { Key: key + ':ms', Expires: expires, Delta: 1, Limit: remainingMs ?? undefined,
+                Label: `${scopeLabel} AI wall-clock budget` },
             { Key: key + ':tokens', Expires: expires, Delta: 0 },
         ];
     }
@@ -279,7 +327,7 @@ export class UsageReservations implements PromptUsagePolicy, MessageSendPolicy {
             throw new Error('Recipient policy refused this message.');
         }
         const count = request.Recipients.length;
-        const counter = { Key: key + ':recipients', Expires: expires };
+        const counter = { Key: key + ':recipients', Expires: expires, Label: 'daily message recipient limit' };
         await this.apply([{ ...counter, Delta: count, Limit: this.settings.DailyRecipients }]);
         let settled = false;
         return {
@@ -305,13 +353,16 @@ export class UsageReservations implements PromptUsagePolicy, MessageSendPolicy {
         }
         if (this.client.status && this.client.status !== 'ready') throw unavailable();
         const args = changes.flatMap(c => [c.Delta, c.Limit ?? '', c.Expires]);
-        let allowed: boolean;
+        let evalResult: unknown;
         try {
-            allowed = await this.client.eval(applyUsage, changes.length, ...changes.map(c => c.Key), ...args) === 1;
+            evalResult = await this.client.eval(applyUsage, changes.length, ...changes.map(c => c.Key), ...args);
         } catch {
             throw unavailable();
         }
-        if (!allowed) throw denied();
+        if (evalResult !== 1) {
+            const index = typeof evalResult === 'number' && evalResult < 0 ? -evalResult - 1 : -1;
+            throw denied(changes[index]?.Label);
+        }
     }
 
     /** Single-process deployments only. Check and increment synchronously without an await boundary. */
@@ -325,7 +376,8 @@ export class UsageReservations implements PromptUsagePolicy, MessageSendPolicy {
             }
         }
         const updates = changes.map(c => ({ ...c, Value: (this.local.get(c.Key)?.Value ?? 0) + c.Delta }));
-        if (updates.some(c => c.Limit != null && c.Value > c.Limit)) throw denied();
+        const exceeded = updates.find(c => c.Limit != null && c.Value > c.Limit);
+        if (exceeded) throw denied(exceeded.Label);
         for (const update of updates) {
             if (update.Expires && update.Expires <= now) continue;
             if (update.Key.endsWith(':inflight') && update.Value <= 0) {

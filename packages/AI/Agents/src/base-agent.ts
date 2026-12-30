@@ -6898,7 +6898,7 @@ The context is now within limits. Please retry your request with the recovered c
                 Context: actionContext
             };
             const result = typeof actionEngine.RunAgentAction === 'function'
-                ? await actionEngine.RunAgentAction(runParams, params.agent?.ID ?? '')
+                ? await actionEngine.RunAgentAction(runParams, params.agent?.ID ?? '', this.isRuntimeAddedAction(params, actionEntity.ID))
                 : await actionEngine.RunAction(runParams);
             
             if (result.Success) {
@@ -7703,6 +7703,24 @@ The context is now within limits. Please retry your request with the recovered c
      * @protected
      * @since 2.123.0
      */
+    /**
+     * True when `actionID` was added to this live run by server-supplied `actionChanges` (`mode: 'add'`)
+     * and not removed by a later change, using the same scope rules as {@link applyActionChanges}.
+     */
+    private isRuntimeAddedAction(params: ExecuteAgentParams, actionID: string): boolean {
+        const agentID = params.agent?.ID;
+        if (!params.actionChanges?.length || !actionID || !agentID) return false;
+        const isRoot = this._depth === 0;
+        let added = false;
+        for (const change of params.actionChanges) {
+            if (!this.doesChangeScopeApply(change.scope, agentID, isRoot, change.agentIds)) continue;
+            if (change.actionIds?.some(id => UUIDsEqual(id, actionID))) {
+                added = change.mode === 'add';
+            }
+        }
+        return added;
+    }
+
     protected doesChangeScopeApply(
         scope: ActionChangeScope,
         agentId: string,
