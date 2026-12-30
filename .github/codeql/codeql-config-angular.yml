@@ -1,0 +1,57 @@
+# .github/codeql/codeql-config-angular.yml
+#
+# JOB C — packages/Angular, the Angular Explorer and the generic Angular components.
+#
+# Split out of codeql-config-rest.yml on 30 December 2026, when the full js-rest scan
+# reached the 60-minute job timeout. See "WHY THE REMAINDER IS SPLIT IN THREE" in
+# codeql.yml for the measurements.
+#
+# The paths: list here is the same set of paths that codeql-config-rest.yml ignores under
+# "owned by js-angular". Change both together: a path listed in only one of them is
+# scanned twice or not at all.
+#
+# The exclusion list below is the shared baseline from codeql-config.yml. Keep that section
+# identical across the config files; see the notes there for why each pattern is present
+# or absent.
+
+name: "MemberJunction CodeQL — Angular packages"
+
+paths:
+  - 'packages/Angular/**'
+
+paths-ignore:
+  # --- build and distribution output ------------------------------------------------
+  - '**/dist/**'
+  - '**/*.min.js'
+  - '**/*.bundle.js'
+  - '**/*.map'
+
+  # --- dependencies -----------------------------------------------------------------
+  - '**/node_modules/**'
+
+  # --- generated artifacts ----------------------------------------------------------
+  - '**/generated/**'
+  - '**/GeneratedEntities/**'
+  - '**/*.generated.ts'
+
+  # --- tests and fixtures -----------------------------------------------------------
+  # **/test/** (singular) is deliberately absent — see codeql-config.yml.
+  - '**/__tests__/**'
+  - '**/__mocks__/**'
+  - '**/*.test.ts'
+  - '**/*.test.js'
+  - '**/*.spec.ts'
+  - '**/*.spec.js'
+  - '**/tests/**'
+  - '**/fixtures/**'
+  - '**/__fixtures__/**'
+
+  # --- coverage, docs and samples ---------------------------------------------------
+  - '**/coverage/**'
+  - '**/docs/**'
+  - '**/*.md'
+
+  # --- design documents and mockups ---------------------------------------------------
+  # Kept for parity with the shared baseline; rationale in codeql-config.yml. The paths:
+  # allowlist above already keeps plans/ out of this job.
+  - 'plans/**'
