@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT263 - Inbox User Calendars Capability Gating and Meeting Prep Dossier",
+    "Description": "Verifies metadata-driven calendar capabilities, bounded multi-source event listing, half-open overlap conflict detection, CheckInviteConflicts self-invite exclusion, CRUD lifecycle, strict per-user RLS isolation, read-only Meeting Prep Dossier, and idempotent AttachEventToRecord.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Multi-calendar listing, live conflict checks, CRUD round-trip, strict cross-user denial, read-only dossier, and idempotent event-to-record attachment all pass within performance budget."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-user-calendars"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "C7A93D21-6E4F-4A8B-91C2-8B1E4D5F9A23"
+  }
+}

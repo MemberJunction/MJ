@@ -3373,6 +3373,17 @@
             "lastModified": "2026-12-29T23:41:40.911Z",
             "checksum": "3e14b183f15ebae54d74c975f8f2dd8e118291f8866cf70737d5501f7ba4b953"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox User Calendars Capability Gating and Meeting Prep Dossier",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D9E41F82-3B7A-4C61-A5E8-2F9B7C1D4E60"
+          }
         }
       ]
     },
