@@ -241,18 +241,45 @@ function n(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** Board bounds padded for export (or a default empty stage). */
-function exportBounds(state: WhiteboardState): WhiteboardBounds {
+/**
+ * Computes the padded bounding box used by HTML and SVG whiteboard exports.
+ * Includes obstacle-detoured orthogonal connector route points so exported SVGs never clip
+ * around-obstacle bends.
+ */
+export function ComputeWhiteboardExportBounds(state: WhiteboardState): WhiteboardBounds {
   const content = state.ContentBounds();
   if (!content) {
     return { X: 0, Y: 0, W: EMPTY_BOARD_W, H: EMPTY_BOARD_H };
   }
+  let minX = content.X;
+  let minY = content.Y;
+  let maxX = content.X + content.W;
+  let maxY = content.Y + content.H;
+  for (const item of state.Items) {
+    if (item.Kind !== 'connector' || item.Routing !== 'orthogonal') {
+      continue;
+    }
+    const geom = ComputeWhiteboardConnectorGeometry(item, state);
+    for (const pt of geom.Points) {
+      if (Number.isFinite(pt.X) && Number.isFinite(pt.Y)) {
+        if (pt.X < minX) minX = pt.X;
+        if (pt.Y < minY) minY = pt.Y;
+        if (pt.X > maxX) maxX = pt.X;
+        if (pt.Y > maxY) maxY = pt.Y;
+      }
+    }
+  }
   return {
-    X: content.X - EXPORT_PAD,
-    Y: content.Y - EXPORT_PAD,
-    W: content.W + EXPORT_PAD * 2,
-    H: content.H + EXPORT_PAD * 2
+    X: minX - EXPORT_PAD,
+    Y: minY - EXPORT_PAD,
+    W: (maxX - minX) + EXPORT_PAD * 2,
+    H: (maxY - minY) + EXPORT_PAD * 2
   };
+}
+
+/** Board bounds padded for export (or a default empty stage). */
+function exportBounds(state: WhiteboardState): WhiteboardBounds {
+  return ComputeWhiteboardExportBounds(state);
 }
 
 /**
@@ -384,8 +411,39 @@ function isSafeProjectedSvg(markup: string | undefined): markup is string {
   const lower = trimmed.toLowerCase();
   return !lower.includes('<script')
     && !lower.includes('<foreignobject')
+    && !lower.includes('<iframe')
+    && !lower.includes('<object')
+    && !lower.includes('<embed')
     && !lower.includes('javascript:')
+    && !lower.includes('vbscript:')
+    && !lower.includes('data:text/html')
+    && !/<use\b[^>]*\b(?:xlink:)?href\s*=\s*["']\s*(?:https?:|\/\/)/i.test(trimmed)
     && !/\son[a-z]+\s*=/.test(lower);
+}
+
+/**
+ * Rewrites the opening `<svg ...>` tag of a verified projected SVG so it embeds cleanly inside
+ * an outer SVG card without duplicate `x`, `y`, `width`, `height`, or `preserveAspectRatio`
+ * XML attributes (duplicate attributes are fatal in strict XML/SVG parsers).
+ */
+function buildNestedSvgMarkup(markup: string, x: number, y: number, width: number, height: number): string {
+  const trimmed = markup.trim();
+  const openTagEnd = trimmed.indexOf('>');
+  if (openTagEnd === -1) {
+    return trimmed;
+  }
+  const openTag = trimmed.slice(0, openTagEnd + 1);
+  const rest = trimmed.slice(openTagEnd + 1);
+  const selfClosing = openTag.endsWith('/>');
+  const rawAttrs = openTag
+    .replace(/^<svg\b/i, '')
+    .replace(/\/?>$/, '');
+  const strippedAttrs = rawAttrs.replace(
+    /\s+(?:x|y|width|height|preserveAspectRatio)\s*=\s*(?:"[^"]*"|'[^']*')/gi,
+    '',
+  );
+  const closing = selfClosing ? '/>' : '>';
+  return `<svg x="${n(x)}" y="${n(y)}" width="${n(width)}" height="${n(height)}" preserveAspectRatio="xMidYMid meet"${strippedAttrs}${closing}${rest}`;
 }
 
 /**
@@ -698,7 +756,7 @@ function boxItemSvg(
       if (visual && visual.Masked !== true && isSafeProjectedSvg(visual.SvgMarkup)) {
         const innerH = Math.max(24, item.H - headerH - 6);
         const innerW = Math.max(24, item.W - 12);
-        const nested = visual.SvgMarkup.trim().replace(/^<svg\b/, `<svg x="${n(x + 6)}" y="${n(y + headerH)}" width="${n(innerW)}" height="${n(innerH)}"`);
+        const nested = buildNestedSvgMarkup(visual.SvgMarkup, x + 6, y + headerH, innerW, innerH);
         return `<g data-artifact-id="${escapeHtml(item.ID)}">${frame}${nested}</g>`;
       }
       const statusText = svgLine(visual?.StatusLabel || WHITEBOARD_RESTRICTED_CARD_LABEL);

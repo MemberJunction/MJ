@@ -3,14 +3,19 @@
  * native Diagram and Workflow cards embedded inside Whiteboards (§5.7, §2.7).
  *
  * Composes existing public `@memberjunction/artifacts-core`, `@memberjunction/ng-artifacts`,
- * `@memberjunction/diagram-core`, and `@memberjunction/workflow-studio-core/diagram` APIs.
+ * `@memberjunction/core-entities`, `@memberjunction/diagram-core`, and
+ * `@memberjunction/workflow-studio-core/diagram` APIs.
  * Does NOT import `RealtimeWhiteboardBoardComponent` (keeps session service decoupled from board slots).
  */
 
-import { Injectable, OnDestroy } from '@angular/core';
-import { BehaviorSubject, type Observable } from 'rxjs';
+import { Injectable, OnDestroy, Optional } from '@angular/core';
+import { BehaviorSubject, type Observable, type Subscription } from 'rxjs';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import {
+  DocumentLiveBlockEngine,
+  type DocumentBlockExecutionResult,
+} from '@memberjunction/core-entities';
+import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   BuildDiagramScene,
   ImportDiagramFromJson,
@@ -28,8 +33,8 @@ import {
   type ProjectedFrozenDiagramScene,
 } from '@memberjunction/artifacts-core';
 import {
+  DocumentCollaborationService,
   ResolvePreVerifiedFrozenSnapshotState,
-  type DocumentCollaborationService,
   type PreVerifiedFrozenSnapshotMap,
 } from '@memberjunction/ng-artifacts';
 import {
@@ -150,25 +155,79 @@ export interface WhiteboardSlotFrozenVerificationResult {
   ErrorMessage?: string;
 }
 
-interface ScopedSubscriptionEntry {
-  Key: string;
-  RefCount: number;
-  ProviderKey: string;
-  ViewerKey: string;
+/** Context passed when rechecking authorization prior to Whiteboard HTML/SVG export. */
+export interface WhiteboardExportVisualContext {
   HostArtifactID: string;
-  Item: WhiteboardArtifactItem;
-  Provider: IMetadataProvider | null;
-  CurrentUser: UserInfo | null;
-  HostAccessAllowed: boolean;
-  PreVerifiedFrozenSnapshots: PreVerifiedFrozenSnapshotMap | null;
+  Provider?: IMetadataProvider | null;
+  CurrentUser?: UserInfo | null;
+  HostAccessAllowed?: boolean;
+  PreVerifiedFrozenSnapshots?: PreVerifiedFrozenSnapshotMap | null;
   SigningSecret?: string;
-  LiveLoader: WhiteboardArtifactLiveLoader | null;
-  Subject: BehaviorSubject<WhiteboardArtifactWidgetViewState>;
+  LiveLoader?: WhiteboardArtifactLiveLoader | null;
+}
+
+interface SlotHandleState {
+  readonly HostArtifactID: string;
+  readonly Item: WhiteboardArtifactItem;
+  HostAccessAllowed: boolean;
+  readonly PreVerifiedFrozenSnapshots: PreVerifiedFrozenSnapshotMap | null;
+  readonly SigningSecret?: string;
+  ActivePageID: string | null;
+  PageLoadSeq: number;
+  readonly Subject: BehaviorSubject<WhiteboardArtifactWidgetViewState>;
+}
+
+interface ScopedSubscriptionEntry {
+  readonly Key: string;
+  RefCount: number;
+  readonly ProviderKey: string;
+  readonly ViewerKey: string;
+  readonly HostArtifactID: string;
+  readonly Item: WhiteboardArtifactItem;
+  readonly Provider: IMetadataProvider | null;
+  readonly CurrentUser: UserInfo | null;
+  HostAccessAllowed: boolean;
+  readonly LiveLoader: WhiteboardArtifactLiveLoader | null;
+  readonly Slots: Set<SlotHandleState>;
+  readonly SlotsByItemId: UUIDMap<SlotHandleState[]>;
   UnsubscribeLive: (() => void) | null;
   LoadSeq: number;
   CachedDocument: DiagramDocument | null;
-  ActivePageID: string | null;
+  LatestLiveState: WhiteboardArtifactWidgetViewState | null;
+  LatestFailureReason: string | null;
+  LatestStatus: 'loading' | 'live' | 'frozen' | 'revoked' | 'error';
   Revoked: boolean;
+}
+
+const EXECUTE_WHITEBOARD_LIVE_BLOCK_QUERY = `
+  query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+    ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+      Success
+      AccessDenied
+      ErrorMessage
+      ResultJSON
+    }
+  }
+`;
+
+interface GraphQLProviderWithExecuteGQL extends IMetadataProvider {
+  ExecuteGQL: (
+    query: string,
+    variables?: Record<string, unknown>,
+  ) => Promise<{
+    ExecuteDocumentLiveBlock?: {
+      Success: boolean;
+      AccessDenied?: boolean;
+      ErrorMessage?: string;
+      ResultJSON?: string;
+    } | null;
+  }>;
+}
+
+function isGraphQLLiveProvider(
+  provider: IMetadataProvider | null | undefined,
+): provider is GraphQLProviderWithExecuteGQL {
+  return Boolean(provider && typeof (provider as Partial<GraphQLProviderWithExecuteGQL>).ExecuteGQL === 'function');
 }
 
 const providerIdentityMap = new WeakMap<object, number>();
@@ -221,7 +280,7 @@ export function BuildWhiteboardArtifactSubscriptionKey(request: {
   const versionKey = request.VersionID ? NormalizeUUID(request.VersionID) || request.VersionID.trim().toLowerCase() : 'latest';
   const pageKey = resolveEffectivePageId(request.ArtifactType, request.PageID);
   const modeKey = request.Mode ?? 'Live';
-  // Frozen or slot-bound fallback cards include Block/Item scope so two slots never share unverified bindings.
+  // Frozen cards include Block/Item scope so two slots never share unverified bindings.
   const slotPart = modeKey === 'Frozen' && request.ItemID ? `|slot:${request.ItemID}` : '';
   return `${providerKey}|${viewerKey}|host:${hostKey}|art:${artifactKey}|type:${request.ArtifactType}|ver:${versionKey}|page:${pageKey}|mode:${modeKey}${slotPart}`;
 }
@@ -333,6 +392,178 @@ export function VerifyWhiteboardSlotFrozenSnapshot(params: {
   };
 }
 
+/**
+ * Creates a default live transport loader composing `ExecuteDocumentLiveBlock` (GraphQL or
+ * `DocumentLiveBlockEngine`) and `@memberjunction/ng-artifacts`'s {@link DocumentCollaborationService}.
+ */
+export function CreateDefaultWhiteboardArtifactLiveLoader(
+  collaborationService?: DocumentCollaborationService | null,
+): WhiteboardArtifactLiveLoader {
+  const loadProjectedScene = async (request: {
+    HostArtifactID: string;
+    ItemID: string;
+    ArtifactID: string;
+    ArtifactType: WhiteboardArtifactType;
+    VersionID: string | null;
+    PageID: string | null;
+    Provider: IMetadataProvider | null;
+    CurrentUser: UserInfo | null;
+  }): Promise<WhiteboardArtifactLiveLoadResult> => {
+    const hostId = (request.HostArtifactID ?? '').trim();
+    if (!hostId || !request.Provider) {
+      return { Authorized: false, ErrorMessage: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const requestedPageId = request.ArtifactType === 'Workflow'
+      ? WORKFLOW_CANONICAL_PAGE_ID
+      : (request.PageID?.trim() || undefined);
+    const liveSpec: DocumentBlockSpec = {
+      BlockID: request.ItemID || `wb-${request.ArtifactID}`,
+      Kind: 'Artifact',
+      Mode: 'Live',
+      ArtifactID: request.ArtifactID,
+      ArtifactType: request.ArtifactType,
+      VersionID: request.VersionID ?? null,
+      ...(requestedPageId ? { PageID: requestedPageId } : {}),
+      EmbedMode: 'Link',
+    };
+
+    let execResult: DocumentBlockExecutionResult | null = null;
+    if (isGraphQLLiveProvider(request.Provider)) {
+      const gqlRes = await request.Provider.ExecuteGQL(EXECUTE_WHITEBOARD_LIVE_BLOCK_QUERY, {
+        specJson: JSON.stringify(liveSpec),
+        hostArtifactId: hostId,
+      });
+      const payload = gqlRes?.ExecuteDocumentLiveBlock;
+      if (!payload) {
+        return { Authorized: false, ErrorMessage: 'Server did not return a projected preview.' };
+      }
+      if (payload.AccessDenied) {
+        return {
+          Authorized: false,
+          AccessDenied: true,
+          ErrorMessage: payload.ErrorMessage || 'Access denied reading embedded artifact.',
+        };
+      }
+      if (!payload.Success) {
+        return { Authorized: false, ErrorMessage: payload.ErrorMessage || 'Failed to project embedded artifact.' };
+      }
+      execResult = payload.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+    }
+    else if (request.CurrentUser) {
+      execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+        liveSpec,
+        request.CurrentUser,
+        request.Provider,
+        undefined,
+        hostId,
+      );
+    }
+
+    if (!execResult) {
+      return { Authorized: false, ErrorMessage: 'Projected preview payload was empty.' };
+    }
+    if (execResult.AccessDenied) {
+      return {
+        Authorized: false,
+        AccessDenied: true,
+        ErrorMessage: execResult.ErrorMessage || 'Access denied reading embedded artifact.',
+      };
+    }
+    if (!execResult.Success || !execResult.ArtifactContent) {
+      return { Authorized: false, ErrorMessage: execResult.ErrorMessage || 'Unable to project embedded artifact.' };
+    }
+
+    const sceneCheck = ValidateProjectedFrozenDiagramScene(execResult.ArtifactContent, {
+      SourceType: request.ArtifactType,
+      SourceArtifactID: request.ArtifactID,
+      ...(request.VersionID ? { SourceVersionID: request.VersionID } : {}),
+      ...(requestedPageId ? { PageID: requestedPageId } : {}),
+    });
+    if (!sceneCheck.Valid || !sceneCheck.Scene) {
+      return {
+        Authorized: false,
+        ErrorMessage: sceneCheck.ErrorMessage || 'Embedded projection failed closed scene validation.',
+      };
+    }
+    return {
+      Authorized: true,
+      VersionID: sceneCheck.Scene.SourceVersionID,
+      Title: execResult.ArtifactName || sceneCheck.Scene.Title,
+      ProjectedScene: sceneCheck.Scene,
+    };
+  };
+
+  return {
+    Load: loadProjectedScene,
+    Subscribe: (request, onUpdate, onRevoked) => {
+      if (
+        !collaborationService
+        || !request.Provider
+        || !request.CurrentUser?.ID
+        || request.VersionID !== null
+        || !collaborationService.HasCollaborationBackend(request.Provider)
+      ) {
+        return () => {};
+      }
+      const roomKind = request.ArtifactType === 'Workflow' ? 'workflow' : 'diagram';
+      const session = collaborationService.CreateSession(
+        request.ArtifactID,
+        '',
+        {
+          id: request.CurrentUser.ID,
+          name: request.CurrentUser.Name || 'Viewer',
+          email: request.CurrentUser.Email,
+        },
+        false,
+        true,
+        roomKind,
+      );
+      let disposed = false;
+      const subs: Subscription[] = [];
+      const triggerRefresh = (): void => {
+        if (disposed) {
+          return;
+        }
+        void loadProjectedScene({
+          ...request,
+          ItemID: `wb-live-${request.ArtifactID}`,
+        }).then((res) => {
+          if (!disposed) {
+            onUpdate(res);
+          }
+        }).catch(() => {
+          // Transient refresh failure leaves existing authorized view until next event or explicit refresh
+        });
+      };
+
+      subs.push(
+        session.StatusChanged$.subscribe((status) => {
+          if (!disposed && status === 'revoked') {
+            onRevoked('Live collaboration access revoked.');
+          }
+        }),
+        session.RemoteContent$.subscribe(() => triggerRefresh()),
+        session.VersionSaved$.subscribe(() => triggerRefresh()),
+      );
+
+      void session.Connect(undefined, request.Provider).catch(() => {
+        // Live WebSocket unavailable; initial ExecuteDocumentLiveBlock snapshot remains active
+      });
+
+      return () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        for (const sub of subs) {
+          sub.unsubscribe();
+        }
+        session.Destroy();
+      };
+    },
+  };
+}
+
 function buildDeniedState(item: WhiteboardArtifactItem, message: string): WhiteboardArtifactWidgetViewState {
   return {
     Status: 'denied',
@@ -391,6 +622,38 @@ function renderDiagramDocumentToSvg(
   };
 }
 
+function buildFrozenSlotViewState(
+  slot: SlotHandleState,
+  hostAccessAllowed: boolean,
+  status: 'frozen' | 'fallback',
+): WhiteboardArtifactWidgetViewState {
+  const check = VerifyWhiteboardSlotFrozenSnapshot({
+    HostArtifactID: slot.HostArtifactID,
+    Item: slot.Item,
+    HostAccessAllowed: hostAccessAllowed && slot.HostAccessAllowed,
+    PreVerifiedFrozenSnapshots: slot.PreVerifiedFrozenSnapshots,
+    SigningSecret: slot.SigningSecret,
+  });
+  if (!check.Verified || !check.Scene || !check.SvgMarkup) {
+    return buildDeniedState(slot.Item, check.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL);
+  }
+  return {
+    Status: status,
+    ArtifactID: slot.Item.ArtifactID,
+    ArtifactType: slot.Item.ArtifactType,
+    Mode: 'Frozen',
+    VersionID: check.Scene.SourceVersionID,
+    PageID: check.Scene.PageID,
+    Title: check.Scene.Title || slot.Item.Title || slot.Item.ArtifactType,
+    SvgMarkup: check.SvgMarkup,
+    Pages: [],
+    NodeCount: check.Scene.Nodes.length,
+    EdgeCount: check.Scene.Edges.length,
+    ControlsEnabled: true,
+    Message: status === 'fallback' ? 'Showing verified signed snapshot.' : undefined,
+  };
+}
+
 /**
  * Viewer-scoped, refcounted subscription manager for native Diagram & Workflow cards
  * embedded inside Whiteboards (§5.7, §2.7).
@@ -398,6 +661,10 @@ function renderDiagramDocumentToSvg(
 @Injectable({ providedIn: 'root' })
 export class WhiteboardArtifactSessionService implements OnDestroy {
   private readonly entries = new Map<string, ScopedSubscriptionEntry>();
+
+  constructor(
+    @Optional() private readonly defaultCollaborationService?: DocumentCollaborationService | null,
+  ) {}
 
   /** Active deduplicated subscription count (useful for lifecycle assertions and leak checks). */
   public get ActiveSubscriptionCount(): number {
@@ -411,8 +678,8 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
 
   /**
    * Acquires (or increments refcount on) a viewer-scoped subscription for one Whiteboard
-   * artifact card. Releases underlying transport subscriptions automatically when the last
-   * caller invokes `Release()`.
+   * artifact card. Deduplicates live source streams while keeping slot-bound signed fallback
+   * and per-card page targeting strictly isolated per slot handle.
    */
   public AcquireSubscription(request: WhiteboardArtifactSubscriptionRequest): WhiteboardArtifactSubscriptionHandle {
     const key = BuildWhiteboardArtifactSubscriptionKey({
@@ -427,8 +694,28 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       Mode: request.Item.Mode,
     });
 
+    const slot: SlotHandleState = {
+      HostArtifactID: request.HostArtifactID,
+      Item: request.Item,
+      HostAccessAllowed: request.HostAccessAllowed !== false,
+      PreVerifiedFrozenSnapshots: request.PreVerifiedFrozenSnapshots ?? null,
+      SigningSecret: request.SigningSecret,
+      ActivePageID: request.Item.ArtifactType === 'Workflow'
+        ? WORKFLOW_CANONICAL_PAGE_ID
+        : (request.Item.PageID ?? null),
+      PageLoadSeq: 0,
+      Subject: new BehaviorSubject<WhiteboardArtifactWidgetViewState>(buildLoadingState(request.Item)),
+    };
+
     let entry = this.entries.get(key);
+    let created = false;
     if (!entry) {
+      created = true;
+      const effectiveCollab = request.CollaborationService ?? this.defaultCollaborationService ?? null;
+      const effectiveLoader = request.LiveLoader
+        ?? (request.Provider && request.HostArtifactID
+          ? CreateDefaultWhiteboardArtifactLiveLoader(effectiveCollab)
+          : null);
       entry = {
         Key: key,
         RefCount: 0,
@@ -439,47 +726,58 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
         Provider: request.Provider ?? null,
         CurrentUser: request.CurrentUser ?? null,
         HostAccessAllowed: request.HostAccessAllowed !== false,
-        PreVerifiedFrozenSnapshots: request.PreVerifiedFrozenSnapshots ?? null,
-        SigningSecret: request.SigningSecret,
-        LiveLoader: request.LiveLoader ?? null,
-        Subject: new BehaviorSubject<WhiteboardArtifactWidgetViewState>(buildLoadingState(request.Item)),
+        LiveLoader: effectiveLoader,
+        Slots: new Set<SlotHandleState>(),
+        SlotsByItemId: new UUIDMap<SlotHandleState[]>(),
         UnsubscribeLive: null,
         LoadSeq: 0,
         CachedDocument: null,
-        ActivePageID: request.Item.ArtifactType === 'Workflow'
-          ? WORKFLOW_CANONICAL_PAGE_ID
-          : (request.Item.PageID ?? null),
+        LatestLiveState: null,
+        LatestFailureReason: null,
+        LatestStatus: 'loading',
         Revoked: false,
       };
       this.entries.set(key, entry);
-      this.startEntry(entry);
     }
 
+    entry.Slots.add(slot);
+    const bucket = entry.SlotsByItemId.Get(slot.Item.ID) ?? [];
+    bucket.push(slot);
+    entry.SlotsByItemId.Set(slot.Item.ID, bucket);
     entry.RefCount++;
+
+    if (created) {
+      this.startEntry(entry);
+    }
+    else {
+      this.syncSlotFromEntry(entry, slot);
+    }
+
     let released = false;
     const boundEntry = entry;
     return {
       Key: key,
-      State$: boundEntry.Subject.asObservable(),
+      State$: slot.Subject.asObservable(),
       get Snapshot(): WhiteboardArtifactWidgetViewState {
-        return boundEntry.Subject.value;
+        return slot.Subject.value;
       },
       Refresh: () => this.refreshEntry(boundEntry),
-      SetPage: (pageId: string) => this.setEntryPage(boundEntry, pageId),
+      SetPage: (pageId: string) => this.setSlotPage(boundEntry, slot, pageId),
       Release: () => {
         if (released) {
           return;
         }
         released = true;
-        this.releaseEntry(boundEntry);
+        this.releaseSlot(boundEntry, slot);
       },
     };
   }
 
   /**
    * Revokes access for a viewer (optionally scoped to one artifact ID), immediately tearing down
-   * live subscriptions, clearing live content/controls, and falling back to a verified slot-bound
-   * signed snapshot ONLY when host access remains authorized and fallback is explicitly enabled (§5.7, §2.7.3).
+   * live subscriptions, clearing live content/controls, and falling back to each slot's OWN
+   * verified slot-bound signed snapshot ONLY when host access remains authorized and fallback
+   * is explicitly enabled on that slot (§5.7, §2.7.3).
    */
   public NotifyPermissionLost(
     viewerUserId: string,
@@ -496,75 +794,96 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       }
       if (options?.HostAccessAllowed === false) {
         entry.HostAccessAllowed = false;
+        for (const slot of entry.Slots) {
+          slot.HostAccessAllowed = false;
+        }
       }
       this.applyPermissionLoss(entry, options?.Reason ?? 'Access to this artifact was revoked.');
     }
   }
 
   /**
-   * Re-checks authorization right before Whiteboard HTML/SVG export (§5.7).
+   * Synchronously re-checks authorization right before Whiteboard HTML/SVG export (§5.7).
    * Returns verified safe SVG visuals for authorized live/frozen cards and masked placeholders
    * (`Restricted card`) for revoked, denied, offline, or unverified cards.
    */
   public BuildAuthorizedExportVisuals(
     items: readonly WhiteboardArtifactItem[],
-    context: {
-      HostArtifactID: string;
-      Provider?: IMetadataProvider | null;
-      CurrentUser?: UserInfo | null;
-      HostAccessAllowed?: boolean;
-      PreVerifiedFrozenSnapshots?: PreVerifiedFrozenSnapshotMap | null;
-      SigningSecret?: string;
-    },
+    context: WhiteboardExportVisualContext,
   ): Record<string, WhiteboardArtifactExportVisual> {
     const visuals: Record<string, WhiteboardArtifactExportVisual> = {};
+    for (const item of items) {
+      visuals[item.ID] = this.resolveItemExportVisualSync(item, context);
+    }
+    return visuals;
+  }
+
+  /**
+   * Asynchronously re-checks live authorization via `LiveLoader` or `ExecuteDocumentLiveBlock`
+   * before Whiteboard export, falling back to slot-bound signed snapshots only when permitted (§5.7).
+   */
+  public async BuildAuthorizedExportVisualsAsync(
+    items: readonly WhiteboardArtifactItem[],
+    context: WhiteboardExportVisualContext,
+  ): Promise<Record<string, WhiteboardArtifactExportVisual>> {
+    const visuals: Record<string, WhiteboardArtifactExportVisual> = {};
+    const effectiveLoader = context.LiveLoader
+      ?? (context.Provider && context.HostArtifactID
+        ? CreateDefaultWhiteboardArtifactLiveLoader(this.defaultCollaborationService)
+        : null);
+
     for (const item of items) {
       if (context.HostAccessAllowed === false) {
         visuals[item.ID] = { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
         continue;
       }
       if (item.Mode === 'Frozen') {
-        const check = VerifyWhiteboardSlotFrozenSnapshot({
-          HostArtifactID: context.HostArtifactID,
-          Item: item,
-          HostAccessAllowed: context.HostAccessAllowed,
-          PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
-          SigningSecret: context.SigningSecret,
-        });
-        visuals[item.ID] = check.Verified && check.SvgMarkup
-          ? { Masked: false, SvgMarkup: check.SvgMarkup }
-          : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+        visuals[item.ID] = this.resolveItemExportVisualSync(item, context);
         continue;
       }
-      const key = BuildWhiteboardArtifactSubscriptionKey({
-        Provider: context.Provider,
-        CurrentUser: context.CurrentUser,
-        HostArtifactID: context.HostArtifactID,
-        ItemID: item.ID,
-        ArtifactID: item.ArtifactID,
-        ArtifactType: item.ArtifactType,
-        VersionID: item.VersionID,
-        PageID: item.PageID,
-        Mode: item.Mode,
-      });
-      const active = this.entries.get(key);
-      if (active && !active.Revoked && active.HostAccessAllowed && active.Subject.value.Status === 'live' && active.Subject.value.SvgMarkup) {
-        visuals[item.ID] = { Masked: false, SvgMarkup: active.Subject.value.SvgMarkup };
+      if (!effectiveLoader) {
+        visuals[item.ID] = this.resolveItemExportVisualSync(item, context);
+        continue;
       }
-      else if (item.BlockRef?.AllowSignedFallback) {
-        const fallback = VerifyWhiteboardSlotFrozenSnapshot({
+      try {
+        const res = await effectiveLoader.Load({
           HostArtifactID: context.HostArtifactID,
-          Item: item,
-          HostAccessAllowed: context.HostAccessAllowed,
-          PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
-          SigningSecret: context.SigningSecret,
+          ItemID: item.ID,
+          ArtifactID: item.ArtifactID,
+          ArtifactType: item.ArtifactType,
+          VersionID: item.VersionID ?? null,
+          PageID: item.ArtifactType === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : (item.PageID ?? null),
+          Provider: context.Provider ?? null,
+          CurrentUser: context.CurrentUser ?? null,
         });
-        visuals[item.ID] = fallback.Verified && fallback.SvgMarkup
-          ? { Masked: false, SvgMarkup: fallback.SvgMarkup }
-          : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+        if (res.HostAccessDenied) {
+          visuals[item.ID] = { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+          continue;
+        }
+        const liveView = res.Authorized && !res.AccessDenied
+          ? this.projectLiveResultToViewState(item, item.PageID ?? null, res)
+          : null;
+        if (liveView && liveView.SvgMarkup) {
+          visuals[item.ID] = { Masked: false, SvgMarkup: liveView.SvgMarkup };
+        }
+        else if (item.BlockRef?.AllowSignedFallback) {
+          const fallback = VerifyWhiteboardSlotFrozenSnapshot({
+            HostArtifactID: context.HostArtifactID,
+            Item: item,
+            HostAccessAllowed: context.HostAccessAllowed,
+            PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
+            SigningSecret: context.SigningSecret,
+          });
+          visuals[item.ID] = fallback.Verified && fallback.SvgMarkup
+            ? { Masked: false, SvgMarkup: fallback.SvgMarkup }
+            : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+        }
+        else {
+          visuals[item.ID] = { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+        }
       }
-      else {
-        visuals[item.ID] = { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+      catch {
+        visuals[item.ID] = this.resolveItemExportVisualSync(item, context);
       }
     }
     return visuals;
@@ -582,13 +901,72 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     this.Dispose();
   }
 
+  private resolveItemExportVisualSync(
+    item: WhiteboardArtifactItem,
+    context: WhiteboardExportVisualContext,
+  ): WhiteboardArtifactExportVisual {
+    if (context.HostAccessAllowed === false) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    if (item.Mode === 'Frozen') {
+      const check = VerifyWhiteboardSlotFrozenSnapshot({
+        HostArtifactID: context.HostArtifactID,
+        Item: item,
+        HostAccessAllowed: context.HostAccessAllowed,
+        PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
+        SigningSecret: context.SigningSecret,
+      });
+      return check.Verified && check.SvgMarkup
+        ? { Masked: false, SvgMarkup: check.SvgMarkup }
+        : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const key = BuildWhiteboardArtifactSubscriptionKey({
+      Provider: context.Provider,
+      CurrentUser: context.CurrentUser,
+      HostArtifactID: context.HostArtifactID,
+      ItemID: item.ID,
+      ArtifactID: item.ArtifactID,
+      ArtifactType: item.ArtifactType,
+      VersionID: item.VersionID,
+      PageID: item.PageID,
+      Mode: item.Mode,
+    });
+    const active = this.entries.get(key);
+    if (active && !active.Revoked && active.HostAccessAllowed && active.LatestStatus === 'live') {
+      // Prefer the matching slot's current authorized live view (preserving per-slot page state), else shared live state.
+      const matchingSlot = active.SlotsByItemId.Get(item.ID)?.[0];
+      const liveSvg = matchingSlot?.Subject.value.Status === 'live'
+        ? matchingSlot.Subject.value.SvgMarkup
+        : active.LatestLiveState?.SvgMarkup;
+      if (liveSvg) {
+        return { Masked: false, SvgMarkup: liveSvg };
+      }
+    }
+    if (item.BlockRef?.AllowSignedFallback) {
+      const fallback = VerifyWhiteboardSlotFrozenSnapshot({
+        HostArtifactID: context.HostArtifactID,
+        Item: item,
+        HostAccessAllowed: context.HostAccessAllowed,
+        PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
+        SigningSecret: context.SigningSecret,
+      });
+      return fallback.Verified && fallback.SvgMarkup
+        ? { Masked: false, SvgMarkup: fallback.SvgMarkup }
+        : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+  }
+
   private startEntry(entry: ScopedSubscriptionEntry): void {
     if (!entry.HostAccessAllowed) {
-      entry.Subject.next(buildDeniedState(entry.Item, 'Host Whiteboard access denied.'));
+      entry.LatestStatus = 'revoked';
+      entry.LatestFailureReason = 'Host Whiteboard access denied.';
+      this.syncAllSlots(entry);
       return;
     }
     if (entry.Item.Mode === 'Frozen') {
-      this.emitFrozenState(entry, 'frozen');
+      entry.LatestStatus = 'frozen';
+      this.syncAllSlots(entry);
       return;
     }
     void this.refreshEntry(entry);
@@ -599,7 +977,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
           ArtifactID: entry.Item.ArtifactID,
           ArtifactType: entry.Item.ArtifactType,
           VersionID: entry.Item.VersionID ?? null,
-          PageID: entry.ActivePageID,
+          PageID: entry.Item.ArtifactType === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : (entry.Item.PageID ?? null),
           Provider: entry.Provider,
           CurrentUser: entry.CurrentUser,
         },
@@ -611,21 +989,21 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
 
   private async refreshEntry(entry: ScopedSubscriptionEntry): Promise<void> {
     if (!entry.HostAccessAllowed) {
-      entry.Subject.next(buildDeniedState(entry.Item, 'Host Whiteboard access denied.'));
+      entry.LatestStatus = 'revoked';
+      entry.LatestFailureReason = 'Host Whiteboard access denied.';
+      this.syncAllSlots(entry);
       return;
     }
     if (entry.Item.Mode === 'Frozen') {
-      this.emitFrozenState(entry, 'frozen');
+      entry.LatestStatus = 'frozen';
+      this.syncAllSlots(entry);
       return;
     }
     if (!entry.LiveLoader) {
-      // Offline / no live transport configured: allow verified signed fallback only if explicitly enabled.
-      if (entry.Item.BlockRef?.AllowSignedFallback) {
-        this.emitFrozenState(entry, 'fallback');
-      }
-      else {
-        entry.Subject.next(buildDeniedState(entry.Item, WHITEBOARD_RESTRICTED_CARD_LABEL));
-      }
+      // Offline / no live transport configured: allow verified signed fallback per-slot only if explicitly enabled.
+      entry.LatestStatus = 'revoked';
+      entry.LatestFailureReason = WHITEBOARD_RESTRICTED_CARD_LABEL;
+      this.syncAllSlots(entry);
       return;
     }
     const seq = ++entry.LoadSeq;
@@ -636,7 +1014,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
         ArtifactID: entry.Item.ArtifactID,
         ArtifactType: entry.Item.ArtifactType,
         VersionID: entry.Item.VersionID ?? null,
-        PageID: entry.ActivePageID,
+        PageID: entry.Item.ArtifactType === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : (entry.Item.PageID ?? null),
         Provider: entry.Provider,
         CurrentUser: entry.CurrentUser,
       });
@@ -646,30 +1024,25 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       if (seq !== entry.LoadSeq || !this.entries.has(entry.Key)) {
         return;
       }
-      if (entry.Item.BlockRef?.AllowSignedFallback) {
-        this.emitFrozenState(entry, 'fallback');
-        return;
-      }
-      entry.Subject.next({
-        ...buildDeniedState(entry.Item, err instanceof Error ? err.message : 'Unable to load embedded artifact.'),
-        Status: 'error',
-      });
+      entry.LatestStatus = 'error';
+      entry.LatestFailureReason = err instanceof Error ? err.message : 'Unable to load embedded artifact.';
+      this.syncAllSlots(entry);
     }
   }
 
-  private async setEntryPage(entry: ScopedSubscriptionEntry, pageId: string): Promise<void> {
-    if (entry.Item.ArtifactType === 'Workflow' || entry.Item.Mode === 'Frozen' || entry.Revoked) {
+  private async setSlotPage(entry: ScopedSubscriptionEntry, slot: SlotHandleState, pageId: string): Promise<void> {
+    if (slot.Item.ArtifactType === 'Workflow' || slot.Item.Mode === 'Frozen' || entry.Revoked || !entry.HostAccessAllowed || !slot.HostAccessAllowed) {
       return;
     }
     const trimmed = pageId.trim();
     if (!trimmed) {
       return;
     }
-    entry.ActivePageID = trimmed;
+    slot.ActivePageID = trimmed;
     if (entry.CachedDocument) {
       const rendered = renderDiagramDocumentToSvg(entry.CachedDocument, trimmed);
-      entry.Subject.next({
-        ...entry.Subject.value,
+      slot.Subject.next({
+        ...slot.Subject.value,
         PageID: rendered.PageID,
         Pages: rendered.Pages,
         SvgMarkup: rendered.SvgMarkup,
@@ -678,7 +1051,42 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       });
       return;
     }
-    await this.refreshEntry(entry);
+    if (!entry.LiveLoader) {
+      return;
+    }
+    const pageSeq = ++slot.PageLoadSeq;
+    try {
+      const result = await entry.LiveLoader.Load({
+        HostArtifactID: slot.HostArtifactID,
+        ItemID: slot.Item.ID,
+        ArtifactID: slot.Item.ArtifactID,
+        ArtifactType: slot.Item.ArtifactType,
+        VersionID: slot.Item.VersionID ?? null,
+        PageID: trimmed,
+        Provider: entry.Provider,
+        CurrentUser: entry.CurrentUser,
+      });
+      if (pageSeq !== slot.PageLoadSeq || !entry.Slots.has(slot) || entry.Revoked) {
+        return;
+      }
+      if (result.HostAccessDenied) {
+        entry.HostAccessAllowed = false;
+        slot.HostAccessAllowed = false;
+        this.applyPermissionLoss(entry, result.ErrorMessage ?? 'Host Whiteboard access denied.');
+        return;
+      }
+      if (!result.Authorized || result.AccessDenied) {
+        this.applyPermissionLoss(entry, result.ErrorMessage ?? 'Access to embedded artifact denied.');
+        return;
+      }
+      const nextView = this.projectLiveResultToViewState(slot.Item, trimmed, result);
+      if (nextView) {
+        slot.Subject.next(nextView);
+      }
+    }
+    catch {
+      // Keep current page view on transient page switch error
+    }
   }
 
   private applyLiveResult(entry: ScopedSubscriptionEntry, seq: number, result: WhiteboardArtifactLiveLoadResult): void {
@@ -687,6 +1095,9 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     }
     if (result.HostAccessDenied) {
       entry.HostAccessAllowed = false;
+      for (const slot of entry.Slots) {
+        slot.HostAccessAllowed = false;
+      }
       this.applyPermissionLoss(entry, result.ErrorMessage ?? 'Host Whiteboard access denied.');
       return;
     }
@@ -696,59 +1107,14 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     }
 
     entry.Revoked = false;
-    if (result.ProjectedScene) {
-      const check = ValidateProjectedFrozenDiagramScene(result.ProjectedScene, {
-        SourceType: entry.Item.ArtifactType,
-        SourceArtifactID: entry.Item.ArtifactID,
-      });
-      if (check.Valid && check.Scene) {
-        entry.CachedDocument = null;
-        entry.Subject.next({
-          Status: 'live',
-          ArtifactID: entry.Item.ArtifactID,
-          ArtifactType: entry.Item.ArtifactType,
-          Mode: entry.Item.Mode,
-          VersionID: result.VersionID ?? check.Scene.SourceVersionID,
-          PageID: check.Scene.PageID,
-          Title: result.Title || check.Scene.Title || entry.Item.Title || entry.Item.ArtifactType,
-          SvgMarkup: RenderProjectedFrozenSceneToSvg(check.Scene, { IncludeDimensions: false }),
-          Pages: [],
-          NodeCount: check.Scene.Nodes.length,
-          EdgeCount: check.Scene.Edges.length,
-          ControlsEnabled: true,
-        });
-        return;
-      }
-    }
-
-    if (entry.Item.ArtifactType === 'Workflow' && result.WorkflowDraft) {
-      // Workflow embeds ALWAYS render through safe read-only visual projection (never executable editor, §2.7.1).
-      const projectedDoc = ProjectWorkflowToDiagram(result.WorkflowDraft, { SafeLabelsOnly: true });
-      entry.CachedDocument = null;
-      const rendered = renderDiagramDocumentToSvg(projectedDoc, WORKFLOW_CANONICAL_PAGE_ID);
-      entry.Subject.next({
-        Status: 'live',
-        ArtifactID: entry.Item.ArtifactID,
-        ArtifactType: 'Workflow',
-        Mode: entry.Item.Mode,
-        VersionID: result.VersionID ?? entry.Item.VersionID ?? null,
-        PageID: WORKFLOW_CANONICAL_PAGE_ID,
-        Title: result.Title || result.WorkflowDraft.Agent?.Name || entry.Item.Title || 'Workflow',
-        SvgMarkup: rendered.SvgMarkup,
-        Pages: [],
-        NodeCount: rendered.NodeCount,
-        EdgeCount: rendered.EdgeCount,
-        ControlsEnabled: true,
-      });
-      return;
-    }
+    entry.LatestFailureReason = null;
 
     if (entry.Item.ArtifactType === 'Diagram' && result.DiagramJson) {
       try {
         const doc = ImportDiagramFromJson(result.DiagramJson);
         entry.CachedDocument = doc;
-        const rendered = renderDiagramDocumentToSvg(doc, entry.ActivePageID);
-        entry.Subject.next({
+        const rendered = renderDiagramDocumentToSvg(doc, entry.Item.PageID ?? null);
+        entry.LatestLiveState = {
           Status: 'live',
           ArtifactID: entry.Item.ArtifactID,
           ArtifactType: 'Diagram',
@@ -761,70 +1127,189 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
           NodeCount: rendered.NodeCount,
           EdgeCount: rendered.EdgeCount,
           ControlsEnabled: true,
-        });
+        };
+        entry.LatestStatus = 'live';
+        this.syncAllSlots(entry);
         return;
       }
       catch {
-        // Fall through to error state below
+        // Fall through to error handling below
       }
     }
 
-    entry.Subject.next({
-      ...buildDeniedState(entry.Item, result.ErrorMessage ?? 'Unsupported or invalid artifact projection.'),
-      Status: 'error',
-    });
+    const projected = this.projectLiveResultToViewState(
+      entry.Item,
+      entry.Item.ArtifactType === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : (entry.Item.PageID ?? null),
+      result,
+    );
+    if (projected) {
+      entry.CachedDocument = null;
+      entry.LatestLiveState = projected;
+      entry.LatestStatus = 'live';
+      this.syncAllSlots(entry);
+      return;
+    }
+
+    entry.CachedDocument = null;
+    entry.LatestLiveState = null;
+    entry.LatestStatus = 'error';
+    entry.LatestFailureReason = result.ErrorMessage ?? 'Unsupported or invalid artifact projection.';
+    this.syncAllSlots(entry);
+  }
+
+  private projectLiveResultToViewState(
+    item: WhiteboardArtifactItem,
+    requestedPageId: string | null,
+    result: WhiteboardArtifactLiveLoadResult,
+  ): WhiteboardArtifactWidgetViewState | null {
+    if (result.ProjectedScene) {
+      const check = ValidateProjectedFrozenDiagramScene(result.ProjectedScene, {
+        SourceType: item.ArtifactType,
+        SourceArtifactID: item.ArtifactID,
+      });
+      if (check.Valid && check.Scene) {
+        return {
+          Status: 'live',
+          ArtifactID: item.ArtifactID,
+          ArtifactType: item.ArtifactType,
+          Mode: item.Mode,
+          VersionID: result.VersionID ?? check.Scene.SourceVersionID,
+          PageID: check.Scene.PageID,
+          Title: result.Title || check.Scene.Title || item.Title || item.ArtifactType,
+          SvgMarkup: RenderProjectedFrozenSceneToSvg(check.Scene, { IncludeDimensions: false }),
+          Pages: [],
+          NodeCount: check.Scene.Nodes.length,
+          EdgeCount: check.Scene.Edges.length,
+          ControlsEnabled: true,
+        };
+      }
+    }
+
+    if (item.ArtifactType === 'Workflow' && result.WorkflowDraft) {
+      // Workflow embeds ALWAYS render through safe read-only visual projection (never executable editor, §2.7.1).
+      const projectedDoc = ProjectWorkflowToDiagram(result.WorkflowDraft, { SafeLabelsOnly: true });
+      const rendered = renderDiagramDocumentToSvg(projectedDoc, WORKFLOW_CANONICAL_PAGE_ID);
+      return {
+        Status: 'live',
+        ArtifactID: item.ArtifactID,
+        ArtifactType: 'Workflow',
+        Mode: item.Mode,
+        VersionID: result.VersionID ?? item.VersionID ?? null,
+        PageID: WORKFLOW_CANONICAL_PAGE_ID,
+        Title: result.Title || result.WorkflowDraft.Agent?.Name || item.Title || 'Workflow',
+        SvgMarkup: rendered.SvgMarkup,
+        Pages: [],
+        NodeCount: rendered.NodeCount,
+        EdgeCount: rendered.EdgeCount,
+        ControlsEnabled: true,
+      };
+    }
+
+    if (item.ArtifactType === 'Diagram' && result.DiagramJson) {
+      try {
+        const doc = ImportDiagramFromJson(result.DiagramJson);
+        const rendered = renderDiagramDocumentToSvg(doc, requestedPageId);
+        return {
+          Status: 'live',
+          ArtifactID: item.ArtifactID,
+          ArtifactType: 'Diagram',
+          Mode: item.Mode,
+          VersionID: result.VersionID ?? item.VersionID ?? null,
+          PageID: rendered.PageID,
+          Title: result.Title || doc.Title || item.Title || 'Diagram',
+          SvgMarkup: rendered.SvgMarkup,
+          Pages: rendered.Pages,
+          NodeCount: rendered.NodeCount,
+          EdgeCount: rendered.EdgeCount,
+          ControlsEnabled: true,
+        };
+      }
+      catch {
+        return null;
+      }
+    }
+    return null;
   }
 
   private applyPermissionLoss(entry: ScopedSubscriptionEntry, reason: string): void {
     entry.Revoked = true;
     entry.LoadSeq++;
     entry.CachedDocument = null;
+    entry.LatestLiveState = null;
+    entry.LatestStatus = 'revoked';
+    entry.LatestFailureReason = reason;
     if (entry.UnsubscribeLive) {
       entry.UnsubscribeLive();
       entry.UnsubscribeLive = null;
     }
-    // Host denial ALWAYS suppresses signed fallback (§2.7.3).
-    if (!entry.HostAccessAllowed) {
-      entry.Subject.next(buildDeniedState(entry.Item, reason));
-      return;
-    }
-    if (entry.Item.Mode === 'Frozen' || entry.Item.BlockRef?.AllowSignedFallback) {
-      this.emitFrozenState(entry, 'fallback');
-      return;
-    }
-    entry.Subject.next(buildDeniedState(entry.Item, reason));
+    this.syncAllSlots(entry);
   }
 
-  private emitFrozenState(entry: ScopedSubscriptionEntry, status: 'frozen' | 'fallback'): void {
-    const check = VerifyWhiteboardSlotFrozenSnapshot({
-      HostArtifactID: entry.HostArtifactID,
-      Item: entry.Item,
-      HostAccessAllowed: entry.HostAccessAllowed,
-      PreVerifiedFrozenSnapshots: entry.PreVerifiedFrozenSnapshots,
-      SigningSecret: entry.SigningSecret,
-    });
-    if (!check.Verified || !check.Scene || !check.SvgMarkup) {
-      entry.Subject.next(buildDeniedState(entry.Item, check.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL));
+  private syncAllSlots(entry: ScopedSubscriptionEntry): void {
+    for (const slot of entry.Slots) {
+      this.syncSlotFromEntry(entry, slot);
+    }
+  }
+
+  private syncSlotFromEntry(entry: ScopedSubscriptionEntry, slot: SlotHandleState): void {
+    const effectiveHostAllowed = entry.HostAccessAllowed && slot.HostAccessAllowed;
+    if (!effectiveHostAllowed) {
+      slot.Subject.next(buildDeniedState(slot.Item, entry.LatestFailureReason ?? 'Host Whiteboard access denied.'));
       return;
     }
-    entry.Subject.next({
-      Status: status,
-      ArtifactID: entry.Item.ArtifactID,
-      ArtifactType: entry.Item.ArtifactType,
-      Mode: 'Frozen',
-      VersionID: check.Scene.SourceVersionID,
-      PageID: check.Scene.PageID,
-      Title: check.Scene.Title || entry.Item.Title || entry.Item.ArtifactType,
-      SvgMarkup: check.SvgMarkup,
-      Pages: [],
-      NodeCount: check.Scene.Nodes.length,
-      EdgeCount: check.Scene.Edges.length,
-      ControlsEnabled: true,
-      Message: status === 'fallback' ? 'Showing verified signed snapshot.' : undefined,
+    if (entry.LatestStatus === 'frozen' || slot.Item.Mode === 'Frozen') {
+      slot.Subject.next(buildFrozenSlotViewState(slot, effectiveHostAllowed, 'frozen'));
+      return;
+    }
+    if (entry.LatestStatus === 'loading') {
+      slot.Subject.next(buildLoadingState(slot.Item));
+      return;
+    }
+    if (entry.LatestStatus === 'live' && entry.LatestLiveState) {
+      if (entry.CachedDocument && slot.Item.ArtifactType === 'Diagram') {
+        const rendered = renderDiagramDocumentToSvg(entry.CachedDocument, slot.ActivePageID);
+        slot.Subject.next({
+          ...entry.LatestLiveState,
+          Title: entry.LatestLiveState.Title || slot.Item.Title || 'Diagram',
+          PageID: rendered.PageID,
+          Pages: rendered.Pages,
+          SvgMarkup: rendered.SvgMarkup,
+          NodeCount: rendered.NodeCount,
+          EdgeCount: rendered.EdgeCount,
+        });
+        return;
+      }
+      slot.Subject.next({
+        ...entry.LatestLiveState,
+        Title: entry.LatestLiveState.Title || slot.Item.Title || slot.Item.ArtifactType,
+      });
+      return;
+    }
+    // Revoked / offline / error: evaluate THIS slot's own signed fallback strictly bound to slot.Item & slot.HostArtifactID
+    if (slot.Item.BlockRef?.AllowSignedFallback) {
+      slot.Subject.next(buildFrozenSlotViewState(slot, effectiveHostAllowed, 'fallback'));
+      return;
+    }
+    const reason = entry.LatestFailureReason ?? WHITEBOARD_RESTRICTED_CARD_LABEL;
+    slot.Subject.next({
+      ...buildDeniedState(slot.Item, reason),
+      Status: entry.LatestStatus === 'error' ? 'error' : 'denied',
     });
   }
 
-  private releaseEntry(entry: ScopedSubscriptionEntry): void {
+  private releaseSlot(entry: ScopedSubscriptionEntry, slot: SlotHandleState): void {
+    entry.Slots.delete(slot);
+    const bucket = entry.SlotsByItemId.Get(slot.Item.ID);
+    if (bucket) {
+      const next = bucket.filter((s) => s !== slot);
+      if (next.length > 0) {
+        entry.SlotsByItemId.Set(slot.Item.ID, next);
+      }
+      else {
+        entry.SlotsByItemId.Delete(slot.Item.ID);
+      }
+    }
+    slot.Subject.complete();
     entry.RefCount = Math.max(0, entry.RefCount - 1);
     if (entry.RefCount === 0) {
       this.teardownEntry(entry);
@@ -835,10 +1320,15 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
   private teardownEntry(entry: ScopedSubscriptionEntry): void {
     entry.LoadSeq++;
     entry.CachedDocument = null;
+    entry.LatestLiveState = null;
     if (entry.UnsubscribeLive) {
       entry.UnsubscribeLive();
       entry.UnsubscribeLive = null;
     }
-    entry.Subject.complete();
+    for (const slot of Array.from(entry.Slots)) {
+      slot.Subject.complete();
+    }
+    entry.Slots.clear();
+    entry.SlotsByItemId.Clear();
   }
 }

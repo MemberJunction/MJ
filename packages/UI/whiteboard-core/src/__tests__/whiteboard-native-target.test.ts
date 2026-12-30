@@ -3,6 +3,7 @@ import {
   BuildWhiteboardExportSvg,
   ComputeWhiteboardAlignmentGuides,
   ComputeWhiteboardConnectorGeometry,
+  ComputeWhiteboardExportBounds,
   SanitizeWhiteboardNativeWidgetState,
   SerializeWhiteboardNativeWidgetState,
   TranslateWhiteboardSvgPath,
@@ -11,6 +12,8 @@ import {
   WhiteboardWidgetBroker,
   type WhiteboardArtifactItem,
   type WhiteboardConnectorItem,
+  type WhiteboardNativeWidgetActionName,
+  type WhiteboardNativeWidgetBrokerCallbacks,
   type WhiteboardNativeWidgetHandler,
   type WhiteboardWidgetBrokerHost,
 } from '../index.js';
@@ -270,9 +273,53 @@ describe('PR3-S02: Native widget broker lifecycle, target bounds, snap guides & 
     expect(detached.ToPoint).toEqual({ X: 670, Y: 224 });
 
     const geom = ComputeWhiteboardConnectorGeometry(detached, state);
-    const bounds = state.ContentBounds()!;
+    const bounds = ComputeWhiteboardExportBounds(state);
     const svg = BuildWhiteboardExportSvg(state);
-    expect(svg).toContain(`d="${TranslateWhiteboardSvgPath(geom.PathD, bounds.X - 36, bounds.Y - 36)}"`);
-    expect(svg).toContain(`d="${TranslateWhiteboardSvgPath(geom.ArrowPathD, bounds.X - 36, bounds.Y - 36)}"`);
+    expect(svg).toContain(`d="${TranslateWhiteboardSvgPath(geom.PathD, bounds.X, bounds.Y)}"`);
+    expect(svg).toContain(`d="${TranslateWhiteboardSvgPath(geom.ArrowPathD, bounds.X, bounds.Y)}"`);
+  });
+
+  it('propagates dynamic action updates and local viewport state via AttachBrokerCallbacks and clears callbacks on detach', () => {
+    const { host, states } = createBrokerHost();
+    const actionEvents: Array<{ ItemID: string; Actions: string[] }> = [];
+    host.ActionsChanged = (itemId, actions) => {
+      actionEvents.push({ ItemID: itemId, Actions: actions.map((a) => a.Name) });
+    };
+    const broker = new WhiteboardWidgetBroker(host);
+    let currentActions: WhiteboardNativeWidgetActionName[] = [];
+    let attached: WhiteboardNativeWidgetBrokerCallbacks | null = null;
+
+    broker.MountNativeHandler({
+      LeafType: 'Diagram',
+      ItemID: 'artifact-dyn',
+      DocumentToken: 'tok-dyn-1',
+      GetAllowedActions: () => currentActions,
+      Inspect: () => ({ Outline: 'widget "ICF Dynamic"' }),
+      InvokeAction: () => ({ ok: true }),
+      AttachBrokerCallbacks: (cb) => {
+        attached = cb;
+      },
+    });
+
+    expect(attached).not.toBeNull();
+    expect(broker.GetActions('artifact-dyn')).toEqual([]);
+
+    // Transition loading -> live populates actions and persists local viewport state
+    currentActions = ['fit', 'open', 'goToPage'];
+    attached!.EmitActionsChanged();
+    expect(broker.GetActions('artifact-dyn').map((a) => a.Name)).toEqual(['fit', 'open', 'goToPage']);
+    expect(attached!.EmitState({ PageID: 'page-2', Zoom: 1.5 })).toBe(true);
+    expect(states.get('artifact-dyn')).toBe('{"PageID":"page-2","Zoom":1.5}');
+
+    // Transition live -> revoked clears actions immediately
+    currentActions = [];
+    attached!.EmitActionsChanged();
+    expect(broker.GetActions('artifact-dyn')).toEqual([]);
+    expect(actionEvents[actionEvents.length - 1]?.Actions).toEqual([]);
+
+    // Detach nulls out callbacks cleanly
+    broker.UnmountNativeWidget('artifact-dyn');
+    expect(attached).toBeNull();
+    broker.Dispose();
   });
 });

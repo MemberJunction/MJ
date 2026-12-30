@@ -195,18 +195,40 @@ export function SanitizeAuthorizedGraphEdge(raw: AuthorizedGraphEdgeDto): Author
   return dto;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Case-insensitive lookup key for UUIDs (SQL Server vs PostgreSQL), exact for opaque string IDs. */
+function graphLookupKey(id: string): string {
+  const trimmed = id.trim();
+  return UUID_PATTERN.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
 function deterministicClustersFor(nodes: readonly AuthorizedGraphNodeDto[]): GraphDiagramClusterSummary[] {
-  const nodeById = new Map<string, AuthorizedGraphNodeDto>(nodes.map((n) => [n.ID, n]));
+  const nodeByKey = new Map<string, AuthorizedGraphNodeDto>(nodes.map((n) => [graphLookupKey(n.ID), n]));
+  const parentKeysWithChildren = new Set<string>();
+  for (const node of nodes) {
+    if (node.ParentID) {
+      const pKey = graphLookupKey(node.ParentID);
+      if (nodeByKey.has(pKey) && !IdsEqual(node.ParentID, node.ID)) {
+        parentKeysWithChildren.add(pKey);
+      }
+    }
+  }
   const groups = new Map<string, { Label: string; NodeIDs: string[] }>();
 
   for (const node of nodes) {
-    // Prefer an approved visible ParentID cluster when present; otherwise group by Category.
+    // Prefer an approved visible ParentID cluster when present; parent anchors co-group with their children; otherwise group by Category.
     let key: string | null = null;
     let label = '';
-    if (node.ParentID && nodeById.has(node.ParentID)) {
-      key = `parent:${node.ParentID}`;
-      const parent = nodeById.get(node.ParentID);
-      label = parent ? parent.Label : node.ParentID;
+    const ownKey = graphLookupKey(node.ID);
+    if (node.ParentID && nodeByKey.has(graphLookupKey(node.ParentID))) {
+      const parent = nodeByKey.get(graphLookupKey(node.ParentID))!;
+      key = `parent:${parent.ID}`;
+      label = parent.Label;
+    }
+    else if (parentKeysWithChildren.has(ownKey)) {
+      key = `parent:${node.ID}`;
+      label = node.Label;
     }
     else if (node.Category) {
       key = `category:${node.Category.toLowerCase()}`;
@@ -250,34 +272,49 @@ export function ExtractAuthorizedGraphSubset(
   selection?: GraphSubsetSelectionInput | null,
 ): ExtractedGraphSubset {
   const sanitizedNodes: AuthorizedGraphNodeDto[] = [];
-  const nodeById = new Map<string, AuthorizedGraphNodeDto>();
+  const nodeByKey = new Map<string, AuthorizedGraphNodeDto>();
   for (const raw of filteredNodes) {
     const clean = SanitizeAuthorizedGraphNode(raw);
-    if (clean && !nodeById.has(clean.ID)) {
-      nodeById.set(clean.ID, clean);
+    if (!clean) {
+      continue;
+    }
+    const lookupKey = graphLookupKey(clean.ID);
+    if (!nodeByKey.has(lookupKey)) {
+      nodeByKey.set(lookupKey, clean);
       sanitizedNodes.push(clean);
     }
   }
 
   const sanitizedVisibleEdges: AuthorizedGraphEdgeDto[] = [];
   let omittedEdgeCount = 0;
-  const seenEdgeIds = new Set<string>();
+  const seenEdgeKeys = new Set<string>();
   for (const raw of visibleEdges) {
     const clean = SanitizeAuthorizedGraphEdge(raw);
-    if (!clean || !nodeById.has(clean.SourceID) || !nodeById.has(clean.TargetID)) {
+    if (!clean) {
       omittedEdgeCount++;
       continue;
     }
-    if (!seenEdgeIds.has(clean.ID)) {
-      seenEdgeIds.add(clean.ID);
-      sanitizedVisibleEdges.push(clean);
+    const sourceNode = nodeByKey.get(graphLookupKey(clean.SourceID));
+    const targetNode = nodeByKey.get(graphLookupKey(clean.TargetID));
+    if (!sourceNode || !targetNode) {
+      omittedEdgeCount++;
+      continue;
+    }
+    const edgeKey = graphLookupKey(clean.ID);
+    if (!seenEdgeKeys.has(edgeKey)) {
+      seenEdgeKeys.add(edgeKey);
+      sanitizedVisibleEdges.push({
+        ...clean,
+        SourceID: sourceNode.ID,
+        TargetID: targetNode.ID,
+      });
     }
   }
 
   const selectedVisibleNodes = Array.from(new Set(
     (selection?.SelectedNodeIDs ?? [])
-      .map((id) => id.trim())
-      .filter((id) => nodeById.has(id)),
+      .map((id) => nodeByKey.get(graphLookupKey(id))?.ID)
+      .filter((id): id is string => Boolean(id)),
   ));
   const selectedVisibleEdge = selection?.SelectedEdgeID
     ? sanitizedVisibleEdges.find((e) => IdsEqual(e.ID, selection.SelectedEdgeID!.trim())) ?? null
@@ -329,8 +366,11 @@ export function ExtractAuthorizedGraphSubset(
     .map((n) => {
       const clean: AuthorizedGraphNodeDto = { ID: n.ID, Label: n.Label };
       if (n.Category) clean.Category = n.Category;
-      if (n.ParentID && pickedNodeIds.has(n.ParentID) && !IdsEqual(n.ParentID, n.ID)) {
-        clean.ParentID = n.ParentID;
+      if (n.ParentID) {
+        const resolvedParent = nodeByKey.get(graphLookupKey(n.ParentID));
+        if (resolvedParent && pickedNodeIds.has(resolvedParent.ID) && !IdsEqual(resolvedParent.ID, n.ID)) {
+          clean.ParentID = resolvedParent.ID;
+        }
       }
       if (isFiniteNum(n.X) && isFiniteNum(n.Y)) {
         clean.X = n.X;
@@ -394,7 +434,7 @@ function hasUsableCoordinates(nodes: readonly AuthorizedGraphNodeDto[]): boolean
 }
 
 /**
- * Converts an authorized visible graph subset into a normalized, editable v2 {@link DiagramDocument}
+ * Converts an authorized visible graph subset into a normalized, editable canonical {@link DiagramDocument}
  * with deterministic collision remapping, semantic cluster groups, and shared layout fallback when
  * coordinates are missing (§5.8).
  */

@@ -5,6 +5,7 @@ import {
   BuildWhiteboardExportHtml,
   BuildWhiteboardExportSvg,
   ComputeWhiteboardConnectorGeometry,
+  ComputeWhiteboardExportBounds,
   IsHtmlBridgeEligibleItem,
   IsNativeArtifactPlacementAllowed,
   IsResizableKind,
@@ -253,11 +254,9 @@ describe('PR3-S01: Native Whiteboard artifact items & shared orthogonal connecto
     expect(geom.Points.length).toBeGreaterThanOrEqual(4);
 
     // Export SVG & HTML must contain the exact translated PathD and ArrowPathD
-    const contentBounds = state.ContentBounds()!;
-    const ox = contentBounds.X - 36;
-    const oy = contentBounds.Y - 36;
-    const expectedPathD = TranslateWhiteboardSvgPath(geom.PathD, ox, oy);
-    const expectedArrowD = TranslateWhiteboardSvgPath(geom.ArrowPathD, ox, oy);
+    const exportBounds = ComputeWhiteboardExportBounds(state);
+    const expectedPathD = TranslateWhiteboardSvgPath(geom.PathD, exportBounds.X, exportBounds.Y);
+    const expectedArrowD = TranslateWhiteboardSvgPath(geom.ArrowPathD, exportBounds.X, exportBounds.Y);
 
     const svg = BuildWhiteboardExportSvg(state);
     expect(svg).toContain(`d="${expectedPathD}"`);
@@ -271,6 +270,14 @@ describe('PR3-S01: Native Whiteboard artifact items & shared orthogonal connecto
     expect(html).toContain(`d="${expectedPathD}"`);
     expect(html).toContain(`d="${expectedArrowD}"`);
 
+    // Every orthogonal route elbow sits strictly inside the exported SVG bounds (no detour clipping)
+    for (const pt of geom.Points) {
+      expect(pt.X).toBeGreaterThanOrEqual(exportBounds.X);
+      expect(pt.X).toBeLessThanOrEqual(exportBounds.X + exportBounds.W);
+      expect(pt.Y).toBeGreaterThanOrEqual(exportBounds.Y);
+      expect(pt.Y).toBeLessThanOrEqual(exportBounds.Y + exportBounds.H);
+    }
+
     // Legacy connector (omitting Routing) keeps legacy <line> export and curved DOM geometry
     const legacy = state.AddItem({
       Kind: 'connector',
@@ -281,5 +288,57 @@ describe('PR3-S01: Native Whiteboard artifact items & shared orthogonal connecto
     const legacyGeom = ComputeWhiteboardConnectorGeometry(legacy, state);
     expect(legacyGeom.Routing).toBe('curved');
     expect(BuildWhiteboardExportSvg(state)).toContain('<line x1=');
+  });
+
+  it('embeds verified projected SVGs without duplicate width/height XML attributes and masks active/unsafe SVG markup', () => {
+    const state = new WhiteboardState();
+    const safeCard = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Live',
+      Title: 'ICF Championship Operations',
+      X: 40,
+      Y: 40,
+      W: 480,
+      H: 320,
+    }, 'user') as WhiteboardArtifactItem;
+    const hostileCard = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_WORKFLOW_ID,
+      ArtifactType: 'Workflow',
+      Mode: 'Live',
+      Title: 'Hostile Payload Card',
+      X: 560,
+      Y: 40,
+      W: 420,
+      H: 260,
+    }, 'user') as WhiteboardArtifactItem;
+
+    const svg = BuildWhiteboardExportSvg(state, {
+      ArtifactVisuals: {
+        [safeCard.ID]: {
+          Masked: false,
+          SvgMarkup: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="100" height="50"/></svg>',
+        },
+        [hostileCard.ID]: {
+          Masked: false,
+          SvgMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><use href="https://evil.example/a.svg#x"/></svg>',
+        },
+      },
+    });
+
+    // Nested <svg> inside safeCard must carry exactly one width and one height attribute (valid XML)
+    const nestedOpenTagMatch = svg.match(/<g data-artifact-id="artifact-1">[\s\S]*?(<svg\b[^>]*>)/);
+    expect(nestedOpenTagMatch).not.toBeNull();
+    const nestedOpenTag = nestedOpenTagMatch![1]!;
+    expect(nestedOpenTag.match(/\bwidth=/g)).toHaveLength(1);
+    expect(nestedOpenTag.match(/\bheight=/g)).toHaveLength(1);
+    expect(nestedOpenTag).toContain('preserveAspectRatio="xMidYMid meet"');
+    expect(nestedOpenTag).toContain('viewBox="0 0 640 400"');
+
+    // Hostile SVG containing external <use href="https://..."> is rejected and masked
+    expect(svg).not.toContain('evil.example');
+    expect(svg).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
   });
 });

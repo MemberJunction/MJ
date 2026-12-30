@@ -5,6 +5,7 @@ import { RegisterClass } from '@memberjunction/global';
 import {
   ArtifactNavigationAnchor,
   BaseArtifactViewerPluginComponent,
+  type DocumentCollaborationService,
   type NavigationRequest,
   PrintHtmlInSandboxedIframe,
   SerializeSvgToDataUrl,
@@ -56,6 +57,7 @@ import { WhiteboardDiagramWidgetComponent } from './native/whiteboard-diagram-wi
         [CurrentUser]="CurrentUser"
         [PreVerifiedFrozenSnapshots]="PreVerifiedFrozenSnapshots"
         [LiveLoader]="NativeWidgetLiveLoader"
+        [CollaborationService]="CollaborationService"
         [SessionService]="EffectiveSessionService"
         [RegisterNativeHandler]="register"
         (Intent)="emitIntent($event)"
@@ -216,6 +218,8 @@ export class WhiteboardArtifactViewerComponent
   @Input() SessionService: WhiteboardArtifactSessionService | null = null;
   /** Optional live transport loader for embedded Diagram/Workflow cards inside this Whiteboard. */
   @Input() NativeWidgetLiveLoader: WhiteboardArtifactLiveLoader | null = null;
+  /** Optional `@memberjunction/ng-artifacts` collaboration service for live Diagram/Workflow card updates. */
+  @Input() CollaborationService: DocumentCollaborationService | null = null;
   /** Optional MJ metadata provider scoped to this viewer instance. */
   @Input() Provider: IMetadataProvider | null = null;
   /** Optional authenticated viewer identity scoped to this viewer instance. */

@@ -8,11 +8,14 @@ import type { DiagramSnapGuide } from '@memberjunction/diagram-core';
 import {
   ComputeWhiteboardAlignmentGuides,
   ComputeWhiteboardConnectorGeometry,
+  MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX,
+  MIN_WHITEBOARD_ARTIFACT_WIDTH_PX,
   ShouldDefaultConnectorToOrthogonal,
   WHITEBOARD_RESTRICTED_CARD_LABEL,
   WhiteboardArtifactDisplayTitle,
   type WhiteboardArtifactItem,
   type WhiteboardArtifactType,
+  type WhiteboardConnectorStateView,
   type WhiteboardNativeWidgetActionName,
   type WhiteboardNativeWidgetHandler,
 } from '@memberjunction/whiteboard-core';
@@ -158,7 +161,7 @@ function renderedMarkdownBodyHeight(handleEl: EventTarget | null): number | null
 
 type BoardInteraction =
   | { Type: 'move'; ItemID: string; StartX: number; StartY: number; OrigBounds: WhiteboardBounds; DX: number; DY: number; Moved: boolean; Group: boolean }
-  | { Type: 'resize'; ItemID: string; Handle: ResizeHandle; StartX: number; StartY: number; OrigBounds: WhiteboardBounds; CurBounds: WhiteboardBounds; MinH: number; Moved: boolean }
+  | { Type: 'resize'; ItemID: string; Handle: ResizeHandle; StartX: number; StartY: number; OrigBounds: WhiteboardBounds; CurBounds: WhiteboardBounds; MinW: number; MinH: number; Moved: boolean }
   | { Type: 'pen'; Points: WhiteboardPoint[] }
   | { Type: 'shape'; StartX: number; StartY: number; CurX: number; CurY: number }
   | { Type: 'marquee'; StartX: number; StartY: number; CurX: number; CurY: number; Additive: boolean }
@@ -1002,12 +1005,12 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Connector path between resolved endpoints (shared orthogonal router for card connectors; legacy curved default). */
   public ConnectorPath(conn: WhiteboardConnectorItem): string {
-    return ComputeWhiteboardConnectorGeometry(conn, this.State).PathD;
+    return ComputeWhiteboardConnectorGeometry(conn, this.connectorStateView()).PathD;
   }
 
   /** Two short arrowhead strokes aligned strictly to the connector's final segment tangent. */
   public ConnectorArrow(conn: WhiteboardConnectorItem): string {
-    return ComputeWhiteboardConnectorGeometry(conn, this.State).ArrowPathD;
+    return ComputeWhiteboardConnectorGeometry(conn, this.connectorStateView()).ArrowPathD;
   }
 
   public get PendingConnectorPath(): string {
@@ -1022,34 +1025,33 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     return this.Interaction?.Type === 'pen' ? this.InkPath(this.Interaction.Points) : '';
   }
 
-  private connectorEndpoints(conn: WhiteboardConnectorItem): { from: WhiteboardPoint; to: WhiteboardPoint } {
-    let from = this.State.ResolveEndpoint(conn, 'from');
-    let to = this.State.ResolveEndpoint(conn, 'to');
-    // clip anchored endpoints to the referenced item's bounds edge
-    const fromItem = conn.FromItemID ? this.State.GetItem(conn.FromItemID) : undefined;
-    const toItem = conn.ToItemID ? this.State.GetItem(conn.ToItemID) : undefined;
-    if (fromItem) {
-      from = this.edgePoint(this.State.ItemBounds(fromItem), to);
+  /**
+   * Returns `this.State` when idle (guaranteeing bit-for-bit DOM/export parity) or a transient-bounds
+   * projection during active move/resize gestures so orthogonal connectors reroute live around cards.
+   */
+  private connectorStateView(): WhiteboardConnectorStateView {
+    const active = this.Interaction;
+    if (!active || (active.Type !== 'move' && active.Type !== 'resize') || !active.Moved) {
+      return this.State;
     }
-    if (toItem) {
-      to = this.edgePoint(this.State.ItemBounds(toItem), from);
-    }
-    return { from, to };
-  }
-
-  /** Intersect the segment bounds-center → towards with the bounds rectangle edge. */
-  private edgePoint(b: WhiteboardBounds, towards: WhiteboardPoint): WhiteboardPoint {
-    const cx = b.X + b.W / 2;
-    const cy = b.Y + b.H / 2;
-    const dx = towards.X - cx;
-    const dy = towards.Y - cy;
-    if (dx === 0 && dy === 0) {
-      return { X: cx, Y: cy };
-    }
-    const sx = dx !== 0 ? (b.W / 2) / Math.abs(dx) : Infinity;
-    const sy = dy !== 0 ? (b.H / 2) / Math.abs(dy) : Infinity;
-    const s = Math.min(sx, sy);
-    return { X: cx + dx * s, Y: cy + dy * s };
+    const state = this.State;
+    const itemBounds = (item: WhiteboardItem): WhiteboardBounds => this.transientBounds(item.ID) ?? state.ItemBounds(item);
+    return {
+      Items: state.Items,
+      GetItem: (id: string) => state.GetItem(id),
+      ItemBounds: itemBounds,
+      ResolveEndpoint: (conn: WhiteboardConnectorItem, end: 'from' | 'to'): WhiteboardPoint => {
+        const refId = end === 'from' ? conn.FromItemID : conn.ToItemID;
+        if (refId) {
+          const refItem = state.GetItem(refId);
+          if (refItem) {
+            const b = itemBounds(refItem);
+            return { X: b.X + b.W / 2, Y: b.Y + b.H / 2 };
+          }
+        }
+        return state.ResolveEndpoint(conn, end);
+      },
+    };
   }
 
   private curveBetween(from: WhiteboardPoint, to: WhiteboardPoint): string {
@@ -1060,17 +1062,6 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return `M ${from.X} ${from.Y} C ${from.X + dx * 0.08} ${from.Y + dy * 0.45}, ${to.X - dx * 0.08} ${to.Y - dy * 0.45}, ${to.X} ${to.Y}`;
     }
     return `M ${from.X} ${from.Y} C ${from.X + dx * 0.45} ${from.Y + dy * 0.08}, ${to.X - dx * 0.45} ${to.Y - dy * 0.08}, ${to.X} ${to.Y}`;
-  }
-
-  private arrowAt(from: WhiteboardPoint, to: WhiteboardPoint): string {
-    const angle = Math.atan2(to.Y - from.Y, to.X - from.X);
-    const len = 13;
-    const spread = 0.46; // ~26°
-    const a1 = angle + Math.PI - spread;
-    const a2 = angle + Math.PI + spread;
-    const p1 = { X: to.X + Math.cos(a1) * len, Y: to.Y + Math.sin(a1) * len };
-    const p2 = { X: to.X + Math.cos(a2) * len, Y: to.Y + Math.sin(a2) * len };
-    return `M ${to.X} ${to.Y} L ${p1.X.toFixed(1)} ${p1.Y.toFixed(1)} M ${to.X} ${to.Y} L ${p2.X.toFixed(1)} ${p2.Y.toFixed(1)}`;
   }
 
   // ────────────────────────────────────────────── pointer interactions
@@ -1189,9 +1180,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     event.stopPropagation();
     const p = this.toBoard(event);
     const bounds = this.resizeStartBounds(item, event);
-    // a markdown panel can't be dragged below its minimum, unless its content is already shorter
-    const minH = item.Kind === 'markdown' ? Math.min(WHITEBOARD_DEFAULTS.MarkdownMinH, bounds.H) : RESIZE_MIN_SIZE;
-    this.Interaction = { Type: 'resize', ItemID: item.ID, Handle: handle, StartX: p.X, StartY: p.Y, OrigBounds: bounds, CurBounds: { ...bounds }, MinH: minH, Moved: false };
+    // Native artifact cards clamp at their minimum legible footprint; markdown panels honor MarkdownMinH
+    const minW = item.Kind === 'artifact' ? MIN_WHITEBOARD_ARTIFACT_WIDTH_PX : RESIZE_MIN_SIZE;
+    const minH = item.Kind === 'artifact'
+      ? MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX
+      : item.Kind === 'markdown'
+        ? Math.min(WHITEBOARD_DEFAULTS.MarkdownMinH, bounds.H)
+        : RESIZE_MIN_SIZE;
+    this.Interaction = { Type: 'resize', ItemID: item.ID, Handle: handle, StartX: p.X, StartY: p.Y, OrigBounds: bounds, CurBounds: { ...bounds }, MinW: minW, MinH: minH, Moved: false };
   }
 
   /**
@@ -1268,7 +1264,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
           i.Moved = true;
         }
         if (i.Moved) {
-          i.CurBounds = this.resizeBounds(i.OrigBounds, i.Handle, dx, dy, i.MinH);
+          i.CurBounds = this.resizeBounds(i.OrigBounds, i.Handle, dx, dy, i.MinW, i.MinH);
         }
         break;
       }
@@ -2387,7 +2383,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     this.PanY = py - by * next;
   }
 
-  private resizeBounds(orig: WhiteboardBounds, handle: ResizeHandle, dx: number, dy: number, minH = RESIZE_MIN_SIZE): WhiteboardBounds {
+  private resizeBounds(
+    orig: WhiteboardBounds,
+    handle: ResizeHandle,
+    dx: number,
+    dy: number,
+    minW = RESIZE_MIN_SIZE,
+    minH = RESIZE_MIN_SIZE,
+  ): WhiteboardBounds {
     let { X, Y, W, H } = orig;
     if (handle.includes('w')) {
       X = orig.X + dx;
@@ -2403,11 +2406,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (handle.includes('s')) {
       H = orig.H + dy;
     }
-    if (W < RESIZE_MIN_SIZE) {
+    if (W < minW) {
       if (handle.includes('w')) {
-        X -= RESIZE_MIN_SIZE - W;
+        X -= minW - W;
       }
-      W = RESIZE_MIN_SIZE;
+      W = minW;
     }
     if (H < minH) {
       if (handle.includes('n')) {

@@ -26,12 +26,13 @@ import type { Subscription } from 'rxjs';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { SanitizeSvgForSandboxedFrame } from '@memberjunction/artifacts-core/dom';
-import type { PreVerifiedFrozenSnapshotMap } from '@memberjunction/ng-artifacts';
+import type { DocumentCollaborationService, PreVerifiedFrozenSnapshotMap } from '@memberjunction/ng-artifacts';
 import {
   WHITEBOARD_RESTRICTED_CARD_LABEL,
   type WhiteboardArtifactItem,
   type WhiteboardArtifactType,
   type WhiteboardNativeWidgetActionName,
+  type WhiteboardNativeWidgetBrokerCallbacks,
   type WhiteboardNativeWidgetHandler,
   type WhiteboardNativeWidgetState,
   type WhiteboardToolJSONValue,
@@ -252,10 +253,16 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
   private _visible = true;
   private _hostArtifactId = '';
   private _hostAccessAllowed = true;
+  private _provider: IMetadataProvider | null = null;
+  private _currentUser: UserInfo | null = null;
+  private _preVerifiedFrozenSnapshots: PreVerifiedFrozenSnapshotMap | null = null;
+  private _liveLoader: WhiteboardArtifactLiveLoader | null = null;
+  private _collaborationService: DocumentCollaborationService | null = null;
   private initialized = false;
   private subscriptionHandle: WhiteboardArtifactSubscriptionHandle | null = null;
   private stateSub: Subscription | null = null;
   private unregisterBroker: (() => void) | null = null;
+  private brokerCallbacks: WhiteboardNativeWidgetBrokerCallbacks | null = null;
   private localZoom = 1;
   private localPanX = 0;
   private localPanY = 0;
@@ -267,15 +274,19 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
 
   @Input({ required: true })
   set Item(value: WhiteboardArtifactItem) {
-    const changed = !this._item
+    const identityChanged = !this._item
       || !UUIDsEqual(this._item.ID, value.ID)
-      || !UUIDsEqual(this._item.ArtifactID, value.ArtifactID)
+      || !UUIDsEqual(this._item.ArtifactID, value.ArtifactID);
+    const changed = identityChanged
       || !UUIDsEqual(this._item.VersionID, value.VersionID)
       || !UUIDsEqual(this._item.PageID, value.PageID)
       || this._item.Mode !== value.Mode;
     this._item = value;
     if (this.initialized && changed) {
       this.rebindSubscription();
+      if (identityChanged) {
+        this.reregisterWithBroker();
+      }
     }
   }
   get Item(): WhiteboardArtifactItem {
@@ -324,11 +335,74 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
   }
 
   @Input() ReadOnly = false;
-  @Input() Provider: IMetadataProvider | null = null;
-  @Input() CurrentUser: UserInfo | null = null;
-  @Input() PreVerifiedFrozenSnapshots: PreVerifiedFrozenSnapshotMap | null = null;
+
+  @Input()
+  set Provider(value: IMetadataProvider | null) {
+    if (value !== this._provider) {
+      this._provider = value ?? null;
+      if (this.initialized) {
+        this.rebindSubscription();
+      }
+    }
+  }
+  get Provider(): IMetadataProvider | null {
+    return this._provider;
+  }
+
+  @Input()
+  set CurrentUser(value: UserInfo | null) {
+    if (value !== this._currentUser) {
+      this._currentUser = value ?? null;
+      if (this.initialized) {
+        this.rebindSubscription();
+      }
+    }
+  }
+  get CurrentUser(): UserInfo | null {
+    return this._currentUser;
+  }
+
+  @Input()
+  set PreVerifiedFrozenSnapshots(value: PreVerifiedFrozenSnapshotMap | null) {
+    if (value !== this._preVerifiedFrozenSnapshots) {
+      this._preVerifiedFrozenSnapshots = value ?? null;
+      if (this.initialized) {
+        this.rebindSubscription();
+      }
+    }
+  }
+  get PreVerifiedFrozenSnapshots(): PreVerifiedFrozenSnapshotMap | null {
+    return this._preVerifiedFrozenSnapshots;
+  }
+
   @Input() SigningSecret?: string;
-  @Input() LiveLoader: WhiteboardArtifactLiveLoader | null = null;
+
+  @Input()
+  set LiveLoader(value: WhiteboardArtifactLiveLoader | null) {
+    if (value !== this._liveLoader) {
+      this._liveLoader = value ?? null;
+      if (this.initialized) {
+        this.rebindSubscription();
+      }
+    }
+  }
+  get LiveLoader(): WhiteboardArtifactLiveLoader | null {
+    return this._liveLoader;
+  }
+
+  @Input()
+  set CollaborationService(value: DocumentCollaborationService | null) {
+    if (value !== this._collaborationService) {
+      this._collaborationService = value ?? null;
+      if (this.initialized) {
+        this.rebindSubscription();
+      }
+    }
+  }
+  get CollaborationService(): DocumentCollaborationService | null {
+    return this._collaborationService;
+  }
+
   @Input() SessionService: WhiteboardArtifactSessionService | null = null;
   @Input() RegisterNativeHandler: ((handler: WhiteboardNativeWidgetHandler) => () => void) | null = null;
 
@@ -357,6 +431,7 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
     this.localZoom = 1;
     this.localPanX = 0;
     this.localPanY = 0;
+    this.persistLocalViewportState();
     this.cdr.markForCheck();
   }
 
@@ -370,7 +445,9 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
   }
 
   public OnSelectPage(pageId: string): void {
-    void this.subscriptionHandle?.SetPage(pageId);
+    void this.subscriptionHandle?.SetPage(pageId).then(() => {
+      this.persistLocalViewportState();
+    });
   }
 
   public IsActivePage(pageId: string): boolean {
@@ -392,12 +469,13 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
     this.subscriptionHandle = this.effectiveSessionService.AcquireSubscription({
       HostArtifactID: this._hostArtifactId,
       Item: this._item,
-      Provider: this.Provider,
-      CurrentUser: this.CurrentUser,
+      Provider: this._provider,
+      CurrentUser: this._currentUser,
       HostAccessAllowed: this._hostAccessAllowed,
-      PreVerifiedFrozenSnapshots: this.PreVerifiedFrozenSnapshots,
+      PreVerifiedFrozenSnapshots: this._preVerifiedFrozenSnapshots,
       SigningSecret: this.SigningSecret,
-      LiveLoader: this.LiveLoader,
+      LiveLoader: this._liveLoader,
+      CollaborationService: this._collaborationService,
     });
     this.stateSub = this.subscriptionHandle.State$.subscribe((state) => {
       this.ViewState = state;
@@ -408,6 +486,7 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
       else {
         this.SanitizedSvg = null;
       }
+      this.brokerCallbacks?.EmitActionsChanged();
       this.cdr.markForCheck();
     });
   }
@@ -417,6 +496,13 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
     this.stateSub = null;
     this.subscriptionHandle?.Release();
     this.subscriptionHandle = null;
+  }
+
+  private reregisterWithBroker(): void {
+    this.unregisterBroker?.();
+    this.unregisterBroker = null;
+    this.brokerCallbacks = null;
+    this.registerWithBroker();
   }
 
   private registerWithBroker(): void {
@@ -432,8 +518,24 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
       Inspect: () => this.buildInspectSnapshot(),
       InvokeAction: (action, payload) => this.handleBrokerAction(action, payload),
       RestoreState: (state) => this.restoreLocalState(state),
+      AttachBrokerCallbacks: (callbacks) => {
+        this.brokerCallbacks = callbacks;
+      },
     };
     this.unregisterBroker = this.RegisterNativeHandler(handler);
+  }
+
+  private persistLocalViewportState(): void {
+    if (!this.brokerCallbacks || !this.ViewState?.ControlsEnabled) {
+      return;
+    }
+    this.brokerCallbacks.EmitState({
+      PageID: this.ViewState.PageID ?? null,
+      Zoom: this.localZoom,
+      PanX: this.localPanX,
+      PanY: this.localPanY,
+      SelectedElementID: this.focusedElementId,
+    });
   }
 
   private computeAllowedActions(): WhiteboardNativeWidgetActionName[] {
@@ -492,6 +594,7 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
       case 'focusElement': {
         const elementId = typeof rec?.['elementId'] === 'string' ? rec['elementId'].trim() : null;
         this.focusedElementId = elementId;
+        this.persistLocalViewportState();
         this.emitIntent('focusElement', elementId);
         return { focused: elementId };
       }
@@ -499,6 +602,7 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
         const pageId = typeof rec?.['pageId'] === 'string' ? rec['pageId'].trim() : '';
         if (pageId) {
           await this.subscriptionHandle?.SetPage(pageId);
+          this.persistLocalViewportState();
         }
         return { pageId: this.ViewState?.PageID ?? null };
       }

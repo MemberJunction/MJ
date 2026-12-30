@@ -4,6 +4,9 @@ import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import {
   BuildWhiteboardExportSvg,
   ComputeWhiteboardConnectorGeometry,
+  ComputeWhiteboardExportBounds,
+  MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX,
+  MIN_WHITEBOARD_ARTIFACT_WIDTH_PX,
   TranslateWhiteboardSvgPath,
   WHITEBOARD_RESTRICTED_CARD_LABEL,
   type WhiteboardArtifactItem,
@@ -228,9 +231,9 @@ describe('PR3-S03: Native Whiteboard template slots, isolation, broker callbacks
     expect(board.ConnectorPath(conn)).toBe(expected.PathD);
     expect(board.ConnectorArrow(conn)).toBe(expected.ArrowPathD);
 
-    const bounds = state.ContentBounds()!;
+    const bounds = ComputeWhiteboardExportBounds(state);
     const svg = BuildWhiteboardExportSvg(state);
-    expect(svg).toContain(`d="${TranslateWhiteboardSvgPath(expected.PathD, bounds.X - 36, bounds.Y - 36)}"`);
+    expect(svg).toContain(`d="${TranslateWhiteboardSvgPath(expected.PathD, bounds.X, bounds.Y)}"`);
 
     // Simulate dragging midObstacle horizontally so its top edge snaps to left/right Y=100
     board.Interaction = {
@@ -257,9 +260,34 @@ describe('PR3-S03: Native Whiteboard template slots, isolation, broker callbacks
     expect(board.ActiveSnapGuides.some((g) => g.Axis === 'horizontal' && g.Coordinate === 100)).toBe(true);
     expect(fix.nativeElement.querySelectorAll('line.wb-snap-guide').length).toBeGreaterThan(0);
 
+    // Live drag reroutes orthogonal connectors dynamically using transient bounds
+    const draggedPath = board.ConnectorPath(conn);
+    expect(draggedPath).not.toBe(expected.PathD);
+
     board.OnWindowPointerUp();
     fix.changeDetectorRef.markForCheck();
     fix.detectChanges();
     expect(board.ActiveSnapGuides).toHaveLength(0);
+
+    // Resizing a native artifact card clamps live preview at MIN_WHITEBOARD_ARTIFACT_WIDTH_PX x MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX
+    board.Interaction = {
+      Type: 'resize',
+      ItemID: left.ID,
+      Handle: 'se',
+      StartX: 320,
+      StartY: 280,
+      OrigBounds: state.ItemBounds(left),
+      CurBounds: state.ItemBounds(left),
+      MinW: MIN_WHITEBOARD_ARTIFACT_WIDTH_PX,
+      MinH: MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX,
+      Moved: true,
+    };
+    board.OnWindowPointerMove(new MouseEvent('pointermove', {
+      clientX: board.PanX + 100 * board.Zoom,
+      clientY: board.PanY + 120 * board.Zoom,
+    }) as PointerEvent);
+    expect(board.ItemW(left)).toBe(MIN_WHITEBOARD_ARTIFACT_WIDTH_PX);
+    expect(board.ItemH(left)).toBe(MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX);
+    board.OnWindowPointerUp();
   });
 });

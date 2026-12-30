@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ValidateDiagramDocument } from '@memberjunction/diagram-core';
+import {
+  BuildDiagramScene,
+  RenderDiagramSceneToSvg,
+  ResolveDiagramExportTheme,
+  ValidateDiagramDocument,
+} from '@memberjunction/diagram-core';
 import {
   ConvertGraphSubsetToDiagram,
   ExtractAuthorizedGraphSubset,
@@ -176,5 +181,41 @@ describe('PR3-S05: Authorized graph subset extraction & MJ Diagram conversion', 
     const undirected = first.Document.Edges.find((e) => e.EndMarker === 'none');
     expect(undirected).toBeDefined();
     expect(ValidateDiagramDocument(first.Document).filter((i) => i.Severity === 'error')).toHaveLength(0);
+  });
+
+  it('matches UUIDs case-insensitively across selection/edges/parents and resolves all semantic tokens in standalone SVG export', () => {
+    const parentUuid = '11111111-1111-4111-8111-111111111111';
+    const childUuid = '22222222-2222-4222-8222-222222222222';
+    const nodes: AuthorizedGraphNodeDto[] = [
+      { ID: parentUuid.toLowerCase(), Label: 'ICF Governance Council', Category: 'Governance' },
+      { ID: childUuid.toLowerCase(), Label: 'Standards Subcommittee', ParentID: parentUuid.toUpperCase() },
+    ];
+    const edges: AuthorizedGraphEdgeDto[] = [
+      {
+        ID: '33333333-3333-4333-8333-333333333333',
+        SourceID: parentUuid.toUpperCase(),
+        TargetID: childUuid.toUpperCase(),
+        Label: 'oversees',
+      },
+    ];
+
+    const subset = ExtractAuthorizedGraphSubset(nodes, edges, {
+      SelectedNodeIDs: [parentUuid.toUpperCase(), childUuid.toUpperCase()],
+    });
+    expect(subset.Scope).toBe('multi-selection');
+    expect(subset.Nodes).toHaveLength(2);
+    expect(subset.Edges).toHaveLength(1);
+    expect(subset.ClusterCount).toBe(1);
+    expect(subset.Clusters[0].NodeIDs).toEqual([parentUuid.toLowerCase(), childUuid.toLowerCase()]);
+
+    const converted = ConvertGraphSubsetToDiagram(subset, { Title: 'ICF Governance Graph' });
+    expect(ValidateDiagramDocument(converted.Document).filter((i) => i.Severity === 'error')).toHaveLength(0);
+
+    // Standalone SVG scene resolves all var(--mj-*) cluster tokens cleanly with zero unresolved CSS vars
+    const theme = ResolveDiagramExportTheme('light');
+    const scene = BuildDiagramScene(converted.Document, converted.Document.Pages![0].ID, theme);
+    const svg = RenderDiagramSceneToSvg(scene);
+    expect(svg).toContain('<svg');
+    expect(svg).not.toContain('var(--');
   });
 });

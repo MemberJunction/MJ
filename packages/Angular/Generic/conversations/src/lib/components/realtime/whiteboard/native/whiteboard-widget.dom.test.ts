@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Subject } from 'rxjs';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
@@ -9,9 +10,13 @@ import {
   type FrozenBlockSnapshot,
 } from '@memberjunction/artifacts-core';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '@memberjunction/diagram-core';
+import type { DocumentCollaborationService } from '@memberjunction/ng-artifacts';
 import {
   WHITEBOARD_RESTRICTED_CARD_LABEL,
+  WhiteboardWidgetBroker,
   type WhiteboardArtifactItem,
+  type WhiteboardNativeWidgetHandler,
+  type WhiteboardWidgetBrokerHost,
 } from '@memberjunction/whiteboard-core';
 import type { WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
 import {
@@ -240,12 +245,14 @@ describe('PR3-S04: WhiteboardArtifactSessionService & WhiteboardDiagramWidgetCom
     expect(new Set([h1.Key, hOtherUser.Key, hOtherProvider.Key]).size).toBe(3);
     expect(service.ActiveSubscriptionCount).toBe(3);
 
-    // Page targeting switches rendered page cleanly
+    // Page targeting switches rendered page cleanly ONLY on h1 (h2 stays isolated on page-1)
     await new Promise<void>((r) => setTimeout(r, 0));
     expect(h1.Snapshot.Status).toBe('live');
     expect(h1.Snapshot.PageID).toBe('page-1');
+    expect(h2.Snapshot.PageID).toBe('page-1');
     await h1.SetPage('page-2');
     expect(h1.Snapshot.PageID).toBe('page-2');
+    expect(h2.Snapshot.PageID).toBe('page-1');
     expect(h1.Snapshot.SvgMarkup).toContain('data-page-id="page-2"');
     expect(h1.Snapshot.SvgMarkup).toContain('Exception');
     expect(h1.Snapshot.SvgMarkup).toContain('Escalation');
@@ -442,6 +449,228 @@ describe('PR3-S04: WhiteboardArtifactSessionService & WhiteboardDiagramWidgetCom
     fix.componentInstance.Visible = false;
     fix.detectChanges();
     expect(service.ActiveSubscriptionCount).toBe(0);
+    service.Dispose();
+  });
+
+  it('isolates slot-bound signed fallback between two cards sharing the SAME live artifact subscription', async () => {
+    const service = new WhiteboardArtifactSessionService();
+    const user = makeUser('55555555-5555-4555-8555-555555555555');
+    const loader: WhiteboardArtifactLiveLoader = {
+      Load: async () => ({
+        Authorized: true,
+        VersionID: DIAGRAM_VERSION_ID,
+        DiagramJson: JSON.stringify(makeDiagramDoc()),
+      }),
+    };
+
+    const slotWithFallback = buildSignedDiagramItem({
+      ItemID: 'slot-signed-ok',
+      HostArtifactID: HOST_BOARD_ID,
+      Mode: 'Live',
+      AllowSignedFallback: true,
+    });
+    const slotWithoutFallback = buildSignedDiagramItem({
+      ItemID: 'slot-no-fallback',
+      HostArtifactID: HOST_BOARD_ID,
+      Mode: 'Live',
+      AllowSignedFallback: false,
+    });
+
+    const handleSigned = service.AcquireSubscription({
+      HostArtifactID: HOST_BOARD_ID,
+      Item: slotWithFallback,
+      CurrentUser: user,
+      SigningSecret: TEST_SIGNING_SECRET,
+      LiveLoader: loader,
+    });
+    const handleDenied = service.AcquireSubscription({
+      HostArtifactID: HOST_BOARD_ID,
+      Item: slotWithoutFallback,
+      CurrentUser: user,
+      SigningSecret: TEST_SIGNING_SECRET,
+      LiveLoader: loader,
+    });
+
+    // Both live handles share the same deduplicated live entry (refcount 2)
+    expect(handleSigned.Key).toBe(handleDenied.Key);
+    expect(service.GetRefCount(handleSigned.Key)).toBe(2);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(handleSigned.Snapshot.Status).toBe('live');
+    expect(handleDenied.Snapshot.Status).toBe('live');
+
+    // On permission loss, slot-signed-ok gets ITS OWN verified fallback while slot-no-fallback is strictly denied
+    service.NotifyPermissionLost(user.ID, DIAGRAM_ARTIFACT_ID, { HostAccessAllowed: true });
+    expect(handleSigned.Snapshot.Status).toBe('fallback');
+    expect(handleSigned.Snapshot.SvgMarkup).toContain('<svg');
+    expect(handleDenied.Snapshot.Status).toBe('denied');
+    expect(handleDenied.Snapshot.SvgMarkup).toBeNull();
+    expect(handleDenied.Snapshot.ControlsEnabled).toBe(false);
+
+    handleSigned.Release();
+    handleDenied.Release();
+    expect(service.ActiveSubscriptionCount).toBe(0);
+    service.Dispose();
+  });
+
+  it('composes ExecuteDocumentLiveBlock GraphQL provider and DocumentCollaborationService for live updates and revocation', async () => {
+    const projectedV1 = ProjectDiagramForFreeze(makeDiagramDoc(), {
+      SourceType: 'Diagram',
+      SourceArtifactID: DIAGRAM_ARTIFACT_ID,
+      SourceVersionID: DIAGRAM_VERSION_ID,
+      PageID: 'page-1',
+      Title: 'ICF Live GraphQL Map',
+    });
+    let currentScene = projectedV1;
+    const executeGqlSpy = vi.fn(async () => ({
+      ExecuteDocumentLiveBlock: {
+        Success: true,
+        AccessDenied: false,
+        ResultJSON: JSON.stringify({
+          Success: true,
+          ArtifactName: currentScene.Title,
+          ArtifactContent: JSON.stringify(currentScene),
+        }),
+      },
+    }));
+    const gqlProvider = { ExecuteGQL: executeGqlSpy } as unknown as IMetadataProvider;
+
+    const status$ = new Subject<'connected' | 'revoked'>();
+    const remoteContent$ = new Subject<string>();
+    const versionSaved$ = new Subject<{ versionId: string; versionNumber: number }>();
+    const destroySpy = vi.fn();
+    const collabService = {
+      HasCollaborationBackend: () => true,
+      CreateSession: vi.fn(() => ({
+        StatusChanged$: status$.asObservable(),
+        RemoteContent$: remoteContent$.asObservable(),
+        VersionSaved$: versionSaved$.asObservable(),
+        Connect: vi.fn(async () => {}),
+        Destroy: destroySpy,
+      })),
+    } as unknown as DocumentCollaborationService;
+
+    const service = new WhiteboardArtifactSessionService(collabService);
+    const user = makeUser('66666666-6666-4666-8666-666666666666');
+    const liveItem: WhiteboardArtifactItem = {
+      ID: 'slot-gql-live',
+      Kind: 'artifact',
+      Author: 'user',
+      Z: 1,
+      ArtifactID: DIAGRAM_ARTIFACT_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Live',
+      VersionID: null,
+      PageID: 'page-1',
+      Title: 'ICF Live GraphQL Map',
+      X: 20,
+      Y: 20,
+      W: 480,
+      H: 320,
+    };
+
+    const handle = service.AcquireSubscription({
+      HostArtifactID: HOST_BOARD_ID,
+      Item: liveItem,
+      Provider: gqlProvider,
+      CurrentUser: user,
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+
+    expect(executeGqlSpy).toHaveBeenCalledTimes(1);
+    expect(handle.Snapshot.Status).toBe('live');
+    expect(handle.Snapshot.Title).toBe('ICF Live GraphQL Map');
+
+    // Async export recheck confirms authorized live SVG
+    const exportMap = await service.BuildAuthorizedExportVisualsAsync([liveItem], {
+      HostArtifactID: HOST_BOARD_ID,
+      Provider: gqlProvider,
+      CurrentUser: user,
+    });
+    expect(exportMap[liveItem.ID].Masked).toBe(false);
+    expect(exportMap[liveItem.ID].SvgMarkup).toContain('<svg');
+
+    // Remote collaboration update refreshes projected scene cleanly
+    currentScene = { ...projectedV1, Title: 'ICF Updated Via Collab' };
+    remoteContent$.next('remote-delta');
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(handle.Snapshot.Title).toBe('ICF Updated Via Collab');
+
+    // Collaboration 'revoked' status tears down session and clears live SVG/controls immediately
+    status$.next('revoked');
+    expect(handle.Snapshot.Status).toBe('denied');
+    expect(handle.Snapshot.SvgMarkup).toBeNull();
+    expect(handle.Snapshot.ControlsEnabled).toBe(false);
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+
+    handle.Release();
+    service.Dispose();
+  });
+
+  it('pushes live broker actions on load, persists viewport state, and clears actions on permission revocation', async () => {
+    const states = new Map<string, string>();
+    const brokerHost: WhiteboardWidgetBrokerHost = {
+      RequestMount: () => {},
+      ReleaseMount: () => {},
+      GetRestoreState: (id) => states.get(id) ?? null,
+      StateChanged: (id, json) => {
+        states.set(id, json);
+      },
+    };
+    const broker = new WhiteboardWidgetBroker(brokerHost);
+    const service = new WhiteboardArtifactSessionService();
+    const user = makeUser('77777777-7777-4777-8777-777777777777');
+    const loader: WhiteboardArtifactLiveLoader = {
+      Load: async () => ({
+        Authorized: true,
+        VersionID: DIAGRAM_VERSION_ID,
+        DiagramJson: JSON.stringify(makeDiagramDoc()),
+      }),
+    };
+    const item = buildSignedDiagramItem({
+      ItemID: 'artifact-broker-sync',
+      HostArtifactID: HOST_BOARD_ID,
+      Mode: 'Live',
+      AllowSignedFallback: false,
+    });
+
+    const fix = renderComponentFixture(WhiteboardDiagramWidgetComponent, {
+      inputs: {
+        Item: item,
+        HostArtifactID: HOST_BOARD_ID,
+        Visible: true,
+        CurrentUser: user,
+        SessionService: service,
+        LiveLoader: loader,
+        RegisterNativeHandler: (handler: WhiteboardNativeWidgetHandler) => {
+          const target = broker.MountNativeHandler(handler);
+          return () => {
+            if (target && broker.GetNativeTarget(item.ID) === target) {
+              broker.UnmountNativeWidget(item.ID);
+            }
+          };
+        },
+      },
+    });
+    fix.detectChanges();
+    await new Promise<void>((r) => setTimeout(r, 0));
+    fix.detectChanges();
+
+    // After load completes, broker advertises live Diagram actions dynamically
+    expect(broker.GetActions(item.ID).map((a) => a.Name)).toContain('goToPage');
+    expect(broker.GetActions(item.ID).map((a) => a.Name)).toContain('fit');
+
+    // Selecting page-2 persists sanitized local viewport/page state to the broker
+    fix.componentInstance.OnSelectPage('page-2');
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(states.get(item.ID)).toContain('"PageID":"page-2"');
+
+    // Revoking permission clears broker actions back to []
+    service.NotifyPermissionLost(user.ID, DIAGRAM_ARTIFACT_ID, { HostAccessAllowed: true });
+    fix.detectChanges();
+    expect(broker.GetActions(item.ID)).toEqual([]);
+
+    fix.destroy();
+    broker.Dispose();
     service.Dispose();
   });
 });

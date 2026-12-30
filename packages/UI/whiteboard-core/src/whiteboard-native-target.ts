@@ -68,6 +68,16 @@ export interface WhiteboardNativeOperateResult {
   Outline: string;
 }
 
+/** Live broker callbacks attached to a mounted {@link WhiteboardNativeWidgetHandler}. */
+export interface WhiteboardNativeWidgetBrokerCallbacks {
+  /** Notify the broker that the widget's currently authorized actions changed (e.g. load or revoke). */
+  EmitActionsChanged(): void;
+  /** Persist sanitized local viewport/page state to the broker (<= 4,000 chars, viewport/page only). */
+  EmitState(state: WhiteboardNativeWidgetState): boolean;
+  /** Signal a document/artifact reload under a fresh document token. */
+  BeginReload(nextDocumentToken: string): void;
+}
+
 /**
  * Handler implemented by a mounted native Diagram or Workflow widget component/controller.
  * Exposes strictly bounded structural operations and viewport/page state.
@@ -91,6 +101,8 @@ export interface WhiteboardNativeWidgetHandler {
   ): Promise<WhiteboardNativeOperateResult> | WhiteboardNativeOperateResult;
   /** Restores sanitized local viewport/page state only. */
   RestoreState?(state: WhiteboardNativeWidgetState): void;
+  /** Optional hook invoked when mounted onto a {@link WhiteboardNativeWidgetTarget} so the handler can push live action/state updates. */
+  AttachBrokerCallbacks?(callbacks: WhiteboardNativeWidgetBrokerCallbacks | null): void;
   /** Optional cleanup invoked when the native target detaches. */
   Dispose?(): void;
 }
@@ -197,6 +209,11 @@ export class WhiteboardNativeWidgetTarget implements WhiteboardWidgetTarget {
     private readonly sink: WhiteboardNativeTargetBrokerSink,
   ) {
     this.documentToken = handler.DocumentToken;
+    this.handler.AttachBrokerCallbacks?.({
+      EmitActionsChanged: () => this.EmitActionsChanged(),
+      EmitState: (state) => this.EmitState(state),
+      BeginReload: (nextToken) => this.BeginReload(nextToken),
+    });
   }
 
   /** Trusted leaf type owned by this target (`'Diagram' | 'Workflow'`). */
@@ -267,6 +284,7 @@ export class WhiteboardNativeWidgetTarget implements WhiteboardWidgetTarget {
       return;
     }
     this.detached = true;
+    this.handler.AttachBrokerCallbacks?.(null);
     this.handler.Dispose?.();
   }
 
