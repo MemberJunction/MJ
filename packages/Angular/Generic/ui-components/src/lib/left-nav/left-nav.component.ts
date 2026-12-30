@@ -1083,6 +1083,7 @@ export class MJLeftNavComponent implements OnDestroy {
       return;
     }
     event.preventDefault();
+    (event.currentTarget as HTMLElement | null)?.focus?.();
     this.cleanupResizeListeners();
     this.IsResizing = true;
     this.resizeStartX = event.clientX;
