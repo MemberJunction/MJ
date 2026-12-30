@@ -37,6 +37,8 @@
     "@memberjunction/html-editor-react": "6.3.0-edge.7",
     "@memberjunction/inbox-core": "6.3.0-edge.7",
     "@memberjunction/inbox-react": "6.3.0-edge.7",
+    "@memberjunction/scheduling-core": "6.3.0-edge.7",
+    "@memberjunction/scheduling-react": "6.3.0-edge.7",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
     "react": "19.1.0",

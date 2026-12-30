@@ -42,3 +42,8 @@ export {
   type InboxPrefetchedPage,
 } from './lib/inbox-engine';
 export type { InboxDocumentUrlProvider } from './lib/inbox-document-preview';
+export {
+  MJInboxSchedulingPanelComponent,
+  type InboxSchedulingNotificationEvent,
+  type InboxSchedulingSubView,
+} from './lib/mj-inbox-scheduling-panel.component';
