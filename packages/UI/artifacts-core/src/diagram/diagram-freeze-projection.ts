@@ -150,6 +150,10 @@ export function ValidateFrozenDiagramScenePayload(
     if (!obj['Scene'] || typeof obj['Scene'] !== 'object' || Array.isArray(obj['Scene'])) {
         return { Valid: false, ErrorMessage: 'Frozen diagram snapshot is missing Scene geometry.' };
     }
+    const sceneObj = obj['Scene'] as Record<string, unknown>;
+    if (sceneObj['ShowGrid'] !== undefined && typeof sceneObj['ShowGrid'] !== 'boolean') {
+        return { Valid: false, ErrorMessage: 'Frozen diagram snapshot Scene.ShowGrid must be a boolean.' };
+    }
 
     return { Valid: true, Payload: parsed as FrozenDiagramScenePayload };
 }

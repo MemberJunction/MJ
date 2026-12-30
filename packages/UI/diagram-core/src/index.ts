@@ -35,3 +35,4 @@ export * from './materialize.js';
 export * from './theme.js';
 export * from './scene-geometry.js';
 export * from './scene-svg.js';
+export * from './stencil-icons.js';

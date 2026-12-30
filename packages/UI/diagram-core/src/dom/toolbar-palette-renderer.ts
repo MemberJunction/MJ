@@ -217,6 +217,7 @@ export function RenderDiagramToolbar(
         onClick: () => void,
         active: boolean = false,
         disabled: boolean = false,
+        titleText?: string,
     ): HTMLButtonElement => {
         let btn = existingTools.get(id) as HTMLButtonElement | undefined;
         if (!btn) {
@@ -230,7 +231,7 @@ export function RenderDiagramToolbar(
         toolbarActionHandlers.set(btn, onClick);
         btn.className = `mj-diagram-tool-btn${active ? ' mj-diagram-tool-btn--active' : ''}`;
         btn.textContent = label;
-        btn.title = ariaLabel;
+        btn.title = titleText ?? ariaLabel;
         btn.setAttribute('aria-label', ariaLabel);
         btn.setAttribute('aria-pressed', String(active));
         btn.disabled = disabled;
@@ -283,7 +284,7 @@ export function RenderDiagramToolbar(
         Items: [
             ensureBtn('direction', dirLabel, `Layout direction: ${dirLabel} (click to switch)`, state.OnToggleDirection),
             ensureBtn('routing', routeLabel, `Edge routing: ${routeLabel} (click to cycle)`, state.OnCycleRouting, state.RoutingStyle === 'orthogonal'),
-            ensureBtn('grid', 'Grid', 'Toggle background grid', state.OnToggleGrid, state.ShowGrid),
+            ensureBtn('grid', 'Grid', 'Grid', state.OnToggleGrid, state.ShowGrid, false, state.ShowGrid ? 'Hide grid' : 'Show grid'),
             ensureBtn('minimap', 'Map', 'Toggle minimap', state.OnToggleMinimap, state.ShowMinimap),
         ],
     });
@@ -379,7 +380,13 @@ export function RenderDiagramPalette(
             });
         }
         paletteStencilMap.set(btn, { Stencil: stencil, Handler: onAddStencil });
-        btn.dataset['stencilKind'] = stencil.Kind;
+        if (btn.dataset['stencilKind'] !== stencil.Kind) {
+            btn.dataset['stencilKind'] = stencil.Kind;
+            const oldGlyph = btn.querySelector('.mj-diagram-palette-glyph');
+            const nextGlyph = createStencilGlyph(doc, stencil.Kind);
+            if (oldGlyph) oldGlyph.replaceWith(nextGlyph);
+            else btn.prepend(nextGlyph);
+        }
         btn.setAttribute('aria-label', `Add ${stencil.Label} shape`);
         if (stencil.Description) btn.title = stencil.Description;
         else btn.removeAttribute('title');
