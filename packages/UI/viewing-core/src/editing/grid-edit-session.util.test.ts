@@ -47,6 +47,7 @@ function createField(overrides: Partial<EntityFieldInfo> & { Name: string }): En
     ReadOnly: false,
     Type: 'nvarchar',
     TSType: 'string',
+    DeclaredColumnRecord: { Kind: 'None' },
     ...overrides,
   } as EntityFieldInfo;
 }
