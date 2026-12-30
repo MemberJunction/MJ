@@ -182,6 +182,8 @@ export class RecordDigestFormPanel extends BaseFormPanel implements OnInit, OnDe
             EntityInfo: this.Record.EntityInfo,
             Provider: this.resolveProvider(),
             InitialDigestTypeKey: card.DigestTypeKey,
+            InitialRecordDigestID: card.ID,
+            InitialVersionNumber: card.VersionNumber,
             AutoRefresh: autoRefresh,
             OnDigestUpdated: () => {
                 if (!this.destroyed) {

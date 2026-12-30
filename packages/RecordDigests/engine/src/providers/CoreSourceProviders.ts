@@ -83,7 +83,13 @@ export function PartitionCandidatesByIdentityThreshold(
             continue;
         }
 
-        const locator = c.SourceURI?.trim() ? `${c.SourceURI.trim()}#${c.CandidateID}` : `${sourceKind}:${c.CandidateID}`;
+        // H8: Keep SourceURI intact on its dedicated column and store an injective, bounded candidate
+        // locator (`kind:encodedCandidateId`) so distinct candidates never collide or exceed nvarchar(500).
+        const encodedCand = encodeURIComponent(c.CandidateID);
+        const locator =
+            encodedCand.length <= 460
+                ? `${sourceKind}:${encodedCand}`
+                : `${sourceKind}:sha256:${ComputeEvidenceFingerprint(c.CandidateID, c.SourceURI ?? '', c.SourceDateISO ?? null)}`;
         evidence.push({
             EvidenceID: `${context.Source.SourceKey}:${c.CandidateID}`,
             SourceKey: context.Source.SourceKey,

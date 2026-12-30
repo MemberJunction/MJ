@@ -62,7 +62,9 @@ export class RecordDigestWorkspaceController {
     public SetState(nextState: RecordDigestWorkspaceState): void {
         if (this.destroyed) return;
         this.state = nextState;
-        if (!nextState.Studio.EditedSourceKeys || nextState.Studio.EditedSourceKeys.length === 0) {
+        if (nextState.Studio.CommittedSourceEnabled) {
+            this.baselineSourceEnabled = new Map(Object.entries(nextState.Studio.CommittedSourceEnabled));
+        } else if (!nextState.Studio.EditedSourceKeys || nextState.Studio.EditedSourceKeys.length === 0) {
             this.captureSourceBaseline(nextState.Studio.Sources);
         }
         this.Render();

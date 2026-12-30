@@ -107,6 +107,8 @@ export interface StudioSurfaceData {
     Sources: StudioSourceRowViewModel[];
     /** Explicit list of source identifiers (`SourceID` or `OwnerApp::SourceKey::Sequence`) actually toggled in this edit session (H15). */
     EditedSourceKeys?: string[];
+    /** Committed backend Enabled values keyed by immutable source edit token so in-flight saves update baseline cleanly (H13). */
+    CommittedSourceEnabled?: Record<string, boolean>;
     UninstalledApps: string[];
     /** When false (default in production live mode), hides demo-only simulator buttons such as Simulate Uninstall. */
     ShowDemoControls?: boolean;

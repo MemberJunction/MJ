@@ -799,12 +799,13 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             return { Versions: [] };
         }
         typeCache.set(matchedType.ID, matchedType);
+        // H3: Do not cap DB query before authorization so an authorized predecessor behind >maxVersions
+        // revoked versions is still discovered.
         const res = await rv.RunView<MJRecordDigestEntity>(
             {
                 EntityName: DIGESTS_ENTITY,
                 ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND RecordDigestTypeID = '${EscapeSQLString(matchedType.ID)}' AND VersionNumber >= 1 AND Status IN ('Ready', 'Limited')`,
                 OrderBy: 'VersionNumber DESC, Generation DESC',
-                MaxRows: maxVersions,
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
@@ -815,6 +816,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         }
 
         const versions: RecordDigestGetHistoryOutput['Versions'] = [];
+        let foundAuthorized = false;
         for (const d of res.Results) {
             const doc = await loadDoc(d.DocumentID);
             if (!doc) continue;
@@ -826,20 +828,28 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 md,
                 systemUser,
             );
-            versions.push({
-                RecordDigestID: d.ID,
-                DocumentID: d.DocumentID,
-                ArtifactVersionID: d.ArtifactVersionID,
-                DigestTypeKey: matchedType.TypeKey,
-                VersionNumber: d.VersionNumber,
-                Status: d.Status,
-                LimitReason: d.LimitReason,
-                SourceHash: d.SourceHash,
-                ActualCostUSD: Number(d.ActualCostUSD ?? 0),
-                AsOfAt: d.AsOfAt ? new Date(d.AsOfAt).toISOString() : null,
-                CompletedAt: d.CompletedAt ? new Date(d.CompletedAt).toISOString() : null,
-                IsRevoked: !verdict.Authorized,
-            });
+            if (verdict.Authorized) {
+                foundAuthorized = true;
+            }
+            if (versions.length < maxVersions || verdict.Authorized) {
+                versions.push({
+                    RecordDigestID: d.ID,
+                    DocumentID: d.DocumentID,
+                    ArtifactVersionID: d.ArtifactVersionID,
+                    DigestTypeKey: matchedType.TypeKey,
+                    VersionNumber: d.VersionNumber,
+                    Status: d.Status,
+                    LimitReason: d.LimitReason,
+                    SourceHash: d.SourceHash,
+                    ActualCostUSD: Number(d.ActualCostUSD ?? 0),
+                    AsOfAt: d.AsOfAt ? new Date(d.AsOfAt).toISOString() : null,
+                    CompletedAt: d.CompletedAt ? new Date(d.CompletedAt).toISOString() : null,
+                    IsRevoked: !verdict.Authorized,
+                });
+            }
+            if (versions.length >= maxVersions && foundAuthorized) {
+                break;
+            }
         }
         return { Versions: versions };
     }

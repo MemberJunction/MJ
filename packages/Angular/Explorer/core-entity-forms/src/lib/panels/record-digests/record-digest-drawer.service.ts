@@ -17,6 +17,8 @@ export interface RecordDigestDrawerOptions {
     EntityInfo: EntityInfo;
     Provider: IMetadataProvider;
     InitialDigestTypeKey?: string;
+    InitialRecordDigestID?: string | null;
+    InitialVersionNumber?: number | null;
     AutoRefresh?: boolean;
     OnDigestUpdated?: () => void;
 }
@@ -67,6 +69,8 @@ export class RecordDigestDrawerService {
         ref.instance.EntityInfo = options.EntityInfo;
         ref.instance.Provider = options.Provider;
         ref.instance.InitialDigestTypeKey = options.InitialDigestTypeKey ?? null;
+        ref.instance.InitialRecordDigestID = options.InitialRecordDigestID ?? null;
+        ref.instance.InitialVersionNumber = options.InitialVersionNumber ?? null;
         ref.instance.AutoRefresh = options.AutoRefresh === true;
 
         const closedSub: OutputRefSubscription = ref.instance.Closed.subscribe(() => {

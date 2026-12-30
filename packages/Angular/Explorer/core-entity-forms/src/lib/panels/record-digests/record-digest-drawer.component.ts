@@ -562,6 +562,8 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
     @Input() public Record: BaseEntity | null = null;
     @Input() public Provider: IMetadataProvider | null = null;
     @Input() public InitialDigestTypeKey: string | null = null;
+    @Input() public InitialRecordDigestID: string | null = null;
+    @Input() public InitialVersionNumber: number | null = null;
     @Input() public AutoRefresh = false;
 
     @Output() public Closed = new EventEmitter<void>();
@@ -1116,6 +1118,13 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             this.InitialDigestTypeKey && this.EligibleTypes.some((t) => t.TypeKey === this.InitialDigestTypeKey)
                 ? this.InitialDigestTypeKey
                 : null;
+        if (preferredKey && this.InitialRecordDigestID) {
+            return {
+                typeKey: preferredKey,
+                versionNumber: this.InitialVersionNumber ?? undefined,
+                recordDigestId: this.InitialRecordDigestID,
+            };
+        }
         if (this.EligibleTypes.length === 0 || !this.Provider || !this.EntityInfo || !this.Record) {
             return { typeKey: preferredKey ?? this.EligibleTypes[0]?.TypeKey ?? '' };
         }

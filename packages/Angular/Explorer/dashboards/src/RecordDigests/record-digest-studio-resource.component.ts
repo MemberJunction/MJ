@@ -94,6 +94,7 @@ function buildEmptyWorkspaceState(): RecordDigestWorkspaceState {
             AudienceLabel: '',
             Sources: [],
             EditedSourceKeys: [],
+            CommittedSourceEnabled: {},
             UninstalledApps: [],
             ShowDemoControls: false,
         },
@@ -279,6 +280,7 @@ function buildEmptyWorkspaceState(): RecordDigestWorkspaceState {
                         [HideSubnav]="true"
                         [Mode]="'live'"
                         (TypePolicySaved)="OnSavePolicy($event)"
+                        (StudioStateChanged)="OnStudioStateChanged($event)"
                         (RecordOpenRequested)="OnRecordOpenRequested($event)">
                     </mj-record-digest-workspace>
                 }
@@ -588,6 +590,10 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
         this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromURLSegment(entityInfo, event.RecordID));
     }
 
+    public OnStudioStateChanged(studio: StudioSurfaceData): void {
+        this.WorkspaceState = { ...this.WorkspaceState, Studio: studio };
+    }
+
     public async OnSavePolicy(studio: StudioSurfaceData): Promise<void> {
         const provider = this.ProviderToUse;
         const targetEntity = this.activeDigestTypeEntity;
@@ -859,6 +865,9 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
                 Enabled: Boolean(s.Enabled),
             })),
             EditedSourceKeys: [],
+            CommittedSourceEnabled: Object.fromEntries(
+                matchedSources.map((s) => [s.ID || `${s.OwnerApp}::${s.SourceKey}::${Number(s.Sequence ?? 100)}`, Boolean(s.Enabled)]),
+            ),
             UninstalledApps: [],
             ShowDemoControls: false,
         };
