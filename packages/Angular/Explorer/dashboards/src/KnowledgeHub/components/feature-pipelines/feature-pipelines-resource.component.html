@@ -15,6 +15,9 @@
       }
     </div>
     <div actions>
+      <button type="button" mjButton variant="secondary" size="sm" (click)="OnViewBatchRuns()">
+        <i class="fa-solid fa-bars-progress"></i> View Batch Runs
+      </button>
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
       <button mjButton variant="primary" size="sm" (click)="OnNewPipeline()">
         <i class="fa-solid fa-plus"></i> New Pipeline
