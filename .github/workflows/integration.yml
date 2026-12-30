@@ -1613,6 +1613,7 @@ jobs:
           src/__tests__/declared-columns-prune.integration.test.ts
           src/__tests__/declared-columns-recompile.integration.test.ts
           src/__tests__/declared-columns-replay.integration.test.ts
+          src/__tests__/declared-columns-retype.integration.test.ts
           src/__tests__/declared-columns-stored-expression.integration.test.ts
 
       - name: Run live PostgreSQL CodeGen UUID-literal CAST tests

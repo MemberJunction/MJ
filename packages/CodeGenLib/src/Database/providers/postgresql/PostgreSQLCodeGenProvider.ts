@@ -4653,7 +4653,8 @@ ORDER BY "EntityID", "Sequence";
 
     /**
      * Builds the UPDATE SQL to fix virtual field nullability.
-     * Updates AllowsNull for virtual fields based on the FK column's nullability.
+     * Updates AllowsNull for virtual fields based on the FK column's nullability. The field of a
+     * declared column takes it from the view, whatever the column is named.
      */
     private buildFixVirtualFieldNullabilityUpdateSQL(
         mjCoreSchema: string,
@@ -4671,6 +4672,7 @@ FROM ${qs(mjCoreSchema, 'EntityField')} fk
 WHERE vf."IsVirtual" = true
   AND fk."IsVirtual" = false
   AND vf."EntityID" = fk."EntityID"
+  AND COALESCE(vf."Configuration", '') NOT LIKE '%"Declaration"%'
   AND fk."RelatedEntityID" IS NOT NULL
   AND (
      (LENGTH(fk."Name") > 2
