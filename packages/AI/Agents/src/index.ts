@@ -262,3 +262,4 @@ export * from './artifact-tools/workflow-visual-tools';
 export * from './artifact-tools/MediaToolLibrary';
 
 export * from './AgentChannelSafetyGuard';
+export * from './operations/agent-inbox.operations';

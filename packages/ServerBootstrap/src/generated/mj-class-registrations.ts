@@ -1665,7 +1665,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (80 classes)
+// @memberjunction/ai-agents (83 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1673,6 +1673,9 @@ import {
     AgentActionPolicyHelper,
     AgentActionsHelper,
     AgentCompactionHelper,
+    AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
@@ -4004,6 +4007,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
@@ -4201,13 +4207,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
-    AgentScheduledJobDriver,
-    EvaluateSampledAgentRunsDriver,
-    IntegrationDiscoveryScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    AgentScheduledJobDriver,
+    EvaluateSampledAgentRunsDriver,
+    IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
     NotetakerAudioRetentionJanitorDriver,
@@ -4405,13 +4411,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TimelineRelatedEntityGenerator,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
-    ExecuteScheduledJobNowAction,
-    GetScheduledJobStatisticsAction,
-    QueryScheduledJobsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ExecuteScheduledJobNowAction,
+    GetScheduledJobStatisticsAction,
+    QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
@@ -4609,13 +4615,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
-    GetFormContributionsForEntityAction,
-    GetGraphContextAction,
-    GetListRecordsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetFormContributionsForEntityAction,
+    GetGraphContextAction,
+    GetListRecordsAction,
     GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
@@ -4813,13 +4819,13 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
-    GetInboxThreadAction,
-    GetUntrustedInboxSummaryAction,
-    GmailOAuthInboxProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    GetInboxThreadAction,
+    GetUntrustedInboxSummaryAction,
+    GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
@@ -5017,7 +5023,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2176;
+export const CLASS_REGISTRATIONS_COUNT = 2179;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
