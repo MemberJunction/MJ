@@ -90,8 +90,8 @@ export class TemplateRenderBudget {
 
 /** Smaller priority numbers win, matching the entity helper without sorting shared content. */
 export function SelectActiveContent(template: MJTemplateEntityExtended, type?: string): MJTemplateContentEntity | undefined {
-    if (!template.IsActive) return undefined;
-    return template.Content.filter(row => row.IsActive && row.TemplateText &&
+    if (template.IsActive === false) return undefined;
+    return template.Content.filter(row => row.IsActive !== false && row.TemplateText &&
         (!type || row.Type.trim().toLowerCase() === type.trim().toLowerCase()))
         .sort((a, b) => a.Priority - b.Priority)[0];
 }

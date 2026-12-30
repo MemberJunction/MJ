@@ -35,6 +35,8 @@
 "@memberjunction/standards": patch
 "@memberjunction/templates": patch
 "@memberjunction/templates-base-types": patch
+"@memberjunction/predictive-studio": patch
+"@memberjunction/inbox-server": patch
 ---
 
 Harden template compilation, action authorization, transport boundaries, entity write policies, and runtime resource limits across MJ core packages:

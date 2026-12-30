@@ -170,14 +170,9 @@ export class CompositionRender {
         );
         if (recorder.Failure) throw recorder.Failure;
         if (!result.success) {
-            // The processor also returns template runtime errors. Only expose the server ownership refusal.
             const prefix = 'Parameter validation failed: ';
             if (result.error?.startsWith(prefix)) {
-                const validation = result.error.slice(prefix.length);
-                const refusal = /^Parameter '[^']+' is set by the server; a caller value for it is refused/.exec(validation)
-                    ?? /^Required parameter '[^']+' is set by the server, and no server value was given/.exec(validation)
-                    ?? /^Parameter 'Context' is reserved: the server sets the Context object, and a caller value for it is refused/.exec(validation);
-                if (refusal) throw MarkClientSafeRefusal(new Error(refusal[0]));
+                throw MarkClientSafeRefusal(new Error(result.error));
             }
             throw new Error(result.error);
         }

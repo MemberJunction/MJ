@@ -567,6 +567,12 @@ class WorkflowInboxTestProvider extends ProviderBase {
       makeEntityInfo('62000000-0000-4000-8000-000000000034', 'MJ: AI Prompts', [
         'ID', 'Name', 'Status', 'TypeID',
       ]),
+      makeEntityInfo('62000000-0000-4000-8000-000000000035', 'MJ: Actions', [
+        'ID', 'Name', 'DriverClass', 'Status', 'Type',
+      ]),
+      makeEntityInfo('62000000-0000-4000-8000-000000000036', 'MJ: Action Authorizations', [
+        'ID', 'ActionID', 'AuthorizationID',
+      ]),
     ];
   }
 
@@ -1197,6 +1203,7 @@ let activeCustomWorkflowStepHandler: ((threadId: string) => void) | null = null;
 
 @RegisterClass(BaseAction, CUSTOM_ACTION_DRIVER, 1)
 class CustomWorkflowStepAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<{
     Success: boolean;
     ResultCode: string;
@@ -1444,6 +1451,14 @@ function createRealFlowRuntimeHarness(options?: {
   }
 
   const tables: Record<string, TableRow[]> = {
+    'MJ: Actions': [...meta.ActionEntities, customActionEntity].map((a) => ({
+      ID: a.ID,
+      Name: a.Name,
+      DriverClass: a.DriverClass,
+      Status: a.Status,
+      Type: a.Type,
+    })),
+    'MJ: Action Authorizations': [],
     'MJ: Action Execution Logs': [],
     'MJ: Application Settings': appSettingsRows,
     'MJ: AI Agent User Policies': [],
@@ -2526,6 +2541,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
 
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class ICFSlackUrgentEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         _ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -2594,6 +2610,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
 
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class ScopeProbeEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -2984,6 +3001,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     const forgedEscalationSpy = vi.fn();
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class ForgedEscalationGuardProbe extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -3040,6 +3058,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     // Part A (M3): Throwing Step 3 subclass override
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify, 2)
     class FailingStep3Action extends InboxAIClassifyThreadAction {
+      public static readonly AuthorizesCaller = true;
       protected override async ClassifyThread(
         _ctx: InboxTriageStepExecutionContext,
         _input: InboxAIClassifyThreadInput,
@@ -3123,6 +3142,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     // Part B (M4): Failing Step 5 escalation override is non-fatal (Step 4 outcomes stay committed, Success: true)
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class FailingSlackEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(): Promise<InboxUrgentEscalationOutcome> {
         throw new Error('ICF Slack webhook returned 503');
       }
@@ -3179,6 +3199,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let observedAbortSignalAborted = false;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify, 2)
     class SlowStep3TimeoutAction extends InboxAIClassifyThreadAction {
+      public static readonly AuthorizesCaller = true;
       protected override async ClassifyThread(
         ctx: InboxTriageStepExecutionContext,
         _input: InboxAIClassifyThreadInput,
@@ -3417,6 +3438,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let flakeyAttempts = 0;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class FlakeyOnceSlackEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -3975,6 +3997,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let subAgentBlockedError: unknown = null;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.EvaluateRules, 2)
     class SubAgentEscapeProbeAction extends InboxEvaluateDeterministicRulesAction {
+      public static readonly AuthorizesCaller = true;
       protected override async EvaluateRules(
         ctx: InboxTriageStepExecutionContext,
         input: InboxEvaluateRulesInput,
@@ -4031,12 +4054,14 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let step5ObservedVipInFallback = false;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.LoadContext, 2)
     class FallbackVipEnrichmentAction extends InboxLoadTriageContextAction {
+      public static readonly AuthorizesCaller = true;
       protected override DetermineIsVIP(): boolean {
         return true;
       }
     }
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class FallbackEscalationProbeAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -4360,6 +4385,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     // 15d. Single-step subclass override of InboxFastDecisionTriageAction (raising confidence threshold to 0.98)
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.FastDecision, 2)
     class StrictThresholdDecisionAction extends InboxFastDecisionTriageAction {
+      public static readonly AuthorizesCaller = true;
       protected override GetDecisionConfidenceThreshold(_input: InboxFastDecisionStepInput): number {
         return 0.98;
       }
@@ -5623,6 +5649,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     activeRestore = hStep5Throw.Restore;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes, 2)
     class ThrowingStep5Action extends InboxApplyTriageOutcomesAction {
+      public static readonly AuthorizesCaller = true;
       protected override async ApplyOutcomes(): Promise<never> {
         throw new Error('Simulated mid-Step-5 crash');
       }

@@ -227,6 +227,7 @@ function resolvePriorHardBlock(
  */
 @RegisterClass(BaseAction, AGENT_LEARNING_CYCLE_ACTION_NAMES.RunDreamingStage)
 export class AgentLearningRunDreamingStageAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const ctx = resolveActionContext(params, AGENT_LEARNING_CYCLE_ACTION_NAMES.RunDreamingStage);
         if ('ErrorResult' in ctx) {
@@ -1052,6 +1053,7 @@ interface ParsedStep2Inputs {
  */
 @RegisterClass(BaseAction, AGENT_LEARNING_CYCLE_ACTION_NAMES.VerifyAndReviewProposals)
 export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const ctx = resolveActionContext(params, AGENT_LEARNING_CYCLE_ACTION_NAMES.VerifyAndReviewProposals);
         if ('ErrorResult' in ctx) {
@@ -1710,6 +1712,7 @@ export class AgentLearningVerifyAndReviewProposalsAction extends BaseAction {
  */
 @RegisterClass(BaseAction, AGENT_LEARNING_CYCLE_ACTION_NAMES.ProcessProvisionalExpiry)
 export class AgentLearningProcessProvisionalExpiryAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const ctx = resolveActionContext(params, AGENT_LEARNING_CYCLE_ACTION_NAMES.ProcessProvisionalExpiry);
         if ('ErrorResult' in ctx) {
@@ -1945,6 +1948,7 @@ export class AgentLearningProcessProvisionalExpiryAction extends BaseAction {
  */
 @RegisterClass(BaseAction, AGENT_LEARNING_CYCLE_ACTION_NAMES.FinalizeLearningCycle)
 export class AgentLearningFinalizeCycleAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const ctx = resolveActionContext(params, AGENT_LEARNING_CYCLE_ACTION_NAMES.FinalizeLearningCycle);
         if ('ErrorResult' in ctx) {
@@ -2360,6 +2364,7 @@ export class AgentLearningFinalizeCycleAction extends BaseAction {
  */
 @RegisterClass(BaseAction, AGENT_LEARNING_CYCLE_ACTION_NAMES.NotifyStewardQueue)
 export class AgentLearningNotifyStewardQueueAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const ctx = resolveActionContext(params, AGENT_LEARNING_CYCLE_ACTION_NAMES.NotifyStewardQueue);
         if ('ErrorResult' in ctx) {
@@ -2561,6 +2566,7 @@ export interface RunAgentLearningCycleActionResult extends ActionResultSimple {
  */
 @RegisterClass(BaseAction, AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle)
 export class RunAgentLearningCycleAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<RunAgentLearningCycleActionResult> {
         const ctx = resolveActionContext(params, AGENT_LEARNING_CYCLE_ACTION_NAMES.RunAgentLearningCycle);
         if ('ErrorResult' in ctx) {

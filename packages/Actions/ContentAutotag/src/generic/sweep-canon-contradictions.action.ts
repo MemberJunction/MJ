@@ -65,7 +65,8 @@ export class SweepCanonContradictionsAction extends BaseAction {
             }
 
             const graphName = getStringParam(params, 'GraphName');
-            const explicitConfigName = params.ContextUser.IsOwner ? getStringParam(params, 'AIConfigurationName') : null;
+            const requestedConfigName = getStringParam(params, 'AIConfigurationName');
+            const explicitConfigName = params.ContextUser.IsOwner ? requestedConfigName : null;
             const aiConfigName = explicitConfigName ?? DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME;
             const maxTotalCostOverride = params.ContextUser.IsOwner ? getNumberParam(params, 'MaxTotalCostUSD') : undefined;
 
@@ -73,14 +74,17 @@ export class SweepCanonContradictionsAction extends BaseAction {
             const targetGraphs = await resolveUsableTargetGraphs(graphName, params.ContextUser, provider);
             if ('ErrorResult' in targetGraphs) return targetGraphs.ErrorResult;
 
-            const aiConfigID = await resolveAIConfigurationID(aiConfigName, params.ContextUser, provider);
-            if (explicitConfigName && !aiConfigID) {
-                return {
-                    Success: false,
-                    ResultCode: 'INVALID_CONFIGURATION',
-                    Message: `AI Configuration '${explicitConfigName}' was not found.`,
-                };
+            if (requestedConfigName) {
+                const requestedConfigID = await resolveAIConfigurationID(requestedConfigName, params.ContextUser, provider);
+                if (!requestedConfigID) {
+                    return {
+                        Success: false,
+                        ResultCode: 'INVALID_CONFIGURATION',
+                        Message: `AI Configuration '${requestedConfigName}' was not found.`,
+                    };
+                }
             }
+            const aiConfigID = await resolveAIConfigurationID(aiConfigName, params.ContextUser, provider);
 
             const [perGraphSettings, configuredCap] = await Promise.all([
                 ResolveCanonContradictionSweepSettings({}, params.ContextUser, provider),

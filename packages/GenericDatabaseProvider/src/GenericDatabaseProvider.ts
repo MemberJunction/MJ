@@ -165,7 +165,7 @@ import { FindProjectionStars } from './fieldSecurity/projectionStars.js';
 import { UndescribedColumnNames, WithheldColumnNames, WithholdColumns } from './fieldSecurity/queryColumnSecurity.js';
 // QueryCompositionEngine is now owned by RenderPipeline
 import { RenderPipeline, type RenderResult } from './renderPipeline.js';
-import { SafetyGate } from './composition/safetyGate.js';
+import { IsQuerySafetyError, SafetyGate } from './composition/safetyGate.js';
 import { CRUDSprocType, UseJsonArgShape } from './crudSprocFieldRules.js';
 import { SaveCoercedValue, SaveCallBinding, SaveSQLFragment, SaveReturnContext } from './saveTypes.js';
 import {
@@ -5065,7 +5065,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         try {
             return ResolveAlternateBaseView(options);
         } catch (error) {
-            if (error instanceof Error && /^AlternateBaseView '.+' (?:is not registered on entity|on entity '.+' is disabled)/.test(error.message)) {
+            if (error instanceof Error && /^AlternateBaseView '[^'\n]+' (?:is not registered on entity|on entity '[^'\n]+' is disabled)/.test(error.message)) {
                 throw MarkClientSafeRefusal(error);
             }
             throw error;
@@ -6883,7 +6883,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             values = ResolveViewPropertyValues(declared, params.Properties, params.ServerProperties, { User: user, TimeZone: params.TimeZone });
         } catch (error) {
             // The default evaluator may include an underlying exception. Only pass through input validation.
-            if (error instanceof Error && /^(?:Unknown view property "|View property "[^"]+" (?:is set by the server|is required|takes one value|needs a ))/.test(error.message)) {
+            if (error instanceof Error && /^(?:Unknown view property "|View property "[^"]+" (?:is required|takes one value|needs a ))/.test(error.message)) {
                 throw MarkClientSafeRefusal(error);
             }
             throw error;
@@ -11139,12 +11139,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return RenderPipeline.Run(...args);
         } catch (error) {
             if (error instanceof Error && !IsClientSafeRefusal(error)) {
-                const refusal = /^Referenced query not found: "[^"\n]+"/.exec(error.message)
-                    ?? /Unknown parameter: '[^'\n]+'/.exec(error.message)
-                    ?? /Parameter '[^'\n]+' must be (?:a number|a valid date|a boolean \(true, false, 1 or 0\)|a valid JSON array|an array)/.exec(error.message)
-                    ?? /Required parameter '[^'\n]+' is missing/.exec(error.message)
-                    ?? /Invalid boolean: [^\n]*?\(expected true, false, 1 or 0\)/.exec(error.message);
-                if (refusal) throw MarkClientSafeRefusal(new Error(refusal[0]));
+                if (/^(?:Referenced query not found: "[^"\n]+"|Parameter validation failed: |Unknown parameter: '[^'\n]+'|Required parameter '[^'\n]+' is missing)/.test(error.message)) {
+                    throw MarkClientSafeRefusal(error);
+                }
             }
             throw error;
         }
@@ -11564,7 +11561,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const validation = validator.ValidateFullQuery(params.SQL!, this.PlatformKey);
             const statementCheck = IsReadOnlyQuery(params.SQL!, this.Dialect);
             if (!validation.valid || !statementCheck.IsReadOnly) {
-                const reason = validation.error ?? statementCheck.Reason ?? 'A single read query is required.';
+                const reason = !validation.valid
+                    ? (validation.error || 'SQL validation failed')
+                    : `Ad-hoc SQL must be a single read query: ${statementCheck.Reason}.`;
                 return ReadLimits.QueryFailure({ QueryName: 'Ad-Hoc Query' }, MarkClientSafeRefusal(new Error(reason)));
             }
 
@@ -11582,6 +11581,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
+            if (IsQuerySafetyError(e)) {
+                return ReadLimits.QueryFailure(
+                    { QueryName: 'Ad-Hoc Query' },
+                    MarkClientSafeRefusal(new Error(`Ad-hoc query execution failed: ${e.message}`)),
+                );
+            }
             return ReadLimits.QueryFailure({ QueryName: 'Ad-Hoc Query' }, e instanceof Error ? e : undefined);
         }
     }

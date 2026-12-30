@@ -268,7 +268,7 @@ export abstract class BaseScheduledJob {
             throw new Error(`Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": a valid owner is required.`);
         }
         if (contextUser?.ID && UUIDsEqual(contextUser.ID, ownerUserID)) {
-            if (contextUser.IsActive !== true) {
+            if (contextUser.IsActive === false) {
                 throw new Error(
                     `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} is inactive.`
                 );

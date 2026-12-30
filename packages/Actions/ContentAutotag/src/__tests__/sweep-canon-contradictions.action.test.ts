@@ -268,7 +268,7 @@ it('ignores non-owner configuration and budget overrides and reserves before swe
     vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
     vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue(makeGraph(GRAPH_A_ID, 'Example', 'Canon', 'Active'));
     vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
-    vi.spyOn(AIEngine.Instance, 'Configurations', 'get').mockReturnValue([]);
+    vi.spyOn(AIEngine.Instance, 'Configurations', 'get').mockReturnValue([{ ID: 'cfg-override', Name: 'override' }] as never);
     const budget = vi.spyOn(contentPipeline, 'ResolveCanonContradictionSweepRunMaxTotalCostUSD')
         .mockResolvedValue({ MaxTotalCostUSD: 20, Source: 'default' });
     const sweep = vi.spyOn(contentPipeline, 'RunCanonContradictionSweep').mockResolvedValue(makeSweepResult(GRAPH_A_ID, 1, 0, 0.01));

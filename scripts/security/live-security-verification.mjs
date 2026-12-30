@@ -842,7 +842,7 @@ class VerificationRunner {
             '|---|---|---|---|---|',
         ];
         for (const c of report.checks) {
-            const safeDetail = String(c.detail).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+            const safeDetail = String(c.detail).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
             lines.push(`| \`${c.id}\` | ${c.category} | ${c.principal} | **${c.status}** | ${safeDetail} |`);
         }
         if (report.surfaceAudit.flaggedSurfaceNotes.length > 0) {

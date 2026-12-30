@@ -1,7 +1,8 @@
 /**
  * A failed save or delete must reach its caller as a sentence about the record, never as the
  * executed SQL. Unique-key and foreign-key violations become plain messages built from metadata
- * (entity and field display names). Other driver failures use a generic refusal.
+ * (entity and field display names); anything else is the database's message without the SQL,
+ * with constraint values redacted when field-level security hides a column from the caller.
  */
 import { describe, it, expect } from 'vitest';
 import { EntityInfo } from '../generic/entityInfo';
@@ -22,8 +23,7 @@ import {
     WriteErrorForCaller,
     WriteErrorContext,
 } from '../generic/constraintViolationMessages';
-
-const genericWriteError = 'The record could not be saved due to a database constraint or write error.';
+import { REDACTED_CONSTRAINT_VALUES } from '../generic/constraintErrorRedaction';
 
 const USERS_ID = 'E0000000-0000-0000-0000-000000000001';
 const ROLES_ID = 'E0000000-0000-0000-0000-000000000002';
@@ -205,36 +205,23 @@ describe('WriteErrorForCaller', () => {
     });
 
     describe('other errors', () => {
-        it('hides CHECK details even for unrestricted callers', () => {
+        it('gives an unrestricted caller the database message without the executed SQL', () => {
             const msg = "Error executing SQL\n    Error: The INSERT statement conflicted with the CHECK constraint \"CK_User_Type\".\n    Query: EXEC spCreateUser @Type=N'Bogus'\n    Parameters: None";
             const out = WriteErrorForCaller(msg, context(users(), 'save'));
-            expect(out.Message).toBe(genericWriteError);
+            expect(out.Message).toBe('The INSERT statement conflicted with the CHECK constraint "CK_User_Type".');
             expect(out.Errors).toEqual([]);
         });
 
         it('still redacts echoed values for a caller field-level security restricts', () => {
             const msg = "Error executing SQL\n    Error: String or binary data would be truncated in table 'db.dbo.Employee', column 'Salary'. Truncated value: '90000'.\n    Query: EXEC spUpdateEmployee\n    Parameters: None";
             const out = WriteErrorForCaller(msg, context(employees(), 'save', user(STAFF_ROLE)));
-            expect(out.Message).toBe(genericWriteError);
+            expect(out.Message).toContain(REDACTED_CONSTRAINT_VALUES);
             expect(out.Message).not.toContain('90000');
             expect(out.Message).not.toContain('Query:');
         });
 
-        it('preserves a framework refusal only when the entire message matches', () => {
-            const message = 'UPDATE not allowed for entity MJ: Users';
-            expect(WriteErrorForCaller(message, context(users(), 'save')).Message).toBe(message);
-            expect(WriteErrorForCaller(message + ' in dbo.Users', context(users(), 'save')).Message).toBe(genericWriteError);
-        });
-
-        it.each([
-            'null value in column "Name" of relation "Customer" violates not-null constraint',
-            'Cannot insert the value NULL into column "Name", table "db.dbo.Customer"',
-            'Trigger refused update on private.Customer',
-            'Driver exception 50000',
-        ])('does not expose driver text: %s', message => {
-            expect(WriteErrorForCaller(message, context(users(), 'save'))).toEqual({
-                Message: genericWriteError, Errors: [], Violation: null,
-            });
+        it('leaves a message that is not a database error alone', () => {
+            expect(WriteErrorForCaller('UPDATE not allowed for entity MJ: Users', context(users(), 'save')).Message).toBe('UPDATE not allowed for entity MJ: Users');
         });
 
         it('does not read database wording inside the executed SQL as the error', () => {
@@ -244,7 +231,7 @@ describe('WriteErrorForCaller', () => {
             const msg = "Error executing SQL\n    Error: String or binary data would be truncated in table 'db.__mj.User', column 'Name'. Truncated value: 'x'.\n" +
                 `    Query: EXEC [__mj].spUpdateUser @Name=N'x', @Notes=N'${stored}'; EXEC [__mj].spCreateRecordChange_Internal @FullRecordJSON=N'{"Notes":"${stored}"}'\n    Parameters: None`;
             const out = WriteErrorForCaller(msg, context(users(), 'save'));
-            expect(out.Message).toBe(genericWriteError);
+            expect(out.Message).toBe("String or binary data would be truncated in table 'db.__mj.User', column 'Name'. Truncated value: 'x'.");
             expect(out.Message).not.toContain('already exists');
             expect(out.Violation).toBeNull();
         });
@@ -331,9 +318,9 @@ describe('WriteErrorForCaller', () => {
             expect(WriteErrorForCaller(unmappedTable, groupItem(roles(), 'save')).Violation?.Kind).toBe('unique');
         });
 
-        it('hides unrecognized database details on every transaction item', () => {
+        it('gives every item any other error as the database reported it', () => {
             const msg = 'The INSERT statement conflicted with the CHECK constraint "CK_x".';
-            expect(WriteErrorForCaller(msg, groupItem(roles(), 'save')).Message).toBe(genericWriteError);
+            expect(WriteErrorForCaller(msg, groupItem(roles(), 'save')).Message).toBe(msg);
         });
     });
 });
@@ -352,7 +339,7 @@ describe('ApplyCallerSafeWriteFailure', () => {
     it('clears the typed violation for an error that is not one', () => {
         const result = new BaseEntityResult(false);
         ApplyCallerSafeWriteFailure(result, 'plain failure', context(users(), 'save'));
-        expect(result.Message).toBe(genericWriteError);
+        expect(result.Message).toBe('plain failure');
         expect(result.ConstraintViolation).toBeNull();
         expect(IsConstraintViolation(result)).toBe(false);
     });

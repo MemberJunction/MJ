@@ -332,7 +332,7 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
                 };
             }
 
-            if (!templateEntity?.IsActive || !templateContent.IsActive) {
+            if (templateEntity?.IsActive === false || templateContent.IsActive === false) {
                 throw new Error('Inactive template or content');
             }
             if (templateContent.TemplateID && !UUIDsEqual(templateContent.TemplateID, templateEntity.ID)) {

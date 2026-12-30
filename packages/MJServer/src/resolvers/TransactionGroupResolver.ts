@@ -1,6 +1,6 @@
 import { Arg, Ctx, Field, InputType, Int, Mutation, ObjectType, registerEnumType } from 'type-graphql';
 import { AppContext } from '../types.js';
-import { AssertClientInputWritableForUser, BaseEntityResult, CompositeKey, EntityFieldInfo, EntityInfo, EntitySaveOptions, DatabaseProviderBase, KeyValuePair, LogError, RecordChangeMetadataSource, ServerOperationScopeManager, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
+import { AssertClientInputWritableForUser, BaseEntityResult, CompositeKey, EntityFieldInfo, EntityInfo, EntitySaveOptions, FieldSecurityError, IsClientSafeRefusal, DatabaseProviderBase, KeyValuePair, LogError, RecordChangeMetadataSource, ServerOperationScopeManager, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
 import { SafeJSONParse, UUIDsEqual, ValuesEqual } from '@memberjunction/global';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { GraphQLError } from 'graphql';
@@ -277,6 +277,9 @@ export class TransactionResolver extends ResolverBase {
         } 
         catch (err) {
             LogError(err);
+            if (err instanceof Error && (err.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(err))) {
+                throw err;
+            }
             throw new Error('TransactionResolver::ExecuteTransactionGroup --- Error\n\n' + err);
         }
         });

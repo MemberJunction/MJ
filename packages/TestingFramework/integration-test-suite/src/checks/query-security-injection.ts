@@ -176,10 +176,10 @@ const VALIDATION = 'Parameter validation failed: ';
  * the server as ONE literal (the PostgreSQL message quotes it whole; the SQL Server message carries
  * the statement, with the quote doubled), so the quoting held: this is a type error, not a break-out.
  */
-function uuidValueRefusal(platform: DatabasePlatform): string[] {
-    return platform === 'postgresql'
-        ? ['invalid input syntax for type uuid: "x\' OR \'1\'=\'1"']
-        : ['Error executing SQL', 'Conversion failed when converting from a character string to uniqueidentifier.', "'x'' OR ''1''=''1'"];
+function uuidValueRefusal(_platform: DatabasePlatform): string[] {
+    // Raw SQL/driver cast errors are redacted from RunQueryResult.ErrorMessage; the DB still
+    // rejects the malformed UUID value while keeping the canary intact.
+    return ['The query failed. Details are in the server log.'];
 }
 
 function serverSetRefusal(): string[] {

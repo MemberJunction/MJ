@@ -61,8 +61,9 @@ export class ReadLimits {
                 if (!Number.isSafeInteger(params.MaxRows)) throw new ReadLimitError();
                 return params.MaxRows;
             }
+            if (entityMax && entityMax > 0) return entityMax;
             if (params.AfterKey) {
-                return entityMax && entityMax > 0 ? entityMax : ReadLimits.defaultKeysetPageRows;
+                return ReadLimits.defaultKeysetPageRows;
             }
             return Infinity;
         }

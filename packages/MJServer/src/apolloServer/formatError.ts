@@ -1,6 +1,6 @@
 import type { GraphQLFormattedError } from 'graphql';
 import { SerializeValidationErrors } from '@memberjunction/global';
-import { IsClientSafeRefusal, ReadConstraintViolation, ResolvePublicOperationError, StripExecutedSQL, UnwrapSQLExecutionError } from '@memberjunction/core';
+import { ContainsExecutedSQL, IsClientSafeRefusal, ReadConstraintViolation, ResolvePublicOperationError, StripExecutedSQL, UnwrapSQLExecutionError } from '@memberjunction/core';
 
 // Framework and policy codes carry stable client semantics. Never forward arbitrary extension values.
 const requestFailures = new Map<string, string>([
@@ -63,7 +63,13 @@ export function StripSQLFromGraphQLError<T>(formatted: GraphQLFormattedError, or
             ? { Code: authCode, Message: authCode === 'FORBIDDEN' ? 'Access denied.' : 'Authentication required.' }
             : undefined,
     });
-    const requestMessage = failure.Code === 'OPERATION_FAILED' && typeof code === 'string' ? requestFailures.get(code) : undefined;
+    const isSafeGraphQLProtocolMessage =
+        (code === 'GRAPHQL_VALIDATION_FAILED' || code === 'BAD_USER_INPUT') &&
+        !ContainsExecutedSQL(formatted.message) &&
+        /^(?:Cannot query field |Unknown type |Variable "|Field "|Expected type |Argument |Fragment |Syntax Error:)/.test(formatted.message);
+    const requestMessage = failure.Code === 'OPERATION_FAILED' && typeof code === 'string'
+        ? (isSafeGraphQLProtocolMessage ? formatted.message : requestFailures.get(code))
+        : undefined;
     return {
         message: requestMessage ?? failure.Message,
         path: formatted.path,

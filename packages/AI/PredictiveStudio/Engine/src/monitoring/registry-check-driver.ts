@@ -231,10 +231,17 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
   public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
     const config = PredictiveStudioRegistryCheckJobDriver.ReadConfiguration(context.Schedule.Configuration);
     let runAs: GateContext['ContextUser'];
-    try {
-      runAs = await this.resolveScheduleOwnerUser(context.Schedule, context.ContextUser);
-    } catch (e) {
-      return { Success: false, ErrorMessage: `The registry check's owner could not be resolved, so it did not run: ${e instanceof Error ? e.message : String(e)}` };
+    if (!context.Schedule.OwnerUserID?.trim()) {
+      if (context.ContextUser.IsActive === false) {
+        return { Success: false, ErrorMessage: 'The registry check could not run because the scheduler execution user is inactive.' };
+      }
+      runAs = context.ContextUser;
+    } else {
+      try {
+        runAs = await this.resolveScheduleOwnerUser(context.Schedule, context.ContextUser);
+      } catch (e) {
+        return { Success: false, ErrorMessage: `The registry check's owner could not be resolved, so it did not run: ${e instanceof Error ? e.message : String(e)}` };
+      }
     }
     const ctx = GateContexts.ForRequest({ ContextUser: runAs, Provider: context.Provider });
     const initiator: Actor = { kind: 'scheduled-job', scheduledJobRunId: context.Run.ID };

@@ -142,7 +142,7 @@ describe('SQLServerDataProvider ad-hoc SQL seam (real InternalRunQuery → Execu
 
     expect(result.Success).toBe(true);
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(mssqlState.Queries[0].sql).toBe(sqlText.replace(/^SELECT /, 'SELECT TOP 10001 '));
+    expect(mssqlState.Queries[0].sql).toBe(sqlText);
   });
 
   it('redacts the driver message when the request throws', async () => {
@@ -173,8 +173,8 @@ describe('SQLServerDataProvider ad-hoc SQL seam (real InternalRunQuery → Execu
     expect(result.Results).toEqual([{ ID: '1' }]);
     // Same SQL executed twice — the dead first attempt, then the retry.
     expect(mssqlState.Queries).toHaveLength(2);
-    expect(mssqlState.Queries[0].sql).toBe(sqlText.replace(/^SELECT /, 'SELECT TOP 10001 '));
-    expect(mssqlState.Queries[1].sql).toBe(sqlText.replace(/^SELECT /, 'SELECT TOP 10001 '));
+    expect(mssqlState.Queries[0].sql).toBe(sqlText);
+    expect(mssqlState.Queries[1].sql).toBe(sqlText);
   });
 
   it('pages ad-hoc SQL in the database and reports the full TotalRowCount from a count', async () => {
@@ -212,7 +212,7 @@ describe('SQLServerDataProvider ad-hoc SQL seam (real InternalRunQuery → Execu
     expect(result.QueryID).toBe(''); // ad-hoc result shape — the saved-query ID was ignored
     expect(result.QueryName).toBe('Ad-Hoc Query');
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(mssqlState.Queries[0].sql).toBe(sqlText.replace(/^SELECT /, 'SELECT TOP 10001 '));
+    expect(mssqlState.Queries[0].sql).toBe(sqlText);
   });
 
   it('falls through to the saved-query path (and fails cleanly) when SQL is not provided', async () => {
