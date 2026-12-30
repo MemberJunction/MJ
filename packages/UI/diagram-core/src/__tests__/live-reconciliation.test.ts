@@ -3,7 +3,6 @@ import {
     ApplyRenderCanvasDeltaToPersistedDocument,
     BuildBindingKey,
     BuildProjectedLiveDiagramDocument,
-    ValidateDiagramDocument,
     BuildDiagramScene,
     BuildUserDecorationOverlay,
     CreateBoundRecordHandleId,

@@ -7,7 +7,7 @@ import {
     DiagramIdsEqual,
     type ApplyErdSchemaRefresh,
     type DiagramDocument,
-    type DiagramOperation,
+    type ErdLiveDiagramOperation,
     type ErdMetadataSnapshot,
     type ProjectedLiveNodeIdentity,
 } from '@memberjunction/diagram-core';
@@ -37,7 +37,7 @@ export interface MJDiagramStudioProps {
     Schemas?: readonly SchemaPickerGroup[];
     ErdMetadataResolver?: ErdMetadataSnapshotResolver | null;
     LiveBindingResolver?: LiveDiagramBindingResolver | null;
-    OnOperationRequested?: (op: DiagramOperation, snapshot?: ErdMetadataSnapshot | null) => void;
+    OnOperationRequested?: (op: ErdLiveDiagramOperation, snapshot?: ErdMetadataSnapshot | null) => void;
     OnAddEntitiesRequested?: (entityIds: readonly string[]) => void;
     OnOpenRecordRequested?: (entityName: string, recordId: string) => void;
     OnExportRequested?: (format: 'svg' | 'mermaid' | 'json') => void;

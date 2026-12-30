@@ -10,11 +10,12 @@
  * and FLS-projected `LiveTables`.
  */
 
-import type {
-    DocumentBlockExecutionResult,
-    DocumentBlockSpec,
-    FrozenBlockSnapshot,
-    FrozenSnapshotViewerProjection,
+import {
+    IsProtectedDiagramArtifactBlock,
+    type DocumentBlockExecutionResult,
+    type DocumentBlockSpec,
+    type FrozenBlockSnapshot,
+    type FrozenSnapshotViewerProjection,
 } from '../docs/document-blocks.js';
 
 /** Minimal viewer/actor user shape required by spreadsheet host operations (`UserInfo` satisfies this). */
@@ -94,11 +95,13 @@ export interface SpreadsheetHostAdapter {
         contextUser: SpreadsheetHostUser,
         provider?: SpreadsheetHostProvider | null,
     ) => Promise<DocumentBlockExecutionResult>;
-    /** Projects a frozen snapshot through viewer-scoped FLS. */
+    /** Projects a frozen snapshot through viewer-scoped FLS (optional `hostArtifactId` required for protected Diagram/Workflow scenes). */
     ProjectFrozenSnapshotForViewer?: (
-        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'> &
+            Partial<Pick<DocumentBlockSpec, 'BlockID' | 'ArtifactID' | 'ArtifactType' | 'VersionID' | 'PageID'>>,
         viewerUser: SpreadsheetHostUser | null | undefined,
         provider?: SpreadsheetHostProvider | null,
+        hostArtifactId?: string | null,
     ) => FrozenSnapshotViewerProjection;
     /** Resolves a target artifact, checks read permission, and loads its version content/bytes for `=MJ.IMPORTRANGE`. */
     ResolveImportRangeArtifact?: (params: {
@@ -123,13 +126,18 @@ export interface SpreadsheetHostAdapter {
 
 /**
  * Default L0 fail-closed frozen snapshot projection when no MJ host adapter is attached:
- * - Entity-backed (`Kind === 'EntityView'`) snapshots fail closed (empty `Columns`/`Rows`)
+ * - Entity-backed (`Kind === 'EntityView'`) snapshots fail closed (empty `Columns`/`Rows`, blanked `ArtifactContentSnapshot`)
  *   because entity FLS metadata is unavailable in pure L0 mode.
- * - Non-entity snapshots (`SavedQuery`, `DashboardPart`, `InteractiveComponent`, `Artifact`)
- *   pass through their snapshot columns and rows intact.
+ * - Protected Diagram and Workflow snapshots fail closed (blanked `ArtifactContentSnapshot`) when no
+ *   host-verified adapter is registered (§2.7.3, Pass 2B Patch 6).
+ * - Other non-entity snapshots pass through their snapshot columns and rows intact.
  */
 export function DefaultProjectFrozenSnapshotForViewer(
-    spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+    spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'> &
+        Partial<Pick<DocumentBlockSpec, 'BlockID' | 'ArtifactID' | 'ArtifactType' | 'VersionID' | 'PageID'>>,
+    _viewerUser?: SpreadsheetHostUser | null,
+    _provider?: SpreadsheetHostProvider | null,
+    _hostArtifactId?: string | null,
 ): FrozenSnapshotViewerProjection {
     const snap: FrozenBlockSnapshot | null | undefined = spec.FrozenSnapshot;
     if (!snap) {
@@ -141,6 +149,26 @@ export function DefaultProjectFrozenSnapshotForViewer(
             ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
         };
     }
+    const buildRedactedShell = (): FrozenBlockSnapshot => ({
+        FrozenAt: snap.FrozenAt,
+        FrozenByUserID: snap.FrozenByUserID,
+        FrozenByUserName: snap.FrozenByUserName,
+        Columns: [],
+        Rows: [],
+        TotalRowCount: 0,
+        ArtifactContentSnapshot: '',
+        SecurityWarningAcknowledged: snap.SecurityWarningAcknowledged === true,
+    });
+    if (IsProtectedDiagramArtifactBlock(spec)) {
+        return {
+            Allowed: false,
+            Snapshot: buildRedactedShell(),
+            Columns: [],
+            Rows: [],
+            ErrorMessage:
+                'Cannot verify protected Diagram or Workflow frozen snapshot without a registered host-verified adapter.',
+        };
+    }
     const isEntityBacked =
         spec.Kind === 'EntityView' ||
         Boolean((snap.EntityName ?? '').trim()) ||
@@ -150,12 +178,7 @@ export function DefaultProjectFrozenSnapshotForViewer(
     if (isEntityBacked) {
         return {
             Allowed: false,
-            Snapshot: {
-                ...snap,
-                Columns: [],
-                Rows: [],
-                TotalRowCount: 0,
-            },
+            Snapshot: buildRedactedShell(),
             Columns: [],
             Rows: [],
             ErrorMessage:

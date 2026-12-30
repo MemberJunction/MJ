@@ -6,6 +6,7 @@
   "mjUILayer": "L0",
   "mjUILayerExports": {
     ".": "L0",
+    "./calendar": "L0",
     "./dom": "L1"
   },
   "sideEffects": [
@@ -23,6 +24,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./calendar": {
+      "types": "./dist/calendar-entry.d.ts",
+      "default": "./dist/calendar-entry.js"
     },
     "./dom": {
       "types": "./dist/dom/index.d.ts",

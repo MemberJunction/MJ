@@ -282,6 +282,7 @@ const METHOD_GUARDED: Record<string, Record<string, string[]>> = {
             'CommitArtifactInlineEdit',
             'CreateInlineDelegatedArtifact',
             'ExecuteAnchoredCommentAgentMention',
+            'ReviewArtifactSuggestion',
             'RestoreArtifactVersion',
         ],
     },

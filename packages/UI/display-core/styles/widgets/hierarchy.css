@@ -207,6 +207,7 @@
   width: 100%;
   height: 100%;
   display: block;
+  touch-action: none;
 }
 
 .mj-hc-link {
@@ -229,6 +230,7 @@
 .mj-node-card {
   width: 100%;
   height: 100%;
+  touch-action: none;
   box-sizing: border-box;
   background: var(--mj-bg-surface-card, var(--mj-bg-surface));
   border: 1px solid var(--mj-border-default);

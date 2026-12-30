@@ -336,7 +336,7 @@ export interface LiveReconciliation {
 }
 
 /** Discriminated union of controlled diagram operations for ERD & Live Data features. */
-export type DiagramOperation =
+export type ErdLiveDiagramOperation =
     | ApplyErdSchemaRefresh
     | {
           Kind: 'AddErdEntities';

@@ -22,7 +22,7 @@ import {
     MJScheduledJobEntity,
 } from '@memberjunction/core-entities';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
-import { BaseCommunicationProvider, ProviderCredentialsBase } from '@memberjunction/communication-types';
+import { ScrubUrlCredentials,  BaseCommunicationProvider, ProviderCredentialsBase } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EscapeSQLString, IndexByUUID, RegisterClass } from '@memberjunction/global';
 import {
@@ -173,13 +173,16 @@ export class CommunicationSubscriptionRenewalDriver extends BaseScheduledJob {
                         }
                         sub.ExpiresAt = createResult.ExpiresAt ?? null;
                         sub.LastRenewedAt = now;
+                        if (sub.WebhookCallbackURL) {
+                            sub.WebhookCallbackURL = ScrubUrlCredentials(sub.WebhookCallbackURL);
+                        }
                         sub.Status = 'Active';
                         sub.LastError = null;
                         await sub.Save();
                         createdCount++;
                     } else {
                         sub.Status = 'Error';
-                        sub.LastError = createResult.ErrorMessage ?? 'Provider CreateSubscription failed.';
+                        sub.LastError = ScrubUrlCredentials(createResult.ErrorMessage ?? 'Provider CreateSubscription failed.');
                         await sub.Save();
                         errorCount++;
                     }

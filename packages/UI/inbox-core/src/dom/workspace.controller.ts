@@ -49,6 +49,7 @@ import {
   ApplyThreadMutationToViewCounts,
   ComputeViewCounts,
   CreateInitialStreamState,
+  ResolveRailViewBadge,
   GetLatestRealInboxMessage,
   INBOX_VIEW_LABELS,
   INBOX_VIEW_ORDER,
@@ -208,6 +209,7 @@ import { MJInboxCalendarWorkspaceController } from './calendar-workspace.control
 import { MJInboxMyDayRailController } from './calendar-my-day-rail.controller.js';
 import { MJInboxRulesController } from './rules.controller.js';
 import { MJInboxUserViewsModalController } from './views-advanced-modal.controller.js';
+import { InboxMediaPlaybackCoordinator } from '../engines/media-attachment-cache.engine.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
 import { MJInboxThreadListController } from './thread-list.controller.js';
 
@@ -489,6 +491,7 @@ export class MJInboxWorkspaceController {
   );
   private readonly slotListeners = new InboxDomListenerBag();
   private readonly stateListeners = new InboxDomListenerBag();
+  private readonly mediaPlaybackCoordinator = new InboxMediaPlaybackCoordinator();
   private readonly globalListeners = new InboxDomListenerBag();
   private readonly toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly outboxWindowTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1047,6 +1050,7 @@ export class MJInboxWorkspaceController {
     attachment: InboxAttachmentModel,
   ): void {
     this.semanticPreviewOpen = false;
+    this.mediaPlaybackCoordinator.PauseAll();
     this.attachmentPreviewModalCtrl?.OpenAttachment(
       message,
       attachment,
@@ -1077,6 +1081,7 @@ export class MJInboxWorkspaceController {
     this.multiSelectRevision++;
     this.isBulkActionPending = false;
     this.isBulkContextMenuOpen = false;
+    this.mediaPlaybackCoordinator.Clear();
     this.teardownChildren();
     this.topbarListeners.Clear();
     this.railListeners.Clear();
@@ -1444,6 +1449,7 @@ export class MJInboxWorkspaceController {
       IsOpen: false,
       Presentation: 'pane',
       IsExpandedWidth: this.isAttachmentPreviewExpandedWidth,
+      PlaybackCoordinator: this.mediaPlaybackCoordinator,
       OnToggleExpandedWidth: () => this.toggleAttachmentPreviewWidth(),
       OnOpenChange: (isOpen) => this.handleAttachmentPreviewOpenChange(isOpen),
     });
@@ -1911,6 +1917,7 @@ export class MJInboxWorkspaceController {
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
       OnGetAttachmentThumbnail: this.callbacks.OnGetAttachmentThumbnail,
+      PlaybackCoordinator: this.mediaPlaybackCoordinator,
       ActivePreviewAttachmentKey: this.attachmentPreviewModalCtrl?.GetActiveAttachmentKey() ?? null,
       OnPreviewAttachment: (message, attachment) => {
         this.OpenAttachmentPreview(message, attachment);
@@ -2551,10 +2558,16 @@ export class MJInboxWorkspaceController {
     return [...map.values()].sort((a, b) => a.localeCompare(b));
   }
 
-  private getEffectiveViewCounts(): InboxViewCounts {
+  private getEffectiveViewCounts(): InboxViewCounts & { InboxUnread: number } {
     if (this.data.ViewCounts) {
+      const inboxUnread =
+        typeof this.data.ViewCounts.InboxUnread === 'number' &&
+        Number.isFinite(this.data.ViewCounts.InboxUnread)
+          ? Math.max(0, this.data.ViewCounts.InboxUnread)
+          : (ComputeViewCounts(this.getActiveAccountThreads()).InboxUnread ?? 0);
       return {
         Inbox: this.data.ViewCounts.Inbox,
+        InboxUnread: inboxUnread,
         NeedsReply: this.data.ViewCounts.NeedsReply,
         Starred: this.data.ViewCounts.Starred,
         Snoozed: this.data.ViewCounts.Snoozed,
@@ -2563,7 +2576,11 @@ export class MJInboxWorkspaceController {
         Attachments: this.data.ViewCounts.Attachments ?? 0,
       };
     }
-    return ComputeViewCounts(this.getActiveAccountThreads());
+    const computed = ComputeViewCounts(this.getActiveAccountThreads());
+    return {
+      ...computed,
+      InboxUnread: computed.InboxUnread ?? 0,
+    };
   }
 
   private computeLeftRailFingerprint(): string {
@@ -2611,6 +2628,7 @@ export class MJInboxWorkspaceController {
       Boolean(this.callbacks.OnUpdateAccountSyncPolicy),
       Boolean(this.callbacks.OnListAccountFolders),
       counts.Inbox,
+      counts.InboxUnread,
       counts.NeedsReply,
       counts.Starred,
       counts.Snoozed,
@@ -2741,16 +2759,6 @@ export class MJInboxWorkspaceController {
 
   private buildViews(doc: Document): HTMLElement {
     const counts = this.getEffectiveViewCounts();
-    const countMap: Record<InboxViewKey, number> = {
-      inbox: counts.Inbox,
-      needsReply: counts.NeedsReply,
-      starred: counts.Starred,
-      snoozed: counts.Snoozed,
-      archive: counts.Archive,
-      sent: counts.Sent,
-      attachments: counts.Attachments,
-      calendar: 0,
-    };
 
     // Views section
     const viewsWrap = CreateEl(doc, 'div');
@@ -2769,10 +2777,18 @@ export class MJInboxWorkspaceController {
       if (isActiveStandard) {
         btn.setAttribute('aria-current', 'page');
       }
-      btn.append(
-        CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]),
-        CreateEl(doc, 'span', 'mj-inbox-rail-count', String(countMap[viewKey])),
-      );
+      const badge = ResolveRailViewBadge(viewKey, counts);
+      if (badge.Title) {
+        btn.title = badge.Title;
+      }
+      btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]));
+      if (badge.BadgeCount !== null) {
+        const countEl = CreateEl(doc, 'span', 'mj-inbox-rail-count', String(badge.BadgeCount));
+        if (badge.Emphasize) {
+          countEl.dataset['emphasis'] = 'unread';
+        }
+        btn.appendChild(countEl);
+      }
       this.railListeners.Add(btn, 'click', () => {
         this.pendingSelectedThreadID = null;
         this.streamState = {

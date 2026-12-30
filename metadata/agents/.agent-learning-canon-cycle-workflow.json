@@ -9,7 +9,202 @@
       "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-brain"
+      "IconClass": "fa-solid fa-brain",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "65e238e2-ddcb-4ba2-9496-f96cbb0af9d9": {
+              "Position": {
+                "X": 160,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "memory-and-dreaming",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "03f97d9b-5842-4c7e-b63d-1ea9cf24904d": {
+              "Position": {
+                "X": 160,
+                "Y": 320
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "memory-and-dreaming",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "17a2d676-b103-4355-b37f-f8b7e7c9b892": {
+              "Position": {
+                "X": 118,
+                "Y": 592
+              },
+              "Size": {
+                "Width": 360,
+                "Height": 140
+              },
+              "GroupID": "verification-and-expiry",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "7f0b981f-bb78-4d3d-9eae-1bd21c26506e": {
+              "Position": {
+                "X": 160,
+                "Y": 856
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "verification-and-expiry",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "579eee5e-ba0c-4ae5-b138-bf8b50e8fe7e": {
+              "Position": {
+                "X": 160,
+                "Y": 1124
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "finalize-and-notify",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-success)"
+            },
+            "0beb871e-a667-41a5-8923-c3440f474470": {
+              "Position": {
+                "X": 160,
+                "Y": 1340
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "finalize-and-notify",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-warning)"
+            }
+          },
+          "EdgesByPathID": {
+            "ef9dfb5a-a786-4756-bbb0-cb21f30fa558": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Memory Ready"
+            },
+            "20180638-065f-43cb-8451-b0116c806462": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Dreaming OK"
+            },
+            "214b16a2-c2a7-4cec-854e-6f9a3e6b2479": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Review Complete"
+            },
+            "a2239c8b-3663-481c-9dbc-a0d5001d6c55": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Expiry Swept"
+            },
+            "d5b7db2c-153e-4084-a9cd-9e9d4061e69e": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Steward Needed"
+            }
+          },
+          "GroupsByID": {
+            "memory-and-dreaming": {
+              "ID": "memory-and-dreaming",
+              "Kind": "group",
+              "Label": "1. Memory & Offline Dreaming",
+              "Position": {
+                "X": 80,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 436,
+                "Height": 404
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "verification-and-expiry": {
+              "ID": "verification-and-expiry",
+              "Kind": "group",
+              "Label": "2. Proposal Review & Expiry",
+              "Position": {
+                "X": 80,
+                "Y": 536
+              },
+              "Size": {
+                "Width": 436,
+                "Height": 448
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "finalize-and-notify": {
+              "ID": "finalize-and-notify",
+              "Kind": "group",
+              "Label": "3. Finalize & Steward Notify",
+              "Position": {
+                "X": 80,
+                "Y": 1068
+              },
+              "Size": {
+                "Width": 436,
+                "Height": 400
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "dreaming-noop-note": {
+              "ID": "dreaming-noop-note",
+              "Kind": "callout",
+              "Text": "Smart-ON $0 no-op guard skips dreaming when zero new runs/notes exist or fewer than 2 distinct models are available.",
+              "Position": {
+                "X": 580,
+                "Y": 264
+              },
+              "Size": {
+                "Width": 316,
+                "Height": 128
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "03f97d9b-5842-4c7e-b63d-1ea9cf24904d"
+              },
+              "Tone": "info"
+            },
+            "d33-d28-governance-note": {
+              "ID": "d33-d28-governance-note",
+              "Kind": "sticky",
+              "Text": "Enforces D33 proposer/falsifier separation, optional D34 counterfactual replay, and D28 provisional expiry ratifications.",
+              "Position": {
+                "X": 580,
+                "Y": 660
+              },
+              "Size": {
+                "Width": 316,
+                "Height": 128
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "verification-and-expiry"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -39,10 +234,10 @@
               "MemoryManagerRunID": "MemoryManagerRunID"
             },
             "Status": "Active",
-            "PositionX": 60,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 160,
+            "PositionY": 104,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "65E238E2-DDCB-4BA2-9496-F96CBB0AF9D9"
@@ -103,10 +298,10 @@
               "StoppedAtCostCap": "StoppedAtCostCap"
             },
             "Status": "Active",
-            "PositionX": 350,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 160,
+            "PositionY": 320,
+            "Width": 276,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "03F97D9B-5842-4C7E-B63D-1EA9CF24904D"
@@ -171,10 +366,10 @@
               "ReplayWinDelta": "ReplayWinDelta"
             },
             "Status": "Active",
-            "PositionX": 640,
-            "PositionY": 120,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 118,
+            "PositionY": 592,
+            "Width": 360,
+            "Height": 140
           },
           "primaryKey": {
             "ID": "17A2D676-B103-4355-B37F-F8B7E7C9B892"
@@ -219,10 +414,10 @@
               "ExpiryErrorCount": "ExpiryErrorCount"
             },
             "Status": "Active",
-            "PositionX": 940,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 160,
+            "PositionY": 856,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "7F0B981F-BB78-4D3D-9EAE-1BD21C26506E"
@@ -313,10 +508,10 @@
               "CycleSummary": "CycleSummary"
             },
             "Status": "Active",
-            "PositionX": 1230,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 160,
+            "PositionY": 1124,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "579EEE5E-BA0C-4AE5-B138-BF8B50E8FE7E"
@@ -368,10 +563,10 @@
               "NotificationSummary": "NotificationSummary"
             },
             "Status": "Active",
-            "PositionX": 1520,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 160,
+            "PositionY": 1340,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "0BEB871E-A667-41A5-8923-C3440F474470"

@@ -9,9 +9,9 @@ import type { DocumentSuggestionItem } from '../collab/collab-types.js';
 import type { MediaKind } from '../media/media-project-spec.js';
 
 /**
- * Canonical suggestion domains supported across Docs, Sheets, Slides, and Media (`NW-3`).
+ * Canonical suggestion domains supported across Docs, Sheets, Slides, Diagrams, Workflows, and Media (`NW-3`, §2.6).
  */
-export type ArtifactSuggestionDomain = 'document' | 'spreadsheet' | 'slides' | 'media';
+export type ArtifactSuggestionDomain = 'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow' | 'media';
 
 /** Target categories for Media Suggesting View proposals. */
 export type MediaSuggestionTargetKind = 'beat-slot' | 'narration-line' | 'image-prompt';
@@ -37,6 +37,9 @@ export interface ArtifactSuggestionAnchor {
   slideNumber?: number;
   elementId?: string;
   regionId?: string;
+  pageId?: string;
+  elementKind?: 'node' | 'edge' | 'group' | 'annotation' | 'canvas' | 'bound-record';
+  point?: { X: number; Y: number };
   mediaKind?: MediaKind;
   mediaTargetKind?: MediaSuggestionTargetKind;
   beatId?: string;
@@ -697,12 +700,17 @@ function inferSuggestionDomain(record: ArtifactSuggestionRecord): ArtifactSugges
     record.Domain === 'document' ||
     record.Domain === 'spreadsheet' ||
     record.Domain === 'slides' ||
+    record.Domain === 'diagram' ||
+    record.Domain === 'workflow' ||
     record.Domain === 'media'
   ) {
     return record.Domain;
   }
   if (record.Anchor?.domain) {
     return record.Anchor.domain;
+  }
+  if (record.Anchor?.pageId || record.Anchor?.elementKind) {
+    return 'diagram';
   }
   if (
     record.MediaTargetKind ||

@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import {
     CreateDiagramId,
-    type DiagramOperation,
+    type ErdLiveDiagramOperation,
     type LayoutMode,
 } from '@memberjunction/diagram-core';
 
@@ -16,7 +16,7 @@ export interface LiveBindingPickerProps {
     LayerID: string;
     Open: boolean;
     AvailableEntityNames?: readonly string[];
-    OnConfirm: (op: DiagramOperation) => void;
+    OnConfirm: (op: ErdLiveDiagramOperation) => void;
     OnCancel: () => void;
 }
 

@@ -4,13 +4,17 @@
  */
 import type {
     DiagramAlignment,
+    DiagramCard,
     DiagramDistributionAxis,
     DiagramEdgeRouting,
     DiagramLayoutDirection,
+    DiagramPage,
     DiagramShapeKind,
     DiagramSize,
 } from '../types.js';
-import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
+import { DiagramIdsEqual } from '../ids.js';
+import { CreateHtmlElement } from './dom-helpers.js';
+import { CreateRichStencilGlyph } from './rich-stencils.js';
 
 /** Stencil catalog entry shown in the optional diagram palette sidebar. */
 export interface DiagramStencilDefinition {
@@ -23,6 +27,10 @@ export interface DiagramStencilDefinition {
     DefaultSize: DiagramSize;
     AccentColor?: string;
     Description?: string;
+    /** Optional target page ID for `'page-reference'` stencils configured by a host palette. */
+    DefaultTargetPageID?: string;
+    /** Optional validated card reference for `'card'` stencils configured by a host palette. */
+    DefaultCard?: DiagramCard;
 }
 
 /** Computes a collision-free unique stencil key (disjoint namespaces for explicit IDs vs positional fallbacks). */
@@ -30,7 +38,7 @@ export function GetDiagramStencilKey(stencil: DiagramStencilDefinition, index: n
     return stencil.ID !== undefined ? `id:${stencil.ID}` : `idx:${index}:${stencil.Kind}`;
 }
 
-/** Built-in generic Lucidchart/Visio stencil set (domain-agnostic). */
+/** Built-in generic diagram stencil set covering core flowchart, architecture, and annotation shapes. */
 export const DEFAULT_DIAGRAM_STENCILS: readonly DiagramStencilDefinition[] = [
     {
         Kind: 'process',
@@ -55,12 +63,48 @@ export const DEFAULT_DIAGRAM_STENCILS: readonly DiagramStencilDefinition[] = [
         AccentColor: 'var(--mj-status-success)',
     },
     {
+        Kind: 'subprocess',
+        Label: 'Subprocess',
+        DefaultLabel: 'Subprocess',
+        DefaultSubtitle: 'Nested flow',
+        DefaultSize: { Width: 210, Height: 88 },
+        AccentColor: 'var(--mj-brand-primary)',
+    },
+    {
+        Kind: 'data',
+        Label: 'Data I/O',
+        DefaultLabel: 'Input / Output',
+        DefaultSize: { Width: 196, Height: 84 },
+        AccentColor: 'var(--mj-status-info)',
+    },
+    {
         Kind: 'database',
         Label: 'Database',
         DefaultLabel: 'Data Store',
         DefaultSubtitle: 'Table or store',
         DefaultSize: { Width: 184, Height: 108 },
         AccentColor: 'var(--mj-status-info)',
+    },
+    {
+        Kind: 'document',
+        Label: 'Document',
+        DefaultLabel: 'Document',
+        DefaultSize: { Width: 184, Height: 96 },
+        AccentColor: 'var(--mj-brand-primary)',
+    },
+    {
+        Kind: 'actor',
+        Label: 'Actor',
+        DefaultLabel: 'Reviewer',
+        DefaultSize: { Width: 120, Height: 128 },
+        AccentColor: 'var(--mj-brand-primary)',
+    },
+    {
+        Kind: 'manual-operation',
+        Label: 'Manual Step',
+        DefaultLabel: 'Manual Review',
+        DefaultSize: { Width: 196, Height: 84 },
+        AccentColor: 'var(--mj-status-warning)',
     },
     {
         Kind: 'note',
@@ -71,10 +115,45 @@ export const DEFAULT_DIAGRAM_STENCILS: readonly DiagramStencilDefinition[] = [
         AccentColor: 'var(--mj-status-warning)',
     },
     {
+        Kind: 'sticky',
+        Label: 'Sticky Note',
+        DefaultLabel: 'Review Note',
+        DefaultSize: { Width: 172, Height: 112 },
+        AccentColor: 'var(--mj-status-warning)',
+    },
+    {
+        Kind: 'callout',
+        Label: 'Callout',
+        DefaultLabel: 'Callout',
+        DefaultSize: { Width: 196, Height: 96 },
+        AccentColor: 'var(--mj-status-info)',
+    },
+    {
+        Kind: 'lifeline',
+        Label: 'Lifeline',
+        DefaultLabel: 'Participant',
+        DefaultSize: { Width: 156, Height: 220 },
+        AccentColor: 'var(--mj-brand-primary)',
+    },
+    {
+        Kind: 'table',
+        Label: 'Table',
+        DefaultLabel: 'Entity Table',
+        DefaultSize: { Width: 220, Height: 140 },
+        AccentColor: 'var(--mj-brand-primary)',
+    },
+    {
         Kind: 'swimlane',
         Label: 'Swimlane',
         DefaultLabel: 'Lane / Zone',
         DefaultSize: { Width: 440, Height: 240 },
+        AccentColor: 'var(--mj-brand-primary)',
+    },
+    {
+        Kind: 'group',
+        Label: 'Group',
+        DefaultLabel: 'Phase Group',
+        DefaultSize: { Width: 360, Height: 220 },
         AccentColor: 'var(--mj-brand-primary)',
     },
 ];
@@ -374,26 +453,47 @@ function createDivider(doc: Document): HTMLElement {
     return CreateHtmlElement(doc, 'div', 'mj-diagram-toolbar-divider');
 }
 
-function createStencilGlyph(doc: Document, kind: DiagramShapeKind): HTMLElement {
-    const wrap = CreateHtmlElement(doc, 'span', 'mj-diagram-palette-glyph');
-    const svg = CreateSvgElement(doc, 'svg', { viewBox: '0 0 24 18', width: 22, height: 16, 'aria-hidden': 'true' });
-    const common = { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7 };
+const pageTabHandlers = new WeakMap<HTMLButtonElement, () => void>();
 
-    if (kind === 'decision') {
-        svg.appendChild(CreateSvgElement(doc, 'polygon', { ...common, points: '12,1 23,9 12,17 1,9' }));
-    } else if (kind === 'start-end') {
-        svg.appendChild(CreateSvgElement(doc, 'rect', { ...common, x: 1.5, y: 3, width: 21, height: 12, rx: 6 }));
-    } else if (kind === 'database') {
-        svg.appendChild(CreateSvgElement(doc, 'ellipse', { ...common, cx: 12, cy: 4.5, rx: 9, ry: 2.5 }));
-        svg.appendChild(CreateSvgElement(doc, 'path', { ...common, d: 'M 3 4.5 L 3 13.5 A 9 2.5 0 0 0 21 13.5 L 21 4.5' }));
-    } else if (kind === 'note') {
-        svg.appendChild(CreateSvgElement(doc, 'path', { ...common, d: 'M 2 2 L 16 2 L 22 7 L 22 16 L 2 16 Z' }));
-    } else if (kind === 'swimlane' || kind === 'group') {
-        svg.appendChild(CreateSvgElement(doc, 'rect', { ...common, x: 1.5, y: 1.5, width: 21, height: 15, rx: 2, 'stroke-dasharray': kind === 'group' ? '3 2' : '' }));
-        svg.appendChild(CreateSvgElement(doc, 'line', { ...common, x1: 1.5, y1: 6, x2: 22.5, y2: 6 }));
-    } else {
-        svg.appendChild(CreateSvgElement(doc, 'rect', { ...common, x: 1.5, y: 2.5, width: 21, height: 13, rx: 3 }));
+/** Reconciles the page navigation tab bar in place by page ID so keyboard focus survives page switches. */
+export function RenderDiagramPageTabs(
+    doc: Document,
+    container: HTMLElement,
+    pages: readonly DiagramPage[],
+    activePageID: string,
+    onSelectPage: (pageID: string) => void,
+): void {
+    container.setAttribute('role', 'tablist');
+    container.setAttribute('aria-label', 'Diagram pages');
+
+    const existing = new Map<string, HTMLButtonElement>();
+    for (const el of Array.from(container.querySelectorAll<HTMLButtonElement>(':scope > button[data-page-tab-id]'))) {
+        const id = el.dataset['pageTabId'];
+        if (id) existing.set(id, el);
     }
-    wrap.appendChild(svg);
-    return wrap;
+
+    const ordered: HTMLElement[] = [];
+    for (const page of pages) {
+        const active = DiagramIdsEqual(page.ID, activePageID);
+        let btn = existing.get(page.ID);
+        if (!btn) {
+            btn = CreateHtmlElement(doc, 'button', 'mj-diagram-page-tab');
+            btn.type = 'button';
+            btn.dataset['pageTabId'] = page.ID;
+            btn.setAttribute('role', 'tab');
+            btn.addEventListener('click', () => {
+                pageTabHandlers.get(btn!)?.();
+            });
+        }
+        pageTabHandlers.set(btn, () => onSelectPage(page.ID));
+        btn.className = `mj-diagram-page-tab${active ? ' mj-diagram-page-tab--active' : ''}`;
+        btn.textContent = page.Name;
+        btn.setAttribute('aria-selected', String(active));
+        ordered.push(btn);
+    }
+    reconcileChildrenOrder(container, ordered);
+}
+
+function createStencilGlyph(doc: Document, kind: DiagramShapeKind): HTMLElement {
+    return CreateRichStencilGlyph(doc, kind);
 }

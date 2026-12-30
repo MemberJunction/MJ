@@ -61,6 +61,8 @@ import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+  InferAttachmentMimeType,
+  SniffSafeRasterImageMime,
   DeriveCanonicalReactionType,
   NormalizeMeetingInvite,
   NormalizeOutboundInboxHtml,
@@ -971,6 +973,8 @@ export interface InboxThreadSummaryParticipant extends InboxRecipient {
 /** Authoritative independent per-view counts scoped to the caller's accessible accounts and active channel/account filter. */
 export interface InboxViewCountsSummary {
   Inbox: number;
+  /** Unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
+  InboxUnread: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
@@ -1471,13 +1475,15 @@ export class InboxParticipantAvatarCache {
   }
 }
 
-const MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES = 250; // bounds server RAM (~250 * <=512 KiB worst case, typically ~20 KiB each)
+const MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES = 250; // caps entry count in per-user thumbnail LRU cache
+const MAX_ATTACHMENT_THUMBNAIL_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB hard RAM ceiling across all cached thumbnails (accommodates up to 4 MiB Retina screenshots safely)
 const ATTACHMENT_THUMBNAIL_CACHE_TTL_MS = 10 * 60_000; // 10-minute positive thumbnail TTL avoids hammering Graph on thread re-renders
 const ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS = 60_000; // 1-minute negative TTL avoids repeated 404s while allowing quick recovery
 
 interface ThumbnailCacheEntry {
   Result: InboxAttachmentContentResult;
   ExpiresAtMs: number;
+  ByteLength: number;
 }
 
 /**
@@ -1488,25 +1494,29 @@ interface ThumbnailCacheEntry {
 export class InboxAttachmentThumbnailCache {
   private readonly entries = new Map<string, ThumbnailCacheEntry>();
   private readonly maxEntries: number;
+  private readonly maxTotalBytes: number;
   private readonly positiveTtlMs: number;
   private readonly negativeTtlMs: number;
+  private totalBytes = 0;
 
   constructor(
     maxEntries = MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES,
     positiveTtlMs = ATTACHMENT_THUMBNAIL_CACHE_TTL_MS,
     negativeTtlMs = ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS,
+    maxTotalBytes = MAX_ATTACHMENT_THUMBNAIL_CACHE_BYTES,
   ) {
     this.maxEntries = Math.max(1, maxEntries);
     this.positiveTtlMs = Math.max(1000, positiveTtlMs);
     this.negativeTtlMs = Math.max(1000, negativeTtlMs);
+    this.maxTotalBytes = Math.max(1024, maxTotalBytes);
   }
 
   private buildKey(userID: string | null | undefined, messageID: string, attachmentID: string): string | null {
     return UserScopedCacheKey(
       userID,
       'inbox-att-thumb',
-      messageID.trim().toLowerCase(),
-      attachmentID.trim().toLowerCase(),
+      messageID.trim(),
+      attachmentID.trim(),
     );
   }
 
@@ -1526,6 +1536,7 @@ export class InboxAttachmentThumbnailCache {
     }
     if (found.ExpiresAtMs <= nowMs) {
       this.entries.delete(key);
+      this.totalBytes = Math.max(0, this.totalBytes - found.ByteLength);
       return { Hit: false };
     }
     this.entries.delete(key);
@@ -1545,16 +1556,31 @@ export class InboxAttachmentThumbnailCache {
       // Never cache without a valid per-user scope key.
       return;
     }
-    if (this.entries.has(key)) {
+    const prev = this.entries.get(key);
+    if (prev) {
       this.entries.delete(key);
-    } else if (this.entries.size >= this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.entries.delete(oldestKey);
-      }
+      this.totalBytes = Math.max(0, this.totalBytes - prev.ByteLength);
+    }
+    const entryBytes = result.Base64Content ? result.Base64Content.length : 0;
+    if (entryBytes > this.maxTotalBytes) {
+      return;
     }
     const ttl = result.Success ? this.positiveTtlMs : this.negativeTtlMs;
-    this.entries.set(key, { Result: { ...result }, ExpiresAtMs: nowMs + ttl });
+    this.entries.set(key, { Result: { ...result }, ExpiresAtMs: nowMs + ttl, ByteLength: entryBytes });
+    this.totalBytes += entryBytes;
+    for (const [oldestKey, oldestEntry] of [...this.entries.entries()]) {
+      if (this.entries.size <= this.maxEntries && this.totalBytes <= this.maxTotalBytes) {
+        break;
+      }
+      if (oldestKey === key && this.entries.size === 1) {
+        break;
+      }
+      if (oldestKey === key) {
+        continue;
+      }
+      this.entries.delete(oldestKey);
+      this.totalBytes = Math.max(0, this.totalBytes - oldestEntry.ByteLength);
+    }
   }
 
   public get Size(): number {
@@ -1563,6 +1589,7 @@ export class InboxAttachmentThumbnailCache {
 
   public Clear(): void {
     this.entries.clear();
+    this.totalBytes = 0;
   }
 }
 /**
@@ -2023,11 +2050,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
         let safeResult: InboxAttachmentContentResult = thumbRes;
         if (thumbRes.Success) {
-          const byteLen = thumbRes.Base64Content
-            ? Buffer.from(thumbRes.Base64Content, 'base64').byteLength
-            : 0;
-          if (!thumbRes.Base64Content || !IsSafeAttachmentThumbnailMime(thumbRes.ContentType) || byteLen > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+          const decodedBuf = thumbRes.Base64Content
+            ? Buffer.from(thumbRes.Base64Content, 'base64')
+            : Buffer.alloc(0);
+          const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+          if (
+            !thumbRes.Base64Content ||
+            decodedBuf.byteLength === 0 ||
+            decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES ||
+            !sniffedMime ||
+            !IsSafeAttachmentThumbnailMime(sniffedMime)
+          ) {
             safeResult = { Success: false, ErrorMessage: 'Thumbnail did not meet safe raster image or size limits.' };
+          } else {
+            safeResult = { ...thumbRes, ContentType: sniffedMime, SizeBytes: decodedBuf.byteLength };
           }
         }
         this.thumbnailCache.Set(user.ID, msg.ID, matched.AttachmentKey, safeResult);
@@ -2056,6 +2092,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       );
       if (isCidLookup && fetched.Success && !isSafeInlineCidImageMime(fetched.ContentType || matched.ContentType)) {
         return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
+      }
+      if (fetched.Success) {
+        const rawCt = fetched.ContentType?.split(';')[0]?.trim().toLowerCase() ?? '';
+        if (!rawCt || rawCt === 'application/octet-stream' || rawCt === 'binary/octet-stream') {
+          const inferred = InferAttachmentMimeType(
+            fetched.Name || matched.FileName,
+            matched.ContentType || fetched.ContentType,
+          );
+          return { ...fetched, ContentType: inferred };
+        }
       }
       return fetched;
     } catch (err) {
@@ -8343,6 +8389,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   ): Promise<InboxViewCountsSummary> {
     const empty: InboxViewCountsSummary = {
       Inbox: 0,
+      InboxUnread: 0,
       NeedsReply: 0,
       Starred: 0,
       Snoozed: 0,
@@ -8415,6 +8462,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const viewFilters: ReadonlyArray<{ Key: keyof InboxViewCountsSummary; Extra: string }> = [
       { Key: 'Inbox', Extra: openClause },
+      { Key: 'InboxUnread', Extra: `${openClause} AND IsRead = 0` },
       { Key: 'NeedsReply', Extra: `${openClause} AND NeedsReply = 1` },
       { Key: 'Starred', Extra: `IsStarred = 1 AND Status <> 'Trash'` },
       { Key: 'Snoozed', Extra: snoozedClause },

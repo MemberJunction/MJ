@@ -8,7 +8,375 @@
       "Status": "Active",
       "ExecutionOrder": 0,
       "ExposeAsAction": true,
-      "IconClass": "fa-solid fa-user-plus"
+      "IconClass": "fa-solid fa-user-plus",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "af1a0de4-e0db-4290-a316-fb1cb35fef11": {
+              "Position": {
+                "X": 140,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 96
+              },
+              "GroupID": "authorization",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "ae444d5a-0cdc-41b2-a369-3ba12a7e1aaa": {
+              "Position": {
+                "X": 96,
+                "Y": 324
+              },
+              "Size": {
+                "Width": 364,
+                "Height": 140
+              },
+              "GroupID": "authorization",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "b6431f43-41da-4405-9ef5-c98f21409fa6": {
+              "Position": {
+                "X": 96,
+                "Y": 588
+              },
+              "Size": {
+                "Width": 364,
+                "Height": 140
+              },
+              "GroupID": "authorization",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "3db38e5e-fb94-401c-94ab-0b2d7e18302c": {
+              "Position": {
+                "X": 140,
+                "Y": 896
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "intake",
+              "Shape": "manual-operation",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "286c4de2-133c-42cd-9ba9-96f46156af95": {
+              "Position": {
+                "X": 140,
+                "Y": 1112
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 104
+              },
+              "GroupID": "intake",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "5a421648-5261-4a49-862d-465c71f5a87e": {
+              "Position": {
+                "X": 300,
+                "Y": 1484
+              },
+              "Size": {
+                "Width": 256,
+                "Height": 92
+              },
+              "GroupID": "provisioning",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "8297f22f-76cc-4c2f-b3e7-3650cc25afde": {
+              "Position": {
+                "X": 140,
+                "Y": 1708
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "provisioning",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "5a977380-2aa5-4119-a329-4450fc603025": {
+              "Position": {
+                "X": 140,
+                "Y": 1928
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "provisioning",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "d4f0e61e-9e0c-420d-9f92-6cecf0884c81": {
+              "Position": {
+                "X": 140,
+                "Y": 2196
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "communication",
+              "Shape": "document",
+              "AccentToken": "var(--mj-status-success)"
+            },
+            "ea96d877-dedb-4c7f-9adc-cb74e6c2a291": {
+              "Position": {
+                "X": 140,
+                "Y": 2416
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "communication",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            },
+            "620ad7b8-8ba8-4615-af66-6bb38f1b5ddb": {
+              "Position": {
+                "X": 740,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "exceptions",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-error)"
+            },
+            "8de19f37-02df-4717-a8fa-98085f62fe2d": {
+              "Position": {
+                "X": 740,
+                "Y": 328
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "exceptions",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-error)"
+            },
+            "cb7b4615-1ccb-403f-b406-25f51130d703": {
+              "Position": {
+                "X": 740,
+                "Y": 604
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "exceptions",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-error)"
+            },
+            "23157416-28d0-422a-af69-6e4d46e0e212": {
+              "Position": {
+                "X": 740,
+                "Y": 1116
+              },
+              "Size": {
+                "Width": 264,
+                "Height": 92
+              },
+              "GroupID": "exceptions",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-error)"
+            }
+          },
+          "EdgesByPathID": {
+            "7b8f1886-2d38-45a8-a7c6-af0034f9cabe": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Users Permitted"
+            },
+            "e74798b9-6059-4095-b0cd-372179da94df": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Users Denied"
+            },
+            "d82281a7-a7d6-4e31-b651-0fc125027ef2": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Roles Permitted"
+            },
+            "7168f0f1-ebbd-43ca-9a3a-7708d487899b": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Roles Denied"
+            },
+            "46d56803-999b-4800-8161-434f59204d40": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Continue to Intake"
+            },
+            "ca2bc3fa-6688-46a9-90de-d92925eb76c1": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Info Confirmed"
+            },
+            "80e2d6d5-d2f8-41df-a169-3e2383416916": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Unique + Employee"
+            },
+            "48cbe3c2-b9d1-49dc-af70-61767f464b21": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Unique User Only"
+            },
+            "81cabe7b-2917-475e-a125-6d9dbfebce94": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Duplicate Email"
+            },
+            "71865532-8c3e-438d-9273-10f05fd241c3": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Employee Created"
+            },
+            "7d146602-75c0-40ba-8768-bdafafa8d906": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "User Created"
+            },
+            "5a6b3110-6d40-408d-9ec9-25e03057b158": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Roles Assigned"
+            },
+            "cb3a4c77-30c9-44fe-a31f-bf18fb889229": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Email Prepared"
+            }
+          },
+          "GroupsByID": {
+            "authorization": {
+              "ID": "authorization",
+              "Kind": "group",
+              "Label": "1. Permission Checks",
+              "Position": {
+                "X": 88,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 516,
+                "Height": 716
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "intake": {
+              "ID": "intake",
+              "Kind": "group",
+              "Label": "2. Intake & Validation",
+              "Position": {
+                "X": 88,
+                "Y": 840
+              },
+              "Size": {
+                "Width": 516,
+                "Height": 412
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "provisioning": {
+              "ID": "provisioning",
+              "Kind": "group",
+              "Label": "3. Account Provisioning",
+              "Position": {
+                "X": 88,
+                "Y": 1428
+              },
+              "Size": {
+                "Width": 516,
+                "Height": 628
+              },
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "communication": {
+              "ID": "communication",
+              "Kind": "group",
+              "Label": "4. Welcome Delivery",
+              "Position": {
+                "X": 88,
+                "Y": 2140
+              },
+              "Size": {
+                "Width": 516,
+                "Height": 404
+              },
+              "AccentToken": "var(--mj-status-success)"
+            },
+            "exceptions": {
+              "ID": "exceptions",
+              "Kind": "swimlane",
+              "Label": "5. Exception & Denied Paths",
+              "Position": {
+                "X": 696,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 352,
+                "Height": 1196
+              },
+              "Orientation": "vertical",
+              "AccentToken": "var(--mj-status-error)"
+            }
+          },
+          "AnnotationsByID": {
+            "employees-unreachable-note": {
+              "ID": "employees-unreachable-note",
+              "Kind": "callout",
+              "Text": "Baseline note: Permission Denied - Employees has no incoming path in the shipped flow (unreachable step preserved for compiler parity).",
+              "Position": {
+                "X": 1112,
+                "Y": 580
+              },
+              "Size": {
+                "Width": 336,
+                "Height": 140
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "cb7b4615-1ccb-403f-b406-25f51130d703"
+              },
+              "Tone": "warning"
+            },
+            "provisioning-order-note": {
+              "ID": "provisioning-order-note",
+              "Kind": "sticky",
+              "Text": "Employees create the Employee record first, then converge into User creation, Role assignment, and Welcome email.",
+              "Position": {
+                "X": 1112,
+                "Y": 1484
+              },
+              "Size": {
+                "Width": 336,
+                "Height": 128
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "provisioning"
+              },
+              "Tone": "info"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [
@@ -125,10 +493,10 @@
             "ActionInputMapping": "{\"PermissionType\": \"static:EntityPermission\", \"PermissionName\": \"static:Users\"}",
             "ActionOutputMapping": "{\"CanCreate\": \"permissions.users.canCreate\", \"CanUpdate\": \"permissions.users.canUpdate\"}",
             "Status": "Active",
-            "PositionX": 280,
-            "PositionY": -60,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 140,
+            "PositionY": 104,
+            "Width": 264,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "AF1A0DE4-E0DB-4290-A316-FB1CB35FEF11"
@@ -148,10 +516,10 @@
             "ActionInputMapping": "{\"PermissionType\": \"static:EntityPermission\", \"PermissionName\": \"static:User Roles\"}",
             "ActionOutputMapping": "{\"CanCreate\": \"permissions.userRoles.canCreate\"}",
             "Status": "Active",
-            "PositionX": 170,
-            "PositionY": 220,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 96,
+            "PositionY": 324,
+            "Width": 364,
+            "Height": 140
           },
           "primaryKey": {
             "ID": "AE444D5A-0CDC-41B2-A369-3BA12A7E1AAA"
@@ -171,10 +539,10 @@
             "ActionInputMapping": "{\"PermissionType\": \"static:EntityPermission\", \"PermissionName\": \"static:Employees\"}",
             "ActionOutputMapping": "{\"CanCreate\": \"permissions.employees.canCreate\"}",
             "Status": "Active",
-            "PositionX": -380,
-            "PositionY": 400,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 96,
+            "PositionY": 588,
+            "Width": 364,
+            "Height": 140
           },
           "primaryKey": {
             "ID": "B6431F43-41DA-4405-9EF5-C98F21409FA6"
@@ -192,10 +560,10 @@
             "StartingStep": false,
             "PromptID": "@lookup:MJ: AI Prompts.Name=Permission Denied - Users",
             "Status": "Active",
-            "PositionX": 720,
-            "PositionY": 320,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 740,
+            "PositionY": 104,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "620AD7B8-8BA8-4615-AF66-6BB38F1B5DDB"
@@ -213,10 +581,10 @@
             "StartingStep": false,
             "PromptID": "@lookup:MJ: AI Prompts.Name=Permission Denied - User Roles",
             "Status": "Active",
-            "PositionX": 520,
-            "PositionY": 500,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 740,
+            "PositionY": 328,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "8DE19F37-02DF-4717-A8FA-98085F62FE2D"
@@ -234,10 +602,10 @@
             "StartingStep": false,
             "PromptID": "@lookup:MJ: AI Prompts.Name=Permission Denied - Employees",
             "Status": "Active",
-            "PositionX": 630,
-            "PositionY": 40,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 740,
+            "PositionY": 604,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "CB7B4615-1CCB-403F-B406-25F51130D703"
@@ -255,10 +623,10 @@
             "StartingStep": false,
             "PromptID": "@lookup:MJ: AI Prompts.Name=Collect User Information - Prompt Step",
             "Status": "Active",
-            "PositionX": 40,
-            "PositionY": 580,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 140,
+            "PositionY": 896,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "3DB38E5E-FB94-401C-94AB-0B2D7E18302C"
@@ -278,10 +646,10 @@
             "ActionInputMapping": "{\"Email\": \"payload.userData.email\"}",
             "ActionOutputMapping": "{\"IsUnique\": \"emailIsUnique\", \"ExistingUserID\": \"existingUserID\"}",
             "Status": "Active",
-            "PositionX": 40,
-            "PositionY": 760,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 140,
+            "PositionY": 1112,
+            "Width": 264,
+            "Height": 104
           },
           "primaryKey": {
             "ID": "286C4DE2-133C-42CD-9BA9-96F46156AF95"
@@ -301,10 +669,10 @@
             "ActionInputMapping": "{\"FirstName\": \"payload.userData.firstName\", \"LastName\": \"payload.userData.lastName\", \"Email\": \"payload.userData.email\", \"Title\": \"payload.userData.title\", \"Phone\": \"payload.userData.employeeData.phone\", \"CompanyID\": \"payload.userData.employeeData.companyID\", \"SupervisorID\": \"payload.userData.employeeData.supervisorID\"}",
             "ActionOutputMapping": "{\"EmployeeID\": \"createdEmployeeID\"}",
             "Status": "Active",
-            "PositionX": 500,
-            "PositionY": 960,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 300,
+            "PositionY": 1484,
+            "Width": 256,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "5A421648-5261-4A49-862D-465C71F5A87E"
@@ -324,10 +692,10 @@
             "ActionInputMapping": "{\"FirstName\": \"payload.userData.firstName\", \"LastName\": \"payload.userData.lastName\", \"Email\": \"payload.userData.email\", \"Title\": \"payload.userData.title\", \"Type\": \"payload.userData.type\", \"IsActive\": \"true\", \"EmployeeID\": \"payload.createdEmployeeID\"}",
             "ActionOutputMapping": "{\"UserID\": \"createdUserID\", \"Name\": \"createdUserName\"}",
             "Status": "Active",
-            "PositionX": -20,
-            "PositionY": 1100,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 140,
+            "PositionY": 1708,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "8297F22F-76CC-4C2F-B3E7-3650CC25AFDE"
@@ -347,10 +715,10 @@
             "ActionInputMapping": "{\"UserID\": \"payload.createdUserID\", \"RoleNames\": \"payload.userData.roles\"}",
             "ActionOutputMapping": "{\"AssignedUserRoleIDs\": \"assignedUserRoleIDs\", \"AssignedCount\": \"assignedRoleCount\"}",
             "Status": "Active",
-            "PositionX": 80,
-            "PositionY": 1300,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 140,
+            "PositionY": 1928,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "5A977380-2AA5-4119-A329-4450FC603025"
@@ -368,10 +736,10 @@
             "StartingStep": false,
             "PromptID": "@lookup:MJ: AI Prompts.Name=Prepare Welcome Email - User Onboarding",
             "Status": "Active",
-            "PositionX": 20,
-            "PositionY": 1500,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 140,
+            "PositionY": 2196,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "D4F0E61E-9E0C-420D-9F92-6CECF0884C81"
@@ -391,10 +759,10 @@
             "ActionInputMapping": "{\"Subject\": \"payload.emailSubject\", \"Body\": \"payload.emailBody\", \"To\": \"payload.userData.email\", \"From\": \"static:noreply@memberjunction.com\", \"Provider\": \"static:SendGrid\", \"MessageType\": \"static:Email\"}",
             "ActionOutputMapping": "{}",
             "Status": "Active",
-            "PositionX": 240,
-            "PositionY": 1700,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 140,
+            "PositionY": 2416,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "EA96D877-DEDB-4C7F-9ADC-CB74E6C2A291"
@@ -412,10 +780,10 @@
             "StartingStep": false,
             "PromptID": "@lookup:MJ: AI Prompts.Name=Generic Error Message",
             "Status": "Active",
-            "PositionX": -320,
-            "PositionY": 1000,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 740,
+            "PositionY": 1116,
+            "Width": 264,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "23157416-28D0-422A-AF69-6E4D46E0E212"

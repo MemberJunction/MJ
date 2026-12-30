@@ -115,12 +115,24 @@ export interface InboxStreamFilterState {
 /** Per-view counts rendered in the left navigation rail. */
 export interface InboxViewCounts {
   Inbox: number;
+  /** Unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
+  InboxUnread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
   Archive: number;
   Sent: number;
   Attachments: number;
+}
+
+/** Resolved left-rail badge presentation for a standard Inbox view. */
+export interface InboxRailViewBadge {
+  /** Numeric count to display in the left-rail badge, or `null` when hidden. */
+  BadgeCount: number | null;
+  /** True when the badge should receive subtle unread emphasis (Inbox when unread > 0). */
+  Emphasize: boolean;
+  /** Optional native `title` tooltip (e.g. `"3 unread · 119 total"` for Inbox). */
+  Title: string | null;
 }
 
 /** Human-readable display labels for every Inbox view. */
@@ -301,10 +313,16 @@ export function SelectVisibleThreads(
   );
 }
 
+function isUnreadInboxThread(thread: InboxThreadModel | null | undefined): boolean {
+  return Boolean(thread && ThreadMatchesView(thread, 'inbox') && !thread.IsRead);
+}
+
 /** Compute per-view badge counts for the left navigation rail. */
 export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): InboxViewCounts {
+  let inboxUnread = 0;
   const counts: InboxViewCounts = {
     Inbox: 0,
+    InboxUnread: 0,
     NeedsReply: 0,
     Starred: 0,
     Snoozed: 0,
@@ -313,7 +331,10 @@ export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): Inb
     Attachments: 0,
   };
   for (const thread of threads) {
-    if (ThreadMatchesView(thread, 'inbox')) counts.Inbox++;
+    if (ThreadMatchesView(thread, 'inbox')) {
+      counts.Inbox++;
+      if (!thread.IsRead) inboxUnread++;
+    }
     if (ThreadMatchesView(thread, 'needsReply')) counts.NeedsReply++;
     if (ThreadMatchesView(thread, 'starred')) counts.Starred++;
     if (ThreadMatchesView(thread, 'snoozed')) counts.Snoozed++;
@@ -321,13 +342,59 @@ export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): Inb
     if (ThreadMatchesView(thread, 'sent')) counts.Sent++;
     if (ThreadMatchesView(thread, 'attachments')) counts.Attachments++;
   }
+  counts.InboxUnread = inboxUnread;
   return counts;
 }
 
 /**
+ * Resolve left-rail badge presentation for a standard Inbox view following the
+ * Outlook/Gmail/Superhuman convention:
+ * - `inbox`: shows unread thread count (`InboxUnread`), hidden when `0`, subtly emphasized
+ *   when `> 0`, with a native tooltip showing `"<unread> unread · <total> total"`.
+ * - `needsReply`, `snoozed`, `starred`: shows active count, hidden when `0`.
+ * - `archive`, `sent`, `attachments`, `calendar`: omits left-rail badges (the center list
+ *   header still displays the active view count).
+ */
+export function ResolveRailViewBadge(
+  viewKey: InboxViewKey,
+  counts: InboxViewCounts,
+): InboxRailViewBadge {
+  switch (viewKey) {
+    case 'inbox': {
+      const unread = Math.max(0, counts.InboxUnread ?? 0);
+      const total = Math.max(0, counts.Inbox);
+      return {
+        BadgeCount: unread > 0 ? unread : null,
+        Emphasize: unread > 0,
+        Title: `${unread} unread · ${total} total`,
+      };
+    }
+    case 'needsReply': {
+      const count = Math.max(0, counts.NeedsReply);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: false, Title: null };
+    }
+    case 'starred': {
+      const count = Math.max(0, counts.Starred);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: false, Title: null };
+    }
+    case 'snoozed': {
+      const count = Math.max(0, counts.Snoozed);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: false, Title: null };
+    }
+    case 'archive':
+    case 'sent':
+    case 'attachments':
+    case 'calendar':
+    default:
+      return { BadgeCount: null, Emphasize: false, Title: null };
+  }
+}
+
+/**
  * Incrementally update authoritative per-view badge counts when a single thread transitions
- * from `prevThread` to `nextThread` (e.g. Archive, Reopen, Snooze, Star, Unstar, Triage, Reply).
- * Preserves counts of all other views independently of which view slice is currently displayed.
+ * from `prevThread` to `nextThread` (e.g. MarkRead, MarkUnread, Archive, Reopen, Snooze, Star,
+ * Unstar, Triage, Reply). Preserves counts of all other views independently of which view slice
+ * is currently displayed.
  */
 export function ApplyThreadMutationToViewCounts(
   counts: InboxViewCounts,
@@ -339,8 +406,13 @@ export function ApplyThreadMutationToViewCounts(
     const after = nextThread ? (ThreadMatchesView(nextThread, view) ? 1 : 0) : 0;
     return after - before;
   };
+  const unreadDelta =
+    (isUnreadInboxThread(nextThread) ? 1 : 0) - (isUnreadInboxThread(prevThread) ? 1 : 0);
   return {
     Inbox: Math.max(0, counts.Inbox + delta('inbox')),
+    ...(typeof counts.InboxUnread === 'number'
+      ? { InboxUnread: Math.max(0, counts.InboxUnread + unreadDelta) }
+      : {}),
     NeedsReply: Math.max(0, counts.NeedsReply + delta('needsReply')),
     Starred: Math.max(0, counts.Starred + delta('starred')),
     Snoozed: Math.max(0, counts.Snoozed + delta('snoozed')),

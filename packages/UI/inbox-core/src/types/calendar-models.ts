@@ -13,6 +13,16 @@ export type CalendarShowAsKind = 'free' | 'tentative' | 'busy' | 'oof' | 'workin
 /** Acting user's or attendee's RSVP response state. */
 export type CalendarResponseStatus = 'None' | 'Accepted' | 'Tentative' | 'Declined';
 
+/** Supported RSVP actions sent to `Calendar.RespondToEvent` or `Inbox.RespondToMeetingInvite`. */
+export type CalendarRsvpAction = 'Accept' | 'TentativelyAccept' | 'Decline';
+
+/** Non-fatal partial-failure report for one calendar source during a multi-calendar read. */
+export interface CalendarIncompleteSourceModel {
+  SourceID: string;
+  DisplayName: string;
+  ErrorMessage: string;
+}
+
 /** Supported video-conferencing provider attached to an event. */
 export type CalendarOnlineMeetingProviderKind = 'teams' | 'google_meet' | 'zoom' | 'mj_meet' | 'other';
 

@@ -27,8 +27,8 @@ import {
     type DiagramGroup,
     type DiagramLayer,
     type DiagramNode,
-    type DiagramOperation,
     type DiagramPage,
+    type ErdLiveDiagramOperation,
     type ErdMetadataSnapshot,
 } from '@memberjunction/diagram-core';
 
@@ -209,7 +209,7 @@ export function ValidateDiagramCrdt(doc: Y.Doc): { Valid: boolean; Errors: strin
  */
 export function ApplyDiagramOperationsToCrdt(
     doc: Y.Doc,
-    ops: readonly DiagramOperation[],
+    ops: readonly ErdLiveDiagramOperation[],
     liveMetadataSnapshot?: ErdMetadataSnapshot,
     origin = 'local',
     currentRevision?: string,
@@ -394,7 +394,7 @@ function parseOptionalJson<T>(raw: unknown): T | undefined {
 
 function applyAddErdEntitiesOp(
     doc: DiagramDocument,
-    op: Extract<DiagramOperation, { Kind: 'AddErdEntities' }>,
+    op: Extract<ErdLiveDiagramOperation, { Kind: 'AddErdEntities' }>,
 ): { Applied: boolean; ErrorMessage?: string; Document?: DiagramDocument } {
     const targetLayer = (doc.Layers ?? []).find(
         (l) => CanonicalDiagramKey(l.PageID) === CanonicalDiagramKey(op.PageID) && CanonicalDiagramKey(l.ID) === CanonicalDiagramKey(op.LayerID),
@@ -485,7 +485,7 @@ function applyAddErdEntitiesOp(
 
 function insertLiveEntityRecordOp(
     doc: DiagramDocument,
-    op: Extract<DiagramOperation, { Kind: 'InsertLiveEntityRecord' }>,
+    op: Extract<ErdLiveDiagramOperation, { Kind: 'InsertLiveEntityRecord' }>,
 ): DiagramDocument {
     const next: DiagramDocument = JSON.parse(JSON.stringify(doc)) as DiagramDocument;
     next.Nodes.push({
@@ -512,7 +512,7 @@ function insertLiveEntityRecordOp(
 
 function insertDynamicDataGroupOp(
     doc: DiagramDocument,
-    op: Extract<DiagramOperation, { Kind: 'InsertDynamicDataGroup' }>,
+    op: Extract<ErdLiveDiagramOperation, { Kind: 'InsertDynamicDataGroup' }>,
 ): DiagramDocument {
     const next: DiagramDocument = JSON.parse(JSON.stringify(doc)) as DiagramDocument;
     next.Groups.push({

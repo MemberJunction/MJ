@@ -1,0 +1,34 @@
+[
+    {
+        "name": "name",
+        "description": "Extracts the diagram title or workflow draft agent name",
+        "type": "string",
+        "standardProperty": "name",
+        "extractor": "@file:diagram-artifact/diagram-name.js"
+    },
+    {
+        "name": "description",
+        "description": "Extracts the diagram description (returns null for workflow drafts)",
+        "type": "string",
+        "standardProperty": "description",
+        "extractor": "@file:diagram-artifact/diagram-description.js"
+    },
+    {
+        "name": "nodeCount",
+        "description": "Extracts the number of nodes in a diagram or steps in a workflow draft",
+        "type": "number",
+        "extractor": "@file:diagram-artifact/diagram-node-count.js"
+    },
+    {
+        "name": "edgeCount",
+        "description": "Extracts the number of edges in a diagram or paths in a workflow draft",
+        "type": "number",
+        "extractor": "@file:diagram-artifact/diagram-edge-count.js"
+    },
+    {
+        "name": "pageCount",
+        "description": "Extracts the effective page count in a diagram (1 for workflow drafts)",
+        "type": "number",
+        "extractor": "@file:diagram-artifact/diagram-page-count.js"
+    }
+]

@@ -5,7 +5,8 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import type { DiagramRouteResult } from '../routing.js';
-import type { DiagramEdge, DiagramMarkerKind, DiagramSnapGuide } from '../types.js';
+import { ResolveEffectiveMarkerKind } from '../scene-geometry.js';
+import type { DiagramCardinality, DiagramEdge, DiagramMarkerKind, DiagramSnapGuide } from '../types.js';
 import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
 
 /** Render parameters passed to `RenderDiagramEdges`. */
@@ -169,6 +170,21 @@ function reconcileMarkerDefs(doc: Document, svgLayer: SVGSVGElement, prefix: str
     return defs;
 }
 
+const EXTENDED_MARKER_SPECS: ReadonlyArray<{
+    Kind: Exclude<DiagramMarkerKind, 'none' | 'arrow' | 'open-arrow' | 'diamond' | 'circle'>;
+    Path: string;
+    Fill: boolean;
+}> = [
+    { Kind: 'open-diamond', Path: 'M 0 5 L 8 1 L 16 5 L 8 9 Z', Fill: false },
+    { Kind: 'triangle', Path: 'M 4 1 L 16 5 L 4 9 Z', Fill: true },
+    { Kind: 'open-triangle', Path: 'M 4 1 L 16 5 L 4 9 Z', Fill: false },
+    { Kind: 'crow-foot', Path: 'M 8 5 L 16 0 M 8 5 L 16 10', Fill: false },
+    { Kind: 'one', Path: 'M 6 0 V 10 M 11 0 V 10', Fill: false },
+    { Kind: 'zero-or-one', Path: 'M 1 5 a 3 3 0 1 0 6 0 a 3 3 0 1 0 -6 0 M 11 0 V 10', Fill: false },
+    { Kind: 'one-or-many', Path: 'M 5 0 V 10 M 8 5 L 16 0 M 8 5 L 16 10', Fill: false },
+    { Kind: 'zero-or-many', Path: 'M 1 5 a 3 3 0 1 0 6 0 a 3 3 0 1 0 -6 0 M 8 5 L 16 0 M 8 5 L 16 10', Fill: false },
+];
+
 function ensureMarkerDefs(doc: Document, prefix: string): SVGDefsElement {
     const defs = CreateSvgElement(doc, 'defs');
     const variants: Array<{ Suffix: string; Color: string }> = [
@@ -180,12 +196,32 @@ function ensureMarkerDefs(doc: Document, prefix: string): SVGDefsElement {
         defs.appendChild(createOpenArrowMarker(doc, `${prefix}-open-arrow${v.Suffix}`, v.Color));
         defs.appendChild(createDiamondMarker(doc, `${prefix}-diamond${v.Suffix}`, v.Color));
         defs.appendChild(createCircleMarker(doc, `${prefix}-circle${v.Suffix}`, v.Color));
-        defs.appendChild(createCrowOneMarker(doc, `${prefix}-one${v.Suffix}`, v.Color));
-        defs.appendChild(createCrowZeroOneMarker(doc, `${prefix}-zero-or-one${v.Suffix}`, v.Color));
-        defs.appendChild(createCrowOneManyMarker(doc, `${prefix}-one-or-many${v.Suffix}`, v.Color));
-        defs.appendChild(createCrowZeroManyMarker(doc, `${prefix}-zero-or-many${v.Suffix}`, v.Color));
+        for (const spec of EXTENDED_MARKER_SPECS) {
+            defs.appendChild(createExtendedMarker(doc, `${prefix}-${spec.Kind}${v.Suffix}`, spec.Path, v.Color, spec.Fill));
+        }
     }
     return defs;
+}
+
+function createExtendedMarker(doc: Document, id: string, path: string, color: string, fill: boolean): SVGMarkerElement {
+    const m = CreateSvgElement(doc, 'marker', {
+        id,
+        viewBox: '0 0 16 10',
+        refX: 16,
+        refY: 5,
+        markerWidth: 12,
+        markerHeight: 8,
+        orient: 'auto-start-reverse',
+    });
+    m.appendChild(
+        CreateSvgElement(doc, 'path', {
+            d: path,
+            stroke: color,
+            'stroke-width': 1.5,
+            fill: fill ? color : 'var(--mj-bg-surface)',
+        }),
+    );
+    return m;
 }
 
 function createArrowMarker(doc: Document, id: string, color: string): SVGMarkerElement {
@@ -252,8 +288,14 @@ function createCircleMarker(doc: Document, id: string, color: string): SVGMarker
     return m;
 }
 
-function resolveMarkerAttr(prefix: string, kind: DiagramMarkerKind | undefined, isEnd: boolean, selected: boolean): string | null {
-    const resolved: DiagramMarkerKind = kind ?? (isEnd ? 'arrow' : 'none');
+function resolveMarkerAttr(
+    prefix: string,
+    kind: DiagramMarkerKind | undefined,
+    cardinality: DiagramCardinality | undefined,
+    isEnd: boolean,
+    selected: boolean,
+): string | null {
+    const resolved = ResolveEffectiveMarkerKind(kind, isEnd ? 'arrow' : 'none', cardinality);
     if (resolved === 'none') return null;
     return `url(#${prefix}-${resolved}${selected ? '-selected' : ''})`;
 }
@@ -322,8 +364,8 @@ function updateEdgeGroup(
     visiblePath.setAttribute('class', `mj-diagram-edge-path${lineStyleClass}${animClass}`);
     visiblePath.setAttribute('d', route.PathD);
 
-    const startMarker = resolveMarkerAttr(markerPrefix, edge.StartMarker, false, selected);
-    const endMarker = resolveMarkerAttr(markerPrefix, edge.EndMarker, true, selected);
+    const startMarker = resolveMarkerAttr(markerPrefix, edge.StartMarker, edge.SourceCardinality, false, selected);
+    const endMarker = resolveMarkerAttr(markerPrefix, edge.EndMarker, edge.TargetCardinality, true, selected);
     if (startMarker) visiblePath.setAttribute('marker-start', startMarker);
     else visiblePath.removeAttribute('marker-start');
     if (endMarker) visiblePath.setAttribute('marker-end', endMarker);
@@ -358,35 +400,4 @@ function updateEdgeLabelElement(
     pill.style.top = `${route.LabelPoint.Y}px`;
     if (edge.LabelDetail) pill.title = edge.LabelDetail;
     else pill.removeAttribute('title');
-}
-
-function createCrowOneMarker(doc: Document, id: string, color: string): SVGMarkerElement {
-    const m = CreateSvgElement(doc, 'marker', {
-        id, viewBox: '0 0 14 12', refX: 12, refY: 6, markerWidth: 12, markerHeight: 10, orient: 'auto-start-reverse',
-    });
-    m.appendChild(CreateSvgElement(doc, 'path', { d: 'M 6 1 L 6 11 M 10 1 L 10 11', fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-linecap': 'round' }));
-    return m;
-}
-function createCrowZeroOneMarker(doc: Document, id: string, color: string): SVGMarkerElement {
-    const m = CreateSvgElement(doc, 'marker', {
-        id, viewBox: '0 0 18 12', refX: 16, refY: 6, markerWidth: 14, markerHeight: 10, orient: 'auto-start-reverse',
-    });
-    m.appendChild(CreateSvgElement(doc, 'circle', { cx: 5, cy: 6, r: 3, fill: 'var(--mj-bg-page)', stroke: color, 'stroke-width': 1.5 }));
-    m.appendChild(CreateSvgElement(doc, 'path', { d: 'M 12 1 L 12 11', fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-linecap': 'round' }));
-    return m;
-}
-function createCrowOneManyMarker(doc: Document, id: string, color: string): SVGMarkerElement {
-    const m = CreateSvgElement(doc, 'marker', {
-        id, viewBox: '0 0 16 12', refX: 14, refY: 6, markerWidth: 14, markerHeight: 10, orient: 'auto-start-reverse',
-    });
-    m.appendChild(CreateSvgElement(doc, 'path', { d: 'M 4 1 L 4 11 M 6 6 L 14 1 M 6 6 L 14 6 M 6 6 L 14 11', fill: 'none', stroke: color, 'stroke-width': 1.5, 'stroke-linecap': 'round' }));
-    return m;
-}
-function createCrowZeroManyMarker(doc: Document, id: string, color: string): SVGMarkerElement {
-    const m = CreateSvgElement(doc, 'marker', {
-        id, viewBox: '0 0 18 12', refX: 16, refY: 6, markerWidth: 15, markerHeight: 10, orient: 'auto-start-reverse',
-    });
-    m.appendChild(CreateSvgElement(doc, 'circle', { cx: 4, cy: 6, r: 2.8, fill: 'var(--mj-bg-page)', stroke: color, 'stroke-width': 1.5 }));
-    m.appendChild(CreateSvgElement(doc, 'path', { d: 'M 8 6 L 16 1 M 8 6 L 16 6 M 8 6 L 16 11', fill: 'none', stroke: color, 'stroke-width': 1.5, 'stroke-linecap': 'round' }));
-    return m;
 }

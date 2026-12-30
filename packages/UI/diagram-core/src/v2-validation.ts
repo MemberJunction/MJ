@@ -5,7 +5,8 @@
 import { CanonicalDiagramKey, CloneDiagramValue, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
 import { DeriveErdCardinality, ResolveVisibleErdFields } from './erd-layout.js';
 import { ParseBindingKey } from './live-reconciliation.js';
-import { BuildDiagramScene, ResolveDiagramExportTheme, RESTRICTED_CARD_PLACEHOLDER_LABEL } from './scene.js';
+import { BuildDiagramScene, RESTRICTED_CARD_PLACEHOLDER_LABEL } from './scene.js';
+import { ResolveDiagramExportTheme } from './theme.js';
 import type {
     BindingFilterClause,
     BindingFilterOperator,

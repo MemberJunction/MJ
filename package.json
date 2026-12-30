@@ -47,6 +47,7 @@
     "packages/geo/*",
     "packages/Lists/*",
     "packages/ContentPipeline/*",
+    "packages/RecordDigests/*",
     "packages/RecordSetProcessor/*",
     "packages/RecordCloning/*",
     "packages/Rubrics/*",

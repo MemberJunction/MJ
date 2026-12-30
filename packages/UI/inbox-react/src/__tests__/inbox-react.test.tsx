@@ -359,9 +359,10 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     data.Threads = [withAtt, withoutAtt];
     data.ViewCounts = {
       Inbox: 18,
+      InboxUnread: 3,
       NeedsReply: 4,
       Starred: 2,
-      Snoozed: 1,
+      Snoozed: 0,
       Archive: 9,
       Sent: 6,
       Attachments: 3,
@@ -375,15 +376,23 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(badge.querySelector('i.fa-paperclip')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-attachment-badge-t-no-att"]')).toBeNull();
 
-    // Built-in Attachments view present in left rail with independent authoritative count
+    // Left rail hides Archive/Sent/Attachments badges and 0-count badges (Snoozed)
     const attachmentsNav = getByTestId('inbox-view-attachments');
-    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
+    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-archive').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-sent').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-snoozed').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-needsReply').querySelector('.mj-inbox-rail-count')?.textContent).toBe('4');
+    expect(getByTestId('inbox-view-starred').querySelector('.mj-inbox-rail-count')?.textContent).toBe('2');
 
-    // Switching to Attachments filters to attachment threads and preserves Inbox count (18)
+    // Switching to Attachments filters to attachment threads, keeps center list header count, and preserves Inbox unread badge (3) + tooltip
     fireEvent.click(attachmentsNav);
     expect(container.querySelector('[data-testid="inbox-thread-row-t-att-2"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
-    expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
+    expect(container.querySelector('.mj-inbox-stream-count')?.textContent).toBe('1');
+    const inboxNav = getByTestId('inbox-view-inbox');
+    expect(inboxNav.title).toBe('3 unread · 18 total');
+    expect(inboxNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
   });
 
   it('renders optimistic subject + shimmer skeleton in MJInboxThreadDetail for uncached threads and hides it immediately when hydrated', () => {
@@ -580,5 +589,75 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     // Clear selection via imperative L1R handle
     wsRef.current?.ClearMultiSelection();
     expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual([]);
+  });
+
+  it('renders real image thumbnails, inline video & audio player tiles, speed toggle, and Preview Pane expand in React L1R', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const data = makeData();
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      {
+        ID: 'hosted:hc-r1',
+        FileName: 'teams-image-1.png',
+        ContentType: 'image/png',
+        SizeBytes: 68,
+        AttachmentKind: 'HostedImage',
+        SourceLabel: 'Teams',
+      },
+      {
+        ID: 'att-vid-r1',
+        FileName: 'cellar-demo.mp4',
+        ContentType: 'video/mp4',
+        SizeBytes: 4096,
+      },
+      {
+        ID: 'att-aud-r1',
+        FileName: 'tasting-voice.mp3',
+        ContentType: 'audio/mpeg',
+        SizeBytes: 2048,
+      },
+    ];
+
+    const thumbSpy = vi.fn(async () => ({
+      Success: true,
+      Name: 'teams-image-1.png',
+      ContentType: 'image/png',
+      Base64Content: tinyPng,
+      SizeBytes: 68,
+    }));
+    const contentSpy = vi.fn(async (_msgId: string, attId: string) => {
+      if (attId === 'att-vid-r1') {
+        return { Success: true, Name: 'cellar-demo.mp4', ContentType: 'video/mp4', Base64Content: btoa('ftypisom'), SizeBytes: 8 };
+      }
+      if (attId === 'att-aud-r1') {
+        return { Success: true, Name: 'tasting-voice.mp3', ContentType: 'audio/mpeg', Base64Content: btoa('ID3demo'), SizeBytes: 7 };
+      }
+      return { Success: true, Name: 'teams-image-1.png', ContentType: 'image/png', Base64Content: tinyPng, SizeBytes: 68 };
+    });
+
+    const { getByTestId } = render(
+      <MJInboxWorkspace
+        Data={data}
+        Callbacks={{
+          OnGetAttachmentThumbnail: thumbSpy,
+          OnGetAttachmentContent: contentSpy,
+        }}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-attachment-thumb-hosted:hc-r1')).toBeTruthy();
+      expect(getByTestId('inbox-video-el-att-vid-r1')).toBeTruthy();
+      expect(getByTestId('inbox-audio-el-att-aud-r1')).toBeTruthy();
+    });
+
+    const speedBtn = getByTestId('inbox-audio-speed-att-aud-r1');
+    expect(speedBtn.textContent).toBe('1x');
+    fireEvent.click(speedBtn);
+    expect(speedBtn.textContent).toBe('1.5x');
+
+    fireEvent.click(getByTestId('inbox-media-expand-att-vid-r1'));
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-att-preview-video')).toBeTruthy();
+    });
   });
 });
