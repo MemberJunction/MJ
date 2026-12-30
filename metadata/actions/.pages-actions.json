@@ -1,0 +1,191 @@
+[
+  {
+    "fields": {
+      "Name": "Pages: Set Page Password",
+      "Config": {
+        "sideEffectLevel": "write-recoverable"
+      },
+      "Description": "Configures, rotates, generates, or removes server-side passcode protection on an MJ: Pages record. Hashes passcodes with salted scrypt, updates PasswordUpdatedAt to immediately invalidate prior unlock cookies, and optionally returns a one-time memorable passcode (WORD-XXXX) when GenerateMemorable is true. Requires Update permission on the target page.",
+      "DriverClass": "Pages: Set Page Password",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-lock",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PageID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the MJ: Pages record to protect, rotate, or unprotect.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "a2fa4b68-8c59-4eff-9bc5-6071f88ff37f"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T18:51:47.474Z",
+            "checksum": "ef7f6bed80633822e6217d9b975da1760c4d060e6a95a05f843051b5ab97f756"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Password",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Plaintext passcode to hash and store (4-100 characters). Required unless ClearPassword or GenerateMemorable is true.",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "46ceaf49-580f-4ba4-9972-39f9a694126c"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T19:03:45.252Z",
+            "checksum": "9b38bad92499a335e7690963bb65401ef1bab65483665b68143d5907b6edc941"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PasswordHint",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional short non-secret hint displayed on the unlock page (up to 255 characters); also returned as the persisted hint.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "c364b2a5-74ea-4760-9811-cae48efe1a9f"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T18:51:47.505Z",
+            "checksum": "1a00fed11475684461e45352a41e46f0da99ba89f78e25202e1d79b0cce52cc3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ClearPassword",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, disables password protection and clears PasswordHash and PasswordHint.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "c643080c-a59b-4af9-bff4-3d879bbec5d2"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T18:51:47.520Z",
+            "checksum": "f62a5bf7e5896450c8c81c64dd0baac0f3f8c20667afdd189ca6eb55c8c56902"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GenerateMemorable",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, generates a memorable WORD-XXXX passcode, stores only its salted scrypt hash, and returns the plaintext once in GeneratedPassword (in-memory only).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "bb169de3-ecef-4b95-9ce8-a87d0b1a2391"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T19:03:45.375Z",
+            "checksum": "e74102940d0bad3f13933af4186886c309d7ab8f48f9fa39722e4d2ba1df9d50"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultCode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Machine-readable outcome code (SUCCESS, INVALID_PARAMETER, PAGE_NOT_FOUND, PERMISSION_DENIED, FAILED).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "247431c3-8533-41b9-af0c-236ebe1a68f9"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T18:51:47.551Z",
+            "checksum": "7d07bf8da40509d7d2f46005761c23739dbff210c04014c30cc8c2fc37af6d69"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsPasswordProtected",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether password protection is now enabled on the page.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "a7421a8a-b9a2-4fee-ac9c-54b7c5d35d25"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T18:51:47.568Z",
+            "checksum": "8815d27570be9cb3d4f1c5588c9bdd10a9affdccff9cb734f4dfe334110c13f6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PasswordUpdatedAt",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UTC ISO timestamp of the password change.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "be0b7d15-f492-4e39-9856-eb633c4f8e05"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T18:51:47.585Z",
+            "checksum": "2768632ae403c3690f372e329930e989f6eff1871e9eb602426f99d5d0219c36"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GeneratedPassword",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Transient in-memory plaintext password returned ONLY when GenerateMemorable is true (never persisted).",
+            "IsRequired": false,
+            "LogValue": false
+          },
+          "primaryKey": {
+            "ID": "08569374-ed79-423d-baa9-52a104b630d6"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T19:03:45.592Z",
+            "checksum": "99d602dc88d37c4e89fb6b8f6f93c3592aa7abb395ab263eeb86c6e442ea604b"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2c6ce9a0-c33d-444d-9a7a-0cb4155c0e7b"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T18:51:47.454Z",
+      "checksum": "5586ffc1a3e7a13d810bc81a424ea4f327b8ffcd13f6ec9975467f96202b51db"
+    }
+  }
+]

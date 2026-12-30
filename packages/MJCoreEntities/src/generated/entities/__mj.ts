@@ -124523,6 +124523,59 @@ export class MJPageEntity extends BaseEntity<MJPageEntityType> {
     }
 
     /**
+    * * Field Name: IsPasswordProtected
+    * * Display Name: Is Password Protected
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When 1, PagesEdgeRouter requires a valid signed unlock cookie or passcode verification before serving this page.
+    */
+    get IsPasswordProtected(): boolean {
+        return this.Get('IsPasswordProtected');
+    }
+    set IsPasswordProtected(value: boolean) {
+        this.Set('IsPasswordProtected', value);
+    }
+
+    /**
+    * * Field Name: PasswordHash
+    * * Display Name: Password Hash
+    * * SQL Data Type: nvarchar(512)
+    * * Description: Salted scrypt password hash (scrypt$N$r$p$<salt>$<hash>) managed exclusively by server-side password actions and redacted from non-system reads.
+    */
+    get PasswordHash(): string | null {
+        return this.Get('PasswordHash');
+    }
+    set PasswordHash(value: string | null) {
+        this.Set('PasswordHash', value);
+    }
+
+    /**
+    * * Field Name: PasswordHint
+    * * Display Name: Password Hint
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional short non-secret hint displayed on the BrandKit-styled passcode unlock page.
+    */
+    get PasswordHint(): string | null {
+        return this.Get('PasswordHint');
+    }
+    set PasswordHint(value: string | null) {
+        this.Set('PasswordHint', value);
+    }
+
+    /**
+    * * Field Name: PasswordUpdatedAt
+    * * Display Name: Password Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the last password set, rotation, or removal; embedded in signed unlock cookies so password changes immediately invalidate prior sessions.
+    */
+    get PasswordUpdatedAt(): Date | null {
+        return this.Get('PasswordUpdatedAt');
+    }
+    set PasswordUpdatedAt(value: Date | null) {
+        this.Set('PasswordUpdatedAt', value);
+    }
+
+    /**
     * * Field Name: ParentPage
     * * Display Name: Parent Page
     * * SQL Data Type: nvarchar(200)

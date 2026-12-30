@@ -13,3 +13,4 @@ export * from './engines/calendar-capability.engine.js';
 export * from './engines/meeting-url.engine.js';
 export * from './engines/calendar-adapter.engine.js';
 export * from './engines/calendar-icf-fixtures.js';
+export * from './engines/calendar-window-cache.engine.js';

@@ -43925,6 +43925,27 @@ export const MJPageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    IsPasswordProtected: z.boolean().describe(`
+        * * Field Name: IsPasswordProtected
+        * * Display Name: Is Password Protected
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, PagesEdgeRouter requires a valid signed unlock cookie or passcode verification before serving this page.`),
+    PasswordHash: z.string().nullable().describe(`
+        * * Field Name: PasswordHash
+        * * Display Name: Password Hash
+        * * SQL Data Type: nvarchar(512)
+        * * Description: Salted scrypt password hash (scrypt$N$r$p$<salt>$<hash>) managed exclusively by server-side password actions and redacted from non-system reads.`),
+    PasswordHint: z.string().nullable().describe(`
+        * * Field Name: PasswordHint
+        * * Display Name: Password Hint
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional short non-secret hint displayed on the BrandKit-styled passcode unlock page.`),
+    PasswordUpdatedAt: z.date().nullable().describe(`
+        * * Field Name: PasswordUpdatedAt
+        * * Display Name: Password Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the last password set, rotation, or removal; embedded in signed unlock cookies so password changes immediately invalidate prior sessions.`),
     ParentPage: z.string().nullable().describe(`
         * * Field Name: ParentPage
         * * Display Name: Parent Page

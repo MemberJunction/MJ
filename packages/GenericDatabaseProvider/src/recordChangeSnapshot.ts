@@ -1,4 +1,25 @@
-import { BaseEntity, EntityField, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityField, GetAlwaysHiddenSnapshotFields, UserInfo } from '@memberjunction/core';
+
+/** Strips server-only fields (e.g., cryptographic password hashes) from RecordChange snapshot maps. */
+export function StripHiddenSnapshotFields(
+    entityName: string,
+    record: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+    if (!record) {
+        return record;
+    }
+    const hidden = GetAlwaysHiddenSnapshotFields(entityName);
+    if (hidden.size === 0) {
+        return record;
+    }
+    const cleaned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(record)) {
+        if (!hidden.has(k.trim().toLowerCase())) {
+            cleaned[k] = v;
+        }
+    }
+    return cleaned;
+}
 
 /**
  * The old and new record snapshots a save hands to `BuildRecordChangePayload`. `OldData` is
@@ -66,8 +87,9 @@ export function FieldsWrittenWithoutStoredValue(entity: BaseEntity, lacking: Rea
  */
 export function CreateSnapshots(entity: BaseEntity): RecordChangeSnapshots {
     const newData = entity.GetAll(false) as Record<string, unknown>;
+    const hidden = GetAlwaysHiddenSnapshotFields(entity.EntityInfo.Name);
     for (const field of entity.Fields) {
-        if (field.CreateSuppressed) {
+        if (field.CreateSuppressed || hidden.has(field.Name.trim().toLowerCase())) {
             delete newData[field.Name];
         }
     }
@@ -93,8 +115,12 @@ export function WidenUpdateSnapshots(
     const newData: Record<string, unknown> = {};
     const oldData: Record<string, unknown> = {};
     const narrowOld = narrow.OldData ?? {};
+    const hidden = GetAlwaysHiddenSnapshotFields(entity.EntityInfo.Name);
     for (const fieldInfo of entity.EntityInfo.Fields) {
         const name = fieldInfo.Name;
+        if (hidden.has(name.trim().toLowerCase())) {
+            continue;
+        }
         const stored = name in storedRow;
         if (name in narrow.NewData) newData[name] = narrow.NewData[name];
         else if (stored) newData[name] = storedRow[name];

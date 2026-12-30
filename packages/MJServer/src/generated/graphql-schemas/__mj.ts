@@ -82628,6 +82628,20 @@ export class MJPage_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "When 1, PagesEdgeRouter requires a valid signed unlock cookie or passcode verification before serving this page."}) 
+    IsPasswordProtected?: boolean;
+        
+    @Field({nullable: true, description: "Salted scrypt password hash (scrypt$N$r$p$<salt>$<hash>) managed exclusively by server-side password actions and redacted from non-system reads."}) 
+    @MaxLength(512)
+    PasswordHash?: string;
+        
+    @Field({nullable: true, description: "Optional short non-secret hint displayed on the BrandKit-styled passcode unlock page."}) 
+    @MaxLength(255)
+    PasswordHint?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp of the last password set, rotation, or removal; embedded in signed unlock cookies so password changes immediately invalidate prior sessions."}) 
+    PasswordUpdatedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(200)
     ParentPage?: string;
@@ -82696,6 +82710,18 @@ export class CreateMJPageInput {
     @Field({ nullable: true })
     Configuration: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -82747,6 +82773,18 @@ export class UpdateMJPageInput {
 
     @Field({ nullable: true })
     Configuration?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash?: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint?: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

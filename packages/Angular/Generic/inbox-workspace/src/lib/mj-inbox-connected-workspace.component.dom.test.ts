@@ -2890,7 +2890,7 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
       expect(fixture.componentInstance.SelectedThreadID).toBeNull();
       expect(calModeBtn!.getAttribute('aria-current')).toBe('page');
       expect(inboxModeBtn!.getAttribute('aria-current')).toBeNull();
-      const calHost = el.querySelector<HTMLElement>('.mj-cal-host')?.parentElement;
+      const calHost = el.querySelector<HTMLElement>('[data-testid="inbox-calendar-workspace"]')?.parentElement;
       expect(calHost?.style.display).toBe('flex');
       const inboxWorkspaceEl = el.querySelector<HTMLElement>('.mj-inbox-workspace');
       expect(inboxWorkspaceEl?.style.display).toBe('none');
