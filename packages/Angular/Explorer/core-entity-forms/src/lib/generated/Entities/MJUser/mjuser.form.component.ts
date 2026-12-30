@@ -211,17 +211,17 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJInboxMessagesSendAuthorizedByUserID', sectionName: 'Inbox Messages (Send Authorized By User ID)', isExpanded: false },
             { sectionKey: 'mJArtifactRenditions', sectionName: 'Artifact Renditions', isExpanded: false },
             { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false },
-            { sectionKey: 'mJRecordDigestsRequestedByUserID', sectionName: 'Record Digests (Requested By User ID)', isExpanded: false },
-            { sectionKey: 'mJRecordDigestsBuiltAsUserID', sectionName: 'Record Digests (Built As User ID)', isExpanded: false },
-            { sectionKey: 'mJRecordDigestRequests', sectionName: 'Record Digest Requests', isExpanded: false },
-            { sectionKey: 'mJRecordDigestEpoches', sectionName: 'Record Digest Epoches', isExpanded: false },
-            { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false },
             { sectionKey: 'mJSchedulingHostPools', sectionName: 'Scheduling Host Pools', isExpanded: false },
             { sectionKey: 'mJCalendarAvailabilityProjections', sectionName: 'Calendar Availability Projections', isExpanded: false },
+            { sectionKey: 'mJRecordDigestsRequestedByUserID', sectionName: 'Record Digests (Requested By User ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigestsBuiltAsUserID', sectionName: 'Record Digests (Built As User ID)', isExpanded: false },
             { sectionKey: 'mJSchedulingBookings', sectionName: 'Scheduling Bookings', isExpanded: false },
+            { sectionKey: 'mJRecordDigestRequests', sectionName: 'Record Digest Requests', isExpanded: false },
             { sectionKey: 'mJSchedulingEventTypes', sectionName: 'Scheduling Event Types', isExpanded: false },
+            { sectionKey: 'mJRecordDigestEpoches', sectionName: 'Record Digest Epoches', isExpanded: false },
             { sectionKey: 'mJSchedulingHostPoolMembers', sectionName: 'Scheduling Host Pool Members', isExpanded: false },
             { sectionKey: 'mJAvailabilitySchedules', sectionName: 'Availability Schedules', isExpanded: false },
+            { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false },
             { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false }
         ]);
     }
