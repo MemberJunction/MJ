@@ -3119,6 +3119,92 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
         expect(persistedTeamsMsgIds.some((id) => id.includes('chat5-mid-traversal-M'))).toBe(true);
         const s3Cur = JSON.parse(s3.NextCursorJSON ?? '{}') as { syncedAt?: string };
         expect(s3Cur.syncedAt).toBe(t1206);
+
+        // --- Gate 9c (R6-M01): Single-sweep Teams sync ALSO clamps to sweepStart - 60s so messages arriving mid-sweep in an earlier chat are NOT lost! ---
+        const t1300 = '2026-12-30T13:00:00.000Z';
+        const t130015 = '2026-12-30T13:00:15.000Z';
+        const t130030 = '2026-12-30T13:00:30.000Z';
+        let singleSweepPass = 1;
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('/me?$select')) {
+            return new Response(JSON.stringify({ id: 'me-1', displayName: 'Alice', mail: 'alice@example.com' }), { status: 200 });
+          }
+          if (url.includes('/me/chats?')) {
+            return new Response(
+              JSON.stringify({
+                value: [
+                  { id: 'single-chat-1', chatType: 'oneOnOne', lastUpdatedDateTime: singleSweepPass === 1 ? t1206 : t130015 },
+                  { id: 'single-chat-2', chatType: 'oneOnOne', lastUpdatedDateTime: t130030 },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('/members')) {
+            return new Response(
+              JSON.stringify({
+                value: [
+                  { id: 'm1', userId: 'me-1', displayName: 'Alice', email: 'alice@example.com' },
+                  { id: 'm2', userId: 'u-bob', displayName: 'Bob', email: 'bob@example.com' },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('/chats/single-chat-1/messages')) {
+            const msgs = singleSweepPass === 1
+              ? []
+              : [{ id: 'single-chat1-mid-sweep-M', messageType: 'message', createdDateTime: t130015, from: { user: { id: 'u-bob', displayName: 'Bob' } }, body: { contentType: 'text', content: 'Single-sweep arrival M' } }];
+            return new Response(JSON.stringify({ value: msgs }), { status: 200 });
+          }
+          if (url.includes('/chats/single-chat-2/messages')) {
+            return new Response(
+              JSON.stringify({
+                value: [{ id: 'single-chat2-newer', messageType: 'message', createdDateTime: t130030, from: { user: { id: 'u-bob', displayName: 'Bob' } }, body: { contentType: 'text', content: 'Chat 2 newer' } }],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }) as typeof globalThis.fetch;
+
+        nowSpy.mockReturnValue(Date.parse(t1300));
+        const single1 = await teams.SyncAccount(
+          {
+            ...baseTeamsCtx,
+            Account: {
+              ID: ACCT_A_ID,
+              OwnerUserID: alice.ID,
+              AccountScope: 'Personal',
+              IsActive: true,
+              UserConnectedAccountID: 'uca-r5-h01',
+              SyncCursorJSON: JSON.stringify({ syncedAt: t1206 }),
+            } as unknown as MJInboxAccountEntity,
+          },
+          false,
+        );
+        const single1Cur = JSON.parse(single1.NextCursorJSON ?? '{}') as { syncedAt?: string };
+        // Must clamp to 12:59:00 (13:00 - 60s), strictly BEFORE 13:00:15 (NOT jumping to 13:00:30)!
+        expect(Date.parse(single1Cur.syncedAt ?? '')).toBeLessThan(Date.parse(t130015));
+
+        singleSweepPass = 2;
+        nowSpy.mockReturnValue(Date.parse('2026-12-30T13:02:00.000Z'));
+        await teams.SyncAccount(
+          {
+            ...baseTeamsCtx,
+            Account: {
+              ID: ACCT_A_ID,
+              OwnerUserID: alice.ID,
+              AccountScope: 'Personal',
+              IsActive: true,
+              UserConnectedAccountID: 'uca-r5-h01',
+              SyncCursorJSON: single1.NextCursorJSON,
+            } as unknown as MJInboxAccountEntity,
+          },
+          false,
+        );
+        expect(persistedTeamsMsgIds.some((id) => id.includes('single-chat1-mid-sweep-M'))).toBe(true);
       } finally {
         nowSpy.mockRestore();
       }
@@ -3318,6 +3404,44 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
       };
       const all5001 = [...failedTriageRows, ...corrBacklogRows, targetRow5001];
 
+      // R6-L01: Evaluate the ACTUAL SQL LIKE / NOT LIKE predicate in ExtraFilter so pre-fix
+      // combined LIKE clauses (which match CORE_SAVE_FAILED & correlation rows) would starve #5,001 and FAIL!
+      const evalMetadataSqlFilter = (filter: string, meta: string): boolean => {
+        // Strip leading AccountID = '...' AND and trailing AND ID > '...'
+        const body = filter
+          .replace(/^AccountID\s*=\s*'[^']*'\s+AND\s+/i, '')
+          .replace(/\s+AND\s+ID\s*>\s*'[^']*'$/i, '')
+          .trim();
+        // Strip single outer parens if wrapping the full expression
+        const unwrapped = body.startsWith('(') && body.endsWith(')') ? body.slice(1, -1) : body;
+        // Split top-level OR branches (tracking parenthesis depth)
+        const orBranches: string[] = [];
+        let depth = 0;
+        let start = 0;
+        for (let i = 0; i < unwrapped.length; i++) {
+          const ch = unwrapped[i];
+          if (ch === '(') depth++;
+          else if (ch === ')') depth--;
+          else if (depth === 0 && unwrapped.slice(i, i + 4).toUpperCase() === ' OR ') {
+            orBranches.push(unwrapped.slice(start, i).trim());
+            start = i + 4;
+            i += 3;
+          }
+        }
+        orBranches.push(unwrapped.slice(start).trim());
+        return orBranches.some((branch) => {
+          const cleanBranch = branch.startsWith('(') && branch.endsWith(')') ? branch.slice(1, -1) : branch;
+          const andParts = cleanBranch.split(/\s+AND\s+/i);
+          return andParts.every((clause) => {
+            const notLike = /MetadataJSON\s+NOT\s+LIKE\s+'%([^'%]+)%'/i.exec(clause);
+            if (notLike) return !meta.includes(notLike[1]);
+            const like = /MetadataJSON\s+LIKE\s+'%([^'%]+)%'/i.exec(clause);
+            if (like) return meta.includes(like[1]);
+            return false;
+          });
+        });
+      };
+
       const m03Prov = {
         ProviderType: 'InMemory',
         EntityByName: () => undefined,
@@ -3327,22 +3451,7 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
           const idGt = idGtMatch ? idGtMatch[1] : null;
           const filtered = all5001.filter((r) => {
             if (idGt && !(r.ID > idGt)) return false;
-            const m = r.MetadataJSON;
-            if (f.includes('INGESTION_PENDING')) {
-              const p1 = m.includes('INGESTION_PENDING');
-              const p2 = m.includes('entityResolversPending');
-              const p3 = m.includes('semanticResolutionPending') && !m.includes('semanticResolutionCompletedAt');
-              const p4 =
-                m.includes('postTriageExtensionsPending') &&
-                !m.includes('extensionsDispatchedAt') &&
-                m.includes('triageCompletedAt') &&
-                !m.includes('triagePendingReason');
-              return p1 || p2 || p3 || p4;
-            }
-            if (f.includes('correlationWritebackPending')) {
-              return m.includes('correlationWritebackPending') && !m.includes('correlationWritebackExhausted');
-            }
-            return false;
+            return evalMetadataSqlFilter(f, r.MetadataJSON);
           });
           return { Success: true, Results: filtered.slice(0, params.MaxRows ?? 100) };
         }),

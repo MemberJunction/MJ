@@ -499,10 +499,13 @@ export function ClassifyInboxSyncFailure(
     };
   }
 
-  // Unstructured error fallback: check throttle (429) BEFORE auth (401)
+  // Unstructured error fallback: check throttle (429) BEFORE auth (401).
+  // Normalize whitespace in one linear pass so classification regexes need zero unbounded
+  // quantifiers (eliminating any polynomial ReDoS backtracking on repeated whitespace).
+  const normalizedMessage = rawMessage.slice(0, 4096).replace(/\s+/g, ' ');
   const throttleRegex =
-    /\bHTTP\s*429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b|ratelimited|rateLimitExceeded|userRateLimitExceeded|rate[\s_-]?limit|throttl|too\s+many\s+requests/i;
-  if (retryAfterSeconds !== undefined || throttleRegex.test(rawMessage)) {
+    /\bHTTP ?429\b|\bstatus(?: code)? ?[:=]? ?429\b|ratelimited|rateLimitExceeded|userRateLimitExceeded|rate[ _-]?limit|throttl|too many requests/i;
+  if (retryAfterSeconds !== undefined || throttleRegex.test(normalizedMessage)) {
     return {
       HealthStatus: 'Throttled',
       IsReauthRequired: false,
@@ -513,8 +516,8 @@ export function ClassifyInboxSyncFailure(
   }
 
   const reauthRegex =
-    /\bHTTP\s*401\b|\bstatus(?:\s+code)?\s*[:=]?\s*401\b|invalid_auth|token_revoked|invalid_grant|expired\s+token|token\s+expired|requires\s+re-?authentication|reauth\s+required|unauthorized|interaction_required|invalidauthenticationtoken/i;
-  if (reauthRegex.test(rawMessage)) {
+    /\bHTTP ?401\b|\bstatus(?: code)? ?[:=]? ?401\b|invalid_auth|token_revoked|invalid_grant|expired token|token expired|requires re-?authentication|reauth required|unauthorized|interaction_required|invalidauthenticationtoken/i;
+  if (reauthRegex.test(normalizedMessage)) {
     return {
       HealthStatus: 'Reauth Required',
       IsReauthRequired: true,

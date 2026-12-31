@@ -10474,18 +10474,19 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         true,
       );
     } else {
+      // R5-H01 / R6-M01: Always clamp committed Teams syncedAt to traversalStart - 60s (both single-sweep
+      // and multi-sweep continuations) so messages arriving in already-visited chats during the sweep
+      // are re-discovered on the next sync! Legacy continuations without a recorded start time hold syncedAt.
       let effectiveHandledTimestamps = handledTimestampsMs;
-      if (wasDrainingContinuation) {
-        if (parsedTeamsExtra.PendingTraversalStartedAtMs !== null) {
-          const safeBoundaryMs = Math.max(
-            storedTeams.SyncedAtMs ?? 0,
-            parsedTeamsExtra.PendingTraversalStartedAtMs - TEAMS_CONTINUATION_OVERLAP_MS,
-          );
-          effectiveHandledTimestamps = handledTimestampsMs.map((ts) => Math.min(ts, safeBoundaryMs));
-        } else {
-          // Legacy continuation without pendingTraversalStartedAt: hold syncedAt conservatively rather than jumping past mid-traversal arrivals.
-          effectiveHandledTimestamps = [];
-        }
+      if (wasDrainingContinuation && parsedTeamsExtra.PendingTraversalStartedAtMs === null) {
+        effectiveHandledTimestamps = [];
+      } else {
+        const traversalOriginMs = parsedTeamsExtra.PendingTraversalStartedAtMs ?? sweepStartMs;
+        const safeBoundaryMs = Math.max(
+          storedTeams.SyncedAtMs ?? 0,
+          traversalOriginMs - TEAMS_CONTINUATION_OVERLAP_MS,
+        );
+        effectiveHandledTimestamps = handledTimestampsMs.map((ts) => Math.min(ts, safeBoundaryMs));
       }
       nextCursorJson = computeNextSyncCursorJson(
         ctx.Account.SyncCursorJSON,

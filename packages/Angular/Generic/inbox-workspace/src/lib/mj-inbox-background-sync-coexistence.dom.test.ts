@@ -242,7 +242,7 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
     syncAllSpy.mockRestore();
     const adapterSyncSpy = vi
       .spyOn(InboxRemoteDataAdapter.prototype, 'SyncAccount')
-      .mockResolvedValue({ Success: true, SyncedThreads: 0, SyncedMessages: 0 });
+      .mockResolvedValue({ AccountID: healthyUncovered.ID, Success: true, SyncedThreads: 0, SyncedMessages: 0 });
     vi.spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels').mockResolvedValue({
       ChannelTypes: [],
       Accounts: [healthyUncovered],
@@ -266,6 +266,7 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
 
     const { comp } = makeHarness([uncoveredBefore]);
     vi.spyOn(InboxRemoteDataAdapter.prototype, 'SyncAccount').mockResolvedValue({
+      AccountID: uncoveredBefore.ID,
       Success: true,
       SyncedThreads: 0,
       SyncedMessages: 0,
