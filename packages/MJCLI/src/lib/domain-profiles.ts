@@ -107,6 +107,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'Diagnose the local MJ environment and report what is misconfigured.',
     Runtime: { class: 'moderate', typicalSeconds: 15 },
   },
+  encrypt: {
+    Summary: 'Field-level encryption maintenance commands, including scrubbing legacy plaintext encrypted fields from Record Changes.',
+    Runtime: { class: 'variable', note: 'scales with the number of Record Changes rows for entities with encrypted fields' },
+  },
   explorer: {
     Summary: 'Post-build tasks for MJ Explorer (service worker verification and public page HTML generation).',
     Runtime: { class: 'fast' },

@@ -44,6 +44,7 @@ import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo, We
 import type { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { ActionResultSimple, RunActionParams, ActionParam } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '../EncryptionEngine';
+import { RecordChangeEncryptionScrubber } from '../RecordChangeEncryptionScrubber';
 import { EnableFieldEncryptionParams, EnableFieldEncryptionResult } from '../interfaces';
 
 /** Default batch size for field encryption when BatchSize parameter is omitted. */
@@ -347,15 +348,19 @@ export class EnableFieldEncryptionAction {
                     error
                 };
             }
-            const scrubResult = await this.scrubRecordChangesForField(
-                rv,
-                entityInfo.ID,
-                fieldName,
-                fieldInfo.CodeName,
-                batchSize,
-                scrubUser,
-                keyMarker
-            );
+            const scrubber = new RecordChangeEncryptionScrubber();
+            const scrubSummary = await scrubber.Scrub(md, {
+                DryRun: false,
+                BatchSize: batchSize,
+                EntityID: entityInfo.ID,
+                FieldName: fieldName,
+                KeyMarker: keyMarker,
+            });
+            const scrubResult = {
+                queryFailed: !scrubSummary.Success && scrubSummary.RowsScanned === 0,
+                scrubbedCount: scrubSummary.RowsScrubbed,
+                failedCount: scrubSummary.RowsFailed,
+            };
 
             if (scrubResult.queryFailed || scrubResult.failedCount > 0) {
                 const error = scrubResult.queryFailed

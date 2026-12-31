@@ -12391,6 +12391,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.8
         version: link:../../MJCoreEntities
+      '@memberjunction/encryption':
+        specifier: 6.3.0-edge.8
+        version: link:../../Encryption
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../../MJGlobal
@@ -15235,6 +15238,9 @@ importers:
       '@memberjunction/dynamic-packages':
         specifier: 6.3.0-edge.8
         version: link:../DynamicPackages
+      '@memberjunction/encryption':
+        specifier: 6.3.0-edge.8
+        version: link:../Encryption
       '@memberjunction/generic-database-provider':
         specifier: 6.3.0-edge.8
         version: link:../GenericDatabaseProvider

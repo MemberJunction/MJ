@@ -6,8 +6,8 @@ import {
   ContentChildren, QueryList, AfterContentInit, DoCheck, OnDestroy,
   ViewChild, ViewEncapsulation, ElementRef, Injector
 } from '@angular/core';
-import { BaseEntity, BaseEntityEvent, CompositeKey, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type EntityRelationshipInfo, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
-import { EscapeSQLString, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
+import { BaseEntity, BaseEntityEvent, CompositeKey, EncryptedFieldNamesIncludingInherited, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type EntityRelationshipInfo, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, EscapeSQLString, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfoEngine, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { Subject } from 'rxjs';
@@ -4609,6 +4609,19 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         (f.CodeName && f.CodeName.toLowerCase() === req.FieldName.toLowerCase())
     );
     if (!targetField) return;
+
+    const isEncryptedTarget = Boolean(targetField.EntityFieldInfo?.Encrypt) ||
+      EncryptedFieldNamesIncludingInherited(record.EntityInfo).has(targetField.Name.trim().toLowerCase());
+    const isMaskedOrCiphertext = req.HistoricalValue === ENCRYPTED_SENTINEL ||
+      (typeof req.HistoricalValue === 'string' && req.HistoricalValue.startsWith(ENCRYPTION_MARKER));
+    if (isEncryptedTarget && isMaskedOrCiphertext) {
+      this.notificationService.CreateSimpleNotification(
+        `Encrypted field '${targetField.EntityFieldInfo?.DisplayNameOrName || targetField.Name}' cannot be restored from change history; please re-enter the value.`,
+        'warning',
+        5000,
+      );
+      return;
+    }
 
     const savedSourceChange = this.activePreviewSourceChange;
     const savedIndex = this.ActiveVersionPreview?.CurrentIndex;

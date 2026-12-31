@@ -20,30 +20,34 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     };
 });
 
-vi.mock('@memberjunction/core', () => ({
-    LogError: vi.fn(),
-    LogStatus: vi.fn(),
-    Metadata: class {
-        public static get Provider() {
-            return mockMetadataProvider.current;
-        }
-        get Entities() {
-            return mockMetadataEntities.current;
-        }
-    },
-    RunView: class {
-        public static FromMetadataProvider() {
-            return { RunView: mockRunViewFn };
-        }
-        public RunView = mockRunViewFn;
-    },
-    UserInfo: class {},
-    WellKnownUserSource: {
-        Instance: {
-            GetSystemUser: mockGetSystemUserFn,
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: vi.fn(),
+        LogStatus: vi.fn(),
+        Metadata: class {
+            public static get Provider() {
+                return mockMetadataProvider.current;
+            }
+            get Entities() {
+                return mockMetadataEntities.current;
+            }
         },
-    },
-}));
+        RunView: class {
+            public static FromMetadataProvider() {
+                return { RunView: mockRunViewFn };
+            }
+            public RunView = mockRunViewFn;
+        },
+        UserInfo: class {},
+        WellKnownUserSource: {
+            Instance: {
+                GetSystemUser: mockGetSystemUserFn,
+            },
+        },
+    };
+});
 
 vi.mock('@memberjunction/actions-base', () => ({
     ActionResultSimple: {},

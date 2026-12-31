@@ -10,10 +10,11 @@ import {
 } from '@angular/core';
 import {
   BaseEntity,
+  EncryptedFieldNamesIncludingInherited,
   EntityFieldInfo,
   EntityInfo,
 } from '@memberjunction/core';
-import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { ChangeValuesMatch, FormatChangeValue } from '../format-change-value';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -487,7 +488,12 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
 
     const isImmutable = !!field && (field.ReadOnly || field.IsPrimaryKey);
     const isMissingInSchema = !field;
-    const isEncryptedMasked = Boolean(field?.Encrypt) && snapshotValue === ENCRYPTED_SENTINEL;
+    const isEncryptedField = Boolean(field?.Encrypt) ||
+      EncryptedFieldNamesIncludingInherited(entityInfo).has(fieldName.trim().toLowerCase());
+    const isEncryptedMasked = isEncryptedField && (
+      snapshotValue === ENCRYPTED_SENTINEL ||
+      (typeof snapshotValue === 'string' && snapshotValue.startsWith(ENCRYPTION_MARKER))
+    );
     const formattedRestore = FormatChangeValue(snapshotValue, field);
     const formattedCurrent = this.Mode === 'undelete'
       ? ''

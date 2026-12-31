@@ -1598,6 +1598,35 @@ Key flags: `--dir <path>`, `--major <n>`, `--ref <git-ref>`, `--from <path>`, `-
 
 ---
 
+### mj encrypt
+
+Field-level encryption maintenance commands.
+
+#### mj encrypt scrub-record-changes
+
+Scrub legacy plaintext values of encrypted entity fields (`EntityField.Encrypt = true`, including inherited IS-A fields) out of `MJ: Record Changes` (`FullRecordJSON`, `ChangesJSON`, and `ChangesDescription`), replacing plaintext with the canonical `[!ENCRYPTED$]` sentinel while preserving existing ciphertext. Dry-run by default; pass `--commit` to write scrubbed rows back.
+
+```bash
+# Dry-run across all entities with encrypted fields
+mj encrypt scrub-record-changes
+
+# Dry-run for a single entity with JSON output
+mj encrypt scrub-record-changes --entity "MJ: Credentials" --json
+
+# Commit scrubbed rows in batches of 500
+mj encrypt scrub-record-changes --commit --batch-size 500
+```
+
+| Flag | Description |
+|------|-------------|
+| `--entity <name>` | Limit scrubbing to a single entity name |
+| `--field <name>` | Limit scrubbing to a single encrypted field (requires `--entity`) |
+| `--batch-size <n>` | Number of `MJ: Record Changes` rows per page (default `500`) |
+| `--commit` | Persist scrubbed rows to the database (default is dry-run) |
+| `--json` | Emit structured JSON summary |
+
+---
+
 ### mj usage
 
 Tier-1 progressive-disclosure command map for AI agents and developers. Lists every command domain with its one-line summary and runtime class, then directs callers to `mj <domain> usage`.

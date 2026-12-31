@@ -101,6 +101,13 @@ export { AzureKeyVaultKeySource } from './providers/AzureKeyVaultKeySource';
 // Actions for key management and data migration
 export { RotateEncryptionKeyAction } from './actions/RotateEncryptionKeyAction';
 export { EnableFieldEncryptionAction } from './actions/EnableFieldEncryptionAction';
+export { ScrubEncryptedRecordChangesAction } from './actions/ScrubEncryptedRecordChangesAction';
+export {
+    RecordChangeEncryptionScrubber,
+    type RecordChangeScrubOptions,
+    type EntityScrubSummary,
+    type RecordChangeScrubResult,
+} from './RecordChangeEncryptionScrubber';
 
 // Reusable salted scrypt password hashing and memorable password generation
 export {
