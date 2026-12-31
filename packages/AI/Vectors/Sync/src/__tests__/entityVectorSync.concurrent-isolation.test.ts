@@ -286,6 +286,7 @@ function buildProvider(defaultUser: UserInfo): IMetadataProvider {
     CurrentUser: defaultUser,
     ConfigData: { MJCoreSchemaName: '__mj' },
     Entities: entities,
+    EntityByName: () => undefined,
     GetEntityObject: async () => {
       const entity = {
         EntityID: '',
