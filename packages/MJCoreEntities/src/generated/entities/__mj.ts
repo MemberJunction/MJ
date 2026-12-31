@@ -137654,6 +137654,174 @@ export class MJRemoteOperationEntity extends BaseEntity<MJRemoteOperationEntityT
     }
 
     /**
+    * * Field Name: ExposureTier
+    * * Display Name: Exposure Tier
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Internal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+    * * Description: Publication exposure tier for this Remote Operation: Internal (staff/server only), AuthenticatedExternal (authenticated external surfaces), or PublicAnonymous (publicly callable on external surfaces). Effective policy is Code Floor intersect Release Metadata intersect Operator Override.
+    */
+    get ExposureTier(): 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous' {
+        return this.Get('ExposureTier');
+    }
+    set ExposureTier(value: 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous') {
+        this.Set('ExposureTier', value);
+    }
+
+    /**
+    * * Field Name: ApplicationID
+    * * Display Name: Application ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+    * * Description: Optional foreign key to Application for application-level Remote Operation governance and scoping.
+    */
+    get ApplicationID(): string | null {
+        return this.Get('ApplicationID');
+    }
+    set ApplicationID(value: string | null) {
+        this.Set('ApplicationID', value);
+    }
+
+    /**
+    * * Field Name: AuthorizationID
+    * * Display Name: Authorization ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Authorizations (vwAuthorizations.ID)
+    * * Description: Optional foreign key to Authorization evaluated centrally via AuthorizationEvaluator before invoking this Remote Operation.
+    */
+    get AuthorizationID(): string | null {
+        return this.Get('AuthorizationID');
+    }
+    set AuthorizationID(value: string | null) {
+        this.Set('AuthorizationID', value);
+    }
+
+    /**
+    * * Field Name: AllowedPrincipalClasses
+    * * Display Name: Allowed Principal Classes
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Optional comma-delimited allowlist of principal authentication classes permitted to invoke this operation (UserJWT, APIKey, MagicLink, PublicAnonymous, System). NULL inherits tier defaults.
+    */
+    get AllowedPrincipalClasses(): string | null {
+        return this.Get('AllowedPrincipalClasses');
+    }
+    set AllowedPrincipalClasses(value: string | null) {
+        this.Set('AllowedPrincipalClasses', value);
+    }
+
+    /**
+    * * Field Name: SideEffectClass
+    * * Display Name: Side Effect Class
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Write
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin
+    *   * Read
+    *   * Write
+    * * Description: Coarse side-effect classification: Read, Write, or Admin. Drives HTTP GET eligibility (Read + PublicAnonymous only) and public exposure invariants.
+    */
+    get SideEffectClass(): 'Admin' | 'Read' | 'Write' {
+        return this.Get('SideEffectClass');
+    }
+    set SideEffectClass(value: 'Admin' | 'Read' | 'Write') {
+        this.Set('SideEffectClass', value);
+    }
+
+    /**
+    * * Field Name: MaxCallsPerMinute
+    * * Display Name: Max Calls Per Minute
+    * * SQL Data Type: int
+    * * Description: Optional per-principal sliding-window rate limit (maximum calls per minute) enforced centrally in the Remote Operation dispatcher.
+    */
+    get MaxCallsPerMinute(): number | null {
+        return this.Get('MaxCallsPerMinute');
+    }
+    set MaxCallsPerMinute(value: number | null) {
+        this.Set('MaxCallsPerMinute', value);
+    }
+
+    /**
+    * * Field Name: MaxInputBytes
+    * * Display Name: Max Input Bytes
+    * * SQL Data Type: int
+    * * Description: Optional maximum serialized input payload size in bytes enforced before scope resolution and handler execution.
+    */
+    get MaxInputBytes(): number | null {
+        return this.Get('MaxInputBytes');
+    }
+    set MaxInputBytes(value: number | null) {
+        this.Set('MaxInputBytes', value);
+    }
+
+    /**
+    * * Field Name: DefaultAuditLevel
+    * * Display Name: Default Audit Level
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Errors
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Always
+    *   * Errors
+    *   * None
+    * * Description: Default audit-logging verbosity for invocations of this operation: None, Errors (log failures only), or Always (log every invocation).
+    */
+    get DefaultAuditLevel(): 'Always' | 'Errors' | 'None' {
+        return this.Get('DefaultAuditLevel');
+    }
+    set DefaultAuditLevel(value: 'Always' | 'Errors' | 'None') {
+        this.Set('DefaultAuditLevel', value);
+    }
+
+    /**
+    * * Field Name: OperatorExposureOverride
+    * * Display Name: Operator Exposure Override
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+    * * Description: Sync-exempt operator exposure ceiling override (Internal, AuthenticatedExternal, or PublicAnonymous). Can only demote below Code Floor and Release Metadata; preserved across metadata sync.
+    */
+    get OperatorExposureOverride(): 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous' | null {
+        return this.Get('OperatorExposureOverride');
+    }
+    set OperatorExposureOverride(value: 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous' | null) {
+        this.Set('OperatorExposureOverride', value);
+    }
+
+    /**
+    * * Field Name: OperatorIsInvokableOverride
+    * * Display Name: Operator Is Invokable Override
+    * * SQL Data Type: bit
+    * * Description: Sync-exempt operator emergency kill-switch. When 0, invocation is refused across all channels even when Status is Active; preserved across metadata sync.
+    */
+    get OperatorIsInvokableOverride(): boolean | null {
+        return this.Get('OperatorIsInvokableOverride');
+    }
+    set OperatorIsInvokableOverride(value: boolean | null) {
+        this.Set('OperatorIsInvokableOverride', value);
+    }
+
+    /**
+    * * Field Name: OperatorMaxCallsPerMinuteOverride
+    * * Display Name: Operator Max Calls Per Minute Override
+    * * SQL Data Type: int
+    * * Description: Sync-exempt operator rate-limit ceiling override (maximum calls per minute). Tightens below MaxCallsPerMinute when lower; preserved across metadata sync.
+    */
+    get OperatorMaxCallsPerMinuteOverride(): number | null {
+        return this.Get('OperatorMaxCallsPerMinuteOverride');
+    }
+    set OperatorMaxCallsPerMinuteOverride(value: number | null) {
+        this.Set('OperatorMaxCallsPerMinuteOverride', value);
+    }
+
+    /**
     * * Field Name: Category
     * * Display Name: Category Name
     * * SQL Data Type: nvarchar(255)
@@ -137669,6 +137837,24 @@ export class MJRemoteOperationEntity extends BaseEntity<MJRemoteOperationEntityT
     */
     get CodeApprovedByUser(): string | null {
         return this.Get('CodeApprovedByUser');
+    }
+
+    /**
+    * * Field Name: Application
+    * * Display Name: Application
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Application(): string | null {
+        return this.Get('Application');
+    }
+
+    /**
+    * * Field Name: Authorization
+    * * Display Name: Authorization
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Authorization(): string | null {
+        return this.Get('Authorization');
     }
 }
 

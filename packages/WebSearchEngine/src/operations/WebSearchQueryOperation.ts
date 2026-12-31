@@ -7,7 +7,7 @@
  * @module @memberjunction/web-search-engine
  */
 import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, IMetadataProvider, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
 import {
     WebSearchQueryOperation,
     type WebSearchQueryInput,
@@ -18,6 +18,24 @@ import type { WebSearchParams } from '../types';
 
 @RegisterClass(BaseRemotableOperation, 'WebSearch.Query')
 export class WebSearchQueryServerOperation extends WebSearchQueryOperation {
+    protected override async Authorize(
+        _input: WebSearchQueryInput,
+        user: UserInfo,
+        context?: RemoteOpServerContext,
+    ): Promise<boolean> {
+        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous) {
+            return false;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return true;
+        }
+        const provider = context?.provider;
+        const entity = provider?.EntityByName?.('MJ: Web Search Providers');
+        if (entity) {
+            return Boolean(entity.GetUserPermisions(user).CanRead);
+        }
+        return true;
+    }
     protected async InternalExecute(
         input: WebSearchQueryInput,
         provider: IMetadataProvider,

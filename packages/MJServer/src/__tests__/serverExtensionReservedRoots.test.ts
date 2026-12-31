@@ -37,6 +37,7 @@ describe('coreReservedServerExtensionRoots', () => {
             exportedStringConst('pages/PagesEdgeRouter.ts', 'PAGES_MOUNT_PATH'),
             exportedStringConst('booking/BookingEdgeRouter.ts', 'BOOKING_PAGE_MOUNT_PATH'),
             exportedStringConst('booking/BookingEdgeRouter.ts', 'BOOKING_API_MOUNT_PATH'),
+            exportedStringConst('externalOps/ExternalOpsConstants.ts', 'EXTERNAL_OPS_GRAPHQL_MOUNT_PATH'),
         ]);
     });
 

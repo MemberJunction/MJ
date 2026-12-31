@@ -36,7 +36,8 @@ pnpm --filter @memberjunction/global exec vitest run \
   src/__tests__/PlatformStringCompliance.test.ts \
   src/__tests__/StaticNumericLiteralCompliance.test.ts \
   src/__tests__/RawSqlPoolCompliance.test.ts \
-  src/__tests__/PromptRunWriterCompliance.test.ts || status=1
+  src/__tests__/PromptRunWriterCompliance.test.ts \
+  src/__tests__/RemoteOperationSurfaceCompliance.test.ts || status=1
 
 # MJCore's own config: the shared one finds no project from inside MJCore, and MJCore's config
 # does not exclude this scanner.
