@@ -1293,7 +1293,7 @@ import {
     PDLEnrichPeopleAction,
 } from '@memberjunction/actions-peopledatalabs';
 
-// @memberjunction/encryption (6 classes)
+// @memberjunction/encryption (7 classes)
 import {
     AWSKMSKeySource,
     AzureKeyVaultKeySource,
@@ -1301,6 +1301,7 @@ import {
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
 } from '@memberjunction/encryption';
 
 // @memberjunction/entity-communications-base (1 classes)
@@ -3810,6 +3811,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ScrubEncryptedRecordChangesAction,
     MJEntityCommunicationMessageTypeEntityExtended,
     ExcelAddinBuildWorkbookServerOperation,
     ExcelAddinCreateConnectionServerOperation,
@@ -4009,11 +4011,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentActionsHelper,
     AgentCompactionHelper,
     AgentIterationHelper,
-    AgentLimitsHelper,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentLimitsHelper,
     AgentMessagingHelper,
     AgentPayloadHelper,
     AgentPromptHelper,
@@ -4213,11 +4215,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     EvaluateSampledAgentRunsDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
-    MaterializationRefreshScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MaterializationRefreshScheduledJobDriver,
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
@@ -5037,7 +5039,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2186;
+export const CLASS_REGISTRATIONS_COUNT = 2187;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

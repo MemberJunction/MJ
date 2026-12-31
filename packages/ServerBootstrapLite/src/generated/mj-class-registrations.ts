@@ -1200,7 +1200,7 @@ import {
     PDLEnrichPeopleAction,
 } from '@memberjunction/actions-peopledatalabs';
 
-// @memberjunction/encryption (6 classes)
+// @memberjunction/encryption (7 classes)
 import {
     AWSKMSKeySource,
     AzureKeyVaultKeySource,
@@ -1208,6 +1208,7 @@ import {
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
 } from '@memberjunction/encryption';
 
 // @memberjunction/feature-pipelines (2 classes)
@@ -3344,6 +3345,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
@@ -3368,11 +3370,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
-    MemberJunctionConnector,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
     CreateQuickBooksJournalEntryAction,
@@ -3572,11 +3574,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RecordProcessCancelRunServerOperation,
     RecordProcessGetRunStatusServerOperation,
     RecordProcessPauseRunServerOperation,
-    RecordProcessResumeRunServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
     ArchiveExtractor,
     BrowserLoginAccessDriver,
@@ -3776,11 +3778,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
     MJMLSearchStrategyComparisonEntityServer,
-    MJMLTrainingPipelineEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
     MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
@@ -4358,7 +4360,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1949;
+export const CLASS_REGISTRATIONS_COUNT = 1950;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
