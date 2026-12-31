@@ -735,6 +735,32 @@ describe('InstallerEngine', () => {
       );
     });
 
+    it('reports an AI subscription as configured but unverified when the CLI drivers are on and no key is set', async () => {
+      const mockDiagnostics = { Checks: [], HasFailures: false, Failures: [], Warnings: [], LastInstall: null, AddCheck: vi.fn() };
+      mockPreflightRunDiagnostics.mockResolvedValue(mockDiagnostics);
+      mockCodeGenRunKnownIssueChecks.mockResolvedValue([]);
+      for (const name of ['OPENAI', 'ANTHROPIC', 'GEMINI', 'GROQ', 'MISTRAL']) {
+        vi.stubEnv(`${name}_API_KEY`, '');
+      }
+      const aiCheck = async (flag: string) => {
+        mockDiagnostics.AddCheck.mockClear();
+        vi.stubEnv('MJ_ENABLE_CLI_HARNESS_LLMS', flag);
+        await engine.Doctor('/test/dir');
+        return mockDiagnostics.AddCheck.mock.calls.map(([check]) => check).find((c) => c.Name === 'AI provider credentials');
+      };
+
+      try {
+        const enabled = await aiCheck('1');
+        expect(enabled).toMatchObject({ Status: 'info', Code: 'AI_CLI_SUBSCRIPTION_ENABLED', Scope: 'ai' });
+        expect(enabled.Message).toContain('does not test the login');
+        expect(await aiCheck('')).toMatchObject({ Status: 'warn', Code: 'AI_CREDENTIAL_MISSING' });
+        vi.stubEnv('OPENAI_API_KEY', 'sk-test-123');
+        expect(await aiCheck('1')).toMatchObject({ Status: 'pass', Code: 'AI_CREDENTIAL_OK' });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('filters checks by Scope when Scope option is provided', async () => {
       const mockDiagnostics = {
         Checks: [

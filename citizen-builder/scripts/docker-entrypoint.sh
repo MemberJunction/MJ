@@ -140,6 +140,11 @@ if [ -f "/workspace/package.json" ] && [ ! -d "$STATE_DIR" ]; then
 fi
 mkdir -p "$STATE_DIR"
 
+# Install the AI subscription CLIs named in AI_CLI_SUBSCRIPTIONS, if any. This comes after the
+# check above, which reads a missing $STATE_DIR as an older workspace, and before first-time setup
+# so the user can log in while that runs.
+bash /work/scripts/install-ai-clis.sh || true
+
 if [ ! -f "$STATE_DIR/provisioned" ]; then
   CURRENT_ENV_HASH="$(compute_provisioning_env_hash)"
   if [ -f "$STATE_DIR/failed-env-hash" ]; then
@@ -417,7 +422,7 @@ if [ -f "turbo.json" ]; then
       const turbo = JSON.parse(fs.readFileSync('turbo.json', 'utf8'));
       const passThrough = new Set(turbo.globalPassThroughEnv || []);
       let changed = false;
-      for (const entry of ['AI_VENDOR_API_KEY__*', 'ANTHROPIC_WORKSPACE_ID', 'MJ_*', 'DB_*', 'CODEGEN_DB_*', 'GRAPHQL_*', 'OPEN_APP_*', 'GITHUB_TOKEN']) {
+      for (const entry of ['AI_VENDOR_API_KEY__*', 'ANTHROPIC_WORKSPACE_ID', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_HOME', 'MJ_*', 'DB_*', 'CODEGEN_DB_*', 'GRAPHQL_*', 'OPEN_APP_*', 'GITHUB_TOKEN']) {
         if (!passThrough.has(entry)) {
           passThrough.add(entry);
           changed = true;

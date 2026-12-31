@@ -66,6 +66,13 @@ services:
       AI_VENDOR_API_KEY__GeminiLLM: "${GEMINI_API_KEY:-}"
       AI_VENDOR_API_KEY__GroqLLM: "${GROQ_API_KEY:-}"
       AI_VENDOR_API_KEY__MistralLLM: "${MISTRAL_API_KEY:-}"
+      # AI subscriptions used through the vendor's own CLI instead of an API key. MemberJunction
+      # uses these CLIs only when MJ_ENABLE_CLI_HARNESS_LLMS is on, so it follows the setting.
+      # Logins are kept on the workspace volume (see scripts/install-ai-clis.sh).
+      AI_CLI_SUBSCRIPTIONS: "${AI_CLI_SUBSCRIPTIONS:-}"
+      MJ_ENABLE_CLI_HARNESS_LLMS: "${AI_CLI_SUBSCRIPTIONS:+1}"
+      CLAUDE_CONFIG_DIR: "/workspace/.citizen-builder/ai-cli/claude"
+      CODEX_HOME: "/workspace/.citizen-builder/ai-cli/codex"
       # Business Context Open App (More Cheese default or custom enterprise app)
       OPEN_APP_INSTALL_URL: "${OPEN_APP_INSTALL_URL:-https://github.com/MemberJunction/more-cheese}"
       OPEN_APP_VERSION: "${OPEN_APP_VERSION:-}"

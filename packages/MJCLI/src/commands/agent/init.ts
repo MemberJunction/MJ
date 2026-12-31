@@ -18,7 +18,9 @@ import ora from 'ora-classic';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const LLM_API_KEY_VARS = [
+/** The .env settings that give agents a model to run on: an API key, or a subscription used through its CLI. */
+const AI_ACCESS_VARS = [
+  'AI_CLI_SUBSCRIPTIONS',
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
   'GEMINI_API_KEY',
@@ -63,7 +65,7 @@ export default class AgentInit extends Command {
     start: Flags.boolean({
       char: 's',
       description:
-        'Start Docker containers and run bootstrap immediately after initialization (starts automatically when an LLM API key is configured; otherwise skips startup until you add one unless --start is passed; pass --no-start to always skip).',
+        'Start Docker containers and run bootstrap immediately after initialization (starts automatically when an LLM API key or AI subscription is configured; otherwise skips startup until you add one unless --start is passed; pass --no-start to always skip).',
       default: true,
       allowNo: true,
     }),
@@ -72,7 +74,7 @@ export default class AgentInit extends Command {
     }),
     'skip-docker-check': Flags.boolean({
       description:
-        'Skip the Docker availability check and assume Docker is running (the stack still starts when --start is passed or an LLM API key is configured, unless --no-start is passed).',
+        'Skip the Docker availability check and assume Docker is running (the stack still starts when --start is passed or an LLM API key or AI subscription is configured, unless --no-start is passed).',
       default: false,
     }),
   };
@@ -163,21 +165,21 @@ export default class AgentInit extends Command {
       await this.checkPortsAvailable(targetDir);
     }
 
-    // 7. Start Docker only when explicitly requested with --start, or when an LLM API key is
-    //    already configured in .env or process.env (unless --no-start was passed).
+    // 7. Start Docker only when explicitly requested with --start, or when an LLM API key or AI
+    //    subscription is already configured in .env or process.env (unless --no-start was passed).
     const startExplicit = metadata.flags.start?.setFromDefault !== true;
-    const hasLlmKey = this.hasConfiguredLlmApiKey(envPath);
-    const shouldStart = startExplicit ? flags.start : hasLlmKey;
+    const hasAiAccess = this.hasConfiguredAiAccess(envPath);
+    const shouldStart = startExplicit ? flags.start : hasAiAccess;
 
     if (shouldStart && dockerAvailable) {
       this.startEnvironment(targetDir);
     } else {
       if (!dockerAvailable && !flags['skip-docker-check']) {
         this.printDockerInstallInstructions();
-      } else if (dockerAvailable && !startExplicit && !hasLlmKey) {
+      } else if (dockerAvailable && !startExplicit && !hasAiAccess) {
         this.log(
           chalk.yellow(
-            '\n⏸️  Skipping automatic Docker startup because no LLM API key is configured yet (pass --start to start anyway).'
+            '\n⏸️  Skipping automatic Docker startup because no LLM API key or AI subscription is configured yet (pass --start to start anyway).'
           )
         );
       }
@@ -196,8 +198,8 @@ export default class AgentInit extends Command {
     }
   }
 
-  private hasConfiguredLlmApiKey(envPath: string): boolean {
-    for (const key of LLM_API_KEY_VARS) {
+  private hasConfiguredAiAccess(envPath: string): boolean {
+    for (const key of AI_ACCESS_VARS) {
       if (process.env[key]?.trim()) {
         return true;
       }
@@ -206,7 +208,7 @@ export default class AgentInit extends Command {
       return false;
     }
     const content = readFileSync(envPath, 'utf8');
-    for (const key of LLM_API_KEY_VARS) {
+    for (const key of AI_ACCESS_VARS) {
       const match = content.match(new RegExp(`^${key}=(.+)$`, 'm'));
       if (match) {
         const val = match[1].trim().replace(/^["']|["']$/g, '').trim();
@@ -480,7 +482,9 @@ export default class AgentInit extends Command {
     const { apiPort, explorerPort } = this.readPortsFromEnv(targetDir);
     this.log(chalk.bold.white('\n📋 Next Steps:'));
     this.log(`1. Navigate to your workspace:\n   ${chalk.cyan(`cd ${path.relative(process.cwd(), targetDir) || '.'}`)}`);
-    this.log(`2. Add your LLM API keys in ${chalk.yellow('.env')}`);
+    this.log(
+      `2. In ${chalk.yellow('.env')}, set ${chalk.yellow('AI_CLI_SUBSCRIPTIONS')} to use your Claude, ChatGPT or Antigravity subscription, or add an LLM API key`
+    );
     if (dockerAvailable) {
       this.log(`3. Start your local environment:\n   ${chalk.cyan('docker compose up -d')}`);
     } else {

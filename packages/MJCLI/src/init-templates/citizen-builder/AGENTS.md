@@ -359,11 +359,18 @@ docker compose exec -T mj mj doctor --format json
 ```
 Filter by specific scopes if diagnosing an issue:
 ```bash
-docker compose exec -T mj mj doctor --format json --scope ai       # Check AI provider API keys
+docker compose exec -T mj mj doctor --format json --scope ai       # Check AI provider access
 docker compose exec -T mj mj doctor --format json --scope runtime  # Check base encryption key & ports
 docker compose exec -T mj mj doctor --format json --scope install  # Check node, npm, and packages
 ```
 If checks return warnings or failures with remediations (`Remediation.Command`), apply safe remediations or prompt the user for missing credentials.
+
+**When `AI_CLI_SUBSCRIPTIONS` is set in `.env`**, agents run on the user's subscription through a CLI inside the container, and `mj doctor` can't see whether it is logged in. Check it before the first test run:
+```bash
+docker compose exec -T mj claude auth status    # claude: "loggedIn": true
+docker compose exec -T mj codex login status    # codex: exits 0 when logged in
+```
+If it isn't logged in, ask the user to run the matching command **in their own terminal** (it needs a browser and an interactive prompt): `docker compose exec mj claude auth login`, `docker compose exec mj codex login --device-auth`, or `docker compose exec mj agy`. The login you use on their computer does not carry over into the container. Never ask for a key, token or login code in the chat.
 
 ### Step 4: Reason & Plan the Configuration
 Determine:

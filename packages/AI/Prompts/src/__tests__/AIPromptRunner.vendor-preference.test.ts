@@ -819,6 +819,32 @@ describe('AIPromptRunner — AI Configuration Vendor Preference & Keyless/CLI Fa
       expect(r.model?.ID).toBe(TEST_MODEL.Gemini3Flash);
       expect(r.vendorDriverClass).toBe('AntigravityCliTestLLM');
     });
+
+    it('runs a prompt pinned to a cloud vendor on a subscription CLI when only the env opt-in is set, and on its pinned vendor once that has a key', async () => {
+      // The Loop agent type's system prompt has this shape: 'Specific', every row pinned to a cloud vendor.
+      const pinnedPrompt = makePrompt({ SelectionStrategy: 'Specific' });
+      const seedPinned = (cloudDrivers: string[]) => {
+        seedCatalog(cloudDrivers);
+        h.state.promptModels = [
+          makePromptModel({ PromptID: 'prompt-vp-1', ModelID: TEST_MODEL.Gemini3Flash, VendorID: CLI_VENDOR.Google, Priority: 20 }),
+        ] as never;
+      };
+      process.env.MJ_ENABLE_CLI_HARNESS_LLMS = '1';
+
+      seedPinned([]);
+      const onSubscription = await selectModel(runner, pinnedPrompt);
+      expect(onSubscription.model?.ID).toBe(TEST_MODEL.ClaudeOpus45);
+      expect(onSubscription.vendorDriverClass).toBe('ClaudeCodeCliTestLLM');
+
+      seedPinned(['GoogleCloudTestLLM']);
+      const onKey = await selectModel(runner, pinnedPrompt);
+      expect(onKey.model?.ID).toBe(TEST_MODEL.Gemini3Flash);
+      expect(onKey.vendorDriverClass).toBe('GoogleCloudTestLLM');
+
+      delete process.env.MJ_ENABLE_CLI_HARNESS_LLMS;
+      seedPinned([]);
+      expect((await selectModel(runner, pinnedPrompt)).model).toBeNull();
+    });
   });
 
   // -------------------------------------------------------------------------
