@@ -3930,7 +3930,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Executes an ad-hoc SQL query directly, with security validation.
      * SQL must be a SELECT or WITH (CTE) statement — mutations are rejected.
      */
-    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo, limits?: ReadLimits): Promise<RunQueryResult> {
         try {
             const validator = SQLExpressionValidator.Instance;
             const validation = validator.ValidateFullQuery(params.SQL!, this.PlatformKey);
@@ -3950,7 +3950,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 });
             }
 
-            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser);
+            const effectiveLimits = limits ?? GetEnforcedReadLimits();
+            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser, effectiveLimits);
 
             return {
                 Success: true,
@@ -3978,9 +3979,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private async runAdhocSQL(
         params: RunQueryParams,
         contextUser?: UserInfo,
-    ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
         // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
-        const limits = GetEnforcedReadLimits();
+        limits: ReadLimits = GetEnforcedReadLimits(),
+    ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
         const max = limits.QueryRows(params.MaxRows, contextUser);
         const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);

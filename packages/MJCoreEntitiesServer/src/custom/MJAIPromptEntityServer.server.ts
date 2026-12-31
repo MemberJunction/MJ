@@ -125,7 +125,7 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const operation = this.IsSaved ? 'update' : 'create';
         if (!this.ContextCurrentUser?.ID?.trim() || this.ContextCurrentUser.IsActive === false ||
-            !this.CheckPermissions(this.IsSaved ? EntityPermissionType.Update : EntityPermissionType.Create, true)) {
+            !this.CheckPermissions(this.IsSaved ? EntityPermissionType.Update : EntityPermissionType.Create, false)) {
             return RecordOwnerOnlyRefusal(this, operation, 'Prompt write permission required.');
         }
 
@@ -138,7 +138,8 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
         }
 
         const provider = this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase;
-        if (!CanWriteTemplateContent(this.ContextCurrentUser, provider)) {
+        const linkedOperation = originalID === null ? 'create' : 'update';
+        if (!CanWriteTemplateContent(this.ContextCurrentUser, provider, linkedOperation)) {
             return RecordOwnerOnlyRefusal(this, operation, 'Template content write permission required.');
         }
 
