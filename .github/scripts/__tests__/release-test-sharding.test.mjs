@@ -93,7 +93,7 @@ describe('release-test.yml — sharded unit-test graph (#6099)', () => {
         const gateBlock = readJobBlock(RELEASE_TEXT, 'unit-tests');
         expect(gateBlock).not.toMatch(/npm test/);
         expect(gateBlock).toMatch(/^ {4}name: Unit Tests \(Vitest\)$/m);
-        expect(gateBlock).toMatch(/if:\s*\$\{\{\s*always\(\) && !cancelled\(\) && github\.event_name != 'schedule'\s*\}\}/);
+        expect(gateBlock).toMatch(/if:\s*\$\{\{\s*always\(\) && !cancelled\(\) && \(?github\.event_name != 'schedule'(?: \|\| inputs\.force_unit_tests == true)?\)?\s*\}\}/);
         expect(readJobNeeds(RELEASE_TEXT, 'unit-tests')).toEqual(['build', 'test']);
     });
 

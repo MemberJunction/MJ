@@ -57,6 +57,7 @@ export class GraphAcknowledgeMetricTriggerEventOperation extends BaseRemotableOp
     GraphAcknowledgeMetricTriggerEventOutput
 > {
     public readonly OperationKey = GRAPH_METRIC_TRIGGER_ACK_EVENT_OPERATION;
+    public override readonly RequiredScope = 'graph:write';
 }
 
 /**

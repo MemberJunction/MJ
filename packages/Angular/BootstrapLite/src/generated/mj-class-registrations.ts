@@ -932,9 +932,10 @@ import {
     SpotlightStepRenderer,
 } from '@memberjunction/ng-tours';
 
-// @memberjunction/ng-explorer-core (13 classes)
+// @memberjunction/ng-explorer-core (14 classes)
 import {
     ConnectedAccountOAuthConsentCommandHandler,
+    CoreMeetingFollowUpTaskWriter,
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
@@ -1822,6 +1823,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SidePanelTourPresenterComponent,
     SpotlightStepRenderer,
     ConnectedAccountOAuthConsentCommandHandler,
+    CoreMeetingFollowUpTaskWriter,
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
@@ -1851,7 +1853,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 852;
+export const CLASS_REGISTRATIONS_COUNT = 853;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

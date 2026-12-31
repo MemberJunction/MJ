@@ -14,6 +14,10 @@
       "types": "./dist/schemas.d.ts",
       "default": "./dist/schemas.js"
     },
+    "./remote-operations-server": {
+      "types": "./dist/generated/remote_operations.server.d.ts",
+      "default": "./dist/generated/remote_operations.server.js"
+    },
     "./dist/*": "./dist/*"
   },
   "files": [

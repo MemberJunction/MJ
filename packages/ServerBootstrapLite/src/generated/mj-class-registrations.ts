@@ -1628,7 +1628,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (186 classes)
+// @memberjunction/core-entities-server (190 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1812,7 +1812,11 @@ import {
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -3842,7 +3846,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -3979,14 +3987,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetViewTypeSchemaAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
-    GitHubAddCommentAction,
-    GitHubCommitFilesAndCreatePRAction,
-    GitHubCommitFilesToBranchAction,
-    GitHubCreateOrUpdateIssueAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubAddCommentAction,
+    GitHubCommitFilesAndCreatePRAction,
+    GitHubCommitFilesToBranchAction,
+    GitHubCreateOrUpdateIssueAction,
     GitHubCreatePullRequestAction,
     GitHubGetPullRequestContextAction,
     GitHubGetRepositoryContextAction,
@@ -4183,14 +4191,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
-    InboxGetUnifiedAvailabilityServerOperation,
-    InboxGetViewCountsServerOperation,
-    InboxGraphContributor,
-    InboxHandleUrgentEscalationAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxGetUnifiedAvailabilityServerOperation,
+    InboxGetViewCountsServerOperation,
+    InboxGraphContributor,
+    InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
     InboxListMessageActionsServerOperation,
@@ -4344,7 +4352,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     HelloWorldHandler,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -4362,7 +4369,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1951;
+export const CLASS_REGISTRATIONS_COUNT = 1955;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

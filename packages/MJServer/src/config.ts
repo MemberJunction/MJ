@@ -9,6 +9,7 @@ import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
 import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
 import { ClientVersionPolicyConfigSchema } from './clientVersionPolicyConfigUnits.js';
+import { ExternalOpsSurfaceConfigSchema } from './externalOpsConfigUnits.js';
 import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
@@ -1442,6 +1443,7 @@ const configInfoSchema = z.object({
   realtime: realtimeSchema.optional().default({}),
   engagementBeacon: EngagementBeaconSchema.optional().default({}),
   clientVersionPolicy: ClientVersionPolicyConfigSchema.optional().default({}),
+  externalOpsSurface: ExternalOpsSurfaceConfigSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),

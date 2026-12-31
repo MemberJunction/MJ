@@ -124,6 +124,7 @@ import {
           [Provider]="ProviderToUse"
           [ActiveSubView]="SchedulingSubView"
           (SubViewChanged)="OnSchedulingSubViewChanged($event)"
+          (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
           (Notification)="Notification.emit($event)"
         />
       }

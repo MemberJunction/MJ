@@ -23,6 +23,9 @@ import {
     type MJAvailabilityScheduleEntity,
     type MJCalendarAvailabilityAccountEntity,
     type MJCalendarAvailabilityProjectionEntity,
+    type MJCalendarEventLinkEntity,
+    type MJCommunicationProviderEntity,
+    type MJMeetingEntity,
     type MJSchedulingBookingEntity,
     type MJSchedulingEventTypeEntity,
     type MJSchedulingHostPoolEntity,
@@ -31,16 +34,42 @@ import {
     type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, MJGlobal, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, MJGlobal, RegisterClass, RegisterClassEx, UUIDSet } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionParam } from '@memberjunction/actions-base';
+import { CommunicationEngine } from '@memberjunction/communication-engine';
+import {
+    BaseCommunicationProvider,
+    type CalendarEventResult,
+    type CancelEventParams,
+    type CreateDraftParams,
+    type CreateDraftResult,
+    type CreateEventParams,
+    type ForwardMessageParams,
+    type ForwardMessageResult,
+    type GetEventsParams,
+    type GetEventsResult,
+    type GetMessagesParams,
+    type GetMessagesResult,
+    type MessageResult,
+    type ProcessedMessage,
+    type ProviderOperation,
+    type ReplyToMessageParams,
+    type ReplyToMessageResult,
+    type UpdateEventParams,
+} from '@memberjunction/communication-types';
 import {
     AvailabilityProjectionService,
+    BaseSchedulingBookingCreatedHandler,
     BookingTransactionService,
     CommunicationEngineCalendarDispatchAdapter,
     CommunicationEngineSchedulingNotifier,
     LoadInboxServer,
     RegisterLiveSchedulingAdapters,
+    ResolveTrustedMeetBaseUrl,
+    type SchedulingBookingCancelledEvent,
+    type SchedulingBookingCreatedEvent,
+    type SchedulingBookingRescheduledEvent,
 } from '@memberjunction/inbox-server';
 import {
     Assert,
@@ -78,6 +107,9 @@ interface FixtureWorld {
     CreatedProjectionIDs: string[];
     CreatedAccountIDs: string[];
     CreatedUserRoleIDs: string[];
+    CreatedMeetingIDs?: string[];
+    CreatedCalendarEventLinkIDs?: string[];
+    CreatedCommunicationProviderIDs?: string[];
 }
 
 async function resolveSystemUser(ctx: IntegrationCheckContext): Promise<UserInfo> {
@@ -278,17 +310,21 @@ async function createHostPoolWithMembers(
     return pool;
 }
 
-async function cleanupWorld(ctx: IntegrationCheckContext, world: FixtureWorld): Promise<void> {
+async function cleanupWorld(ctx: IntegrationCheckContext, world: FixtureWorld): Promise<string[]> {
+    const cleanupErrors: string[] = [];
     const delAll = async (entityName: string, ids: string[]) => {
         for (const id of [...ids].reverse()) {
             try {
                 await DeleteRecordChangesForEntityRecord(ctx, entityName, id);
                 const ent = await ctx.Provider.GetEntityObject(entityName, world.SysUser);
                 if (await ent.InnerLoad(CompositeKey.FromID(id))) {
-                    await ent.Delete();
+                    const ok = await ent.Delete();
+                    if (!ok) {
+                        cleanupErrors.push(`Failed deleting ${entityName} '${id}': ${ent.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
                 }
-            } catch {
-                // Best-effort cleanup
+            } catch (err) {
+                cleanupErrors.push(`Exception deleting ${entityName} '${id}': ${err instanceof Error ? err.message : String(err)}`);
             }
         }
     };
@@ -296,44 +332,138 @@ async function cleanupWorld(ctx: IntegrationCheckContext, world: FixtureWorld): 
     const createdBookingSet = new UUIDSet(world.CreatedBookingIDs);
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     for (const etID of world.CreatedEventTypeIDs) {
-        const bRes = await rv.RunView<{ ID: string }>(
-            {
-                EntityName: 'MJ: Scheduling Bookings',
-                ExtraFilter: `EventTypeID = '${EscapeSQLString(etID)}'`,
-                Fields: ['ID'],
-                ResultType: 'simple',
-            },
-            world.SysUser,
-        );
-        if (bRes.Success) {
-            for (const row of bRes.Results) {
-                if (!createdBookingSet.Has(row.ID)) {
-                    createdBookingSet.Add(row.ID);
-                    world.CreatedBookingIDs.push(row.ID);
+        try {
+            const bRes = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Scheduling Bookings',
+                    ExtraFilter: `EventTypeID = '${EscapeSQLString(etID)}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                },
+                world.SysUser,
+            );
+            if (bRes.Success) {
+                for (const row of bRes.Results) {
+                    if (!createdBookingSet.Has(row.ID)) {
+                        createdBookingSet.Add(row.ID);
+                        world.CreatedBookingIDs.push(row.ID);
+                    }
                 }
+            } else {
+                cleanupErrors.push(`Discovery query failed for MJ: Scheduling Bookings (eventType '${etID}'): ${bRes.ErrorMessage ?? 'unknown'}`);
             }
+        } catch (err) {
+            cleanupErrors.push(`Exception discovering MJ: Scheduling Bookings (eventType '${etID}'): ${err instanceof Error ? err.message : String(err)}`);
         }
     }
     for (const uid of world.CreatedUserIDs) {
-        const bRes = await rv.RunView<{ ID: string }>(
-            {
-                EntityName: 'MJ: Scheduling Bookings',
-                ExtraFilter: `OrganizerUserID = '${EscapeSQLString(uid)}'`,
-                Fields: ['ID'],
-                ResultType: 'simple',
-            },
-            world.SysUser,
-        );
-        if (bRes.Success) {
-            for (const row of bRes.Results) {
-                if (!createdBookingSet.Has(row.ID)) {
-                    createdBookingSet.Add(row.ID);
-                    world.CreatedBookingIDs.push(row.ID);
+        try {
+            const bRes = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Scheduling Bookings',
+                    ExtraFilter: `OrganizerUserID = '${EscapeSQLString(uid)}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                },
+                world.SysUser,
+            );
+            if (bRes.Success) {
+                for (const row of bRes.Results) {
+                    if (!createdBookingSet.Has(row.ID)) {
+                        createdBookingSet.Add(row.ID);
+                        world.CreatedBookingIDs.push(row.ID);
+                    }
                 }
+            } else {
+                cleanupErrors.push(`Discovery query failed for MJ: Scheduling Bookings (organizer '${uid}'): ${bRes.ErrorMessage ?? 'unknown'}`);
             }
+        } catch (err) {
+            cleanupErrors.push(`Exception discovering MJ: Scheduling Bookings (organizer '${uid}'): ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 
+    // M20 & R4-M4: Discover all MJ: Meetings and MJ: Calendar Event Links associated with ANY fixture booking inside try/catch
+    const discoveredMeetingIDs = new UUIDSet(world.CreatedMeetingIDs ?? []);
+    const discoveredLinkIDs = new UUIDSet(world.CreatedCalendarEventLinkIDs ?? []);
+    const bookingEntityID = ctx.Provider.EntityByName('MJ: Scheduling Bookings')?.ID;
+
+    for (const bookingID of world.CreatedBookingIDs) {
+        const escapedBookingID = EscapeSQLString(bookingID);
+        try {
+            const mFilter = bookingEntityID
+                ? `SourceEntityID='${EscapeSQLString(bookingEntityID)}' AND SourceRecordID='${escapedBookingID}'`
+                : `SourceRecordID='${escapedBookingID}'`;
+            const mRes = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Meetings',
+                    ExtraFilter: mFilter,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                world.SysUser,
+            );
+            if (mRes.Success) {
+                for (const row of mRes.Results) {
+                    discoveredMeetingIDs.Add(row.ID);
+                }
+            } else {
+                cleanupErrors.push(`Discovery query failed for MJ: Meetings (booking '${bookingID}'): ${mRes.ErrorMessage ?? 'unknown'}`);
+            }
+        } catch (err) {
+            cleanupErrors.push(`Exception discovering MJ: Meetings (booking '${bookingID}'): ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        try {
+            const lFilter = bookingEntityID
+                ? `EntityID='${EscapeSQLString(bookingEntityID)}' AND RecordID='${escapedBookingID}'`
+                : `RecordID='${escapedBookingID}'`;
+            const lRes = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Calendar Event Links',
+                    ExtraFilter: lFilter,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                world.SysUser,
+            );
+            if (lRes.Success) {
+                for (const row of lRes.Results) {
+                    discoveredLinkIDs.Add(row.ID);
+                }
+            } else {
+                cleanupErrors.push(`Discovery query failed for MJ: Calendar Event Links (booking '${bookingID}'): ${lRes.ErrorMessage ?? 'unknown'}`);
+            }
+        } catch (err) {
+            cleanupErrors.push(`Exception discovering MJ: Calendar Event Links (booking '${bookingID}'): ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    const meetingIDList = Array.from(discoveredMeetingIDs);
+    for (const meetingID of meetingIDList) {
+        try {
+            const pRes = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Meeting Participants',
+                    ExtraFilter: `MeetingID = '${EscapeSQLString(meetingID)}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                world.SysUser,
+            );
+            if (pRes.Success && pRes.Results.length > 0) {
+                await delAll('MJ: Meeting Participants', pRes.Results.map((r) => r.ID));
+            } else if (!pRes.Success) {
+                cleanupErrors.push(`Discovery query failed for MJ: Meeting Participants (meeting '${meetingID}'): ${pRes.ErrorMessage ?? 'unknown'}`);
+            }
+        } catch (err) {
+            cleanupErrors.push(`Exception discovering MJ: Meeting Participants (meeting '${meetingID}'): ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+    await delAll('MJ: Meetings', meetingIDList);
+    await delAll('MJ: Calendar Event Links', Array.from(discoveredLinkIDs));
     await delAll('MJ: Scheduling Bookings', world.CreatedBookingIDs);
     await delAll('MJ: Scheduling Event Types', world.CreatedEventTypeIDs);
     await delAll('MJ: Scheduling Host Pool Members', world.CreatedPoolMemberIDs);
@@ -341,15 +471,17 @@ async function cleanupWorld(ctx: IntegrationCheckContext, world: FixtureWorld): 
     await delAll('MJ: Calendar Availability Projections', world.CreatedProjectionIDs);
     await delAll('MJ: Calendar Availability Accounts', world.CreatedAccountIDs);
     await delAll('MJ: Availability Schedules', world.CreatedScheduleIDs);
+    await delAll('MJ: Communication Providers', world.CreatedCommunicationProviderIDs ?? []);
     await delAll('MJ: User Roles', world.CreatedUserRoleIDs);
     for (const uid of world.CreatedUserIDs) {
         try {
             await DeleteRecordChangesForUser(ctx, uid);
-        } catch {
-            // Ignore
+        } catch (err) {
+            cleanupErrors.push(`Failed cleaning Record Changes for user '${uid}': ${err instanceof Error ? err.message : String(err)}`);
         }
     }
     await delAll('MJ: Users', world.CreatedUserIDs);
+    return cleanupErrors;
 }
 
 /** Picks a fixed future Wednesday (21 days out, shifted to Wednesday) so Mon-Fri working hours apply cleanly. */
@@ -1200,11 +1332,419 @@ const usb4CyberAgentActionsConsentAndZeroLeak: NamedCheck = {
     },
 };
 
+const IT266_USB5_COMM_PROVIDER_NAME = 'IT266 USB5 Deterministic Calendar' as const;
+
+/**
+ * Deterministic in-memory `BaseCommunicationProvider` registered under {@link IT266_USB5_COMM_PROVIDER_NAME}
+ * so USB5 exercises the real production `CommunicationEngineCalendarDispatchAdapter` AND
+ * `CalendarEventLinks.AttachExistingEvent` provider driver resolution without external network calls (R2-H8).
+ */
+@RegisterClass(BaseCommunicationProvider, IT266_USB5_COMM_PROVIDER_NAME)
+class IT266USB5CalendarProvider extends BaseCommunicationProvider {
+    private static seq = 1;
+
+    public override getSupportedOperations(): ProviderOperation[] {
+        return ['GetEvents', 'CreateEvent', 'UpdateEvent', 'CancelEvent'];
+    }
+
+    public override async SendSingleMessage(_message: ProcessedMessage): Promise<MessageResult> {
+        return { Message: _message, Success: false, Error: 'Not used in IT266 USB5' };
+    }
+
+    public override async GetMessages(_params: GetMessagesParams): Promise<GetMessagesResult> {
+        return { Success: true, Messages: [] };
+    }
+
+    public override async ForwardMessage(_params: ForwardMessageParams): Promise<ForwardMessageResult> {
+        return { Success: false, ErrorMessage: 'Not used in IT266 USB5' };
+    }
+
+    public override async ReplyToMessage(_params: ReplyToMessageParams): Promise<ReplyToMessageResult> {
+        return { Success: false, ErrorMessage: 'Not used in IT266 USB5' };
+    }
+
+    public override async CreateDraft(_params: CreateDraftParams): Promise<CreateDraftResult> {
+        return { Success: false, ErrorMessage: 'Not used in IT266 USB5' };
+    }
+
+    public override async GetEvents(_params: GetEventsParams): Promise<GetEventsResult> {
+        return { Success: true, Events: [] };
+    }
+
+    public override async CreateEvent(params: CreateEventParams): Promise<CalendarEventResult> {
+        const id = `it266-usb5-evt-${IT266USB5CalendarProvider.seq++}-${randomUUID().slice(0, 8)}`;
+        const ical = `${id}@it266.memberjunction.org`;
+        return {
+            Success: true,
+            Event: {
+                ExternalEventID: id,
+                ICalUID: ical,
+                SeriesID: null,
+                Subject: params.Event.Subject,
+                Body: params.Event.Body ?? '',
+                Start: params.Event.Start,
+                End: params.Event.End,
+                IsAllDay: params.Event.IsAllDay ?? false,
+                Location: params.Event.Location ?? null,
+                OnlineMeetingUrl: null,
+                Organizer: null,
+                Attendees: [],
+                IsCancelled: false,
+                LastModified: new Date(),
+            },
+        };
+    }
+
+    public override async UpdateEvent(params: UpdateEventParams): Promise<CalendarEventResult> {
+        return {
+            Success: true,
+            Event: {
+                ExternalEventID: params.ExternalEventID,
+                ICalUID: `${params.ExternalEventID}@it266.memberjunction.org`,
+                SeriesID: null,
+                Subject: params.Changes.Subject ?? 'Updated',
+                Body: params.Changes.Body ?? '',
+                Start: params.Changes.Start ?? new Date(),
+                End: params.Changes.End ?? new Date(),
+                IsAllDay: false,
+                Location: params.Changes.Location ?? null,
+                OnlineMeetingUrl: null,
+                Organizer: null,
+                Attendees: [],
+                IsCancelled: false,
+                LastModified: new Date(),
+            },
+        };
+    }
+
+    public override async CancelEvent(_params: CancelEventParams): Promise<CalendarEventResult> {
+        return { Success: true };
+    }
+}
+
+interface Usb5ScopedHookSink {
+    BookingIDs: UUIDSet;
+    Created: SchedulingBookingCreatedEvent[];
+    Rescheduled: SchedulingBookingRescheduledEvent[];
+    Cancelled: SchedulingBookingCancelledEvent[];
+}
+
+const activeUsb5HookSinks = new Set<Usb5ScopedHookSink>();
+
+@RegisterClassEx(BaseSchedulingBookingCreatedHandler, {
+    key: 'IT266USB5BookingBridgeHook',
+    priority: 500,
+})
+class IT266USB5BookingBridgeHook extends BaseSchedulingBookingCreatedHandler {
+    public override async OnBookingCreated(ev: SchedulingBookingCreatedEvent): Promise<void> {
+        for (const sink of activeUsb5HookSinks) {
+            if (sink.BookingIDs.Has(ev.BookingID)) {
+                sink.Created.push(ev);
+            }
+        }
+    }
+
+    public override async OnBookingRescheduled(ev: SchedulingBookingRescheduledEvent): Promise<void> {
+        for (const sink of activeUsb5HookSinks) {
+            if (sink.BookingIDs.Has(ev.BookingID)) {
+                sink.Rescheduled.push(ev);
+            }
+        }
+    }
+
+    public override async OnBookingCancelled(ev: SchedulingBookingCancelledEvent): Promise<void> {
+        for (const sink of activeUsb5HookSinks) {
+            if (sink.BookingIDs.Has(ev.BookingID)) {
+                sink.Cancelled.push(ev);
+            }
+        }
+    }
+}
+
+const usb5BookingToMJMeetCalendarLinkAndHook: NamedCheck = {
+    Id: `${BUNDLE_NAME}.USB5`,
+    Name: '/book MJMeet room provisioning, CalendarEventLink ICalUID lifecycle & post-booking hooks',
+    Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+        LoadInboxServer();
+        // Retain class references so tree-shaking never drops the @RegisterClass/@RegisterClassEx fixtures
+        Assert(typeof IT266USB5BookingBridgeHook === 'function', 'USB5: IT266 hook class must be loaded');
+        Assert(typeof IT266USB5CalendarProvider === 'function', 'USB5: IT266 deterministic calendar provider must be loaded');
+
+        const world = await setupWorld(ctx);
+        world.CreatedMeetingIDs = [];
+        world.CreatedCalendarEventLinkIDs = [];
+        world.CreatedCommunicationProviderIDs = [];
+
+        const sink: Usb5ScopedHookSink = {
+            BookingIDs: new UUIDSet(),
+            Created: [],
+            Rescheduled: [],
+            Cancelled: [],
+        };
+        activeUsb5HookSinks.add(sink);
+
+        const prevExplorerUrl = process.env['MJ_EXPLORER_PUBLIC_URL'];
+        const prevCalProvider = process.env['MJ_SCHEDULING_CALENDAR_PROVIDER'];
+        process.env['MJ_EXPLORER_PUBLIC_URL'] = 'https://explorer.it266.test';
+        process.env['MJ_SCHEDULING_CALENDAR_PROVIDER'] = IT266_USB5_COMM_PROVIDER_NAME;
+
+        let primaryError: unknown = null;
+        try {
+            const sched = await createSchedule(ctx, world, world.ClaireUser.ID, 'USB5 Schedule');
+            const writeAcc = await createCalendarAccount(ctx, world, world.ClaireUser.ID, 'USB5 Deterministic Write', 'Both', true);
+            const pool = await createHostPoolWithMembers(ctx, world, {
+                Name: `IT266 USB5 Pool ${randomUUID().slice(0, 6)}`,
+                HostMode: 'OneOnOne',
+                PolicyRevision: 1,
+                Members: [
+                    {
+                        UserID: world.ClaireUser.ID,
+                        ScheduleID: sched.ID,
+                        ConsentStatus: 'Accepted',
+                        ConsentedPolicyRevision: 1,
+                    },
+                ],
+            });
+
+            // Assign write account on pool member so ConfirmPublicHold attaches MJ: Calendar Event Links
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const memRes = await rv.RunView<MJSchedulingHostPoolMemberEntity>(
+                {
+                    EntityName: 'MJ: Scheduling Host Pool Members',
+                    ExtraFilter: `HostPoolID='${EscapeSQLString(pool.ID)}'`,
+                    ResultType: 'entity_object',
+                    MaxRows: 1,
+                },
+                world.SysUser,
+            );
+            Assert(memRes.Success && memRes.Results.length === 1, 'USB5: failed loading pool member');
+            memRes.Results[0]!.WriteAvailabilityAccountID = writeAcc.ID;
+            Assert(await memRes.Results[0]!.Save(), 'USB5: failed assigning WriteAvailabilityAccountID');
+
+            // R2-H8: Ensure matching active MJ: Communication Providers row exists AND resolves real driver before booking lifecycle!
+            const existingProv = await rv.RunView<MJCommunicationProviderEntity>(
+                {
+                    EntityName: 'MJ: Communication Providers',
+                    ExtraFilter: `Name='${EscapeSQLString(IT266_USB5_COMM_PROVIDER_NAME)}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                world.SysUser,
+            );
+            if (!existingProv.Success || existingProv.Results.length === 0) {
+                const commProv = await ctx.Provider.GetEntityObject<MJCommunicationProviderEntity>(
+                    'MJ: Communication Providers',
+                    world.SysUser,
+                );
+                commProv.NewRecord();
+                commProv.Name = IT266_USB5_COMM_PROVIDER_NAME;
+                commProv.Description = 'Disposable deterministic calendar provider for IT266 USB5';
+                commProv.Status = 'Active';
+                commProv.SupportsSending = false;
+                commProv.SupportsReceiving = false;
+                commProv.SupportsScheduledSending = false;
+                commProv.SupportsForwarding = false;
+                commProv.SupportsReplying = false;
+                commProv.SupportsDrafts = false;
+                commProv.SupportsCalendar = true;
+                commProv.SupportsFreeBusy = true;
+                Assert(await commProv.Save(), `USB5: failed saving disposable communication provider: ${commProv.LatestResult?.CompleteMessage ?? ''}`);
+                world.CreatedCommunicationProviderIDs.push(commProv.ID);
+            }
+            await CommunicationEngine.Instance.Config(true, world.SysUser, ctx.Provider);
+            const resolvedDriver = CommunicationEngine.Instance.GetProvider(IT266_USB5_COMM_PROVIDER_NAME);
+            Assert(
+                Boolean(resolvedDriver && resolvedDriver.getSupportedOperations().includes('CreateEvent')),
+                `USB5 (R2-H8): CommunicationEngine failed resolving deterministic driver '${IT266_USB5_COMM_PROVIDER_NAME}'`,
+            );
+
+            const et = await ctx.Provider.GetEntityObject<MJSchedulingEventTypeEntity>('MJ: Scheduling Event Types', world.SysUser);
+            et.NewRecord();
+            et.OwnerUserID = world.ClaireUser.ID;
+            et.HostPoolID = pool.ID;
+            et.DefaultScheduleID = sched.ID;
+            et.Name = 'IT266 MJMeet Discovery';
+            et.ProfileSlug = `it266-u5-${randomUUID().slice(0, 6)}`;
+            et.EventSlug = `mjmeet-${randomUUID().slice(0, 6)}`;
+            et.HostMode = 'OneOnOne';
+            et.LocationMode = 'MJMeet';
+            et.DefaultDurationMinutes = DEFAULT_MEETING_DURATION_MIN;
+            et.AllowedDurationsJSON = JSON.stringify([DEFAULT_MEETING_DURATION_MIN]);
+            et.StartIncrementMinutes = 30;
+            et.MinimumNoticeMinutes = 0;
+            et.RollingHorizonDays = 60;
+            et.BufferBeforeMinutes = 0;
+            et.BufferAfterMinutes = 0;
+            et.VerificationPolicy = 'RiskBased';
+            et.AllowGuests = false;
+            et.MaxAdditionalGuests = 0;
+            et.AllowReschedule = true;
+            et.AllowCancel = true;
+            et.ChangeNoticeMinutes = 0;
+            et.PolicyRevision = 1;
+            et.Status = 'Published';
+            Assert(await et.Save(), `USB5: event type save failed: ${et.LatestResult?.CompleteMessage ?? ''}`);
+            world.CreatedEventTypeIDs.push(et.ID);
+
+            // Real production CommunicationEngineCalendarDispatchAdapter wired to the registered deterministic driver!
+            const wedDate = nextFutureWednesdayUtcDateStr();
+            const liveAdapter = new CommunicationEngineCalendarDispatchAdapter(ctx.Provider);
+            const bookingSvc = new BookingTransactionService(ctx.Provider, liveAdapter);
+            const hold = await bookingSvc.CreatePublicHold(
+                {
+                    EventTypeID: et.ID,
+                    StartAtIso: `${wedDate}T16:00:00.000Z`,
+                    DurationMinutes: DEFAULT_MEETING_DURATION_MIN,
+                    InviteeName: 'Jane Doe',
+                    InviteeEmail: 'jane.doe@acme.example',
+                    InviteeTimeZone: 'America/Chicago',
+                    TurnstileVerified: true,
+                    RecentRequestsFromIp: 0,
+                },
+                world.SysUser,
+            );
+            Assert(hold.Success && !!hold.BookingID, `USB5: hold failed: ${hold.ErrorMessage ?? ''}`);
+            world.CreatedBookingIDs.push(hold.BookingID!);
+            sink.BookingIDs.Add(hold.BookingID!);
+
+            // Pass /book manageBaseUrl to prove H1: ConferenceURL MUST come from trusted MJ_EXPLORER_PUBLIC_URL, NEVER /book/meet/...
+            const confirmed = await bookingSvc.ConfirmPublicHold(hold.BookingID!, world.SysUser, 'https://untrusted-booking.example.test/book');
+            Assert(confirmed.Success, `USB5: confirm failed: ${confirmed.ErrorMessage ?? ''}`);
+            Assert(!!confirmed.ICalUID, 'USB5: confirmed booking must carry canonical ICalUID');
+
+            // 1. Verify MJMeetProvider provisioned a real Core MJ: Meetings room with exact trusted /meet/<JoinCode> URL (no /book prefix!)
+            Assert(!!confirmed.CoreMeetingID, 'USB5: LocationMode=MJMeet must provision a real Core MJ: Meetings room (CoreMeetingID)');
+            world.CreatedMeetingIDs.push(confirmed.CoreMeetingID!);
+            AssertEqual(confirmed.ConferenceStatus, 'Provisioned', 'USB5: MJMeet booking must mark ConferenceStatus=Provisioned');
+
+            const coreMeeting = await ctx.Provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', world.SysUser);
+            Assert(await coreMeeting.Load(confirmed.CoreMeetingID!), 'USB5: provisioned MJ: Meetings record must exist in DB');
+            AssertEqual(coreMeeting.SourceRecordID, hold.BookingID!, 'USB5: MJ: Meetings.SourceRecordID must link back to BookingID');
+            Assert(!!coreMeeting.JoinCode, 'USB5: MJ: Meetings record must carry JoinCode');
+            // R3-L1: Compute expected base using exact production precedence (provider DefaultConfiguration.publicBaseUrl > MJ_EXPLORER_PUBLIC_URL)
+            const mjMeetProvRes = await rv.RunView<{ DefaultConfiguration?: string | null }>(
+                {
+                    EntityName: 'MJ: Meeting Providers',
+                    ExtraFilter: `Code = 'MJMeet' AND IsActive = 1`,
+                    Fields: ['DefaultConfiguration'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                world.SysUser,
+            );
+            let providerConfiguredBase: string | null = null;
+            if (mjMeetProvRes.Success && mjMeetProvRes.Results[0]?.DefaultConfiguration) {
+                try {
+                    const parsedCfg = JSON.parse(mjMeetProvRes.Results[0].DefaultConfiguration) as { publicBaseUrl?: unknown };
+                    if (typeof parsedCfg.publicBaseUrl === 'string' && parsedCfg.publicBaseUrl.trim()) {
+                        providerConfiguredBase = parsedCfg.publicBaseUrl.trim();
+                    }
+                } catch {
+                    // Ignore malformed provider config JSON
+                }
+            }
+            const expectedBaseUrl = ResolveTrustedMeetBaseUrl(providerConfiguredBase) ?? 'https://explorer.it266.test';
+            const expectedExactUrl = `${expectedBaseUrl}/meet/${coreMeeting.JoinCode}`;
+            AssertEqual(
+                confirmed.ConferenceURL,
+                expectedExactUrl,
+                `USB5 (H1): ConferenceURL must be exact trusted URL '${expectedExactUrl}', got '${confirmed.ConferenceURL ?? 'null'}'`,
+            );
+
+            // 2. Verify MJ: Calendar Event Links row ALWAYS written with canonical ICalUID via real AttachExistingEvent
+            Assert(!!confirmed.CalendarEventLinkID, 'USB5: confirmed booking must write MJ: Calendar Event Links row');
+            world.CreatedCalendarEventLinkIDs.push(confirmed.CalendarEventLinkID!);
+            const link = await ctx.Provider.GetEntityObject<MJCalendarEventLinkEntity>('MJ: Calendar Event Links', world.SysUser);
+            Assert(await link.Load(confirmed.CalendarEventLinkID!), 'USB5: saved MJ: Calendar Event Links row must exist in DB');
+            AssertEqual(link.ICalUID, confirmed.ICalUID, 'USB5: CalendarEventLink.ICalUID must match booking ICalUID');
+            AssertEqual(link.Status, 'Active', 'USB5: CalendarEventLink.Status must be Active');
+
+            // 3. Verify BaseSchedulingBookingCreatedHandler received strongly-typed post-booking event
+            AssertEqual(sink.Created.length, 1, 'USB5: OnBookingCreated hook must fire exactly once');
+            AssertEqual(sink.Created[0]!.BookingID, hold.BookingID!, 'USB5: hook BookingID mismatch');
+            AssertEqual(sink.Created[0]!.CoreMeetingID, confirmed.CoreMeetingID!, 'USB5: hook CoreMeetingID mismatch');
+            AssertEqual(sink.Created[0]!.CalendarEventLinkID, confirmed.CalendarEventLinkID!, 'USB5: hook CalendarEventLinkID mismatch');
+            AssertEqual(sink.Created[0]!.ICalUID, confirmed.ICalUID!, 'USB5: hook ICalUID mismatch');
+            AssertEqual(sink.Created[0]!.JoinUrl, expectedExactUrl, 'USB5: hook JoinUrl mismatch');
+
+            // 4. Reschedule booking -> updates linked MJ: Meetings times + CalendarEventLink + fires OnBookingRescheduled
+            const rescheduledStartIso = `${wedDate}T17:00:00.000Z`;
+            const rescheduled = await bookingSvc.RescheduleOrCancelBooking({
+                BookingID: hold.BookingID!,
+                Operation: 'Reschedule',
+                NewStartAtIso: rescheduledStartIso,
+                Reason: 'IT266 USB5 lifecycle reschedule',
+                ContextUser: world.ClaireUser,
+            });
+            Assert(rescheduled.Success, `USB5: reschedule failed: ${rescheduled.ErrorMessage ?? ''}`);
+            AssertEqual(sink.Rescheduled.length, 1, 'USB5: OnBookingRescheduled hook must fire once');
+            AssertEqual(rescheduled.CalendarEventLinkID, confirmed.CalendarEventLinkID!, 'USB5: reschedule must refresh CalendarEventLink');
+
+            const rescheduledMeeting = await ctx.Provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', world.SysUser);
+            Assert(await rescheduledMeeting.Load(confirmed.CoreMeetingID!), 'USB5: reload meeting after reschedule failed');
+            AssertEqual(
+                rescheduledMeeting.ScheduledStartAt?.toISOString(),
+                rescheduledStartIso,
+                'USB5: rescheduling booking must update linked MJ: Meetings.ScheduledStartAt',
+            );
+
+            // 5. Cancel booking -> cancels linked MJ: Meetings room + CalendarEventLink + fires OnBookingCancelled
+            const cancelled = await bookingSvc.RescheduleOrCancelBooking({
+                BookingID: hold.BookingID!,
+                Operation: 'Cancel',
+                Reason: 'IT266 USB5 lifecycle cancel',
+                ContextUser: world.ClaireUser,
+            });
+            Assert(cancelled.Success, `USB5: cancel failed: ${cancelled.ErrorMessage ?? ''}`);
+            AssertEqual(sink.Cancelled.length, 1, 'USB5: OnBookingCancelled hook must fire once');
+
+            const reloadedMeeting = await ctx.Provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', world.SysUser);
+            Assert(await reloadedMeeting.Load(confirmed.CoreMeetingID!), 'USB5: reload meeting after cancel failed');
+            AssertEqual(reloadedMeeting.Status, 'Cancelled', 'USB5: cancelling booking must cancel linked MJ: Meetings room');
+
+            const reloadedLink = await ctx.Provider.GetEntityObject<MJCalendarEventLinkEntity>('MJ: Calendar Event Links', world.SysUser);
+            Assert(await reloadedLink.Load(confirmed.CalendarEventLinkID!), 'USB5: reload link after cancel failed');
+            AssertEqual(reloadedLink.Status, 'Cancelled', 'USB5: cancelling booking must mark CalendarEventLink Cancelled');
+        } catch (err) {
+            primaryError = err;
+            throw err;
+        } finally {
+            if (prevExplorerUrl === undefined) {
+                delete process.env['MJ_EXPLORER_PUBLIC_URL'];
+            } else {
+                process.env['MJ_EXPLORER_PUBLIC_URL'] = prevExplorerUrl;
+            }
+            if (prevCalProvider === undefined) {
+                delete process.env['MJ_SCHEDULING_CALENDAR_PROVIDER'];
+            } else {
+                process.env['MJ_SCHEDULING_CALENDAR_PROVIDER'] = prevCalProvider;
+            }
+            activeUsb5HookSinks.delete(sink);
+            const cleanupErrors = await cleanupWorld(ctx, world);
+            try {
+                await CommunicationEngine.Instance.Config(true, world.SysUser, ctx.Provider);
+            } catch (reconfigErr) {
+                cleanupErrors.push(`CommunicationEngine cleanup refresh failed: ${reconfigErr instanceof Error ? reconfigErr.message : String(reconfigErr)}`);
+            }
+            if (cleanupErrors.length > 0) {
+                const cleanupMsg = `USB5 cleanup failed (${cleanupErrors.length} error(s)): ${cleanupErrors.join('; ')}`;
+                if (primaryError) {
+                    throw new AggregateError([primaryError, new Error(cleanupMsg)], `${primaryError instanceof Error ? primaryError.message : String(primaryError)} | ${cleanupMsg}`);
+                }
+                throw new Error(cleanupMsg);
+            }
+        }
+    },
+};
+
 export const UnifiedSchedulingBookingChecks: readonly NamedCheck[] = [
     usb1FunctionalProjectionAndModes,
     usb2HoldOtpCommitRescheduleCancel,
     usb3ConcurrentDoubleBookingLockRace,
     usb4CyberAgentActionsConsentAndZeroLeak,
+    usb5BookingToMJMeetCalendarLinkAndHook,
 ];
 
 for (const check of UnifiedSchedulingBookingChecks) IntegrationCheckRegistry.Instance.Register(check);

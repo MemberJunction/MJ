@@ -1943,7 +1943,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (186 classes)
+// @memberjunction/core-entities-server (190 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2127,7 +2127,11 @@ import {
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -4428,12 +4432,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
-    WorkSurfaceAdminSetOptInServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
+    WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
     EntityDataGridRelatedEntityGenerator,
@@ -4630,14 +4638,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GenerateImageAction,
     GenerateIntegrationActionAction,
     GenerateVideoAction,
-    GeocodeAddressAction,
-    GetActiveFormForEntityAction,
-    GetAgentChannelAction,
-    GetArchitectureDiagramReferenceAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GeocodeAddressAction,
+    GetActiveFormForEntityAction,
+    GetAgentChannelAction,
+    GetArchitectureDiagramReferenceAction,
     GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
@@ -4834,14 +4842,14 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CalendarCreateEventServerOperation,
     CalendarGetEventDossierServerOperation,
     CalendarGetFreeBusyServerOperation,
-    CalendarListEventsServerOperation,
-    CalendarListSourcesServerOperation,
-    CalendarRespondToEventServerOperation,
-    CalendarSuggestTimesServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CalendarListEventsServerOperation,
+    CalendarListSourcesServerOperation,
+    CalendarRespondToEventServerOperation,
+    CalendarSuggestTimesServerOperation,
     CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
     CoreInboxSnapshotSink,
@@ -5034,7 +5042,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueServerExtension,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -5053,7 +5060,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2190;
+export const CLASS_REGISTRATIONS_COUNT = 2194;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

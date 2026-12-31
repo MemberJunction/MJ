@@ -14,6 +14,7 @@ declare module '@memberjunction/ng-explorer-core' {
     export const ChatTasksResource: unknown;
     export const ConnectedAccountOAuthConsentCommandHandler: unknown;
     export const ConversationFeedbackResource: unknown;
+    export const CoreMeetingFollowUpTaskWriter: new (...args: never[]) => object;
     export const DashboardResource: unknown;
     export const EntityRecordResource: unknown;
     export const FileBrowserResource: new (...args: never[]) => object;

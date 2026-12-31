@@ -44,6 +44,30 @@ async function waitForLine(lines: string[], pattern: RegExp, timeoutMs: number):
   throw new Error(`console signal not seen within ${timeoutMs}ms: ${pattern}`);
 }
 
+async function dismissBlockingTourModal(page: Page): Promise<void> {
+  const tourBackdrop = page.locator('.mjt-modal-backdrop');
+  const appeared = await tourBackdrop
+    .waitFor({ state: 'visible', timeout: 2_500 })
+    .then(() => true)
+    .catch(() => false);
+  if (appeared) {
+    const dismissBtn = page
+      .locator('.mjt-dialog')
+      .getByRole('button', { name: /dismiss|skip|close|not now/i })
+      .first();
+    const hasDismissBtn = await dismissBtn
+      .waitFor({ state: 'visible', timeout: 1_500 })
+      .then(() => true)
+      .catch(() => false);
+    if (hasDismissBtn) {
+      await dismissBtn.click();
+    } else {
+      await page.keyboard.press('Escape');
+    }
+    await expect(tourBackdrop).toBeHidden({ timeout: 5_000 });
+  }
+}
+
 async function bootToShell(page: Page): Promise<void> {
   // Boot straight into the Chat app — the workspace's restored active tab varies
   // across runs, and this spec needs the conversations composer on screen.
@@ -55,6 +79,7 @@ async function bootToShell(page: Page): Promise<void> {
     await page.goto('/app/Chat', { waitUntil: 'domcontentloaded' });
   } catch { /* normal boot */ }
   await expect(page.locator('.chat-conversations-container')).toBeVisible({ timeout: 120_000 });
+  await dismissBlockingTourModal(page);
   // The omnibar is per-user OPT-IN — this spec stages pills through it.
   await ensureOmnibarEnabled(page);
 }
@@ -90,6 +115,7 @@ test.describe.serial('Composer draft persistence', () => {
     // Full reload — a brand-new Angular app instance.
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.chat-conversations-container')).toBeVisible({ timeout: 120_000 });
+    await dismissBlockingTourModal(page);
 
     // Back into chat: the draft must restore — pill as a PILL, tail intact.
     const restored = visibleComposer(page);
@@ -109,6 +135,7 @@ test.describe.serial('Composer draft persistence', () => {
     await page.waitForTimeout(4_000);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.chat-conversations-container')).toBeVisible({ timeout: 120_000 });
+    await dismissBlockingTourModal(page);
     composer = visibleComposer(page);
     await expect(composer).toContainText('ghost check draft', { timeout: 60_000 }); // precondition: restore works
     // Select-all + delete, then blur to flush the (now empty ⇒ deleted) draft.
@@ -122,6 +149,7 @@ test.describe.serial('Composer draft persistence', () => {
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.chat-conversations-container')).toBeVisible({ timeout: 120_000 });
+    await dismissBlockingTourModal(page);
     const after = visibleComposer(page);
     await expect(after).toBeVisible({ timeout: 60_000 });
     await page.waitForTimeout(2_000); // give any (wrong) restore a chance to appear

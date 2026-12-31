@@ -213,7 +213,9 @@ import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
-import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
+import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes, MountExternalOpsRESTRoute } from './coreRoutes.js';
+import { InstallRemoteOperationServerGovernance } from './operations/RemoteOperationServerGovernance.js';
+import { CreateExternalOpsAuthMiddleware, CreateExternalOpsGraphQLMiddleware, EXTERNAL_OPS_GRAPHQL_MOUNT_PATH } from './externalOps/index.js';
 import { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
 import { CreateMetadataRefreshSignalHandler, METADATA_REFRESH_SIGNAL } from './metadataRefreshSignal.js';
 import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider } from './broadcast/index.js';
@@ -278,6 +280,8 @@ export { NewUserBase } from './auth/newUsers.js';
 export { CreateIsolatedProvider } from './isolatedProvider.js';
 export { configInfo, DEFAULT_SERVER_CONFIG } from './config.js';
 export { ApiRoute, ApiRootPath, ConfiguredPublicUrl, JoinApiRoute, NormalizeApiRootPath, type ApiRouteOptions } from './apiRoot.js';
+export { InstallRemoteOperationServerGovernance } from './operations/RemoteOperationServerGovernance.js';
+export * from './externalOps/index.js';
 export { ServerExtensionLoader, BaseServerExtension, DefaultServerExtensionServiceRegistry } from '@memberjunction/server-extensions-core';
 export type {
     ServerExtensionConfig,
@@ -2255,6 +2259,52 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   MountExtensionHealthRoute(app, extensionLoader);
   MountAuthCatalogRoute(app, startupLog);
   MountClientVersionPolicyRoute(app, startupLog);
+
+  // ─── Remote Operations central governance + optional isolated external surfaces ─────
+  const deploymentHostPort = `${String(configInfo.dbHost ?? '').trim().toLowerCase()}:${String(configInfo.dbPort ?? '').trim()}`;
+  const deploymentDbName = String(configInfo.dbDatabase ?? '').trim();
+  InstallRemoteOperationServerGovernance({
+    RedisProvider: sharedCache,
+    ProviderIdentityResolver: (provider) => {
+      const cfg = (provider as unknown as { ConfigData?: { DatabaseName?: string; Database?: string } }).ConfigData;
+      const providerDb =
+        (typeof cfg?.DatabaseName === 'string' && cfg.DatabaseName.trim()) ||
+        (typeof cfg?.Database === 'string' && cfg.Database.trim()) ||
+        '';
+      if (providerDb && deploymentHostPort !== ':') {
+        return `${deploymentHostPort}/${providerDb}`;
+      }
+      if (!providerDb && deploymentHostPort !== ':' && deploymentDbName) {
+        return `${deploymentHostPort}/${deploymentDbName}`;
+      }
+      return undefined;
+    },
+  });
+  MountExternalOpsRESTRoute(app, dataSources, startupLog);
+  if (configInfo.externalOpsSurface?.enabled) {
+    const extConfig = configInfo.externalOpsSurface;
+    const extGraphqlPath = extConfig.graphqlPath || EXTERNAL_OPS_GRAPHQL_MOUNT_PATH;
+    const extGraphqlMountPath = ApiRoute(extGraphqlPath);
+    const extAuthMiddleware = CreateExternalOpsAuthMiddleware(dataSources);
+    const extGraphqlContext = contextFunction({
+      setupComplete$,
+      dataSource: extendConnectionPoolWithQuery(dataSources[0].dataSource),
+      dataSources,
+    });
+    const extGraphql = await CreateExternalOpsGraphQLMiddleware({
+      ContextFactory: async ({ req }) => extGraphqlContext({ req }),
+      Config: {
+        GraphQLPath: extGraphqlPath,
+        DefaultMaxInputBytes: extConfig.defaultMaxInputBytes,
+        AllowedOrigins: extConfig.allowedOrigins,
+        EnforceOriginCheck: extConfig.enforceOriginCheck,
+        PublicUrl: configInfo.publicUrl,
+      },
+      Introspection: configInfo.enableIntrospection,
+    });
+    app.use(extGraphqlMountPath, extAuthMiddleware, ...extGraphql.Middlewares);
+    startupLog.LogIf('verbose', `[ExternalOps] Pruned external GraphQL operations surface registered at ${extGraphqlMountPath}`);
+  }
 
   // ─── Unified auth middleware (replaces both REST authMiddleware and contextFunction auth) ─────
   // Always shown, whatever the log level: a configured map makes logins run as other people's records
