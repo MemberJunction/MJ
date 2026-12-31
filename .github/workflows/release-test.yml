@@ -371,25 +371,16 @@ jobs:
     permissions:
       contents: read
     outputs:
-      verified_sha: ${{ steps.verdict.outputs.verified_sha }}
-      unit_tests_passed: ${{ steps.verdict.outputs.unit_tests_passed }}
-      tests_passed: ${{ steps.verdict.outputs.tests_passed }}
-      tests_failed: ${{ steps.verdict.outputs.tests_failed }}
-      tests_skipped: ${{ steps.verdict.outputs.tests_skipped }}
+      verified_sha: ${{ steps.receipts.outputs.verified_sha }}
+      unit_tests_passed: ${{ steps.receipts.outputs.unit_tests_passed }}
+      tests_passed: ${{ steps.receipts.outputs.tests_passed }}
+      tests_failed: ${{ steps.receipts.outputs.tests_failed }}
+      tests_skipped: ${{ steps.receipts.outputs.tests_skipped }}
     steps:
-      - name: Download unit-test shard receipts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: unit-shard-receipt-${{ github.run_id }}-${{ github.run_attempt }}-*
-          path: /tmp/unit-shard-receipts
-        continue-on-error: true
-
-      - name: Collect lane results & aggregate shard receipts
+      - name: Collect lane results
         id: verdict
         env:
           LANES: ${{ toJSON(needs) }}
-          EXPECTED_SHA: ${{ needs.build.outputs.checked_out_sha }}
-          PLANNED_SHARDS: ${{ needs.build.outputs.shards }}
         run: |
           echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
           # Fail closed: a full-suite release gate must have both build and test succeed.
@@ -399,9 +390,23 @@ jobs:
           if [ -n "$BAD" ]; then
             echo "::error::Release unit test lanes did not pass: $BAD"
             echo "failed=true" >> "$GITHUB_OUTPUT"
-            echo "unit_tests_passed=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi
+          echo "failed=false" >> "$GITHUB_OUTPUT"
+          echo "All release unit test lanes passed."
+
+      - name: Download unit-test shard receipts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: unit-shard-receipt-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: /tmp/unit-shard-receipts
+
+      - name: Aggregate structured unit-test shard receipts
+        id: receipts
+        env:
+          EXPECTED_SHA: ${{ needs.build.outputs.checked_out_sha }}
+          PLANNED_SHARDS: ${{ needs.build.outputs.shards }}
+        run: |
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
@@ -463,7 +468,6 @@ jobs:
               throw new Error(`Invalid unit shard receipt totals: shards=${seenShardIds.size} passed=${passed} failed=${failed} skipped=${skipped}`);
             }
             const out = process.env.GITHUB_OUTPUT;
-            fs.appendFileSync(out, `failed=false\n`);
             fs.appendFileSync(out, `unit_tests_passed=true\n`);
             fs.appendFileSync(out, `verified_sha=${expectedSha}\n`);
             fs.appendFileSync(out, `tests_passed=${passed}\n`);
