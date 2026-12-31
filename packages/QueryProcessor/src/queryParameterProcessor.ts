@@ -2,6 +2,7 @@ import { RunQuerySQLFilterManager, LogError, QUERY_CONTEXT_NAME, ParseQueryBoole
 import type { QueryTemplateContext } from '@memberjunction/core';
 import { MJQueryParameterEntity } from '@memberjunction/core-entities';
 import nunjucks from 'nunjucks';
+import { HardenNunjucksRuntime, TemplateSandboxError } from '@memberjunction/nunjucks-sandbox';
 
 /**
  * The fields of a parameter definition the processor reads. Both `MJQueryParameterEntity` (saved
@@ -141,6 +142,7 @@ export class QueryParameterProcessor {
     private static environmentFor(dialectKey: string): nunjucks.Environment {
         let env = this.environments.get(dialectKey);
         if (!env) {
+            HardenNunjucksRuntime();
             env = new nunjucks.Environment(null, {
                 autoescape: false,
                 throwOnUndefined: true,
@@ -608,6 +610,9 @@ export class QueryParameterProcessor {
             const renderParams = this.buildRenderParams(validation, parameters, forceTemplateProcessing, serverValues);
             return this.renderTemplate(sql, renderParams, serverValues, options);
         } catch (e: unknown) {
+            if (e instanceof TemplateSandboxError) {
+                throw e;
+            }
             const msg = e instanceof Error ? e.message : String(e);
             return {
                 success: false,
@@ -661,6 +666,7 @@ export class QueryParameterProcessor {
         try {
             const scoped = options?.Scope ? { ...renderParams, ...options.Scope } : renderParams;
             const renderContext = context ? { ...scoped, [QUERY_CONTEXT_NAME]: context.Context } : scoped;
+            HardenNunjucksRuntime();
             const processedSQL = this.environmentFor(this.dialectKeyOf(options)).renderString(sql, renderContext);
             const result: QueryProcessingResult = { success: true, processedSQL, appliedParameters: applied };
             if (context) {
@@ -668,6 +674,9 @@ export class QueryParameterProcessor {
             }
             return result;
         } catch (e: unknown) {
+            if (e instanceof TemplateSandboxError) {
+                throw e;
+            }
             const msg = e instanceof Error ? e.message : String(e);
             return {
                 success: false,

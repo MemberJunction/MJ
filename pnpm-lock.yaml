@@ -582,6 +582,9 @@ importers:
       '@memberjunction/graph':
         specifier: 6.3.0-edge.8
         version: link:../../Graph
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../../Templates/sandbox
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../../PIIProtection/Core
@@ -4512,6 +4515,9 @@ importers:
       '@memberjunction/notifications':
         specifier: 6.3.0-edge.8
         version: link:../../Communication/notifications
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../../Templates/sandbox
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../../PIIProtection/Core
@@ -13287,6 +13293,9 @@ importers:
 
   packages/ComponentRegistry:
     dependencies:
+      '@memberjunction/config':
+        specifier: 6.3.0-edge.8
+        version: link:../Config
       '@memberjunction/core':
         specifier: 6.3.0-edge.8
         version: link:../MJCore
@@ -13712,6 +13721,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../Templates/sandbox
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../PIIProtection/Core
@@ -17722,6 +17734,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../Templates/sandbox
       '@memberjunction/sqlserver-dataprovider':
         specifier: 6.3.0-edge.8
         version: link:../SQLServerDataProvider
@@ -17765,6 +17780,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../Templates/sandbox
       nunjucks:
         specifier: 3.2.4
         version: 3.2.4(chokidar@3.6.0)
@@ -18872,6 +18890,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../Templates/sandbox
       '@memberjunction/storage':
         specifier: 6.3.0-edge.8
         version: link:../MJStorage
@@ -19992,6 +20013,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../../MJGlobal
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../sandbox
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.8
         version: link:../base-types
@@ -20002,6 +20026,19 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/Templates/sandbox:
+    dependencies:
+      nunjucks:
+        specifier: 3.2.4
+        version: 3.2.4(chokidar@3.6.0)
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
   packages/TestingFramework/CLI:
     dependencies:
