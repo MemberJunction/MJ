@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
-import { ComputeDirectAIAgentPermissions } from '@memberjunction/core-entities';
+import { ComputeDirectAIAgentPermissions, type AIAgentPermissionAccessRow } from '@memberjunction/core-entities';
 import { UUIDSet } from '@memberjunction/global';
 import {
     AgentAccessNode,
@@ -19,10 +19,10 @@ const OWNER = 'aaaaaaaa-0000-0000-0000-000000000001';
 const STRANGER = { ID: 'aaaaaaaa-0000-0000-0000-000000000099', UserRoles: [] } as unknown as UserInfo;
 
 const node = (ID: string, BaseAgentID: string | null, Name: string | null = ID): AgentAccessNode => ({ ID, Name, BaseAgentID });
-const permRow = (AgentID: string) => ({ AgentID, Type: 'User' as const, UserID: OWNER, RoleID: undefined, CanView: true, CanRun: true, CanEdit: false, CanDelete: false });
-const everyoneRow = (AgentID: string) => ({ ...permRow(AgentID), Type: 'Everyone' as const, UserID: undefined });
+const permRow = (AgentID: string): AIAgentPermissionAccessRow => ({ AgentID, Type: 'User', UserID: OWNER, RoleID: undefined, CanView: true, CanRun: true, CanEdit: false, CanDelete: false });
+const everyoneRow = (AgentID: string): AIAgentPermissionAccessRow => ({ ...permRow(AgentID), Type: 'Everyone', UserID: undefined });
 
-function strangerCanRun(agent: AgentAccessNode, rows: ReturnType<typeof permRow>[]): boolean {
+function strangerCanRun(agent: AgentAccessNode, rows: AIAgentPermissionAccessRow[]): boolean {
     return ComputeDirectAIAgentPermissions({ ID: agent.ID, BaseAgentID: agent.BaseAgentID ?? undefined, OwnerUserID: OWNER }, rows, STRANGER, new UUIDSet()).canRun;
 }
 

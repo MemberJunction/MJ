@@ -384,3 +384,98 @@ describe('grants managed by holders of CanWrite on a file storage account', () =
         expect(writes).toEqual([{ Entity: 'MJ: File Storage Account Permissions', Op: 'delete' }]);
     });
 });
+
+describe('reading the grants a write depends on', () => {
+    const ownGrant = { ID: 'm-own', MCPServerConnectionID: PARENT_A, Type: 'User', UserID: ALICE, RoleID: null, CanExecute: true, CanModify: true, CanViewCredentials: true };
+
+    function managerGrant(values: Row): MJMCPServerConnectionPermissionEntityServer & StandInMembers {
+        const perm = asStandIn(new MJMCPServerConnectionPermissionEntityServer());
+        perm.ContextCurrentUser = alice;
+        perm.MCPServerConnectionID = PARENT_A;
+        Object.assign(perm, values);
+        return perm;
+    }
+
+    it('refuses the change when the grants on the record cannot be read', async () => {
+        tables['MJ: MCP Server Connection Permissions'] = [ownGrant];
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            // A failed read may still carry rows; none of them may be trusted.
+            RunView: async () => ({ Success: false, Results: [ownGrant], ErrorMessage: 'connection lost' }),
+        } as unknown as RunView);
+
+        const perm = managerGrant({ Type: 'User', UserID: BOB, CanExecute: true });
+        expect(await perm.Save()).toBe(false);
+        expect(perm.LatestResult?.Message).toMatch(/do not have permission to modify access grants/);
+        expect(writes).toEqual([]);
+    });
+
+    it('refuses changing or deleting a grant that is no longer stored', async () => {
+        tables['MJ: MCP Server Connection Permissions'] = [ownGrant];
+        const gone = { ID: 'm-gone', MCPServerConnectionID: PARENT_A, Type: 'User', UserID: BOB, RoleID: null, CanExecute: true, CanModify: false, CanViewCredentials: false };
+
+        const changed = asStandIn(new MJMCPServerConnectionPermissionEntityServer());
+        Object.assign(changed, gone);
+        changed.MarkLoaded();
+        changed.ContextCurrentUser = alice;
+        changed.CanExecute = false;
+        expect(await changed.Save()).toBe(false);
+
+        const deleted = asStandIn(new MJMCPServerConnectionPermissionEntityServer());
+        Object.assign(deleted, gone);
+        deleted.MarkLoaded();
+        deleted.ContextCurrentUser = alice;
+        expect(await deleted.Delete()).toBe(false);
+        expect(writes).toEqual([]);
+    });
+
+    it('does not make everyone a manager through an Everyone grant that carries the manage flag', async () => {
+        tables['MJ: MCP Server Connection Permissions'] = [
+            { ID: 'm-all', MCPServerConnectionID: PARENT_A, Type: 'Everyone', UserID: null, RoleID: null, CanExecute: true, CanModify: true, CanViewCredentials: false },
+        ];
+        tables['MJ: File Storage Account Permissions'] = [
+            { ID: 's-all', FileStorageAccountID: PARENT_A, Type: 'Everyone', UserID: null, RoleID: null, CanRead: true, CanWrite: true },
+        ];
+
+        const mcp = managerGrant({ Type: 'User', UserID: BOB, CanExecute: true });
+        expect(await mcp.Save()).toBe(false);
+
+        const storage = asStandIn(new MJFileStorageAccountPermissionEntityServer());
+        storage.ContextCurrentUser = alice;
+        storage.FileStorageAccountID = PARENT_A;
+        storage.Type = 'User';
+        storage.UserID = BOB;
+        storage.CanRead = true;
+        expect(await storage.Save()).toBe(false);
+        expect(writes).toEqual([]);
+    });
+});
+
+describe('who manages the grants of an owned agent or skill', () => {
+    beforeEach(() => {
+        tables['MJ: AI Agents'] = [{ ID: PARENT_A, OwnerUserID: BOB }, { ID: PARENT_B, OwnerUserID: ALICE }];
+        tables['MJ: AI Skills'] = [{ ID: PARENT_A, CreatedByUserID: BOB }, { ID: PARENT_B, CreatedByUserID: ALICE }];
+    });
+
+    it.each([
+        { Label: 'agent', Make: () => new MJAIAgentPermissionEntityServer(), Parent: 'AgentID' },
+        { Label: 'skill', Make: () => new MJAISkillPermissionEntityServer(), Parent: 'SkillID' },
+    ] as const)('lets only the owner of the $Label manage its grants', async ({ Make, Parent }) => {
+        const grantFor = (parentId: string) => {
+            const perm = Make() as object as Record<string, unknown> & StandInMembers & { Save(): Promise<boolean>; ContextCurrentUser: UserInfo | undefined };
+            perm.ContextCurrentUser = alice;
+            perm[Parent] = parentId;
+            perm.Type = 'User';
+            perm.UserID = BOB;
+            perm.CanView = true;
+            return perm;
+        };
+
+        const onBobs = grantFor(PARENT_A);
+        expect(await onBobs.Save()).toBe(false);
+        expect(onBobs.LatestResult?.Message).toMatch(/do not have permission to modify access grants/);
+        expect(writes).toEqual([]);
+
+        expect(await grantFor(PARENT_B).Save()).toBe(true);
+        expect(writes).toHaveLength(1);
+    });
+});

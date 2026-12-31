@@ -51,7 +51,7 @@ vi.mock('../BaseAIEngine', () => ({
 import { AIAgentPermissionHelper, EffectiveAgentPermissions } from '../AIAgentPermissionHelper';
 import { ANONYMOUS_USER_ID, UserInfo } from '@memberjunction/core';
 import { UUIDSet } from '@memberjunction/global';
-import { EvaluateAIAgentViewAccess, type MJAIAgentEntity } from '@memberjunction/core-entities';
+import { EvaluateAIAgentViewAccess, type AIAgentPermissionAccessRow, type MJAIAgentEntity } from '@memberjunction/core-entities';
 
 function createUser(id: string, roleIds: string[] = []): { ID: string; UserRoles: Array<{ RoleID: string }> } {
     return {
@@ -463,7 +463,12 @@ describe('AIAgentPermissionHelper', () => {
             const owner = createUser('u-owner', ['r-a']) as unknown as UserInfo;
             const grantee = createUser('u-grantee', ['r-team']) as unknown as UserInfo;
             const outsider = createUser('u-outsider', ['r-other']) as unknown as UserInfo;
-            const cases = [
+            type ParityCase = {
+                label: string;
+                agent: { ID: string; OwnerUserID: string; BaseAgentID: string | null; IsRestricted: boolean };
+                perms: AIAgentPermissionAccessRow[];
+            };
+            const cases: ParityCase[] = [
                 {
                     label: 'root agent, 0 ACL rows',
                     agent: { ID: 'ag-1', OwnerUserID: 'u-owner', BaseAgentID: null, IsRestricted: false },

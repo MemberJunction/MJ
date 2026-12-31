@@ -495,18 +495,13 @@ export class StorageAdminDialogComponent implements OnInit {
     this.cdr.markForCheck();
 
     try {
-      const accountName = this.AccountToDelete.Name;
-      const accountId = this.AccountToDelete.ID;
+      const account = this.AccountToDelete;
+      const accountName = account.Name;
 
-      // Delete associated permissions first
-      const perms = this.AccountPermissions.filter((p) => UUIDsEqual(p.FileStorageAccountID, accountId));
-      for (const p of perms) {
-        await p.Delete();
-      }
-
-      const deleted = await this.AccountToDelete.Delete();
-      if (!deleted) {
-        throw new Error('Failed to delete storage account.');
+      // The server deletes the account's access grants together with the account, in one
+      // transaction, so a refused delete leaves both the account and its grants as they were.
+      if (!(await account.Delete())) {
+        throw new Error(this.describeDeleteFailure(account));
       }
 
       await FileStorageEngineBase.Instance.Config(true);
@@ -523,6 +518,14 @@ export class StorageAdminDialogComponent implements OnInit {
       this.IsDeleting = false;
       this.cdr.markForCheck();
     }
+  }
+
+  /** The reason the server gave for refusing an account delete. */
+  private describeDeleteFailure(account: MJFileStorageAccountEntity): string {
+    const reason = account.LatestResult?.CompleteMessage?.trim();
+    return reason
+      ? `The storage account was not deleted: ${reason}`
+      : 'The storage account was not deleted, and the server reported no reason.';
   }
 
   // ── Provider Management ─────────────────────────────────────────────

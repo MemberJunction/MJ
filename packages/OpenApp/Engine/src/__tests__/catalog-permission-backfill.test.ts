@@ -131,6 +131,19 @@ describe('BackfillNewlyAddedCatalogAgentAndSkillPermissions', () => {
         expect(GrantStandIn.Saves.every((v) => v.Type === 'Everyone')).toBe(true);
     });
 
+    it('leaves new agents and skills owned by a user without a grant', async () => {
+        const userAgent = 'd1000000-0000-4000-8000-000000000004';
+        const userSkill = 'd2000000-0000-4000-8000-000000000002';
+        tables['MJ: AI Agents'] = [{ ID: userAgent, Name: 'My Agent', BaseAgentID: null, OwnerUserID: developer.ID }];
+        tables['MJ: AI Skills'] = [{ ID: userSkill, Name: 'My Skill', CreatedByUserID: developer.ID }];
+
+        const result = await BackfillNewlyAddedCatalogAgentAndSkillPermissions(provider, snapshotBefore(), systemUser, () => undefined);
+
+        expect(result.BackfilledAgents).toEqual([]);
+        expect(result.BackfilledSkills).toEqual([]);
+        expect(GrantStandIn.Saves).toEqual([]);
+    });
+
     it('skips with a warning, granting nothing, when there is no snapshot', async () => {
         const warned: string[] = [];
 

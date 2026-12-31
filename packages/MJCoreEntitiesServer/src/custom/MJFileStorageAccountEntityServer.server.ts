@@ -1,10 +1,11 @@
-import { BaseEntity, EntitySaveOptions, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import {
     MJFileStorageAccountEntity,
     MJFileStorageAccountPermissionEntity,
 } from '@memberjunction/core-entities';
 import { SaveWithCreatorAccessGrant } from './creatorAccessGrant';
+import { DeleteWithPermissionRows } from './deleteWithPermissionRows';
 
 /**
  * Server-side `MJ: File Storage Accounts` entity.
@@ -12,6 +13,9 @@ import { SaveWithCreatorAccessGrant } from './creatorAccessGrant';
  * `Type = 'User'` permission row granting the creator full access (`CanRead`, `CanWrite`) so the
  * creator retains access under default-deny. The account and the grant are saved together: if the
  * grant cannot be written, `Save()` returns false with the reason.
+ *
+ * Deleting an account also deletes its permission rows in the same transaction, so an account
+ * that carries grants can still be deleted by anyone allowed to delete it.
  */
 @RegisterClass(BaseEntity, 'MJ: File Storage Accounts')
 export class MJFileStorageAccountEntityServer extends MJFileStorageAccountEntity {
@@ -21,6 +25,19 @@ export class MJFileStorageAccountEntityServer extends MJFileStorageAccountEntity
             'file storage account',
             () => super.Save(options),
             (provider, systemUser, creator) => this.buildCreatorGrant(provider, systemUser, creator),
+        );
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        return DeleteWithPermissionRows(
+            this,
+            this.ID,
+            {
+                PermissionEntityName: 'MJ: File Storage Account Permissions',
+                ParentIDColumn: 'FileStorageAccountID',
+                RecordLabel: 'file storage account',
+            },
+            () => super.Delete(options),
         );
     }
 
