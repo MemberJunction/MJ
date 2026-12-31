@@ -1,5 +1,7 @@
 # @memberjunction/sql-dialect
 
+## 5.51.12
+
 ## 5.51.11
 
 ### Patch Changes

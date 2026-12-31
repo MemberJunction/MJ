@@ -1,5 +1,21 @@
 # @memberjunction/messaging-adapters
 
+## 5.51.12
+
+### Patch Changes
+
+- Updated dependencies [e32362c]
+- Updated dependencies [a03f691]
+  - @memberjunction/core@5.51.12
+  - @memberjunction/ai-agents@5.51.12
+  - @memberjunction/global@5.51.12
+  - @memberjunction/ai-engine-base@5.51.12
+  - @memberjunction/ai-core-plus@5.51.12
+  - @memberjunction/core-entities@5.51.12
+  - @memberjunction/sqlserver-dataprovider@5.51.12
+  - @memberjunction/server-extensions-core@5.51.12
+  - @memberjunction/ai@5.51.12
+
 ## 5.51.11
 
 ### Patch Changes

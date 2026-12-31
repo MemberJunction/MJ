@@ -1,5 +1,27 @@
 # @memberjunction/ng-base-forms
 
+## 5.51.12
+
+### Patch Changes
+
+- Updated dependencies [e32362c]
+- Updated dependencies [a03f691]
+  - @memberjunction/core@5.51.12
+  - @memberjunction/global@5.51.12
+  - @memberjunction/ng-base-types@5.51.12
+  - @memberjunction/ng-code-editor@5.51.12
+  - @memberjunction/ng-entity-viewer@5.51.12
+  - @memberjunction/ng-list-management@5.51.12
+  - @memberjunction/ng-notifications@5.51.12
+  - @memberjunction/ng-react@5.51.12
+  - @memberjunction/ng-record-changes@5.51.12
+  - @memberjunction/ng-record-tags@5.51.12
+  - @memberjunction/ng-shared-generic@5.51.12
+  - @memberjunction/interactive-component-types@5.51.12
+  - @memberjunction/core-entities@5.51.12
+  - @memberjunction/ng-markdown@5.51.12
+  - @memberjunction/ng-ui-components@5.51.12
+
 ## 5.51.11
 
 ### Patch Changes

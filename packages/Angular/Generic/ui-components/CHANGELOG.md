@@ -1,5 +1,7 @@
 # @memberjunction/ng-ui-components
 
+## 5.51.12
+
 ## 5.51.11
 
 ## 5.51.10

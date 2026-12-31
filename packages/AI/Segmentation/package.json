@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/ai-segmentation",
   "type": "module",
-  "version": "5.51.11",
+  "version": "5.51.12",
   "description": "MemberJunction: Content Segmentation — pluggable chunking strategies for RAG ingestion",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -16,13 +16,13 @@
   "author": "MemberJunction.com",
   "license": "ISC",
   "dependencies": {
-    "@memberjunction/ai-core-plus": "5.51.11",
-    "@memberjunction/ai-prompts": "5.51.11",
-    "@memberjunction/ai-vectors": "5.51.11",
-    "@memberjunction/aiengine": "5.51.11",
-    "@memberjunction/core": "5.51.11",
-    "@memberjunction/core-entities": "5.51.11",
-    "@memberjunction/global": "5.51.11",
+    "@memberjunction/ai-core-plus": "5.51.12",
+    "@memberjunction/ai-prompts": "5.51.12",
+    "@memberjunction/ai-vectors": "5.51.12",
+    "@memberjunction/aiengine": "5.51.12",
+    "@memberjunction/core": "5.51.12",
+    "@memberjunction/core-entities": "5.51.12",
+    "@memberjunction/global": "5.51.12",
     "cheerio": "^1.2.0"
   },
   "devDependencies": {

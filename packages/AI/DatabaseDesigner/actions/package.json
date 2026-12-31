@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/database-designer-actions",
   "type": "module",
-  "version": "5.51.11",
+  "version": "5.51.12",
   "description": "Database Designer Actions — metadata-driven action layer for entity creation and modification",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -13,13 +13,13 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@memberjunction/actions": "5.51.11",
-    "@memberjunction/actions-base": "5.51.11",
-    "@memberjunction/core": "5.51.11",
-    "@memberjunction/core-entities": "5.51.11",
-    "@memberjunction/database-designer-core": "5.51.11",
-    "@memberjunction/global": "5.51.11",
-    "@memberjunction/schema-engine": "5.51.11"
+    "@memberjunction/actions": "5.51.12",
+    "@memberjunction/actions-base": "5.51.12",
+    "@memberjunction/core": "5.51.12",
+    "@memberjunction/core-entities": "5.51.12",
+    "@memberjunction/database-designer-core": "5.51.12",
+    "@memberjunction/global": "5.51.12",
+    "@memberjunction/schema-engine": "5.51.12"
   },
   "devDependencies": {
     "@types/node": "^24.10.11",

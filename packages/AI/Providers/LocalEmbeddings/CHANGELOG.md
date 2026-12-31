@@ -1,5 +1,13 @@
 # @memberjunction/ai-local-embeddings
 
+## 5.51.12
+
+### Patch Changes
+
+- Updated dependencies [a03f691]
+  - @memberjunction/global@5.51.12
+  - @memberjunction/ai@5.51.12
+
 ## 5.51.11
 
 ### Patch Changes

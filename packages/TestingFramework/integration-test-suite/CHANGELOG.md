@@ -1,5 +1,52 @@
 # @memberjunction/integration-test-suite
 
+## 5.51.12
+
+### Patch Changes
+
+- Updated dependencies [e32362c]
+- Updated dependencies [a03f691]
+  - @memberjunction/core@5.51.12
+  - @memberjunction/actions@5.51.12
+  - @memberjunction/actions-base@5.51.12
+  - @memberjunction/ai-agents@5.51.12
+  - @memberjunction/ai-prompts@5.51.12
+  - @memberjunction/api-keys@5.51.12
+  - @memberjunction/codegen-lib@5.51.12
+  - @memberjunction/communication-engine@5.51.12
+  - @memberjunction/communication-gmail@5.51.12
+  - @memberjunction/communication-ms-graph@5.51.12
+  - @memberjunction/communication-types@5.51.12
+  - @memberjunction/global@5.51.12
+  - @memberjunction/graphql-dataprovider@5.51.12
+  - @memberjunction/predictive-studio@5.51.12
+  - @memberjunction/query-processor@5.51.12
+  - @memberjunction/record-set-processor@5.51.12
+  - @memberjunction/scheduling-engine@5.51.12
+  - @memberjunction/search-engine@5.51.12
+  - @memberjunction/templates@5.51.12
+  - @memberjunction/templates-base-types@5.51.12
+  - @memberjunction/ai-engine-base@5.51.12
+  - @memberjunction/ai-core-plus@5.51.12
+  - @memberjunction/aiengine@5.51.12
+  - @memberjunction/ai-bridge-base@5.51.12
+  - @memberjunction/ai-bridge-server@5.51.12
+  - @memberjunction/notifications@5.51.12
+  - @memberjunction/communication-expo-push@5.51.12
+  - @memberjunction/communication-sendgrid@5.51.12
+  - @memberjunction/communication-twilio@5.51.12
+  - @memberjunction/content-autotagging@5.51.12
+  - @memberjunction/conversations-runtime@5.51.12
+  - @memberjunction/core-entities@5.51.12
+  - @memberjunction/metadata-sync@5.51.12
+  - @memberjunction/open-app-engine@5.51.12
+  - @memberjunction/record-set-processor-base@5.51.12
+  - @memberjunction/redis-provider@5.51.12
+  - @memberjunction/sqlserver-dataprovider@5.51.12
+  - @memberjunction/testing-integration@5.51.12
+  - @memberjunction/ai@5.51.12
+  - @memberjunction/predictive-studio-core@5.51.12
+
 ## 5.51.11
 
 ### Patch Changes

@@ -1,5 +1,28 @@
 # Change Log - @memberjunction/content-autotagging
 
+## 5.51.12
+
+### Patch Changes
+
+- Updated dependencies [e32362c]
+- Updated dependencies [a03f691]
+  - @memberjunction/core@5.51.12
+  - @memberjunction/ai-prompts@5.51.12
+  - @memberjunction/ai-vector-sync@5.51.12
+  - @memberjunction/global@5.51.12
+  - @memberjunction/templates@5.51.12
+  - @memberjunction/ai-core-plus@5.51.12
+  - @memberjunction/aiengine@5.51.12
+  - @memberjunction/tag-engine@5.51.12
+  - @memberjunction/tag-engine-base@5.51.12
+  - @memberjunction/ai-segmentation@5.51.12
+  - @memberjunction/ai-vectors@5.51.12
+  - @memberjunction/ai-vectordb@5.51.12
+  - @memberjunction/core-entities@5.51.12
+  - @memberjunction/storage@5.51.12
+  - @memberjunction/ai@5.51.12
+  - @memberjunction/ai-provider-bundle@5.51.12
+
 ## 5.51.11
 
 ### Patch Changes

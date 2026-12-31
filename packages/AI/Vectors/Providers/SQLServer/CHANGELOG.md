@@ -1,5 +1,15 @@
 # @memberjunction/ai-vectors-sqlserver
 
+## 5.51.12
+
+### Patch Changes
+
+- Updated dependencies [e32362c]
+- Updated dependencies [a03f691]
+  - @memberjunction/core@5.51.12
+  - @memberjunction/global@5.51.12
+  - @memberjunction/ai-vectordb@5.51.12
+
 ## 5.51.11
 
 ### Patch Changes

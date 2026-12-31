@@ -1,5 +1,22 @@
 # @memberjunction/ai-form-builder
 
+## 5.51.12
+
+### Patch Changes
+
+- Updated dependencies [e32362c]
+- Updated dependencies [a03f691]
+  - @memberjunction/core@5.51.12
+  - @memberjunction/actions@5.51.12
+  - @memberjunction/ai-agents@5.51.12
+  - @memberjunction/ai-prompts@5.51.12
+  - @memberjunction/global@5.51.12
+  - @memberjunction/ai-engine-base@5.51.12
+  - @memberjunction/ai-core-plus@5.51.12
+  - @memberjunction/aiengine@5.51.12
+  - @memberjunction/interactive-component-types@5.51.12
+  - @memberjunction/core-entities@5.51.12
+
 ## 5.51.11
 
 ### Patch Changes
