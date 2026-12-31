@@ -50,7 +50,8 @@ export function SearchLinkableEntities(provider: IMetadataProvider, query: strin
         if (items.length >= limit) {
             break;
         }
-        if (!(matches(e.DisplayNameOrName, needle) || matches(e.Name, needle)) || !canRead(e, provider)) {
+        // Only API-exposed, keyed, readable entities can be searched and produce a record token.
+        if (!e.IncludeInAPI || e.PrimaryKeys.length === 0 || !(matches(e.DisplayNameOrName, needle) || matches(e.Name, needle)) || !canRead(e, provider)) {
             continue;
         }
         items.push({

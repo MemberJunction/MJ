@@ -12,6 +12,7 @@ import {
     ViewChild,
     inject,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
     BuildTokenFromPickerItem,
@@ -49,7 +50,7 @@ const RECORD_SEARCH_DEBOUNCE_MS = 200; // keystroke debounce before issuing a Ru
     template: `
         <div class="mj-ilink-picker" role="dialog" aria-label="Link a record or app"
             [style.top.px]="Anchor?.Top" [style.left.px]="Anchor?.Left"
-            (mousedown)="OnContainerMouseDown($event)">
+            (mousedown)="OnContainerMouseDown($event)" (keydown)="OnKeydown($event)">
             <div class="mj-ilink-picker__tabs" role="tablist">
                 <button type="button" role="tab" class="mj-ilink-picker__tab" [class.mj-ilink-picker__tab--active]="Mode === 'records'"
                     [attr.aria-selected]="Mode === 'records'" (click)="SetMode('records')">
@@ -72,8 +73,8 @@ const RECORD_SEARCH_DEBOUNCE_MS = 200; // keystroke debounce before issuing a Ru
                 role="combobox" aria-autocomplete="list" aria-controls="mj-ilink-picker-list"
                 [attr.aria-activedescendant]="ActiveIndex >= 0 ? 'mj-ilink-opt-' + ActiveIndex : null"
                 [attr.aria-label]="Placeholder" [placeholder]="Placeholder"
-                [value]="Query" (input)="OnQueryInput($event)" (keydown)="OnKeydown($event)">
-            <ul class="mj-ilink-picker__list" id="mj-ilink-picker-list" role="listbox">
+                [value]="Query" (input)="OnQueryInput($event)">
+            <ul class="mj-ilink-picker__list" id="mj-ilink-picker-list" role="listbox" tabindex="-1">
                 @for (item of Items; track item.Key; let i = $index) {
                     <li [id]="'mj-ilink-opt-' + i" role="option" class="mj-ilink-picker__item"
                         [class.mj-ilink-picker__item--active]="i === ActiveIndex" [attr.aria-selected]="i === ActiveIndex"
@@ -95,7 +96,10 @@ const RECORD_SEARCH_DEBOUNCE_MS = 200; // keystroke debounce before issuing a Ru
 })
 export class MjInlineLinkPickerComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly doc = inject(DOCUMENT);
+    private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
     private searchSeq = 0;
+    private dismissListener: ((e: Event) => void) | null = null;
     private searchTimer: ReturnType<typeof setTimeout> | null = null;
 
     @ViewChild('searchInput') SearchInputRef?: ElementRef<HTMLInputElement>;
@@ -107,8 +111,10 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
 
     /** Canonical serialized token for the picked record / app. */
     @Output() Picked = new EventEmitter<string>();
-    /** The user dismissed the picker (Esc / outside). */
+    /** The user dismissed the picker with Esc (focus should return to the editor). */
     @Output() Cancelled = new EventEmitter<void>();
+    /** The page scrolled / resized under the fixed popover — closes without stealing focus. */
+    @Output() Dismissed = new EventEmitter<void>();
 
     public Query = '';
     public Items: InAppLinkPickerItem[] = [];
@@ -124,6 +130,10 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     }
 
     ngOnInit(): void {
+        // Portal to <body>: a `position: fixed` popover inside a transformed ancestor (form dialogs,
+        // slide-ins) would otherwise be positioned / clipped relative to that ancestor.
+        this.doc.body.appendChild(this.host.nativeElement);
+        this.attachDismissListeners();
         this.refresh();
     }
 
@@ -134,6 +144,8 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     ngOnDestroy(): void {
         this.clearTimer();
         this.searchSeq++;
+        this.detachDismissListeners();
+        this.host.nativeElement.remove();
     }
 
     public SetMode(mode: InAppLinkPickerMode): void {
@@ -214,6 +226,31 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
         if (token) {
             this.Picked.emit(token);
         }
+    }
+
+    private attachDismissListeners(): void {
+        const view = this.doc.defaultView;
+        if (!view) {
+            return;
+        }
+        this.dismissListener = (e: Event) => {
+            const target = e.target;
+            if (target instanceof Node && this.host.nativeElement.contains(target)) {
+                return; // scrolling the picker's own list
+            }
+            this.Dismissed.emit();
+        };
+        view.addEventListener('scroll', this.dismissListener, true);
+        view.addEventListener('resize', this.dismissListener);
+    }
+
+    private detachDismissListeners(): void {
+        const view = this.doc.defaultView;
+        if (view && this.dismissListener) {
+            view.removeEventListener('scroll', this.dismissListener, true);
+            view.removeEventListener('resize', this.dismissListener);
+        }
+        this.dismissListener = null;
     }
 
     private moveActive(delta: number): void {

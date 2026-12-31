@@ -3764,7 +3764,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /** "+ Link Record / App" under the plain textarea. */
   OnTextareaLinkButton(textarea: HTMLTextAreaElement): void {
-    this.switchToInlineLinkEditor(textarea.selectionStart ?? textarea.value.length, false);
+    // An unfocused textarea reports selectionStart = 0 — append instead of prepending.
+    const focused = textarea.ownerDocument.activeElement === textarea;
+    this.switchToInlineLinkEditor(focused ? textarea.selectionStart : textarea.value.length, false);
   }
 
   private switchToInlineLinkEditor(atSourceOffset: number, fromAt: boolean): void {
@@ -4123,6 +4125,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       if (changes['FieldName'] && !changes['Record']) {
         this._fkSelectSeq++;
         this.invalidateFKNameCache();
+        this._useInlineLinkEditor = null; // re-snapshot the chip-editor decision for the new field
       }
     }
     if (changes['FormContext'] || changes['EditMode'] || changes['Record']) {

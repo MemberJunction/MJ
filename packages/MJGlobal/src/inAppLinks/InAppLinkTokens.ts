@@ -175,8 +175,14 @@ function nonEmptyString(value: unknown): string | undefined {
     return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-/** Parses the `{...}` body of an `@{...}` token with strict JSON, then relaxed keys. */
-function parseJsonBody(body: string): { Value: Record<string, unknown>; Relaxed: boolean } | null {
+/**
+ * Parses an `@{...}` token exactly like Chat's `ConversationUtility.parseToken`: the text between
+ * `@{` and the final `}` is used as-is when it already starts with `{` (the double-braced
+ * `@{{...}}` form), otherwise re-wrapped in braces; strict JSON first, then relaxed keys.
+ */
+function parseJsonBody(raw: string): { Value: Record<string, unknown>; Relaxed: boolean } | null {
+    const inner = raw.slice(2, -1);
+    const body = inner.trim().startsWith('{') ? inner : `{${inner}}`;
     try {
         const parsed: unknown = JSON.parse(body);
         return isPlainObject(parsed) ? { Value: parsed, Relaxed: false } : null;
@@ -266,8 +272,8 @@ function isValidAttachmentBlocker(obj: Record<string, unknown>): boolean {
  * anything Chat's `ConversationUtility.parseToken` rejects (unknown `_mode`, malformed form /
  * attachment) — those leave their contents scannable, exactly as in Chat.
  */
-function classifyJsonToken(body: string, raw: string, start: number, end: number): TokenDraft | 'blocker' | null {
-    const parsed = parseJsonBody(body);
+function classifyJsonToken(raw: string, start: number, end: number): TokenDraft | 'blocker' | null {
+    const parsed = parseJsonBody(raw);
     if (!parsed) {
         return null;
     }
@@ -312,7 +318,7 @@ function collectJsonCandidates(text: string, includeCode: boolean, out: Candidat
             continue;
         }
         const raw = text.slice(at, close + 1);
-        const result = classifyJsonToken(raw.slice(1), raw, at, close + 1);
+        const result = classifyJsonToken(raw, at, close + 1);
         if (result) {
             out.push({ Start: at, End: close + 1, Source: 'json', Token: result === 'blocker' ? null : result });
         }
@@ -343,9 +349,6 @@ function collectWikiCandidates(text: string, codeRanges: readonly TextRange[], o
         });
     }
     for (const m of ScanWikiCitationTokens(text, codeRanges)) {
-        if (!IsSafeInAppLinkIdentifier(m.EntityName)) {
-            continue;
-        }
         out.push({
             Start: m.StartIndex,
             End: m.EndIndex,
@@ -625,6 +628,9 @@ export function InsertAtSourceOffset(text: string, sourceOffset: number, inserti
  * cover any token it partially overlaps (tokens are never split) and off surrogate pairs.
  */
 export function ReplaceSourceRange(text: string, start: number, end: number, replacement: string): InAppLinkEditResult {
+    if (start === end) {
+        return InsertAtSourceOffset(text, start, replacement); // collapsed caret: insert, never widen over a chip / emoji
+    }
     let s = clamp(Math.min(start, end), text.length);
     let e = clamp(Math.max(start, end), text.length);
     const parsed = ParseInAppLinkTokens(text);
@@ -642,6 +648,9 @@ export function ReplaceSourceRange(text: string, start: number, end: number, rep
  */
 export function ReplaceRenderedRange(text: string, renderedStart: number, renderedEnd: number, replacement: string): InAppLinkEditResult {
     const parsed = ParseInAppLinkTokens(text);
+    if (renderedStart === renderedEnd) {
+        return InsertAtSourceOffset(text, RenderedToSourceOffset(parsed, renderedStart, 'after'), replacement);
+    }
     const s = RenderedToSourceOffset(parsed, Math.min(renderedStart, renderedEnd), 'before');
     const e = RenderedToSourceOffset(parsed, Math.max(renderedStart, renderedEnd), 'after');
     return ReplaceSourceRange(text, s, e, replacement);

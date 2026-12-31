@@ -15,6 +15,9 @@ import type { InAppLinkChipView } from './inline-link-model';
 /** Attribute holding a chip's exact raw source token. */
 export const CHIP_TOKEN_ATTR = 'data-ilink-token';
 
+/** Marks the editor's own trailing placeholder `<br>` (keeps an empty last line caret-able; serializes to nothing). */
+export const PLACEHOLDER_BREAK_ATTR = 'data-ilink-placeholder';
+
 /** Marks the `×` remove button inside an editor chip. */
 export const CHIP_REMOVE_ATTR = 'data-ilink-remove';
 
@@ -89,7 +92,9 @@ export function RenderEditorContent(
         }
     }
     if (value.endsWith('\n')) {
-        frag.append(doc.createElement('br')); // placeholder so the caret can sit on the empty last line
+        const placeholder = doc.createElement('br'); // so the caret can sit on the empty last line
+        placeholder.setAttribute(PLACEHOLDER_BREAK_ATTR, '');
+        frag.append(placeholder);
     }
     root.replaceChildren(frag);
     return tokens;
@@ -97,11 +102,16 @@ export function RenderEditorContent(
 
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['DIV', 'P', 'LI']);
 
+/** True for the editor's own tagged placeholder `<br>` — never content, wherever it ends up. */
+function isTaggedPlaceholder(el: Element): boolean {
+    return el.hasAttribute(PLACEHOLDER_BREAK_ATTR);
+}
+
 /**
- * A `<br>` that is the last child of an element (the editor root or a browser-inserted block) and
- * follows nothing / a line break is the browser's placeholder that keeps an empty (or empty last)
- * line visible — it carries no content of its own. Fragments (cloned ranges) never qualify: their
- * last `<br>` is cut mid-document and is a real line break.
+ * An untagged `<br>` that is the last child of an element (a browser-inserted block or an emptied
+ * surface) and follows nothing / a line break is the browser's own placeholder that keeps an empty
+ * line visible — it carries no content. Fragments (cloned ranges) never qualify: their last `<br>`
+ * is cut mid-document and is a real line break.
  */
 function isPlaceholderBreak(index: number, count: number, parent: Node, before: string): boolean {
     return index === count - 1 && parent.nodeType === 1 && (before === '' || before.endsWith('\n'));
@@ -141,6 +151,9 @@ export function SerializeEditorNodes(parent: Node): string {
         }
         const el = node as HTMLElement;
         if (el.tagName === 'BR') {
+            if (isTaggedPlaceholder(el)) {
+                return;
+            }
             breakAfterBlock();
             out += isPlaceholderBreak(index, children.length, parent, out) ? '' : '\n';
         } else if (BLOCK_TAGS.has(el.tagName)) {
@@ -163,14 +176,26 @@ export function SerializeEditorNodes(parent: Node): string {
 }
 
 /**
- * True when `root` holds only the canonical structure {@link RenderEditorContent} produces (text
- * nodes, chips, `<br>`). Native editing (autocorrect, drag-drop, formatting shortcuts) can inject
- * blocks / inline wrappers; the editor re-renders those back to canonical form.
+ * True when `root` holds exactly the structure {@link RenderEditorContent} produces: text nodes,
+ * chips the editor rendered itself (`isKnownChip`), and — only when the text ends with `\n` — one
+ * tagged placeholder `<br>` as the last child. Anything else (browser blocks / `<br>`s / inline
+ * wrappers, a dragged chip clone, a stale placeholder after typing on or deleting the last line)
+ * means the editor must re-render to stay byte-faithful.
  */
-export function IsCanonicalEditorContent(root: HTMLElement): boolean {
-    return Array.from(root.childNodes).every(
-        n => n.nodeType === 3 || IsEditorChip(n) || (n.nodeType === 1 && (n as HTMLElement).tagName === 'BR')
-    );
+export function IsCanonicalEditorContent(root: HTMLElement, isKnownChip: (el: HTMLElement) => boolean = () => true): boolean {
+    const nodes = Array.from(root.childNodes);
+    return nodes.every((n, index) => {
+        if (n.nodeType === 3) {
+            return true;
+        }
+        if (IsEditorChip(n)) {
+            return isKnownChip(n);
+        }
+        if (n.nodeType === 1 && isTaggedPlaceholder(n as Element)) {
+            return index === nodes.length - 1 && SerializeEditorNodes(root).endsWith('\n');
+        }
+        return false;
+    });
 }
 
 /**
@@ -206,11 +231,11 @@ export function PlaceCaretAtSourceOffset(root: HTMLElement, sourceOffset: number
     let pos = 0;
     let placed = false;
     const nodes = Array.from(root.childNodes);
-    for (const [index, node] of nodes.entries()) {
-        const isTrailingBreak = index === nodes.length - 1 && node.nodeName === 'BR';
+    for (const node of nodes) {
+        const isPlaceholder = node.nodeType === 1 && isTaggedPlaceholder(node as Element);
         const len = node.nodeType === 3
             ? (node.nodeValue ?? '').length
-            : isTrailingBreak ? 0 : SerializeEditorNodes(wrapForSerialize(doc, node)).length;
+            : isPlaceholder ? 0 : SerializeEditorNodes(wrapForSerialize(doc, node)).length;
         if (node.nodeType === 3 && sourceOffset <= pos + len) {
             range.setStart(node, Math.max(0, sourceOffset - pos));
             placed = true;

@@ -5,15 +5,17 @@ import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction
 import { MjInlineLinkPickerComponent } from './inline-link-picker.component';
 
 function fakeProvider(): IMetadataProvider {
-    const readable = { GetUserPermisions: () => ({ CanRead: true }) };
+    const readable = { GetUserPermisions: () => ({ CanRead: true }), IncludeInAPI: true };
     const accounts = {
         ...readable, Name: 'Accounts', DisplayNameOrName: 'Accounts', Icon: 'fa-building',
         PrimaryKeys: [{ Name: 'AccountID' }], NameField: { Name: 'Name' },
     };
-    const secret = { GetUserPermisions: () => ({ CanRead: false }), Name: 'Secrets', DisplayNameOrName: 'Secrets', Icon: null, PrimaryKeys: [{ Name: 'ID' }], NameField: null };
+    const hidden = { ...readable, IncludeInAPI: false, Name: 'Hidden', DisplayNameOrName: 'Hidden', Icon: null, PrimaryKeys: [{ Name: 'ID' }], NameField: null };
+    const keyless = { ...readable, Name: 'Keyless', DisplayNameOrName: 'Keyless', Icon: null, PrimaryKeys: [], NameField: null };
+    const secret = { GetUserPermisions: () => ({ CanRead: false }), IncludeInAPI: true, Name: 'Secrets', DisplayNameOrName: 'Secrets', Icon: null, PrimaryKeys: [{ Name: 'ID' }], NameField: null };
     return {
         CurrentUser: { ID: 'u1' },
-        Entities: [accounts, secret],
+        Entities: [accounts, secret, hidden, keyless],
         EntityByName: (name: string) => (name === 'Accounts' ? accounts : undefined),
         Applications: [
             { ID: 'app-1', Name: 'Inbox', Path: 'inbox', Icon: 'fa-solid fa-inbox', Description: 'Mail' },
@@ -44,6 +46,31 @@ describe('MjInlineLinkPickerComponent (DOM)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         vi.useRealTimers();
+    });
+
+    it('portals itself to <body> and dismisses (without Cancelled) when the page scrolls', async () => {
+        const { fixture, root } = await render();
+        expect(root.parentElement).toBe(document.body);
+        let dismissed = 0;
+        let cancelled = 0;
+        fixture.componentInstance.Dismissed.subscribe(() => dismissed++);
+        fixture.componentInstance.Cancelled.subscribe(() => cancelled++);
+        root.querySelector('.mj-ilink-picker__list')!.dispatchEvent(new Event('scroll'));
+        expect(dismissed).toBe(0); // scrolling its own list is fine
+        document.dispatchEvent(new Event('scroll'));
+        expect(dismissed).toBe(1);
+        expect(cancelled).toBe(0);
+        fixture.destroy();
+        expect(root.isConnected).toBe(false);
+    });
+
+    it('Esc works even when focus is on the list (not the search box)', async () => {
+        const { fixture, root } = await render();
+        let cancelled = 0;
+        fixture.componentInstance.Cancelled.subscribe(() => cancelled++);
+        const list = root.querySelector('.mj-ilink-picker__list') as HTMLElement;
+        list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(cancelled).toBe(1);
     });
 
     it('lets the search box and list scrollbar keep native mousedown; other chrome keeps focus in search', async () => {

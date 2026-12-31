@@ -26,6 +26,8 @@ const CORPUS: string[] = [
     '@{"_mode":"form","note":"[[Accounts|3|Malformed form leaves nested chip live]]"}',
     '[[Accounts|1|See @{"type":"record","entityName":"Contacts","ID":"2","name":"Bob"}]]',
     '@{"type":"record","entityName":"javascript:alert(1)","ID":"1"}',
+    '[[javascript:alert(1)|1|Click]] [[file:///etc/passwd|1|x]] [[Accounts|5|Safe]]',
+    'hi @{{"type":"agent","id":"1","name":"Bob"}} there',
     '@{"type":"app","app":"file:///etc/passwd"} [[app:java script:alert(1)|x]]',
     `emoji 👋🏽 ${SerializeRecordLinkToken('Accounts', 'Café 😀', { ID: 'x' })} ${SerializeAppLinkToken({ AppNameOrID: 'CRM' })}`,
 ];

@@ -108,6 +108,17 @@ describe('MjInlineLinkChipComponent (DOM)', () => {
         expect(chip.getAttribute('role')).toBeNull();
     });
 
+    it('Enter / Space on the focused × never activates the chip', () => {
+        const { fixture, chip } = render(tokenOf(SerializeRecordLinkToken('Accounts', 'Acme', { AccountID: 'a1' })), { Removable: true });
+        const events: RecordChipClickedEventArgs[] = [];
+        fixture.componentInstance.RecordChipClicked.subscribe(e => events.push(e));
+        const remove = chip.querySelector('.mj-ilink-chip__remove') as HTMLButtonElement;
+        const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        remove.dispatchEvent(ev);
+        expect(events).toEqual([]);
+        expect(ev.defaultPrevented).toBe(false); // the button's native Enter → click still fires
+    });
+
     it('text-binds hostile labels (no HTML injection)', () => {
         const { chip } = render(tokenOf(SerializeRecordLinkToken('Accounts', '<img src=x onerror=alert(1)>', { AccountID: 'a1' })));
         expect(chip.querySelector('img')).toBeNull();

@@ -114,6 +114,13 @@ describe('ParseInAppLinkTokens — token recognition (Chat syntax parity)', () =
         expectConsistentOffsets(all);
     });
 
+    it('accepts the double-braced @{{...}} form exactly like Chat parseToken', () => {
+        const r = ParseInAppLinkTokens('hi @{{"type":"agent","id":"1","name":"Bob"}} there');
+        expect(r.Tokens).toHaveLength(1);
+        expect(r.RenderedText).toBe('hi @Bob there');
+        expectConsistentOffsets(r);
+    });
+
     it('only structurally valid form / attachment tokens block nested tokens (Chat parseToken parity)', () => {
         for (const outer of [
             '@{"_mode":"custom","note":"[[Accounts|1|Acme]]"}',
@@ -296,6 +303,17 @@ describe('Cursor / offset mapping', () => {
 });
 
 describe('Atomic edit helpers', () => {
+    it('collapsed replace inserts at a boundary and never widens over a chip or emoji', () => {
+        const text = `a ${REC} b`;
+        const mid = 2 + Math.floor(REC.length / 2);
+        expect(ReplaceSourceRange(text, mid, mid, 'X').Text).toBe(`a ${REC}X b`);
+        expect(ReplaceSourceRange('a😀b', 2, 2, 'X').Text).toBe('a😀Xb');
+        const r = ParseInAppLinkTokens(text);
+        const inLabel = r.Tokens[0].RenderedStart + 1;
+        expect(ReplaceRenderedRange(text, inLabel, inLabel, 'X').Text).toBe(`a ${REC}X b`);
+        expect(ReplaceSourceRange(text, 2, 2, '\n').Text).toBe(`a \n${REC} b`);
+    });
+
     const text = `hi ${REC} there`;
     const rec = ParseInAppLinkTokens(text).Tokens[0];
 
@@ -337,6 +355,12 @@ describe('Atomic edit helpers', () => {
 });
 
 describe('XSS / malformed-token safety', () => {
+    it('rejects unsafe entity names in wiki record tokens', () => {
+        for (const text of ['[[javascript:alert(1)|1|Click]]', '[[data:text/html,boom|1|x]]', '[[file:///etc/passwd|1|x]]', '[[Acc\u0000ounts|1|x]]']) {
+            expect(ParseInAppLinkTokens(text).Tokens).toHaveLength(0);
+        }
+    });
+
     it('rejects file: and whitespace-obfuscated schemes on app tokens and serializers', () => {
         for (const text of [
             '@{"type":"app","app":"file:///etc/passwd"}',

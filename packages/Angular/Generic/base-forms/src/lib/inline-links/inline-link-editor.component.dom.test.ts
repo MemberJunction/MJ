@@ -230,6 +230,70 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         expect(opened).toEqual([]);
     });
 
+    it('typing on the empty last line after Enter never adds a phantom newline', () => {
+        const { surface, emitted, keydown } = render('hello');
+        PlaceCaretAtSourceOffset(surface, 5);
+        keydown('Enter');
+        expect(emitted).toEqual(['hello\n']);
+        (surface.firstChild as Text).data = 'hello\nw'; // browser inserts the typed char into the text node
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual(['hello\n', 'hello\nw']);
+        expect(IsCanonicalEditorContent(surface)).toBe(true);
+        expect(SerializeEditorNodes(surface)).toBe('hello\nw');
+    });
+
+    it('Backspace can delete a trailing newline (stale placeholder is dropped)', () => {
+        const { surface, emitted } = render('hello\n');
+        (surface.firstChild as Text).data = 'hello';
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual(['hello']);
+        expect(surface.querySelector('br')).toBeNull();
+    });
+
+    it('text typed after the trailing placeholder serializes without a double newline', () => {
+        const { surface, emitted } = render('hello\n');
+        surface.appendChild(document.createTextNode('x'));
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual(['hello\nx']);
+    });
+
+    it('a dragged chip clone is re-rendered into a live chip (× / Ctrl+click work)', () => {
+        const { surface, emitted } = render(`a ${REC}`);
+        const clone = surface.querySelector('.mj-ilink-chip')!.cloneNode(true);
+        surface.insertBefore(clone, surface.firstChild);
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual([`${REC}a ${REC}`]);
+        surface.querySelectorAll<HTMLElement>('.mj-ilink-chip__remove')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(emitted[1]).toBe(`a ${REC}`);
+    });
+
+    it('an outside click after @ restores the literal @ without stealing focus', () => {
+        const { surface, emitted, keydown, cmp } = render('hi ');
+        PlaceCaretAtSourceOffset(surface, 3);
+        keydown('@');
+        const outside = document.createElement('button');
+        document.body.appendChild(outside);
+        outside.focus();
+        outside.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        expect(cmp.PickerOpen).toBe(false);
+        expect(emitted).toEqual(['hi @']);
+        expect(document.activeElement).toBe(outside);
+        outside.remove();
+    });
+
+    it('the toolbar button toggles the picker open and closed', () => {
+        const { fixture, cmp } = render('x');
+        const btn = fixture.nativeElement.querySelector('.mj-ilink-editor__link-btn') as HTMLButtonElement;
+        btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        btn.click();
+        fixture.detectChanges();
+        expect(cmp.PickerOpen).toBe(true);
+        btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        expect(cmp.PickerOpen).toBe(true); // the capture-phase outside listener ignores its own toggle
+        btn.click();
+        expect(cmp.PickerOpen).toBe(false);
+    });
+
     it('Disabled hides the toolbar and makes the surface read-only (no remove buttons)', () => {
         TestBed.configureTestingModule({ imports: [MjInlineLinkEditorComponent] });
         const fixture = TestBed.createComponent(MjInlineLinkEditorComponent);

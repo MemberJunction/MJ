@@ -9,6 +9,8 @@
  * @module @memberjunction/global
  */
 
+import { IsSafeInAppLinkIdentifier } from './LinkSafety';
+
 export interface TextRange {
     Start: number;
     End: number;
@@ -424,7 +426,8 @@ export function ScanWikiCitationTokens(
         const entityName = parts[0].trim();
         const recordId = parts[1].trim();
         // Skip [[app:...]] direct app-navigation chips so they are never treated as entity record citations.
-        if (!entityName || !recordId || /^app\s*:/i.test(entityName)) {
+        // Same identifier policy as every other in-app link surface (no control chars / unsafe schemes).
+        if (!entityName || !recordId || /^app\s*:/i.test(entityName) || !IsSafeInAppLinkIdentifier(entityName)) {
             continue;
         }
 

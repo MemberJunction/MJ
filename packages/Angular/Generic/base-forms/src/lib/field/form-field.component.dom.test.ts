@@ -1537,7 +1537,16 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
     (query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement).click();
     f.detectChanges();
     expect(query(f, 'textarea.mj-forms-field-input--textarea')).toBeNull();
-    expect(query(f, 'mj-inline-link-picker')).not.toBeNull();
+    expect(document.querySelector('mj-inline-link-picker')).not.toBeNull(); // portaled to <body>
+  });
+
+  it('the Link button on an unfocused textarea appends the pick (does not prepend at offset 0)', () => {
+    const { f } = renderLinks('plain notes', { EditMode: true });
+    (query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    const editor = f.debugElement.query((d) => d.name === 'mj-inline-link-editor').componentInstance as MjInlineLinkEditorComponent;
+    editor.OnPicked(REC);
+    expect(f.componentInstance.Record.Get('Description')).toBe(`plain notes ${REC} `);
   });
 
   it('typing @ at a word start in the textarea switches to the chip editor with the picker open', () => {
@@ -1548,7 +1557,7 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
     area.dispatchEvent(ev);
     f.detectChanges();
     expect(ev.defaultPrevented).toBe(true);
-    expect(query(f, 'mj-inline-link-picker')).not.toBeNull();
+    expect(document.querySelector('mj-inline-link-picker')).not.toBeNull(); // portaled to <body>
   });
 
   it('@ inside a word (an email) leaves the textarea alone', () => {

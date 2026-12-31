@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, EventEmitter, Input, OnDestroy, Output, ViewEncapsulation, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges, ViewEncapsulation, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { InAppLinkToken } from '@memberjunction/global';
 import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
@@ -14,6 +14,12 @@ import {
 } from './inline-link-model';
 
 let chipInstanceCounter = 0;
+
+/** True when the event originated on (or inside) the chip's `×` remove button. */
+function isFromRemoveButton(event: Event): boolean {
+    const target = event.target;
+    return target instanceof Element && target.closest('.mj-ilink-chip__remove') != null;
+}
 
 /**
  * Shared inline pill for one in-app link token (record / app / agent / user / entity / query).
@@ -57,7 +63,7 @@ let chipInstanceCounter = 0;
         }
     `,
 })
-export class MjInlineLinkChipComponent extends BaseAngularComponent implements OnDestroy {
+export class MjInlineLinkChipComponent extends BaseAngularComponent implements OnChanges, OnDestroy {
     private readonly previewService = inject(MjRecordPreviewPopoverService, { optional: true });
     private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
     private readonly sourceId = `mj-ilink-chip-${++chipInstanceCounter}`;
@@ -69,6 +75,12 @@ export class MjInlineLinkChipComponent extends BaseAngularComponent implements O
     public set Token(value: InAppLinkToken | null) {
         this._token = value;
         this._view = null;
+    }
+
+    ngOnChanges(changes: SimpleChanges): void {
+        if (changes['Provider']) {
+            this._view = null; // icon / label / navigability depend on the provider's metadata
+        }
     }
     public get Token(): InAppLinkToken | null {
         return this._token;
@@ -109,19 +121,25 @@ export class MjInlineLinkChipComponent extends BaseAngularComponent implements O
     }
 
     public OnActivate(event: MouseEvent): void {
+        if (!this.IsActivatable || isFromRemoveButton(event)) {
+            return; // inert / unavailable chips let clicks behave natively (text selection, ancestors)
+        }
         event.preventDefault();
         event.stopPropagation();
         this.activate(IsOpenInNewTabGesture(event));
     }
 
     public OnAuxClick(event: MouseEvent): void {
-        if (event.button === 1) {
+        if (event.button === 1 && this.IsActivatable) {
             event.preventDefault();
             this.activate(true);
         }
     }
 
     public OnKeydown(event: KeyboardEvent): void {
+        if (!this.IsActivatable || isFromRemoveButton(event)) {
+            return; // Enter / Space on the focused × must press the button, not open the chip
+        }
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             this.activate(IsOpenInNewTabGesture(event));

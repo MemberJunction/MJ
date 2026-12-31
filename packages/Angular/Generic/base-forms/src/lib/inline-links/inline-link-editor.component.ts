@@ -6,8 +6,10 @@ import {
     ElementRef,
     EventEmitter,
     Input,
+    OnChanges,
     OnDestroy,
     Output,
+    SimpleChanges,
     ViewChild,
     ViewEncapsulation,
     inject,
@@ -94,7 +96,7 @@ const PICKER_HEIGHT_PX = 380;
             @if (!Disabled) {
                 <div class="mj-ilink-editor__toolbar">
                     <button #linkButton type="button" class="mj-ilink-editor__link-btn" (mousedown)="$event.preventDefault()"
-                        (click)="OpenPicker('records', linkButton)">
+                        (click)="TogglePicker(linkButton)">
                         <i class="fa-solid fa-plus" aria-hidden="true"></i> Link Record / App
                     </button>
                     <span class="mj-ilink-editor__hint">Type &#64; to link · Ctrl/⌘+click a chip to open</span>
@@ -102,12 +104,12 @@ const PICKER_HEIGHT_PX = 380;
             }
             @if (PickerOpen) {
                 <mj-inline-link-picker [Provider]="Provider" [Anchor]="PickerAnchor" [Mode]="PickerMode"
-                    (Picked)="OnPicked($event)" (Cancelled)="OnPickerCancelled()"></mj-inline-link-picker>
+                    (Picked)="OnPicked($event)" (Cancelled)="OnPickerCancelled()" (Dismissed)="OnPickerCancelled(false)"></mj-inline-link-picker>
             }
         </div>
     `,
 })
-export class MjInlineLinkEditorComponent extends BaseAngularComponent implements AfterViewInit, OnDestroy {
+export class MjInlineLinkEditorComponent extends BaseAngularComponent implements AfterViewInit, OnChanges, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly doc = inject(DOCUMENT);
     private readonly previewService = inject(MjRecordPreviewPopoverService, { optional: true });
@@ -188,6 +190,13 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         this.render();
     }
 
+    ngOnChanges(changes: SimpleChanges): void {
+        // Chip icons / labels / navigability come from the provider's metadata.
+        if (changes['Provider'] && !changes['Provider'].firstChange && this.SurfaceRef) {
+            this.render();
+        }
+    }
+
     ngOnDestroy(): void {
         this.detachOutsideListener();
         this.previewService?.RequestClose(this.previewSourceId, 0);
@@ -217,6 +226,15 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         this.PickerOpen = true;
         this.attachOutsideListener();
         this.cdr.markForCheck();
+    }
+
+    /** Toolbar button: opens the picker, or closes it when it is already open. */
+    public TogglePicker(anchorEl: HTMLElement): void {
+        if (this.PickerOpen) {
+            this.OnPickerCancelled();
+        } else {
+            this.OpenPicker('records', anchorEl);
+        }
     }
 
     // ── Event handlers ──────────────────────────────────────────────────────
@@ -321,19 +339,25 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
 
     public OnPicked(token: string): void {
         const at = this.pendingInsertAt ?? this._value.length;
+        const prev = this._value.charAt(at - 1);
         const next = this._value.charAt(at);
+        const prefix = prev && !/\s/.test(prev) ? ' ' : ''; // never glue a chip onto the previous word
         const suffix = next && /\s/.test(next) ? '' : ' ';
         this.closePicker();
-        this.apply(InsertAtSourceOffset(this._value, at, token + suffix));
+        this.apply(InsertAtSourceOffset(this._value, at, prefix + token + suffix));
     }
 
-    public OnPickerCancelled(): void {
+    /**
+     * Picker dismissed. After an `@` trigger the literal `@` is restored (the keystroke was held
+     * back). `refocus` is false for an outside click — focus stays wherever the user clicked.
+     */
+    public OnPickerCancelled(refocus = true): void {
         const at = this.pendingInsertAt;
         const fromAt = this.pickerFromAt;
         this.closePicker();
         if (fromAt && at != null) {
-            this.apply(InsertAtSourceOffset(this._value, at, '@')); // Esc after "@" keeps a literal @
-        } else {
+            this.apply(InsertAtSourceOffset(this._value, at, '@'), refocus);
+        } else if (refocus) {
             this.Focus(at ?? undefined);
         }
     }
@@ -351,7 +375,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
 
     private syncFromDom(): void {
         const next = SerializeEditorNodes(this.surface);
-        if (!IsCanonicalEditorContent(this.surface)) {
+        if (!IsCanonicalEditorContent(this.surface, el => this.chipTokens.has(el))) {
             // Native editing injected blocks / wrappers — re-render canonically, keeping the caret.
             const caret = GetSourceSelection(this.surface)?.End ?? next.length;
             this._value = next;
@@ -366,13 +390,15 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         }
     }
 
-    /** Applies a pure edit result: re-hydrate, restore caret, emit. */
-    private apply(result: InAppLinkEditResult): void {
+    /** Applies a pure edit result: re-hydrate, restore caret (when `focus`), emit. */
+    private apply(result: InAppLinkEditResult, focus = true): void {
         const changed = result.Text !== this._value;
         this._value = result.Text;
         this.render();
-        this.surface.focus();
-        PlaceCaretAtSourceOffset(this.surface, result.Cursor);
+        if (focus) {
+            this.surface.focus();
+            PlaceCaretAtSourceOffset(this.surface, result.Cursor);
+        }
         this.lastCaret = result.Cursor;
         if (changed) {
             this.ValueChange.emit(result.Text);
@@ -458,9 +484,11 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         this.detachOutsideListener();
         this.outsideListener = (e: MouseEvent) => {
             const target = e.target as Element | null;
-            if (!target?.closest?.('mj-inline-link-picker')) {
-                this.closePicker();
+            const ownToggle = this.SurfaceRef.nativeElement.parentElement?.querySelector('.mj-ilink-editor__link-btn');
+            if (target?.closest?.('mj-inline-link-picker') || (ownToggle && ownToggle.contains(target))) {
+                return; // inside the picker, or the toolbar toggle (its click handles open/close)
             }
+            this.OnPickerCancelled(false);
         };
         this.doc.addEventListener('mousedown', this.outsideListener, true);
     }
