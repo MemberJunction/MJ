@@ -1562,9 +1562,23 @@ export function ApplyCandidateOverridesToManifests(targetDir, tarballOverrides, 
 
     if (pmKind === 'pnpm') {
         const wsPath = path.join(targetDir, 'pnpm-workspace.yaml');
-        if (fs.existsSync(wsPath)) {
-            const mergedYaml = MergePnpmWorkspaceOverridesYaml(fs.readFileSync(wsPath, 'utf8'), tarballOverrides);
-            fs.writeFileSync(wsPath, mergedYaml);
+        let fd;
+        try {
+            fd = fs.openSync(wsPath, 'r+');
+            const currentYaml = fs.readFileSync(fd, 'utf8');
+            const mergedYaml = MergePnpmWorkspaceOverridesYaml(currentYaml, tarballOverrides);
+            fs.ftruncateSync(fd, 0);
+            fs.writeSync(fd, mergedYaml, 0, 'utf8');
+        } catch (err) {
+            if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+                // No pnpm-workspace.yaml in this repo; skip cleanly without check-then-open race.
+            } else {
+                throw err;
+            }
+        } finally {
+            if (fd !== undefined) {
+                fs.closeSync(fd);
+            }
         }
     }
 }
