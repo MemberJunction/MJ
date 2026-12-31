@@ -485,13 +485,42 @@ export class OutputMappingWriter {
         }
         const fieldInfo = this.FieldInfoOf(entity, field);
         const lookup = this.Options.FieldLookups?.[field];
-        if (!lookup && !fieldInfo?.RelatedEntity && !fieldInfo?.RelatedEntityID) {
+        if (!this.isForeignKeyField(fieldInfo, lookup)) {
             return val; // not a foreign key
         }
         if (typeof val === 'string' && UUID_PATTERN.test(val.trim())) {
             return val.trim(); // already a key: no lookup
         }
-        const onMiss = readOnly ? 'null' : lookup?.onLookupMiss || 'null';
+        const onMiss = this.resolveOnMissPolicy(lookup, readOnly);
+        const text = this.extractLookupText(field, val, onMiss);
+        if (text === null) {
+            return null;
+        }
+        const target = this.resolveLookupTarget(field, fieldInfo, lookup, onMiss);
+        if (!target) {
+            return null;
+        }
+        const cached = this.getCachedLookup(target.related, target.matchField, text);
+        return cached !== undefined ? cached : this.LookupRelatedKey(field, target.related, target.matchField, text, onMiss);
+    }
+
+    /** Whether a field is configured or metadata-declared as a foreign key. */
+    private isForeignKeyField(fieldInfo: EntityFieldInfo | undefined, lookup: FieldLookupConfig | undefined): boolean {
+        return Boolean(lookup || fieldInfo?.RelatedEntity || fieldInfo?.RelatedEntityID);
+    }
+
+    /** Determines the miss policy for a lookup (`readOnly` forces `'null'`). */
+    private resolveOnMissPolicy(lookup: FieldLookupConfig | undefined, readOnly: boolean): NonNullable<FieldLookupConfig['onLookupMiss']> {
+        return readOnly ? 'null' : (lookup?.onLookupMiss || 'null');
+    }
+
+    /** Returns a cached lookup key when caching is allowed for the current provider state. */
+    private getCachedLookup(related: string, matchField: string, text: string): string | number | undefined {
+        return this.CanCacheLookups ? this.Options.LookupCache.get(`${related}|${matchField}|${text}`) : undefined;
+    }
+
+    /** Extracts and trims the match text for a foreign-key lookup, or handles an unresolved value via {@link UnresolvedKey}. */
+    private extractLookupText(field: string, val: unknown, onMiss: NonNullable<FieldLookupConfig['onLookupMiss']>): string | null {
         const match = OutputMappingWriter.MatchValueOf(val);
         if (match === null) {
             return this.UnresolvedKey(field, onMiss, `value is not a string or number (${Array.isArray(val) ? 'array' : typeof val})`);
@@ -500,6 +529,16 @@ export class OutputMappingWriter {
         if (text.length === 0) {
             return this.UnresolvedKey(field, onMiss, 'value resolved to an empty string');
         }
+        return text;
+    }
+
+    /** Resolves and validates the related entity and match field for a foreign-key lookup. */
+    private resolveLookupTarget(
+        field: string,
+        fieldInfo: EntityFieldInfo | undefined,
+        lookup: FieldLookupConfig | undefined,
+        onMiss: NonNullable<FieldLookupConfig['onLookupMiss']>,
+    ): { related: string; matchField: string } | null {
         const related = this.RelatedEntityNameOf(fieldInfo, lookup);
         if (!related) {
             return this.UnresolvedKey(field, onMiss, 'related entity unknown in metadata');
@@ -508,8 +547,7 @@ export class OutputMappingWriter {
         if (!/^[a-zA-Z0-9_]+$/.test(matchField)) {
             throw new Error(`applyOutputMapping: invalid matchField identifier '${matchField}' for entity '${related}'`);
         }
-        const cached = this.CanCacheLookups ? this.Options.LookupCache.get(`${related}|${matchField}|${text}`) : undefined;
-        return cached !== undefined ? cached : this.LookupRelatedKey(field, related, matchField, text, onMiss);
+        return { related, matchField };
     }
 
     /** Whether the run-wide lookup cache may be used: not inside a caller's transaction, whose rollback would undo a cached row. */
@@ -899,20 +937,26 @@ export class OutputMappingWriter {
     protected async PlanChildren(answers: ChildMappingAnswer[]): Promise<PlannedChildWrite[]> {
         const writes: PlannedChildWrite[] = [];
         for (const { Config: config, Rows: rows } of answers) {
-            const rc = config.reconcile;
-            if (!rc) {
+            if (!config.reconcile) {
                 writes.push(...rows.map((item) => ({ Item: item, Values: item.Data })));
                 continue;
             }
-            const childEntity = this.Options.Provider.EntityByName(config.entity);
-            const { Matches } = await this.MatchExisting(config, rc, childEntity, this.KeyedProposals(rc, childEntity, rows).Keyed);
-            for (const { Item, Row } of Matches) {
-                const decision = Row ? this.RowDecision(rc, childEntity, Row, Item.Data) : undefined;
-                if (!decision) {
-                    writes.push({ Item, Values: Item.Data });
-                } else if (decision.Kind === 'update') {
-                    writes.push({ Item, Values: Object.fromEntries(decision.Changes) });
-                }
+            writes.push(...(await this.planReconciledChildren(config, config.reconcile, rows)));
+        }
+        return writes;
+    }
+
+    /** Computes planned inserts and field-level updates for one reconciled child mapping. */
+    private async planReconciledChildren(config: ChildRecordMapping, rc: ChildReconcileConfig, rows: ChildToWrite[]): Promise<PlannedChildWrite[]> {
+        const childEntity = this.Options.Provider.EntityByName(config.entity);
+        const { Matches } = await this.MatchExisting(config, rc, childEntity, this.KeyedProposals(rc, childEntity, rows).Keyed);
+        const writes: PlannedChildWrite[] = [];
+        for (const { Item, Row } of Matches) {
+            const decision = Row ? this.RowDecision(rc, childEntity, Row, Item.Data) : undefined;
+            if (!decision) {
+                writes.push({ Item, Values: Item.Data });
+            } else if (decision.Kind === 'update') {
+                writes.push({ Item, Values: Object.fromEntries(decision.Changes) });
             }
         }
         return writes;
@@ -922,26 +966,32 @@ export class OutputMappingWriter {
     protected CollectForeignKeyRefs(writes: PlannedChildWrite[], problems: string[]): Map<string, ForeignKeyTarget> {
         const targets = new Map<string, ForeignKeyTarget>();
         const unknownEntities = new Set<string>();
-        for (const { Item: item, Values: values } of writes) {
-            const info = this.Options.Provider.EntityByName(item.Entity);
+        for (const write of writes) {
+            const info = this.Options.Provider.EntityByName(write.Item.Entity);
             if (!info) {
-                unknownEntities.add(item.Entity);
+                unknownEntities.add(write.Item.Entity);
                 continue;
             }
-            for (const [field, value] of Object.entries(values)) {
-                const fieldInfo = this.FieldInfoOf(info, field);
-                if (value === null || value === undefined || field === item.Config.parentField || !this.IsConstrainedForeignKey(fieldInfo)) {
-                    continue;
-                }
-                if (typeof value !== 'string' && typeof value !== 'number') {
-                    problems.push(`'${item.Entity}.${field}' holds a value of type ${Array.isArray(value) ? 'array' : typeof value}, which cannot be a key of '${this.RelatedEntityNameOf(fieldInfo, undefined)}'`);
-                    continue;
-                }
-                this.AddForeignKeyRef(targets, problems, fieldInfo, { Entity: item.Entity, Field: field, Value: value });
-            }
+            this.collectRowForeignKeyRefs(info, write, targets, problems);
         }
         problems.push(...[...unknownEntities].map((e) => `child entity '${e}' is not in metadata`));
         return targets;
+    }
+
+    /** Collects constrained foreign-key references from one planned child row. */
+    private collectRowForeignKeyRefs(info: EntityInfo, write: PlannedChildWrite, targets: Map<string, ForeignKeyTarget>, problems: string[]): void {
+        const { Item: item, Values: values } = write;
+        for (const [field, value] of Object.entries(values)) {
+            const fieldInfo = this.FieldInfoOf(info, field);
+            if (value === null || value === undefined || field === item.Config.parentField || !this.IsConstrainedForeignKey(fieldInfo)) {
+                continue;
+            }
+            if (typeof value !== 'string' && typeof value !== 'number') {
+                problems.push(`'${item.Entity}.${field}' holds a value of type ${Array.isArray(value) ? 'array' : typeof value}, which cannot be a key of '${this.RelatedEntityNameOf(fieldInfo, undefined)}'`);
+                continue;
+            }
+            this.AddForeignKeyRef(targets, problems, fieldInfo, { Entity: item.Entity, Field: field, Value: value });
+        }
     }
 
     /** Whether the database checks the field with a foreign-key constraint (a related entity in metadata, not a soft key). */
@@ -1042,6 +1092,352 @@ function computeTagDepth(
     return -1;
 }
 
+/** Shared execution context passed across the phases of {@link ApplyOutputMapping}. */
+interface WriteBackExecutionContext {
+    outputMapping: OutputMappingConfig;
+    payload: unknown;
+    sources: Record<string, unknown>;
+    record: RecordRef;
+    contextUser: UserInfo;
+    provider: IMetadataProvider;
+    dryRun: boolean;
+    run?: RunProvenance;
+    out: WriteBackResult;
+    writer: OutputMappingWriter;
+    writerOptions: OutputMappingWriterOptions;
+    previewErrors: string[];
+    withheld?: WithheldWriteBackTargets;
+}
+
+/** Resolved fields target prepared in phase 1 for transaction write in phase 3. */
+interface ResolvedFieldTarget {
+    entity: EntityInfo;
+    fields: Record<string, unknown>;
+}
+
+/** Parses a string payload as JSON when valid, otherwise returns the original value unchanged. */
+function parseResultPayload(result: unknown): unknown {
+    if (typeof result !== 'string') {
+        return result;
+    }
+    try {
+        return JSON.parse(result);
+    } catch {
+        return result;
+    }
+}
+
+/** Maps raw record field expressions onto an object while applying withheld-field rules. */
+function mapRecordFieldValues(entity: EntityInfo, fieldMap: Record<string, string>, ctx: WriteBackExecutionContext): Record<string, unknown> {
+    const resolved: Record<string, unknown> = {};
+    for (const [field, ref] of Object.entries(fieldMap)) {
+        const withheld = WithheldTargets.HasField(ctx.withheld, field);
+        if (withheld) {
+            (ctx.out.withheldFields ||= []).push(field);
+            if (WithheldTargets.ColumnRequiresValue(entity, field)) {
+                // A column that does not allow null cannot be cleared: its value stays, and the result says why.
+                (ctx.out.withheldKeptFields ||= []).push(field);
+                continue;
+            }
+        }
+        resolved[field] = withheld ? null : ResolveMappingRef(ref, ctx.sources);
+    }
+    return resolved;
+}
+
+/** Phase 1: resolves foreign-key and scalar field mappings on the processed record, or computes dry-run previews. */
+async function resolveRecordFields(ctx: WriteBackExecutionContext): Promise<ResolvedFieldTarget | undefined> {
+    const fieldMap = ctx.outputMapping.fields;
+    if (!fieldMap || Object.keys(fieldMap).length === 0) {
+        return undefined;
+    }
+    const entity = ctx.provider.EntityByID(ctx.record.EntityID);
+    if (!entity) {
+        throw new Error(`applyOutputMapping: entity '${ctx.record.EntityID}' not found in metadata`);
+    }
+    const resolved = mapRecordFieldValues(entity, fieldMap, ctx);
+    for (const [field, val] of Object.entries(resolved)) {
+        resolved[field] = await ctx.writer.ResolveFieldValue(entity, field, val);
+    }
+    if (ctx.dryRun) {
+        const preview = await ctx.writer.PreviewFields(entity, resolved);
+        ctx.out.previewFields = preview.Changes;
+        ctx.previewErrors.push(...preview.Problems);
+        return undefined;
+    }
+    return { entity, fields: resolved };
+}
+
+/** Builds a single child row payload from a mapping and value-resolution sources. */
+function buildChildRow(childConfig: ChildRecordMapping, isLegacySingle: boolean, sources: Record<string, unknown>, recordID: string): ChildToWrite {
+    const childMap: Record<string, unknown> = { [childConfig.parentField]: recordID };
+    for (const [field, ref] of Object.entries(childConfig.map)) {
+        childMap[field] = ResolveMappingRef(ref, sources);
+    }
+    return { Entity: childConfig.entity, Data: childMap, IsLegacySingle: isLegacySingle, Config: childConfig };
+}
+
+/** Normalizes a resolved `fanOutRef` value into an array of items, or undefined when no answer is present. */
+function normalizeFanOutItems(fanOutVal: unknown, fanOutRef: string): unknown[] | undefined {
+    if (Array.isArray(fanOutVal)) {
+        return fanOutVal;
+    }
+    if (fanOutVal !== null && fanOutVal !== undefined && typeof fanOutVal === 'object') {
+        return [fanOutVal];
+    }
+    if (fanOutVal !== null && fanOutVal !== undefined) {
+        LogStatus(`applyOutputMapping: fanOutRef '${fanOutRef}' resolved to non-array/non-object value of type '${typeof fanOutVal}'`);
+    }
+    return undefined;
+}
+
+/** Builds all proposed child rows for one child mapping, expanding `fanOutRef` when configured. */
+function buildChildMappingRows(childConfig: ChildRecordMapping, isLegacySingle: boolean, ctx: WriteBackExecutionContext): ChildToWrite[] | undefined {
+    if (!childConfig.fanOutRef) {
+        return [buildChildRow(childConfig, isLegacySingle, ctx.sources, ctx.record.RecordID)];
+    }
+    const items = normalizeFanOutItems(ResolveMappingRef(childConfig.fanOutRef, ctx.sources), childConfig.fanOutRef);
+    if (!items) {
+        return undefined;
+    }
+    return items.map((item) => {
+        const itemSources: Record<string, unknown> = {
+            $: item,
+            item,
+            parent: ctx.payload,
+            record: ctx.record.Record ?? {},
+            $run: ctx.run ?? {},
+        };
+        return buildChildRow(childConfig, isLegacySingle, itemSources, ctx.record.RecordID);
+    });
+}
+
+/** Records dry-run previews and validation problems for resolved child mapping answers. */
+async function previewChildAnswers(childAnswers: ChildMappingAnswer[], ctx: WriteBackExecutionContext): Promise<void> {
+    const preview = await ctx.writer.PreviewChildren(childAnswers);
+    ctx.previewErrors.push(...preview.Problems);
+    if (preview.Writes.length === 0) {
+        return;
+    }
+    ctx.out.previewChildren = preview.Writes.map((w) => w.Values);
+    const singleChild = preview.Writes.find((w) => w.Item.IsLegacySingle);
+    if (singleChild) {
+        ctx.out.previewChild = singleChild.Values;
+    }
+}
+
+/** Phase 2: resolves child record mappings (single and array fan-out) and computes dry-run previews. */
+async function resolveChildAnswers(ctx: WriteBackExecutionContext): Promise<ChildMappingAnswer[]> {
+    const childConfigs = OutputMappingWriter.ChildMappingsOf(ctx.outputMapping);
+    if (childConfigs.length === 0) {
+        return [];
+    }
+    const childAnswers: ChildMappingAnswer[] = [];
+    for (const { Config: childConfig, IsLegacySingle: isLegacySingle } of childConfigs) {
+        if (WithheldTargets.HasChildEntity(ctx.withheld, childConfig.entity)) {
+            (ctx.out.withheldChildEntities ||= []).push(childConfig.entity);
+            continue;
+        }
+        const rows = buildChildMappingRows(childConfig, isLegacySingle, ctx);
+        if (rows) {
+            childAnswers.push({ Config: childConfig, Rows: rows });
+        }
+    }
+    if (ctx.dryRun) {
+        await previewChildAnswers(childAnswers, ctx);
+    }
+    return childAnswers;
+}
+
+/** Phase 3: executes deferred unit work, child writes, and record field writes inside one isolated transaction. */
+async function executeWriteTransaction(
+    ctx: WriteBackExecutionContext,
+    fieldTarget: ResolvedFieldTarget | undefined,
+    childAnswers: ChildMappingAnswer[],
+    unitWork?: (unitProvider: IMetadataProvider) => Promise<void>,
+): Promise<void> {
+    await MetadataProviderCapabilities.RunIsolated(ctx.provider, async (unitProvider) => {
+        const unitWriter = new OutputMappingWriter({ ...ctx.writerOptions, Provider: unitProvider });
+        const txProvider = MetadataProviderCapabilities.IsTransactionalProvider(unitProvider) ? unitProvider : null;
+        await RunInEntityTransaction(txProvider, async () => {
+            if (unitWork) {
+                await unitWork(unitProvider);
+            }
+            if (childAnswers.length > 0) {
+                await unitWriter.WriteChildren(childAnswers);
+            }
+            if (fieldTarget) {
+                await unitWriter.WriteRecordFields(fieldTarget.entity, fieldTarget.fields);
+            }
+        });
+    });
+}
+
+/** Extracts raw tag names from a string or an array of strings / `{ name: string }` objects. */
+function extractTagNames(rawTagVal: unknown): string[] {
+    if (typeof rawTagVal === 'string') {
+        return [rawTagVal];
+    }
+    if (!Array.isArray(rawTagVal)) {
+        return [];
+    }
+    const tagNames: string[] = [];
+    for (const item of rawTagVal) {
+        if (typeof item === 'string') {
+            tagNames.push(item);
+        } else if (item && typeof item === 'object' && 'name' in item && typeof item.name === 'string') {
+            tagNames.push(item.name);
+        }
+    }
+    return tagNames;
+}
+
+/** Runs `TagEngine.ResolveTag` in dry-run mode and logs/swallows resolution errors. */
+async function tryResolveTagDryRun(trimmedName: string, rootTagID: string, matchThreshold: number, contextUser: UserInfo): Promise<MJTagEntity | null> {
+    try {
+        return await TagEngine.Instance.ResolveTag(trimmedName, 1.0, 'constrained', rootTagID, matchThreshold, contextUser, { dryRun: true });
+    } catch (error) {
+        LogError(`writeBack: ResolveTag dryRun failed: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+    }
+}
+
+/** Builds a dry-run tag preview for a matched tag and records depth/ancestry errors. */
+function buildMatchedTagPreview(trimmedName: string, matchedTag: MJTagEntity, tagMapping: TagOutputMapping, previewErrors: string[]): TagWriteBackPreview {
+    const depth = computeTagDepth(matchedTag.ID, tagMapping.rootTagId, TagEngine.Instance);
+    let errorMsg: string | undefined;
+    if (depth < 0) {
+        errorMsg = `Matched tag '${matchedTag.Name}' is not a descendant of root tag '${tagMapping.rootTagId}'`;
+    } else if (tagMapping.maxDepth !== undefined && depth > tagMapping.maxDepth) {
+        errorMsg = `Match exceeds maxDepth (${depth} > ${tagMapping.maxDepth})`;
+    }
+    if (errorMsg) {
+        previewErrors.push(`tag '${trimmedName}': ${errorMsg}`);
+    }
+    return {
+        tagText: trimmedName,
+        resolvedTagID: matchedTag.ID,
+        resolvedTagName: matchedTag.Name,
+        matched: true,
+        created: false,
+        rootTagID: tagMapping.rootTagId,
+        depth,
+        error: errorMsg,
+    };
+}
+
+/** Computes the dry-run preview for a single tag name under a tag output mapping. */
+async function previewTagResolution(trimmedName: string, tagMapping: TagOutputMapping, ctx: WriteBackExecutionContext): Promise<TagWriteBackPreview> {
+    const growthMode = (tagMapping.growth ?? 'constrained') as TaxonomyMode;
+    const matchThreshold = tagMapping.matchThreshold ?? 0.8;
+    const matchedTag = await tryResolveTagDryRun(trimmedName, tagMapping.rootTagId, matchThreshold, ctx.contextUser);
+    if (matchedTag) {
+        return buildMatchedTagPreview(trimmedName, matchedTag, tagMapping, ctx.previewErrors);
+    }
+    if (growthMode !== 'auto-grow') {
+        return { tagText: trimmedName, matched: false, created: false, rootTagID: tagMapping.rootTagId };
+    }
+    const depth = 1;
+    const createdError = tagMapping.maxDepth !== undefined && depth > tagMapping.maxDepth
+        ? `Created tag exceeds maxDepth (${depth} > ${tagMapping.maxDepth})`
+        : undefined;
+    if (createdError) {
+        ctx.previewErrors.push(`tag '${trimmedName}': ${createdError}`);
+    }
+    return { tagText: trimmedName, matched: false, created: true, rootTagID: tagMapping.rootTagId, depth, error: createdError };
+}
+
+/** Resolves, validates depth/ancestry, and creates a `TaggedItem` link for one tag name. */
+async function resolveAndLinkTag(
+    trimmedName: string,
+    tagMapping: TagOutputMapping,
+    taggedEntityID: string | undefined,
+    ctx: WriteBackExecutionContext,
+): Promise<string | undefined> {
+    const growthMode = (tagMapping.growth ?? 'constrained') as TaxonomyMode;
+    const matchThreshold = tagMapping.matchThreshold ?? 0.8;
+    const resolvedTag = await TagEngine.Instance.ResolveTag(
+        trimmedName,
+        1.0,
+        growthMode,
+        tagMapping.rootTagId,
+        matchThreshold,
+        ctx.contextUser,
+        { onTagCreated: () => undefined },
+    );
+    if (!resolvedTag) {
+        return undefined;
+    }
+    const depth = computeTagDepth(resolvedTag.ID, tagMapping.rootTagId, TagEngine.Instance);
+    if (depth < 0) {
+        throw new Error(`applyOutputMapping: tag '${resolvedTag.Name}' is not a descendant of root tag '${tagMapping.rootTagId}'`);
+    }
+    if (tagMapping.maxDepth !== undefined && depth > tagMapping.maxDepth) {
+        throw new Error(`applyOutputMapping: tag '${resolvedTag.Name}' depth (${depth}) exceeds maxDepth (${tagMapping.maxDepth}) under root '${tagMapping.rootTagId}'`);
+    }
+    if (!taggedEntityID) {
+        throw new Error(`applyOutputMapping: taggedEntityName '${tagMapping.taggedEntityName}' not found in metadata`);
+    }
+    const taggedItem = await TagEngine.Instance.CreateTaggedItem(resolvedTag.ID, taggedEntityID, ctx.record.RecordID, 1.0, ctx.contextUser);
+    if (!taggedItem) {
+        return undefined;
+    }
+    const itemKey = taggedItem.PrimaryKey.ToCompactURLSegment();
+    return itemKey.length > 0 ? itemKey : taggedItem.ID;
+}
+
+/** Processes one `TagOutputMapping` entry across all extracted tag names. */
+async function processSingleTagMapping(
+    tagMapping: TagOutputMapping,
+    ctx: WriteBackExecutionContext,
+    previewTags: TagWriteBackPreview[],
+    createdTaggedItemIDs: string[],
+): Promise<void> {
+    const tagNames = extractTagNames(ResolveMappingRef(tagMapping.ref, ctx.sources));
+    const taggedEntityID = OutputMappingWriter.TaggedEntityIDOf(ctx.provider, tagMapping, ctx.record);
+    if (ctx.dryRun && !taggedEntityID && tagNames.some((t) => t.trim().length > 0)) {
+        ctx.previewErrors.push(`taggedEntityName '${tagMapping.taggedEntityName}' not found in metadata`);
+    }
+    for (const tagName of tagNames) {
+        const trimmedName = typeof tagName === 'string' ? tagName.trim() : '';
+        if (!trimmedName) {
+            continue;
+        }
+        if (ctx.dryRun) {
+            previewTags.push(await previewTagResolution(trimmedName, tagMapping, ctx));
+        } else {
+            const createdID = await resolveAndLinkTag(trimmedName, tagMapping, taggedEntityID, ctx);
+            if (createdID) {
+                createdTaggedItemIDs.push(createdID);
+            }
+        }
+    }
+}
+
+/** Phase 4: applies or previews all configured tag output mappings via `TagEngine`. */
+async function applyTagMappings(ctx: WriteBackExecutionContext): Promise<void> {
+    const tags = ctx.outputMapping.tags;
+    if (!tags || tags.length === 0) {
+        return;
+    }
+    const previewTags: TagWriteBackPreview[] = [];
+    const createdTaggedItemIDs: string[] = [];
+    await TagEngine.Instance.Config(false, ctx.contextUser);
+
+    for (const tagMapping of tags) {
+        await processSingleTagMapping(tagMapping, ctx, previewTags, createdTaggedItemIDs);
+    }
+
+    if (ctx.dryRun) {
+        ctx.out.previewTags = previewTags;
+    } else {
+        ctx.out.createdTaggedItemIDs = createdTaggedItemIDs;
+        if (createdTaggedItemIDs.length > 0) {
+            ctx.out.changed = true;
+        }
+    }
+}
+
 /**
  * Applies an {@link OutputMappingConfig} against a work result.
  * Supports updating fields (both single-key and composite-key entities), writing child records
@@ -1074,320 +1470,32 @@ export async function ApplyOutputMapping(opts: {
     withheld?: WithheldWriteBackTargets;
 }): Promise<WriteBackResult> {
     const { outputMapping, result, record, contextUser, dryRun, run, provider } = opts;
-    let payload = result;
-    if (typeof payload === 'string') {
-        try {
-            payload = JSON.parse(payload);
-        } catch {
-            // leave as string if not JSON
-        }
-    }
-    const sources: Record<string, unknown> = {
-        $: payload,
-        record: record.Record ?? {},
-        $run: run ?? {},
-    };
+    const payload = parseResultPayload(result);
     const out: WriteBackResult = { updatedRecord: false, changed: false };
     if (dryRun) {
         out.dryRun = true;
     }
-    // Field resolution runs on the caller's provider; the write unit below gets the same options on its unit provider.
     const writerOptions: OutputMappingWriterOptions = {
         Record: record, Provider: provider, LookupProvider: provider, ContextUser: contextUser, Result: out,
         OverwriteHumanValues: opts.overwriteHumanValues === true, HumanGuard: opts.humanGuard,
         FieldLookups: outputMapping.fieldLookups, LookupCache: opts.lookupCache || new Map<string, string | number>(), DryRun: dryRun === true,
         Withheld: opts.withheld,
     };
-    const writer = new OutputMappingWriter(writerOptions);
-    // Set when there are field mappings: the processed record's entity and its resolved values, written in step 3.
-    let fieldEntity: EntityInfo | undefined;
-    let fieldsToWrite: Record<string, unknown> | undefined;
-    // On a dry run: what the real write would fail on (WriteBackResult.previewErrors).
-    const previewErrors: string[] = [];
+    const ctx: WriteBackExecutionContext = {
+        outputMapping, payload, sources: { $: payload, record: record.Record ?? {}, $run: run ?? {} },
+        record, contextUser, provider, dryRun: dryRun === true, run, out,
+        writer: new OutputMappingWriter(writerOptions), writerOptions, previewErrors: [], withheld: opts.withheld,
+    };
 
-    // 1) Resolve the fields of the processed record.
-    if (outputMapping.fields && Object.keys(outputMapping.fields).length > 0) {
-        const entity = provider.EntityByID(record.EntityID);
-        if (!entity) {
-            throw new Error(`applyOutputMapping: entity '${record.EntityID}' not found in metadata`);
-        }
-        // Resolve the mapped values once — shared by the dry-run preview and the real apply. A withheld field (the
-        // answer abstained) maps to null: the human-value guard keeps a person's value, and clears one the pipeline wrote.
-        const resolved: Record<string, unknown> = {};
-        for (const [field, ref] of Object.entries(outputMapping.fields)) {
-            const withheld = WithheldTargets.HasField(opts.withheld, field);
-            if (withheld) {
-                (out.withheldFields ||= []).push(field);
-                if (WithheldTargets.ColumnRequiresValue(entity, field)) {
-                    // A column that does not allow null cannot be cleared: its value stays, and the result says why
-                    (out.withheldKeptFields ||= []).push(field);
-                    continue;
-                }
-            }
-            resolved[field] = withheld ? null : ResolveMappingRef(ref, sources);
-        }
-
-        // Foreign-key fields whose mapped value is a match string (e.g. 'Director') resolve to the related row's key.
-        for (const [field, val] of Object.entries(resolved)) {
-            resolved[field] = await writer.ResolveFieldValue(entity, field, val);
-        }
-        if (dryRun) {
-            // Compute-only: surface the fields an apply WOULD change, and what it would fail on; persist nothing.
-            const preview = await writer.PreviewFields(entity, resolved);
-            out.previewFields = preview.Changes;
-            previewErrors.push(...preview.Problems);
-        } else {
-            fieldEntity = entity;
-            fieldsToWrite = resolved;
-        }
-    }
-
-    // 2) Resolve the child records (single childRecord and/or childRecords with fan-out). Each mapping with an answer
-    //    becomes one ChildMappingAnswer; an empty array is an answer ("none"), a missing/null fan-out value is not.
-    const childAnswers: ChildMappingAnswer[] = [];
-    const childConfigs = OutputMappingWriter.ChildMappingsOf(outputMapping);
-
-    if (childConfigs.length > 0) {
-        for (const { Config: childConfig, IsLegacySingle: isLegacySingle } of childConfigs) {
-            if (WithheldTargets.HasChildEntity(opts.withheld, childConfig.entity)) {
-                // Withheld: not an answer, so nothing of this mapping changes (a reconcile mapping deletes nothing)
-                (out.withheldChildEntities ||= []).push(childConfig.entity);
-                continue;
-            }
-            const rows: ChildToWrite[] = [];
-            if (childConfig.fanOutRef) {
-                const fanOutVal = ResolveMappingRef(childConfig.fanOutRef, sources);
-                let items: unknown[];
-                if (Array.isArray(fanOutVal)) {
-                    items = fanOutVal;
-                } else if (fanOutVal !== null && fanOutVal !== undefined && typeof fanOutVal === 'object') {
-                    items = [fanOutVal];
-                } else {
-                    // No answer for this mapping (missing, null, or not a list): nothing of it changes — in particular a
-                    // reconcile mapping deletes nothing, because "not answered" is not "none".
-                    if (fanOutVal !== null && fanOutVal !== undefined) {
-                        LogStatus(`applyOutputMapping: fanOutRef '${childConfig.fanOutRef}' resolved to non-array/non-object value of type '${typeof fanOutVal}'`);
-                    }
-                    continue;
-                }
-                for (const item of items) {
-                    const itemSources: Record<string, unknown> = {
-                        $: item,
-                        item,
-                        parent: payload,
-                        record: record.Record ?? {},
-                        $run: run ?? {},
-                    };
-                    const childMap: Record<string, unknown> = { [childConfig.parentField]: record.RecordID };
-                    for (const [field, ref] of Object.entries(childConfig.map)) {
-                        childMap[field] = ResolveMappingRef(ref, itemSources);
-                    }
-                    rows.push({ Entity: childConfig.entity, Data: childMap, IsLegacySingle: isLegacySingle, Config: childConfig });
-                }
-            } else {
-                const childMap: Record<string, unknown> = { [childConfig.parentField]: record.RecordID };
-                for (const [field, ref] of Object.entries(childConfig.map)) {
-                    childMap[field] = ResolveMappingRef(ref, sources);
-                }
-                rows.push({ Entity: childConfig.entity, Data: childMap, IsLegacySingle: isLegacySingle, Config: childConfig });
-            }
-            childAnswers.push({ Config: childConfig, Rows: rows });
-        }
-
-        if (dryRun) {
-            // Only the child values the real write stores: an identical or human-kept row previews nothing
-            const preview = await writer.PreviewChildren(childAnswers);
-            previewErrors.push(...preview.Problems);
-            if (preview.Writes.length > 0) {
-                out.previewChildren = preview.Writes.map((w) => w.Values);
-                const singleChild = preview.Writes.find((w) => w.Item.IsLegacySingle);
-                if (singleChild) {
-                    out.previewChild = singleChild.Values;
-                }
-            }
-        }
-    }
-
-    // 3) Write the unit work, children, then the record's fields, as one unit of work: a failed write rolls back and
-    //    leaves the parent field (and the Feature Values) unwritten, so a half-written record never looks complete.
-    //    The unit runs on its own provider instance so its transaction is its alone.
+    const fieldTarget = await resolveRecordFields(ctx);
+    const childAnswers = await resolveChildAnswers(ctx);
     if (!dryRun) {
-        await MetadataProviderCapabilities.RunIsolated(provider, async (unitProvider) => {
-            const unitWriter = new OutputMappingWriter({ ...writerOptions, Provider: unitProvider });
-            // A provider without the transaction capability (a client provider) runs the work untransacted, per
-            // RunInEntityTransaction's contract for a null provider.
-            await RunInEntityTransaction(MetadataProviderCapabilities.IsTransactionalProvider(unitProvider) ? unitProvider : null, async () => {
-                if (opts.unitWork) {
-                    await opts.unitWork(unitProvider);
-                }
-                if (childAnswers.length > 0) {
-                    await unitWriter.WriteChildren(childAnswers);
-                }
-                if (fieldEntity && fieldsToWrite) {
-                    await unitWriter.WriteRecordFields(fieldEntity, fieldsToWrite);
-                }
-            });
-        });
+        await executeWriteTransaction(ctx, fieldTarget, childAnswers, opts.unitWork);
     }
+    await applyTagMappings(ctx);
 
-    // 4) Apply tags via MJ Tagging system (after the commit above).
-    if (outputMapping.tags && outputMapping.tags.length > 0) {
-        const previewTags: TagWriteBackPreview[] = [];
-        const createdTaggedItemIDs: string[] = [];
-
-        await TagEngine.Instance.Config(false, contextUser);
-
-        for (const tagMapping of outputMapping.tags) {
-            const rawTagVal = ResolveMappingRef(tagMapping.ref, sources);
-            const tagNames: string[] = [];
-            if (typeof rawTagVal === 'string') {
-                tagNames.push(rawTagVal);
-            } else if (Array.isArray(rawTagVal)) {
-                for (const item of rawTagVal) {
-                    if (typeof item === 'string') {
-                        tagNames.push(item);
-                    } else if (item && typeof item === 'object' && 'name' in item && typeof item.name === 'string') {
-                        tagNames.push(item.name);
-                    }
-                }
-            }
-
-            const taggedEntityID = OutputMappingWriter.TaggedEntityIDOf(provider, tagMapping, record);
-            if (dryRun && !taggedEntityID && tagNames.some((t) => t.trim().length > 0)) {
-                // The real write refuses it when it links this mapping's first tag.
-                previewErrors.push(`taggedEntityName '${tagMapping.taggedEntityName}' not found in metadata`);
-            }
-            const growthMode = (tagMapping.growth ?? 'constrained') as TaxonomyMode;
-            const matchThreshold = tagMapping.matchThreshold ?? 0.8;
-
-            for (const tagName of tagNames) {
-                if (!tagName || typeof tagName !== 'string' || tagName.trim().length === 0) {
-                    continue;
-                }
-                const trimmedName = tagName.trim();
-
-                if (dryRun) {
-                    let matchedTag: MJTagEntity | null = null;
-                    try {
-                        matchedTag = await TagEngine.Instance.ResolveTag(
-                            trimmedName,
-                            1.0,
-                            'constrained',
-                            tagMapping.rootTagId,
-                            matchThreshold,
-                            contextUser,
-                            { dryRun: true }
-                        );
-                    } catch (error) {
-                        LogError(`writeBack: ResolveTag dryRun failed: ${error instanceof Error ? error.message : String(error)}`);
-                        matchedTag = null;
-                    }
-
-                    if (matchedTag) {
-                        const depth = computeTagDepth(matchedTag.ID, tagMapping.rootTagId, TagEngine.Instance);
-                        const isNonDescendant = depth < 0;
-                        const errorMsg = isNonDescendant
-                            ? `Matched tag '${matchedTag.Name}' is not a descendant of root tag '${tagMapping.rootTagId}'`
-                            : (tagMapping.maxDepth !== undefined && depth > tagMapping.maxDepth)
-                                ? `Match exceeds maxDepth (${depth} > ${tagMapping.maxDepth})`
-                                : undefined;
-                        previewTags.push({
-                            tagText: trimmedName,
-                            resolvedTagID: matchedTag.ID,
-                            resolvedTagName: matchedTag.Name,
-                            matched: true,
-                            created: false,
-                            rootTagID: tagMapping.rootTagId,
-                            depth,
-                            error: errorMsg,
-                        });
-                        if (errorMsg) {
-                            previewErrors.push(`tag '${trimmedName}': ${errorMsg}`); // the real write throws on both
-                        }
-                    } else {
-                        if (growthMode === 'auto-grow') {
-                            const depth = 1;
-                            const exceedsMaxDepth = tagMapping.maxDepth !== undefined && depth > tagMapping.maxDepth;
-                            const createdError = exceedsMaxDepth ? `Created tag exceeds maxDepth (${depth} > ${tagMapping.maxDepth})` : undefined;
-                            previewTags.push({
-                                tagText: trimmedName,
-                                matched: false,
-                                created: true,
-                                rootTagID: tagMapping.rootTagId,
-                                depth,
-                                error: createdError,
-                            });
-                            if (createdError) {
-                                previewErrors.push(`tag '${trimmedName}': ${createdError}`); // the real write throws on it
-                            }
-                        } else {
-                            previewTags.push({
-                                tagText: trimmedName,
-                                matched: false,
-                                created: false,
-                                rootTagID: tagMapping.rootTagId,
-                            });
-                        }
-                    }
-                } else {
-                    let wasCreated = false;
-                    const resolvedTag = await TagEngine.Instance.ResolveTag(
-                        trimmedName,
-                        1.0,
-                        growthMode,
-                        tagMapping.rootTagId,
-                        matchThreshold,
-                        contextUser,
-                        {
-                            onTagCreated: () => {
-                                wasCreated = true;
-                            },
-                        }
-                    );
-
-                    if (!resolvedTag) {
-                        continue;
-                    }
-
-                    const depth = computeTagDepth(resolvedTag.ID, tagMapping.rootTagId, TagEngine.Instance);
-                    if (depth < 0) {
-                        throw new Error(`applyOutputMapping: tag '${resolvedTag.Name}' is not a descendant of root tag '${tagMapping.rootTagId}'`);
-                    }
-                    if (tagMapping.maxDepth !== undefined && depth > tagMapping.maxDepth) {
-                        throw new Error(`applyOutputMapping: tag '${resolvedTag.Name}' depth (${depth}) exceeds maxDepth (${tagMapping.maxDepth}) under root '${tagMapping.rootTagId}'`);
-                    }
-
-                    if (!taggedEntityID) {
-                        throw new Error(`applyOutputMapping: taggedEntityName '${tagMapping.taggedEntityName}' not found in metadata`);
-                    }
-
-                    const taggedItem = await TagEngine.Instance.CreateTaggedItem(
-                        resolvedTag.ID,
-                        taggedEntityID,
-                        record.RecordID,
-                        1.0,
-                        contextUser
-                    );
-                    if (taggedItem) {
-                        const itemKey = taggedItem.PrimaryKey.ToCompactURLSegment();
-                        createdTaggedItemIDs.push(itemKey.length > 0 ? itemKey : taggedItem.ID);
-                    }
-                }
-            }
-        }
-
-        if (dryRun) {
-            out.previewTags = previewTags;
-        } else {
-            out.createdTaggedItemIDs = createdTaggedItemIDs;
-            if (createdTaggedItemIDs.length > 0) {
-                out.changed = true;
-            }
-        }
-    }
-
-    if (previewErrors.length > 0) {
-        out.previewErrors = previewErrors;
+    if (ctx.previewErrors.length > 0) {
+        out.previewErrors = ctx.previewErrors;
     }
     return out;
 }
