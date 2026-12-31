@@ -137,9 +137,11 @@ mutation ExecuteTransactionGroup($group: TransactionInputType!) {
 
 /** Shape of the raw GraphQL wire response TG5 inspects. */
 export interface WireGraphQLResponse {
+    // case-violation-ok-legacy-back-compat: the key names of a GraphQL wire response
     data?: {
         ExecuteTransactionGroup?: { Success: boolean; ErrorMessages: string[]; ResultsJSON: string[] } | null;
     } | null;
+    // case-violation-ok-legacy-back-compat: the key names of a GraphQL wire response
     errors?: Array<{ message: string; extensions?: { code?: string } }>;
 }
 
