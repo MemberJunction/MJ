@@ -60,6 +60,18 @@ const result = await llm.ChatCompletion({
 console.log(result.data.choices[0].message.content);
 ```
 
+### Keys that are not scoped to a workspace
+
+Anthropic rejects requests from an API key that is not scoped to a workspace unless they name one. Set
+the `ANTHROPIC_WORKSPACE_ID` environment variable, or pass the `workspaceId` setting, which wins over
+it, and the provider sends the `anthropic-workspace-id` header on every request:
+
+```typescript
+llm.SetAdditionalSettings({ workspaceId: "wrkspc_..." });
+```
+
+A key created inside a workspace needs neither.
+
 ### Streaming
 
 ```typescript

@@ -1936,6 +1936,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- AI Agent Channel Rate Ledgers Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentChannelRateLedgers"
+        SectionName="AI Agent Channel Rate Ledgers"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentChannelRateLedgers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Channel Rate Ledgers','AgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Channel Rate Ledgers','AgentID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentChannelRateLedgers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentChannelRateLedgers', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

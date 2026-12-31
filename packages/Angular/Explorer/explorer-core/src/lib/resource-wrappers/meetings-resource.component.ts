@@ -2,7 +2,7 @@ import { ChangeDetectorRef, Component, HostListener, OnInit, inject } from '@ang
 import { takeUntil, type Subscription } from 'rxjs';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
-import { CompositeKey, LogError } from '@memberjunction/core';
+import { CompositeKey, LogError, Metadata, type IMetadataProvider } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
@@ -62,9 +62,12 @@ import {
 } from '@memberjunction/ng-mj-livekit-room';
 import {
   AskMeetingRecapQuestion,
+  CreateInMemoryMeetProposalSettingsStore,
   ExecuteMeetProposedActionAsTask,
+  GetPrimaryMeetProposalSettingsStore,
   MeetProposedActionLedger,
   type MeetActionExecutionResult,
+  type MeetProposalSettingsStore,
 } from './meet-ai-memory-operations';
 import { LoadMeetRealtimeModels, ResolveCanPickRealtimeModel } from './meet-model-voice-access';
 import {
@@ -1114,10 +1117,19 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public BizAppsInstalled = false;
   public SavingBizAppsMeetingID: string | null = null;
   public UnifiedMeetings: MeetHomeUnifiedMeetingItem[] = [];
-  /** Whether {@link LoadMeetHomeData} has succeeded at least once (a tab opened on a recap deep link has not). */
+  /** Whether {@link LoadMeetHomeData} has succeeded at least once for {@link meetHomeLoadedScopeKey}. */
   private meetHomeLoaded = false;
-  /** The in-flight first load of Meet Home, shared by every caller of `ensureMeetHomeLoaded()`. */
+  /** The `(provider, principal)` scope key for which {@link UnifiedMeetings} was loaded (R5-H5). */
+  private meetHomeLoadedScopeKey: string | null = null;
+  /** Set when cache was purged on a scope switch until a fresh load succeeds for the active scope (R7-H2). */
+  private meetHomeCacheInvalidated = false;
+  /** Owning `(provider, principal)` scope recorded for every item populated by {@link LoadMeetHomeData} (R7-H2). */
+  private readonly itemScopeByRef = new WeakMap<MeetHomeUnifiedMeetingItem, string>();
+  /** Monotonic generation counter so stale async Meet Home loads from a prior provider/user are discarded (R5-H5). */
+  private meetHomeLoadSeq = 0;
+  /** The in-flight first load of Meet Home for {@link meetHomeLoadingScopeKey}, shared by callers of `ensureMeetHomeLoaded()`. */
   private meetHomeLoading: Promise<void> | null = null;
+  private meetHomeLoadingScopeKey: string | null = null;
   public AvailableAgents: MeetHomeAgentOption[] = [];
   public SelectedAgentID: string | null = null;
   /** How the chosen agent behaves (On Cue / Silent Scribe / Co-Host), picked in the Green Room. */
@@ -1189,8 +1201,75 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public LiveProposedActions: MeetProposedAction[] = [];
   /** The connected meeting's persisted proposal decisions (approved / dismissed), read when the call is committed. */
   public LiveProposalDecisions: MeetProposalDecisions | null = null;
-  /** Executes each proposal at most once and persists decisions per meeting. */
-  private readonly proposalLedger = new MeetProposedActionLedger();
+  /**
+   * Executes each proposal at most once per active `(provider, user)` scope and binds settings persistence
+   * strictly to that provider (using `UserInfoEngine.Instance` ONLY on the primary `Metadata.Provider` and
+   * isolated per-scope stores on secondary providers so approvals never leak across providers — R3-H7).
+   */
+  private readonly proposalLedger = new MeetProposedActionLedger(
+    () => this.resolveProposalSettingsStore(),
+    () => this.currentProposalScopeKey(),
+  );
+  private readonly providerScopeTokens = new WeakMap<object, number>();
+  private readonly scopedFallbackStores = new Map<string, MeetProposalSettingsStore>();
+  private nextProviderScopeToken = 1;
+
+  private resolveProposalSettingsStore(): MeetProposalSettingsStore | null {
+    const scopeKey = this.currentProposalScopeKey();
+    if (!scopeKey) {
+      return null;
+    }
+    const provider = this.ProviderToUse;
+    const userId = provider?.CurrentUser?.ID?.trim();
+    if (provider && userId && Metadata.Provider && provider === Metadata.Provider) { // global-provider-ok: identity comparison ensures UserInfoEngine.Instance is used ONLY on the primary Metadata.Provider
+      const primaryStore = GetPrimaryMeetProposalSettingsStore(userId);
+      if (primaryStore) {
+        return primaryStore;
+      }
+    }
+    let store = this.scopedFallbackStores.get(scopeKey);
+    if (!store) {
+      store = CreateInMemoryMeetProposalSettingsStore();
+      this.scopedFallbackStores.set(scopeKey, store);
+    }
+    return store;
+  }
+
+  private currentProposalScopeKey(): string | null {
+    const provider = this.ProviderToUse;
+    const userId = provider?.CurrentUser?.ID?.trim();
+    if (!provider || !userId) {
+      return null;
+    }
+    let token = this.providerScopeTokens.get(provider);
+    if (token == null) {
+      token = this.nextProviderScopeToken++;
+      this.providerScopeTokens.set(provider, token);
+    }
+    return `p${token}:${userId.toLowerCase()}:${this.providerDynamicHeadersScopeKey(provider)}`;
+  }
+
+  /** Serializes scope-affecting dynamic headers (e.g. `x-mj-organization-id`), excluding `x-mj-diagnostic-session` (R8-H1). */
+  private providerDynamicHeadersScopeKey(provider: IMetadataProvider | undefined): string {
+    const withHeaders = provider as Partial<{ GetDynamicHeaders?: () => ReadonlyMap<string, string> }> | undefined;
+    if (!withHeaders || typeof withHeaders.GetDynamicHeaders !== 'function') {
+      return '[]';
+    }
+    const headers = withHeaders.GetDynamicHeaders();
+    if (!headers) {
+      return '[]';
+    }
+    const entries: Array<[string, string]> = [];
+    for (const [k, v] of headers.entries()) {
+      const normKey = k.trim().toLowerCase();
+      if (normKey === 'x-mj-diagnostic-session') {
+        continue;
+      }
+      entries.push([normKey, String(v ?? '')]);
+    }
+    entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return JSON.stringify(entries);
+  }
   /** Answers a recap's Ask box with the meeting's own context; the recap keeps the draft unless this succeeds. */
   public readonly RecapAskHandler = (request: MeetingRecapAskAgentRequest): Promise<MeetingRecapAskAgentResult> =>
     this.askRecapQuestion(request);
@@ -1470,65 +1549,182 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.cdr.markForCheck();
   }
 
+  /** Scope key for Meet Home cache/generation isolation across provider, user, OR organization header switches (R5-H5, R8-H1). */
+  private currentMeetHomeScopeKey(provider: IMetadataProvider | undefined): string {
+    if (!provider) {
+      return 'none:anon:[]';
+    }
+    let token = this.providerScopeTokens.get(provider);
+    if (token == null) {
+      token = this.nextProviderScopeToken++;
+      this.providerScopeTokens.set(provider, token);
+    }
+    const userId = provider.CurrentUser?.ID?.trim().toLowerCase() ?? 'anon';
+    return `p${token}:${userId}:${this.providerDynamicHeadersScopeKey(provider)}`;
+  }
+
+  /** Purges Meet Home's cached rows and scope state when the active `(provider, principal)` diverges (R6-H2, R7-H2). */
+  private clearMeetHomeCache(): void {
+    this.UnifiedMeetings = [];
+    this.AgendaRows = [];
+    this.MemoryRows = [];
+    this.recordingFlags = new UUIDMap<MeetRecordingFlags>();
+    this.meetHomeLoaded = false;
+    this.meetHomeLoadedScopeKey = null;
+    this.meetHomeCacheInvalidated = true;
+    this.OpenOverflowKey = null;
+  }
+
+  /** Returns `true` when any populated Meet Home cache belongs to the currently active `(provider, principal)` scope (R6-H2). */
+  private isLoadedMeetHomeScopeCurrent(): boolean {
+    if (this.meetHomeCacheInvalidated) {
+      return false;
+    }
+    if (this.meetHomeLoadedScopeKey === null) {
+      return true;
+    }
+    return this.meetHomeLoadedScopeKey === this.currentMeetHomeScopeKey(this.ProviderToUse);
+  }
+
+  /**
+   * Validates that a row action (`OpenBusinessMeeting`, `SaveMeetingToBizApps`) targets an item belonging
+   * to the currently active `(provider, principal)` scope — rejecting stale retained row references even after
+   * `clearMeetHomeCache()` has reset `meetHomeLoadedScopeKey` to `null` (R7-H2).
+   */
+  private isRowItemValidForActiveScope(item: MeetHomeUnifiedMeetingItem): boolean {
+    if (!this.isLoadedMeetHomeScopeCurrent()) {
+      this.clearMeetHomeCache();
+      return false;
+    }
+    const activeScope = this.currentMeetHomeScopeKey(this.ProviderToUse);
+    const taggedScope = this.itemScopeByRef.get(item);
+    if (taggedScope !== undefined) {
+      if (taggedScope !== activeScope || !this.UnifiedMeetings.some((u) => u.Key === item.Key)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Loads Core `MJ: Meetings`, checks runtime installation of `MJ_BizApps_Tasks: Meetings` (zero compile-time
    * dependency), merges & deduplicates by `CoreMeetingID` (with `VideoMeetingID` fallback), loads the agent catalog, and
    * reads recording readiness for past meetings in one query so their badges are honest.
    */
   public async LoadMeetHomeData(): Promise<void> {
+    const loadSeq = ++this.meetHomeLoadSeq;
+    const provider = this.ProviderToUse;
+    const scopeKey = this.currentMeetHomeScopeKey(provider);
+
+    // R5-H5 & R6-H2: If provider or active principal switched since last load, immediately clear cached meetings so
+    // stale cross-provider data is never displayed or exported under the newly active provider.
+    if (this.meetHomeLoadedScopeKey !== null && this.meetHomeLoadedScopeKey !== scopeKey) {
+      this.clearMeetHomeCache();
+    }
+
     this.HubLoading = true;
     this.cdr.markForCheck();
     try {
-      const provider = this.ProviderToUse;
-      this.BizAppsInstalled = Boolean(FindBizAppsMeetingsEntity(provider));
+      const bizAppsInstalled = Boolean(FindBizAppsMeetingsEntity(provider));
       const client = new GraphQLMeetingClient(provider || GraphQLDataProvider.Instance);
       const [coreMeetings, bizAppsRows, agents] = await Promise.all([
         typeof client.MyMeetings === 'function' ? client.MyMeetings().catch(() => []) : Promise.resolve([]),
-        this.BizAppsInstalled ? LoadBizAppsUpcomingMeetings(provider).catch(() => []) : Promise.resolve([]),
+        bizAppsInstalled ? LoadBizAppsUpcomingMeetings(provider).catch(() => []) : Promise.resolve([]),
         LoadMeetAgentCatalog(provider),
       ]);
-      this.UnifiedMeetings = MergeAndDeduplicateMeetHomeMeetings(coreMeetings, bizAppsRows, (entityID) => {
-        const found = provider?.Entities?.find((e) => UUIDsEqual(e.ID, entityID));
-        return found?.Name ?? null;
-      });
+      // R5-H5 & R6-H2: Discard stale responses AND purge any previously populated rows if active scope diverged!
+      if (this.isMeetHomeLoadStale(loadSeq, provider, scopeKey)) {
+        if (!this.isLoadedMeetHomeScopeCurrent()) {
+          this.clearMeetHomeCache();
+        }
+        return;
+      }
+      const unifiedMeetings = MergeAndDeduplicateMeetHomeMeetings(
+        coreMeetings,
+        bizAppsRows,
+        (entityID) => {
+          const found = provider?.Entities?.find((e) => UUIDsEqual(e.ID, entityID));
+          return found?.Name ?? null;
+        },
+        { ExpectedBaseUrl: this.PublicMeetBaseUrl },
+      );
+      const recordingFlags = await this.loadRecordingFlags(provider, unifiedMeetings);
+      if (this.isMeetHomeLoadStale(loadSeq, provider, scopeKey)) {
+        if (!this.isLoadedMeetHomeScopeCurrent()) {
+          this.clearMeetHomeCache();
+        }
+        return;
+      }
+      for (const item of unifiedMeetings) {
+        this.itemScopeByRef.set(item, scopeKey);
+      }
+      this.BizAppsInstalled = bizAppsInstalled;
+      this.UnifiedMeetings = unifiedMeetings;
       this.applyAgentCatalog(agents);
-      this.recordingFlags = await this.loadRecordingFlags();
+      this.recordingFlags = recordingFlags;
       this.rebuildRows();
       this.meetHomeLoaded = true;
+      this.meetHomeLoadedScopeKey = scopeKey;
+      this.meetHomeCacheInvalidated = false;
     } catch (err) {
       LogError(`MeetingsResource.LoadMeetHomeData failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      this.HubLoading = false;
-      this.cdr.markForCheck();
+      if (this.meetHomeLoadSeq === loadSeq) {
+        this.HubLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
+  private isMeetHomeLoadStale(
+    loadSeq: number,
+    capturedProvider: IMetadataProvider | undefined,
+    capturedScopeKey: string,
+  ): boolean {
+    if (this.viewDestroyed || this.meetHomeLoadSeq !== loadSeq) {
+      return true;
+    }
+    const activeProvider = this.ProviderToUse;
+    if (activeProvider !== capturedProvider) {
+      return true;
+    }
+    return this.currentMeetHomeScopeKey(activeProvider) !== capturedScopeKey;
+  }
+
   /**
-   * Loads Meet Home's meetings once: a no-op after a successful {@link LoadMeetHomeData}, and the in-flight load when
-   * one is already running (so a deep-link fallback and `initialize()` never load the list twice). Used wherever a
-   * meeting deep link falls back to the list — including a LATER query-param navigation in a tab that started directly
-   * in a recap or Green Room, where the list was never loaded.
+   * Loads Meet Home's meetings once per `(provider, principal)` scope: a no-op after a successful {@link LoadMeetHomeData}
+   * for the active scope, and the in-flight load when one is already running for that same scope (so a deep-link fallback
+   * and `initialize()` never load the list twice, while a provider/account switch always triggers a clean reload — R5-H5).
    */
   private ensureMeetHomeLoaded(): Promise<void> {
-    if (this.meetHomeLoaded) {
+    const scopeKey = this.currentMeetHomeScopeKey(this.ProviderToUse);
+    if (this.meetHomeLoaded && this.meetHomeLoadedScopeKey === scopeKey) {
       return Promise.resolve();
     }
-    if (!this.meetHomeLoading) {
-      this.meetHomeLoading = this.LoadMeetHomeData().finally(() => {
-        this.meetHomeLoading = null;
+    if (!this.meetHomeLoading || this.meetHomeLoadingScopeKey !== scopeKey) {
+      this.meetHomeLoadingScopeKey = scopeKey;
+      const inFlight = this.LoadMeetHomeData().finally(() => {
+        if (this.meetHomeLoading === inFlight) {
+          this.meetHomeLoading = null;
+          this.meetHomeLoadingScopeKey = null;
+        }
       });
+      this.meetHomeLoading = inFlight;
     }
     return this.meetHomeLoading;
   }
 
   /** Recording readiness for the past core meetings (best-effort: a failure reads as "no recording"). */
-  private async loadRecordingFlags(): Promise<UUIDMap<MeetRecordingFlags>> {
-    const pastIds = this.UnifiedMeetings.filter((m) => m.IsPast && m.CoreMeeting).map((m) => m.CoreMeeting!.ID);
-    if (pastIds.length === 0 || !this.ProviderToUse) {
+  private async loadRecordingFlags(
+    provider: IMetadataProvider | undefined = this.ProviderToUse,
+    unifiedMeetings: readonly MeetHomeUnifiedMeetingItem[] = this.UnifiedMeetings,
+  ): Promise<UUIDMap<MeetRecordingFlags>> {
+    const pastIds = unifiedMeetings.filter((m) => m.IsPast && m.CoreMeeting).map((m) => m.CoreMeeting!.ID);
+    if (pastIds.length === 0 || !provider) {
       return new UUIDMap<MeetRecordingFlags>();
     }
     try {
-      return await LoadMeetRecordingFlags(this.ProviderToUse, pastIds);
+      return await LoadMeetRecordingFlags(provider, pastIds);
     } catch (err) {
       LogError(`MeetingsResource: recording readiness failed: ${err instanceof Error ? err.message : String(err)}`);
       return new UUIDMap<MeetRecordingFlags>();
@@ -1624,6 +1820,11 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   /** The overflow (business-meeting) actions a row offers, or `null` for none. */
   public OverflowActionsFor(key: string): MeetRowOverflowActions | null {
+    // R6-H2: Never expose row actions from a prior provider/principal scope after a scope switch.
+    if (!this.isLoadedMeetHomeScopeCurrent()) {
+      this.clearMeetHomeCache();
+      return null;
+    }
     const item = this.UnifiedMeetings.find((m) => m.Key === key);
     if (!item) {
       return null;
@@ -1674,6 +1875,9 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   /** Opens a linked BizApps or source business entity record via Explorer `NavigationService`. */
   public async OpenBusinessMeeting(item: MeetHomeUnifiedMeetingItem): Promise<void> {
+    if (!this.isRowItemValidForActiveScope(item)) {
+      return;
+    }
     if (!this.navigationService?.OpenEntityRecord) {
       return;
     }
@@ -1703,30 +1907,53 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   /** Saves an ad-hoc Core `MJ: Meetings` call into `MJ_BizApps_Tasks: Meetings` at runtime. */
   public async SaveMeetingToBizApps(item: MeetHomeUnifiedMeetingItem): Promise<void> {
+    // R6-H2 & R7-H2: Reject stale-scope exports (including retained old row references after cache purge).
+    if (!this.isRowItemValidForActiveScope(item)) {
+      return;
+    }
     if (!item.CoreMeeting || !this.ProviderToUse) {
       return;
     }
+    const capturedProvider = this.ProviderToUse;
+    const capturedScope = this.currentMeetHomeScopeKey(capturedProvider);
     this.SavingBizAppsMeetingID = item.CoreMeeting.ID;
     this.BizAppsNotice = null;
     this.BizAppsError = null;
     this.cdr.markForCheck();
     try {
-      const res = await SaveCoreMeetingToBizApps(this.ProviderToUse, item.CoreMeeting);
+      const res = await SaveCoreMeetingToBizApps(capturedProvider, item.CoreMeeting, {
+        PublicBaseUrl: this.PublicMeetBaseUrl,
+      });
+      // R2-M10 & R8-H1: Discard stale UI updates (notice + BizAppsMeetingID attachment) if provider, principal, OR
+      // organization dynamic header scope changed while saving!
+      if (
+        this.ProviderToUse !== capturedProvider ||
+        this.currentMeetHomeScopeKey(this.ProviderToUse) !== capturedScope ||
+        (this.meetHomeLoadedScopeKey !== null && this.meetHomeLoadedScopeKey !== capturedScope)
+      ) {
+        return;
+      }
       if (!res.Success) {
         this.BizAppsError = res.ErrorMessage || 'Could not save meeting to BizApps Meetings.';
         return;
       }
       this.BizAppsNotice = `Saved "${item.CoreMeeting.Title}" to BizApps Meetings.`;
-      this.UnifiedMeetings = this.UnifiedMeetings.map((u) =>
-        u.Key === item.Key
-          ? {
-              ...u,
-              BizAppsMeetingID: res.BizAppsMeetingID ?? u.BizAppsMeetingID,
-              SourceEntityName: BIZAPPS_MEETINGS_ENTITY_NAME,
-              SourceRecordID: res.BizAppsMeetingID ?? u.SourceRecordID,
-            }
-          : u,
-      );
+      const updatedScope = this.meetHomeLoadedScopeKey;
+      this.UnifiedMeetings = this.UnifiedMeetings.map((u) => {
+        if (u.Key !== item.Key) {
+          return u;
+        }
+        const updated: MeetHomeUnifiedMeetingItem = {
+          ...u,
+          BizAppsMeetingID: res.BizAppsMeetingID ?? u.BizAppsMeetingID,
+          SourceEntityName: BIZAPPS_MEETINGS_ENTITY_NAME,
+          SourceRecordID: res.BizAppsMeetingID ?? u.SourceRecordID,
+        };
+        if (updatedScope) {
+          this.itemScopeByRef.set(updated, updatedScope);
+        }
+        return updated;
+      });
     } finally {
       this.SavingBizAppsMeetingID = null;
       this.cdr.markForCheck();
@@ -2808,12 +3035,13 @@ export function AlreadyInCallMessage(meeting: Pick<MeetingInfo, 'Title'>): strin
 function toRowSource(item: MeetHomeUnifiedMeetingItem): MeetHomeRowSource {
   const meeting = item.CoreMeeting;
   const sortIso = Number.isFinite(item.SortTimestamp) && item.SortTimestamp > 0 ? new Date(item.SortTimestamp).toISOString() : null;
+  const normalizedStatus = meeting?.Status ?? (item.Status === 'InProgress' ? 'Live' : item.Status);
   return {
     Key: item.Key,
     Title: item.Title,
-    Status: meeting?.Status ?? item.Status,
+    Status: normalizedStatus,
     StartAt: meeting?.ScheduledStartAt ?? meeting?.StartedAt ?? sortIso,
-    EndAt: meeting?.ScheduledEndAt ?? meeting?.EndedAt ?? null,
+    EndAt: meeting?.ScheduledEndAt ?? meeting?.EndedAt ?? item.EndsAtIso ?? null,
     Meeting: meeting,
   };
 }

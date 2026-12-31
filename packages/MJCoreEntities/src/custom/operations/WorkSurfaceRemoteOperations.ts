@@ -79,6 +79,7 @@ export class WorkSurfaceAdminSetOptInOperation extends BaseRemotableOperation<
 > {
     public override readonly OperationKey: string = WORK_SURFACE_ADMIN_SET_OPT_IN_OP_KEY;
     public override readonly ExecutionMode: RemoteOpExecMode = 'Sync';
+    public override readonly RequiredScope = 'worksurface:manage';
 }
 
 /**
@@ -91,6 +92,7 @@ export class WorkSurfaceDisconnectPreferenceOperation extends BaseRemotableOpera
 > {
     public override readonly OperationKey: string = WORK_SURFACE_DISCONNECT_PREFERENCE_OP_KEY;
     public override readonly ExecutionMode: RemoteOpExecMode = 'Sync';
+    public override readonly RequiredScope = 'worksurface:manage';
 }
 
 /**
@@ -103,4 +105,5 @@ export class WorkSurfaceDisconnectConnectedAccountOperation extends BaseRemotabl
 > {
     public override readonly OperationKey: string = WORK_SURFACE_DISCONNECT_CONNECTED_ACCOUNT_OP_KEY;
     public override readonly ExecutionMode: RemoteOpExecMode = 'Sync';
+    public override readonly RequiredScope = 'worksurface:manage';
 }

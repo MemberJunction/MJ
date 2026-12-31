@@ -165,7 +165,7 @@ Always enforce these constraints when authoring agents:
 1. **`ModelSelectionMode: "Agent Type"`**: Never hardcode specific provider models (`gpt-4o`, `claude-3-5-sonnet`). The destination environment maps models to Agent Types.
 2. **`ExposeAsAction: false`**: Do not set `true` unless the user explicitly wants other agents to call this agent as an action.
 3. **Dynamic Record Resolution**: Never hardcode record IDs or personal names. Use queries, parameters, or lookup actions.
-4. **Prefer `Loop` Agents by Default**: Use `Loop` agents (`@lookup:MJ: AI Agent Types.Name=Loop`) for interactive, conversational, and exploratory Citizen Builder agents where the agent calls actions/tools and responds to the user. Use `Flow` agents (`@lookup:MJ: AI Agent Types.Name=Flow`) only when you want a fixed, non-interactive deterministic step graph.
+4. **Prefer `Loop` Agents by Default**: Use `Loop` agents (`@lookup:MJ: AI Agent Types.Name=Loop`) for interactive, conversational, and exploratory Citizen Builder agents where the agent calls actions/tools and responds to the user. Use `Flow` agents (`@lookup:MJ: AI Agent Types.Name=Flow`) only when you want a fixed, non-interactive deterministic step graph. A `Flow` runs with a payload, not a conversation: set `"InvocationMode": "Sub-Agent"` on it, and put a `Loop` agent in front of it when people should start it from chat.
 5. **`ArtifactCreationMode: "Never"`**: Valid values are `"Never"`, `"Always"`, or `"System Only"` (never `"None"`).
 
 ---
@@ -200,7 +200,7 @@ Always enforce these constraints when authoring agents:
 ### Step 4: Testing & Autonomous Diagnostics (The Dual Loop)
 
 1. **Interactive Testing (Explorer UI)**:
-   Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was busy) and invite the user to test in their browser at `http://localhost:<EXPLORER_PORT>`.
+   Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was busy) and invite the user to test in their browser at `http://localhost:<EXPLORER_PORT>`. A `Loop` agent is in the chat agent picker; a `Flow` is run from the Workflows page.
 
 2. **Headless Execution**:
    You can trigger test runs directly via CLI with structured output:
@@ -208,6 +208,8 @@ Always enforce these constraints when authoring agents:
    docker compose exec -T mj mj ai agents run -a "<Agent Name>" -p "<Test Input>" --format json
    # On Windows PowerShell or with multi-line inputs, pass a file via -f (--prompt-file):
    docker compose exec -T mj mj ai agents run -a "<Agent Name>" -f /work/test-input.txt --format json
+   # A Flow agent takes its inputs as a JSON payload instead of a prompt:
+   docker compose exec -T mj mj ai agents run -a "<Flow Name>" --payload-file /work/payload.json --format json
    ```
 
 3. **Diagnosing Errors & Auditing Execution Traces**:

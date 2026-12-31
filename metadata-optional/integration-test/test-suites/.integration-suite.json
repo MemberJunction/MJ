@@ -552,6 +552,28 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT271 - Flow Agents As DAGs",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "c48e6cba-ec0a-4835-9bf2-3b4063dcdc9f"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT270 - Declared Virtual Columns",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3B443E5A-2E5C-4E8B-8122-18949BF76A64"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT227 - Canon Wave 7: Scorecards, Retrospectives, Scale and Demo Metadata (Slices 7.1-7.4)",
             "Sequence": 48,
             "Status": "Active"

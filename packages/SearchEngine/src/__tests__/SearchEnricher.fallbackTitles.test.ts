@@ -168,7 +168,9 @@ describe('SearchEnricher — nameless entity title & snippet fallback hydration'
                     { Name: 'Subject' },
                     { Name: 'Snippet' },
                 ],
-                GetDeniedReadFields: (user: UserInfo) =>
+                // The entity's own field security is off; a declared column's source is closed to USER_B.
+                GetDeniedReadFields: () => new Set<string>(),
+                GetEffectiveDeniedReadFields: (user: UserInfo) =>
                     user.ID === USER_B.ID ? new Set(['subject', 'snippet']) : new Set<string>(),
             }),
             GetEntityRecordNames: getEntityRecordNamesSpy,

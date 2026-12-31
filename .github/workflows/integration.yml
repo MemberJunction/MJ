@@ -1239,6 +1239,7 @@ jobs:
         run: node .github/scripts/check-fls-wire-bundles-ran.mjs /tmp/integration.log
 
       # Verify MJAPI itself observed zero unstamped SQL caller labels during the full deterministic run.
+
       - name: Verify MJAPI RLS unstamped-caller census (SQL Server)
         run: |
           UNSTAMPED=$(grep '\[RLS_STAMPING_CENSUS_UNSTAMPED\]' /tmp/mjapi.log || true)
@@ -1248,6 +1249,38 @@ jobs:
             exit 1
           fi
           echo "RLS Stamping Census (SQL Server MJAPI): 0 unstamped SQL statements observed."
+
+      # Run DB-tier and Live-API-tier security/domain checks as independent steps with !cancelled()
+      # so a main-suite failure or DB-tier failure never masks the live-api tier. Uses the RLS-bypass
+      # provisioning login for raw-SQL fixture setup while MJAPI enforces RLS under mj_api_svc.
+      - name: Run DB security check harness tier
+        if: ${{ !cancelled() && matrix.worker == 'client' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          DB_HOST: localhost
+          DB_PORT: 1433
+          DB_DATABASE: test
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: MjCodegen!Str0ngP@ss1
+          DB_TRUST_SERVER_CERTIFICATE: 'true'
+          MJ_API_DB_USERNAME: mj_api_svc
+          MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+        run: node test-harnesses/integration.mjs --tier db
+
+      - name: Run Live-API security check harness tier
+        if: ${{ !cancelled() && matrix.worker == 'client' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          DB_HOST: localhost
+          DB_PORT: 1433
+          DB_DATABASE: test
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: MjCodegen!Str0ngP@ss1
+          DB_TRUST_SERVER_CERTIFICATE: 'true'
+          MJ_API_DB_USERNAME: mj_api_svc
+          MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          GRAPHQL_PORT: '4000'
+          MJAPI_URL: http://localhost:4000/
+          MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
+        run: node test-harnesses/integration.mjs --tier live-api
 
       # Surface the suite's own pass/fail/skip accounting in the job summary so a run
       # where coverage silently shrank (skips) is one click away from being noticed.
@@ -1602,10 +1635,19 @@ jobs:
           PG_PASSWORD: MjApiSvc!Str0ngP@ss1
         run: node packages/MJCLI/bin/run.js rls check
 
-      - name: Run live PostgreSQL RLS view-regeneration & catalog integrity tests
+      - name: Run live PostgreSQL RLS view-regeneration, catalog integrity & declared-column tests
         env:
           MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
-        run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-rls-view-regen.integration.test.ts
+        # One file at a time: they share one database, and the metadata refresh locks its schema.
+        run: >-
+          pnpm --filter @memberjunction/codegen-lib exec vitest run --no-file-parallelism
+          src/__tests__/integration/pg-rls-view-regen.integration.test.ts
+          src/__tests__/declared-columns-change.integration.test.ts
+          src/__tests__/declared-columns-prune.integration.test.ts
+          src/__tests__/declared-columns-recompile.integration.test.ts
+          src/__tests__/declared-columns-replay.integration.test.ts
+          src/__tests__/declared-columns-retype.integration.test.ts
+          src/__tests__/declared-columns-stored-expression.integration.test.ts
 
       - name: Run live PostgreSQL CodeGen UUID-literal CAST tests
         env:
@@ -2413,6 +2455,18 @@ jobs:
           # --skip-warm: warm-twice just ran above; omitting it re-runs warm-twice from scratch (~3 min).
           node scripts/codegen-idempotency-check.mjs --stage single-column --no-ai --skip-warm
 
+      - name: Run live SQL Server declared-column tests
+        env:
+          MJ_TEST_MSSQL_URL: Server=localhost,1433;Database=test;User Id=sa;Password=VeryStr0ngP@ssw0rd;Encrypt=true;TrustServerCertificate=true
+        # One file at a time: they share one database, and the metadata refresh locks its schema.
+        run: >-
+          pnpm --filter @memberjunction/codegen-lib exec vitest run --no-file-parallelism
+          src/__tests__/declared-columns-change-sqlserver.integration.test.ts
+          src/__tests__/declared-columns-prune.integration.test.ts
+          src/__tests__/declared-columns-recompile.integration.test.ts
+          src/__tests__/declared-columns-replay.integration.test.ts
+          src/__tests__/declared-columns-stored-expression.integration.test.ts
+
       - name: Diff committed generated artifacts
         id: drift
         run: |
@@ -2771,10 +2825,54 @@ jobs:
   #   * weekly (`30 6 * * 0`) -> "Integration Tier (Weekly)"
   # Isolating the three labels ensures a green daytime push (where mutation/cross-server/schema-rig
   # lanes skip) can never auto-close an open nightly or weekly alarm. Logic and tests:
+
+  # Runs the 31 previously orphaned packages/IntegrationTests/checks/*.check.mjs guard
+  # and executes the deterministic world-tier security/domain checks on every PR and nightly.
+  integration-harness-checks:
+    name: Integration Check Harness (World & Orphan Guard)
+    needs: [changes, preflight]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.integration != 'false')
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Verify zero orphaned *.check.mjs files
+        run: node .github/scripts/check-unwired-integration-checks.mjs
+
+      - name: Restore turbo build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build packages required by world checks
+        run: pnpm run build
+
+      - name: Run all deterministic world-tier security & domain checks
+        run: node test-harnesses/integration.mjs --tier world
+
   # .github/scripts/backstop-alarm.mjs.
   backstop-alarm:
     name: Backstop alarm
-    needs: [changes, preflight, integration-sqlserver-gate, integration-postgres, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
+    needs: [changes, preflight, integration-sqlserver-gate, integration-postgres, integration-harness-checks, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
     if: always() && !inputs.release && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
     runs-on: ubuntu-latest
     timeout-minutes: 5

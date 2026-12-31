@@ -160,6 +160,7 @@ export type {
     FormPanelStockGridRow,
 } from './lib/panel-manager/form-panel-inventory';
 export * from './lib/panel-manager/form-panel-admin.service';
+export * from './lib/panel-manager/manage-form-authorization';
 export * from './lib/panel-manager/panel-manager.component';
 export * from './lib/record-inspector-drawer/rich-record-inspector-drawer.component';
 export * from './lib/detail-contribution/embedded-form-panel-host-adapter';

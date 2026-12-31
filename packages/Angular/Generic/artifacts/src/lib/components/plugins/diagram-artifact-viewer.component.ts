@@ -73,7 +73,13 @@ import {
     ExportDiagramPng,
     GetRegisteredDiagramLayoutWorkerFactory,
 } from '@memberjunction/diagram-core/dom';
-import { ExportDiagram, ExportDiagramToPdf, type DiagramFormatDiagnostic, type DiagramFormatId } from '@memberjunction/diagram-core/formats';
+import {
+    CollectUnemittedDocumentAndPageFieldLosses,
+    ExportDiagram,
+    ExportDiagramToPdf,
+    type DiagramFormatDiagnostic,
+    type DiagramFormatId,
+} from '@memberjunction/diagram-core/formats';
 import {
     CoalesceDiagramPresencePreview,
     CreateDiagramArchiveAdapter,
@@ -174,6 +180,7 @@ import {
 interface HostRevisionSnapshot {
     Document: DiagramDocument;
     Revision: string;
+    SyncedToSession?: boolean;
 }
 
 /** Built-in export menu options exposed by `DiagramArtifactViewerPlugin` (§3.2–3.3, §5.1). */
@@ -234,6 +241,11 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         const prev = super.artifactVersion;
         const prevId = prev?.ArtifactID?.trim() || this.loadedArtifactID;
         const nextId = value?.ArtifactID?.trim() || null;
+        const isSameArtifact = Boolean(prevId && nextId && UUIDsEqual(prevId, nextId));
+        const incomingVerNum = typeof value?.VersionNumber === 'number' ? value.VersionNumber : 0;
+        if (isSameArtifact && !this.IsHistoricalVersion && incomingVerNum > 0 && incomingVerNum < this.lastSavedVersionNumber) {
+            return;
+        }
         const isArtifactSwitch = Boolean(prevId && nextId && !UUIDsEqual(prevId, nextId));
         if (this.pendingLocalCommitContent && (isArtifactSwitch || this.IsHistoricalVersion)) {
             this.FlushPendingLocalCommit();
@@ -300,8 +312,11 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     private hostRevisionCounter = 1;
     private lastHostCommittedContent: string | null = null;
+    private lastHostCommittedRevision: string | null = null;
     private hostUndoStack: HostRevisionSnapshot[] = [];
     private hostRedoStack: HostRevisionSnapshot[] = [];
+    private undoHistoryOrder: Array<'host' | 'edit'> = [];
+    private redoHistoryOrder: Array<'host' | 'edit'> = [];
     private driftDismissedSignature: string | null = null;
     private latestGroupMembersByScopeKey = new Map<string, { PageID: string; OwnerID: string; Members: readonly ProjectedMember[] }>();
     private latestSingleMembersByNodeId = new Map<string, ProjectedMember>();
@@ -665,8 +680,12 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         if (format === 'mermaid' && doc.Preset === 'erd') {
             const mmd = ExportErdDiagramToMermaid(this.RenderDocument);
             const bytes = new TextEncoder().encode(mmd);
-            this.recordExportDiagnostics([], []);
-            return { Bytes: bytes, FileName: `${safeStem}.mmd`, MimeType: 'text/plain', Warnings: [], Losses: [] };
+            const losses: DiagramFormatDiagnostic[] = [];
+            CollectUnemittedDocumentAndPageFieldLosses(doc, doc.Pages ?? [], 'MERMAID', losses, {
+                SupportsDirection: false,
+            });
+            this.recordExportDiagnostics([], losses);
+            return { Bytes: bytes, FileName: `${safeStem}.mmd`, MimeType: 'text/plain', Warnings: [], Losses: losses };
         }
         const archive = CreateDiagramArchiveAdapter();
         const result = ExportDiagram(doc, {
@@ -719,7 +738,16 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         if (!this.ActiveDocument) return false;
         const prevDoc = this.ActiveDocument;
         const currentRev = ComputeDiagramRevision(prevDoc);
-        if (event.ExpectedRevision && event.ExpectedRevision !== currentRev) {
+        const isMetadataOnlyUpdate =
+            event.Operations.length > 0 && event.Operations.every((op) => op.Type === 'update_document');
+        const renderRev = this._renderDocument ? ComputeDiagramRevision(this._renderDocument) : currentRev;
+        const matchesPersistedRevision = !event.ExpectedRevision || event.ExpectedRevision === currentRev;
+        const matchesProjectedMetadataRevision =
+            !matchesPersistedRevision &&
+            isMetadataOnlyUpdate &&
+            Boolean(this._renderDocument) &&
+            event.ExpectedRevision === renderRev;
+        if (!matchesPersistedRevision && !matchesProjectedMetadataRevision) {
             return false;
         }
         if (event.Operation) {
@@ -736,12 +764,14 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             return false;
         }
 
+        // For metadata-only updates (or when Studio held a transient live projection), always apply
+        // operations against the authoritative persisted document rather than adopting a projected document.
         const nextDoc =
-            event.ProposedDocument
+            !matchesProjectedMetadataRevision && !isMetadataOnlyUpdate && event.ProposedDocument
                 ? event.ProposedDocument
                 : (() => {
                       const candidate = ComputeDiagramOperationCandidate(prevDoc, event.Operations, {
-                          ExpectedRevision: event.ExpectedRevision ?? currentRev,
+                          ExpectedRevision: currentRev,
                           CanEdit: true,
                       });
                       return candidate.Success ? candidate.Document : null;
@@ -757,24 +787,31 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public OnUndo(): void {
         if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
-        if (this.CanHostUndo) {
+        const topUndo = this.undoHistoryOrder[this.undoHistoryOrder.length - 1];
+        if (this.CanHostUndo && (topUndo === 'host' || (topUndo === undefined && !this.CanUndo))) {
             this.OnHostUndoRequested();
             return;
         }
         if (this.session && this.session.Transport !== 'local-only' && !this.IsSoloLocalFallback && !this.hasUnreconciledSoloEdits) {
             if (!this.canMutateLiveSession()) return;
             if (this.sessionController!.Undo()) {
+                this.recordEditUndoTransition();
                 this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.rebuildRenderProjection();
                 this.CanUndo = this.session.CanUndo;
                 this.CanRedo = this.session.CanRedo;
                 this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
+                return;
+            }
+            if (this.CanHostUndo) {
+                this.OnHostUndoRequested();
             }
             return;
         }
         if (this.sessionController && this.session?.CanMutateDocument && !this.IsSoloLocalFallback && !this.hasUnreconciledSoloEdits) {
             if (this.sessionController.Undo()) {
+                this.recordEditUndoTransition();
                 this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.rebuildRenderProjection();
                 this.CanUndo = this.session.CanUndo;
@@ -785,22 +822,23 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 }
                 this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
+                return;
+            }
+            if (this.CanHostUndo) {
+                this.OnHostUndoRequested();
             }
             return;
         }
         const prev = this.localUndoStack.pop();
         if (prev && this.ActiveDocument) {
+            this.recordEditUndoTransition();
             this.localRedoStack.push(this.ActiveDocument);
             this.ActiveDocument = prev;
             this.rebuildRenderProjection();
             if (this.session && this.session.Transport !== 'local-only' && !this.IsSoloLocalFallback && this.canMutateLiveSession()) {
                 const effectiveBaseline = this.soloFallbackBaselineDoc ?? (this.sessionController!.ReadMaterialized()?.Document ?? null);
                 if (this.sessionController!.CommitGesture(prev, effectiveBaseline)) {
-                    this.cancelPendingLocalCommit();
-                    this.hasUnreconciledSoloEdits = false;
-                    this.soloFallbackBaselineDoc = null;
-                    this.stalePreSoloRevision = null;
-                    this.unacknowledgedSoloRevision = null;
+                    this.clearSoloReconciliationState();
                     this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? prev;
                     this.rebuildRenderProjection();
                 }
@@ -820,29 +858,40 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.CanRedo = this.localRedoStack.length > 0;
             this.refreshSuggestionsOverlay();
             this.cdr.markForCheck();
+            return;
+        }
+        if (this.CanHostUndo) {
+            this.OnHostUndoRequested();
         }
     }
 
     public OnRedo(): void {
         if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
-        if (this.CanHostRedo) {
+        const topRedo = this.redoHistoryOrder[this.redoHistoryOrder.length - 1];
+        if (this.CanHostRedo && (topRedo === 'host' || (topRedo === undefined && !this.CanRedo))) {
             this.OnHostRedoRequested();
             return;
         }
         if (this.session && this.session.Transport !== 'local-only' && !this.IsSoloLocalFallback && !this.hasUnreconciledSoloEdits) {
             if (!this.canMutateLiveSession()) return;
             if (this.sessionController!.Redo()) {
+                this.recordEditRedoTransition();
                 this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.rebuildRenderProjection();
                 this.CanUndo = this.session.CanUndo;
                 this.CanRedo = this.session.CanRedo;
                 this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
+                return;
+            }
+            if (this.CanHostRedo) {
+                this.OnHostRedoRequested();
             }
             return;
         }
         if (this.sessionController && this.session?.CanMutateDocument && !this.IsSoloLocalFallback && !this.hasUnreconciledSoloEdits) {
             if (this.sessionController.Redo()) {
+                this.recordEditRedoTransition();
                 this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.rebuildRenderProjection();
                 this.CanUndo = this.session.CanUndo;
@@ -853,22 +902,23 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 }
                 this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
+                return;
+            }
+            if (this.CanHostRedo) {
+                this.OnHostRedoRequested();
             }
             return;
         }
         const next = this.localRedoStack.pop();
         if (next && this.ActiveDocument) {
+            this.recordEditRedoTransition();
             this.localUndoStack.push(this.ActiveDocument);
             this.ActiveDocument = next;
             this.rebuildRenderProjection();
             if (this.session && this.session.Transport !== 'local-only' && !this.IsSoloLocalFallback && this.canMutateLiveSession()) {
                 const effectiveBaseline = this.soloFallbackBaselineDoc ?? (this.sessionController!.ReadMaterialized()?.Document ?? null);
                 if (this.sessionController!.CommitGesture(next, effectiveBaseline)) {
-                    this.cancelPendingLocalCommit();
-                    this.hasUnreconciledSoloEdits = false;
-                    this.soloFallbackBaselineDoc = null;
-                    this.stalePreSoloRevision = null;
-                    this.unacknowledgedSoloRevision = null;
+                    this.clearSoloReconciliationState();
                     this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? next;
                     this.rebuildRenderProjection();
                 }
@@ -888,6 +938,10 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.CanRedo = this.localRedoStack.length > 0;
             this.refreshSuggestionsOverlay();
             this.cdr.markForCheck();
+            return;
+        }
+        if (this.CanHostRedo) {
+            this.OnHostRedoRequested();
         }
     }
 
@@ -905,8 +959,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         if (this.hasUnreconciledSoloEdits && this.canMutateLiveSession() && this.sessionController && this.ActiveDocument) {
             const effectiveBaseline = this.soloFallbackBaselineDoc ?? (this.sessionController.ReadMaterialized()?.Document ?? null);
             if (this.sessionController.CommitGesture(this.ActiveDocument, effectiveBaseline)) {
-                this.hasUnreconciledSoloEdits = false;
-                this.soloFallbackBaselineDoc = null;
+                this.clearSoloReconciliationState();
             }
         }
         // Retain unacknowledged revision protection until the panel persists or the room echoes it (Astra H2).
@@ -1383,14 +1436,13 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             const committed = this.sessionController!.CommitGesture(nextDoc, effectiveBaseline);
             if (!committed) return false;
             if (this.hasUnreconciledSoloEdits) {
-                this.cancelPendingLocalCommit();
-                this.hasUnreconciledSoloEdits = false;
-                this.soloFallbackBaselineDoc = null;
-                this.stalePreSoloRevision = null;
-                this.unacknowledgedSoloRevision = null;
-                this.localUndoStack = [];
-                this.localRedoStack = [];
+                this.clearSoloReconciliationState();
             }
+            this.lastHostCommittedContent = null;
+            this.lastHostCommittedRevision = null;
+            this.undoHistoryOrder.push('edit');
+            this.redoHistoryOrder = [];
+            this.hostRedoStack = [];
             this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? nextDoc;
             this.rebuildRenderProjection();
             this.CanUndo = this.session.CanUndo;
@@ -1404,7 +1456,8 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         // Local-only / solo-fallback path: coalesce rapid gestures via debounced serialized save (F-2).
         if (this.sessionController && this.session && !this.IsSoloLocalFallback) {
             if (!this.session.CanMutateDocument) return false;
-            const committed = this.sessionController.CommitGesture(nextDoc, prevDoc);
+            const baseline = this.sessionController.ReadMaterialized()?.Document ?? prevDoc;
+            const committed = this.sessionController.CommitGesture(nextDoc, baseline);
             if (!committed) return false;
             this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? nextDoc;
             this.rebuildRenderProjection();
@@ -1425,6 +1478,11 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 this.hasUnreconciledSoloEdits = true;
             }
         }
+        this.lastHostCommittedContent = null;
+        this.lastHostCommittedRevision = null;
+        this.undoHistoryOrder.push('edit');
+        this.redoHistoryOrder = [];
+        this.hostRedoStack = [];
         this.localEditSequence++;
         this.refreshSuggestionsOverlay();
         this.scheduleLocalCommit(serialized, this.localEditSequence);
@@ -1554,12 +1612,28 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 UUIDsEqual(incomingArtifactId, this.loadedArtifactID),
             );
             const incomingVerNum = typeof version.VersionNumber === 'number' ? version.VersionNumber : 0;
+            if (isSameArtifact && !this.IsHistoricalVersion && incomingVerNum > 0 && incomingVerNum < this.lastSavedVersionNumber) {
+                return;
+            }
 
             // H6: Preserve host undo/redo history when parent assigns back our own committed version
-            if (isSameArtifact && this.lastHostCommittedContent !== null && raw === this.lastHostCommittedContent.trim()) {
+            const matchesHostCommit =
+                this.lastHostCommittedContent !== null &&
+                (raw === this.lastHostCommittedContent.trim() ||
+                    (this.lastHostCommittedRevision !== null &&
+                        this.computeSerializedRevisionSafe(raw) === this.lastHostCommittedRevision));
+            if (isSameArtifact && matchesHostCommit) {
                 this.BaseRevision = `v${version.VersionNumber ?? this.hostRevisionCounter}`;
                 this.lastSavedVersionNumber = Math.max(this.lastSavedVersionNumber, incomingVerNum);
+                if (
+                    this.unacknowledgedSoloRevision !== null &&
+                    this.lastHostCommittedRevision === this.unacknowledgedSoloRevision
+                ) {
+                    this.unacknowledgedSoloRevision = null;
+                    this.stalePreSoloRevision = null;
+                }
                 this.lastHostCommittedContent = null;
+                this.lastHostCommittedRevision = null;
                 this.cdr.markForCheck();
                 return;
             }
@@ -1576,7 +1650,10 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                         this.lastSavedVersionNumber = incomingVerNum;
                         this.hostUndoStack = [];
                         this.hostRedoStack = [];
+                        this.undoHistoryOrder = [];
+                        this.redoHistoryOrder = [];
                         this.lastHostCommittedContent = null;
+                        this.lastHostCommittedRevision = null;
                         this.ActiveDocument = frozenDoc;
                         this._renderDocument = frozenDoc;
                         this.ActivePageID = frozenDoc.Pages?.[0]?.ID ?? null;
@@ -1624,7 +1701,10 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 this.localRedoStack = [];
                 this.hostUndoStack = [];
                 this.hostRedoStack = [];
+                this.undoHistoryOrder = [];
+                this.redoHistoryOrder = [];
                 this.lastHostCommittedContent = null;
+                this.lastHostCommittedRevision = null;
                 this.localEditSequence = 0;
                 this.lastEmittedCommitSequence = 0;
                 this.appearanceUserSelected = false;
@@ -1668,8 +1748,13 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                     this.session.Transport !== 'local-only' &&
                     UUIDsEqual(this.activeSessionArtifactID, incomingArtifactId),
                 );
+                const isStaleVersionAck = incomingVerNum > 0 && incomingVerNum < this.lastSavedVersionNumber;
+                const hasUnacknowledgedHostCommit = this.lastHostCommittedContent !== null;
                 const hasNewerLocalEdits =
-                    this.isProtectedLocalEditActive() || this.localEditSequence > this.lastEmittedCommitSequence;
+                    isStaleVersionAck ||
+                    hasUnacknowledgedHostCommit ||
+                    this.isProtectedLocalEditActive() ||
+                    this.localEditSequence > this.lastEmittedCommitSequence;
                 if (!hasActiveLiveRoom && !hasNewerLocalEdits) {
                     this.ActiveDocument = parsed;
                     this._renderDocument = null;
@@ -1812,6 +1897,13 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                             this.multiUserConflictPauseLatched = false;
                         }
                     }
+                    const currentActiveRev = this.ActiveDocument ? ComputeDiagramRevision(this.ActiveDocument) : null;
+                    if (this.session?.Transport === 'websocket' && currentActiveRev !== null && nextRev !== currentActiveRev) {
+                        this.hostUndoStack = [];
+                        this.hostRedoStack = [];
+                        this.undoHistoryOrder = this.undoHistoryOrder.filter((entry) => entry === 'edit');
+                        this.redoHistoryOrder = this.redoHistoryOrder.filter((entry) => entry === 'edit');
+                    }
                     this.ActiveDocument = nextDoc;
                     if (
                         !this.ActivePageID ||
@@ -1863,6 +1955,9 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                         }
                         if (this.CollaborationStatus === 'connected' && this.isSessionCurrentConnectionSynced()) {
                             this.multiUserConflictPauseLatched = false;
+                            if (this.session?.IsCurrentConnectionSynced === true) {
+                                this.reconcileSoloEditsIntoLiveSession();
+                            }
                         }
                     }
                     if (this.IsMultiUserConflictPause) {
@@ -1886,6 +1981,9 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                             this.awaitingReconnectSyncConfirmation = false;
                             if (!this.LiveSyncUnavailable) {
                                 this.multiUserConflictPauseLatched = false;
+                                if (this.session?.IsCurrentConnectionSynced === true) {
+                                    this.reconcileSoloEditsIntoLiveSession();
+                                }
                             }
                         }
                     } else if (status === 'error') {
@@ -2639,12 +2737,77 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     public OnHostUndoRequested(): void {
         if (!this.CanHostUndo) return;
         const prev = this.hostUndoStack.pop()!;
-        this.hostRedoStack.push({ Document: CloneDiagramValue(this.PersistedDocument), Revision: this.BaseRevision });
-        this.ActiveDocument = prev.Document;
+        const currentDoc = CloneDiagramValue(this.PersistedDocument);
+        const topIsHost = this.undoHistoryOrder[this.undoHistoryOrder.length - 1] === 'host';
+        if (topIsHost) {
+            this.undoHistoryOrder.pop();
+        } else {
+            while (this.undoHistoryOrder.length > 0 && this.undoHistoryOrder[this.undoHistoryOrder.length - 1] !== 'host') {
+                this.undoHistoryOrder.pop();
+                if (this.localUndoStack.length > 0) {
+                    this.localUndoStack.pop();
+                }
+            }
+            if (this.undoHistoryOrder[this.undoHistoryOrder.length - 1] === 'host') {
+                this.undoHistoryOrder.pop();
+            }
+        }
+        this.cancelPendingLocalCommit();
+
+        let usedSessionUndo = false;
+        const canSyncSession = Boolean(
+            this.sessionController &&
+                this.session &&
+                !this.IsSoloLocalFallback &&
+                this.session.CanMutateDocument &&
+                (this.session.Transport === 'local-only' || this.canMutateLiveSession()),
+        );
+        if (prev.SyncedToSession && topIsHost && canSyncSession && !this.hasUnreconciledSoloEdits) {
+            if (this.sessionController!.Undo()) {
+                usedSessionUndo = true;
+                this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? prev.Document;
+                this.CanUndo = this.session!.CanUndo;
+                this.CanRedo = this.session!.CanRedo;
+            } else {
+                this.ActiveDocument = prev.Document;
+            }
+        } else if (canSyncSession) {
+            const baseline = this.hasUnreconciledSoloEdits
+                ? (this.soloFallbackBaselineDoc ?? (this.sessionController!.ReadMaterialized()?.Document ?? currentDoc))
+                : (this.sessionController!.ReadMaterialized()?.Document ?? currentDoc);
+            if (this.sessionController!.CommitGesture(prev.Document, baseline)) {
+                if (this.hasUnreconciledSoloEdits) {
+                    this.clearSoloReconciliationState();
+                }
+                this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? prev.Document;
+                this.CanUndo = this.session!.CanUndo;
+                this.CanRedo = this.session!.CanRedo;
+            } else {
+                this.ActiveDocument = prev.Document;
+            }
+        } else {
+            this.ActiveDocument = prev.Document;
+            if (this.IsSoloLocalFallback) {
+                if (!this.hasUnreconciledSoloEdits) {
+                    this.soloFallbackBaselineDoc = currentDoc;
+                    this.stalePreSoloRevision = ComputeDiagramRevision(currentDoc);
+                }
+                this.hasUnreconciledSoloEdits = true;
+            }
+        }
+
+        this.hostRedoStack.push({ Document: currentDoc, Revision: this.BaseRevision, SyncedToSession: usedSessionUndo });
+        this.redoHistoryOrder.push('host');
         this.BaseRevision = prev.Revision;
         this.rebuildRenderProjection();
         const serialized = JSON.stringify(this.PersistedDocument, null, 2);
         this.lastHostCommittedContent = serialized;
+        this.lastHostCommittedRevision = this.computeSerializedRevisionSafe(serialized);
+        this.localEditSequence++;
+        this.lastEmittedCommitSequence = Math.max(this.lastEmittedCommitSequence, this.localEditSequence);
+        if (this.IsSoloLocalFallback || this.unacknowledgedSoloRevision !== null) {
+            this.unacknowledgedSoloRevision = this.lastHostCommittedRevision;
+        }
         this.ContentCommitted.emit(serialized);
         this.recomputeSchemaDrift();
         this.cdr.markForCheck();
@@ -2653,12 +2816,77 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     public OnHostRedoRequested(): void {
         if (!this.CanHostRedo) return;
         const nextSnap = this.hostRedoStack.pop()!;
-        this.hostUndoStack.push({ Document: CloneDiagramValue(this.PersistedDocument), Revision: this.BaseRevision });
-        this.ActiveDocument = nextSnap.Document;
+        const currentDoc = CloneDiagramValue(this.PersistedDocument);
+        const topIsHost = this.redoHistoryOrder[this.redoHistoryOrder.length - 1] === 'host';
+        if (topIsHost) {
+            this.redoHistoryOrder.pop();
+        } else {
+            while (this.redoHistoryOrder.length > 0 && this.redoHistoryOrder[this.redoHistoryOrder.length - 1] !== 'host') {
+                this.redoHistoryOrder.pop();
+                if (this.localRedoStack.length > 0) {
+                    this.localRedoStack.pop();
+                }
+            }
+            if (this.redoHistoryOrder[this.redoHistoryOrder.length - 1] === 'host') {
+                this.redoHistoryOrder.pop();
+            }
+        }
+        this.cancelPendingLocalCommit();
+
+        let usedSessionRedo = false;
+        const canSyncSession = Boolean(
+            this.sessionController &&
+                this.session &&
+                !this.IsSoloLocalFallback &&
+                this.session.CanMutateDocument &&
+                (this.session.Transport === 'local-only' || this.canMutateLiveSession()),
+        );
+        if (nextSnap.SyncedToSession && topIsHost && canSyncSession && !this.hasUnreconciledSoloEdits) {
+            if (this.sessionController!.Redo()) {
+                usedSessionRedo = true;
+                this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? nextSnap.Document;
+                this.CanUndo = this.session!.CanUndo;
+                this.CanRedo = this.session!.CanRedo;
+            } else {
+                this.ActiveDocument = nextSnap.Document;
+            }
+        } else if (canSyncSession) {
+            const baseline = this.hasUnreconciledSoloEdits
+                ? (this.soloFallbackBaselineDoc ?? (this.sessionController!.ReadMaterialized()?.Document ?? currentDoc))
+                : (this.sessionController!.ReadMaterialized()?.Document ?? currentDoc);
+            if (this.sessionController!.CommitGesture(nextSnap.Document, baseline)) {
+                if (this.hasUnreconciledSoloEdits) {
+                    this.clearSoloReconciliationState();
+                }
+                this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? nextSnap.Document;
+                this.CanUndo = this.session!.CanUndo;
+                this.CanRedo = this.session!.CanRedo;
+            } else {
+                this.ActiveDocument = nextSnap.Document;
+            }
+        } else {
+            this.ActiveDocument = nextSnap.Document;
+            if (this.IsSoloLocalFallback) {
+                if (!this.hasUnreconciledSoloEdits) {
+                    this.soloFallbackBaselineDoc = currentDoc;
+                    this.stalePreSoloRevision = ComputeDiagramRevision(currentDoc);
+                }
+                this.hasUnreconciledSoloEdits = true;
+            }
+        }
+
+        this.hostUndoStack.push({ Document: currentDoc, Revision: this.BaseRevision, SyncedToSession: usedSessionRedo });
+        this.undoHistoryOrder.push('host');
         this.BaseRevision = nextSnap.Revision;
         this.rebuildRenderProjection();
         const serialized = JSON.stringify(this.PersistedDocument, null, 2);
         this.lastHostCommittedContent = serialized;
+        this.lastHostCommittedRevision = this.computeSerializedRevisionSafe(serialized);
+        this.localEditSequence++;
+        this.lastEmittedCommitSequence = Math.max(this.lastEmittedCommitSequence, this.localEditSequence);
+        if (this.IsSoloLocalFallback || this.unacknowledgedSoloRevision !== null) {
+            this.unacknowledgedSoloRevision = this.lastHostCommittedRevision;
+        }
         this.ContentCommitted.emit(serialized);
         this.recomputeSchemaDrift();
         this.cdr.markForCheck();
@@ -2951,10 +3179,14 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             MaskLiveCards: true,
             AnonymizeIds: true,
         });
-        this._renderDocument = BuildDiagramDocumentFromFrozenScene(
+        const frozenDoc = BuildDiagramDocumentFromFrozenScene(
             scene,
             this.ActiveDocument.Title || this.getDisplayName(),
         );
+        this._renderDocument =
+            this.ActiveDocument.ShowGrid !== undefined
+                ? { ...frozenDoc, ShowGrid: this.ActiveDocument.ShowGrid }
+                : frozenDoc;
         this.InspectedRecord = null;
         this.cdr.markForCheck();
     }
@@ -3024,30 +3256,140 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         return null;
     }
 
+    private clearSoloReconciliationState(): void {
+        this.cancelPendingLocalCommit();
+        this.hasUnreconciledSoloEdits = false;
+        this.soloFallbackBaselineDoc = null;
+        this.stalePreSoloRevision = null;
+        this.unacknowledgedSoloRevision = null;
+        this.localUndoStack = [];
+        this.localRedoStack = [];
+        this.hostUndoStack = [];
+        this.hostRedoStack = [];
+        this.undoHistoryOrder = [];
+        this.redoHistoryOrder = [];
+    }
+
+    private reconcileSoloEditsIntoLiveSession(): boolean {
+        if (
+            !this.hasUnreconciledSoloEdits ||
+            !this.sessionController ||
+            !this.session ||
+            this.session.Transport === 'local-only' ||
+            this.IsSoloLocalFallback ||
+            !this.canMutateLiveSession() ||
+            !this.ActiveDocument
+        ) {
+            return false;
+        }
+        const effectiveBaseline =
+            this.soloFallbackBaselineDoc ?? (this.sessionController.ReadMaterialized()?.Document ?? null);
+        const preservedStaleRev = this.stalePreSoloRevision;
+        if (!this.sessionController.CommitGesture(this.ActiveDocument, effectiveBaseline)) {
+            return false;
+        }
+        this.clearSoloReconciliationState();
+        this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? this.ActiveDocument;
+        this.stalePreSoloRevision = preservedStaleRev;
+        this.unacknowledgedSoloRevision = ComputeDiagramRevision(this.ActiveDocument);
+        this.rebuildRenderProjection();
+        this.CanUndo = this.session.CanUndo;
+        this.CanRedo = this.session.CanRedo;
+        this.refreshSuggestionsOverlay();
+        void this.resolveDiagramCards(this.ActiveDocument);
+        return true;
+    }
+
+    private recordEditUndoTransition(): void {
+        if (this.undoHistoryOrder[this.undoHistoryOrder.length - 1] === 'edit') {
+            this.undoHistoryOrder.pop();
+        }
+        this.redoHistoryOrder.push('edit');
+    }
+
+    private recordEditRedoTransition(): void {
+        if (this.redoHistoryOrder[this.redoHistoryOrder.length - 1] === 'edit') {
+            this.redoHistoryOrder.pop();
+        }
+        this.undoHistoryOrder.push('edit');
+    }
+
     private pushHostUndoSnapshot(doc: DiagramDocument, revision: string): void {
-        this.hostUndoStack.push({ Document: CloneDiagramValue(doc), Revision: revision });
+        this.hostUndoStack.push({ Document: CloneDiagramValue(doc), Revision: revision, SyncedToSession: false });
         if (this.hostUndoStack.length > MAX_HOST_UNDO_HISTORY) {
             this.hostUndoStack.shift();
+            const oldestHostIdx = this.undoHistoryOrder.indexOf('host');
+            if (oldestHostIdx >= 0) {
+                this.undoHistoryOrder.splice(oldestHostIdx, 1);
+            }
         }
+        this.undoHistoryOrder.push('host');
         this.hostRedoStack = [];
+        this.localRedoStack = [];
+        this.redoHistoryOrder = [];
     }
 
     private commitHostDocumentChange(nextDoc: DiagramDocument, recordUndo: boolean): void {
-        if (recordUndo && this.ActiveDocument) {
-            this.pushHostUndoSnapshot(this.ActiveDocument, this.BaseRevision);
-        }
         const prevDoc = this.ActiveDocument;
+        if (recordUndo && prevDoc) {
+            this.pushHostUndoSnapshot(prevDoc, this.BaseRevision);
+        }
+        this.cancelPendingLocalCommit();
         this.ActiveDocument = nextDoc;
         this.BaseRevision = `rev-${++this.hostRevisionCounter}`;
         this.rebuildRenderProjection();
-        const serialized = JSON.stringify(nextDoc, null, 2);
+        let serialized = JSON.stringify(nextDoc, null, 2);
         this.lastHostCommittedContent = serialized;
-        if (this.sessionController && this.session && this.session.Transport !== 'local-only' && this.session.CanMutateDocument) {
-            const baseline = this.sessionController.ReadMaterialized()?.Document ?? prevDoc;
-            if (baseline) {
-                this.sessionController.CommitGesture(nextDoc, baseline);
+        this.lastHostCommittedRevision = this.computeSerializedRevisionSafe(serialized);
+        this.localEditSequence++;
+        this.lastEmittedCommitSequence = Math.max(this.lastEmittedCommitSequence, this.localEditSequence);
+
+        let syncedToSession = false;
+        if (
+            this.sessionController &&
+            this.session &&
+            !this.IsSoloLocalFallback &&
+            this.session.CanMutateDocument &&
+            (this.session.Transport === 'local-only' || this.canMutateLiveSession())
+        ) {
+            const baseline = this.hasUnreconciledSoloEdits
+                ? (this.soloFallbackBaselineDoc ?? (this.sessionController.ReadMaterialized()?.Document ?? prevDoc))
+                : (this.sessionController.ReadMaterialized()?.Document ?? prevDoc);
+            if (baseline && this.sessionController.CommitGesture(nextDoc, baseline)) {
+                syncedToSession = true;
+                if (this.hasUnreconciledSoloEdits) {
+                    this.clearSoloReconciliationState();
+                }
+                this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? nextDoc;
+                this.rebuildRenderProjection();
+                serialized = JSON.stringify(this.ActiveDocument, null, 2);
+                this.lastHostCommittedContent = serialized;
+                this.lastHostCommittedRevision = this.computeSerializedRevisionSafe(serialized);
+                this.CanUndo = this.session.CanUndo;
+                this.CanRedo = this.session.CanRedo;
+            }
+        } else if (this.IsSoloLocalFallback && prevDoc) {
+            if (!this.hasUnreconciledSoloEdits) {
+                this.soloFallbackBaselineDoc = prevDoc;
+                this.stalePreSoloRevision = ComputeDiagramRevision(prevDoc);
+            }
+            this.hasUnreconciledSoloEdits = true;
+            this.unacknowledgedSoloRevision = this.lastHostCommittedRevision;
+        }
+        if (this.unacknowledgedSoloRevision !== null) {
+            this.unacknowledgedSoloRevision = this.lastHostCommittedRevision;
+        }
+
+        if (syncedToSession && this.hostUndoStack.length > 0 && this.undoHistoryOrder[this.undoHistoryOrder.length - 1] === 'host') {
+            if (this.session?.Transport === 'websocket') {
+                // Live WebSocket Yjs UndoManager owns peer-safe undo/redo; do not retain a whole-document snapshot.
+                this.hostUndoStack.pop();
+                this.undoHistoryOrder[this.undoHistoryOrder.length - 1] = 'edit';
+            } else {
+                this.hostUndoStack[this.hostUndoStack.length - 1]!.SyncedToSession = true;
             }
         }
+
         this.ContentCommitted.emit(serialized);
         this.cdr.markForCheck();
     }

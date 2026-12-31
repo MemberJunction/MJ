@@ -1,4 +1,4 @@
-import { createRef } from 'react';
+import { act, createRef } from 'react';
 import { render, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -659,5 +659,216 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     await vi.waitFor(() => {
       expect(getByTestId('inbox-att-preview-video')).toBeTruthy();
     });
+  });
+
+  it('renders unified single-row 3-tab switcher (Inbox | Calendar | Scheduling) and mounts SchedulingContent below topbar', () => {
+    const data = makeData();
+    const onSchedChange = vi.fn();
+
+    const { getByTestId, queryByTestId, rerender } = render(
+      <MJInboxWorkspace
+        Data={data}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        OnSchedulingActiveChange={onSchedChange}
+        Callbacks={{
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        SchedulingContent={<div data-testid="react-scheduling-body">Unified Scheduling View</div>}
+      />,
+    );
+
+    expect(getByTestId('inbox-workspace-switcher')).toBeTruthy();
+    expect(getByTestId('inbox-mode-inbox-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(getByTestId('inbox-mode-calendar-btn').getAttribute('aria-pressed')).toBe('false');
+    expect(getByTestId('inbox-mode-scheduling-btn').getAttribute('aria-pressed')).toBe('false');
+    expect(queryByTestId('react-scheduling-body')).toBeNull();
+
+    fireEvent.click(getByTestId('inbox-mode-scheduling-btn'));
+    expect(onSchedChange).toHaveBeenCalledWith(true);
+
+    rerender(
+      <MJInboxWorkspace
+        Data={data}
+        ShowSchedulingTab={true}
+        SchedulingActive={true}
+        OnSchedulingActiveChange={onSchedChange}
+        Callbacks={{
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        SchedulingContent={<div data-testid="react-scheduling-body">Unified Scheduling View</div>}
+      />,
+    );
+
+    expect(getByTestId('inbox-mode-scheduling-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(getByTestId('react-scheduling-body').textContent).toBe('Unified Scheduling View');
+
+    fireEvent.click(getByTestId('inbox-mode-calendar-btn'));
+    expect(onSchedChange).toHaveBeenCalledWith(false, 'calendar');
+  });
+
+  it('supports uncontrolled/imperative Scheduling sync (Astra M2) and suppresses stale Inbox ViewStateChanged when Data and SchedulingActive change together (Astra M3)', () => {
+    const emptyLoadingData: InboxWorkspaceData = { ...makeData(), Threads: [], IsLoading: true };
+    const loadedData: InboxWorkspaceData = { ...makeData(), IsLoading: false };
+    const onViewStateChanged = vi.fn();
+
+    // Astra M3: rerendering loading -> loaded data + SchedulingActive=true together must NOT emit Inbox ViewStateChanged!
+    const { rerender, unmount } = render(
+      <MJInboxWorkspace
+        Data={emptyLoadingData}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        Callbacks={{ OnViewStateChanged: onViewStateChanged }}
+        SchedulingContent={<div data-testid="sched-m3">Scheduling M3</div>}
+      />,
+    );
+    onViewStateChanged.mockClear();
+    rerender(
+      <MJInboxWorkspace
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={true}
+        Callbacks={{ OnViewStateChanged: onViewStateChanged }}
+        SchedulingContent={<div data-testid="sched-m3">Scheduling M3</div>}
+      />,
+    );
+    expect(onViewStateChanged).not.toHaveBeenCalled();
+    unmount();
+
+    // Astra M2: uncontrolled React wrapper keeps SchedulingContent synced on both click and imperative UpdateSchedulingActive
+    const ref = createRef<MJInboxWorkspaceHandle>();
+    const view = render(
+      <MJInboxWorkspace
+        ref={ref}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingContent={<div data-testid="sched-m2">Uncontrolled Scheduling</div>}
+      />,
+    );
+    expect(view.queryByTestId('sched-m2')).toBeNull();
+    fireEvent.click(view.getByTestId('inbox-mode-scheduling-btn'));
+    expect(view.getByTestId('sched-m2').textContent).toBe('Uncontrolled Scheduling');
+    expect(ref.current?.GetSchedulingActive()).toBe(true);
+
+    fireEvent.click(view.getByTestId('inbox-mode-inbox-btn'));
+    expect(view.queryByTestId('sched-m2')).toBeNull();
+    expect(ref.current?.GetSchedulingActive()).toBe(false);
+    view.unmount();
+
+    // Astra M2b & R3-M1/M2: controlled SchedulingActive stays authoritative on clicks, imperative calls, and declined exits
+    const declinedRef = createRef<MJInboxWorkspaceHandle>();
+    const onViewChangedDeclined = vi.fn();
+    const declined = render(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        OnSchedulingActiveChange={() => {
+          // Intentionally decline by keeping SchedulingActive={false}
+        }}
+        SchedulingContent={<div data-testid="sched-m2b">Declined</div>}
+      />,
+    );
+    fireEvent.click(declined.getByTestId('inbox-mode-scheduling-btn'));
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+    expect(declined.queryByTestId('sched-m2b')).toBeNull();
+    expect(declined.getByTestId('inbox-mode-inbox-btn').getAttribute('aria-pressed')).toBe('true');
+
+    // Imperative UpdateSchedulingActive(true) must also respect controlled SchedulingActive={false} (Astra R3-M1, R4-L1)
+    act(() => {
+      declinedRef.current?.UpdateSchedulingActive(true);
+    });
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+
+    // Declined Calendar exit while controlled SchedulingActive={true} must NOT emit Calendar view change (Astra R3-M2)
+    declined.rerender(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={true}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        OnSchedulingActiveChange={() => {
+          // Intentionally decline exit by keeping SchedulingActive={true}
+        }}
+        SchedulingContent={<div data-testid="sched-m2b">Active Scheduling</div>}
+      />,
+    );
+    onViewChangedDeclined.mockClear();
+    fireEvent.click(declined.getByTestId('inbox-mode-calendar-btn'));
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(true);
+    expect(onViewChangedDeclined).not.toHaveBeenCalled();
+
+    // Delayed controlled acceptance after forced sync tick still completes transition to Calendar (Astra R4-M1)
+    declined.rerender(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        OnSchedulingActiveChange={() => {}}
+        SchedulingContent={<div data-testid="sched-m2b">Active Scheduling</div>}
+      />,
+    );
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+    expect(declined.getByTestId('inbox-mode-calendar-btn').getAttribute('aria-pressed')).toBe('true');
+
+    // Hiding ShowSchedulingTab while Scheduling is active cleanly exits Scheduling (Astra R3-M3)
+    declined.rerender(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={false}
+        SchedulingActive={true}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        SchedulingContent={<div data-testid="sched-m2b">Should Hide</div>}
+      />,
+    );
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+    expect(declined.queryByTestId('sched-m2b')).toBeNull();
+    declined.unmount();
+
+    // Astra M10: explicit ShowSchedulingTab={false} hides Scheduling button even when SchedulingContent/callback are supplied
+    const hidden = render(
+      <MJInboxWorkspace
+        Data={loadedData}
+        ShowSchedulingTab={false}
+        SchedulingActive={false}
+        OnSchedulingActiveChange={vi.fn()}
+        Callbacks={{ OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }) }}
+        SchedulingContent={<div>Hidden</div>}
+      />,
+    );
+    expect(hidden.queryByTestId('inbox-mode-scheduling-btn')).toBeNull();
+    hidden.unmount();
+
+    // Astra R5-L1: imperative UpdateSchedulingActive(true) without Scheduling props still syncs wrapper layout back on exit
+    const impRef = createRef<MJInboxWorkspaceHandle>();
+    const imp = render(<MJInboxWorkspace ref={impRef} Data={loadedData} />);
+    const l1Host = imp.container.querySelector('[data-testid="mj-inbox-react-workspace"] > div') as HTMLElement;
+    act(() => {
+      impRef.current?.UpdateSchedulingActive(true);
+    });
+    expect(impRef.current?.GetSchedulingActive()).toBe(true);
+    expect(l1Host.style.height).toBe('auto');
+    fireEvent.click(imp.getByTestId('inbox-mode-inbox-btn'));
+    expect(impRef.current?.GetSchedulingActive()).toBe(false);
+    expect(l1Host.style.height).toBe('100%');
+    imp.unmount();
   });
 });

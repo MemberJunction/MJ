@@ -27,6 +27,8 @@ import { RegisterClass } from '@memberjunction/global';
  */
 @RegisterClass(BaseRemotableOperation, 'Graph.FindPath')
 export class GraphFindPathServerOperation extends GraphFindPathOperation {
+    public override readonly ExposureTier = 'Internal' as const;
+    public override readonly RequiredScope = 'graph:read';
     protected async InternalExecute(input: GraphFindPathInput, provider: IMetadataProvider, user: UserInfo): Promise<GraphFindPathOutput> {
         if (!HasEndpoint(input?.From) || !HasEndpoint(input?.To)) {
             throw new Error('From and To are required: each is { EntityName, RecordID } or { Concept }.');

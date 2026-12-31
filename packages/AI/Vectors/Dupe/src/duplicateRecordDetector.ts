@@ -1724,7 +1724,7 @@ export class DuplicateRecordDetector extends VectorBase {
      */
     protected ProjectCandidateMetadata(candidates: PotentialDuplicate[], entityInfo: EntityInfo | undefined): void {
         if (!entityInfo || !this.CurrentUser) return;
-        const denied = entityInfo.GetDeniedReadFields(this.CurrentUser);
+        const denied = entityInfo.GetEffectiveDeniedReadFields(this.CurrentUser);
         if (denied.size === 0) return;
         for (const candidate of candidates) {
             if (!candidate.VectorMetadata) continue;

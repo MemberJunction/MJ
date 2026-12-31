@@ -1,3 +1,4 @@
+import { IntersectCapabilityEnvelopes, ParseCapabilityEnvelopeJSON } from '@memberjunction/ai-core-plus';
 import {
     BaseEntity,
     BaseEntityResult,
@@ -71,7 +72,7 @@ import {
  *    - Verifies the saving user can read the linked record (`UserCanReadLinkedRecord`).
  *    - Verifies the saving user is not denied Read access on the anchored field or `restrictedFields`
  *      (`IsConversationHiddenByFieldSecurity`).
- *    - When `AnchorType === 'Field'` targets an FLS-governed field (`HasFieldPermissions === true`),
+ *    - When `AnchorType === 'Field'` targets a field whose reading can be restricted (`EntityInfo.IsReadRestrictable`),
  *      automatically stamps that canonical field name into `AnchorMetadataObject.restrictedFields`.
  * 5. Enforces who may delete a conversation for everyone: the owner, an Owner-level grantee, or a user in the
  *    Developer or Integration role ({@link UserMayDeleteConversation}). The entity permission lets any UI user
@@ -86,11 +87,109 @@ function toMetadataProvider(provider: IEntityDataProvider | null | undefined): I
 
 @RegisterClass(BaseEntity, 'MJ: Conversations')
 export class MJConversationEntityServer extends MJConversationEntity {
+    private _authorizedServerCapabilityEnvelope: string | null | undefined = undefined;
+
+    /**
+     * Server-only API for pinning or monotonically narrowing `CapabilityEnvelopeJSON` on a
+     * conversation. Client/GraphQL saves cannot set, clear, or widen this column.
+     */
+    public SetServerCapabilityEnvelope(envelopeJson: string | null): void {
+        const field = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('CapabilityEnvelopeJSON') : undefined;
+        const prev = (field?.OldValue as string | null | undefined) ?? this.CapabilityEnvelopeJSON ?? null;
+        if (prev && !envelopeJson) {
+            throw new Error('Cannot clear an already-pinned conversation CapabilityEnvelopeJSON.');
+        }
+        if (prev && envelopeJson) {
+            const parsedPrev = ParseCapabilityEnvelopeJSON(prev);
+            const parsedNext = ParseCapabilityEnvelopeJSON(envelopeJson);
+            if (!parsedPrev.Ok || !parsedPrev.Envelope || !parsedNext.Ok || !parsedNext.Envelope) {
+                throw new Error('Invalid CapabilityEnvelopeJSON supplied to SetServerCapabilityEnvelope.');
+            }
+            const narrowedJson = JSON.stringify(IntersectCapabilityEnvelopes(parsedPrev.Envelope, parsedNext.Envelope));
+            this._authorizedServerCapabilityEnvelope = narrowedJson;
+            this.CapabilityEnvelopeJSON = narrowedJson;
+            return;
+        }
+        if (envelopeJson) {
+            const parsed = ParseCapabilityEnvelopeJSON(envelopeJson);
+            if (!parsed.Ok || !parsed.Envelope) {
+                throw new Error(`Invalid CapabilityEnvelopeJSON: ${parsed.Error ?? 'malformed'}`);
+            }
+        }
+        this._authorizedServerCapabilityEnvelope = envelopeJson;
+        this.CapabilityEnvelopeJSON = envelopeJson;
+    }
+
+    private checkCapabilityEnvelopeChange(): ValidationErrorInfo | null {
+        const field = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('CapabilityEnvelopeJSON') : undefined;
+        const oldVal = this.IsSaved ? ((field?.OldValue as string | null | undefined) ?? null) : null;
+        const newVal = (this.CapabilityEnvelopeJSON as string | null | undefined) ?? null;
+        // Guard BOTH creation (!this.IsSaved && newVal) and updates (field.Dirty / oldVal !== newVal)
+        // because MJCore's first non-null assignment on a new EntityField can leave Dirty === false.
+        const isCreationWithEnvelope = !this.IsSaved && Boolean(newVal && newVal.trim().length > 0);
+        if (!isCreationWithEnvelope && (!field?.Dirty || oldVal === newVal)) return null;
+
+        const isSystem = Boolean(this.ContextCurrentUser && WellKnownUserSource.Instance.IsSystemUser(this.ContextCurrentUser));
+        const matchesServerAuthorizedValue =
+            this._authorizedServerCapabilityEnvelope !== undefined &&
+            this._authorizedServerCapabilityEnvelope === newVal;
+
+        if (!matchesServerAuthorizedValue && !isSystem) {
+            return new ValidationErrorInfo(
+                'CapabilityEnvelopeJSON',
+                'Conversation CapabilityEnvelopeJSON is server-managed and cannot be modified by clients.',
+                newVal,
+                ValidationErrorType.Failure
+            );
+        }
+        if (oldVal && !newVal) {
+            return new ValidationErrorInfo(
+                'CapabilityEnvelopeJSON',
+                'Conversation CapabilityEnvelopeJSON cannot be cleared once pinned.',
+                newVal,
+                ValidationErrorType.Failure
+            );
+        }
+        if (newVal) {
+            const parsed = ParseCapabilityEnvelopeJSON(newVal);
+            if (!parsed.Ok || !parsed.Envelope) {
+                return new ValidationErrorInfo(
+                    'CapabilityEnvelopeJSON',
+                    `Invalid CapabilityEnvelopeJSON: ${parsed.Error ?? 'malformed'}`,
+                    newVal,
+                    ValidationErrorType.Failure
+                );
+            }
+            // Enforce monotonic narrowing even for system-user saves when an existing envelope is present
+            if (oldVal) {
+                const parsedOld = ParseCapabilityEnvelopeJSON(oldVal);
+                if (!parsedOld.Ok || !parsedOld.Envelope) {
+                    return new ValidationErrorInfo(
+                        'CapabilityEnvelopeJSON',
+                        'Existing CapabilityEnvelopeJSON is malformed and cannot be overwritten without narrowing.',
+                        newVal,
+                        ValidationErrorType.Failure
+                    );
+                }
+                const expectedNarrowed = IntersectCapabilityEnvelopes(parsedOld.Envelope, parsed.Envelope);
+                if (expectedNarrowed.MatchedRuleSignatureHash !== parsed.Envelope.MatchedRuleSignatureHash) {
+                    return new ValidationErrorInfo(
+                        'CapabilityEnvelopeJSON',
+                        'Conversation CapabilityEnvelopeJSON cannot be widened once pinned.',
+                        newVal,
+                        ValidationErrorType.Failure
+                    );
+                }
+            }
+        }
+        return null;
+    }
+
     public override async Load(
         ID: string,
         EntityRelationshipsToLoad?: string[]
     ): Promise<boolean> {
-        const key = CompositeKey.FromID(ID);
+        const key = CompositeKey.FromID(ID); // first-pk-ok: MJ: Conversations has single-column ID primary key
         return this.InnerLoad(key, EntityRelationshipsToLoad);
     }
 
@@ -152,6 +251,7 @@ export class MJConversationEntityServer extends MJConversationEntity {
             checkParentOwnerOnlyChange(this),
             checkInheritanceReadingsAgree(this),
             checkAnchorTransactionVariables(this),
+            this.checkCapabilityEnvelopeChange(),
         ]) {
             if (violation) {
                 result.Errors.push(violation);
@@ -248,6 +348,14 @@ export class MJConversationEntityServer extends MJConversationEntity {
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        try {
+            return await MJConversationEntityServer.prototype.saveWithCapabilityEnvelopeLifecycle.call(this, options);
+        } finally {
+            this._authorizedServerCapabilityEnvelope = undefined;
+        }
+    }
+
+    private async saveWithCapabilityEnvelopeLifecycle(options?: EntitySaveOptions): Promise<boolean> {
         const isNewConversation = !this.IsSaved;
         const convActor = this.ContextCurrentUser;
         const convProvider = ResolveMetadataProvider(this.ProviderToUse, convActor);
@@ -359,14 +467,14 @@ export class MJConversationEntityServer extends MJConversationEntity {
             return `Record commenting is disabled for ${entityInfo.DisplayNameOrName}.`;
         }
 
-        // Security invariant: never persist quotedValue snapshots for restricted (FLS) or encrypted fields,
+        // Security invariant: never persist quotedValue snapshots for restricted or encrypted fields,
         // so protected field values cannot escape into plain AnchorMetadata JSON, Record Changes, or indexes.
         if (entityInfo && this.AnchorType === 'Field' && this.AnchorKey) {
             const targetLower = this.AnchorKey.trim().toLowerCase();
             const targetField = entityInfo.Fields.find(
                 (f) => f.Name.toLowerCase() === targetLower
             );
-            if (targetField && (targetField.HasFieldPermissions || targetField.Encrypt)) {
+            if (targetField && (entityInfo.IsReadRestrictable(targetField) || targetField.Encrypt)) {
                 const existingMeta = ParseConversationAnchorMetadata(
                     this.AnchorMetadataObject ?? this.AnchorMetadata
                 );
@@ -378,18 +486,18 @@ export class MJConversationEntityServer extends MJConversationEntity {
             }
         }
 
-        // Auto-stamp restrictedFields when anchored directly to an FLS-governed field
-        if (entityInfo?.FieldLevelSecurityApplies && this.AnchorType === 'Field' && this.AnchorKey) {
+        // Auto-stamp restrictedFields when anchored directly to a restricted field
+        if (entityInfo?.EffectiveReadFieldSecurityApplies && this.AnchorType === 'Field' && this.AnchorKey) {
             const targetLower = this.AnchorKey.trim().toLowerCase();
-            const flsField = entityInfo.Fields.find(
-                (f) => f.HasFieldPermissions && f.Name.toLowerCase() === targetLower
+            const restrictedField = entityInfo.Fields.find(
+                (f) => entityInfo.IsReadRestrictable(f) && f.Name.toLowerCase() === targetLower
             );
-            if (flsField) {
+            if (restrictedField) {
                 const existingMeta = ParseConversationAnchorMetadata(
                     this.AnchorMetadataObject ?? this.AnchorMetadata
                 );
                 const { Metadata, Changed } = MergeRestrictedFieldsIntoAnchorMetadata(existingMeta, [
-                    flsField.Name
+                    restrictedField.Name
                 ]);
                 if (Changed) {
                     this.AnchorMetadataObject = Metadata;

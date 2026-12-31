@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (689 classes)
+// @memberjunction/core-entities (691 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -146,6 +146,8 @@ import {
     MJAIAgentArtifactTypeEntity,
     MJAIAgentCategoryEntity,
     MJAIAgentChannelEntity,
+    MJAIAgentChannelPolicyRuleEntity,
+    MJAIAgentChannelRateLedgerEntity,
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
@@ -1087,7 +1089,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (177 classes)
+// @memberjunction/ng-dashboards (179 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1177,6 +1179,8 @@ import {
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -1268,9 +1272,10 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (13 classes)
+// @memberjunction/ng-explorer-core (14 classes)
 import {
     ConnectedAccountOAuthConsentCommandHandler,
+    CoreMeetingFollowUpTaskWriter,
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
@@ -1407,6 +1412,8 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentArtifactTypeEntity,
     MJAIAgentCategoryEntity,
     MJAIAgentChannelEntity,
+    MJAIAgentChannelPolicyRuleEntity,
+    MJAIAgentChannelRateLedgerEntity,
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
@@ -1492,12 +1499,12 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
-    MJAPIKeyScopeEntity,
-    MJAPIKeyUsageLogEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAPIKeyScopeEntity,
+    MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
     MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
@@ -1696,12 +1703,12 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityUniqueKeyEntity,
     MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
-    MJErrorLogEntity,
-    MJExperimentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJErrorLogEntity,
+    MJExperimentEntity,
     MJExperimentSessionEntity,
     MJExperimentSessionIterationEntity,
     MJExplorerNavigationItemEntity,
@@ -1900,12 +1907,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRowLevelSecurityFilterEntity,
     MJRubricBandEntity,
     MJRubricCategoryEntity,
-    MJRubricCriterionEntity,
-    MJRubricCriterionExampleEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -2104,12 +2111,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
-    DataArtifactViewerComponent,
-    DiagramArtifactViewerComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
@@ -2308,12 +2315,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRelaySlackResourceComponent,
-    AgentRelayTeamsResourceComponent,
-    AgentRequestsResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    AgentRelayTeamsResourceComponent,
+    AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
     ApplicationRolesResourceComponent,
@@ -2370,6 +2377,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -2460,6 +2469,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
     ConnectedAccountOAuthConsentCommandHandler,
+    CoreMeetingFollowUpTaskWriter,
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
@@ -2488,7 +2498,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1158;
+export const CLASS_REGISTRATIONS_COUNT = 1163;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

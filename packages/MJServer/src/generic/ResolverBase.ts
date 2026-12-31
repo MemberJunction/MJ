@@ -74,6 +74,7 @@ import {
 import { PubSubEngine, AuthorizationError } from 'type-graphql';
 import { GraphQLError } from 'graphql';
 import { RefusalExtensions } from './refusalExtensions.js';
+import { EntityReadPermissionError } from './EntityReadPermissionError.js';
 import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import {
   GetImpersonationSession,
@@ -143,11 +144,17 @@ const SharedFieldMapper = new FieldMapper();
  * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
  * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
  *
+ * `mj: entities` and `mj: entity fields`: their server entities restrict who may change
+ * `Configuration.AdditionalSchemaInfo` and `Configuration.DeclaredColumn` by comparing with the stored
+ * value, so the baseline must be the stored row.
+ *
  * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
+  'mj: entities',
+  'mj: entity fields',
   'mj: conversation details',
   'mj: data context items',
   'mj: conversations',
@@ -296,8 +303,8 @@ export class ResolverBase {
     if (!entityInfo) throw new Error(`Entity ${entityName} not found in metadata`);
 
     const denied = deniedReadFields ?? (
-      entityInfo.FieldLevelSecurityApplies && contextUser
-        ? entityInfo.GetDeniedReadFields(contextUser)
+      entityInfo.EffectiveReadFieldSecurityApplies && contextUser
+        ? entityInfo.GetEffectiveDeniedReadFields(contextUser)
         : null
     );
 
@@ -1523,11 +1530,12 @@ export class ResolverBase {
   /**
    * Whether an event about this entity may carry its field values, which no projection narrows per
    * reader. Never for an entity under field-level security (its own flag or an IS-A ancestor's), one
-   * with an encrypted field the API may not decrypt (its own or inherited), or `MJ: Record Changes`,
-   * whose payload columns hold other entities' values.
+   * with a declared column some reader can be denied, one with an encrypted field the API may not
+   * decrypt (its own or inherited), or `MJ: Record Changes`, whose payload columns hold other
+   * entities' values.
    */
   protected EventMayCarryRowValues(entityInfo: EntityInfo | null | undefined): boolean {
-    return !entityInfo?.FieldLevelSecurityApplies
+    return !entityInfo?.EffectiveReadFieldSecurityApplies
       && !HidesEncryptedFieldsFromAPI(entityInfo)
       && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo);
   }
@@ -1623,7 +1631,7 @@ export class ResolverBase {
 
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
       if (!userPermissions.CanRead) {
-        throw new Error(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
+        throw new EntityReadPermissionError(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
       }
     }
     else {
@@ -3088,10 +3096,10 @@ export class ResolverBase {
     input: { OldValues___?: Array<{ Key: string; Value: unknown }> } & Record<string, unknown>,
     clientNewValues: Record<string, unknown>
   ): boolean {
-    if (!entityInfo.FieldLevelSecurityApplies || !userInfo) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies || !userInfo) {
       return false;
     }
-    if (entityInfo.GetDeniedReadFields(userInfo).size === 0) {
+    if (entityInfo.GetEffectiveDeniedReadFields(userInfo).size === 0) {
       return false;
     }
     AssertClientInputWritableForUser(entityInfo, clientNewValues, userInfo);

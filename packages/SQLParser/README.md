@@ -339,8 +339,20 @@ comments. The exported `SQLAst` type is node-sql-parser's `AST`.
 | `ParseToIR`, `RenderIR` | `QueryTemplate` and `SqlDocument`; `EditSet` to change query text |
 | `CheckAggregateExpression` | `StrictFragmentValidator.ValidateAggregateExpression` |
 
-`IsReadOnlyQuery`, `IsBalancedSQLFragment`, `SplitTopLevelAndTerms` and `FindForbiddenFunctionCalls` are not
-deprecated.
+`IsReadOnlyQuery`, `IsBalancedSQLFragment`, `SplitTopLevelAndTerms`, `FindForbiddenFunctionCalls` and
+`FindForbiddenRLSObjectReferences` are not deprecated.
+
+## Screening caller SQL for forbidden calls and RLS bypasses
+
+`FindForbiddenFunctionCalls(sql, dialect)` and `FindForbiddenRLSObjectReferences(sql, dialect, protectedBaseTables?)`
+inspect the token stream directly so dialect-specific quoting and syntax quirks cannot evade AST-only checks:
+
+- `FindForbiddenFunctionCalls(sql, dialect)` returns the lower-cased names of any forbidden functions declared in
+  `dialect.CallerSQLForbiddenFunctions` that appear as call sites (bare, quoted, schema-qualified, or PostgreSQL
+  `U&"..." [UESCAPE '...']` Unicode-escaped identifiers followed by `(`).
+- `FindForbiddenRLSObjectReferences(sql, dialect, protectedBaseTables?)` fails closed on unterminated literals,
+  comments, or quoted identifiers and flags any `*_Unfiltered` view reference or direct read of an RLS-protected
+  base table listed in `protectedBaseTables`.
 
 ### Knowing whether a legacy extraction was complete
 
@@ -397,3 +409,29 @@ repo root.
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.
+
+## Declared-column expressions
+
+`AnalyzeDeclaredExpression` reads one scalar SQL expression (SQL Server or PostgreSQL), reports the columns and tables it reads and the custom functions it calls, and writes it out again for either platform.
+
+```typescript
+import { AnalyzeDeclaredExpression } from '@memberjunction/sql-parser';
+
+const result = AnalyzeDeclaredExpression("CONCAT_WS(' · ', Application, Role)", {
+    Platform: 'sqlserver',
+    OuterColumns: ['Application', 'Role'],
+    TableColumns: () => null,
+});
+if (result.Status === 'known' || result.Status === 'custom') {
+    const rendered = result.Expression.Render({
+        Platform: 'postgresql',
+        OuterColumnSQL: column => `e."${column}"`,
+        ColumnKind: () => 'text',
+    });
+    // rendered.SQL: CONCAT_WS(' · ', e."Application", e."Role")
+}
+```
+
+- `refused`: the text is not one expression, or a name does not resolve.
+- `unreadable`: the parser cannot read it exactly. Mark columns as `{{Column}}` and use `ReplaceColumnMarkers` and `FindUnmarkedColumnNames`.
+- Rendering for the other platform succeeds only for functions, operators and casts that mean the same on both.

@@ -81,6 +81,7 @@ describe('Wave 3 Sheets: SpreadsheetArtifactViewerComponent & Collaborative Work
           Name: 'MJ: Artifacts',
           DisplayNameOrName: 'MJ: Artifacts',
           FieldLevelSecurityApplies: false,
+          EffectiveReadFieldSecurityApplies: false,
           GetUserPermisions: () => stubEntity<EntityUserPermissionInfo>({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
           Fields: [],
         }),
@@ -652,8 +653,11 @@ describe('Wave 3 Sheets: SpreadsheetArtifactViewerComponent & Collaborative Work
       Name: 'Employees',
       DisplayNameOrName: 'Employees',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
       GetUserPermisions: (): EntityUserPermissionInfo => ({ CanRead: true }) as EntityUserPermissionInfo,
       GetDeniedReadFields: (u: UserInfo) =>
+        u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
+      GetEffectiveDeniedReadFields: (u: UserInfo) =>
         u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
     } as unknown as EntityInfo;
 

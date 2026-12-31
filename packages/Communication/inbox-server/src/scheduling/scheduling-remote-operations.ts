@@ -4,7 +4,6 @@ import {
   IsOwnerOrSystemUser,
   IsScopeLimitedBulkEditPrincipal,
   WellKnownUserSource,
-  RunView,
   type IMetadataProvider,
   type RemoteOpServerContext,
   type UserInfo,
@@ -31,7 +30,7 @@ import {
   type MJCalendarAvailabilityAccountEntity,
   type MJSchedulingEventTypeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AvailabilityProjectionService } from './availability-projection.service.js';
 import { BookingTransactionService } from './booking-transaction.service.js';
 
@@ -60,21 +59,10 @@ export class InboxGetUnifiedAvailabilityServerOperation extends InboxGetUnifiedA
     const rangeStart = new Date(`${input.DateIso}T00:00:00Z`);
     const rangeEnd = new Date(rangeStart.getTime() + 36 * 60 * 60 * 1000);
 
-    const readUser = await resolveServerPrincipal(provider, contextUser);
-    const rv = RunView.FromMetadataProvider(provider);
-    const acctsRes = await rv.RunView<MJCalendarAvailabilityAccountEntity>(
-      {
-        EntityName: 'MJ: Calendar Availability Accounts',
-        ExtraFilter: `OwnerUserID='${EscapeSQLString(contextUser.ID)}' AND Status='Active'`,
-        OrderBy: 'IsDefaultWriteTarget DESC, DisplayName ASC',
-        ResultType: 'entity_object',
-        BypassCache: true,
-      },
-      readUser,
-    );
-    const accounts = acctsRes.Success ? acctsRes.Results : [];
-
     const svc = new AvailabilityProjectionService(provider);
+    const initialAccounts = await svc.EnsureConnectedCalendarAccountsForUser(contextUser.ID, contextUser, {
+      PersistNewAccounts: true,
+    });
     const avail = await svc.QueryUnifiedAvailability({
       TargetUserIDs: input.ParticipantUserIDs ?? [contextUser.ID],
       RangeStart: rangeStart,
@@ -97,6 +85,11 @@ export class InboxGetUnifiedAvailabilityServerOperation extends InboxGetUnifiedA
         RecommendedSlots: [],
       };
     }
+
+    const refreshedAccounts = await svc.EnsureConnectedCalendarAccountsForUser(contextUser.ID, contextUser, {
+      PersistNewAccounts: false,
+    });
+    const accounts = refreshedAccounts.length > 0 ? refreshedAccounts : initialAccounts;
 
     return {
       Success: true,

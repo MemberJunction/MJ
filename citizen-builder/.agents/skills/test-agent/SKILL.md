@@ -16,13 +16,21 @@ docker compose exec -T mj mj ai agents run -a "<Agent Name>" -p "<Test Prompt or
 docker compose exec -T mj mj ai agents run -a "<Agent Name>" -f /work/prompt.txt --format json
 ```
 
+A `Flow` agent takes its inputs as a JSON payload instead of a prompt:
+```bash
+docker compose exec -T mj mj ai agents run -a "<Flow Name>" --payload '{"region":"West"}' --format json
+# Or from a file:
+docker compose exec -T mj mj ai agents run -a "<Flow Name>" --payload-file /work/payload.json --format json
+```
+
 Options:
 - `--format json`: Machine-readable structured JSON result.
 - `-f` / `--prompt-file`: Path to a file containing the prompt text.
+- `--payload` / `--payload-file`: JSON object the run starts with. Use it to test a `Flow`; no prompt is needed.
 - `-v` / `--verbose`: Detailed diagnostic logging.
 
 ## Method B: User Interactive Testing (Explorer UI)
-Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was busy during `mj agent init`) and instruct the user to open their browser at `http://localhost:<EXPLORER_PORT>` to test interactively (Zero-Config Local Dev Auth is enabled by default on localhost).
+Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was busy during `mj agent init`) and instruct the user to open their browser at `http://localhost:<EXPLORER_PORT>` to test interactively (Zero-Config Local Dev Auth is enabled by default on localhost). A `Loop` agent is in the chat agent picker; a `Flow` is run from the Workflows page.
 
 ---
 

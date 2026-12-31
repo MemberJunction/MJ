@@ -58,7 +58,7 @@ export const LEGACY_DEFAULT_CHAT_AGENT_SETTING_KEY = 'chat.defaultAgentId';
 /** User setting key (`MJ: User Settings`) storing My Agents roster filter and dashboard layout preferences. */
 export const MY_AGENTS_PREFERENCES_SETTING_KEY = 'myAgents.dashboardPreferences';
 
-export type AgentWorkspaceSubTab = 'activity' | 'persona' | 'governance' | 'connected-accounts' | 'sharing';
+export type AgentWorkspaceSubTab = 'activity' | 'persona' | 'governance' | 'rules-simulator' | 'connected-accounts' | 'sharing';
 export type OverviewStripDensity = 'cards' | 'compact';
 export type OverviewCollapsiblePanel = 'approvals' | 'wakes' | 'channels';
 
@@ -93,6 +93,7 @@ const VALID_SUB_TABS: ReadonlySet<AgentWorkspaceSubTab> = new Set([
     'activity',
     'persona',
     'governance',
+    'rules-simulator',
     'connected-accounts',
     'sharing',
 ]);

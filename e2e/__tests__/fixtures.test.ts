@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { RunWithPageErrorGuard, type PageErrorEmitter } from '../fixtures';
+import { RunWithPageErrorGuard, ResolveE2EAuthMode, type PageErrorEmitter } from '../fixtures';
 
 /** Minimal EventEmitter-backed fake page implementing {@link PageErrorEmitter}. */
 class FakePage extends EventEmitter implements PageErrorEmitter {
@@ -77,5 +77,20 @@ describe('RunWithPageErrorGuard', () => {
 
     expect(listenersInTest2).toBe(1);
     expect(persistentPage.listenerCount('pageerror')).toBe(0);
+  });
+});
+
+describe('ResolveE2EAuthMode', () => {
+  it('honors explicit PW_AUTH_MODE=local and PW_AUTH_MODE=msal', () => {
+    expect(ResolveE2EAuthMode({ PW_AUTH_MODE: 'local' }, () => true)).toBe('local');
+    expect(ResolveE2EAuthMode({ PW_AUTH_MODE: 'msal' }, () => false)).toBe('msal');
+  });
+
+  it('defaults to local when no persistent profile exists and PW_AUTH_MODE is unset', () => {
+    expect(ResolveE2EAuthMode({}, () => false)).toBe('local');
+  });
+
+  it('auto-selects msal when a persistent profile directory exists and PW_AUTH_MODE is unset', () => {
+    expect(ResolveE2EAuthMode({ PW_USER_DATA_DIR: '/tmp/nonexistent-profile-check' }, () => true)).toBe('msal');
   });
 });

@@ -29,7 +29,7 @@ export class WebSearchQueryServerOperation extends WebSearchQueryOperation {
         if (IsOwnerOrSystemUser(user)) {
             return true;
         }
-        const providerEntity = context?.provider?.EntityByName('MJ: Web Search Providers');
+        const providerEntity = context?.provider?.EntityByName?.('MJ: Web Search Providers');
         return Boolean(providerEntity?.GetUserPermisions(user).CanRead);
     }
 

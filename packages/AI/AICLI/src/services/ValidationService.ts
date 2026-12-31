@@ -1,6 +1,7 @@
 export class ValidationService {
   
-  async ValidateAgentInput(agentName?: string, prompt?: string, chatMode?: boolean): Promise<void> {
+  /** @param hasPayload Whether the run starts with a payload, which makes the prompt optional. */
+  async ValidateAgentInput(agentName?: string, prompt?: string, chatMode?: boolean, hasPayload?: boolean): Promise<void> {
     // If no agent name provided, we'll show the list (handled in command)
     if (!agentName) {
       return;
@@ -19,18 +20,20 @@ Next steps:
 3. Example: mj-ai agents:run -a "Demo Loop Agent" -p "Hello world"`);
     }
 
-    // In chat mode, prompt is optional (can be provided later)
-    if (!chatMode && (!prompt || prompt.trim().length === 0)) {
+    // In chat mode, prompt is optional (can be provided later); a payload can stand in for one
+    if (!chatMode && !hasPayload && (!prompt || prompt.trim().length === 0)) {
       throw new Error(`❌ Prompt required for agent execution
 
-Problem: No prompt provided for non-interactive mode
+Problem: No prompt or payload provided for non-interactive mode
 Agent: ${agentName}
 
 Next steps:
 1. Provide a prompt with -p or --prompt flag
-2. Or use --chat flag for interactive mode
-3. Example: mj-ai agents:run -a "${agentName}" -p "Your prompt here"
-4. Example: mj-ai agents:run -a "${agentName}" --chat`);
+2. Or, for a Flow agent, provide its inputs with --payload or --payload-file
+3. Or use --chat flag for interactive mode
+4. Example: mj-ai agents:run -a "${agentName}" -p "Your prompt here"
+5. Example: mj-ai agents:run -a "${agentName}" --payload '{"topic":"Q3 results"}'
+6. Example: mj-ai agents:run -a "${agentName}" --chat`);
     }
 
     // Validate prompt length (reasonable limits)

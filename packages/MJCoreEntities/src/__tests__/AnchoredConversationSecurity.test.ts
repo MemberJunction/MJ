@@ -30,6 +30,8 @@ interface MockFieldOptions {
     Name: string;
     DisplayName?: string;
     HasFieldPermissions?: boolean;
+    /** A declared column, or a copy of one: its reading can be restricted without field permissions. */
+    Declared?: boolean;
     IsPrimaryKey?: boolean;
     TSType?: EntityFieldTSType;
 }
@@ -40,6 +42,8 @@ function makeEntityInfo(options: {
     canRead?: boolean;
     flsApplies?: boolean;
     deniedReadFieldsByUserId?: Record<string, string[]>;
+    /** Declared columns withheld per user; only the effective denied set names them. */
+    withheldReadFieldsByUserId?: Record<string, string[]>;
     fields?: MockFieldOptions[];
 }): EntityInfo {
     const fields = (options.fields ?? [{ Name: 'ID', IsPrimaryKey: true, TSType: EntityFieldTSType.String }]).map(f => ({
@@ -51,6 +55,7 @@ function makeEntityInfo(options: {
     })) as unknown as EntityFieldInfo[];
 
     const primaryKeys = fields.filter(f => f.IsPrimaryKey);
+    const declared = new Set((options.fields ?? []).filter(f => f.Declared).map(f => f.Name));
 
     return {
         ID: options.id ?? 'entity-employees',
@@ -64,6 +69,14 @@ function makeEntityInfo(options: {
         GetDeniedReadFields: vi.fn((user: UserInfo) => {
             const list = options.deniedReadFieldsByUserId?.[user.ID] ?? [];
             return new Set(list.map(n => n.toLowerCase()));
+        }),
+        // As the real EntityInfo: field security, or a declared column that can be withheld.
+        EffectiveReadFieldSecurityApplies: (options.flsApplies ?? false) || Boolean(options.withheldReadFieldsByUserId) || declared.size > 0,
+        IsReadRestrictable: (f: EntityFieldInfo) => f.HasFieldPermissions || declared.has(f.Name),
+        GetEffectiveDeniedReadFields: vi.fn((user: UserInfo) => {
+            const denied = (options.flsApplies ?? false) ? options.deniedReadFieldsByUserId?.[user.ID] ?? [] : [];
+            const withheld = options.withheldReadFieldsByUserId?.[user.ID] ?? [];
+            return new Set([...denied, ...withheld].map(n => n.toLowerCase()));
         })
     } as unknown as EntityInfo;
 }
@@ -118,6 +131,16 @@ describe('AnchoredConversationSecurity', () => {
             const metadata = { restrictedFields: ['Salary'] };
             expect(IsConversationHiddenByFieldSecurity(entityWithFLS, restrictedUser, 'Record', null, metadata)).toBe(true);
             expect(IsConversationHiddenByFieldSecurity(entityWithFLS, allowedUser, 'Record', null, metadata)).toBe(false);
+        });
+
+        it('hides a conversation anchored on a declared column withheld from the user', () => {
+            const declaredEntity = makeEntityInfo({
+                flsApplies: false,
+                withheldReadFieldsByUserId: { [restrictedUser.ID]: ['RecordName'] },
+                fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'RecordName' }]
+            });
+            expect(IsConversationHiddenByFieldSecurity(declaredEntity, restrictedUser, 'Field', 'RecordName', null)).toBe(true);
+            expect(IsConversationHiddenByFieldSecurity(declaredEntity, allowedUser, 'Field', 'RecordName', null)).toBe(false);
         });
 
         it('allows a Field-anchored conversation on an unrestricted field', () => {
@@ -271,6 +294,28 @@ describe('AnchoredConversationSecurity', () => {
                     { Salary: 192500, BasePayCode: 'EXEC-99' }
                 )
             ).toEqual(['Salary']);
+        });
+
+        it('detects a declared column by anchor and value, not by name, with field security off, and leaves ordinary fields alone', () => {
+            const entity = makeEntityInfo({
+                flsApplies: false,
+                fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'Card', Declared: true }, { Name: 'Department' }]
+            });
+            const values = { Card: 'Acme · Buyer', Department: 'Finance' };
+            const detect = (text: string, type: 'Field' | 'Record', key: string | null) =>
+                DetectReferencedRestrictedFieldsDeterministic(entity, text, type, key, values);
+
+            expect(detect('Looks good', 'Field', 'card')).toEqual(['Card']);
+            expect(detect('The card is out of date', 'Record', null)).toEqual([]);
+            expect(detect('Why does it say acme · buyer?', 'Record', null)).toEqual(['Card']);
+            expect(detect('Department is Finance', 'Record', null)).toEqual([]);
+            expect(detect('Looks good', 'Field', 'Department')).toEqual([]);
+        });
+
+        it('detects nothing on an entity with neither field security nor a declared column', () => {
+            const entity = makeEntityInfo({ flsApplies: false, fields: [{ Name: 'Salary', HasFieldPermissions: true }] });
+
+            expect(DetectReferencedRestrictedFieldsDeterministic(entity, 'Salary', 'Field', 'Salary')).toEqual([]);
         });
 
         it('merges detected restricted fields without duplicates into AnchorMetadata', () => {

@@ -84,11 +84,11 @@ export function ParseConversationAnchorMetadata(
  * Deterministic Field-Level Security (FLS) gate for anchored conversations.
  *
  * Returns `true` when the conversation must be hidden from `user` because:
- * 1. `entityInfo.FieldLevelSecurityApplies` is `true`, AND
- * 2. Either:
- *    - `anchorType === 'Field'` and `anchorKey` is in `entityInfo.GetDeniedReadFields(user)`, OR
- *    - `anchorMetadata.fieldName` is in `entityInfo.GetDeniedReadFields(user)`, OR
- *    - Any field listed in `anchorMetadata.restrictedFields` is in `entityInfo.GetDeniedReadFields(user)`.
+ * 1. `entityInfo.EffectiveReadFieldSecurityApplies` is `true`, AND
+ * 2. Either (the denied set includes declared columns hidden from `user`):
+ *    - `anchorType === 'Field'` and `anchorKey` is in `entityInfo.GetEffectiveDeniedReadFields(user)`, OR
+ *    - `anchorMetadata.fieldName` is in `entityInfo.GetEffectiveDeniedReadFields(user)`, OR
+ *    - Any field listed in `anchorMetadata.restrictedFields` is in `entityInfo.GetEffectiveDeniedReadFields(user)`.
  *
  * Runs in O(1) memory with zero database or LLM calls on the read path.
  */
@@ -103,10 +103,10 @@ export function IsConversationHiddenByFieldSecurity(
         return false;
     }
     // fls-guard: filter anchored conversations referencing restricted fields
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return false;
     }
-    const denied = entityInfo.GetDeniedReadFields(user);
+    const denied = entityInfo.GetEffectiveDeniedReadFields(user);
     if (denied.size === 0) {
         return false;
     }
@@ -408,17 +408,20 @@ export async function FilterAnchoredConversationsForUser<T extends AnchoredConve
 export const FilterReadableAnchoredConversations = FilterAnchoredConversationsForUser;
 
 /**
- * Deterministic Stage 1 detector for FLS-governed fields referenced by a comment.
+ * Deterministic Stage 1 detector for restricted fields referenced by a comment. A restricted field is
+ * one whose reading can be restricted (`entityInfo.IsReadRestrictable`): it has field permissions, or
+ * it is a declared column or a copy of one.
  *
- * Runs only when `entityInfo.FieldLevelSecurityApplies` is `true`. Checks:
- * 1. Whether `anchorType === 'Field'` and `anchorKey` names an FLS-governed field (`f.HasFieldPermissions`).
- * 2. Whether `messageText` mentions an FLS-governed field's code `Name` (exact or camelCase-split words)
- *    or `DisplayName` (case-insensitive word-boundary match).
+ * Runs only when `entityInfo.EffectiveReadFieldSecurityApplies` is `true`. Checks:
+ * 1. Whether `anchorType === 'Field'` and `anchorKey` names a restricted field.
+ * 2. Whether `messageText` mentions the code `Name` (exact or camelCase-split words) or `DisplayName`
+ *    (case-insensitive word-boundary match) of a field with field permissions. The name of a declared
+ *    column is no match: it is often an everyday word, such as `Account`, and gives no value away.
  * 3. Whether `recordValues` is provided and `messageText` contains the linked record's actual non-trivial
- *    value (or formatted number) for an FLS-governed field (for example, commenting `"$185,000 is too high"`
+ *    value (or formatted number) for a restricted field (for example, commenting `"$185,000 is too high"`
  *    at the Record level when the restricted `Salary` field on that record has value `185000`).
  *
- * Returns the deduplicated array of canonical `EntityFieldInfo.Name` strings for matched FLS fields.
+ * Returns the deduplicated array of canonical `EntityFieldInfo.Name` strings for matched fields.
  */
 export function DetectReferencedRestrictedFieldsDeterministic(
     entityInfo: EntityInfo | null | undefined,
@@ -427,18 +430,18 @@ export function DetectReferencedRestrictedFieldsDeterministic(
     anchorKey: string | null | undefined,
     recordValues?: Readonly<AnchoredRecordValues> | null
 ): string[] {
-    if (!entityInfo || !entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo || !entityInfo.EffectiveReadFieldSecurityApplies) {
         return [];
     }
 
-    const restrictedFields = entityInfo.Fields.filter((f) => f.HasFieldPermissions);
+    const restrictedFields = entityInfo.Fields.filter((f) => entityInfo.IsReadRestrictable(f));
     if (restrictedFields.length === 0) {
         return [];
     }
 
     const matched = new Set<string>();
 
-    // 1. Direct field anchor on an FLS-governed field
+    // 1. Direct field anchor on a restricted field
     if (anchorType === 'Field' && anchorKey) {
         const targetLower = anchorKey.trim().toLowerCase();
         const directField = restrictedFields.find((f) => f.Name.toLowerCase() === targetLower);
@@ -458,8 +461,8 @@ export function DetectReferencedRestrictedFieldsDeterministic(
             continue;
         }
 
-        // 2. Match field Name, camelCase-spaced Name, or DisplayName on word boundaries
-        const candidateLabels = buildFieldCandidatePhrases(field);
+        // 2. Match a name of a field with field permissions (Name, camelCase-spaced Name or DisplayName) on word boundaries
+        const candidateLabels = field.HasFieldPermissions ? buildFieldCandidatePhrases(field) : [];
         if (candidateLabels.some((phrase) => containsWholePhrase(textLower, phrase))) {
             matched.add(field.Name);
             continue;

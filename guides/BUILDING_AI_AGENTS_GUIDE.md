@@ -23,6 +23,7 @@ One of the fastest ways to overcomplicate an MJ application is spinning up a new
 | Add an on-demand workflow, slash command (`/skill`), extra tools, or multi-turn mode to an existing assistant | **AI Skill** (`MJ: AI Skills`) | Keeps one cohesive assistant instead of forcing users to switch between many single-purpose agents. |
 | Isolate a focused LLM step with its own prompt, model tier, or scoped overrides | **Sub-Agent** (`InvocationMode: "Sub-Agent"`) | Keeps the parent's context window clean and lets you pair a fast model for triage/review with a stronger model for writing. |
 | Expose a dedicated assistant with its own identity, permissions, and toolset | **Top-Level Agent** (`InvocationMode: "Top-Level"`) | Best for embedded UI helpers, domain assistants, or background batch orchestrators. |
+| Run the same steps every time, on data, with no conversation | **Flow Agent** (`InvocationMode: "Sub-Agent"`) | A graph of steps started from the Workflows page, a schedule, a record trigger, a parent agent, or `mj ai agents run --payload`. It cannot ask a question or explain a result, so it stays out of the chat picker. When people should start it from chat, put a Loop agent in front of it as its parent. |
 
 ---
 

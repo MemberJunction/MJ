@@ -364,7 +364,7 @@ export default class MigrateRebake extends Command {
           warn: (msg) => this.warn(msg),
           context: 'migrate rebake',
           capture: async (entity) => {
-            const r = await sqlGen.generateSingleEntitySQLToSeparateFiles({
+            const r = await sqlGen.CaptureEntitySQL({
               pool: ds.connection,
               entity,
               directory: os.tmpdir(),

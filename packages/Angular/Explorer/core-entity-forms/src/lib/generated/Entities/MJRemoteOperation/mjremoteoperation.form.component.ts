@@ -19,6 +19,7 @@ export class MJRemoteOperationFormComponent extends BaseFormComponent {
             { sectionKey: 'contractDefinition', sectionName: 'Contract Definition', isExpanded: true },
             { sectionKey: 'executionSettings', sectionName: 'Execution Settings', isExpanded: true },
             { sectionKey: 'implementationAndApproval', sectionName: 'Implementation and Approval', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

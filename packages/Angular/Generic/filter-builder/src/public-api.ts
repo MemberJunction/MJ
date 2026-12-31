@@ -16,6 +16,7 @@ export { FilterBuilderModule } from './lib/filter-builder.module';
 export { FilterBuilderComponent } from './lib/filter-builder/filter-builder.component';
 export { FilterGroupComponent } from './lib/filter-group/filter-group.component';
 export { FilterRuleComponent } from './lib/filter-rule/filter-rule.component';
+export { GenericFilterBuilderComponent } from './lib/filter-builder/generic-filter-builder.component';
 
 // Types
 export {
