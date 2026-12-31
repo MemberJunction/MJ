@@ -43,7 +43,7 @@ protected async InternalExecute(
 
 These are method parameters — use them directly:
 
-- **`input: {{ inputTypeName }}`** — the typed, validated input payload.
+- **`input: {{ inputTypeName }}`** — the caller-supplied input payload (TypeScript types are erased at runtime; always validate required fields, types, and bounds defensively before acting on them).
 - **`provider: IMetadataProvider`** — the owning data provider for THIS request. Use it for ALL data access:
   - `RunView.FromMetadataProvider(provider)` then `.RunView<TEntity>({ EntityName, ExtraFilter, ResultType }, user)`
   - `await provider.GetEntityObject<TEntity>('Entity Name', user)` then `.Load(id)` / mutate / `await entity.Save()`

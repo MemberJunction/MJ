@@ -1627,7 +1627,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (175 classes)
+// @memberjunction/core-entities-server (179 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1800,7 +1800,11 @@ import {
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -3816,7 +3820,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -3965,14 +3973,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubMergePullRequestAction,
     GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
-    GitHubSearchIssuesAndPRsAction,
-    GitHubSubmitPullRequestReviewAction,
-    GoogleCustomSearchAction,
-    GovernanceFinalizeArtifactApprovalWorkflowAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubSearchIssuesAndPRsAction,
+    GitHubSubmitPullRequestReviewAction,
+    GoogleCustomSearchAction,
+    GovernanceFinalizeArtifactApprovalWorkflowAction,
     GovernanceLoadPendingArtifactAction,
     GovernanceRouteNonAuthorApprovalGateAction,
     GovernanceRunArtifactApprovalWorkflowAction,
@@ -4169,14 +4177,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxListThreadsServerOperation,
     InboxListUserViewsServerOperation,
     InboxLoadTriageContextAction,
-    InboxMarkReadServerOperation,
-    InboxNotifySpaceGrantRevokedServerOperation,
-    InboxPreviewAudienceServerOperation,
-    InboxPreviewPromotionServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxMarkReadServerOperation,
+    InboxNotifySpaceGrantRevokedServerOperation,
+    InboxPreviewAudienceServerOperation,
+    InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
     InboxRespondHostPoolConsentServerOperation,
@@ -4334,7 +4342,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1937;
+export const CLASS_REGISTRATIONS_COUNT = 1941;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

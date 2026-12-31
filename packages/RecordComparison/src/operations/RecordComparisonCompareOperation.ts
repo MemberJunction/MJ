@@ -11,7 +11,7 @@
  * @module @memberjunction/record-comparison
  */
 import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, CompositeKey, IMetadataProvider, KeyValuePair, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, CompositeKey, IMetadataProvider, KeyValuePair, PublicOperationError, UserInfo } from '@memberjunction/core';
 import {
     RecordComparisonCompareOperation,
     type RecordComparisonCompareInput,
@@ -20,15 +20,33 @@ import {
 } from '@memberjunction/core-entities';
 import { RecordComparisonEngine, RecordComparisonInput } from '../RecordComparisonEngine';
 
+const MAX_RECORD_COMPARISON_KEYS = 50; // ResourceGuard: bounds per-call record fan-out in RecordComparison.Compare
+
 @RegisterClass(BaseRemotableOperation, 'RecordComparison.Compare')
 export class RecordComparisonCompareServerOperation extends RecordComparisonCompareOperation {
+    public override readonly ExposureTier = 'Internal' as const;
+    public override readonly RequiredScope = 'entity:read';
+
+    public override GetScopeResourceIds(input: RecordComparisonCompareInput): string[] {
+        if (input?.EntityName !== undefined && input?.EntityName !== null && typeof input.EntityName !== 'string') {
+            throw new PublicOperationError('INVALID_INPUT', 'EntityName must be a string.');
+        }
+        const entityName = typeof input?.EntityName === 'string' ? input.EntityName.trim() : '';
+        return entityName ? [entityName] : [];
+    }
     protected async InternalExecute(
         input: RecordComparisonCompareInput,
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<RecordComparisonCompareOutput> {
-        if (!input?.EntityName) {
-            throw new Error('EntityName is required');
+        if (typeof input?.EntityName !== 'string' || input.EntityName.trim().length === 0) {
+            throw new PublicOperationError('INVALID_INPUT', 'EntityName is required');
+        }
+        if (Array.isArray(input.Keys) && input.Keys.length > MAX_RECORD_COMPARISON_KEYS) {
+            throw new PublicOperationError(
+                'INVALID_INPUT',
+                `Cannot compare more than ${MAX_RECORD_COMPARISON_KEYS} records in a single request.`,
+            );
         }
 
         const engineInput: RecordComparisonInput = {

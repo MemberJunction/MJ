@@ -41,6 +41,7 @@ export * from "./generic/constraintErrorRedaction";
 export * from "./generic/constraintViolationMessages";
 export * from "./generic/fieldSecuritySQLGate";
 export * from "./generic/baseRemotableOperation";
+export * from "./generic/remoteOperationGovernance";
 export * from "./generic/remoteOperationDispatch";
 export * from "./generic/entityLifecyclePolicy";
 export * from "./generic/documentNumberingEngine";

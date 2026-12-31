@@ -1,0 +1,118 @@
+[
+  {
+    "fields": {
+      "Name": "Get My User Settings",
+      "OperationKey": "UserSettings.GetMine",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=External Portal",
+      "Description": "Returns the authenticated caller own MJ: User Settings entries filtered by optional key list or prefix. Implemented by UserSettingsGetMineServerOperation.",
+      "InputTypeName": "UserSettingsGetMineInput",
+      "InputTypeDefinition": "@file:types/external-portal.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "UserSettingsGetMineOutput",
+      "OutputTypeDefinition": "@file:types/external-portal.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "user:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "AuthenticatedExternal",
+      "AllowedPrincipalClasses": "UserJWT,APIKey,MagicLink",
+      "SideEffectClass": "Read",
+      "MaxCallsPerMinute": 120,
+      "MaxInputBytes": 16384,
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "a36e5fc5-65f8-4ee6-8d45-db8638aaa211"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Set My User Setting",
+      "OperationKey": "UserSettings.SetMine",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=External Portal",
+      "Description": "Creates or updates a single MJ: User Settings entry owned strictly by the authenticated caller. Implemented by UserSettingsSetMineServerOperation.",
+      "InputTypeName": "UserSettingsSetMineInput",
+      "InputTypeDefinition": "@file:types/external-portal.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "UserSettingsSetMineOutput",
+      "OutputTypeDefinition": "@file:types/external-portal.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "user:write",
+      "RequiresSystemUser": false,
+      "ExposureTier": "AuthenticatedExternal",
+      "AllowedPrincipalClasses": "UserJWT,APIKey,MagicLink",
+      "SideEffectClass": "Write",
+      "MaxCallsPerMinute": 60,
+      "MaxInputBytes": 65536,
+      "DefaultAuditLevel": "Always",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "d245e649-521b-41da-9b84-c2a0d8e06f43"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get My User Profile",
+      "OperationKey": "UserProfile.GetMe",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=External Portal",
+      "Description": "Returns an FLS-safe self-only profile projection for the authenticated caller. Implemented by UserProfileGetMeServerOperation.",
+      "InputTypeName": "UserProfileGetMeInput",
+      "InputTypeDefinition": "@file:types/external-portal.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "UserProfileGetMeOutput",
+      "OutputTypeDefinition": "@file:types/external-portal.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "user:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "AuthenticatedExternal",
+      "AllowedPrincipalClasses": "UserJWT,APIKey,MagicLink",
+      "SideEffectClass": "Read",
+      "MaxCallsPerMinute": 120,
+      "MaxInputBytes": 4096,
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "533e94f2-7e89-498b-ba97-66301c7632a4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bootstrap External Portal Session",
+      "OperationKey": "Portal.BootstrapSession",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=External Portal",
+      "Description": "Returns minimal external portal session and available external operation metadata without exposing full entity schemas. Implemented by PortalBootstrapSessionServerOperation.",
+      "InputTypeName": "PortalBootstrapSessionInput",
+      "InputTypeDefinition": "@file:types/external-portal.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "PortalBootstrapSessionOutput",
+      "OutputTypeDefinition": "@file:types/external-portal.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "user:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "PublicAnonymous",
+      "AllowedPrincipalClasses": "UserJWT,APIKey,MagicLink,PublicAnonymous",
+      "SideEffectClass": "Read",
+      "MaxCallsPerMinute": 120,
+      "MaxInputBytes": 4096,
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "2497296b-d6b8-4819-a891-3bfe4c3f0cd9"
+    }
+  }
+]

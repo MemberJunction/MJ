@@ -1932,7 +1932,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (175 classes)
+// @memberjunction/core-entities-server (179 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2105,7 +2105,11 @@ import {
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -4390,7 +4394,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -4402,14 +4410,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
-    GetScheduledJobStatisticsAction,
-    QueryScheduledJobsAction,
-    UpdateScheduledJobAction,
-    AgentEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetScheduledJobStatisticsAction,
+    QueryScheduledJobsAction,
+    UpdateScheduledJobAction,
+    AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
     PlaywrightTestDriver,
@@ -4606,14 +4614,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
-    GetGraphContextAction,
-    GetListRecordsAction,
-    GetMeetingTranscriptAction,
-    GetMetadataAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetGraphContextAction,
+    GetListRecordsAction,
+    GetMeetingTranscriptAction,
+    GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
@@ -4810,14 +4818,14 @@ const CLASS_REGISTRATIONS_9: any[] = [
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
-    GetUntrustedInboxSummaryAction,
-    GmailOAuthInboxProvider,
-    InboxAIClassifyThreadAction,
-    InboxApplyTriageOutcomesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    GetUntrustedInboxSummaryAction,
+    GmailOAuthInboxProvider,
+    InboxAIClassifyThreadAction,
+    InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
     InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
@@ -5013,7 +5021,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2174;
+export const CLASS_REGISTRATIONS_COUNT = 2178;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

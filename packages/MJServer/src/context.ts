@@ -55,7 +55,7 @@ import { RunWithRequestSessionId, StampProviderOriginSessionId } from './request
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
 import type { RequestHandler, Request, Response, NextFunction } from 'express';
-import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
+import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type RemoteOpPrincipalClass, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
 import { GenericDatabaseProvider, RunWithServerRequestCache } from '@memberjunction/generic-database-provider';
@@ -321,16 +321,14 @@ export function BuildMagicLinkSessionUser(userRecord: UserInfo, payload: jwt.Jwt
   // (so a guest can never run an arbitrary agent under the elevated server principal).
   const widgetGuestContext = extractWidgetGuestContext(payload);
 
-  // Named session with no resource scope and no widget/visitor context → no per-request state needed.
-  if (!isAnon && !scope && !visitorContext && !widgetGuestContext) {
-    return userRecord;
-  }
-
+  // Always clone magic-link sessions so per-session AuthMethod ('MagicLink') and optional
+  // scope/visitor/widget state never mutate a shared cached UserInfo instance.
   const sessionUser = new UserInfo(md, {
     ...userRecord,
     _UserRoles: undefined,
     UserRoles: isAnon ? synthesizedRoles : userRecord.UserRoles,
   });
+  sessionUser.AuthMethod = 'MagicLink';
   if (scope) {
     sessionUser.MagicLinkScope = scope;
   }
@@ -644,10 +642,12 @@ export const GetUserPayload = async (
             (await actingResolver(req, userRecord, validationResult.APIKeyId)) ?? undefined;
         }
 
+        userRecord.AuthMethod = 'APIKey';
         return {
           userRecord,
           email: userRecord.Email,
           sessionId,
+          AuthMethod: 'APIKey',
           apiKeyId: validationResult.APIKeyId,
           apiKeyHash: validationResult.APIKeyHash,
           ...(apiKeyExpiresAtMs !== undefined ? { apiKeyExpiresAtMs } : {}),
@@ -669,12 +669,15 @@ export const GetUserPayload = async (
       const systemKeyDigest = createHash('sha256').update(String(systemApiKey)).digest();
       const providedKeyDigest = createHash('sha256').update(String(apiKey)).digest();
       if (timingSafeEqual(systemKeyDigest, providedKeyDigest)) {
-        const systemUser = await GetSystemUser(readOnlyDataSource);
+        const resolvedSystemUser = await GetSystemUser(readOnlyDataSource);
+        const systemUser = CloneUserForSessionContext(resolvedSystemUser);
+        systemUser.AuthMethod = 'System';
         return {
           userRecord: systemUser,
           email: systemUser.Email,
           sessionId,
           isSystemUser: true,
+          AuthMethod: 'System',
           apiKey,
         };
       }
@@ -838,10 +841,16 @@ export const GetUserPayload = async (
         ? (payload['mj_scopes'] as MagicLinkScopeEntry[])
         : undefined;
 
+    const authMethod: RemoteOpPrincipalClass = payload['mj_magic_link'] === true ? 'MagicLink' : 'UserJWT';
+    const stampedSessionUser =
+      authMethod === 'MagicLink' ? sessionUser : CloneUserForSessionContext(sessionUser);
+    stampedSessionUser.AuthMethod = authMethod;
+
     return {
-      userRecord: sessionUser,
-      email: sessionUser.Email,
+      userRecord: stampedSessionUser,
+      email: stampedSessionUser.Email,
       sessionId,
+      AuthMethod: authMethod,
       emailVerified,
       ...(tokenExpiresAtMs !== undefined ? { tokenExpiresAtMs } : {}),
       ...(magicLinkScopes ? { magicLinkScopes } : {}),
@@ -1160,6 +1169,7 @@ export const ContextFunction =
             userRecord: undefined,
             sessionId: `public-guest-meeting-${uuidv4()}`,
             isAnonymousGuestMeeting: true,
+            AuthMethod: 'PublicAnonymous',
           };
         } else {
           throw new AuthenticationError('No user payload — auth middleware may not have run');
