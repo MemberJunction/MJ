@@ -388,4 +388,37 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     expect(manager.GetAppTabs(data.ID)).toHaveLength(0);
     expect(routerNavSpy.navigateByUrl).not.toHaveBeenCalled();
   });
+
+  it('keeps LoadingAppId owned by the newer OnAppSwitch when two switches to the same app overlap (R6 L2)', async () => {
+    const data = createApp('app-2', 'Data Explorer');
+    const { nav, manager, appManager } = createNavigationService([data]);
+    const shell = createShell(nav, manager, appManager);
+
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let callCount = 0;
+    data.GetNavItems = () => new Promise<NavItem[]>(resolve => {
+      callCount++;
+      if (callCount === 1) {
+        releaseFirst = () => resolve([NAV_ITEM]);
+      } else {
+        releaseSecond = () => resolve([NAV_ITEM]);
+      }
+    });
+
+    const first = shell.OnAppSwitch(data.ID);
+    await Promise.resolve();
+    const second = shell.OnAppSwitch(data.ID);
+    await Promise.resolve();
+
+    expect(shell.LoadingAppId).toBe(data.ID);
+    releaseFirst();
+    await first;
+    // Older switch's finally must NOT clear the newer switch's LoadingAppId
+    expect(shell.LoadingAppId).toBe(data.ID);
+
+    releaseSecond();
+    await second;
+    expect(shell.LoadingAppId).toBeNull();
+  });
 });

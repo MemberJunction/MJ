@@ -4130,6 +4130,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Handle app switch from app switcher
    */
+  private activeAppSwitchSeq = 0;
+
   async OnAppSwitch(appId: string): Promise<void> {
     const app = this.appManager.GetAppById(appId);
     if (!app) {
@@ -4182,18 +4184,26 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.IsViewingSystemTab = false;
 
     // Show loading indicator in app switcher
+    const switchSeq = (this.activeAppSwitchSeq ?? 0) + 1;
+    this.activeAppSwitchSeq = switchSeq;
+    const previousAppId = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp()?.ID : undefined;
     this.LoadingAppId = appId;
     this.cdr.detectChanges();
 
     try {
       await this.appManager.SetActiveApp(appId);
-      if (isStaleSwitch()) {
+      const activeAfterSwitch = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+      if (
+        isStaleSwitch() ||
+        !this.appManager.GetAppById(appId) ||
+        (typeof this.appManager.GetActiveApp === 'function' && (!activeAfterSwitch || !UUIDsEqual(activeAfterSwitch.ID, appId)))
+      ) {
         return;
       }
 
       // Get the default nav item for this app (if any)
       const navItems = await app.GetNavItems();
-      if (isStaleSwitch()) {
+      if (isStaleSwitch() || !this.appManager.GetAppById(appId)) {
         return;
       }
       const defaultNavItem = navItems.find(item => item.isDefault);
@@ -4204,11 +4214,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appTabs.length === 0) {
         // No tabs - create default tab (will trigger URL sync via workspace config subscription)
         const defaultTab = await app.CreateDefaultTab();
-        if (isStaleSwitch()) {
+        if (isStaleSwitch() || !this.appManager.GetAppById(appId)) {
           return;
         }
         if (defaultTab) {
           this.workspaceManager.OpenTab(defaultTab, app.GetColor());
+        } else if (previousAppId && !UUIDsEqual(previousAppId, appId)) {
+          await this.appManager.SetActiveApp(previousAppId);
         }
       } else if (defaultNavItem) {
         // App has tabs AND has a default nav item - try to find/create tab for default nav item
@@ -4245,8 +4257,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         }
       }
     } finally {
-      // Clear loading indicator only if a newer switch hasn't taken ownership
-      if (this.LoadingAppId === appId) {
+      // Clear loading indicator only if this exact switch operation is still the latest
+      if (this.activeAppSwitchSeq === switchSeq) {
         this.pendingChromeFocusMove = false;
         this.LoadingAppId = null;
         this.cdr.detectChanges();
@@ -4344,14 +4356,19 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const isStaleSwitch = (): boolean => Boolean(navHandle?.IsStale());
     // Create the default tab for this app with forceNewTab
     const tabRequest = await app.CreateDefaultTab();
-    if (isStaleSwitch()) {
+    if (isStaleSwitch() || !this.appManager.GetAppById(app.ID)) {
       return;
     }
     if (tabRequest) {
       // Set the app as active first if it isn't already
       if (!UUIDsEqual(this.ActiveApp?.ID, app.ID)) {
         await this.appManager.SetActiveApp(app.ID);
-        if (isStaleSwitch()) {
+        const activeAfterSwitch = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+        if (
+          isStaleSwitch() ||
+          !this.appManager.GetAppById(app.ID) ||
+          (typeof this.appManager.GetActiveApp === 'function' && (!activeAfterSwitch || !UUIDsEqual(activeAfterSwitch.ID, app.ID)))
+        ) {
           return;
         }
       }

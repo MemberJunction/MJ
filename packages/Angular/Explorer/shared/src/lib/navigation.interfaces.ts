@@ -137,6 +137,13 @@ export interface SwitchToAppOptions {
    * parameters instead of merging onto stale parameters from a previous view.
    */
   ReplaceQueryParams?: boolean;
+
+  /**
+   * When `true` and `queryParams` contains non-null entries, force-deliver
+   * `NotifyQueryParamsChanged(targetTabId, params, true)` synchronously on the exact
+   * verified destination tab after applying query parameters (used by origin-crumb restores).
+   */
+  ForceQueryParamDelivery?: boolean;
 }
 
 export interface NewRecordNavigationOptions extends NavigationOptions {

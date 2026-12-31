@@ -748,4 +748,83 @@ describe('NavigationService — BaseEntityRecordOpener registry & SwitchToAppByN
     expect(manager.GetActiveTabId()).toBe(viewTabId);
     expect(notifySpy).not.toHaveBeenCalledWith(viewTabId, expect.anything(), expect.anything());
   });
+
+  it('CancelPendingNavigation, org-disabled rollback, null CreateDefaultTab, and external AbortSignal all hold navigation invariants (R6 H1/M1/M3/L3)', async () => {
+    // 1. H1: Direct tab selection (CancelPendingNavigation) supersedes a suspended OpenAppFromChat
+    {
+      const { service, manager, appManager } = createHarness();
+      const inboxApp = appManager.GetAppById(INBOX_APP_ID)!;
+      let releaseNavItems!: () => void;
+      inboxApp.GetNavItems = () => new Promise<NavItem[]>(resolve => {
+        releaseNavItems = () => resolve([{ Label: 'Inbox', Icon: 'fa-solid fa-envelope', ResourceType: 'Custom', DriverClass: 'InboxDashboardResource' }]);
+      });
+      const existingTab = service.OpenView('v-stay', 'Stay Here', { forceNewTab: true });
+
+      const pending = service.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Inbox' });
+      await flushMicrotasks();
+
+      // User directly clicks an existing workspace tab
+      service.CancelPendingNavigation();
+      manager.SetActiveTab(existingTab);
+
+      releaseNavItems();
+      expect(await pending).toBe(false);
+      expect(manager.GetActiveTabId()).toBe(existingTab);
+      expect(manager.GetAppTabs(INBOX_APP_ID)).toHaveLength(0);
+    }
+
+    // 2. M1: Org-disabled app whose SetActiveApp rolls back must not receive tabs and OpenAppFromChat returns false
+    {
+      const { service, manager, appManager } = createHarness();
+      const homeApp = appManager.GetAppById(HOME_APP_ID)!;
+      await appManager.SetActiveApp(HOME_APP_ID);
+      const originalSetActiveApp = appManager.SetActiveApp;
+      appManager.SetActiveApp = vi.fn(async (id: string) => {
+        if (id === INBOX_APP_ID) {
+          // Simulate org-disable during OnActivate: Home remains active and Inbox is not activated
+          return;
+        }
+        await originalSetActiveApp(id);
+      });
+
+      const opened = await service.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Inbox' });
+      expect(opened).toBe(false);
+      expect(appManager.GetActiveApp()?.ID).toBe(homeApp.ID);
+      expect(manager.GetAppTabs(INBOX_APP_ID)).toHaveLength(0);
+    }
+
+    // 3. M3: CreateDefaultTab returning null must not leave activeApp pointing at the failed app
+    {
+      const { service, manager, appManager } = createHarness();
+      const inboxApp = appManager.GetAppById(INBOX_APP_ID)!;
+      await appManager.SetActiveApp(HOME_APP_ID);
+      inboxApp.CreateDefaultTab = vi.fn(async () => null as unknown as ReturnType<typeof inboxApp.CreateDefaultTab>);
+
+      const switched = await service.SwitchToApp(INBOX_APP_ID);
+      expect(switched).toBe(false);
+      expect(appManager.GetActiveApp()?.ID).toBe(HOME_APP_ID);
+      expect(manager.GetAppTabs(INBOX_APP_ID)).toHaveLength(0);
+    }
+
+    // 4. L3: Aborting an external AbortSignal mid-flight halts SwitchToApp before tab mutation
+    {
+      const { service, manager, appManager } = createHarness();
+      const inboxApp = appManager.GetAppById(INBOX_APP_ID)!;
+      let releaseNavItems!: () => void;
+      inboxApp.GetNavItems = () => new Promise<NavItem[]>(resolve => {
+        releaseNavItems = () => resolve([{ Label: 'Inbox', Icon: 'fa-solid fa-envelope', ResourceType: 'Custom', DriverClass: 'InboxDashboardResource' }]);
+      });
+      const externalAbort = new AbortController();
+      const switchedPromise = service.SwitchToApp(INBOX_APP_ID, 'Inbox', { view: 'calendar' }, {
+        CancelSignal: externalAbort.signal,
+        RequireNavItemMatch: true,
+      });
+      await flushMicrotasks();
+
+      externalAbort.abort();
+      releaseNavItems();
+      expect(await switchedPromise).toBe(false);
+      expect(manager.GetAppTabs(INBOX_APP_ID)).toHaveLength(0);
+    }
+  });
 });

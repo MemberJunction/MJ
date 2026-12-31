@@ -293,10 +293,19 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
+   * Invalidates any in-flight async navigation operation (and any pending app switch) when the
+   * user directly selects an existing workspace tab, preventing a suspended opener or app switch
+   * from resuming afterward and stealing focus back.
+   */
+  public CancelPendingNavigation(): void {
+    this.beginNavigationOperation();
+  }
+
+  /**
    * Starts a new top-level navigation operation, advancing the navigation sequence and aborting
    * any superseded in-flight async opener or redirect so stale completions can never win.
    */
-  private beginNavigationOperation(): NavigationOperation {
+  private beginNavigationOperation(externalSignal?: AbortSignal): NavigationOperation {
     this.navigationSequence = (this.navigationSequence ?? 0) + 1;
     if (this.activeNavOp) {
       this.activeNavOp.AbortController.abort();
@@ -307,6 +316,7 @@ export class NavigationService implements OnDestroy {
       Seq: this.navigationSequence,
       AbortController: controller,
       BeforeNavigateCancelled: false,
+      ExternalSignal: externalSignal,
     };
     this.activeNavOp = op;
     if (!this.operationsBySignal) {
@@ -317,7 +327,11 @@ export class NavigationService implements OnDestroy {
   }
 
   private isOperationStale(op: NavigationOperation): boolean {
-    return op.AbortController.signal.aborted || this.navigationSequence !== op.Seq;
+    return (
+      op.AbortController.signal.aborted ||
+      Boolean(op.ExternalSignal?.aborted) ||
+      this.navigationSequence !== op.Seq
+    );
   }
 
   /** Cached Home app ID (null means not found, undefined means not checked) */
@@ -1569,25 +1583,19 @@ export class NavigationService implements OnDestroy {
     // Re-resolve by the CANONICAL nav-item name when we have it — the label
     // is a display title that may have mutated into something SwitchToApp's
     // nav-item lookup can't match (e.g. a drilled entity name).
+    // Passing ForceQueryParamDelivery lets SwitchToApp force-deliver the
+    // snapshot synchronously onto the exact verified destination tab ID
+    // without a post-await GetActiveTabId() race.
     const fallbackOp = this.beginNavigationOperation();
-    const switched = await this.SwitchToApp(
+    await this.SwitchToApp(
       origin.sourceAppId,
       origin.sourceNavItemName ?? origin.sourceNavLabel,
       origin.sourceQueryParams,
-      { CancelSignal: fallbackOp.AbortController.signal }
-    );
-    if (!switched || this.isOperationStale(fallbackOp)) {
-      return;
-    }
-    // Same drift-proofing as the exact-tab path: force the delivery so the
-    // restore can't be deduped away.
-    if (origin.sourceQueryParams && Object.keys(origin.sourceQueryParams).length > 0) {
-      const targetTabId = this.workspaceManager.GetActiveTabId();
-      const activeAppId = this.appManager.GetActiveApp()?.ID ?? origin.sourceAppId;
-      if (targetTabId && this.verifyDestinationTabOwnership(targetTabId, activeAppId)) {
-        this.NotifyQueryParamsChanged(targetTabId, origin.sourceQueryParams, true);
+      {
+        CancelSignal: fallbackOp.AbortController.signal,
+        ForceQueryParamDelivery: Boolean(origin.sourceQueryParams && Object.keys(origin.sourceQueryParams).length > 0),
       }
-    }
+    );
   }
 
   /**
@@ -2291,6 +2299,40 @@ export class NavigationService implements OnDestroy {
     return live != null && UUIDsEqual(live.applicationId, appId);
   }
 
+  /**
+   * Verifies that `appId` is still loaded/enabled and actually became active after `SetActiveApp(appId)`
+   * (protecting against org-disable rollbacks or rejected activations during `OnActivate()`).
+   */
+  private didAppActivate(appId: string): boolean {
+    const stillLoaded = this.appManager.GetAllApps().some(a => UUIDsEqual(a.ID, appId));
+    if (!stillLoaded) {
+      return false;
+    }
+    if (typeof this.appManager.GetActiveApp === 'function') {
+      const activeApp = this.appManager.GetActiveApp();
+      return activeApp != null && UUIDsEqual(activeApp.ID, appId);
+    }
+    return true;
+  }
+
+  /**
+   * Force-delivers non-null query params to the exact verified destination tab when requested.
+   */
+  private forceDeliverQueryParams(
+    targetTabId: string,
+    queryParams: Record<string, string | null>
+  ): void {
+    const nonNullParams: Record<string, string> = {};
+    for (const [key, value] of Object.entries(queryParams)) {
+      if (value !== null) {
+        nonNullParams[key] = value;
+      }
+    }
+    if (Object.keys(nonNullParams).length > 0) {
+      this.NotifyQueryParamsChanged(targetTabId, nonNullParams, true);
+    }
+  }
+
   async SwitchToApp(
     appId: string,
     navItemName?: string,
@@ -2303,7 +2345,10 @@ export class NavigationService implements OnDestroy {
     const inheritedOp = switchOptions?.CancelSignal
       ? this.operationsBySignal?.get(switchOptions.CancelSignal)
       : this.runningOpenerOp;
-    const op = inheritedOp ?? this.beginNavigationOperation();
+    const op = inheritedOp ?? this.beginNavigationOperation(switchOptions?.CancelSignal);
+    if (inheritedOp && switchOptions?.CancelSignal && switchOptions.CancelSignal !== inheritedOp.AbortController.signal) {
+      op.ExternalSignal = switchOptions.CancelSignal;
+    }
     if (this.isOperationStale(op)) {
       return false;
     }
@@ -2362,8 +2407,23 @@ export class NavigationService implements OnDestroy {
       return false;
     }
 
+    // When switching to an app's default tab and the app has no open nav tabs yet, resolve
+    // CreateDefaultTab() BEFORE SetActiveApp so a null default tab never leaves activeApp
+    // pointing at an app with no visible tab.
+    let preflightDefaultTab: TabRequest | null | undefined;
+    if (!navItemName && this.getAppNavTabs(appId).length === 0) {
+      preflightDefaultTab = await app.CreateDefaultTab();
+      if (!preflightDefaultTab || this.isOperationStale(op)) {
+        return false;
+      }
+    }
+
+    const previousAppId = typeof this.appManager.GetActiveApp === 'function'
+      ? this.appManager.GetActiveApp()?.ID
+      : undefined;
+
     await this.appManager.SetActiveApp(appId);
-    if (this.isOperationStale(op)) {
+    if (this.isOperationStale(op) || !this.didAppActivate(appId)) {
       return false;
     }
 
@@ -2372,7 +2432,7 @@ export class NavigationService implements OnDestroy {
     // If a specific nav item is requested
     if (navItemName) {
       const navItems = preflightNavItems ?? await app.GetNavItems();
-      if (this.isOperationStale(op)) {
+      if (this.isOperationStale(op) || !this.didAppActivate(appId)) {
         return false;
       }
       const navItem = FindNavItemByLabel(navItems, navItemName);
@@ -2417,6 +2477,9 @@ export class NavigationService implements OnDestroy {
           if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(targetTabId, appId)) {
             return false;
           }
+          if (switchOptions?.ForceQueryParamDelivery) {
+            this.forceDeliverQueryParams(targetTabId, queryParams);
+          }
         }
         return !this.isOperationStale(op);
       }
@@ -2430,9 +2493,16 @@ export class NavigationService implements OnDestroy {
     const appTabs = this.getAppNavTabs(appId);
     let targetTabId: string | null = null;
     if (appTabs.length === 0) {
-      // Create default tab
-      const tabRequest = await app.CreateDefaultTab();
-      if (!tabRequest || this.isOperationStale(op)) {
+      // Create default tab (reusing preflight result when already fetched)
+      const tabRequest = preflightDefaultTab !== undefined ? preflightDefaultTab : await app.CreateDefaultTab();
+      if (this.isOperationStale(op) || !this.didAppActivate(appId)) {
+        return false;
+      }
+      if (!tabRequest) {
+        // Restore previous active app so activeApp never diverges from the visible tab
+        if (previousAppId && !UUIDsEqual(previousAppId, appId)) {
+          await this.appManager.SetActiveApp(previousAppId);
+        }
         return false;
       }
       targetTabId = this.workspaceManager.OpenTab(tabRequest, app.GetColor());
@@ -2458,6 +2528,9 @@ export class NavigationService implements OnDestroy {
       this.applyQueryParamsToTab(targetTabId, queryParams, replaceQueryParams);
       if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(targetTabId, appId)) {
         return false;
+      }
+      if (switchOptions?.ForceQueryParamDelivery) {
+        this.forceDeliverQueryParams(targetTabId, queryParams);
       }
     }
     return !this.isOperationStale(op);
@@ -3164,6 +3237,7 @@ interface NavigationOperation {
   readonly Seq: number;
   readonly AbortController: AbortController;
   BeforeNavigateCancelled: boolean;
+  ExternalSignal?: AbortSignal;
 }
 
 /** The app and nav item that a moved nav item opens in. */

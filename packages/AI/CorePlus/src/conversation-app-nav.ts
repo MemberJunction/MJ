@@ -435,10 +435,25 @@ export function BuildBraceScanIndex(text: string): BraceScanIndex {
     const len = text.length;
     const matching = new Int32Array(len);
     matching.fill(-1);
+    const codeRanges = text.includes('`') || text.includes('~') ? FindMarkdownCodeRanges(text) : [];
     const stack: number[] = [];
+    let codeCursor = 0;
     let inString = false;
 
     for (let i = 0; i < len; i++) {
+        // When outside any active @{...} token, skip protected markdown code blocks and inline
+        // backtick spans so malformed fragments such as `@{broken "unterminated` cannot enter
+        // string mode and mask valid JSON mentions later on the same line.
+        if (stack.length === 0 && codeRanges.length > 0) {
+            while (codeCursor < codeRanges.length && codeRanges[codeCursor].End <= i) {
+                codeCursor++;
+            }
+            if (codeCursor < codeRanges.length && i >= codeRanges[codeCursor].Start && i < codeRanges[codeCursor].End) {
+                i = codeRanges[codeCursor].End - 1;
+                continue;
+            }
+        }
+
         const ch = text[i];
 
         if (inString) {

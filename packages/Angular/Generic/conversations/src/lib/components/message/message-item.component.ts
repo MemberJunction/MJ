@@ -2332,13 +2332,20 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       nonOverlapping.push(item);
     }
 
-    let result = text;
-    for (let i = nonOverlapping.length - 1; i >= 0; i--) {
-      const rep = nonOverlapping[i];
-      result = result.substring(0, rep.startIndex) + rep.html + result.substring(rep.endIndex);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const rep of nonOverlapping) {
+      if (rep.startIndex > cursor) {
+        parts.push(text.slice(cursor, rep.startIndex));
+      }
+      parts.push(rep.html);
+      cursor = rep.endIndex;
+    }
+    if (cursor < text.length) {
+      parts.push(text.slice(cursor));
     }
 
-    return result;
+    return parts.join('');
   }
 
   /**

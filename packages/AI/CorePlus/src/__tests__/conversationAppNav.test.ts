@@ -351,4 +351,16 @@ describe('App Navigation Chips — parsing, sanitization & plain-text conversion
         expect(plain).toContain('Item 15999');
         expect(elapsedMs).toBeLessThan(150);
     });
+
+    it('does not let an unterminated quote inside a malformed inline-code mention mask a valid JSON mention on the same line (R6 L4)', () => {
+        const line =
+            'Example `@{broken "unterminated` then real @{"type":"record","entityName":"MJ: Users","ID":"u-42","name":"Ada"} here.';
+        const tokens = ConversationUtility.ParseSpecialContent(line);
+        expect(tokens).toHaveLength(1);
+        expect((tokens[0].content as MentionContent).name).toBe('Ada');
+
+        const parsed = ParseMessageCitations(line);
+        expect(parsed.Citations).toHaveLength(1);
+        expect(parsed.Citations[0].DisplayName).toBe('Ada');
+    });
 });
