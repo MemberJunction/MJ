@@ -108,7 +108,7 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Runtime: { class: 'moderate', typicalSeconds: 15 },
   },
   encrypt: {
-    Summary: 'Field-level encryption maintenance commands, including scrubbing legacy plaintext encrypted fields from Record Changes.',
+    Summary: 'Field-level encryption maintenance commands, including replacing encrypted field values in Record Changes history with a placeholder.',
     Runtime: { class: 'variable', note: 'scales with the number of Record Changes rows for entities with encrypted fields' },
   },
   explorer: {

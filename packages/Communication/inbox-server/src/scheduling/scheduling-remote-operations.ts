@@ -5,7 +5,6 @@ import {
   IsScopeLimitedBulkEditPrincipal,
   WellKnownUserSource,
   type IMetadataProvider,
-  type RemoteOpServerContext,
   type UserInfo,
 } from '@memberjunction/core';
 import {
@@ -211,19 +210,18 @@ export class InboxDispatchTeamBookingServerOperation extends InboxDispatchTeamBo
 
 @RegisterClass(BaseRemotableOperation, 'Inbox.SaveCalendarAvailabilityAccount')
 export class InboxSaveCalendarAvailabilityAccountServerOperation extends InboxSaveCalendarAvailabilityAccountOperation {
+  /**
+   * Any signed-in, non-anonymous, non-scope-limited user may run this operation. Entity
+   * permissions on `MJ: Calendar Availability Accounts` are deliberately not consulted: the
+   * entity grants ordinary users no direct access because this operation is the supported way
+   * to create or edit an account. Ownership of an existing account is enforced in
+   * {@link InternalExecute}.
+   */
   protected override async Authorize(
     _input: InboxSaveCalendarAvailabilityAccountInput,
     user: UserInfo,
-    context?: RemoteOpServerContext,
   ): Promise<boolean> {
-    if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user) || IsScopeLimitedBulkEditPrincipal(user)) {
-      return false;
-    }
-    if (IsOwnerOrSystemUser(user)) {
-      return true;
-    }
-    const entity = context?.provider?.EntityByName('MJ: Calendar Availability Accounts');
-    return entity ? entity.GetUserPermisions(user).CanRead : true;
+    return Boolean(user && user.ID && user.IsActive !== false && !IsAnonymousUserIdentity(user) && !IsScopeLimitedBulkEditPrincipal(user));
   }
 
   protected async InternalExecute(

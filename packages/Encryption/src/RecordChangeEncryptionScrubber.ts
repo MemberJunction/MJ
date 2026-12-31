@@ -1,27 +1,29 @@
 import {
+    BuildEncryptedFieldMarkerMap,
+    BuildMaskedRecordChangeDescription,
     EncryptedFieldsIncludingInherited,
     EntityInfo,
+    HasEncryptedFieldChangesEntry,
     IMetadataProvider,
-    IsStoredCiphertextValue,
     LogError,
-    MaskEncryptedFieldsInChanges,
-    MaskEncryptedFieldsInRecordSnapshot,
+    MaskEncryptedFieldsInChangesWithCount,
+    MaskEncryptedFieldsInRecordSnapshotWithCount,
+    RecordChangeDescriptionMatches,
     RunView,
     ServerOperationScopeManager,
     UserInfo,
     WellKnownUserSource,
-    type FieldChange,
+    type RecordChangeJSONObject,
+    type RecordChangeMaskOptions,
 } from '@memberjunction/core';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
-import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EncryptionEngine } from './EncryptionEngine';
 
-const DEFAULT_SCRUB_BATCH_SIZE = 200; // Default keyset page size for RecordChange encryption scrub
-const SAFE_STATIC_DESCRIPTIONS = new Set<string>([
-    'Record Created',
-    'Record Deleted',
-    'Snapshot captured for version label',
-]);
+/** Default keyset page size for the `MJ: Record Changes` encryption scrub. */
+export const DEFAULT_SCRUB_BATCH_SIZE = 200;
+/** Largest keyset page size accepted, to bound per-page memory. */
+const MAX_SCRUB_BATCH_SIZE = 10_000;
 
 export interface RecordChangeScrubOptions {
     /** Preview only when true (default: true). */
@@ -32,7 +34,10 @@ export interface RecordChangeScrubOptions {
     EntityName?: string;
     /** Optional entity ID filter; automatically includes all IS-A descendants. */
     EntityID?: string;
-    /** Optional single field name being enabled for encryption (used by EnableFieldEncryptionAction). */
+    /**
+     * Optional field being enabled for encryption (used by `EnableFieldEncryptionAction`). The field
+     * is treated as encrypted even when cached metadata does not yet show `Encrypt = true` for it.
+     */
     FieldName?: string;
     /** Optional key marker override for `FieldName` (defaults to key's configured marker or `$ENC$`). */
     KeyMarker?: string;
@@ -44,7 +49,10 @@ export interface EntityScrubSummary {
     RowsScanned: number;
     RowsNeedingScrub: number;
     RowsScrubbed: number;
+    /** Rows that could not be handled: unreadable JSON or a save that failed. */
     RowsFailed: number;
+    /** IDs of the `MJ: Record Changes` rows counted in `RowsFailed`. */
+    FailedRecordChangeIDs: string[];
     ErrorMessage?: string;
 }
 
@@ -55,8 +63,26 @@ export interface RecordChangeScrubResult {
     RowsNeedingScrub: number;
     RowsScrubbed: number;
     RowsFailed: number;
+    /** IDs of every `MJ: Record Changes` row counted in `RowsFailed`, across all entities. */
+    FailedRecordChangeIDs: string[];
     Entities: EntityScrubSummary[];
     ErrorMessage?: string;
+}
+
+/** What the scrubber decided for one `MJ: Record Changes` row. */
+type RowScrubPlan =
+    | { Outcome: 'Unchanged' }
+    | { Outcome: 'Scrub' }
+    | { Outcome: 'Unreadable'; Reason: string };
+
+/** A parsed JSON column: `Value` is `null` for an empty column; `Ok` is false when it is not a JSON object. */
+type ParsedColumn = { Ok: true; Value: RecordChangeJSONObject | null } | { Ok: false };
+
+/** Per-entity settings used while scrubbing rows. */
+interface EntityScrubContext {
+    Entity: EntityInfo;
+    AdditionalFieldNames: string[];
+    MaskOptions: RecordChangeMaskOptions;
 }
 
 function collectISADescendants(root: EntityInfo): EntityInfo[] {
@@ -77,42 +103,76 @@ function collectISADescendants(root: EntityInfo): EntityInfo[] {
     return out;
 }
 
-function parsePlainObj(raw: string | null | undefined): Record<string, unknown> | null {
-    if (!raw || raw.trim().length === 0) return null;
+function parseJSONColumn(raw: string | null | undefined): ParsedColumn {
+    if (!raw || raw.trim().length === 0) {
+        return { Ok: true, Value: null };
+    }
     try {
         const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed as Record<string, unknown>;
+        if (parsed === null) {
+            return { Ok: true, Value: null };
         }
-        return null;
+        if (typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { Ok: true, Value: parsed as RecordChangeJSONObject };
+        }
+        return { Ok: false };
     } catch {
-        return null;
+        return { Ok: false };
     }
 }
 
-function buildScrubDescription(changesObj: Record<string, unknown>): string {
-    const lines: string[] = [];
-    for (const [key, rawEntry] of Object.entries(changesObj)) {
-        const entry = rawEntry as { field?: string; oldValue?: unknown; newValue?: unknown };
-        const label = typeof entry?.field === 'string' && entry.field.length > 0 ? entry.field : key;
-        const oldVal = entry?.oldValue;
-        const newVal = entry?.newValue;
-        if (oldVal != null && newVal != null) {
-            lines.push(`${label} changed from ${String(oldVal)} to ${String(newVal)}`);
-        } else if (newVal != null) {
-            lines.push(`${label} set to ${String(newVal)}`);
-        } else if (oldVal != null) {
-            lines.push(`${label} cleared from ${String(oldVal)}`);
-        }
-    }
-    return lines.join('\n') || ENCRYPTED_SENTINEL;
+function emptySummary(entity: EntityInfo): EntityScrubSummary {
+    return {
+        EntityName: entity.Name,
+        EntityID: entity.ID,
+        RowsScanned: 0,
+        RowsNeedingScrub: 0,
+        RowsScrubbed: 0,
+        RowsFailed: 0,
+        FailedRecordChangeIDs: [],
+    };
+}
+
+function failedResult(dryRun: boolean, errorMessage: string): RecordChangeScrubResult {
+    return {
+        Success: false,
+        DryRun: dryRun,
+        RowsScanned: 0,
+        RowsNeedingScrub: 0,
+        RowsScrubbed: 0,
+        RowsFailed: 0,
+        FailedRecordChangeIDs: [],
+        Entities: [],
+        ErrorMessage: errorMessage,
+    };
+}
+
+function combineSummaries(dryRun: boolean, summaries: EntityScrubSummary[]): RecordChangeScrubResult {
+    const sum = (pick: (s: EntityScrubSummary) => number) => summaries.reduce((total, s) => total + pick(s), 0);
+    const rowsFailed = sum((s) => s.RowsFailed);
+    const firstError = summaries.find((s) => s.ErrorMessage)?.ErrorMessage;
+    return {
+        Success: rowsFailed === 0 && !firstError,
+        DryRun: dryRun,
+        RowsScanned: sum((s) => s.RowsScanned),
+        RowsNeedingScrub: sum((s) => s.RowsNeedingScrub),
+        RowsScrubbed: sum((s) => s.RowsScrubbed),
+        RowsFailed: rowsFailed,
+        FailedRecordChangeIDs: summaries.flatMap((s) => s.FailedRecordChangeIDs),
+        Entities: summaries,
+        ...(firstError ? { ErrorMessage: firstError } : {}),
+    };
 }
 
 /**
  * Scans `MJ: Record Changes` for entities with own or IS-A inherited `Encrypt = true` fields
- * and scrubs any historical clear-text values in `ChangesJSON`, `FullRecordJSON`, and
- * `ChangesDescription` to `ENCRYPTED_SENTINEL`, while preserving valid stored ciphertext
- * (including custom `EncryptionKey.Marker` prefixes) in `FullRecordJSON`.
+ * and replaces encrypted field values stored in `ChangesJSON` and `FullRecordJSON` with the
+ * `ENCRYPTED_SENTINEL` placeholder, rebuilding `ChangesDescription` to match. Stored encrypted
+ * forms (including custom `EncryptionKey.Marker` prefixes) in `FullRecordJSON` are kept.
+ *
+ * A column is written only when at least one value in it was actually replaced, and a description
+ * only when it says something different from the rebuilt one, so rows that need nothing are never
+ * saved. Rows whose JSON cannot be read are counted as failed and listed by ID.
  */
 export class RecordChangeEncryptionScrubber {
     public async Scrub(
@@ -120,64 +180,26 @@ export class RecordChangeEncryptionScrubber {
         options: RecordChangeScrubOptions = {},
     ): Promise<RecordChangeScrubResult> {
         const dryRun = options.DryRun !== false;
-        const batchSize = Math.min(10_000, Math.max(1, options.BatchSize ?? DEFAULT_SCRUB_BATCH_SIZE));
+        const batchSize = Math.min(MAX_SCRUB_BATCH_SIZE, Math.max(1, options.BatchSize ?? DEFAULT_SCRUB_BATCH_SIZE));
         const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
         if (!systemUser) {
-            return {
-                Success: false,
-                DryRun: dryRun,
-                RowsScanned: 0,
-                RowsNeedingScrub: 0,
-                RowsScrubbed: 0,
-                RowsFailed: 0,
-                Entities: [],
-                ErrorMessage: 'System user is required to scrub MJ: Record Changes.',
-            };
+            return failedResult(dryRun, 'System user is required to scrub MJ: Record Changes.');
         }
 
         const targets = this.resolveTargetEntities(provider, options);
         if (targets.error) {
-            return {
-                Success: false,
-                DryRun: dryRun,
-                RowsScanned: 0,
-                RowsNeedingScrub: 0,
-                RowsScrubbed: 0,
-                RowsFailed: 0,
-                Entities: [],
-                ErrorMessage: targets.error,
-            };
+            return failedResult(dryRun, targets.error);
         }
 
         await EncryptionEngine.Instance.Config(false, systemUser);
         const summaries: EntityScrubSummary[] = [];
-        let totalScanned = 0;
-        let totalNeeding = 0;
-        let totalScrubbed = 0;
-        let totalFailed = 0;
-
         await ServerOperationScopeManager.Instance.RunWithUnboundedRead(async () => {
             for (const entity of targets.entities) {
-                const summary = await this.scrubEntity(provider, entity, batchSize, dryRun, systemUser, options);
-                summaries.push(summary);
-                totalScanned += summary.RowsScanned;
-                totalNeeding += summary.RowsNeedingScrub;
-                totalScrubbed += summary.RowsScrubbed;
-                totalFailed += summary.RowsFailed;
+                const context = this.buildEntityContext(entity, options);
+                summaries.push(await this.scrubEntity(provider, context, batchSize, dryRun, systemUser));
             }
         });
-
-        const firstError = summaries.find((s) => s.ErrorMessage)?.ErrorMessage;
-        return {
-            Success: totalFailed === 0 && !firstError,
-            DryRun: dryRun,
-            RowsScanned: totalScanned,
-            RowsNeedingScrub: totalNeeding,
-            RowsScrubbed: totalScrubbed,
-            RowsFailed: totalFailed,
-            Entities: summaries,
-            ...(firstError ? { ErrorMessage: firstError } : {}),
-        };
+        return combineSummaries(dryRun, summaries);
     }
 
     private resolveTargetEntities(
@@ -185,13 +207,7 @@ export class RecordChangeEncryptionScrubber {
         options: RecordChangeScrubOptions,
     ): { entities: EntityInfo[]; error?: string } {
         if (options.EntityName || options.EntityID) {
-            const root = options.EntityName
-                ? (typeof provider.EntityByName === 'function'
-                    ? provider.EntityByName(options.EntityName)
-                    : (provider.Entities ?? []).find((e) => e.Name.trim().toLowerCase() === options.EntityName!.trim().toLowerCase()))
-                : (typeof provider.EntityByID === 'function'
-                    ? provider.EntityByID(options.EntityID!)
-                    : (provider.Entities ?? []).find((e) => UUIDsEqual(e.ID, options.EntityID)));
+            const root = this.findRootEntity(provider, options);
             if (!root) {
                 return { entities: [], error: `Target entity '${options.EntityName ?? options.EntityID}' not found in metadata.` };
             }
@@ -199,163 +215,197 @@ export class RecordChangeEncryptionScrubber {
             if (options.FieldName) {
                 return { entities: descendants };
             }
-            const expanded = descendants.filter((e) => EncryptedFieldsIncludingInherited(e).length > 0);
-            return { entities: expanded };
+            return { entities: descendants.filter((e) => EncryptedFieldsIncludingInherited(e).length > 0) };
         }
         const all = (provider.Entities ?? []).filter((e) => EncryptedFieldsIncludingInherited(e).length > 0);
         return { entities: all };
     }
 
-    private buildMarkersByFieldLower(entity: EntityInfo, options?: RecordChangeScrubOptions): Map<string, string> {
-        const markers = new Map<string, string>();
-        for (const f of EncryptedFieldsIncludingInherited(entity)) {
-            const marker = (f.EncryptionKeyID ? EncryptionEngine.Instance.GetKeyMarker(f.EncryptionKeyID) : undefined) || ENCRYPTION_MARKER;
-            markers.set(f.Name.trim().toLowerCase(), marker);
-            if (f.CodeName) {
-                markers.set(f.CodeName.trim().toLowerCase(), marker);
-            }
+    private findRootEntity(provider: IMetadataProvider, options: RecordChangeScrubOptions): EntityInfo | undefined {
+        if (options.EntityName) {
+            const target = options.EntityName.trim().toLowerCase();
+            return typeof provider.EntityByName === 'function'
+                ? provider.EntityByName(options.EntityName)
+                : (provider.Entities ?? []).find((e) => e.Name.trim().toLowerCase() === target);
         }
-        if (options?.FieldName) {
-            const key = options.FieldName.trim().toLowerCase();
-            markers.set(key, options.KeyMarker || markers.get(key) || ENCRYPTION_MARKER);
-        }
-        return markers;
+        return typeof provider.EntityByID === 'function'
+            ? provider.EntityByID(options.EntityID!)
+            : (provider.Entities ?? []).find((e) => UUIDsEqual(e.ID, options.EntityID));
     }
 
-    private effectiveEntityForScrub(entity: EntityInfo, options?: RecordChangeScrubOptions): EntityInfo {
-        if (!options?.FieldName) return entity;
-        const targetLower = options.FieldName.trim().toLowerCase();
-        const existing = EncryptedFieldsIncludingInherited(entity);
-        if (existing.some((f) => f.Name.trim().toLowerCase() === targetLower)) {
-            return entity;
+    /**
+     * The field names to treat as encrypted beyond the entity metadata: `options.FieldName` and,
+     * when the entity has that field, its `CodeName`.
+     */
+    private additionalFieldNames(entity: EntityInfo, options: RecordChangeScrubOptions): string[] {
+        if (!options.FieldName) {
+            return [];
         }
-        const syntheticField = { Name: options.FieldName, CodeName: options.FieldName, Encrypt: true };
-        return Object.assign(Object.create(Object.getPrototypeOf(entity) ?? Object.prototype), entity, {
-            Fields: [...(Array.isArray(entity.Fields) ? entity.Fields : []), syntheticField],
-        }) as EntityInfo;
+        const target = options.FieldName.trim().toLowerCase();
+        const field = (entity.Fields ?? []).find((f) => f.Name.trim().toLowerCase() === target);
+        return field?.CodeName ? [options.FieldName, field.CodeName] : [options.FieldName];
+    }
+
+    private buildEntityContext(entity: EntityInfo, options: RecordChangeScrubOptions): EntityScrubContext {
+        const additional = this.additionalFieldNames(entity, options);
+        const markers = BuildEncryptedFieldMarkerMap(
+            entity,
+            (keyId) => EncryptionEngine.Instance.GetKeyMarker(keyId),
+            additional,
+            options.KeyMarker,
+        );
+        return {
+            Entity: entity,
+            AdditionalFieldNames: additional,
+            MaskOptions: { MarkersByFieldLower: markers, AdditionalEncryptedFieldNames: additional },
+        };
     }
 
     private async scrubEntity(
         provider: IMetadataProvider,
-        entity: EntityInfo,
+        context: EntityScrubContext,
         batchSize: number,
         dryRun: boolean,
         systemUser: UserInfo,
-        options?: RecordChangeScrubOptions,
     ): Promise<EntityScrubSummary> {
-        const effectiveEntity = this.effectiveEntityForScrub(entity, options);
-        const summary: EntityScrubSummary = {
-            EntityName: entity.Name,
-            EntityID: entity.ID,
-            RowsScanned: 0,
-            RowsNeedingScrub: 0,
-            RowsScrubbed: 0,
-            RowsFailed: 0,
-        };
-        const markers = this.buildMarkersByFieldLower(effectiveEntity, options);
+        const summary = emptySummary(context.Entity);
         const rv = RunView.FromMetadataProvider(provider);
         let lastId: string | undefined;
-        let offset = 0;
 
         while (true) {
-            const filterParts = [`EntityID = '${EscapeSQLString(entity.ID)}'`];
-            if (lastId && !options?.FieldName) {
-                filterParts.push(`ID > '${EscapeSQLString(lastId)}'`);
-            }
-            const page = await rv.RunView<MJRecordChangeEntity>(
-                {
-                    EntityName: 'MJ: Record Changes',
-                    ExtraFilter: filterParts.join(' AND '),
-                    OrderBy: 'ID ASC',
-                    MaxRows: batchSize,
-                    ...(options?.FieldName ? { StartRow: offset } : {}),
-                    ResultType: 'entity_object',
-                    BypassCache: true,
-                },
-                systemUser,
-            );
+            const page = await this.loadPage(rv, context.Entity, lastId, batchSize, systemUser);
             if (!page.Success) {
-                const err = `Failed to query MJ: Record Changes for '${entity.Name}': ${page.ErrorMessage ?? 'query failed'}`;
+                const err = `Failed to query MJ: Record Changes for '${context.Entity.Name}': ${page.ErrorMessage ?? 'query failed'}`;
                 LogError(`RecordChangeEncryptionScrubber: ${err}`);
-                summary.RowsFailed++;
                 summary.ErrorMessage = err;
                 break;
             }
-            const rows = page.Results ?? [];
-            if (rows.length === 0) break;
-
+            const rows = page.Results;
             for (const row of rows) {
-                summary.RowsScanned++;
-                const needsScrub = this.prepareRowScrub(row, effectiveEntity, markers);
-                if (!needsScrub) continue;
-                summary.RowsNeedingScrub++;
-                if (dryRun) continue;
-                try {
-                    const saved = await row.Save();
-                    if (saved) {
-                        summary.RowsScrubbed++;
-                    } else {
-                        summary.RowsFailed++;
-                        LogError(`RecordChangeEncryptionScrubber: failed saving ${row.ID}: ${row.LatestResult?.CompleteMessage ?? 'save failed'}`);
-                    }
-                } catch (saveErr: unknown) {
-                    summary.RowsFailed++;
-                    const msg = saveErr instanceof Error ? saveErr.message : String(saveErr);
-                    LogError(`RecordChangeEncryptionScrubber: error saving ${row.ID}: ${msg}`);
-                }
+                await this.processRow(row, context, dryRun, summary);
             }
-
-            lastId = rows[rows.length - 1].ID;
-            offset += rows.length;
             if (rows.length < batchSize) break;
+            lastId = rows[rows.length - 1].ID;
         }
-
         return summary;
     }
 
-    private prepareRowScrub(
-        row: MJRecordChangeEntity,
+    /** Loads the next keyset page (`ID > lastId`, ordered by ID) of an entity's record changes. */
+    private async loadPage(
+        rv: RunView,
         entity: EntityInfo,
-        markers: ReadonlyMap<string, string>,
+        lastId: string | undefined,
+        batchSize: number,
+        systemUser: UserInfo,
+    ): Promise<{ Success: boolean; Results: MJRecordChangeEntity[]; ErrorMessage?: string }> {
+        const filterParts = [`EntityID = '${EscapeSQLString(entity.ID)}'`];
+        if (lastId) {
+            filterParts.push(`ID > '${EscapeSQLString(lastId)}'`);
+        }
+        const page = await rv.RunView<MJRecordChangeEntity>(
+            {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: filterParts.join(' AND '),
+                OrderBy: 'ID ASC',
+                MaxRows: batchSize,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        return { Success: page.Success, Results: page.Results ?? [], ErrorMessage: page.ErrorMessage };
+    }
+
+    private async processRow(
+        row: MJRecordChangeEntity,
+        context: EntityScrubContext,
+        dryRun: boolean,
+        summary: EntityScrubSummary,
+    ): Promise<void> {
+        summary.RowsScanned++;
+        const plan = this.planRowScrub(row, context);
+        if (plan.Outcome === 'Unchanged') {
+            return;
+        }
+        if (plan.Outcome === 'Unreadable') {
+            this.recordFailure(summary, row.ID, plan.Reason);
+            return;
+        }
+        summary.RowsNeedingScrub++;
+        if (dryRun) {
+            return;
+        }
+        await this.saveRow(row, summary);
+    }
+
+    private async saveRow(row: MJRecordChangeEntity, summary: EntityScrubSummary): Promise<void> {
+        try {
+            if (await row.Save()) {
+                summary.RowsScrubbed++;
+            } else {
+                this.recordFailure(summary, row.ID, `save failed: ${row.LatestResult?.CompleteMessage ?? 'no details returned'}`);
+            }
+        } catch (saveErr: unknown) {
+            const msg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+            this.recordFailure(summary, row.ID, `save error: ${msg}`);
+        }
+    }
+
+    private recordFailure(summary: EntityScrubSummary, rowId: string, reason: string): void {
+        summary.RowsFailed++;
+        summary.FailedRecordChangeIDs.push(rowId);
+        LogError(`RecordChangeEncryptionScrubber: record change ${rowId} (${summary.EntityName}) not handled: ${reason}`);
+    }
+
+    /**
+     * Decides what one row needs and, when it needs a change, sets only the columns in which a value
+     * was actually replaced (plus `ChangesDescription` when it no longer matches the masked changes).
+     */
+    private planRowScrub(row: MJRecordChangeEntity, context: EntityScrubContext): RowScrubPlan {
+        const full = parseJSONColumn(row.FullRecordJSON);
+        if (!full.Ok) {
+            return { Outcome: 'Unreadable', Reason: 'FullRecordJSON is not a JSON object' };
+        }
+        const changes = parseJSONColumn(row.ChangesJSON);
+        if (!changes.Ok) {
+            return { Outcome: 'Unreadable', Reason: 'ChangesJSON is not a JSON object' };
+        }
+        const fullChanged = this.applyFullRecordMask(row, full.Value, context);
+        const changesChanged = this.applyChangesMask(row, changes.Value, context);
+        return fullChanged || changesChanged ? { Outcome: 'Scrub' } : { Outcome: 'Unchanged' };
+    }
+
+    private applyFullRecordMask(
+        row: MJRecordChangeEntity,
+        full: RecordChangeJSONObject | null,
+        context: EntityScrubContext,
     ): boolean {
-        let dirty = false;
-
-        const parsedFull = parsePlainObj(row.FullRecordJSON);
-        if (parsedFull) {
-            const maskedFull = MaskEncryptedFieldsInRecordSnapshot(parsedFull, entity, markers);
-            const serializedFull = JSON.stringify(maskedFull);
-            if (serializedFull !== row.FullRecordJSON) {
-                row.FullRecordJSON = serializedFull;
-                dirty = true;
-            }
+        const result = MaskEncryptedFieldsInRecordSnapshotWithCount(full, context.Entity, context.MaskOptions);
+        if (result.MaskedCount === 0) {
+            return false;
         }
+        row.FullRecordJSON = JSON.stringify(result.Value);
+        return true;
+    }
 
-        let changesDirty = false;
-        const parsedChanges = parsePlainObj(row.ChangesJSON);
-        if (parsedChanges) {
-            const maskedChanges = MaskEncryptedFieldsInChanges(parsedChanges as Record<string, FieldChange>, entity);
-            const serializedChanges = JSON.stringify(maskedChanges);
-            if (serializedChanges !== row.ChangesJSON) {
-                row.ChangesJSON = serializedChanges;
-                changesDirty = true;
-                dirty = true;
-            }
+    private applyChangesMask(
+        row: MJRecordChangeEntity,
+        changes: RecordChangeJSONObject | null,
+        context: EntityScrubContext,
+    ): boolean {
+        if (!changes || !HasEncryptedFieldChangesEntry(changes, context.Entity, context.AdditionalFieldNames)) {
+            return false;
         }
-
-        const currentDesc = (row.ChangesDescription ?? '').trim();
-        const hasChangesEntries = parsedChanges != null && Object.keys(parsedChanges).length > 0;
-        if (changesDirty || (currentDesc.length > 0 && !SAFE_STATIC_DESCRIPTIONS.has(currentDesc) && !hasChangesEntries)) {
-            const nextDesc = hasChangesEntries
-                ? buildScrubDescription(parsePlainObj(row.ChangesJSON) ?? {})
-                : (row.Type === 'Snapshot' ? 'Snapshot captured for version label' : '');
-            if (nextDesc !== row.ChangesDescription) {
-                row.ChangesDescription = nextDesc;
-                dirty = true;
-            }
+        let changed = false;
+        const result = MaskEncryptedFieldsInChangesWithCount(changes, context.Entity, context.MaskOptions);
+        if (result.MaskedCount > 0) {
+            row.ChangesJSON = JSON.stringify(result.Value);
+            changed = true;
         }
-
-        // Verify valid custom-marker ciphertext was not accidentally flagged
-        void IsStoredCiphertextValue;
-        return dirty;
+        if (!RecordChangeDescriptionMatches(row.ChangesDescription, result.Value)) {
+            row.ChangesDescription = BuildMaskedRecordChangeDescription(result.Value, row.ChangesDescription);
+            changed = true;
+        }
+        return changed;
     }
 }

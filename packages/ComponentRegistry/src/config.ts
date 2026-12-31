@@ -41,7 +41,8 @@ const configInfoSchema = z.object({
   dbPassword: z.string(),
   dbReadOnlyUsername: z.string().optional(),
   dbReadOnlyPassword: z.string().optional(),
-  dbTrustServerCertificate: StrictBoolean().transform((v) => (v === undefined ? 'Y' : v ? 'Y' : 'N')),
+  // Unset stays 'N' (verified TLS), the registry's long-standing default; explicit values are parsed strictly.
+  dbTrustServerCertificate: StrictBoolean(false).transform((v) => (v ? 'Y' : 'N')),
   dbInstanceName: z.string().optional(),
 
   mjCoreSchema: z.string(),

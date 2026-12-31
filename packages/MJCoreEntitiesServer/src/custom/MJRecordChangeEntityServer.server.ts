@@ -1,5 +1,7 @@
 import {
     BaseEntity,
+    BuildEncryptedFieldMarkerMap,
+    BuildMaskedRecordChangeDescription,
     CompositeKey,
     EncryptedFieldNamesIncludingInherited,
     EncryptedFieldsIncludingInherited,
@@ -8,19 +10,21 @@ import {
     EntityInfo,
     EntityPermissionType,
     EntitySaveOptions,
+    HasEncryptedFieldChangesEntry,
     IsStoredCiphertextValue,
-    MaskEncryptedFieldsInChanges,
-    MaskEncryptedFieldsInRecordSnapshot,
+    LogError,
+    MaskEncryptedFieldsInChangesWithCount,
+    MaskEncryptedFieldsInRecordSnapshotWithCount,
     Metadata,
     AuthorizationEvaluator,
+    RecordChangeDescriptionMatches,
     WellKnownUserSource,
     type AuthorizationInfo,
-    type FieldChange,
     type IEntityDataProvider,
     type IMetadataProvider,
 } from '@memberjunction/core';
-import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, RegisterClass } from '@memberjunction/global';
-import { MJRecordChangeEntity } from '@memberjunction/core-entities';
+import { ENCRYPTED_SENTINEL, RegisterClass } from '@memberjunction/global';
+import { EncryptionEngineBase, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import {
     ClearPreservedOriginalRecordChangeFields,
     EnforceRecordChangeDirectLoadVisibility,
@@ -115,12 +119,6 @@ function jsonValuesEqual(a: unknown, b: unknown): boolean {
     }
     return false;
 }
-
-const SAFE_STATIC_CHANGE_DESCRIPTIONS = new Set<string>([
-    'Record Created',
-    'Record Deleted',
-    'Snapshot captured for version label',
-]);
 
 function isScrubbablePlaintext(
     value: unknown,
@@ -227,46 +225,24 @@ function isStrictChangesJSONScrub(
     return scrubbedCount > 0;
 }
 
-const SCRUB_DESCRIPTION_VALUE_MAX_LENGTH = 200;
-
-function trimScrubDescriptionValue(value: unknown): string {
-    const str = String(value);
-    return str.length > SCRUB_DESCRIPTION_VALUE_MAX_LENGTH
-        ? `${str.substring(0, SCRUB_DESCRIPTION_VALUE_MAX_LENGTH)}...`
-        : str;
+/**
+ * Lowercased encrypted field name → key marker for `entity`, from the cached encryption keys.
+ * A key the cache doesn't hold (or an unloaded cache) maps to the default marker.
+ */
+function keyMarkersForEntity(entity: EntityInfo): ReadonlyMap<string, string> {
+    return BuildEncryptedFieldMarkerMap(entity, (keyId) => EncryptionEngineBase.Instance.GetKeyMarker(keyId));
 }
 
-function buildExpectedScrubChangesDescription(changesRaw: unknown): string | null {
-    const parsed = parsePlainJSONObject(changesRaw);
-    if (!parsed) {
-        return null;
-    }
-    const lines: string[] = [];
-    for (const key of Object.keys(parsed)) {
-        const entry = parsed[key];
-        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-            continue;
-        }
-        const change = entry as { field?: unknown; oldValue?: unknown; newValue?: unknown };
-        const label = typeof change.field === 'string' ? change.field : key;
-        const oldVal = change.oldValue;
-        const newVal = change.newValue;
-        if (oldVal && newVal) {
-            lines.push(`${label} changed from ${trimScrubDescriptionValue(oldVal)} to ${trimScrubDescriptionValue(newVal)}`);
-        } else if (newVal) {
-            lines.push(`${label} set to ${trimScrubDescriptionValue(newVal)}`);
-        } else if (oldVal) {
-            lines.push(`${label} cleared from ${trimScrubDescriptionValue(oldVal)}`);
-        }
-    }
-    return lines.join('\n') || ENCRYPTED_SENTINEL;
+function allowedMarkersFor(key: string, markersByFieldLower: ReadonlyMap<string, string>): ReadonlyArray<string> | undefined {
+    const marker = markersByFieldLower.get(key.trim().toLowerCase());
+    return marker ? [marker] : undefined;
 }
 
 function isStrictFullRecordJSONScrub(
     oldRaw: unknown,
     newRaw: unknown,
     encryptedLower: ReadonlySet<string>,
-    allowedMarkers?: ReadonlyArray<string>,
+    markersByFieldLower: ReadonlyMap<string, string>,
 ): boolean {
     const oldObj = parsePlainJSONObject(oldRaw);
     const newObj = parsePlainJSONObject(newRaw);
@@ -287,7 +263,7 @@ function isStrictFullRecordJSONScrub(
         if (jsonValuesEqual(oldVal, newVal)) {
             continue;
         }
-        if (isScrubbablePlaintext(oldVal, true, allowedMarkers) && newVal === ENCRYPTED_SENTINEL) {
+        if (isScrubbablePlaintext(oldVal, true, allowedMarkersFor(key, markersByFieldLower)) && newVal === ENCRYPTED_SENTINEL) {
             scrubbedCount++;
             continue;
         }
@@ -337,7 +313,7 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
      */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (!this.IsSaved) {
-            const createCheckError = this.sanitizeAndValidateCreatePayloads();
+            const createCheckError = await this.prepareCreatePayloads();
             if (createCheckError) {
                 return RecordOwnerOnlyRefusal(this, 'create', createCheckError);
             }
@@ -420,8 +396,8 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
     }
 
     /**
-     * True when the dirty fields strictly scrub pre-existing plaintext values of encrypted fields
-     * on the row's target entity to {@link ENCRYPTED_SENTINEL} across payload columns only.
+     * True when the dirty fields replace encrypted field values on the row's target entity with
+     * {@link ENCRYPTED_SENTINEL} in the payload columns only, and nothing else changes.
      */
     private isValidEncryptedFieldScrub(dirtyFields: ReadonlyArray<EntityField>): boolean {
         if (dirtyFields.length === 0 || dirtyFields.some((f) => !SCRUB_PAYLOAD_FIELDS.has(f.Name))) {
@@ -430,9 +406,6 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
         const changesField = dirtyFields.find((f) => f.Name === 'ChangesJSON');
         const fullField = dirtyFields.find((f) => f.Name === 'FullRecordJSON');
         const descField = dirtyFields.find((f) => f.Name === 'ChangesDescription');
-        if (!changesField && !fullField && !descField) {
-            return false;
-        }
         const targetEntity = resolveTargetEntity(this.ProviderToUse, this.EntityID);
         if (!targetEntity) {
             return false;
@@ -444,38 +417,46 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
         if (changesField && !isStrictChangesJSONScrub(changesField.OldValue, changesField.Value, encryptedLower)) {
             return false;
         }
-        if (fullField && !isStrictFullRecordJSONScrub(fullField.OldValue, fullField.Value, encryptedLower)) {
+        if (fullField && !isStrictFullRecordJSONScrub(fullField.OldValue, fullField.Value, encryptedLower, keyMarkersForEntity(targetEntity))) {
             return false;
         }
-        if (descField) {
-            if (typeof descField.Value !== 'string') {
-                return false;
-            }
-            const changesRaw = changesField ? changesField.Value : this.ChangesJSON;
-            const parsedChanges = parsePlainJSONObject(changesRaw);
-            const hasChanges = parsedChanges != null && Object.keys(parsedChanges).length > 0;
-            if (hasChanges) {
-                const expectedDescription = buildExpectedScrubChangesDescription(changesRaw);
-                if (expectedDescription === null || descField.Value !== expectedDescription) {
-                    return false;
-                }
-            } else {
-                const isSnapshot = typeof this.Type === 'string' && this.Type.trim().toLowerCase() === 'snapshot';
-                const allowedEmptyDesc = isSnapshot ? 'Snapshot captured for version label' : '';
-                if (descField.Value !== allowedEmptyDesc && descField.Value !== ENCRYPTED_SENTINEL) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return !descField || this.isValidScrubbedDescription(descField, changesField, targetEntity);
     }
 
     /**
-     * Fail-closed create sanitizer: rejects unknown `EntityID` or malformed payload JSON on entities
-     * with own or IS-A inherited encrypted fields, masks plaintext in `FullRecordJSON` / `ChangesJSON`,
-     * and strips non-static `ChangesDescription` prose.
+     * True when a rewritten `ChangesDescription` is exactly the description the scrubber builds:
+     * for a row whose `ChangesJSON` has encrypted-field entries, {@link BuildMaskedRecordChangeDescription}
+     * of the (masked) changes; for a row with no change entries, the empty or snapshot description.
      */
-    private sanitizeAndValidateCreatePayloads(): string | null {
+    private isValidScrubbedDescription(
+        descField: EntityField,
+        changesField: EntityField | undefined,
+        targetEntity: EntityInfo,
+    ): boolean {
+        if (typeof descField.Value !== 'string') {
+            return false;
+        }
+        const parsedChanges = parsePlainJSONObject(changesField ? changesField.Value : this.ChangesJSON);
+        if (parsedChanges != null && Object.keys(parsedChanges).length > 0) {
+            if (!HasEncryptedFieldChangesEntry(parsedChanges, targetEntity)) {
+                return false;
+            }
+            const previous = typeof descField.OldValue === 'string' ? descField.OldValue : null;
+            return descField.Value === BuildMaskedRecordChangeDescription(parsedChanges, previous);
+        }
+        const isSnapshot = typeof this.Type === 'string' && this.Type.trim().toLowerCase() === 'snapshot';
+        const allowedEmptyDesc = isSnapshot ? 'Snapshot captured for version label' : '';
+        return descField.Value === allowedEmptyDesc || descField.Value === ENCRYPTED_SENTINEL;
+    }
+
+    /**
+     * Fail-closed create check: refuses an `EntityID` the metadata cannot resolve, then, for a target
+     * with own or IS-A inherited encrypted fields, refuses malformed payload JSON and replaces
+     * encrypted field values in `FullRecordJSON` / `ChangesJSON` with the placeholder (keeping stored
+     * encrypted forms, including custom key markers). The caller's `ChangesDescription` is kept unless
+     * the change entries for encrypted fields were masked or no longer match it.
+     */
+    private async prepareCreatePayloads(): Promise<string | null> {
         const targetEntity = resolveTargetEntity(this.ProviderToUse, this.EntityID);
         if (!targetEntity) {
             return `Cannot save Record Change: target EntityID '${this.EntityID ?? ''}' could not be resolved in metadata.`;
@@ -484,46 +465,69 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
         if (encryptedFields.length === 0) {
             return null;
         }
+        if (encryptedFields.some((f) => f.EncryptionKeyID)) {
+            await this.ensureEncryptionKeysLoaded();
+        }
+        return this.sanitizeCreatePayloads(targetEntity, keyMarkersForEntity(targetEntity));
+    }
 
+    /**
+     * Loads the encryption key cache when it isn't loaded yet, so custom key markers are known.
+     * On failure the default marker applies, which masks rather than keeps an unrecognised value.
+     */
+    private async ensureEncryptionKeysLoaded(): Promise<void> {
+        const engine = EncryptionEngineBase.Instance;
+        if (engine.Loaded) {
+            return;
+        }
+        try {
+            const provider = this.ProviderToUse && 'Entities' in this.ProviderToUse
+                ? (this.ProviderToUse as unknown as IMetadataProvider)
+                : undefined;
+            await engine.Config(false, this.ContextCurrentUser ?? undefined, provider);
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`MJRecordChangeEntityServer: could not load encryption keys; using the default key marker: ${message}`);
+        }
+    }
+
+    private sanitizeCreatePayloads(targetEntity: EntityInfo, markers: ReadonlyMap<string, string>): string | null {
         if (typeof this.FullRecordJSON === 'string' && this.FullRecordJSON.trim().length > 0) {
             const parsedFull = parsePlainJSONObject(this.FullRecordJSON);
             if (!parsedFull) {
                 return `Cannot save Record Change for '${targetEntity.Name}': FullRecordJSON must be a valid JSON object.`;
             }
-            const maskedFull = MaskEncryptedFieldsInRecordSnapshot(parsedFull, targetEntity);
-            this.FullRecordJSON = JSON.stringify(maskedFull);
+            const maskedFull = MaskEncryptedFieldsInRecordSnapshotWithCount(parsedFull, targetEntity, { MarkersByFieldLower: markers });
+            if (maskedFull.MaskedCount > 0) {
+                this.FullRecordJSON = JSON.stringify(maskedFull.Value);
+            }
         }
-
-        let changesModified = false;
-        let parsedChangesObj: Record<string, unknown> | null = null;
         if (typeof this.ChangesJSON === 'string' && this.ChangesJSON.trim().length > 0) {
-            parsedChangesObj = parsePlainJSONObject(this.ChangesJSON);
-            if (!parsedChangesObj) {
+            const parsedChanges = parsePlainJSONObject(this.ChangesJSON);
+            if (!parsedChanges) {
                 return `Cannot save Record Change for '${targetEntity.Name}': ChangesJSON must be a valid JSON object.`;
             }
-            const maskedChanges = MaskEncryptedFieldsInChanges(
-                parsedChangesObj as Record<string, FieldChange>,
-                targetEntity,
-            );
-            const serialized = JSON.stringify(maskedChanges);
-            if (serialized !== this.ChangesJSON) {
-                this.ChangesJSON = serialized;
-                changesModified = true;
-            }
+            this.sanitizeCreateChanges(parsedChanges, targetEntity);
         }
-
-        const currentDesc = typeof this.ChangesDescription === 'string' ? this.ChangesDescription.trim() : '';
-        if (changesModified || (currentDesc.length > 0 && !SAFE_STATIC_CHANGE_DESCRIPTIONS.has(currentDesc))) {
-            const hasChanges = parsedChangesObj != null && Object.keys(parsedChangesObj).length > 0;
-            if (hasChanges) {
-                this.ChangesDescription = buildExpectedScrubChangesDescription(this.ChangesJSON) ?? ENCRYPTED_SENTINEL;
-            } else {
-                const isSnapshot = typeof this.Type === 'string' && this.Type.trim().toLowerCase() === 'snapshot';
-                this.ChangesDescription = isSnapshot ? 'Snapshot captured for version label' : '';
-            }
-        }
-
         return null;
+    }
+
+    /**
+     * Masks encrypted-field entries of a new row's `ChangesJSON` and rebuilds `ChangesDescription`
+     * only when an entry was masked or the description no longer matches the masked entries.
+     */
+    private sanitizeCreateChanges(parsedChanges: Record<string, unknown>, targetEntity: EntityInfo): void {
+        if (!HasEncryptedFieldChangesEntry(parsedChanges, targetEntity)) {
+            return;
+        }
+        const masked = MaskEncryptedFieldsInChangesWithCount(parsedChanges, targetEntity);
+        if (masked.MaskedCount > 0) {
+            this.ChangesJSON = JSON.stringify(masked.Value);
+        }
+        const description = typeof this.ChangesDescription === 'string' ? this.ChangesDescription : null;
+        if (masked.MaskedCount > 0 || !RecordChangeDescriptionMatches(description, masked.Value)) {
+            this.ChangesDescription = BuildMaskedRecordChangeDescription(masked.Value, description);
+        }
     }
 
     /**

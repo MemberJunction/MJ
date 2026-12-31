@@ -1,5 +1,5 @@
 import { BaseEntity, EncryptedFieldsIncludingInherited, EntityFieldInfo, IMetadataProvider, Metadata } from '@memberjunction/core';
-import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
+import { IsEncryptedSentinel } from '@memberjunction/global';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import {
     ArchiveRecordContext,
@@ -111,9 +111,9 @@ export abstract class BaseArchiveDriver {
         const fullRecord = this.ExtractFullRecord(context);
         const encryptedFields = EncryptedFieldsIncludingInherited(record.EntityInfo);
         if (encryptedFields.length > 0) {
-            await this.encryptArchiveFieldMap(archivedFields, encryptedFields, context);
+            await this.EncryptArchiveFieldMap(archivedFields, encryptedFields, context);
             if (fullRecord) {
-                await this.encryptArchiveFieldMap(fullRecord, encryptedFields, context);
+                await this.EncryptArchiveFieldMap(fullRecord, encryptedFields, context);
             }
         }
         const primaryKey = this.ExtractPrimaryKey(record);
@@ -134,37 +134,57 @@ export abstract class BaseArchiveDriver {
         };
     }
 
-    private async encryptArchiveFieldMap(
+    /**
+     * Replaces, in place, each encrypted field's value in `map` with its stored encrypted form.
+     * Empty values and values already in their stored encrypted form are kept as they are.
+     *
+     * Fails closed: throws when a field has no encryption key, when encryption fails, or when the
+     * value is the encrypted-field placeholder. The placeholder means the record was loaded without
+     * its stored value; archiving it would replace the value with the placeholder in storage while
+     * the source field is then cleared or the record deleted, so the archive is refused instead.
+     *
+     * @param map - Field name to value map to rewrite (keys matched case-insensitively to Name or CodeName)
+     * @param encryptedFields - The entity's own and IS-A inherited encrypted fields
+     * @param context - The archive context; its ContextUser is used for encryption
+     */
+    protected async EncryptArchiveFieldMap(
         map: Record<string, unknown>,
         encryptedFields: ReadonlyArray<EntityFieldInfo>,
         context: ArchiveRecordContext,
     ): Promise<void> {
-        const byLower = new Map<string, EntityFieldInfo>();
-        for (const f of encryptedFields) {
-            byLower.set(f.Name.trim().toLowerCase(), f);
-            if (f.CodeName) {
-                byLower.set(f.CodeName.trim().toLowerCase(), f);
-            }
-        }
+        const byLower = encryptedFieldLookup(encryptedFields);
+        if (byLower.size === 0) return;
         const engine = EncryptionEngine.Instance;
         await engine.Config(false, context.ContextUser);
         for (const key of Object.keys(map)) {
             const field = byLower.get(key.trim().toLowerCase());
-            if (!field) continue;
-            const val = map[key];
-            if (val === null || val === undefined || val === '' || val === ENCRYPTED_SENTINEL) {
-                continue;
+            if (field) {
+                map[key] = await this.encryptArchiveValue(map[key], field, engine, context);
             }
-            const keyMarker = field.EncryptionKeyID ? engine.GetKeyMarker(field.EncryptionKeyID) : undefined;
-            if (typeof val === 'string' && engine.IsEncrypted(val, keyMarker)) {
-                continue;
-            }
-            if (!field.EncryptionKeyID) {
-                throw new Error(`Cannot archive encrypted field '${field.Name}' without an EncryptionKeyID.`);
-            }
-            const plain = typeof val === 'string' ? val : JSON.stringify(val);
-            map[key] = await engine.Encrypt(plain, field.EncryptionKeyID, context.ContextUser);
         }
+    }
+
+    /** One encrypted field's value in its stored encrypted form; throws when that cannot be produced. */
+    private async encryptArchiveValue(
+        val: unknown,
+        field: EntityFieldInfo,
+        engine: EncryptionEngine,
+        context: ArchiveRecordContext,
+    ): Promise<unknown> {
+        if (val === null || val === undefined || val === '') return val;
+        if (typeof val === 'string' && IsEncryptedSentinel(val)) {
+            throw new Error(
+                `Cannot archive encrypted field '${field.Name}': the record holds the placeholder instead of the field's value. ` +
+                `Load the record with its stored values before archiving.`
+            );
+        }
+        const keyMarker = field.EncryptionKeyID ? engine.GetKeyMarker(field.EncryptionKeyID) : undefined;
+        if (typeof val === 'string' && engine.IsEncrypted(val, keyMarker)) return val;
+        if (!field.EncryptionKeyID) {
+            throw new Error(`Cannot archive encrypted field '${field.Name}' without an EncryptionKeyID.`);
+        }
+        const plain = typeof val === 'string' ? val : JSON.stringify(val);
+        return engine.Encrypt(plain, field.EncryptionKeyID, context.ContextUser);
     }
 
     /**
@@ -215,4 +235,16 @@ export abstract class BaseArchiveDriver {
     protected FormatVersionStamp(date: Date): string {
         return date.toISOString().replace(/:/g, '_');
     }
+}
+
+/** Encrypted fields keyed by lower-cased Name and CodeName, for case-insensitive lookup by record key. */
+function encryptedFieldLookup(fields: ReadonlyArray<EntityFieldInfo>): Map<string, EntityFieldInfo> {
+    const byLower = new Map<string, EntityFieldInfo>();
+    for (const f of fields) {
+        byLower.set(f.Name.trim().toLowerCase(), f);
+        if (f.CodeName) {
+            byLower.set(f.CodeName.trim().toLowerCase(), f);
+        }
+    }
+    return byLower;
 }

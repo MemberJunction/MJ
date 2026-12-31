@@ -14,6 +14,7 @@
  * verify the helper restores that behavior at the config layer.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type * as ConfigModule from '@memberjunction/config';
 
 // Mock heavy deps so importing `config.ts` doesn't try to do real I/O.
 vi.mock('@memberjunction/global', () => ({
@@ -25,7 +26,9 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     resolveDbPlatformFromEnv: vi.fn().mockReturnValue('sqlserver'),
 }));
 
-vi.mock('@memberjunction/config', () => ({
+vi.mock('@memberjunction/config', async (importOriginal) => ({
+    // The real strict parser, so config schemas built at import time parse as they do in production.
+    StrictBoolean: (await importOriginal<typeof ConfigModule>()).StrictBoolean,
     mergeConfigs: vi.fn((...configs: unknown[]) => Object.assign({}, ...configs)),
     parseBooleanEnv: vi.fn(() => false),
 }));

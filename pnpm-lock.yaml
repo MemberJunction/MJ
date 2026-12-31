@@ -15725,6 +15725,9 @@ importers:
         specifier: ^3.25.0
         version: 3.25.76
     devDependencies:
+      '@memberjunction/encryption':
+        specifier: 6.3.0-edge.8
+        version: link:../Encryption
       ts-node-dev:
         specifier: ^2.0.0
         version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)
@@ -21936,6 +21939,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.8
         version: link:../MJCoreEntities
+      '@memberjunction/encryption':
+        specifier: 6.3.0-edge.8
+        version: link:../Encryption
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal

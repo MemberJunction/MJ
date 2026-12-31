@@ -35,6 +35,24 @@ const IMMUTABLE_INVITE_COLUMNS = [
     'RedirectPathTemplate',
 ] as const;
 
+/**
+ * Invite instances the magic-link service has cleared for one management update (revoke or a
+ * change of expiry). Membership is tied to a single object reference and only server code can add
+ * to it, so values arriving through GraphQL or REST never carry the mark.
+ */
+const serviceManagedInviteUpdates = new WeakSet<MJMagicLinkInviteEntity>();
+
+/**
+ * Marks a loaded invite so its next `Save` may revoke it or move its expiry in either direction
+ * (including back to `Active`) on behalf of any invite issuer, not only its creator. The caller is
+ * responsible for its own issuer check before marking. Columns that identify the invite or its
+ * grant (token hash, creator, role, application, resource, use counts, email, identity mode,
+ * redirect template) still cannot change. The mark is cleared when that `Save` finishes.
+ */
+export function MarkServiceManagedInviteUpdate(invite: MJMagicLinkInviteEntity): void {
+    serviceManagedInviteUpdates.add(invite);
+}
+
 function refuseValidation(result: ValidationResult): ValidationResult {
     result.Errors.push(new ValidationErrorInfo('ID', INVITE_REFUSAL, null, ValidationErrorType.Failure));
     result.Success = false;
@@ -55,26 +73,30 @@ export class MJMagicLinkInviteEntityServer extends MJMagicLinkInviteEntity {
         if (!this.IsSaved) {
             return HasServerMintedCredential(this) ? baseResult : refuseValidation(baseResult);
         }
+        if (serviceManagedInviteUpdates.has(this)) {
+            return this.preservesImmutableInviteColumns() ? baseResult : refuseValidation(baseResult);
+        }
         const ok = await this.validateExistingInviteWrite(false);
         return ok ? baseResult : refuseValidation(baseResult);
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        const caller = this.ContextCurrentUser;
-        const isSystem = WellKnownUserSource.Instance.IsSystemUser(caller);
-        if (!caller?.ID?.trim()) {
-            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', INVITE_REFUSAL);
-        }
-        if (options?.ReplayOnly && !isSystem) {
-            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', INVITE_REFUSAL);
-        }
-        if (!this.IsSaved && !isSystem && !HasServerMintedCredential(this)) {
-            return RecordOwnerOnlyRefusal(this, 'create', INVITE_REFUSAL);
-        }
         try {
+            const caller = this.ContextCurrentUser;
+            const isSystem = WellKnownUserSource.Instance.IsSystemUser(caller);
+            if (!caller?.ID?.trim()) {
+                return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', INVITE_REFUSAL);
+            }
+            if (options?.ReplayOnly && !isSystem) {
+                return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', INVITE_REFUSAL);
+            }
+            if (!this.IsSaved && !isSystem && !HasServerMintedCredential(this)) {
+                return RecordOwnerOnlyRefusal(this, 'create', INVITE_REFUSAL);
+            }
             return await super.Save({ ...options, SkipAsyncValidation: false });
         } finally {
             ConsumeServerMintedCredential(this);
+            serviceManagedInviteUpdates.delete(this);
         }
     }
 
@@ -112,12 +134,13 @@ export class MJMagicLinkInviteEntityServer extends MJMagicLinkInviteEntity {
         return this.preservesInviteSecurityInvariants(stored);
     }
 
+    private preservesImmutableInviteColumns(): boolean {
+        return IMMUTABLE_INVITE_COLUMNS.every((col) => this.GetFieldByName(col)?.Dirty !== true);
+    }
+
     private preservesInviteSecurityInvariants(stored: MJMagicLinkInviteEntity): boolean {
-        for (const col of IMMUTABLE_INVITE_COLUMNS) {
-            const field = this.GetFieldByName(col);
-            if (field?.Dirty) {
-                return false;
-            }
+        if (!this.preservesImmutableInviteColumns()) {
+            return false;
         }
         const statusField = this.GetFieldByName('Status');
         if ((statusField?.OldValue !== 'Active' || stored.Status !== 'Active') && this.Status === 'Active') {

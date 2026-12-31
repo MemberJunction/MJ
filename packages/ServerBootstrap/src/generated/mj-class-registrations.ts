@@ -1305,7 +1305,7 @@ import {
     PDLEnrichPeopleAction,
 } from '@memberjunction/actions-peopledatalabs';
 
-// @memberjunction/encryption (6 classes)
+// @memberjunction/encryption (7 classes)
 import {
     AWSKMSKeySource,
     AzureKeyVaultKeySource,
@@ -1313,6 +1313,7 @@ import {
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
 } from '@memberjunction/encryption';
 
 // @memberjunction/entity-communications-base (1 classes)
@@ -1961,7 +1962,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (191 classes)
+// @memberjunction/core-entities-server (192 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2089,6 +2090,7 @@ import {
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -3852,6 +3854,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
     MJEntityCommunicationMessageTypeEntityExtended,
     ExcelAddinBuildWorkbookServerOperation,
     ExcelAddinCreateConnectionServerOperation,
@@ -4047,11 +4050,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
     ActionsStepHandler,
-    AgentActionPolicyHelper,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentActionPolicyHelper,
     AgentActionsHelper,
     AgentCompactionHelper,
     AgentInboxApplyPolicyPresetServerOperation,
@@ -4251,11 +4254,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SlackMessagingExtension,
     SlideDeckArtifactFileExporter,
     SlideDeckArtifactPreviewer,
-    SpreadsheetArtifactFileExporter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    SpreadsheetArtifactFileExporter,
     SpreadsheetArtifactPreviewer,
     StoredFileArtifactFileExporter,
     SvgArtifactFileExporter,
@@ -4412,6 +4415,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -4454,12 +4458,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTelemetryOutboundQueueEntityServer,
     MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
-    MJTranscriptEntityServer,
-    MJUserConnectedAccountBindingEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
@@ -4658,12 +4662,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
-    ExploreDatabaseSchemaAction,
-    ExportCanonBundleAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ExploreDatabaseSchemaAction,
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -4862,12 +4866,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     XMLParserAction,
     AutotagAndVectorizeContentAction,
     BuildCanonConceptProfilesAction,
-    KnowledgeHubFinalizeCycleAction,
-    KnowledgeHubIngestSourcesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    KnowledgeHubFinalizeCycleAction,
+    KnowledgeHubIngestSourcesAction,
     KnowledgeHubRouteStewardReviewAction,
     KnowledgeHubRunIngestionWorkflowAction,
     KnowledgeHubSweepContradictionsAction,
@@ -5066,12 +5070,12 @@ const CLASS_REGISTRATIONS_10: any[] = [
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
-    DiagnosticsEnrolSenderServerOperation,
-    DiagnosticsGetBundlePreviewServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    DiagnosticsEnrolSenderServerOperation,
+    DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
     DiagnosticsIssueSenderRegistrationCodeServerOperation,
     DiagnosticsReactivateSenderServerOperation,
@@ -5106,7 +5110,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2212;
+export const CLASS_REGISTRATIONS_COUNT = 2214;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

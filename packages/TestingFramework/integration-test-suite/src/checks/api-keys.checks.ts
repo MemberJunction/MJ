@@ -20,6 +20,7 @@ import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
+import { CreateThrowawayUser, RunCleanups, type CleanupFn } from './canon-wave1b-extraction.fixtures';
 
 const TEST_LABEL = 'mj-integration-test-key (safe to delete)';
 
@@ -57,8 +58,14 @@ export const ApiKeysChecks: NamedCheck[] = [
             Assert(!!readScope && !!deleteScope, 'entity:read / entity:delete scopes not found in seeded metadata');
 
             // --- create a real key + two explicit scope rules (allow read, deny delete) ---
-            const created = await engine.CreateAPIKey({ UserId: ctx.User.ID, Label: TEST_LABEL }, ctx.User);
-            Assert(created.Success && !!created.RawKey && !!created.APIKeyId, `CreateAPIKey failed: ${created.Error}`);
+            // The key belongs to an ordinary throwaway user: user API keys cannot belong to the system account.
+            const userCleanups: CleanupFn[] = [];
+            const owner = await CreateThrowawayUser(ctx, `ak3-${Date.now()}`, userCleanups);
+            const created = await engine.CreateAPIKey({ UserId: owner.ID, Label: TEST_LABEL }, ctx.User);
+            if (!created.Success || !created.RawKey || !created.APIKeyId) {
+                await RunCleanups(userCleanups, true);
+                Assert(false, `CreateAPIKey failed: ${created.Error}`);
+            }
             const hash = engine.HashAPIKey(created.RawKey!);
             const cleanup: Array<() => Promise<unknown>> = [];
 
@@ -99,6 +106,7 @@ export const ApiKeysChecks: NamedCheck[] = [
                 if (await key.Load(created.APIKeyId!)) {
                     await key.Delete().catch(() => undefined);
                 }
+                await RunCleanups(userCleanups, true);
             }
         }
     }

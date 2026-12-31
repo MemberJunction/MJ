@@ -104,6 +104,7 @@ export { EnableFieldEncryptionAction } from './actions/EnableFieldEncryptionActi
 export { ScrubEncryptedRecordChangesAction } from './actions/ScrubEncryptedRecordChangesAction';
 export {
     RecordChangeEncryptionScrubber,
+    DEFAULT_SCRUB_BATCH_SIZE,
     type RecordChangeScrubOptions,
     type EntityScrubSummary,
     type RecordChangeScrubResult,

@@ -10,11 +10,10 @@ import {
 } from '@angular/core';
 import {
   BaseEntity,
-  EncryptedFieldNamesIncludingInherited,
   EntityFieldInfo,
   EntityInfo,
 } from '@memberjunction/core';
-import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
+import { IsEncryptedSentinel } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { ChangeValuesMatch, FormatChangeValue } from '../format-change-value';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -488,12 +487,10 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
 
     const isImmutable = !!field && (field.ReadOnly || field.IsPrimaryKey);
     const isMissingInSchema = !field;
-    const isEncryptedField = Boolean(field?.Encrypt) ||
-      EncryptedFieldNamesIncludingInherited(entityInfo).has(fieldName.trim().toLowerCase());
-    const isEncryptedMasked = isEncryptedField && (
-      snapshotValue === ENCRYPTED_SENTINEL ||
-      (typeof snapshotValue === 'string' && snapshotValue.startsWith(ENCRYPTION_MARKER))
-    );
+    // Only the placeholder is unrestorable. A value in its stored encrypted form is kept in the
+    // snapshot so a restore can write it back; the placeholder is blocked whatever the field's
+    // current Encrypt setting is, so it can never be written as data.
+    const isEncryptedMasked = typeof snapshotValue === 'string' && IsEncryptedSentinel(snapshotValue);
     const formattedRestore = FormatChangeValue(snapshotValue, field);
     const formattedCurrent = this.Mode === 'undelete'
       ? ''

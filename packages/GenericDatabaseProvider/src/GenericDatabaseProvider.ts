@@ -6816,10 +6816,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 );
             }
 
+            const rowLimitApplied = params.ResultType !== 'count_only' &&
+                GenericDatabaseProvider.wasRowLimitApplied(params, retData.length, maxRowsUsed, rowCount);
             return {
                 RowCount: params.ResultType === 'count_only' ? rowCount : retData.length,
                 TotalRowCount: skipCount ? undefined : rowCount ?? retData.length,
                 Results: retData as T[],
+                ...(rowLimitApplied ? { RowLimitApplied: true } : {}),
                 UserViewRunID: userViewRunID,
                 ExecutionTime: stopTime.getTime() - startTime.getTime(),
                 Success: true,
@@ -6841,6 +6844,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             failed.ExecutionTime = Date.now() - startTime.getTime();
             return failed;
         }
+    }
+
+    /**
+     * True when a row cap the caller did not ask for (the entity's `UserViewMaxRows`) cut the
+     * result short: no explicit `MaxRows` and no keyset page, the read came back full, and the
+     * total is larger than what was returned (or unknown because the count was skipped).
+     */
+    private static wasRowLimitApplied(
+        params: RunViewParams,
+        returnedRows: number,
+        maxRowsUsed: number,
+        totalRowCount: number | null,
+    ): boolean {
+        const callerSetPage = (params.MaxRows != null && params.MaxRows > 0) || Boolean(params.AfterKey);
+        if (callerSetPage || maxRowsUsed <= 0 || returnedRows < maxRowsUsed) {
+            return false;
+        }
+        return totalRowCount == null || totalRowCount > returnedRows;
     }
 
     /** Returns true when `entityName` is registered as requiring PostRunView row-level ACL hooks. */
@@ -11715,7 +11736,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
-            limits.AssertRows(result.length, maxRows);
+            limits.AssertRows(result.length, maxRows, 'query_rows');
             const filteredResult = await this.filterRecordChangeQueryRowsIfNeeded(
                 syntheticAdhocQuery,
                 rendered.Trace.AfterTemplates,

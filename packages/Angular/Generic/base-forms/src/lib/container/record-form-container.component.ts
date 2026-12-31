@@ -6,8 +6,8 @@ import {
   ContentChildren, QueryList, AfterContentInit, DoCheck, OnDestroy,
   ViewChild, ViewEncapsulation, ElementRef, Injector
 } from '@angular/core';
-import { BaseEntity, BaseEntityEvent, CompositeKey, EncryptedFieldNamesIncludingInherited, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type EntityRelationshipInfo, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
-import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, EscapeSQLString, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
+import { BaseEntity, BaseEntityEvent, CompositeKey, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type EntityRelationshipInfo, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
+import { EscapeSQLString, IsEncryptedSentinel, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfoEngine, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { Subject } from 'rxjs';
@@ -4580,11 +4580,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     );
     if (!targetField) return;
 
-    const isEncryptedTarget = Boolean(targetField.EntityFieldInfo?.Encrypt) ||
-      EncryptedFieldNamesIncludingInherited(record.EntityInfo).has(targetField.Name.trim().toLowerCase());
-    const isMaskedOrCiphertext = req.HistoricalValue === ENCRYPTED_SENTINEL ||
-      (typeof req.HistoricalValue === 'string' && req.HistoricalValue.startsWith(ENCRYPTION_MARKER));
-    if (isEncryptedTarget && isMaskedOrCiphertext) {
+    // Only the placeholder is unrestorable; a value in its stored encrypted form is written back as-is.
+    // The placeholder is refused whatever the field's current Encrypt setting is.
+    if (typeof req.HistoricalValue === 'string' && IsEncryptedSentinel(req.HistoricalValue)) {
       this.notificationService.CreateSimpleNotification(
         `Encrypted field '${targetField.EntityFieldInfo?.DisplayNameOrName || targetField.Name}' cannot be restored from change history; please re-enter the value.`,
         'warning',
