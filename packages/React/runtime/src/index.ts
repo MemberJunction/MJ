@@ -119,14 +119,21 @@ export {
   DEFAULT_VIEWER_PAGE_SIZE,
   DEFAULT_VIEWER_MAX_CACHED_ROWS,
   MAX_CACHED_VIEWER_PAGES,
+  EXPORT_FETCH_CHUNK_SIZE,
   SortViewerRecordsInMemory,
   StorePageInCache,
   BuildViewOrderByClause,
   BuildQueryOrderByClauses,
   IsQueryOrderByRefusalError,
   FormatPartialResultsNotice,
+  CreateRuntimeExportMenuComponent,
+  CreateRuntimeExportableComponent,
   type ViewerCacheMode,
   type ViewerSortSpec,
+  type ViewerExportRowsResult,
+  type RuntimeExportMenuProps,
+  type RuntimeExportActionResult,
+  type MJExportableProps,
 } from './displays';
 
 export {

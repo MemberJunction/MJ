@@ -52,6 +52,10 @@ import type {
   GridViewConfigSpec,
 } from '../types/display-config.js';
 import { ColumnLayoutEngine } from '../utils/column-layout.engine.js';
+import {
+  SchemaFieldsToExportColumns,
+  type TabularExportSnapshot,
+} from '../utils/export-workbook.util.js';
 import { FieldFormatterEngine } from '../utils/field-formatter.engine.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
 import {
@@ -4150,6 +4154,55 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       const bi = orderIndex.get(b.Name.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
       return ai - bi;
     });
+  }
+
+  /**
+   * Returns visible columns in their active display order and rows reflecting the grid's active
+   * sort, quick filter, AG Grid column filters (when mounted), and predicate filter.
+   */
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    const orderedFields = this.resolveOrderedFields();
+    let exportFields = orderedFields;
+
+    // When AG Grid is mounted in a browser, mirror its displayed column visibility and order.
+    if (this.gridApi && typeof this.gridApi.getAllDisplayedColumns === 'function') {
+      const byName = new Map<string, IDataFieldSchema>();
+      for (const f of this.GetVisibleFields()) {
+        byName.set(f.Name.toLowerCase(), f);
+      }
+      const agFields: IDataFieldSchema[] = [];
+      for (const col of this.gridApi.getAllDisplayedColumns()) {
+        const colId = typeof col.getColId === 'function' ? col.getColId() : '';
+        if (!colId || colId.startsWith('__mj_')) continue;
+        const matched = byName.get(colId.toLowerCase());
+        if (matched) agFields.push(matched);
+      }
+      if (agFields.length > 0) {
+        exportFields = agFields;
+      }
+    }
+
+    let exportRows: DisplayRecord[];
+    if (this.gridApi && typeof this.gridApi.forEachNodeAfterFilterAndSort === 'function') {
+      const collected: DisplayRecord[] = [];
+      this.gridApi.forEachNodeAfterFilterAndSort((node) => {
+        const raw = node.data as GridRowEnvelope | DisplayRecord | undefined;
+        if (!raw) return;
+        if ('__mjIsDetailRow' in raw && raw['__mjIsDetailRow']) return;
+        const rec = ('__mjRecord' in raw && raw['__mjRecord'] ? raw['__mjRecord'] : raw) as DisplayRecord;
+        collected.push(this.StripDeniedFields(rec));
+      });
+      exportRows = collected;
+    } else {
+      const filtered = this.applyQuickFilter(this.GetFilteredRecords(), exportFields);
+      const sorted = this.buildSortedRecords(filtered);
+      exportRows = sorted.map((r) => this.StripDeniedFields(r));
+    }
+
+    return {
+      Columns: SchemaFieldsToExportColumns(exportFields),
+      Rows: exportRows,
+    };
   }
 
   private buildSortedRecords(records: readonly DisplayRecord[]): DisplayRecord[] {

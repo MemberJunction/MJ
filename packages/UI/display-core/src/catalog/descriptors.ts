@@ -14,6 +14,13 @@ export interface DisplayModalityDescriptor {
   ConfigKeys: readonly string[];
 }
 
+/** Catalog descriptor for a utility/wrapper display component (e.g. `Exportable`). */
+export interface DisplayWrapperDescriptor {
+  Name: string;
+  Summary: string;
+  Props: readonly string[];
+}
+
 /** Public `--mj-display-*` design token descriptor. */
 export interface DisplayTokenDescriptor {
   Name: string;
@@ -36,6 +43,15 @@ export const DISPLAY_MODALITY_DESCRIPTORS: readonly DisplayModalityDescriptor[] 
       ConfigKeys: schema.Properties.map((p) => p.Name).sort((a, b) => a.localeCompare(b)),
     };
   });
+
+/** Wrapper displays available alongside the 13 built-in display modalities. */
+export const DISPLAY_WRAPPER_DESCRIPTORS: readonly DisplayWrapperDescriptor[] = [
+  {
+    Name: 'Exportable',
+    Summary: 'Wraps a hand-built table or chart with the standard display export menu (CSV, Excel, PNG).',
+    Props: ['Columns', 'GetImage', 'GetRows', 'Id', 'Kind', 'Label', 'Placement', 'Rows', 'ShowExport'],
+  },
+];
 
 /** Registered public `--mj-display-*` CSS custom properties matching `styles/display-tokens.css`. */
 export const DISPLAY_PUBLIC_TOKENS: readonly DisplayTokenDescriptor[] = [

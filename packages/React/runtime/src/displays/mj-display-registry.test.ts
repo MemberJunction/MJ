@@ -44,9 +44,9 @@ function createStubReact(): DisplayReactRuntime {
 describe('MJ Display Registry (L2R + L3R)', () => {
   it('registers all 17 primitives, 15 pure L1R display widgets, and 3 MJ composites (DataViewer, UserViewViewer, QueryViewer)', () => {
     expect(UI_PRIMITIVE_COMPONENT_NAMES).toHaveLength(17);
-    expect(PURE_DISPLAY_COMPONENT_NAMES).toHaveLength(15);
+    expect(PURE_DISPLAY_COMPONENT_NAMES).toHaveLength(16);
     expect(MJ_COMPOSITE_DISPLAY_NAMES).toEqual(['DataViewer', 'UserViewViewer', 'QueryViewer']);
-    expect(ALL_DISPLAY_COMPONENT_NAMES).toHaveLength(18);
+    expect(ALL_DISPLAY_COMPONENT_NAMES).toHaveLength(19);
 
     const registry = CreateMJDisplayRegistry(createStubReact(), createStubPureWidgets());
     for (const name of ALL_DISPLAY_COMPONENT_NAMES) {

@@ -114,6 +114,7 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
             HierarchyTree,
             TreeView,
             RecordCard,
+            Exportable,
             DataViewer,
             UserViewViewer,
             QueryViewer,
@@ -146,7 +147,27 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
               <GraphDisplay Data={rows} />
               <HierarchyTree Data={rows} />
               <TreeView Data={rows} />
-              <RecordCard Record={rows[0]} RecordKey="1" />
+              <RecordCard Record={rows[0]} RecordKey="1" ShowExport={true} />
+              <Exportable
+                Id="custom-table"
+                Label="Custom Table"
+                Kind="table"
+                Rows={rows}
+                Columns={[{ Name: 'ID', Header: 'ID', Type: 'string' }, { Name: 'Name', Header: 'Name', Type: 'string' }]}
+                Placement="toolbar"
+              >
+                <table />
+              </Exportable>
+              <Exportable
+                Id="custom-chart"
+                Label="Custom Chart"
+                Kind="chart"
+                GetRows={async () => ({ Rows: rows, Note: 'Sample note' })}
+                GetImage={async () => '<svg />'}
+                Placement="overlay"
+              >
+                <svg />
+              </Exportable>
               <KanbanBoard Data={rows} OnBeforeCardActivate={(e) => { e.Cancel = true; }} />
               <CalendarDisplay Data={rows} OnBeforeCalendarEventClick={(e) => { e.Cancel = true; }} />
               <GraphDisplay Data={rows} OnBeforeGraphNodeSelect={(e) => { e.Cancel = true; }} />
@@ -266,6 +287,7 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
       { file: 'ChartDisplay.tsx', sourceInterface: 'ChartDisplayProps', catalogInterface: 'MJDisplayChartDisplayProps' },
       { file: 'ClusterScatter.tsx', sourceInterface: 'ClusterScatterProps', catalogInterface: 'MJDisplayClusterScatterProps' },
       { file: 'DataGrid.tsx', sourceInterface: 'DataGridProps', catalogInterface: 'MJDisplayDataGridProps' },
+      { file: 'Exportable.tsx', sourceInterface: 'ExportableProps', catalogInterface: 'MJDisplayExportableProps' },
       { file: 'GanttChart.tsx', sourceInterface: 'GanttChartProps', catalogInterface: 'MJDisplayGanttChartProps' },
       { file: 'GraphDisplay.tsx', sourceInterface: 'GraphDisplayProps', catalogInterface: 'MJDisplayGraphDisplayProps' },
       { file: 'HierarchyTree.tsx', sourceInterface: 'HierarchyTreeProps', catalogInterface: 'MJDisplayHierarchyTreeProps', extraInherited: hierarchyEventProps },

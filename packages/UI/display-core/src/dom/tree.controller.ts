@@ -9,6 +9,10 @@
 
 import { HierarchyLayoutEngine, type HierarchyLayoutResult, type PositionedHierarchyNode } from '../engines/hierarchy-layout.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
+import {
+  SchemaFieldsToExportColumns,
+  type TabularExportSnapshot,
+} from '../utils/export-workbook.util.js';
 import type { HierarchyViewConfigSpec } from '../types/display-config.js';
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
 import {
@@ -127,6 +131,22 @@ export class MJTreeController extends BaseDisplayController<
   public SetSearchQuery(query: string): void {
     this.searchQuery = query;
     if (this.IsMounted) this.Refresh();
+  }
+
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    const visibleFields = this.GetVisibleFields();
+    const q = this.searchQuery.trim().toLowerCase();
+    const filtered = this.GetFilteredRecords().filter((rec) => {
+      if (!q) return true;
+      return visibleFields.some((f) => {
+        const val = this.GetAllowedFieldValue(rec, f.Name);
+        return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
+      });
+    });
+    return {
+      Columns: SchemaFieldsToExportColumns(visibleFields),
+      Rows: filtered.map((r) => this.StripDeniedFields(r)),
+    };
   }
 
   /** Collapses or expands a branch node; cancelable via `BeforeNodeToggle`. */

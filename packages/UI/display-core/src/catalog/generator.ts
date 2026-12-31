@@ -2,7 +2,11 @@
  * Deterministic, sorted-key, timestamp-free catalog and AI declaration generator for `@memberjunction/display-core`.
  */
 
-import { DISPLAY_MODALITY_DESCRIPTORS, DISPLAY_PUBLIC_TOKENS } from './descriptors.js';
+import {
+  DISPLAY_MODALITY_DESCRIPTORS,
+  DISPLAY_PUBLIC_TOKENS,
+  DISPLAY_WRAPPER_DESCRIPTORS,
+} from './descriptors.js';
 
 /** Catalog entry for one display modality. */
 export interface DisplayCatalogModalityEntry {
@@ -11,6 +15,13 @@ export interface DisplayCatalogModalityEntry {
   name: string;
   summary: string;
   supportsDrillDown: boolean;
+}
+
+/** Catalog entry for one wrapper display component. */
+export interface DisplayCatalogWrapperEntry {
+  name: string;
+  props: string[];
+  summary: string;
 }
 
 /** Catalog entry for one public display CSS token. */
@@ -27,6 +38,7 @@ export interface DisplayCatalogDocument {
   packageName: '@memberjunction/display-core';
   schemaVersion: '1.0.0';
   tokens: DisplayCatalogTokenEntry[];
+  wrappers?: DisplayCatalogWrapperEntry[];
 }
 
 /** Complete deterministic `tokens.json` document. */
@@ -57,6 +69,13 @@ export function BuildDisplayCatalog(): DisplayCatalogDocument {
         description: t.Description,
         fallsBackTo: t.FallsBackTo,
         name: t.Name,
+      })),
+    wrappers: [...DISPLAY_WRAPPER_DESCRIPTORS]
+      .sort((a, b) => a.Name.localeCompare(b.Name))
+      .map((w) => ({
+        name: w.Name,
+        props: [...w.Props].sort((a, b) => a.localeCompare(b)),
+        summary: w.Summary,
       })),
   };
 }

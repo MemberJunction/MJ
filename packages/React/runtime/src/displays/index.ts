@@ -5,3 +5,4 @@
 
 export * from './mj-display-registry.js';
 export * from './viewer-paging-controller.js';
+export * from './runtime-export-menu.js';

@@ -12,8 +12,20 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type { CardTemplate, DisplayRecord, IDatasetSchema } from '@memberjunction/display-core';
-import { RenderRecordCardDom, type CardSlotHooks } from '@memberjunction/display-core/dom';
+import {
+  InferExportColumnsFromRows,
+  SchemaFieldsToExportColumns,
+  type CardTemplate,
+  type DisplayRecord,
+  type IDatasetSchema,
+} from '@memberjunction/display-core';
+import {
+  ExecuteTabularExportDownload,
+  RenderRecordCardDom,
+  type CardSlotHooks,
+  type ExportMenuFormat,
+} from '@memberjunction/display-core/dom';
+import { DisplayExportMenu } from './DisplayExportMenu.js';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -30,6 +42,10 @@ export interface RecordCardProps extends RecordCardHostProps {
   Template?: CardTemplate | null;
   Selected?: boolean;
   ShowQuickActions?: boolean;
+  /** Set to `false` to hide the built-in user-facing Export menu control. Defaults to `false` on standalone RecordCard. */
+  ShowExport?: boolean;
+  /** Optional explicit title used for downloaded export filenames. */
+  ExportTitle?: string;
   ClassName?: string;
   Style?: CSSProperties;
   AriaLabel?: string;
@@ -146,8 +162,34 @@ export function RecordCard(props: RecordCardProps) {
     hasCustomActions,
   ]);
 
+  const handleRecordExport = async (format: ExportMenuFormat): Promise<void> => {
+    if (format === 'png') return;
+    const doc = hostRef.current?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    const denied = new Set(Array.from(props.DeniedFields ?? [], (f) => f.trim().toLowerCase()));
+    const cleanRecord: DisplayRecord = {};
+    for (const [k, v] of Object.entries(props.Record)) {
+      if (!denied.has(k.toLowerCase())) cleanRecord[k] = v;
+    }
+    const visibleSchemaFields = props.Schema?.Fields.filter((f) => !denied.has(f.Name.toLowerCase())) ?? [];
+    const columns =
+      visibleSchemaFields.length > 0
+        ? SchemaFieldsToExportColumns(visibleSchemaFields)
+        : InferExportColumnsFromRows([cleanRecord]);
+    const title = props.ExportTitle?.trim() || props.Schema?.DisplayName?.trim() || props.AriaLabel?.trim() || 'Record';
+    ExecuteTabularExportDownload(doc, format, { Columns: columns, Rows: [cleanRecord] }, title);
+  };
+
   return (
     <>
+      {props.ShowExport ? (
+        <div className="mj-display-export-slot" data-mj-export-slot="true">
+          <DisplayExportMenu
+            Label={props.ExportTitle?.trim() || props.Schema?.DisplayName?.trim() || props.AriaLabel?.trim() || 'Record'}
+            Formats={['csv', 'xlsx']}
+            OnExport={handleRecordExport}
+          />
+        </div>
+      ) : null}
       <div
         ref={hostRef}
         className={props.ClassName ? `mj-react-l1-host ${props.ClassName}` : 'mj-react-l1-host'}

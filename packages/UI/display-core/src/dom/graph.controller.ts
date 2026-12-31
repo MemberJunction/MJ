@@ -18,6 +18,10 @@ import {
   type PositionedGraphNode,
 } from '../engines/graph-layout.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
+import {
+  SchemaFieldsToExportColumns,
+  type TabularExportSnapshot,
+} from '../utils/export-workbook.util.js';
 import type { GraphLayoutMode, GraphViewConfigSpec } from '../types/display-config.js';
 import {
   BuildAccessibleDataTable,
@@ -388,6 +392,29 @@ export class MJGraphController extends BaseDisplayController<
     this.zoomBehavior = null;
     this.tooltipEl = null;
     this.wrapperEl = null;
+  }
+
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    const visibleFields = this.GetVisibleFields();
+    const q = this.searchQuery.trim().toLowerCase();
+    const categoryField = this.config.nodeCategoryField;
+    const filtered = this.GetFilteredRecords().filter((rec) => {
+      if (this.hiddenCategories.size > 0 && categoryField) {
+        const cat = rec[categoryField];
+        if (cat !== null && cat !== undefined && this.hiddenCategories.has(String(cat))) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return visibleFields.some((f) => {
+        const val = this.GetAllowedFieldValue(rec, f.Name);
+        return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
+      });
+    });
+    return {
+      Columns: SchemaFieldsToExportColumns(visibleFields),
+      Rows: filtered.map((r) => this.StripDeniedFields(r)),
+    };
   }
 
   protected override OnDestroyInstance(): void {

@@ -16,6 +16,10 @@ import * as d3 from 'd3';
 import { ChartSeriesEngine, type ChartDataSeries, type ChartProjection, type OrderedChartSeries } from '../engines/chart-series.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { ChartViewConfigSpec } from '../types/display-config.js';
+import {
+  SchemaFieldsToExportColumns,
+  type TabularExportSnapshot,
+} from '../utils/export-workbook.util.js';
 
 /** Extended chart controller config supporting responsive `auto` or explicit pixel `height`. */
 export interface ChartControllerConfig extends ChartViewConfigSpec {
@@ -227,6 +231,25 @@ export class MJChartController extends BaseDisplayController<
 
   public get Projection(): ChartProjection | null {
     return this.lastProjection;
+  }
+
+  public override get SupportsImageExport(): boolean {
+    return true;
+  }
+
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    const visibleFields = this.GetVisibleFields();
+    const seriesField = this.config.seriesField;
+    const filtered = this.GetFilteredRecords().filter((rec) => {
+      if (this.hiddenSeries.size === 0 || !seriesField) return true;
+      const raw = rec[seriesField];
+      const seriesKey = raw === null || raw === undefined ? '' : String(raw);
+      return !this.hiddenSeries.has(seriesKey);
+    });
+    return {
+      Columns: SchemaFieldsToExportColumns(visibleFields),
+      Rows: filtered.map((r) => this.StripDeniedFields(r)),
+    };
   }
 
   /** Toggles series visibility via the legend; cancelable via `BeforeSeriesToggle`. */

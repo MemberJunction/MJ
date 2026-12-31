@@ -530,5 +530,22 @@
       "fallsBackTo": "0ms",
       "name": "--mj-display-transition-ms"
     }
+  ],
+  "wrappers": [
+    {
+      "name": "Exportable",
+      "props": [
+        "Columns",
+        "GetImage",
+        "GetRows",
+        "Id",
+        "Kind",
+        "Label",
+        "Placement",
+        "Rows",
+        "ShowExport"
+      ],
+      "summary": "Wraps a hand-built table or chart with the standard display export menu (CSV, Excel, PNG)."
+    }
   ]
 }

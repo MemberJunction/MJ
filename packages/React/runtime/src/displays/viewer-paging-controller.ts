@@ -13,7 +13,12 @@
  *   changes, and keeps the grid usable if a single page fetch fails.
  */
 
-import type { DisplayRecord, SortState } from '@memberjunction/display-core';
+import {
+  EXPORT_MAX_RECORDS,
+  FormatExportLimitNotice,
+  type DisplayRecord,
+  type SortState,
+} from '@memberjunction/display-core';
 import type { SimpleExecuteQueryParams } from '@memberjunction/interactive-component-types';
 import type { DisplayReactRuntime } from './mj-display-registry.js';
 
@@ -25,6 +30,17 @@ export const DEFAULT_VIEWER_MAX_CACHED_ROWS = 1000; // Matches 6.2 EntityDataGri
 
 /** Maximum number of server pages retained in partial cache mode before oldest-first eviction. */
 export const MAX_CACHED_VIEWER_PAGES = 10; // Matches 6.2 EntityDataGrid 10-page FIFO cache cap
+
+/** Chunk size requested per server round-trip when exporting large SQL-paged datasets. */
+export const EXPORT_FETCH_CHUNK_SIZE = 5_000; // Balances export throughput against server page memory
+
+/** Result returned by {@link AdaptiveViewerState.FetchAllRowsForExport}. */
+export interface ViewerExportRowsResult {
+  readonly Rows: readonly DisplayRecord[];
+  readonly TotalRowCount: number;
+  readonly Truncated: boolean;
+  readonly Note?: string;
+}
 
 export type ViewerCacheMode = 'loading' | 'full' | 'partial';
 
@@ -276,6 +292,8 @@ export interface AdaptiveViewerState {
   readonly HandlePageChange: (nextPage: number, nextPageSize: number) => void;
   readonly HandleSortChange: (field: string | null, direction: 'asc' | 'desc' | null) => void;
   readonly RetryLastFailed: () => void;
+  /** Collects every matching row across all pages up to `maxRecords` (defaulting to `EXPORT_MAX_RECORDS`). */
+  readonly FetchAllRowsForExport: (source: 'view' | 'query', maxRecords?: number) => Promise<ViewerExportRowsResult>;
 }
 
 /**
@@ -757,6 +775,78 @@ export function UseAdaptivePagedDataset<TMeta>(
     return raw;
   }, [cacheMode, allSortedRows, initialWindowRows, safeMaxNonGridRows]);
 
+  const fetchAllRowsForExport = reactLib.useCallback(
+    async (source: 'view' | 'query', maxRecords: number = EXPORT_MAX_RECORDS): Promise<ViewerExportRowsResult> => {
+      const limit = Math.max(1, Math.floor(maxRecords));
+      const opts = optionsRef.current;
+
+      // Full-cache mode already holds every matching row in memory (in active sort order).
+      if (cacheModeRef.current === 'full' && allSortedRowsRef.current && totalRowCountRef.current <= limit) {
+        return {
+          Rows: allSortedRowsRef.current,
+          TotalRowCount: totalRowCountRef.current,
+          Truncated: false,
+        };
+      }
+
+      if (!opts.Enabled) {
+        return { Rows: [], TotalRowCount: 0, Truncated: false };
+      }
+
+      const collected: DisplayRecord[] = [];
+      let offset = 0;
+      let knownTotal = totalRowCountRef.current;
+      const sortToUse = activeSortRef.current;
+
+      while (collected.length < limit) {
+        const remaining = limit - collected.length;
+        const reqMax = Math.min(EXPORT_FETCH_CHUNK_SIZE, remaining);
+        const page = await opts.FetchPage({
+          StartRow: offset,
+          MaxRows: reqMax,
+          Sort: sortToUse,
+          IsInitialLoad: false,
+        });
+        if (!page.Success) {
+          throw new Error(page.ErrorMessage || 'Failed to load rows for export.');
+        }
+        if (typeof page.TotalRowCount === 'number' && page.TotalRowCount >= 0) {
+          knownTotal = Math.max(knownTotal, page.TotalRowCount);
+        }
+        if (page.Rows.length === 0) {
+          break;
+        }
+        const space = limit - collected.length;
+        if (page.Rows.length <= space) {
+          for (let i = 0; i < page.Rows.length; i++) {
+            collected.push(page.Rows[i]!);
+          }
+        } else {
+          for (let i = 0; i < space; i++) {
+            collected.push(page.Rows[i]!);
+          }
+        }
+        offset += page.Rows.length;
+        if (knownTotal > 0 && offset >= Math.min(knownTotal, limit)) {
+          break;
+        }
+        if (page.Rows.length < reqMax && (knownTotal === 0 || offset >= knownTotal)) {
+          break;
+        }
+      }
+
+      const effectiveTotal = Math.max(knownTotal, collected.length);
+      const truncated = effectiveTotal > limit;
+      return {
+        Rows: collected,
+        TotalRowCount: effectiveTotal,
+        Truncated: truncated,
+        ...(truncated ? { Note: FormatExportLimitNotice(effectiveTotal, limit, source) } : {}),
+      };
+    },
+    [],
+  );
+
   return {
     PageRows: pageRows,
     AllCachedRows: allSortedRows,
@@ -773,5 +863,6 @@ export function UseAdaptivePagedDataset<TMeta>(
     HandlePageChange: handlePageChange,
     HandleSortChange: handleSortChange,
     RetryLastFailed: retryLastFailed,
+    FetchAllRowsForExport: fetchAllRowsForExport,
   };
 }

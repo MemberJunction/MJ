@@ -37,3 +37,5 @@ export * from './components/TreeView.js';
 export * from './components/HierarchyTree.js';
 export * from './components/DrilldownTabsPane.js';
 export * from './components/BulkEditStudio.js';
+export * from './components/DisplayExportMenu.js';
+export * from './components/Exportable.js';
