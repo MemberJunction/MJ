@@ -727,14 +727,15 @@ async function main() {
       return provider.ExecuteSQL(platform === 'postgresql' ? pgSql : ssSql, params, { isMutation: true }, systemUser);
     };
     const execAdminOpSql = async (ssSql, pgSql, params = []) => {
+      const safeParams = params.map((p) => (p instanceof Date ? p.toISOString() : p));
       return RunInEntityTransaction(provider, async () => {
         if (platform === 'postgresql') {
           await provider.ExecuteSQL("SELECT set_config('mj.inbox_op_write', '1', true)", [], { isMutation: true }, systemUser);
-          return provider.ExecuteSQL(pgSql, params, { isMutation: true }, systemUser);
+          return provider.ExecuteSQL(pgSql, safeParams, { isMutation: true }, systemUser);
         }
         await provider.ExecuteSQL("EXEC sys.sp_set_session_context @key = N'mj_inbox_op_write', @value = 1, @read_only = 0", [], { isMutation: true }, systemUser);
         try {
-          return await provider.ExecuteSQL(ssSql, params, { isMutation: true }, systemUser);
+          return await provider.ExecuteSQL(ssSql, safeParams, { isMutation: true }, systemUser);
         } finally {
           await provider.ExecuteSQL("EXEC sys.sp_set_session_context @key = N'mj_inbox_op_write', @value = 0, @read_only = 0", [], { isMutation: true }, systemUser);
         }
@@ -1565,11 +1566,13 @@ async function main() {
     const newerPolicyJson = JSON.stringify({ IncludedFolders: ['Inbox', 'Sent'] });
     const cfgUpdateM02 = await UpdateInboxAccountSyncConfig(provider, systemUser, {
       AccountID: aliceOutlook.ID,
-      UpdateSyncPolicyJSON: true,
+      UpdateSyncPolicy: true,
       SyncPolicyJSON: newerPolicyJson,
       UpdateIsActive: true,
       IsActive: false,
-      OrgPolicy: { DefaultIntervalMinutes: 5, MinIntervalMinutes: 1, AllowUserOverride: true },
+      DefaultIntervalMinutes: 5,
+      MinIntervalMinutes: 1,
+      AllowUserOverride: true,
     });
     assert.equal(cfgUpdateM02.Updated, true, 'R5-M02: Dedicated sync config update must succeed');
     const revAfterDedicatedCfg = cfgUpdateM02.SyncConfigRevision;
@@ -1600,7 +1603,9 @@ async function main() {
       AccountID: aliceOutlook.ID,
       UpdateIsActive: true,
       IsActive: true,
-      OrgPolicy: { DefaultIntervalMinutes: 5, MinIntervalMinutes: 1, AllowUserOverride: true },
+      DefaultIntervalMinutes: 5,
+      MinIntervalMinutes: 1,
+      AllowUserOverride: true,
     });
     assert.equal(reactivateM02.Updated, true);
     afterPolicyEdit.SyncConfigRevision = reactivateM02.SyncConfigRevision;
@@ -1611,7 +1616,7 @@ async function main() {
       `UPDATE "${schemaName}"."InboxAccount" SET "HealthStatus" = 'Throttled', "ConsecutiveSyncErrors" = 3, "ReauthNotificationPending" = FALSE, "ReauthNotifiedAt" = NULL, "ReauthEpisodeID" = NULL WHERE "ID" = $1`,
       [aliceOutlook.ID],
     );
-    const staleResetNonReauth = await ResetAccountAfterReconnect(provider, systemUser, aliceOutlook.ID, aliceUca.ID);
+    const staleResetNonReauth = await ResetInboxAccountAfterReconnect(provider, systemUser, aliceOutlook.ID, aliceUca.ID);
     assert.equal(staleResetNonReauth, false, 'R5-L04: ResetAccountAfterReconnect MUST return false when account is Throttled (not in reauth state)');
     const afterStaleReset = (await rv.RunView(
       { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${aliceOutlook.ID}'`, ResultType: 'simple', BypassCache: true },
