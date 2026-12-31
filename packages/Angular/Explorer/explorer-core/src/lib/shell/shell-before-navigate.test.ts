@@ -618,7 +618,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
 
       let releaseActivate!: () => void;
       let blockedOnce = false;
-      const origSetActive = appManager.SetActiveApp;
+      const origSetActive = appManager.SetActiveApp as unknown as (id: string) => Promise<void>;
       appManager.SetActiveApp = vi.fn(async (id: string) => {
         if (!blockedOnce) {
           blockedOnce = true;
