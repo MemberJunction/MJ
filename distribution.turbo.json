@@ -2,6 +2,7 @@
   "$schema": "https://turbo.build/schema.json",
   "globalPassThroughEnv": [
     "AI_VENDOR_API_KEY__*",
+    "ANTHROPIC_WORKSPACE_ID",
     "MJ_*",
     "DB_*",
     "CODEGEN_DB_*",
