@@ -11,6 +11,7 @@
  */
 
 import {
+    AgentExecutionContext,
     BaseVisibilityRule,
     CompositeKey,
     type IMetadataProvider,
@@ -707,16 +708,23 @@ async function loadGraphCanonFlags(
         populateFlagsFromGraphEngine(graphIds, ctx.Provider, out);
         return { Flags: out, LimitExceeded: false };
     }
-    const [graphRes, typeRes] = await Promise.all([
-        readRuleRows<GraphFlagRow>(
-            ctx,
-            readUser,
-            'MJ: Graphs',
-            ['ID', 'Status', 'GraphTypeID', 'PublishNonHumanApprovals'],
-            BuildSqlInClause('ID', graphIds),
-        ),
-        readRuleRows<GraphTypeFlagRow>(ctx, readUser, 'MJ: Graph Types', ['ID', 'IsCanon'], ''),
-    ]);
+    const readFlagRows = () =>
+        Promise.all([
+            readRuleRows<GraphFlagRow>(
+                ctx,
+                readUser,
+                'MJ: Graphs',
+                ['ID', 'Status', 'GraphTypeID', 'PublishNonHumanApprovals'],
+                BuildSqlInClause('ID', graphIds),
+            ),
+            readRuleRows<GraphTypeFlagRow>(ctx, readUser, 'MJ: Graph Types', ['ID', 'IsCanon'], ''),
+        ]);
+    // The system-user read is internal bookkeeping for concepts the principals could already read, so it must
+    // not be judged as the running agent acting for the system user: the Personal Graph binding guard would
+    // refuse it even when the graph's owner authorized the agent. Reads made as a principal stay in the agent context.
+    const [graphRes, typeRes] = await (systemUser
+        ? AgentExecutionContext.Instance.RunWithoutAgent(readFlagRows)
+        : readFlagRows());
     if (graphRes.LimitExceeded || typeRes.LimitExceeded) {
         return { Flags: out, LimitExceeded: true };
     }

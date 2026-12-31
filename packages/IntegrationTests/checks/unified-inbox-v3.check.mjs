@@ -50,6 +50,7 @@ import {
     InboxService,
     LoadAndResolveEffectiveInboxPolicy,
     LoadInboxServer,
+    ResolveEffectiveInboxPolicy,
     RunInInboxServerWriteScope,
 } from '../../Communication/inbox-server/dist/index.js';
 import {
@@ -371,7 +372,9 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         SetProvider(provider);
         await UserCache.Instance.Refresh(provider);
 
+        // The seeded system user first: another check on the same database can leave its own Owner behind
         systemUser =
+            UserCache.Instance?.GetSystemUser() ??
             UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
             UserCache.Instance?.Users?.find((u) => u.IsActive) ??
             provider.CurrentUser;
@@ -459,14 +462,15 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             });
         }
 
-        // Temporarily add MJ: Companies to DeterministicT0 resolver targets
+        // Temporarily add MJ: Companies to DeterministicT0 resolver targets. Scan mode matches company names in the
+        // message text; by default a target with a domain field is only looked up by the participants' domains and names.
         const origT0Config = t0Resolver.ConfigurationJSON;
         t0Resolver.ConfigurationJSON = JSON.stringify({
             RequireLiveReadAccess: true,
             DefaultConfidence: 0.9,
             MinTokenLength: 3,
             Targets: [
-                { EntityName: 'MJ: Companies', DisplayField: 'Name', CodeField: 'Domain' },
+                { EntityName: 'MJ: Companies', DisplayField: 'Name', CodeField: 'Domain', MatchMode: 'Scan' },
                 { EntityName: 'MJ: Users', DisplayField: 'Name', CodeField: 'Email' },
             ],
         });
@@ -698,7 +702,11 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
                 BodyRetentionDays: 90,
                 EnableAITriage: false,
                 DefaultTriagePromptID: UNIFIED_INBOX_WORLD.prompts.OrgTriagePromptID,
-                ConfigJSON: JSON.stringify({ InternalDomains: UNIFIED_INBOX_WORLD.internalDomains }),
+                // Off by default; Check 3a proves both the default and the confirmation step an org turns on here.
+                ConfigJSON: JSON.stringify({
+                    InternalDomains: UNIFIED_INBOX_WORLD.internalDomains,
+                    RequireExternalSendConfirm: true,
+                }),
                 IsActive: true,
             },
             track,
@@ -1468,7 +1476,14 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             process.env[INBOX_HMAC_SECRET_ENV],
         );
 
-        // 3a. Missing ExternalAcknowledged -> REJECTED
+        // 3a. The confirmation step is off unless an organization policy turns it on, as this check's policy does
+        const policyWithoutConfirm = ResolveEffectiveInboxPolicy({ UserID: execUser.ID }, [
+            { ...orgPolicyEntity.GetAll(), ConfigJSON: JSON.stringify({ InternalDomains: UNIFIED_INBOX_WORLD.internalDomains }) },
+        ]);
+        assert.equal(policyWithoutConfirm.AppliedPolicyIDs.length, 1, 'The organization policy must be the one resolved');
+        assert.equal(policyWithoutConfirm.EffectivePolicy.RequireExternalSendConfirm, false);
+
+        // Missing ExternalAcknowledged -> REJECTED
         const rejectNoAck = await routeOp(provider, execUser, 'Inbox.SendMessage', {
             AccountID: localAccount.ID,
             RecipientsJSON: JSON.stringify(externalRecipients),
@@ -1478,6 +1493,7 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             ExternalAcknowledged: false,
         });
         assert.equal(rejectNoAck.Success, false, 'External send without ExternalAcknowledged MUST be rejected');
+        assert.match(rejectNoAck.ErrorMessage, /ExternalAcknowledged/, 'The rejection must be about the missing confirmation');
 
         // 3b. Stale AudienceHash -> REJECTED
         const rejectStaleHash = await routeOp(provider, execUser, 'Inbox.SendMessage', {
@@ -1781,14 +1797,59 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             { Name: 'Subject', Value: 'Agent Proposed External Follow-Up', Type: 'Input' },
             { Name: 'BodyPlainText', Value: 'Agent draft awaiting human approval.', Type: 'Input' },
         ];
-        const actionResult = await sendAction.Run({
-            Action: { ID: sendInboxActionId, Name: 'Send Inbox Message' },
-            ContextUser: execUser,
-            Provider: provider,
-            Params: actionParams,
-            Context: { AgentID: testAgent.ID, AgentRunID: testAgentRun.ID },
-            ActionExecutionLogID: testActionLog.ID,
-        });
+        const runSendAsAgent = (params) =>
+            sendAction.Run({
+                Action: { ID: sendInboxActionId, Name: 'Send Inbox Message' },
+                ContextUser: execUser,
+                Provider: provider,
+                Params: params,
+                Context: { AgentID: testAgent.ID, AgentRunID: testAgentRun.ID },
+                ActionExecutionLogID: testActionLog.ID,
+            });
+
+        // Until the user binds the agent to their connected account, the agent cannot send from it and no draft is stored
+        const unboundParams = actionParams.map((p) => (p.Name === 'Subject' ? { ...p, Value: 'Unbound Agent Send Attempt' } : { ...p }));
+        const unboundResult = await runSendAsAgent(unboundParams);
+        assert.equal(unboundResult.Success, false, 'Agent without a binding MUST NOT send from a connected account');
+        assert.match(unboundResult.Message, /This agent does not have permission to access your connected/);
+        const unboundDrafts = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `AccountID = '${EscapeSQLString(localAccount.ID)}' AND Subject = 'Unbound Agent Send Attempt'`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(unboundDrafts.Success, true, unboundDrafts.ErrorMessage);
+        assert.equal(unboundDrafts.Results.length, 0, 'Refused agent send MUST NOT persist a message');
+
+        // execUser authorizes the agent on that connected account; bindings need an account type the organization has enabled
+        const m365UcaType = await provider.GetEntityObject('MJ: User Connected Account Types', systemUser);
+        assert.equal(await m365UcaType.Load(m365UcaTypeId), true, 'microsoft365 UCA type must load');
+        if (!m365UcaType.IsEnabledForOrg) {
+            m365UcaType.IsEnabledForOrg = true;
+            assert.equal(await m365UcaType.Save(), true, m365UcaType.LatestResult?.CompleteMessage);
+            restoreActions.push(async () => {
+                m365UcaType.IsEnabledForOrg = false;
+                await m365UcaType.Save();
+            });
+        }
+        await saveTrackedEntity(
+            provider,
+            execUser,
+            'MJ: User Connected Account Bindings',
+            {
+                UserConnectedAccountID: UNIFIED_INBOX_WORLD.connectedAccount.UserConnectedAccountID,
+                UserID: execUser.ID,
+                TargetEntityID: provider.EntityByName('MJ: AI Agents').ID,
+                TargetRecordID: testAgent.ID,
+                IsEnabled: true,
+            },
+            track,
+        );
+        const actionResult = await runSendAsAgent(actionParams);
         assert.equal(actionResult.Success, true, actionResult.Message);
         assert.equal(actionResult.ResultCode, 'PENDING_APPROVAL', 'Agent external send MUST route to PENDING_APPROVAL');
 
@@ -2036,6 +2097,8 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         assert.equal(approvedSaved, true, liveFwdReqEntity.LatestResult?.CompleteMessage);
 
         // Append & sync a newer confidential inbound message into thr-uibx-em-rules BEFORE dispatch!
+        // Everyone already on the thread (the original sender and the forward recipient queued above) is on CC, because a
+        // message that drops a participant is split into its own thread and would no longer test this one.
         AppendLocalJsonItems(
             tempMockDir,
             UNIFIED_INBOX_WORLD.principals.exec.Email,
@@ -2050,7 +2113,7 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
                         FromName: 'Claire Vance',
                         To: UNIFIED_INBOX_WORLD.principals.exec.Email,
                         ToRecipients: [UNIFIED_INBOX_WORLD.principals.exec.Email],
-                        CCRecipients: [],
+                        CCRecipients: ['alerts@vendor-monitor.example', ...externalRecipients.map((r) => r.Address)],
                         BCCRecipients: [],
                         Subject: 'Re: [P0 Security] TLS Certificate Rotation Schedule',
                         Body: 'INTERNAL ONLY: walk-away price is 4.2M — do not forward externally.',
@@ -2222,14 +2285,21 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         assert.equal(restrictedHover.Allowed, false, 'Principal B MUST be denied company hovercard');
         assert.equal(restrictedHover.FieldsJSON, undefined, 'Principal B MUST receive zero hovercard fields');
 
-        const restrictedT0Candidates = await new DeterministicT0Resolver().ResolveCandidates(
-            provider,
-            { UserID: restrictedUser.ID, ContextUser: restrictedUser, IsSystem: false },
-            'Please review Meridian Apex Holdings (meridian-apex.example).',
-            process.env[INBOX_HMAC_SECRET_ENV],
-            [],
-            [{ EntityName: 'MJ: Companies', DisplayField: 'Name', CodeField: 'Domain' }],
+        const resolveCompanyCandidates = (user) =>
+            new DeterministicT0Resolver().ResolveCandidates(
+                provider,
+                { UserID: user.ID, ContextUser: user, IsSystem: false },
+                'Please review Meridian Apex Holdings (meridian-apex.example).',
+                process.env[INBOX_HMAC_SECRET_ENV],
+                [],
+                [{ EntityName: 'MJ: Companies', DisplayField: 'Name', CodeField: 'Domain', MatchMode: 'Scan' }],
+            );
+        const execT0Candidates = await resolveCompanyCandidates(execUser);
+        assert.ok(
+            execT0Candidates.some((c) => UUIDsEqual(c.TargetRecordID, targetCompany.ID)),
+            'Principal A MUST receive the company T0 link for the same text, so the 0 below comes from permissions',
         );
+        const restrictedT0Candidates = await resolveCompanyCandidates(restrictedUser);
         assert.equal(
             restrictedT0Candidates.length,
             0,
@@ -2858,6 +2928,7 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
                     'MJ: Inbox Agent Extensions',
                     'MJ: Inbox Rules',
                     'MJ: Inbox Governance Policies',
+                    'MJ: User Connected Account Bindings',
                     'MJ: AI Agent Requests',
                     'MJ: AI Prompt Runs',
                     'MJ: Action Execution Logs',
