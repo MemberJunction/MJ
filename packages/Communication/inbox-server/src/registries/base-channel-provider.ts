@@ -9876,15 +9876,20 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     const primarySelfEmail = userEmail || meProfile.Emails[0] || '';
     const selfEmailDomain = extractEmailDomain(primarySelfEmail);
 
-    // R3-H11 / R4-H08: Parse durable Teams continuation state (pendingNextChatsUrl, per-chat
-    // pendingChatMessageLinks, and pendingHighWatermarkMs) so >250 chats and >250 messages/chat
-    // resume cleanly across sweeps while holding the global syncedAt watermark anchored!
+    // R3-H11 / R4-H08 / R5-H01: Capture traversal start time before listing chats and parse
+    // durable Teams continuation state (pendingNextChatsUrl, pendingChatMessageLinks,
+    // pendingTraversalStartedAt, pendingHighWatermark, and carried failure markers) so >250 chats
+    // and >250 messages/chat resume across sweeps without losing messages arriving mid-traversal!
+    const sweepStartMs = Date.now();
     const parsedTeamsExtra = (() => {
       if (forceFullSync || !ctx.Account.SyncCursorJSON?.trim()) {
         return {
           PendingNextChatsUrl: null as string | null,
           PendingChatMessageLinks: {} as Record<string, string>,
           PendingHighWatermarkMs: null as number | null,
+          PendingTraversalStartedAtMs: null as number | null,
+          PendingEarliestFailedMs: null as number | null,
+          PendingHasFailedWithoutTimestamp: false,
         };
       }
       try {
@@ -9903,16 +9908,25 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           }
         }
         const rawHigh = parseIsoTimestampMs(obj['pendingHighWatermark']);
+        const rawTraversalStart = parseIsoTimestampMs(obj['pendingTraversalStartedAt']);
+        const rawEarliestFailed = parseIsoTimestampMs(obj['pendingEarliestFailed']);
+        const rawHasFailedWithoutTs = obj['pendingHasFailedWithoutTimestamp'] === true;
         return {
           PendingNextChatsUrl: rawChats,
           PendingChatMessageLinks: rawMsgLinks,
           PendingHighWatermarkMs: rawHigh,
+          PendingTraversalStartedAtMs: rawTraversalStart,
+          PendingEarliestFailedMs: rawEarliestFailed,
+          PendingHasFailedWithoutTimestamp: rawHasFailedWithoutTs,
         };
       } catch {
         return {
           PendingNextChatsUrl: null as string | null,
           PendingChatMessageLinks: {} as Record<string, string>,
           PendingHighWatermarkMs: null as number | null,
+          PendingTraversalStartedAtMs: null as number | null,
+          PendingEarliestFailedMs: null as number | null,
+          PendingHasFailedWithoutTimestamp: false,
         };
       }
     })();
@@ -10391,20 +10405,39 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           meProfile.UserId,
         );
 
-    // R4-H08: Hold the global syncedAt watermark strictly anchored whenever chat pagination OR any
-    // chat's message pagination has remaining continuations or encountered an invalid/cyclic link!
+    // R4-H08 / R5-H01: Hold the global syncedAt watermark strictly anchored whenever chat pagination OR any
+    // chat's message pagination has remaining continuations or encountered an invalid/cyclic link.
+    // When a multi-sweep continuation drains, clamp the committed watermark to the traversal start
+    // boundary (minus a 60s clock-skew/visibility overlap) so messages arriving in already-visited chats
+    // between sweeps are ALWAYS re-discovered on the next sweep!
+    const TEAMS_CONTINUATION_OVERLAP_MS = 60_000;
     const hasPendingChatLinks = Object.keys(nextPendingChatLinks).length > 0;
     const hasDurableTeamsContinuation = Boolean(nextPendingChatsUrl || hasPendingChatLinks);
+    const wasDrainingContinuation = Boolean(
+      parsedTeamsExtra.PendingNextChatsUrl ||
+      Object.keys(parsedTeamsExtra.PendingChatMessageLinks).length > 0 ||
+      parsedTeamsExtra.PendingTraversalStartedAtMs !== null,
+    );
     if (ctx.AbortSignal?.aborted || invalidPaginationLinkSeen) {
       hasFailedWithoutTimestamp = true;
+    }
+    if (parsedTeamsExtra.PendingHasFailedWithoutTimestamp) {
+      hasFailedWithoutTimestamp = true;
+    }
+    if (parsedTeamsExtra.PendingEarliestFailedMs !== null) {
+      earliestFailedMs =
+        earliestFailedMs === null
+          ? parsedTeamsExtra.PendingEarliestFailedMs
+          : Math.min(earliestFailedMs, parsedTeamsExtra.PendingEarliestFailedMs);
     }
     if (parsedTeamsExtra.PendingHighWatermarkMs !== null) {
       handledTimestampsMs.push(parsedTeamsExtra.PendingHighWatermarkMs);
     }
 
+    const storedTeams = parseStoredSyncCursor(ctx.Account.SyncCursorJSON);
     let nextCursorJson: string | null;
     if (hasDurableTeamsContinuation) {
-      const storedTeams = parseStoredSyncCursor(ctx.Account.SyncCursorJSON);
+      const traversalStartMs = parsedTeamsExtra.PendingTraversalStartedAtMs ?? sweepStartMs;
       const maxHandledNow = handledTimestampsMs.length > 0 ? Math.max(...handledTimestampsMs) : null;
       const heldObj: Record<string, unknown> = {};
       if (storedTeams.SyncedAtMs !== null) {
@@ -10422,8 +10455,15 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       if (hasPendingChatLinks) {
         heldObj['pendingChatMessageLinks'] = nextPendingChatLinks;
       }
+      heldObj['pendingTraversalStartedAt'] = new Date(traversalStartMs).toISOString();
       if (maxHandledNow !== null) {
         heldObj['pendingHighWatermark'] = new Date(maxHandledNow).toISOString();
+      }
+      if (earliestFailedMs !== null) {
+        heldObj['pendingEarliestFailed'] = new Date(earliestFailedMs).toISOString();
+      }
+      if (hasFailedWithoutTimestamp) {
+        heldObj['pendingHasFailedWithoutTimestamp'] = true;
       }
       nextCursorJson = JSON.stringify(heldObj);
     } else if (chatsTruncated) {
@@ -10434,9 +10474,22 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         true,
       );
     } else {
+      let effectiveHandledTimestamps = handledTimestampsMs;
+      if (wasDrainingContinuation) {
+        if (parsedTeamsExtra.PendingTraversalStartedAtMs !== null) {
+          const safeBoundaryMs = Math.max(
+            storedTeams.SyncedAtMs ?? 0,
+            parsedTeamsExtra.PendingTraversalStartedAtMs - TEAMS_CONTINUATION_OVERLAP_MS,
+          );
+          effectiveHandledTimestamps = handledTimestampsMs.map((ts) => Math.min(ts, safeBoundaryMs));
+        } else {
+          // Legacy continuation without pendingTraversalStartedAt: hold syncedAt conservatively rather than jumping past mid-traversal arrivals.
+          effectiveHandledTimestamps = [];
+        }
+      }
       nextCursorJson = computeNextSyncCursorJson(
         ctx.Account.SyncCursorJSON,
-        handledTimestampsMs,
+        effectiveHandledTimestamps,
         earliestFailedMs,
         hasFailedWithoutTimestamp,
       );

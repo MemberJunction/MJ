@@ -886,7 +886,7 @@ async function loadUserInboxCoveredSurfaceMap(
             } else if (label.includes('google') || label.includes('gmail')) {
                 ucaTypeFamily.Set(t.ID, 'google');
                 recognizedFamilies.add('google');
-            } else if (/slack|zoom|salesforce|hubspot|github|jira|linear|notion|asana|dropbox|box|calendly|stripe/.test(label)) {
+            } else if (/\b(slack|zoom|salesforce|hubspot|github|jira|linear|notion|asana|dropbox|box|calendly|stripe)\b/.test(label)) {
                 ucaTypeFamily.Set(t.ID, 'other_known');
             }
         }

@@ -1457,23 +1457,28 @@ async function main() {
     );
     assert.equal(h05NotifRes.Success && h05NotifRes.Results.length === 1, true, `R4-H05: Expected EXACTLY 1 durable notification row for episode ${epLiveH05}, got ${h05NotifRes.Results.length}`);
 
-    // --- LIVE Gate 7 (R4-H06): Two concurrent reconnects from independently stale snapshots -> strictly increasing ConnectedAt generations + bound account NULL ExpectedConnectedAt fails closed! ---
-    const ucaSnap1 = await provider.GetEntityObject('MJ: User Connected Accounts', systemUser);
-    const ucaSnap2 = await provider.GetEntityObject('MJ: User Connected Accounts', systemUser);
-    assert.equal(await ucaSnap1.Load(aliceUca.ID), true);
-    assert.equal(await ucaSnap2.Load(aliceUca.ID), true);
-    const staleBaseDate = new Date(Date.now() - 86_400_000);
-    const preRaceLiveTs = (await getLiveAliceUcaConnectedAt()).getTime();
-    ucaSnap1.Status = 'Connected';
-    ucaSnap1.ConnectedAt = new Date(staleBaseDate.getTime());
-    ucaSnap2.Status = 'Connected';
-    ucaSnap2.ConnectedAt = new Date(staleBaseDate.getTime());
-    const [rSnap1, rSnap2] = await Promise.all([ucaSnap1.Save(), ucaSnap2.Save()]);
-    assert.equal(rSnap1 && rSnap2, true, 'R4-H06: Both concurrent reconnect saves must succeed under DB serialization');
-    const gen1 = new Date(ucaSnap1.ConnectedAt).getTime();
-    const gen2 = new Date(ucaSnap2.ConnectedAt).getTime();
-    assert.ok(Math.min(gen1, gen2) > preRaceLiveTs, `R4-H06: Both generations (${gen1}, ${gen2}) must strictly exceed pre-race DB ConnectedAt (${preRaceLiveTs})`);
-    assert.notEqual(gen1, gen2, `R4-H06: Concurrent stale-snapshot reconnects must produce strictly distinct increasing generations (${gen1} vs ${gen2})`);
+    // --- LIVE Gate 7 (R4-H06 / R5-L10): Two concurrent reconnects across TWO INDEPENDENT DB PROVIDERS/POOLS (bypassing in-process mutex) -> strictly increasing ConnectedAt generations + bound account NULL ExpectedConnectedAt fails closed! ---
+    const conn2 = await createLiveProvider();
+    try {
+      const ucaSnap1 = await provider.GetEntityObject('MJ: User Connected Accounts', systemUser);
+      const ucaSnap2 = await conn2.provider.GetEntityObject('MJ: User Connected Accounts', systemUser);
+      assert.equal(await ucaSnap1.Load(aliceUca.ID), true);
+      assert.equal(await ucaSnap2.Load(aliceUca.ID), true);
+      const staleBaseDate = new Date(Date.now() - 86_400_000);
+      const preRaceLiveTs = (await getLiveAliceUcaConnectedAt()).getTime();
+      ucaSnap1.Status = 'Connected';
+      ucaSnap1.ConnectedAt = new Date(staleBaseDate.getTime());
+      ucaSnap2.Status = 'Connected';
+      ucaSnap2.ConnectedAt = new Date(staleBaseDate.getTime());
+      const [rSnap1, rSnap2] = await Promise.all([ucaSnap1.Save(), ucaSnap2.Save()]);
+      assert.equal(rSnap1 && rSnap2, true, 'R4-H06/R5-L10: Both cross-connection concurrent reconnect saves must succeed under DB row lock');
+      const gen1 = new Date(ucaSnap1.ConnectedAt).getTime();
+      const gen2 = new Date(ucaSnap2.ConnectedAt).getTime();
+      assert.ok(Math.min(gen1, gen2) > preRaceLiveTs, `R4-H06: Both generations (${gen1}, ${gen2}) must strictly exceed pre-race DB ConnectedAt (${preRaceLiveTs})`);
+      assert.notEqual(gen1, gen2, `R4-H06/R5-L10: Cross-connection concurrent reconnects must produce strictly distinct increasing generations (${gen1} vs ${gen2})`);
+    } finally {
+      await conn2.close();
+    }
 
     // Also prove bound account CommitAccountSyncBookkeeping with NULL ExpectedConnectedAt FAILS CLOSED!
     const nullGenLease = CreateAccountSyncLeaseOwner('r4-h06-null-gen');
@@ -1551,6 +1556,69 @@ async function main() {
       revBeforePolicyEdit + 1,
       'R4-H07: Generic SyncPolicyJSON update MUST increment SyncConfigRevision via trigger',
     );
+
+    // --- LIVE Gate 8b (R5-M02): Stale DisplayLabel generic save preserves concurrent SyncPolicyJSON/IsActive WITHOUT bumping SyncConfigRevision, AND stale SyncPolicyJSON edit is REFUSED! ---
+    const staleFormSnapA = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
+    const staleFormSnapB = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
+    assert.equal(await staleFormSnapA.Load(aliceOutlook.ID), true);
+    assert.equal(await staleFormSnapB.Load(aliceOutlook.ID), true);
+    const newerPolicyJson = JSON.stringify({ IncludedFolders: ['Inbox', 'Sent'] });
+    const cfgUpdateM02 = await UpdateInboxAccountSyncConfig(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      UpdateSyncPolicyJSON: true,
+      SyncPolicyJSON: newerPolicyJson,
+      UpdateIsActive: true,
+      IsActive: false,
+      OrgPolicy: { DefaultIntervalMinutes: 5, MinIntervalMinutes: 1, AllowUserOverride: true },
+    });
+    assert.equal(cfgUpdateM02.Updated, true, 'R5-M02: Dedicated sync config update must succeed');
+    const revAfterDedicatedCfg = cfgUpdateM02.SyncConfigRevision;
+
+    // 1) Stale DisplayLabel-only save MUST preserve newer SyncPolicyJSON & IsActive=false AND NOT spuriously bump SyncConfigRevision!
+    staleFormSnapA.DisplayLabel = `Alice Outlook R5M02 Label ${suffix}`;
+    assert.equal(await staleFormSnapA.Save(), true, `R5-M02 stale DisplayLabel save failed: ${staleFormSnapA.LatestResult?.CompleteMessage}`);
+    const afterStaleLabelSave = (await rv.RunView(
+      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${aliceOutlook.ID}'`, ResultType: 'simple', BypassCache: true },
+      systemUser,
+    )).Results[0];
+    assert.equal(afterStaleLabelSave.DisplayLabel, `Alice Outlook R5M02 Label ${suffix}`, 'R5-M02: DisplayLabel edit must apply');
+    assert.equal(afterStaleLabelSave.SyncPolicyJSON, newerPolicyJson, 'R5-M02: Stale DisplayLabel save MUST preserve concurrent SyncPolicyJSON');
+    assert.equal(Boolean(afterStaleLabelSave.IsActive), false, 'R5-M02: Stale DisplayLabel save MUST preserve concurrent IsActive=false');
+    assert.equal(Number(afterStaleLabelSave.SyncConfigRevision), revAfterDedicatedCfg, 'R5-M02: Stale DisplayLabel save MUST NOT spuriously bump SyncConfigRevision');
+
+    // 2) Stale SyncPolicyJSON save from outdated SyncConfigRevision MUST be refused!
+    staleFormSnapB.SyncPolicyJSON = JSON.stringify({ IncludedFolders: ['StaleOverwrite'] });
+    assert.equal(await staleFormSnapB.Save(), false, 'R5-M02: Stale SyncPolicyJSON edit MUST fail closed on stale SyncConfigRevision');
+    const afterRefusedStalePolicy = (await rv.RunView(
+      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${aliceOutlook.ID}'`, ResultType: 'simple', BypassCache: true },
+      systemUser,
+    )).Results[0];
+    assert.equal(afterRefusedStalePolicy.SyncPolicyJSON, newerPolicyJson, 'R5-M02: Live SyncPolicyJSON must remain untouched after conflict refusal');
+
+    // Re-activate aliceOutlook for subsequent checks
+    const reactivateM02 = await UpdateInboxAccountSyncConfig(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      UpdateIsActive: true,
+      IsActive: true,
+      OrgPolicy: { DefaultIntervalMinutes: 5, MinIntervalMinutes: 1, AllowUserOverride: true },
+    });
+    assert.equal(reactivateM02.Updated, true);
+    afterPolicyEdit.SyncConfigRevision = reactivateM02.SyncConfigRevision;
+
+    // --- LIVE R5-L04: ResetAccountAfterReconnect does NOT clear unrelated Throttled backoff when not in reauth state ---
+    await execAdminOpSql(
+      `UPDATE [${schemaName}].[InboxAccount] SET [HealthStatus] = 'Throttled', [ConsecutiveSyncErrors] = 3, [ReauthNotificationPending] = 0, [ReauthNotifiedAt] = NULL, [ReauthEpisodeID] = NULL WHERE [ID] = @p0`,
+      `UPDATE "${schemaName}"."InboxAccount" SET "HealthStatus" = 'Throttled', "ConsecutiveSyncErrors" = 3, "ReauthNotificationPending" = FALSE, "ReauthNotifiedAt" = NULL, "ReauthEpisodeID" = NULL WHERE "ID" = $1`,
+      [aliceOutlook.ID],
+    );
+    const staleResetNonReauth = await ResetAccountAfterReconnect(provider, systemUser, aliceOutlook.ID, aliceUca.ID);
+    assert.equal(staleResetNonReauth, false, 'R5-L04: ResetAccountAfterReconnect MUST return false when account is Throttled (not in reauth state)');
+    const afterStaleReset = (await rv.RunView(
+      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${aliceOutlook.ID}'`, ResultType: 'simple', BypassCache: true },
+      systemUser,
+    )).Results[0];
+    assert.equal(afterStaleReset.HealthStatus, 'Throttled', 'R5-L04: HealthStatus=Throttled must remain intact');
+    assert.equal(Number(afterStaleReset.ConsecutiveSyncErrors), 3, 'R5-L04: ConsecutiveSyncErrors must remain intact');
 
     // --- LIVE R4-M11: Interval edit recalculates NextBackgroundSyncAt from LIVE locked LastSyncedAt ---
     await execAdminOpSql(

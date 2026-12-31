@@ -2,12 +2,15 @@ import {
   BaseEntity,
   BaseEntityResult,
   CompositeKey,
+  DatabaseProviderBase,
+  RunInEntityTransaction,
   ValidationErrorInfo,
   ValidationErrorType,
+  WellKnownUserSource,
   type EntityDeleteOptions,
   type EntitySaveOptions,
 } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
 import { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { EnforceInboxZeroBypassDirectLoad } from '@memberjunction/core-entities-server';
 import {
@@ -106,12 +109,91 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
         if (healthField && (!healthField.Value || healthField.Value === '')) {
           this.HealthStatus = 'Healthy';
         }
+      } else if (this.ID && this.ProviderToUse instanceof DatabaseProviderBase) {
+        // R4-H07 / R5-M02: Guard generic updates atomically under a DB row lock so:
+        //  1) Stale SyncPolicyJSON / IsActive edits fail closed when SyncConfigRevision has moved on.
+        //  2) Stale unrelated saves (e.g. DisplayLabel-only edit) refresh live SyncPolicyJSON and
+        //     IsActive from the locked row before spUpdateInboxAccount so newer config is NEVER
+        //     silently reverted and SyncConfigRevision is NOT spuriously bumped!
+        // Live HealthStatus preservation and SyncConfigRevision bumping remain enforced atomically
+        // inside the database by TR_InboxAccount_GuardOperationalUpdate.
+        return this.saveGenericUpdateWithConfigRevisionFence(this.ProviderToUse, options);
       }
-      // R4-H07: Live HealthStatus preservation and SyncConfigRevision bumping on generic updates
-      // are enforced atomically inside the database by TR_InboxAccount_GuardOperationalUpdate
-      // whenever session flag mj_inbox_op_write <> 1 (eliminating read-before-write races).
     }
     return super.Save(options);
+  }
+
+  private async saveGenericUpdateWithConfigRevisionFence(
+    provider: DatabaseProviderBase,
+    options?: EntitySaveOptions,
+  ): Promise<boolean> {
+    const policyField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('SyncPolicyJSON') : undefined;
+    const isActiveField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('IsActive') : undefined;
+    const revField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('SyncConfigRevision') : undefined;
+    const policyDirty = Boolean(policyField?.Dirty);
+    const isActiveDirty = Boolean(isActiveField?.Dirty);
+    const rawExpectedRev = revField?.OldValue ?? revField?.Value ?? this.SyncConfigRevision ?? 0;
+    const expectedRev = Number.isFinite(Number(rawExpectedRev)) ? Number(rawExpectedRev) : 0;
+    const conflictField = policyDirty ? 'SyncPolicyJSON' : 'IsActive';
+
+    let conflictDetected = false;
+    let innerSaveReturnedFalse = false;
+    try {
+      await withProviderInboxAccountLock(provider, this.ID, () =>
+        RunInEntityTransaction(provider, async () => {
+          const lockUser =
+            (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? this.ContextCurrentUser;
+          const schema = provider.ConfigData?.MJCoreSchemaName?.trim() || '__mj';
+          const isPg = provider.PlatformKey === 'postgresql';
+          const lockSql = isPg
+            ? `SELECT "SyncConfigRevision", "SyncPolicyJSON", "IsActive" FROM "${schema.replace(/"/g, '""')}"."InboxAccount" WHERE "ID" = $1 FOR UPDATE`
+            : `SELECT [SyncConfigRevision], [SyncPolicyJSON], [IsActive] FROM [${schema.replace(/\]/g, ']]')}].[InboxAccount] WITH (UPDLOCK, ROWLOCK) WHERE [ID] = @p0`;
+          const rows = await provider.ExecuteSQL<{
+            SyncConfigRevision?: number | string | null;
+            SyncPolicyJSON?: string | null;
+            IsActive?: boolean | number | null;
+          }>(
+            lockSql,
+            [this.ID],
+            { isMutation: true, description: 'InboxAccount generic save config-revision row lock' },
+            lockUser,
+          );
+          const liveRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+          if (liveRow) {
+            const liveRev = Number(liveRow.SyncConfigRevision ?? 0);
+            if ((policyDirty || isActiveDirty) && liveRev !== expectedRev) {
+              conflictDetected = true;
+              throw new InboxAccountConfigConflictError();
+            }
+            if (!policyDirty) {
+              this.SyncPolicyJSON = liveRow.SyncPolicyJSON ?? null;
+            }
+            if (!isActiveDirty) {
+              this.IsActive = liveRow.IsActive === true || liveRow.IsActive === 1;
+            }
+          }
+          const saved = await super.Save(options);
+          if (!saved) {
+            innerSaveReturnedFalse = true;
+            throw new InboxAccountInnerSaveFailedError();
+          }
+        }),
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof InboxAccountConfigConflictError || conflictDetected) {
+        this.recordRefusal(
+          'update',
+          conflictField,
+          'This Inbox account configuration was updated concurrently (stale SyncConfigRevision). Reload the account and retry.',
+        );
+        return false;
+      }
+      if (err instanceof InboxAccountInnerSaveFailedError || innerSaveReturnedFalse) {
+        return false;
+      }
+      throw err;
+    }
   }
 
   public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
@@ -147,5 +229,50 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
       }
     }
     return forbidden;
+  }
+}
+
+class InboxAccountConfigConflictError extends Error {
+  constructor() {
+    super('InboxAccount SyncConfigRevision conflict');
+    this.name = 'InboxAccountConfigConflictError';
+  }
+}
+
+class InboxAccountInnerSaveFailedError extends Error {
+  constructor() {
+    super('InboxAccount inner Save returned false');
+    this.name = 'InboxAccountInnerSaveFailedError';
+  }
+}
+
+const INBOX_ACCOUNT_PROVIDER_LOCKS = new WeakMap<object, Map<string, Promise<void>>>();
+
+async function withProviderInboxAccountLock<T>(
+  provider: object,
+  accountId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  let map = INBOX_ACCOUNT_PROVIDER_LOCKS.get(provider);
+  if (!map) {
+    map = new Map<string, Promise<void>>();
+    INBOX_ACCOUNT_PROVIDER_LOCKS.set(provider, map);
+  }
+  const key = NormalizeUUID(accountId);
+  const previous = map.get(key) ?? Promise.resolve();
+  let releaseCurrent!: () => void;
+  const current = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  const chained = previous.then(() => current);
+  map.set(key, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    releaseCurrent();
+    if (map.get(key) === chained) {
+      map.delete(key);
+    }
   }
 }

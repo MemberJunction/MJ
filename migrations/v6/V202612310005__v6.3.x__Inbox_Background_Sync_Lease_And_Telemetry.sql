@@ -102,10 +102,11 @@ BEGIN
         RETURN;
     END
 
+    DECLARE @EffLeaseDuration INT = ISNULL(@LeaseDurationSeconds, 420);
     DECLARE @SafeDuration INT = CASE
-        WHEN @LeaseDurationSeconds IS NULL OR @LeaseDurationSeconds < 30 THEN 30
-        WHEN @LeaseDurationSeconds > 3600 THEN 3600
-        ELSE @LeaseDurationSeconds
+        WHEN @EffLeaseDuration < 30 THEN 30
+        WHEN @EffLeaseDuration > 3600 THEN 3600
+        ELSE @EffLeaseDuration
     END;
 
     DECLARE @StartedTran BIT = 0;
@@ -196,10 +197,11 @@ BEGIN
         RETURN;
     END
 
+    DECLARE @EffLeaseDuration INT = ISNULL(@LeaseDurationSeconds, 420);
     DECLARE @SafeDuration INT = CASE
-        WHEN @LeaseDurationSeconds IS NULL OR @LeaseDurationSeconds < 30 THEN 30
-        WHEN @LeaseDurationSeconds > 3600 THEN 3600
-        ELSE @LeaseDurationSeconds
+        WHEN @EffLeaseDuration < 30 THEN 30
+        WHEN @EffLeaseDuration > 3600 THEN 3600
+        ELSE @EffLeaseDuration
     END;
 
     DECLARE @StartedTran BIT = 0;
@@ -534,10 +536,11 @@ BEGIN
                 SET @EffectiveNextSync = @EffectiveCooldown;
         END
 
+        DECLARE @EffClaimSec INT = ISNULL(@NotificationClaimSeconds, 120);
         DECLARE @SafeClaimSec INT = CASE
-            WHEN @NotificationClaimSeconds IS NULL OR @NotificationClaimSeconds < 30 THEN 30
-            WHEN @NotificationClaimSeconds > 900 THEN 900
-            ELSE @NotificationClaimSeconds
+            WHEN @EffClaimSec < 30 THEN 30
+            WHEN @EffClaimSec > 900 THEN 900
+            ELSE @EffClaimSec
         END;
         DECLARE @EffectiveEpisodeID UNIQUEIDENTIFIER = NULL;
         DECLARE @NewClaimExpiresAt DATETIMEOFFSET = NULL;
@@ -660,10 +663,11 @@ BEGIN
         RETURN;
     END
 
+    DECLARE @EffClaimSeconds INT = ISNULL(@ClaimDurationSeconds, 120);
     DECLARE @SafeSeconds INT = CASE
-        WHEN @ClaimDurationSeconds IS NULL OR @ClaimDurationSeconds < 30 THEN 30
-        WHEN @ClaimDurationSeconds > 900 THEN 900
-        ELSE @ClaimDurationSeconds
+        WHEN @EffClaimSeconds < 30 THEN 30
+        WHEN @EffClaimSeconds > 900 THEN 900
+        ELSE @EffClaimSeconds
     END;
 
     DECLARE @StartedTran BIT = 0;
@@ -988,6 +992,7 @@ BEGIN
                     [__mj_UpdatedAt] = GETUTCDATE()
                 WHERE [ID] = @AccountID
                   AND [UserConnectedAccountID] = @ConnectedAccountID
+                  AND ([HealthStatus] = N'Reauth Required' OR [ReauthNotificationPending] = 1 OR [ReauthNotifiedAt] IS NOT NULL OR [ReauthEpisodeID] IS NOT NULL)
                   AND (@ExpectedEpisodeID IS NULL OR [ReauthEpisodeID] IS NULL OR [ReauthEpisodeID] = @ExpectedEpisodeID);
 
                 SET @ResetRows = @@ROWCOUNT;

@@ -835,6 +835,7 @@ BEGIN
                    "__mj_UpdatedAt"                   = NOW()
              WHERE "ID" = p_AccountID
                AND "UserConnectedAccountID" = p_ConnectedAccountID
+               AND ("HealthStatus" = 'Reauth Required' OR "ReauthNotificationPending" = TRUE OR "ReauthNotifiedAt" IS NOT NULL OR "ReauthEpisodeID" IS NOT NULL)
                AND (p_ExpectedEpisodeID IS NULL OR "ReauthEpisodeID" IS NULL OR "ReauthEpisodeID" = p_ExpectedEpisodeID);
             IF FOUND THEN
                 _v_reset := 1;

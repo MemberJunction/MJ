@@ -654,6 +654,65 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         expect(acctQuerySizes.length).toBe(2);
         expect(Math.max(...acctQuerySizes)).toBeLessThanOrEqual(201);
     });
+
+    it('R5-L07: word-boundary other_known regex refuses to misclassify "Corporate Mailbox" (substring "box") as non-inbox', async () => {
+        const sysUser = { ID: '11111111-1111-4111-8111-111111111111', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const aliceId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000707';
+        const msTypeId = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000701';
+        const mailboxTypeId = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000702';
+        const provider = {
+            ProviderType: 'InMemory',
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Inbox Channel Types') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'ch-ms-707', DriverClass: 'OutlookGraph', IsActive: true }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Inbox Accounts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'acct-707',
+                                OwnerUserID: aliceId,
+                                ChannelTypeID: 'ch-ms-707',
+                                UserConnectedAccountID: 'uca-ms-707',
+                                AccountScope: 'Personal',
+                                IsActive: true,
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: msTypeId, Name: 'Microsoft 365', Code: 'MS365' },
+                            { ID: mailboxTypeId, Name: 'Corporate Mailbox', Code: 'CORP_MAILBOX' },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'uca-ms-707', UserID: aliceId, TypeID: msTypeId, Status: 'Connected' },
+                            { ID: 'uca-mb-707', UserID: aliceId, TypeID: mailboxTypeId, Status: 'Connected' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const res = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: provider,
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(res.CoveredSurfacesByUser.Get(aliceId)?.has('MicrosoftMail') ?? false).toBe(false);
+    });
 });
 
 afterEach(() => {

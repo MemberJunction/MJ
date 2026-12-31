@@ -316,6 +316,7 @@ interface ParsedGmailCursor {
   PendingHistoryPageToken: string | null;
   PendingFullListLabelIndex: number | null;
   PendingFullListPageToken: string | null;
+  PendingFullListAnchorHistoryId: string | null;
 }
 
 interface GmailHttpError extends Error {
@@ -849,6 +850,7 @@ function parseGmailCursor(syncCursorJson: string | null | undefined, forceFullSy
     PendingHistoryPageToken: null,
     PendingFullListLabelIndex: null,
     PendingFullListPageToken: null,
+    PendingFullListAnchorHistoryId: null,
   };
   if (forceFullSync || !syncCursorJson || !syncCursorJson.trim()) {
     return empty;
@@ -865,6 +867,7 @@ function parseGmailCursor(syncCursorJson: string | null | undefined, forceFullSy
       pendingHistoryPageToken?: unknown;
       pendingFullListLabelIndex?: unknown;
       pendingFullListPageToken?: unknown;
+      pendingFullListAnchorHistoryId?: unknown;
     };
     const historyId =
       typeof obj.historyId === 'string' && /^\d+$/.test(obj.historyId.trim())
@@ -888,6 +891,11 @@ function parseGmailCursor(syncCursorJson: string | null | undefined, forceFullSy
       typeof obj.pendingFullListPageToken === 'string' && obj.pendingFullListPageToken.trim().length > 0
         ? obj.pendingFullListPageToken.trim()
         : null;
+    const pendingFullListAnchorHistoryId =
+      typeof obj.pendingFullListAnchorHistoryId === 'string' &&
+      /^\d+$/.test(obj.pendingFullListAnchorHistoryId.trim())
+        ? obj.pendingFullListAnchorHistoryId.trim()
+        : null;
     return {
       HistoryId: historyId,
       RetryFullSync: obj.retryFullSync === true,
@@ -895,6 +903,7 @@ function parseGmailCursor(syncCursorJson: string | null | undefined, forceFullSy
       PendingHistoryPageToken: pendingHistoryPageToken,
       PendingFullListLabelIndex: pendingFullListLabelIndex,
       PendingFullListPageToken: pendingFullListPageToken,
+      PendingFullListAnchorHistoryId: pendingFullListAnchorHistoryId,
     };
   } catch {
     return empty;
@@ -916,7 +925,7 @@ function mergeHistoryIdIntoCursorJson(
   baseCursorJson: string | null | undefined,
   historyId: string | null,
   pendingResume?: { StartHistoryId: string; PageToken: string } | null,
-  pendingFullListResume?: { LabelIndex: number; PageToken: string } | null,
+  pendingFullListResume?: { LabelIndex: number; PageToken: string; AnchorHistoryId: string | null } | null,
 ): string | null {
   let obj: Record<string, unknown> = {};
   if (baseCursorJson && baseCursorJson.trim()) {
@@ -944,9 +953,15 @@ function mergeHistoryIdIntoCursorJson(
   if (pendingFullListResume && pendingFullListResume.PageToken) {
     obj['pendingFullListLabelIndex'] = pendingFullListResume.LabelIndex;
     obj['pendingFullListPageToken'] = pendingFullListResume.PageToken;
+    if (pendingFullListResume.AnchorHistoryId) {
+      obj['pendingFullListAnchorHistoryId'] = pendingFullListResume.AnchorHistoryId;
+    } else {
+      delete obj['pendingFullListAnchorHistoryId'];
+    }
   } else {
     delete obj['pendingFullListLabelIndex'];
     delete obj['pendingFullListPageToken'];
+    delete obj['pendingFullListAnchorHistoryId'];
   }
   return Object.keys(obj).length > 0 ? JSON.stringify(obj) : null;
 }
@@ -1632,11 +1647,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     let historyTruncated = false;
     let fullListTruncated = false;
     let pendingResume: { StartHistoryId: string; PageToken: string } | null = null;
-    let pendingFullListResume: { LabelIndex: number; PageToken: string } | null = null;
+    let pendingFullListResume: { LabelIndex: number; PageToken: string; AnchorHistoryId: string | null } | null = null;
+    let fullListAnchorHistoryId: string | null = null;
+    const hasPendingFullList =
+      parsedCursor.PendingFullListLabelIndex !== null && Boolean(parsedCursor.PendingFullListPageToken);
 
     try {
-      const hasPendingFullList =
-        parsedCursor.PendingFullListLabelIndex !== null && Boolean(parsedCursor.PendingFullListPageToken);
       const effectiveStartHistoryId = parsedCursor.PendingStartHistoryId ?? parsedCursor.HistoryId;
       if (effectiveStartHistoryId && !parsedCursor.RetryFullSync && !hasPendingFullList) {
         const inc = await this.listMessageIdsIncremental(
@@ -1666,6 +1682,20 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         }
       }
       if (!usedIncremental) {
+        // R5-H02: Capture users.getProfile().historyId BEFORE page 1 of a full-list sync and carry it
+        // across continuation sweeps so draining the oldest messages commits the exact pre-traversal
+        // historyId (never an expired oldest-message historyId and never skipping mid-traversal arrivals).
+        fullListAnchorHistoryId = hasPendingFullList ? parsedCursor.PendingFullListAnchorHistoryId : null;
+        if (!hasPendingFullList) {
+          const profileResp = await gmailFetchJson<{ historyId?: string }>(
+            AccessToken,
+            '/profile',
+            'users.getProfile',
+          );
+          if (typeof profileResp?.historyId === 'string' && /^\d+$/.test(profileResp.historyId.trim())) {
+            fullListAnchorHistoryId = profileResp.historyId.trim();
+          }
+        }
         const full = await this.listMessageIdsFull(
           AccessToken,
           includedLabelIds,
@@ -1677,7 +1707,13 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         );
         messageIds = full.MessageIds;
         fullListTruncated = full.Truncated;
-        pendingFullListResume = full.RemainingResume;
+        pendingFullListResume = full.RemainingResume
+          ? {
+              LabelIndex: full.RemainingResume.LabelIndex,
+              PageToken: full.RemainingResume.PageToken,
+              AnchorHistoryId: fullListAnchorHistoryId,
+            }
+          : null;
       }
     } catch (err) {
       throw toInboxChannelError(err, 'Failed to list Gmail messages.');
@@ -1702,10 +1738,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         throw toInboxChannelError(err, `Failed to fetch Gmail message '${msgId}'.`);
       }
 
-      // R4-H09: On an incremental history.list scan, NEVER allow messages.get detail responses to
-      // advance latestHistoryId beyond the completed history traversal boundary (prevents skipping
-      // concurrent mailbox changes whose historyId sits between the traversal end and detail read).
-      if (!usedIncremental && !historyTruncated && !fullListTruncated) {
+      // R4-H09 / R5-H02: NEVER advance historyId from messages.get detail reads during incremental
+      // history.list scans OR whenever a pre-traversal profile anchor / multi-sweep full-list sync is active!
+      if (!usedIncremental && !historyTruncated && !fullListTruncated && !fullListAnchorHistoryId && !hasPendingFullList) {
         latestHistoryId = maxNumericHistoryId(latestHistoryId, fullMsg.historyId);
       }
       const msgLabels = fullMsg.labelIds ?? [];
@@ -1837,8 +1872,11 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         ? `${persisted.ErrorMessage} | ${reconcileErrorMessage}`
         : (persisted.ErrorMessage ?? reconcileErrorMessage);
     const hasFailure = Boolean(combinedErrorMessage || readStateReconcileFailed || ctx.AbortSignal?.aborted);
+    const completedHistoryId = !usedIncremental
+      ? fullListAnchorHistoryId ?? (hasPendingFullList ? parsedCursor.HistoryId : latestHistoryId)
+      : latestHistoryId;
     const historyToPersist =
-      hasFailure || historyTruncated || fullListTruncated ? parsedCursor.HistoryId : latestHistoryId;
+      hasFailure || historyTruncated || fullListTruncated ? parsedCursor.HistoryId : completedHistoryId;
     const resumeToPersist = hasFailure
       ? parsedCursor.PendingStartHistoryId && parsedCursor.PendingHistoryPageToken
         ? { StartHistoryId: parsedCursor.PendingStartHistoryId, PageToken: parsedCursor.PendingHistoryPageToken }
@@ -1846,7 +1884,11 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       : pendingResume;
     const fullListResumeToPersist = hasFailure
       ? parsedCursor.PendingFullListLabelIndex !== null && parsedCursor.PendingFullListPageToken
-        ? { LabelIndex: parsedCursor.PendingFullListLabelIndex, PageToken: parsedCursor.PendingFullListPageToken }
+        ? {
+            LabelIndex: parsedCursor.PendingFullListLabelIndex,
+            PageToken: parsedCursor.PendingFullListPageToken,
+            AnchorHistoryId: parsedCursor.PendingFullListAnchorHistoryId ?? fullListAnchorHistoryId,
+          }
         : null
       : pendingFullListResume;
     return {

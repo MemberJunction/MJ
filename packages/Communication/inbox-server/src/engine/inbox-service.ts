@@ -8705,29 +8705,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const preSyncPolicyJSON = account.SyncPolicyJSON ?? null;
     const preSyncConn = await this.loadConnectedAccountGeneration(provider, user, account.UserConnectedAccountID);
 
-    // R4-H06: Fail closed when a bound account's connection generation snapshot could not be verified
-    // BEFORE running the provider (never allowing a healthy/error commit with unverified ExpectedConnectedAt = null).
+    // R4-H06 / R5-M01: Fail closed when a bound account's connection generation snapshot could not be verified
+    // BEFORE running the provider — defer cleanly without issuing an un-fenced bookkeeping commit so a
+    // concurrent reconnect reset can NEVER be clobbered by a pre-provider infrastructure lookup error.
     if (account.UserConnectedAccountID && preSyncConn.Status === 'unavailable') {
-      return this.handleAccountSyncFailure(
-        provider,
-        user,
-        account,
-        null,
-        new Error('Unable to verify UserConnectedAccount generation snapshot before sync; deferred for transient retry.'),
-        'Disconnected',
-        undefined,
-        mode,
-        orgBgPolicy,
-        leaseHandle,
-        nowFn(),
-        preSyncConn,
-        capturedConfigRevision,
-        capturedCursorResetRevision,
-        preSyncPolicyJSON,
-        options?.ScheduleTuning,
-        undefined,
-        true,
-      );
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        HealthStatus: account.HealthStatus,
+        ReauthNotified: false,
+        ...(account.NextBackgroundSyncAt ? { NextBackgroundSyncAt: account.NextBackgroundSyncAt.toISOString() } : {}),
+        ErrorMessage:
+          'Unable to verify UserConnectedAccount generation snapshot before sync; deferred without overwriting live account state.',
+      };
     }
 
     // R2-M19: Distinguish transient channel lookup failure (gets backoff) from intentional missing/inactive channel
@@ -9178,7 +9169,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     preSyncPolicyJSON: string | null,
     tuning?: InboxBackgroundSyncScheduleTuning,
     nextCursor?: string | null,
-    skipConnectedAccountBindingCheckForPreProviderInfraError?: boolean,
   ): Promise<{
     Success: boolean;
     SyncedThreads: number;
@@ -9259,10 +9249,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ProviderRetryAfterUntil: providerRetryAfterUntil,
       ClearProviderRetryAfter: false,
       EnterReauthEpisode: effectiveIsReauth,
-      CheckConnectedAccountBinding:
-        skipConnectedAccountBindingCheckForPreProviderInfraError && !effectiveIsReauth && nextCursor === undefined
-          ? false
-          : true,
+      CheckConnectedAccountBinding: true,
       OrgPolicy: orgBgPolicy,
       Now: attemptAt,
     });
@@ -19842,17 +19829,27 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const readUser = isOrgShared ? await this.resolveSystemUser(provider, user) : user;
       const rv = RunView.FromMetadataProvider(provider);
       const existingSet = new UUIDSet(alreadyInBatchIds);
-      // R4-H03: Partition primary ingestion/resolver/semantic/extension recovery from pure correlation-only
-      // recovery so a backlog of 500 deferred correlation rows can NEVER starve inbound INGESTION_PENDING messages!
+      // R4-H03 / R5-M03: Partition into TWO independent SQL queries so arbitrarily large backlogs of
+      // failed-triage rows (postTriageExtensionsPending + triagePendingReason='CORE_SAVE_FAILED') or
+      // deferred correlation-only rows are filtered out AT THE SQL LAYER and can NEVER starve higher-ID
+      // INGESTION_PENDING / resolver / semantic / ready-extension rows!
       const primaryOut: string[] = [];
       const correlationOnlyOut: string[] = [];
       const MAX_CORRELATION_ONLY_PER_BATCH = Math.floor(MAX_INCOMPLETE_RECOVERY_BATCH / 2);
-      let lastId: string | null = null;
-      const seenPageIds = new UUIDSet();
+      const escapedAccountId = EscapeSQLString(account.ID);
 
+      const primarySqlPredicate =
+        `AccountID = '${escapedAccountId}' AND (` +
+        `MetadataJSON LIKE '%INGESTION_PENDING%' OR ` +
+        `MetadataJSON LIKE '%entityResolversPending%' OR ` +
+        `(MetadataJSON LIKE '%semanticResolutionPending%' AND MetadataJSON NOT LIKE '%semanticResolutionCompletedAt%') OR ` +
+        `(MetadataJSON LIKE '%postTriageExtensionsPending%' AND MetadataJSON NOT LIKE '%extensionsDispatchedAt%' AND MetadataJSON LIKE '%triageCompletedAt%' AND MetadataJSON NOT LIKE '%triagePendingReason%'))`;
+
+      const seenPrimaryIds = new UUIDSet();
+      let lastPrimaryId: string | null = null;
       for (let page = 0; page < MAX_RECOVERY_PAGES && primaryOut.length < MAX_INCOMPLETE_RECOVERY_BATCH; page++) {
         if (abortSignal?.aborted) break;
-        const cursorClause = lastId ? ` AND ID > '${EscapeSQLString(lastId)}'` : '';
+        const cursorClause = lastPrimaryId ? ` AND ID > '${EscapeSQLString(lastPrimaryId)}'` : '';
         const res = await rv.RunView<{
           ID: string;
           AccountID?: string | null;
@@ -19861,14 +19858,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           {
             EntityName: 'MJ: Inbox Messages',
             Fields: ['ID', 'AccountID', 'MetadataJSON'],
-            ExtraFilter:
-              `AccountID = '${EscapeSQLString(account.ID)}' AND (` +
-              `MetadataJSON LIKE '%INGESTION_PENDING%' OR ` +
-              `MetadataJSON LIKE '%entityResolversPending%' OR ` +
-              `MetadataJSON LIKE '%semanticResolutionPending%' OR ` +
-              `MetadataJSON LIKE '%postTriageExtensionsPending%' OR ` +
-              `MetadataJSON LIKE '%correlationWritebackPending%')` +
-              cursorClause,
+            ExtraFilter: primarySqlPredicate + cursorClause,
             OrderBy: 'ID ASC',
             MaxRows: PAGE_SIZE,
             BypassCache: true,
@@ -19878,7 +19868,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
         if (!res.Success) {
           return {
-            MessageIDs: [...primaryOut, ...correlationOnlyOut].slice(0, MAX_INCOMPLETE_RECOVERY_BATCH),
+            MessageIDs: primaryOut.slice(0, MAX_INCOMPLETE_RECOVERY_BATCH),
             QueryFailed: true,
             ErrorMessage: SanitizeInboxSyncErrorMessage(
               res.ErrorMessage ?? `Incomplete ingestion discovery failed for account '${account.ID}'.`,
@@ -19893,8 +19883,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         for (const row of res.Results) {
           if (!row.ID) continue;
           pageTailId = row.ID;
-          if (!seenPageIds.Has(row.ID)) {
-            seenPageIds.Add(row.ID);
+          if (!seenPrimaryIds.Has(row.ID)) {
+            seenPrimaryIds.Add(row.ID);
             sawAnyNewRow = true;
           }
           if (existingSet.Has(row.ID)) continue;
@@ -19911,27 +19901,86 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             // R4-H02: Never pull a message with a failed triage reason (e.g. CORE_SAVE_FAILED) into
             // primary extension recovery until triage actually succeeds via loadPendingRuleRetryMessageIds!
             (isPendingIngestion || (Boolean(parsedMeta['triageCompletedAt']) && !pendingReason));
-          const hasPendingCorr =
-            parsedMeta['correlationWritebackPending'] === true &&
-            parsedMeta['correlationWritebackExhausted'] !== true;
-          const hasPrimaryPending = isPendingIngestion || hasPendingResolvers || hasPendingSemantic || hasPendingExt;
-          if (!hasPrimaryPending && !hasPendingCorr) continue;
+          if (!isPendingIngestion && !hasPendingResolvers && !hasPendingSemantic && !hasPendingExt) continue;
           existingSet.Add(row.ID);
-          if (hasPrimaryPending) {
-            primaryOut.push(row.ID);
-            if (primaryOut.length >= MAX_INCOMPLETE_RECOVERY_BATCH) break;
-          } else if (correlationOnlyOut.length < MAX_CORRELATION_ONLY_PER_BATCH) {
-            correlationOnlyOut.push(row.ID);
-          }
+          primaryOut.push(row.ID);
+          if (primaryOut.length >= MAX_INCOMPLETE_RECOVERY_BATCH) break;
         }
-        if (res.Results.length < PAGE_SIZE || !pageTailId || pageTailId === lastId || !sawAnyNewRow) {
+        if (res.Results.length < PAGE_SIZE || !pageTailId || pageTailId === lastPrimaryId || !sawAnyNewRow) {
           break;
         }
-        lastId = pageTailId;
+        lastPrimaryId = pageTailId;
       }
+
       const remainingSlots = Math.max(0, MAX_INCOMPLETE_RECOVERY_BATCH - primaryOut.length);
+      const maxCorrelationSlots = Math.min(MAX_CORRELATION_ONLY_PER_BATCH, remainingSlots);
+      if (maxCorrelationSlots > 0 && !abortSignal?.aborted) {
+        const corrSqlPredicate =
+          `AccountID = '${escapedAccountId}' AND ` +
+          `MetadataJSON LIKE '%correlationWritebackPending%' AND ` +
+          `MetadataJSON NOT LIKE '%correlationWritebackExhausted%'`;
+        const seenCorrIds = new UUIDSet();
+        let lastCorrId: string | null = null;
+        for (let page = 0; page < MAX_RECOVERY_PAGES && correlationOnlyOut.length < maxCorrelationSlots; page++) {
+          if (abortSignal?.aborted) break;
+          const cursorClause = lastCorrId ? ` AND ID > '${EscapeSQLString(lastCorrId)}'` : '';
+          const res = await rv.RunView<{
+            ID: string;
+            AccountID?: string | null;
+            MetadataJSON?: string | null;
+          }>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              Fields: ['ID', 'AccountID', 'MetadataJSON'],
+              ExtraFilter: corrSqlPredicate + cursorClause,
+              OrderBy: 'ID ASC',
+              MaxRows: PAGE_SIZE,
+              BypassCache: true,
+              ResultType: 'simple',
+            },
+            readUser,
+          );
+          if (!res.Success) {
+            return {
+              MessageIDs: [...primaryOut, ...correlationOnlyOut].slice(0, MAX_INCOMPLETE_RECOVERY_BATCH),
+              QueryFailed: true,
+              ErrorMessage: SanitizeInboxSyncErrorMessage(
+                res.ErrorMessage ?? `Deferred correlation recovery discovery failed for account '${account.ID}'.`,
+              ),
+            };
+          }
+          if (!Array.isArray(res.Results) || res.Results.length === 0) {
+            break;
+          }
+          let pageTailId: string | null = null;
+          let sawAnyNewRow = false;
+          for (const row of res.Results) {
+            if (!row.ID) continue;
+            pageTailId = row.ID;
+            if (!seenCorrIds.Has(row.ID)) {
+              seenCorrIds.Add(row.ID);
+              sawAnyNewRow = true;
+            }
+            if (existingSet.Has(row.ID)) continue;
+            if (typeof row.MetadataJSON !== 'string') continue;
+            const parsedMeta = parseJsonObject(row.MetadataJSON);
+            const hasPendingCorr =
+              parsedMeta['correlationWritebackPending'] === true &&
+              parsedMeta['correlationWritebackExhausted'] !== true;
+            if (!hasPendingCorr) continue;
+            existingSet.Add(row.ID);
+            correlationOnlyOut.push(row.ID);
+            if (correlationOnlyOut.length >= maxCorrelationSlots) break;
+          }
+          if (res.Results.length < PAGE_SIZE || !pageTailId || pageTailId === lastCorrId || !sawAnyNewRow) {
+            break;
+          }
+          lastCorrId = pageTailId;
+        }
+      }
+
       return {
-        MessageIDs: [...primaryOut, ...correlationOnlyOut.slice(0, remainingSlots)],
+        MessageIDs: [...primaryOut, ...correlationOnlyOut],
         QueryFailed: false,
       };
     } catch (err) {
