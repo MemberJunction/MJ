@@ -48,6 +48,7 @@ export * from './custom/MJUserRoleEntityServer.server';
 export * from './custom/MJFileEntityServer.server';
 export * from './custom/MJUserEntityServer.server';
 export * from './custom/MJRowLevelSecurityFilterEntityServer.server';
+export * from './custom/MJEntityFieldEntityServer.server';
 export * from './custom/MJUserRoutineEntityServer.server';
 export * from './custom/MJUserRoutineRecipientEntityServer.server';
 export * from './custom/json-schema-lite';

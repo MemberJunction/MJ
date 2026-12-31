@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { EscapeSQLString, IsValidUUID, RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { LogError, Metadata, RunView, CompositeKey, EntityInfo } from "@memberjunction/core";
+import { LogError, Metadata, ProjectEntityValuesForUser, RunView, CompositeKey, EntityInfo } from "@memberjunction/core";
 import { MJListEntity, MJListDetailEntity } from "@memberjunction/core-entities";
 
 /**
@@ -154,7 +154,8 @@ export class GetListRecordsAction extends BaseAction {
                   compositeKey.LoadFromEntityInfoAndRecord(entityInfo, rec);
                   keyString = compositeKey.ToConcatenatedString();
                 }
-                recordMap.set(keyString, rec.GetAll ? rec.GetAll() : rec);
+                const values: Record<string, unknown> = rec.GetAll ? rec.GetAll() : rec;
+                recordMap.set(keyString, ProjectEntityValuesForUser(md, entityInfo, values, params.ContextUser) ?? values);
               }
 
               // Attach record details

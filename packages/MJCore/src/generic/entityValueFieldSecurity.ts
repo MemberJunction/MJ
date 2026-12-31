@@ -34,6 +34,25 @@ function restrictedEncryptedFieldsFor(entityInfo: EntityInfo): Map<string, boole
 }
 
 /**
+ * True when the entity, or one it extends, has an encrypted field the API may not decrypt.
+ *
+ * An entity object or in-process view row of such an entity holds that field decrypted, so it may
+ * only leave the server through {@link ProjectEntityValuesForUser}. A sink with no reader to project
+ * for (a broadcast, an event feed) must not carry the row at all.
+ */
+export function HidesEncryptedFieldsFromAPI(entityInfo: EntityInfo | null | undefined): boolean {
+    return entityInfo ? restrictedEncryptedFieldsFor(entityInfo) !== null : false;
+}
+
+/**
+ * True when `fieldName` is an encrypted field the API may not decrypt, on the entity or one it
+ * extends. Takes the field's `Name` or `CodeName`, trimmed and ignoring case.
+ */
+export function IsEncryptedFieldHiddenFromAPI(entityInfo: EntityInfo | null | undefined, fieldName: string): boolean {
+    return entityInfo ? restrictedEncryptedFieldsFor(entityInfo)?.has(fieldName.trim().toLowerCase()) ?? false : false;
+}
+
+/**
  * Masks restricted encrypted field values on a single row to {@link ENCRYPTED_SENTINEL}, keeping
  * already-encrypted ciphertext intact when `SendEncryptedValue` is enabled. Returns the original
  * object by reference when nothing changed.

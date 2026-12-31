@@ -1,9 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComponentFixture } from '@angular/core/testing';
 import { renderComponentFixture, query, queryAll, text, click, capture, createFakeProvider } from '@memberjunction/ng-test-utils';
+import { MJCredentialEntity, MJCredentialTypeEntity } from '@memberjunction/core-entities';
+import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CredentialEditPanelComponent } from './credential-edit-panel.component';
 
 /**
@@ -190,5 +193,78 @@ describe('CredentialEditPanelComponent (DOM)', () => {
     const closed = capture(f.componentInstance.close);
     click(f, '.btn-secondary');
     expect(closed).toHaveLength(1);
+  });
+
+  describe('stored values the server masks', () => {
+    beforeEach(() => {
+      vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: vi.fn() } as unknown as MJNotificationService);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    const TYPE = {
+      ID: 'type-1',
+      Name: 'API Key',
+      Category: 'AI',
+      FieldSchema: JSON.stringify({
+        properties: { apiKey: { type: 'string', title: 'API Key', isSecret: true }, region: { type: 'string', title: 'Region' } },
+        required: ['apiKey'],
+      }),
+    } as unknown as MJCredentialTypeEntity;
+
+    function storedCredential(values: string) {
+      return { ID: 'cred-1', Name: 'Prod Key', CredentialTypeID: 'type-1', IsActive: true, Values: values, Save: vi.fn(async () => true) };
+    }
+
+    async function openFor(values: string) {
+      const credential = storedCredential(values);
+      const f = render({ credentialTypes: [TYPE] });
+      await f.componentInstance.open(credential as unknown as MJCredentialEntity);
+      f.detectChanges();
+      return { f, c: f.componentInstance, credential };
+    }
+
+    it('hides the inputs, offers to replace, and lets the credential be saved', async () => {
+      const { f, c } = await openFor(ENCRYPTED_SENTINEL);
+      expect(query(f, '#field-apiKey')).toBeNull();
+      expect(query(f, '.stored-values-notice')).not.toBeNull();
+      expect(c.canSave).toBe(true);
+    });
+
+    it.each([ENCRYPTED_SENTINEL, '$ENC$key$AES-256-GCM$iv$data$tag'])('keeps the stored values on a save that did not replace them (%s)', async (masked) => {
+      const { c, credential } = await openFor(masked);
+      c.name = 'Renamed Key';
+      await c.save();
+      expect(credential.Save).toHaveBeenCalledOnce();
+      expect(credential.Name).toBe('Renamed Key');
+      expect(credential.Values).toBe(masked);
+    });
+
+    it('requires the required fields once replacing, then saves the new values', async () => {
+      const { f, c, credential } = await openFor(ENCRYPTED_SENTINEL);
+      click(f, '.btn-replace-values');
+      f.detectChanges();
+      expect(query(f, '#field-apiKey')).not.toBeNull();
+      expect(c.canSave).toBe(false);
+      c.onValueChange('apiKey', 'sk-new');
+      await c.save();
+      expect(credential.Values).toBe(JSON.stringify({ apiKey: 'sk-new' }));
+    });
+
+    it('drops what was typed when the user goes back to keeping the stored values', async () => {
+      const { c, credential } = await openFor(ENCRYPTED_SENTINEL);
+      c.StartReplacingValues();
+      c.onValueChange('apiKey', 'sk-abandoned');
+      c.CancelReplacingValues();
+      await c.save();
+      expect(credential.Values).toBe(ENCRYPTED_SENTINEL);
+    });
+
+    it('still edits values the server did send', async () => {
+      const { f, credential, c } = await openFor(JSON.stringify({ apiKey: 'sk-old', region: 'us' }));
+      expect(query(f, '.stored-values-notice')).toBeNull();
+      c.onValueChange('region', 'eu');
+      await c.save();
+      expect(credential.Values).toBe(JSON.stringify({ apiKey: 'sk-old', region: 'eu' }));
+    });
   });
 });

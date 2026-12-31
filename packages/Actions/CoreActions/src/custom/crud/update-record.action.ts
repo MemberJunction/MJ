@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
-import { LogError } from "@memberjunction/core";
+import { IsEncryptedFieldHiddenFromAPI, LogError } from "@memberjunction/core";
 import { BaseRecordMutationAction } from "./base-record-mutation.action";
 import { BaseAction } from '@memberjunction/actions';
 
@@ -77,12 +77,19 @@ export class UpdateRecordAction extends BaseRecordMutationAction {
             if (!loadResult.success) return loadResult.error!;
 
             // Track which fields are actually being changed
-            const updatedFields: Record<string, { oldValue: any, newValue: any }> = {};
+            const updatedFields: Record<string, { oldValue?: unknown, newValue: unknown }> = {};
             let hasChanges = false;
 
             // Set each field value
             for (const [fieldName, fieldValue] of Object.entries(fields)) {
                 if (fieldName in entity!) {
+                    if (IsEncryptedFieldHiddenFromAPI(entityInfo, fieldName)) {
+                        // Never compare or echo the prior value of a field the API may not decrypt
+                        entity!.Set(fieldName, fieldValue);
+                        updatedFields[fieldName] = { newValue: fieldValue };
+                        hasChanges = true;
+                        continue;
+                    }
                     const currentValue = entity!.Get(fieldName);
                     if (currentValue !== fieldValue) {
                         entity!.Set(fieldName, fieldValue);

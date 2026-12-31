@@ -1,8 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { EntityInfo } from '../generic/entityInfo';
 import { UserInfo } from '../generic/securityInfo';
+import type { IMetadataProvider } from '../generic/interfaces';
+import { Metadata } from '../generic/metadata';
 import {
+    HidesEncryptedFieldsFromAPI,
+    IsEncryptedFieldHiddenFromAPI,
     ProjectEntityValueRowsForUser,
     ProjectEntityValuesForUser,
 } from '../generic/entityValueFieldSecurity';
@@ -234,5 +238,51 @@ describe('ProjectEntityValuesForUser on MJ: Record Changes', () => {
         expect(payload.SecretValue).toBe(ENCRYPTED_SENTINEL);
         expect(payload.Name).toBe('Primary');
         expect(JSON.parse(row.FullRecordJSON).SecretValue).toBe('sample-plain-secret');
+    });
+});
+
+describe('HidesEncryptedFieldsFromAPI / IsEncryptedFieldHiddenFromAPI', () => {
+    const parent = encryptedEntity();
+    const child = new EntityInfo({
+        ID: 'entity-child', ParentID: ENTITY_ID, Name: 'Special Connections', SchemaName: 'dbo', BaseTable: 'SpecialConnection',
+        BaseView: 'vwSpecialConnections', Permissions: [],
+        Fields: [{ ID: 'f-child-id', EntityID: 'entity-child', Sequence: 1, Name: 'ID', Entity: 'Special Connections', Type: 'uniqueidentifier', IsPrimaryKey: true }],
+    });
+    let previous: IMetadataProvider;
+    beforeEach(() => {
+        previous = Metadata.Provider;
+        const provider: Partial<IMetadataProvider> = {
+            Entities: [parent, child],
+            EntityByID: (id: string) => [parent, child].find((e) => e.ID === id),
+        };
+        Metadata.Provider = provider as IMetadataProvider;
+    });
+    afterEach(() => {
+        Metadata.Provider = previous;
+    });
+
+    it('finds a hidden field on the entity itself, by Name or CodeName, ignoring case', () => {
+        expect(HidesEncryptedFieldsFromAPI(parent)).toBe(true);
+        const codeName = parent.Fields.find((f) => f.Name === 'Cipher Value')!.CodeName;
+        expect(codeName).not.toBe('Cipher Value');
+        for (const name of ['SecretValue', ' secretvalue ', 'Cipher Value', codeName]) {
+            expect(IsEncryptedFieldHiddenFromAPI(parent, name), name).toBe(true);
+        }
+    });
+
+    it('finds a hidden field an IS-A child inherits', () => {
+        expect(HidesEncryptedFieldsFromAPI(child)).toBe(true);
+        expect(IsEncryptedFieldHiddenFromAPI(child, 'SecretValue')).toBe(true);
+        expect(IsEncryptedFieldHiddenFromAPI(child, 'ID')).toBe(false);
+    });
+
+    it('leaves alone a field the API may decrypt, a plain field and a missing entity', () => {
+        expect(IsEncryptedFieldHiddenFromAPI(parent, 'ReadableSecret')).toBe(false);
+        expect(IsEncryptedFieldHiddenFromAPI(parent, 'Name')).toBe(false);
+        const readable = encryptedEntity();
+        readable.Fields.forEach((f) => (f.AllowDecryptInAPI = true));
+        expect(HidesEncryptedFieldsFromAPI(readable)).toBe(false);
+        expect(HidesEncryptedFieldsFromAPI(undefined)).toBe(false);
+        expect(IsEncryptedFieldHiddenFromAPI(undefined, 'Name')).toBe(false);
     });
 });
