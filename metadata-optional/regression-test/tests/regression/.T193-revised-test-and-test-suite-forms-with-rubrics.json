@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t193-revised-test-and-test-suite-forms-with-rubrics.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,testing,forms,rubrics",

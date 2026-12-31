@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t169-data-explorer-end-to-end-entity-view-list-and-query-flow.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,data-explorer,end-to-end,views-library,lists,drilldown",
