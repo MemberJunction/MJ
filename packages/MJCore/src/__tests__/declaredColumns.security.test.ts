@@ -267,6 +267,18 @@ describe('declared columns that read a server-only field', () => {
         }
     });
 
+    it('follow a registration or a clearing made after the answer was first given', () => {
+        const w = world();
+        const open = { Accounts: [], Contacts: [], Deals: [] };
+        expect(linked(w)).toEqual(open);
+
+        RegisterServerOnlyEntityFields('Accounts', ['City']);
+        expect(linked(w)).toEqual({ Accounts: ['label'], Contacts: ['account', 'card'], Deals: ['contact'] });
+
+        ClearServerOnlyEntityFields();
+        expect(linked(w)).toEqual(open);
+    });
+
     it('stay out of shared indexes', () => {
         RegisterServerOnlyEntityFields('Accounts', ['City']);
 

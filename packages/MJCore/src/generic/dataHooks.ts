@@ -165,7 +165,8 @@ export function ClearAllDataHooks(): void {
 const RECORD_READ_CHECK_GENERATION_KEY = '___MJ_RECORD_READ_CHECK_GENERATION___';
 
 /**
- * Moves each time a server-side check on reading an entity's records is registered or cleared.
+ * Moves each time a server-side check on reading an entity's records, or a set of server-only fields,
+ * is registered or cleared.
  * Whoever remembers an answer that depends on such checks compares this number.
  */
 export function RecordReadCheckGeneration(): number {
@@ -545,6 +546,9 @@ export function RegisterServerOnlyEntityFields(
         existing.push(registration);
     }
     map.set(normalizedEntity, existing);
+    if (idx < 0) {
+        advanceRecordReadCheckGeneration();
+    }
 }
 
 /** True when at least one entity has registered server-only fields in this process. */
@@ -609,7 +613,8 @@ export function GetAlwaysHiddenSnapshotFields(entityName: string): ReadonlySet<s
 /** Clears all registered server-only entity field declarations. For testing only. */
 export function ClearServerOnlyEntityFields(): void {
     const gos = globalStore();
-    if (gos) {
+    if (gos && HasAnyRegisteredServerOnlyFields()) {
         gos[SERVER_ONLY_ENTITY_FIELDS_KEY] = new Map<string, ServerOnlyEntityFieldRegistration[]>();
+        advanceRecordReadCheckGeneration();
     }
 }
