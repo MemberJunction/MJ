@@ -380,7 +380,7 @@ export async function validateBearerToken(token: string): Promise<OAuthValidatio
   // use a different format than what the provider is configured with
   const factory = AuthProviderFactory.Instance;
   const issuerVariants = getAzureAdIssuerVariants(issuer);
-  let allProviders: Array<{ issuer: string; audience: string }> = [];
+  let allProviders: Array<{ name: string; issuer: string; audience: string }> = [];
 
   for (const variant of issuerVariants) {
     allProviders = factory.getAllByIssuer(variant);
@@ -442,9 +442,21 @@ export async function validateBearerToken(token: string): Promise<OAuthValidatio
     return createError('invalid_token', error instanceof Error ? error.message : 'Token validation failed');
   }
 
-  // 5. Extract user info from claims, keeping only an email address the provider accepts as verified
+  // 5. Apply the server-wide verified-email rule before the user lookup
+  const { configInfo, EvaluateServerExternalEmailVerification } = await LoadMJServerModule();
+  const serverCheck = EvaluateServerExternalEmailVerification({
+    Payload: verifiedPayload,
+    UserHandling: configInfo?.userHandling,
+    ProviderName: provider.name,
+    Issuer: typeof verifiedPayload.iss === 'string' ? verifiedPayload.iss : provider.issuer,
+  });
+  if (serverCheck.Allowed === false) {
+    console.warn(`[TokenValidator] Token refused: ${serverCheck.Reason}`);
+    return createError('invalid_token', 'Email address not verified');
+  }
+
+  // 6. Extract user info from claims, keeping only an email address the provider accepts as verified
   const userInfo = extractUserInfoFromPayload(verifiedPayload);
-  const { configInfo } = await LoadMJServerModule();
   const screened = ScreenAdmittedEmail(screenTokenEmailClaims, verifiedPayload, userInfo,
     configInfo?.userHandling?.requireVerifiedEmail === true, issuerRequiresVerifiedEmail(provider.issuer));
   if (!screened.Claims) {

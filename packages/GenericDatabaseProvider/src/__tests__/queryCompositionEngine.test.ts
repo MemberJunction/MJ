@@ -518,7 +518,7 @@ SELECT 1 AS Val`;
 
             const sql = 'SELECT * FROM {{query:"Sales/Restricted Query"}} q';
             expect(() => engine.ResolveComposition(sql, 'sqlserver', mockUser))
-                .toThrow(/does not have permission/);
+                .toThrow(/Referenced query not found/);
         });
 
         it('should detect circular dependencies', () => {

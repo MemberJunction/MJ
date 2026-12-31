@@ -300,7 +300,7 @@ describe('consistent render policy', () => {
         }
     });
 
-    it('rejects inactive stored rows and oversized fast-path output', async () => {
+    it('rejects inactive stored rows and oversized output', async () => {
         const template = makeTemplate();
         const content = makeContent('text', false);
         expect((await engine.RenderTemplate(template, content, {}, true, true)).Message).toMatch(/inactive/i);

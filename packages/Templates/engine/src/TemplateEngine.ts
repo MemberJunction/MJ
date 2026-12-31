@@ -3,7 +3,7 @@ import { MJTemplateCategoryEntity, MJTemplateContentEntity, MJTemplateContentTyp
 import nunjucks from 'nunjucks';
 import { BaseSingleton, MJGlobal, UUIDsEqual, IsValidUUID, NormalizeUUID } from "@memberjunction/global";
 import { TemplateExtensionBase } from "./extensions/TemplateExtensionBase.js";
-import { HardenNunjucksRuntime, ResolveSafeMemberLookup, ResolveSafeRootBinding } from "./NunjucksSandbox.js";
+import { HardenNunjucksRuntime } from "./NunjucksSandbox.js";
 import { type ActiveRenderScope, RejectRender, WithRenderFailureHandler, CurrentTemplateRenderUser, CurrentRenderScope, RunInRenderScope, RunAsTemplateRenderUser } from "./TemplateRenderUser.js";
 import { SelectActiveContent, TemplateRenderBudget } from "./TemplateRenderPolicy.js";
 import { TemplateRenderOptions, TemplateRenderResult, TemplateEngineBase } from '@memberjunction/templates-base-types'
@@ -12,61 +12,14 @@ import { TemplateRenderOptions, TemplateRenderResult, TemplateEngineBase } from 
 // is process-wide: it also covers nunjucks environments that other packages create.
 HardenNunjucksRuntime();
 
-/** Nunjucks block tags that load templates or iterate asynchronously and therefore require callback/Promise rendering. */
-const BUILTIN_ASYNC_NUNJUCKS_TAGS: ReadonlySet<string> = new Set([
-    'include',
-    'extends',
-    'import',
-    'from',
-    'asyncEach',
-    'asyncAll',
-]);
-
-const NUNJUCKS_BLOCK_TAG_REGEX = /\{%-?\s*([A-Za-z_][A-Za-z0-9_]*)/g;
-
 type TemplateData = Record<string, unknown>;
-type FastRenderFn = (data: TemplateData) => string;
-
-interface NunjucksEnvAsyncCheck {
-    asyncFilters?: string[];
-    globals?: Record<string, unknown>;
-    opts?: { autoescape?: boolean };
-}
 
 interface SimpleCachedTemplateEntry {
-    template?: nunjucks.Template;
+    template: nunjucks.Template;
     sourceText: string;
-    env: nunjucks.Environment;
-    syncExtensionFree: boolean;
-    fastRender: FastRenderFn | null;
 }
 
 interface StoredCachedTemplateEntry extends SimpleCachedTemplateEntry {}
-
-const FAST_PATH_EXPR_REGEX = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/;
-const RESERVED_NUNJUCKS_IDENTIFIERS: ReadonlySet<string> = new Set([
-    'true',
-    'false',
-    'null',
-    'none',
-    'undefined',
-    'and',
-    'or',
-    'not',
-    'in',
-    'is',
-]);
-
-function formatFastInterpolatedValue(value: unknown, autoescape: boolean): string {
-    if (value === undefined || value === null) {
-        return '';
-    }
-    if (value instanceof nunjucks.runtime.SafeString) {
-        return value.toString();
-    }
-    const text = typeof value === 'string' ? value : String(value);
-    return autoescape ? nunjucks.lib.escape(text) : text;
-}
 
 /**
  * This class extends the nunjucks loader to allow adding templates directly to the loader
@@ -162,17 +115,15 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
         this._nunjucksEnv = this.createConfiguredNunjucksEnv(true);
         this._nunjucksEnvNoAutoescape = undefined; // rebound lazily against the fresh loader on next no-autoescape render
         this._nunjucksEnvRawTemplates = undefined;
-        this._registeredExtensions = this.registerExtensions(this._nunjucksEnv, contextUser);
+        this.registerExtensions(this._nunjucksEnv, contextUser);
         this.ClearTemplateCache();
         this._oneTimeLoadingComplete = true;
     }
 
     /**
      * Registers every {@link TemplateExtensionBase} subclass with the given environment.
-     * @returns the extension instances registered on `env`
      */
-    private registerExtensions(env: nunjucks.Environment, contextUser?: UserInfo): nunjucks.Extension[] {
-        const registered: nunjucks.Extension[] = [];
+    private registerExtensions(env: nunjucks.Environment, contextUser?: UserInfo): void {
         const extensions = MJGlobal.Instance.ClassFactory.GetAllRegistrations(TemplateExtensionBase);
         if (extensions && extensions.length > 0) {
             for (const ext of extensions) {
@@ -180,11 +131,9 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
                 const instance = new SubClassConstructor(contextUser!);
                 if (ext.Key) {
                     env.addExtension(ext.Key, instance);
-                    registered.push(instance);
                 }
             }
         }
-        return registered;
     }
 
     /** True once the underlying TemplateEngineBase cache has loaded. */
@@ -212,8 +161,6 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
     /** Environment with autoescape off and the registered extensions, for {@link RenderTemplate} with `autoescape: false`. Created lazily. */
     private _nunjucksEnvRawTemplates?: nunjucks.Environment;
     private _templateLoader: TemplateEntityLoader;
-    /** The extension instances registered on {@link _nunjucksEnv}. The variable analysis parses their custom tags. */
-    private _registeredExtensions: nunjucks.Extension[] = [];
 
     /**
      * Builds a Nunjucks environment bound to the shared template loader with our custom filters applied.
@@ -355,8 +302,7 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
      
             const env = options?.autoescape === false ? this.getRawTemplateEnv() : this._nunjucksEnv;
             const entry = this.getNunjucksTemplateEntry(templateContent.ID, templateContent.TemplateText, true, env);
-            const rendered = this.renderEntry(entry, mergedData, options, templateEntity.ID, templateContent.Type);
-            const result = typeof rendered === 'string' ? rendered : await rendered;
+            const result = await this.renderEntry(entry, mergedData, options, templateEntity.ID, templateContent.Type);
             return {
                 Success: true,
                 Output: result,
@@ -395,7 +341,7 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
                 env.addFilter('documentSlot', (index: number, callback: nunjucks.Callback<Error, string>) => {
                     void resolve(index).then(value => callback(null, value), error => callback(error, null)).catch(RejectRender);
                 }, true);
-                const entry = this.buildTemplateEntry(templateText, env, autoescape);
+                const entry = this.buildTemplateEntry(templateText, env);
                 return { Success: true, Output: await this.renderEntry(entry, resolvedData, options) };
             }
             const cacheKey = `${autoescape ? '1:' : '0:'}${templateText}`;
@@ -408,7 +354,7 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
                 }
             } else {
                 const env = this.getSimpleRenderEnv(autoescape);
-                entry = this.buildTemplateEntry(templateText, env, autoescape);
+                entry = this.buildTemplateEntry(templateText, env);
                 if (this._simpleTemplateCache.size >= TemplateEngineServer.MAX_SIMPLE_TEMPLATE_CACHE_SIZE) {
                     const oldestKey = this._simpleTemplateCache.keys().next().value;
                     if (oldestKey !== undefined) {
@@ -417,8 +363,7 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
                 }
                 this._simpleTemplateCache.set(cacheKey, entry);
             }
-            const rendered = this.renderEntry(entry, resolvedData, options);
-            const result = typeof rendered === 'string' ? rendered : await rendered;
+            const result = await this.renderEntry(entry, resolvedData, options);
             return {
                 Success: true,
                 Output: result,
@@ -445,100 +390,19 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
      * @param env the environment to compile against; defaults to the shared autoescape environment
      */
     protected getNunjucksTemplate(templateContentId: string, templateText: string, cacheTemplate: boolean, env: nunjucks.Environment = this._nunjucksEnv): nunjucks.Template {
-        return this.ensureEntryTemplate(this.getNunjucksTemplateEntry(templateContentId, templateText, cacheTemplate, env));
+        return this.getNunjucksTemplateEntry(templateContentId, templateText, cacheTemplate, env).template;
     }
 
-    /** Ensures `entry.template` is compiled when a caller requests the Nunjucks template or falls back to Nunjucks execution. */
-    private ensureEntryTemplate(entry: SimpleCachedTemplateEntry): nunjucks.Template {
-        if (!entry.template) {
-            entry.template = this.createNunjucksTemplate(entry.sourceText, entry.env);
-        }
-        return entry.template;
-    }
-
-    /** Builds a cached template entry, preferring the zero-Nunjucks interpolator when eligible. */
-    private buildTemplateEntry(templateText: string, env: nunjucks.Environment, autoescapeOverride?: boolean): StoredCachedTemplateEntry {
-        const autoescape = autoescapeOverride ?? ((env as NunjucksEnvAsyncCheck | undefined)?.opts?.autoescape !== false);
-        const fastRender = this.compileFastInterpolator(templateText, autoescape, env);
+    /** Compiles a Nunjucks template into a cached entry tied to its source text. */
+    private buildTemplateEntry(templateText: string, env: nunjucks.Environment): StoredCachedTemplateEntry {
         return {
-            template: fastRender ? undefined : this.createNunjucksTemplate(templateText, env),
+            template: this.createNunjucksTemplate(templateText, env),
             sourceText: templateText,
-            env,
-            syncExtensionFree: fastRender !== null || this.isSyncExtensionFreeTemplate(templateText, env),
-            fastRender,
         };
     }
 
     /**
-     * Compiles a direct synchronous string-interpolator when `templateText` consists purely of
-     * literal text and plain `{{ path.to.value }}` expressions (no tags, comments, filters, calls,
-     * literals, or whitespace trim markers). Returns `null` otherwise so full Nunjucks compiles it.
-     */
-    private compileFastInterpolator(templateText: string, autoescape: boolean, env: nunjucks.Environment | undefined): FastRenderFn | null {
-        if (templateText.includes('{%') || templateText.includes('{#')) {
-            return null;
-        }
-        if (!templateText.includes('{{')) {
-            return () => templateText;
-        }
-
-        const literals: string[] = [];
-        const placeholders: string[][] = [];
-        let pos = 0;
-
-        while (pos < templateText.length) {
-            const openIdx = templateText.indexOf('{{', pos);
-            if (openIdx === -1) {
-                literals.push(templateText.slice(pos));
-                break;
-            }
-            const afterOpenCode = templateText.charCodeAt(openIdx + 2);
-            if (afterOpenCode === 123 /* '{' */ || afterOpenCode === 45 /* '-' */) {
-                return null;
-            }
-            const closeIdx = templateText.indexOf('}}', openIdx + 2);
-            if (closeIdx === -1 || templateText.charCodeAt(closeIdx - 1) === 45 /* '-' */) {
-                return null;
-            }
-            const inner = templateText.slice(openIdx + 2, closeIdx);
-            if (inner.includes('{{')) {
-                return null;
-            }
-            const expr = inner.trim();
-            if (!FAST_PATH_EXPR_REGEX.test(expr)) {
-                return null;
-            }
-            const segments = expr.split('.');
-            if (RESERVED_NUNJUCKS_IDENTIFIERS.has(segments[0])) {
-                return null;
-            }
-            literals.push(templateText.slice(pos, openIdx));
-            placeholders.push(segments);
-            pos = closeIdx + 2;
-        }
-
-        if (literals.length === placeholders.length) {
-            literals.push('');
-        }
-
-        const envGlobals = (env as NunjucksEnvAsyncCheck | undefined)?.globals;
-        return (data: TemplateData): string => {
-            const safeData = data ?? {};
-            let output = literals[0];
-            for (let i = 0; i < placeholders.length; i++) {
-                const segments = placeholders[i];
-                let value = ResolveSafeRootBinding(safeData, envGlobals, segments[0]);
-                for (let s = 1; s < segments.length && value !== undefined && value !== null; s++) {
-                    value = ResolveSafeMemberLookup(value, segments[s]);
-                }
-                output += formatFastInterpolatedValue(value, autoescape) + literals[i + 1];
-            }
-            return output;
-        };
-    }
-
-    /**
-     * Returns the compiled template plus precomputed {@link SimpleCachedTemplateEntry.syncExtensionFree} flag.
+     * Returns the cached compiled template entry, recompiling automatically when `templateText` changes.
      */
     private getNunjucksTemplateEntry(templateContentId: string, templateText: string, cacheTemplate: boolean, env: nunjucks.Environment): SimpleCachedTemplateEntry {
         if (templateContentId && cacheTemplate) {
@@ -561,39 +425,6 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
             // anything with the cache, we just create a new nunjucks template and return it
             return this.buildTemplateEntry(templateText, env);
         }
-    }
-
-    /**
-     * Returns true when `templateText` rendered against `env` cannot trigger any async Nunjucks
-     * extension, loader tag (`include`/`extends`/`import`/`from`/`asyncEach`/`asyncAll`), or
-     * async filter, making synchronous `template.render(data)` identical to `renderTemplateAsync`.
-     */
-    private isSyncExtensionFreeTemplate(templateText: string, env: nunjucks.Environment | undefined): boolean {
-        const asyncFilters = (env as NunjucksEnvAsyncCheck | undefined)?.asyncFilters;
-        if (Array.isArray(asyncFilters) && asyncFilters.length > 0) {
-            return false;
-        }
-        if (!templateText.includes('{%')) {
-            return true;
-        }
-        const checkExtensions = this._registeredExtensions.length > 0;
-        NUNJUCKS_BLOCK_TAG_REGEX.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = NUNJUCKS_BLOCK_TAG_REGEX.exec(templateText)) !== null) {
-            const tagName = match[1];
-            if (BUILTIN_ASYNC_NUNJUCKS_TAGS.has(tagName)) {
-                return false;
-            }
-            if (checkExtensions) {
-                for (const ext of this._registeredExtensions) {
-                    const tags = ext.tags ?? (ext as { Tags?: string[] }).Tags;
-                    if (tags && tags.includes(tagName)) {
-                        return false;
-                    }
-                }
-            }
-        }
-        return true;
     }
 
     /**
@@ -632,7 +463,7 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
     }
 
     private renderEntry(entry: SimpleCachedTemplateEntry, data: TemplateData,
-                        options?: TemplateRenderOptions, templateID?: string, contentType?: string): string | Promise<string> {
+                        options?: TemplateRenderOptions, templateID?: string, contentType?: string): Promise<string> {
         HardenNunjucksRuntime();
         const parent = CurrentRenderScope();
         const user = this.resolveRenderUser(options);
@@ -651,21 +482,11 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
             scope.closed = true;
             if (!parent) budget.Close();
         };
-        return RunInRenderScope(scope, user, () => {
-            if (!entry.syncExtensionFree) {
-                return budget.WithinDeadline(() => this.renderTemplateAsync(this.ensureEntryTemplate(entry), data, user))
-                    .then(output => { budget.AccountOutput(output); return output; })
-                    .finally(close);
-            }
-            try {
-                budget.ThrowIfExpired();
-                const output = entry.fastRender ? entry.fastRender(data) : this.ensureEntryTemplate(entry).render(data);
-                budget.AccountOutput(output);
-                return output;
-            } finally {
-                close();
-            }
-        });
+        return RunInRenderScope(scope, user, () =>
+            budget.WithinDeadline(() => this.renderTemplateAsync(entry.template, data, user))
+                .then(output => { budget.AccountOutput(output); return output; })
+                .finally(close)
+        );
     }
 
     /** Clears the compiled-template cache. */

@@ -1,5 +1,5 @@
 import { ActionEngineServer } from '@memberjunction/actions';
-import { ProjectActionParamValuesForUser, type ActionParam, type ActionResultSimple, type RunActionParams } from '@memberjunction/actions-base';
+import { type ActionParam, type ActionResultSimple, type RunActionParams } from '@memberjunction/actions-base';
 
 interface ChildConfiguration {
     ActionName: string;
@@ -33,6 +33,6 @@ export async function RunChildAction(request: RunActionParams): Promise<ActionRe
         ResultCode: result.ResultCode ?? result.Result?.ResultCode ?? (result.Success ? 'SUCCESS' : 'FAILED'),
         Message: result.Message,
         PreDispatchAborted: result.PreDispatchAborted,
-        Params: ProjectActionParamValuesForUser(outputs, request.ContextUser, request.Provider),
+        Params: outputs,
     };
 }

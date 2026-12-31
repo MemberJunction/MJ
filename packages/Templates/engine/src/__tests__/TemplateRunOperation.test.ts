@@ -152,4 +152,35 @@ describe('Template.Run template ID', () => {
         expect(result).toMatchObject({ Success: false });
         expect(contentQuery).not.toHaveBeenCalled();
     });
+
+    it('passes ContextUser and Provider through to TemplateEngineServer.RenderTemplate', async () => {
+        const provider = new RenderingProvider(readableEverywhere());
+        const user = makeUser([UI_ROLE_ID]);
+        const content = { ID: 'content-1', TemplateText: 'Hello {{ who }}' };
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider as unknown as IMetadataProvider);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: true, Results: [content] })),
+        } as unknown as RunView);
+        vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue(undefined);
+        const renderSpy = vi.spyOn(TemplateEngineServer.Instance, 'RenderTemplate').mockResolvedValue({
+            Success: true,
+            Output: 'Hello World',
+            Message: undefined,
+        });
+
+        const result = await new TemplateRunServerOperation().ExecuteServer(
+            { templateID: TEMPLATE_ID, data: { who: 'World' } },
+            { provider: provider as unknown as IMetadataProvider, user, emitProgress: () => undefined },
+        );
+
+        expect(result).toMatchObject({ Success: true, Output: { output: 'Hello World' } });
+        expect(renderSpy).toHaveBeenCalledWith(
+            provider.Template,
+            content,
+            { who: 'World' },
+            true,
+            undefined,
+            { ContextUser: user, Provider: provider },
+        );
+    });
 });

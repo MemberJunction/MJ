@@ -3029,11 +3029,6 @@ export class EntityInfo extends BaseInfo {
      * field security switched off and when the user is denied nothing, so callers can treat
      * `size === 0` as the single "nothing to do" condition.
      */
-    /** True when field-level security is enabled on this entity or any IS-A ancestor. */
-    public get FieldLevelSecurityApplies(): boolean {
-        return this.EnableFieldLevelSecurity || this.ParentChain.some(p => p.EnableFieldLevelSecurity);
-    }
-
     public GetDeniedReadFields(user: UserInfo): Set<string> {
         return this.getDeniedFields(user, (p) => !p.CanRead);
     }

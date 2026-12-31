@@ -120,31 +120,3 @@ export function ProjectEntityValueRowsForUser<T extends object>(
     }
     return projected.some((row, i) => row !== rows[i]) ? projected : rows;
 }
-
-
-/**
- * Returns `values` without the keys `denied` names, matched case- and whitespace-insensitively.
- *
- * `denied` is a denied-field set as {@link EntityInfo.GetDeniedReadFields} builds it: lowercased,
- * holding both the `Name` and the `CodeName` of every denied field. Because the match is against
- * the row's OWN keys, a row keyed by either spelling, in any case, is narrowed.
- *
- * Returns a shallow COPY when a key was removed and the original object by reference when none
- * was, so a row that is already narrow costs nothing. The input is never modified, which is what
- * makes this safe on frozen, shared cache rows.
- */
-export function OmitDeniedFieldKeys<T extends object>(values: T, denied: ReadonlySet<string> | null | undefined): T {
-    if (!values || typeof values !== 'object' || !denied || denied.size === 0) {
-        return values;
-    }
-    const source = values as Record<string, unknown>;
-    let copy: Record<string, unknown> | null = null;
-    for (const key of Object.keys(source)) {
-        if (!denied.has(key.trim().toLowerCase())) {
-            continue;
-        }
-        copy ??= { ...source };
-        delete copy[key];
-    }
-    return (copy ?? values) as T;
-}

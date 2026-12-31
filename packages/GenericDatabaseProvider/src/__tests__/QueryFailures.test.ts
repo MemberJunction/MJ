@@ -142,10 +142,11 @@ describe('QueryCompositionEngine client-safe refusals', () => {
             ['missing dependency', 'SELECT * FROM {{query:"Analytics/DoesNotExist"}}', /Referenced query not found/],
             ['not marked as Reusable', 'SELECT * FROM {{query:"Analytics/PrivateSub"}}', /not marked as Reusable/],
             ['circular dependency', 'SELECT * FROM {{query:"Analytics/CycleA"}}', /Circular query dependency detected/],
-            ['permission denied', 'SELECT * FROM {{query:"Analytics/DeniedSub"}}', /User does not have permission to run referenced query/],
+            ['permission denied', 'SELECT * FROM {{query:"Analytics/DeniedSub"}}', /Referenced query not found/],
         ];
 
-        for (const [_label, sql, pattern] of cases) {
+        const messages = new Map<string, string>();
+        for (const [label, sql, pattern] of cases) {
             let caught: unknown;
             try {
                 engine.ResolveComposition(sql, 'sqlserver', user);
@@ -157,6 +158,13 @@ describe('QueryCompositionEngine client-safe refusals', () => {
             const failure = ReadLimits.QueryFailure({}, caught as Error);
             expect(failure.Success).toBe(false);
             expect(failure.ErrorMessage).toMatch(pattern);
+            messages.set(label, failure.ErrorMessage ?? '');
         }
+
+        const missingMsg = messages.get('missing dependency')!.replace('Analytics/DoesNotExist', '<PATH>');
+        const deniedMsg = messages.get('permission denied')!.replace('Analytics/DeniedSub', '<PATH>');
+        expect(deniedMsg).toBe(missingMsg);
+        expect(messages.get('permission denied')).not.toContain('Denied entities');
+        expect(messages.get('permission denied')).not.toContain('SecretEntity');
     });
 });

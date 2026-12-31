@@ -542,11 +542,9 @@ export class QueryCompositionEngine {
 
         const runResult = query.UserCanRun(contextUser);
         if (!runResult.canRun) {
-            const deniedMsg = runResult.deniedEntities.length > 0
-                ? ` Denied entities: ${runResult.deniedEntities.join(', ')}.`
-                : '';
             throw MarkClientSafeRefusal(new Error(
-                `User does not have permission to run referenced query "${token.FullPath}" (${query.Name}).${deniedMsg}`
+                `Referenced query not found: "${token.FullPath}". ` +
+                `Ensure the query exists and the category path is correct.`
             ));
         }
     }
