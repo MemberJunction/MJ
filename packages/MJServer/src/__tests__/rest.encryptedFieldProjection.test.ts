@@ -51,6 +51,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 
 vi.mock('@memberjunction/generic-database-provider', () => ({
     ClientClauseScreen: { ScreenViewClauses: () => undefined, DialectFor: () => 'sqlserver' },
+    RunWithReadLimitsBudget: <T>(fn: () => T) => fn(),
+    GetEnforcedReadLimits: () => ({ AssertBatchSize: () => undefined }),
+    ReadLimitError: class ReadLimitError extends Error {},
 }));
 
 import { EntityInfo, UserInfo } from '@memberjunction/core';

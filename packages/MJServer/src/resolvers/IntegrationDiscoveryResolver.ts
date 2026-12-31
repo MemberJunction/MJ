@@ -4694,8 +4694,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         const Provider = GetReadWriteProvider(ctx.providers);
         const policy = new IntegrationWritePolicy(
             { User, Provider },
-            (scope, resource) => this.CheckAPIKeyScopeAuthorization(scope, resource, ctx.userPayload),
-            (name, permission) => this.getRowLevelSecurityWhereClause(Provider, name, ctx.userPayload, permission, '')
+            (scope, resource) => this.CheckAPIKeyScopeAuthorization(scope, resource, ctx.userPayload)
         );
         return { policy, md: Provider, rv: new RunView(Provider) };
     }

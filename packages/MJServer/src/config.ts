@@ -37,8 +37,8 @@ const userHandlingInfoSchema = z.object({
   contextUserForNewUserCreation: z.string().optional().default(''),
   CreateUserApplicationRecords: z.boolean().optional().default(false),
   UserApplications: z.array(z.string()).optional().default([]),
-  /** When true (default), external JWT sign-ins must carry a verified email assertion. */
-  requireVerifiedEmail: z.boolean().optional().default(true),
+  /** When true, external JWT sign-ins must carry a verified email assertion (`email_verified === true` or Entra ID `xms_edov === true`). Defaults to false. */
+  requireVerifiedEmail: z.boolean().optional().default(false),
   /** Provider names or issuer URLs whose tokens may omit standard OIDC email_verified claims. */
   verifiedEmailOptionalProviders: z.array(z.string()).optional().default([]),
 });
@@ -767,7 +767,7 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     contextUserForNewUserCreation: 'System',
     CreateUserApplicationRecords: true,
     UserApplications: [],
-    requireVerifiedEmail: true,
+    requireVerifiedEmail: false,
     verifiedEmailOptionalProviders: [],
   },
 

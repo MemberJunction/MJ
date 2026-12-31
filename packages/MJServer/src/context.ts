@@ -529,7 +529,7 @@ export const getUserPayload = async (
     const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
     const providerRequired = IssuerRequiresVerifiedEmail(issuer);
-    const globalRequired = configInfo.userHandling?.requireVerifiedEmail !== false;
+    const globalRequired = configInfo.userHandling?.requireVerifiedEmail === true;
     const optionalProviders = (configInfo.userHandling?.verifiedEmailOptionalProviders ?? []).map(p => p.trim().toLowerCase());
     const allowMissingClaim = !providerRequired && optionalProviders.some(entry =>
       (matchedProvider?.name && entry === matchedProvider.name.trim().toLowerCase()) ||
@@ -541,7 +541,10 @@ export const getUserPayload = async (
       VerifiedInternalIdentity: payload['mj_magic_link'] === true && matchedProvider instanceof MagicLinkProvider && !!issuer && AuthProviderFactory.Instance.getAllByIssuer(issuer).every(pr => pr instanceof MagicLinkProvider),
     });
     if (!screened.Claims) {
-      console.warn(`Token refused: ${screened.Reason}`);
+      const activeSetting = providerRequired
+        ? `authProvider '${matchedProvider?.name ?? 'unknown'}' requireVerifiedEmail`
+        : (globalRequired ? 'userHandling.requireVerifiedEmail' : 'email verification policy');
+      console.warn(`Token refused by ${activeSetting}: ${screened.Reason}`);
       throw new AuthenticationError('Email address not verified');
     }
     const email = screened.Claims.email ? ((userEmailMap ?? {})[screened.Claims.email] ?? screened.Claims.email) : screened.Claims.preferredUsername;

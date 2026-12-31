@@ -824,6 +824,7 @@ export class HarnessAgentBase extends BaseAgent {
                     { ...(promptParams.data ?? {}), ...(promptParams.templateData ?? {}) },
                     true,
                     true,
+                    promptParams.contextUser ? { ContextUser: promptParams.contextUser } : undefined,
                 );
                 if (rendered.Success && rendered.Output?.trim()) {
                     return rendered.Output;

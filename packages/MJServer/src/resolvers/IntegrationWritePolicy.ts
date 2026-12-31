@@ -41,8 +41,7 @@ export class IntegrationWritePolicy {
 
     constructor(
         private readonly principal: IntegrationWritePrincipal,
-        private readonly checkScope: (scope: string, resource: string) => Promise<void>,
-        private readonly rowFilter: (resource: string, permission: EntityPermissionType) => string
+        private readonly checkScope: (scope: string, resource: string) => Promise<void>
     ) {
         if (!principal.User?.ID?.trim() || !principal.Provider) throw new Error('Missing integration context');
         this.view = new RunView(principal.Provider);
@@ -60,17 +59,21 @@ export class IntegrationWritePolicy {
         if (permission !== EntityPermissionType.Read) {
             await this.checkScope(permission === EntityPermissionType.Delete ? 'entity:delete' : 'entity:update', name);
         }
-        // RunView applies read visibility. Intersect it with the operation-specific row filter.
-        const filter = permission === EntityPermissionType.Read ? '' : this.rowFilter(name, permission);
+        // RunView applies read visibility; Update/Delete RLS is evaluated via Provider.VerifyRecordRLS
+        // on the same path Save() and Delete() use (avoiding caller ExtraFilter screening on server RLS SQL).
         const result = await this.view.RunView<T>({
             EntityName: name,
-            ExtraFilter: `ID='${key}'` + (filter ? ` AND (${filter})` : ''), // pk-filter-ok: the three allowed core entities all use ID.
+            ExtraFilter: `ID='${key}'`, // pk-filter-ok: the three allowed core entities all use ID.
             ResultType: 'entity_object', BypassCache: true
         }, User);
         if (!result.Success || result.Results.length !== 1 || !UUIDsEqual(result.Results[0].ID, key)) {
             throw new Error('Integration target unavailable');
         }
-        return result.Results[0];
+        const record = result.Results[0];
+        if (permission !== EntityPermissionType.Read && !(await Provider.VerifyRecordRLS(record, User, permission))) {
+            throw new Error('Integration target unavailable');
+        }
+        return record;
     }
 
     public LoadConnection(id: string, permission: EntityPermissionType): Promise<MJCompanyIntegrationEntity> {

@@ -64,7 +64,7 @@ export function StripSQLFromGraphQLError<T>(formatted: GraphQLFormattedError, or
     const isSafeGraphQLProtocolMessage =
         (code === 'GRAPHQL_VALIDATION_FAILED' || code === 'BAD_USER_INPUT') &&
         !ContainsExecutedSQL(formatted.message) &&
-        /^(?:Cannot query field |Unknown type |Variable "|Field "|Expected type |Argument |Fragment |Syntax Error:)/.test(formatted.message);
+        /^(?:Cannot query field |Unknown type |Unknown argument |Variable "|Field "|Expected type |Argument |Fragment |Syntax Error:)/.test(formatted.message);
     const requestMessage = failure.Code === 'OPERATION_FAILED' && typeof code === 'string'
         ? (isSafeGraphQLProtocolMessage ? formatted.message : requestFailures.get(code))
         : undefined;

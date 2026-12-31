@@ -19,6 +19,7 @@ import { looksLikeLoopEnvelope } from './native-tools/dual-channel';
 import { MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended, MJAIAgentEntityExtended, MJAIModelEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
 import { UserInfo, Metadata, RunView, LogStatus, LogStatusEx, LogError, LogErrorEx, IsVerboseLoggingEnabled, IMetadataProvider, DatabaseProviderBase } from '@memberjunction/core';
 import { AgentRunWatchdog } from './agent-run-watchdog';
+import { IsRuntimeAddedAction } from './runtime-action-changes';
 import { AIPromptRunner, GetToolCallingDecision } from '@memberjunction/ai-prompts';
 import { ChatMessage, ChatMessageContent, ChatMessageContentBlock, AIErrorType, BaseRealtimeModel, GetAIAPIKey, CredentialScopeAllows, IRealtimeSession, JSONObject, RealtimeSessionParams, RealtimeTranscript, RealtimeToolCall, RealtimeUsage, ChatToolChoice } from '@memberjunction/ai';
 import { BaseAgentType } from './agent-types/base-agent-type';
@@ -7473,7 +7474,7 @@ The context is now within limits. Please retry your request with the recovered c
                 CredentialScope: params.CredentialScope
             };
             const result = typeof actionEngine.RunAgentAction === 'function'
-                ? await actionEngine.RunAgentAction(runParams, params.agent?.ID ?? '')
+                ? await actionEngine.RunAgentAction(runParams, params.agent?.ID ?? '', IsRuntimeAddedAction(params, actionEntity.ID))
                 : await actionEngine.RunAction(runParams);
             
             if (result.Success) {

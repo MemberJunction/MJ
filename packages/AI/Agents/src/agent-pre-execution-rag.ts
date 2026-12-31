@@ -385,7 +385,14 @@ export class AgentPreExecutionRAG {
                 scopeDescription: scope.Description ?? ''
             };
 
-            const rendered = await TemplateEngineServer.Instance.RenderTemplate(tmpl.template, content, data);
+            const rendered = await TemplateEngineServer.Instance.RenderTemplate(
+                tmpl.template,
+                content,
+                data,
+                undefined,
+                undefined,
+                params.contextUser ? { ContextUser: params.contextUser } : undefined,
+            );
             if (rendered?.Success && rendered.Output) {
                 return rendered.Output.trim();
             }

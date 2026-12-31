@@ -1,7 +1,7 @@
 import {
     ResolvePublicOperationError,
     MarkClientSafeRefusal, BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
-import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
+import { ClientClauseScreen, RunWithReadLimitsBudget, UserCache } from "@memberjunction/generic-database-provider";
 import { a2aServerSettings } from './config.js';
 import { RunViewForClient } from './viewQueryFailure.js';
 
@@ -270,12 +270,12 @@ export class EntityOperations {
                 entity,
             );
             const rv = new RunView();
-            const queryResult = await RunViewForClient(rv.RunView({
+            const queryResult = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView({
                 EntityName: entity.Name,
                 ExtraFilter: parameters.extraFilter,
                 OrderBy: parameters.orderBy,
                 Fields: parameters.fields,
-            }, this.contextUser), entity.Name);
+            }, this.contextUser), entity.Name));
             if (!queryResult.Success) return { success: false, errorMessage: queryResult.ErrorMessage };
             const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, this.contextUser) ?? queryResult.Results;
             

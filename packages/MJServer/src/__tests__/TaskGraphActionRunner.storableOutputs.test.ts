@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@memberjunction/actions', () => ({
+    RunAsActionRoot: <T>(fn: () => T) => fn(),
     ActionEngineServer: {
         Instance: {
             Config: vi.fn(),

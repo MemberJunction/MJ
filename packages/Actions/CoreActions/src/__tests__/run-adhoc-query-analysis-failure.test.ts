@@ -31,6 +31,7 @@ vi.mock('@memberjunction/actions', () => ({
     },
 }));
 vi.mock('@memberjunction/actions-base', () => ({ RunActionParams: class RunActionParams {} }));
+vi.mock('@memberjunction/generic-database-provider', () => ({ GetInternalQueryFailureMessage: () => undefined }));
 vi.mock('@memberjunction/core', () => ({ LogError: vi.fn() }));
 vi.mock('@memberjunction/ai-core-plus', () => ({ AIPromptParams: class AIPromptParams {} }));
 vi.mock('@memberjunction/aiengine', () => ({

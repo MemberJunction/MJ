@@ -446,7 +446,7 @@ export async function validateBearerToken(token: string): Promise<OAuthValidatio
   const userInfo = extractUserInfoFromPayload(verifiedPayload);
   const { configInfo } = await LoadMJServerModule();
   const screened = ScreenAdmittedEmail(screenTokenEmailClaims, verifiedPayload, userInfo,
-    configInfo?.userHandling?.requireVerifiedEmail !== false, issuerRequiresVerifiedEmail(provider.issuer));
+    configInfo?.userHandling?.requireVerifiedEmail === true, issuerRequiresVerifiedEmail(provider.issuer));
   if (!screened.Claims) {
     console.warn(`[TokenValidator] Token refused: ${screened.Reason}`);
     return createError('invalid_token', 'Email address not verified');

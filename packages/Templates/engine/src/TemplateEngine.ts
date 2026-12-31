@@ -6,7 +6,6 @@ import { TemplateExtensionBase } from "./extensions/TemplateExtensionBase.js";
 import { HardenNunjucksRuntime, ResolveSafeMemberLookup, ResolveSafeRootBinding } from "./NunjucksSandbox.js";
 import { type ActiveRenderScope, RejectRender, WithRenderFailureHandler, CurrentTemplateRenderUser, CurrentRenderScope, RunInRenderScope, RunAsTemplateRenderUser } from "./TemplateRenderUser.js";
 import { SelectActiveContent, TemplateRenderBudget } from "./TemplateRenderPolicy.js";
-import { GetTemplateRunRefusal } from "./operations/TemplateRunAuthorization.js";
 import { TemplateRenderOptions, TemplateRenderResult, TemplateEngineBase } from '@memberjunction/templates-base-types'
 
 // Stored templates are user-editable, so nunjucks is guarded as soon as the engine loads. The guard
@@ -306,16 +305,8 @@ export class TemplateEngineServer extends BaseSingleton<TemplateEngineServer> {
 
             if (!templateEntity?.ID?.trim()) throw new Error('Missing template ID');
             const user = this.resolveRenderUser(options);
-            if (user) {
-                if (!user.ID?.trim()) throw new Error('Missing render user ID');
-                const provider = options?.Provider ?? CurrentRenderScope()?.Principal?.Provider ?? this.base.ProviderToUse;
-                // Before Config, callers can supply both rows for local interpolation without metadata.
-                // Neither extension can load a target or request a model without an authorized provider.
-                const scope = user.MagicLinkScope;
-                if (provider || this._configuredOnce || user.IsMagicLinkAnonymous || scope?.ResourceID || scope?.ResourceType) {
-                    const refusal = GetTemplateRunRefusal(user, provider);
-                    if (refusal) throw new Error(refusal);
-                }
+            if (user && !user.ID?.trim()) {
+                throw new Error('Missing render user ID');
             }
             if (!templateContent.TemplateText) {
                 return {

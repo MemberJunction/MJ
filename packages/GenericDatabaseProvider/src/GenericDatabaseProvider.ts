@@ -109,17 +109,20 @@ import {
 
 import { AIEngine, EntityAIActionParams } from '@memberjunction/aiengine';
 import { SimpleVectorServiceProvider } from '@memberjunction/ai-vectors-memory';
-import { ScoredCandidate } from '@memberjunction/core';
+import { ScoredCandidate, ServerOperationScopeManager } from '@memberjunction/core';
 import { QueueManager } from '@memberjunction/queue';
 import { BuildEntityActionDispatchKey, EntityActionDispatchGuard, EntityActionEngineServer } from '@memberjunction/actions';
 import { ActionResult, BuildEntityChangeContext } from '@memberjunction/actions-base';
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
-import { GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
+import { GetEnforcedReadLimits, GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
+import { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 import { IsSystemUser } from './systemUser.js';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
+
+ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScopeTracker());
 
 /**
  * Configuration options for batch SQL execution.
@@ -1954,7 +1957,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     public override async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
         try {
-            const limits = GetOrCreateReadLimits();
+            const limits = params.SQL ? GetEnforcedReadLimits() : GetOrCreateReadLimits();
             if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
             const result = await super.RunQuery(params, contextUser);
             return this.checkQueryResult(limits, params, result, contextUser);
@@ -2042,7 +2045,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 (params.MaxRows != null && params.MaxRows > 0) ||
                 (params.IgnoreMaxRows !== true && (
                     Boolean(params.AfterKey) ||
-                    (entityInfo.UserViewMaxRows != null && entityInfo.UserViewMaxRows > 0 && entityInfo.UserViewMaxRows < limits.Policy.MaxViewRows)
+                    (entityInfo.UserViewMaxRows != null && entityInfo.UserViewMaxRows > 0)
                 ));
             const fetchRows = rowCeiling === Infinity
                 ? 0
@@ -3810,9 +3813,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         callerFields: string[] | null = null,
     ): Promise<RunViewWithCacheCheckResult<T>> {
         try {
-            const updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, clientMaxUpdatedAt, whereSQL, contextUser);
-            const rowLimit = GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
-            const deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, clientMaxUpdatedAt, contextUser, rowLimit);
+            let updatedRows: T[];
+            let deletedRecordIDs: string[];
+            try {
+                updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, clientMaxUpdatedAt, whereSQL, contextUser);
+                const rowLimit = GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
+                deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, clientMaxUpdatedAt, contextUser, rowLimit);
+            } catch (diffErr) {
+                if (diffErr instanceof ReadLimitError) {
+                    LogStatus(`Differential skipped for ${entityInfo.Name}: delta exceeded read limit. Falling back to full refresh.`);
+                    return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+                }
+                throw diffErr;
+            }
 
             // Validation: detect hidden deletes not tracked in RecordChanges
             const clientMaxUpdatedDate = this.parseClientTimestamp(clientMaxUpdatedAt);
@@ -4629,9 +4642,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
-        // Route ad-hoc SQL queries to dedicated handler
+        // Route ad-hoc SQL queries to dedicated handler (always bounded unless inside an explicit unbounded server read scope)
         if (params.SQL) {
-            return this.ExecuteAdhocQuery(params, contextUser);
+            return this.ExecuteAdhocQuery(params, contextUser, GetEnforcedReadLimits());
         }
 
         let finalSQL: string | undefined;
@@ -4853,7 +4866,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Executes an ad-hoc SQL query directly, with security validation.
      * SQL must be a SELECT or WITH (CTE) statement — mutations are rejected.
      */
-    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo, limits?: ReadLimits): Promise<RunQueryResult> {
         try {
             const validator = SQLExpressionValidator.Instance;
             const validation = validator.validateFullQuery(params.SQL!, this.PlatformKey);
@@ -4873,7 +4886,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 });
             }
 
-            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser);
+            const effectiveLimits = limits ?? GetEnforcedReadLimits();
+            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser, effectiveLimits);
 
             return {
                 Success: true,
@@ -4901,8 +4915,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private async runAdhocSQL(
         params: RunQueryParams,
         contextUser?: UserInfo,
+        limits: ReadLimits = GetEnforcedReadLimits(),
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
-        const limits = GetOrCreateReadLimits();
         const max = limits.QueryRows(params.MaxRows, contextUser);
         const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
@@ -5172,7 +5186,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<RunQueryResult> {
         let finalSQL: string | undefined;
         try {
-            const limits = GetOrCreateReadLimits();
+            // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+            const limits = GetEnforcedReadLimits();
             if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
             const max = limits.QueryRows(spec.MaxRows, contextUser);
             const resolved = this.resolveSpecParameters(

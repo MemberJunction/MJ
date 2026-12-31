@@ -9,7 +9,7 @@
  *
  * @module @memberjunction/server
  */
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, RunAsActionRoot } from '@memberjunction/actions';
 import { ActionParam } from '@memberjunction/actions-base';
 import { LogError } from '@memberjunction/core';
 import { WithTaskActionDispatch } from './ActionExecutionPolicy.js';
@@ -25,19 +25,20 @@ export class TaskGraphActionRunner implements TaskActionRunner {
                 return { Success: false, ErrorMessage: `Action ${params.ActionID} is not in the engine's metadata.` };
             }
 
-            const result = await WithTaskActionDispatch(
+            const result = await RunAsActionRoot(() => WithTaskActionDispatch(
                 { TaskID: params.TaskID, ActionID: action.ID, UserID: params.ContextUser.ID, Provider: params.Provider },
                 () => ActionEngineServer.Instance.RunAction({
-                Action: action,
-                ContextUser: params.ContextUser,
-                Params: this.buildParams(params),
-                // No Filters. A durable node is work that a filter ALREADY let through — the entity
-                // action's gate ran at dispatch time, on the change context that no longer exists by
-                // the time the dispatcher picks the task up. Re-evaluating here would ask a
-                // transition question with nothing to answer it, and fail closed on every retry.
-                Filters: [],
-            })
-            );
+                    Action: action,
+                    Provider: params.Provider,
+                    ContextUser: params.ContextUser,
+                    Params: this.buildParams(params),
+                    // No Filters. A durable node is work that a filter ALREADY let through — the entity
+                    // action's gate ran at dispatch time, on the change context that no longer exists by
+                    // the time the dispatcher picks the task up. Re-evaluating here would ask a
+                    // transition question with nothing to answer it, and fail closed on every retry.
+                    Filters: [],
+                })
+            ));
 
             const output = this.buildOutput(result.Params);
             const unstorable = this.findUnstorableOutput(output);

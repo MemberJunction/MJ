@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { LimitsConfigResolver, UserInfo } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import type { PromptUsageRequest } from '@memberjunction/ai-agents';
 import { ComputeDayBoundaryWindow, UsageReservations, type UsageBudgetEvaluator, type UsageSettings } from '../services/UsageReservations.js';
@@ -114,10 +114,43 @@ describe('Usage reservations', () => {
         await store.Reserve(prompt);
     });
 
-    it('scales holds with both input size and requested output', async () => {
+    it('scales holds realistically from tokens/model prices without refusing normal large prompts', async () => {
         const store = directStore();
-        await store.Reserve({ ...prompt, InputBytes: 245760 });
-        await expect(store.Reserve({ ...prompt, Kind: 'StoredPrompt', MaxTokens: 204800 })).rejects.toThrow('limit');
+        // A 410 KiB prompt (e.g. desktop screenshot) must succeed on the first call of the day
+        const first = await store.Reserve({ ...prompt, InputBytes: 419_840 });
+        await first.Complete({ TokensUsed: 12_000, DurationMs: 500, CostUsd: 0.02 });
+        // Twelve consecutive 390 KiB prompts with $0.02 actual spend must all succeed
+        for (let i = 0; i < 12; i++) {
+            const hold = await store.Reserve({ ...prompt, InputBytes: 399_360 });
+            await hold.Complete({ TokensUsed: 10_000, DurationMs: 400, CostUsd: 0.02 });
+        }
+        // Extreme sizes still scale and enforce the daily budget, naming the limit hit
+        await store.Reserve({ ...prompt, InputBytes: 12_000_000 });
+        await expect(store.Reserve({ ...prompt, Kind: 'StoredPrompt', MaxTokens: 204_800 })).rejects.toThrow(/daily AI cost budget/);
+    });
+
+    it('enforces per-run and daily cost limits explicitly', async () => {
+        const resolved = LimitsConfigResolver.Resolve();
+        vi.spyOn(LimitsConfigResolver, 'Resolve').mockReturnValue({
+            ...resolved,
+            Limits: {
+                ...resolved.Limits,
+                Budgets: {
+                    ...resolved.Limits.Budgets,
+                    PerRun: { ...resolved.Limits.Budgets.PerRun, MaxCostUsd: 0.5 },
+                    PerUserPerDay: { ...resolved.Limits.Budgets.PerUserPerDay, MaxCostUsd: 1.0 },
+                },
+            },
+        });
+        const store = directStore();
+        // Estimate above per-run MaxCostUsd (0.5) is refused before hitting daily budget
+        await expect(store.Reserve({ ...prompt, EstimatedCostUsd: 0.75 })).rejects.toThrow(/per-run AI cost limit/);
+        // Estimates within per-run limit accumulate against the daily budget (1.0)
+        const first = await store.Reserve({ ...prompt, EstimatedCostUsd: 0.45 });
+        await first.Complete({ TokensUsed: 100, DurationMs: 10, CostUsd: 0.45 });
+        const second = await store.Reserve({ ...prompt, EstimatedCostUsd: 0.45 });
+        await second.Complete({ TokensUsed: 100, DurationMs: 10, CostUsd: 0.45 });
+        await expect(store.Reserve({ ...prompt, EstimatedCostUsd: 0.2 })).rejects.toThrow(/daily AI cost budget/);
     });
 
     it('combines agent history with concurrent direct and routine usage and reconciles partial work', async () => {

@@ -192,12 +192,30 @@ describe('scheduled job ownership', () => {
         expect(await job.Save()).toBe(true);
     });
 
-    it('permits an Owner to explicitly clear ownership', async () => {
+    it('permits an Owner to explicitly clear ownership on a non-Active job', async () => {
         const job = makeJob();
         Object.assign(job.ContextCurrentUser, { IsOwner: true });
         job.OwnerUserID = null;
         expect(await job.Save()).toBe(true);
         expect(job.OwnerUserID).toBeNull();
+    });
+
+    it('refuses an Owner clearing ownership on an already-owned Active job, while auto-assigning ownerless Active jobs', async () => {
+        const ownedActive = makeJob();
+        Object.assign(ownedActive.ContextCurrentUser, { IsOwner: true });
+        Object.assign(ownedActive, { Status: 'Active' });
+        ownedActive.StoredOwner = otherID;
+        ownedActive.OwnerUserID = null;
+        expect(await ownedActive.Save()).toBe(false);
+        expect(ownedActive.SuperSaveCalled).toBe(false);
+
+        const ownerlessActive = makeJob();
+        Object.assign(ownerlessActive.ContextCurrentUser, { IsOwner: true });
+        Object.assign(ownerlessActive, { Status: 'Active' });
+        ownerlessActive.StoredOwner = null;
+        ownerlessActive.OwnerUserID = null;
+        expect(await ownerlessActive.Save()).toBe(true);
+        expect(ownerlessActive.OwnerUserID).toBe(callerID);
     });
 
     it.each([

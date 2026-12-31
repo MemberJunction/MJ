@@ -222,15 +222,44 @@ function assertExtraFilterBalanced(extraFilter: string, provider: IMetadataProvi
 export function CreateTenantPreRunViewHook(config: MultiTenancyConfig): PreRunViewHook {
   return (params, contextUser, requestProvider) => {
     if (!config.enabled) return params;
-    if (!HasValidTenantContext(contextUser, config)) {
+
+    const provider = requestProvider ?? Metadata.Provider;
+    const hasTenant = HasValidTenantContext(contextUser, config);
+
+    // If the caller has no valid tenant context, check whether the target entity is actually
+    // tenant-scoped before refusing. Shared/core unscoped entities (e.g. MJ: AI Models) remain
+    // readable for background jobs and non-tenant work.
+    if (!hasTenant) {
+      if (!provider) {
+        throw new Error('[MultiTenancy] A valid tenant context is required.');
+      }
+      if (params.ViewID || params.ViewName || params.ViewEntity) {
+        return RunView.GetEntityNameFromRunViewParams({ ...params, EntityName: undefined }, provider, contextUser)
+          .then(name => {
+            const entity = name && provider.EntityByName(name);
+            if (!entity || (params.EntityName && params.EntityName.trim().toLowerCase() !== entity.Name.toLowerCase())) {
+              throw new Error('[MultiTenancy] A valid tenant context is required.');
+            }
+            if (!isEntityScoped(entity.Name, entity.SchemaName, config)) {
+              return params;
+            }
+            throw new Error('[MultiTenancy] A valid tenant context is required.');
+          });
+      }
+      if (params.EntityName) {
+        const entityInfo = provider.EntityByName(params.EntityName);
+        if (entityInfo && !isEntityScoped(entityInfo.Name, entityInfo.SchemaName, config)) {
+          return params;
+        }
+      }
       throw new Error('[MultiTenancy] A valid tenant context is required.');
     }
+
     if (!contextUser?.TenantContext) return params; // System service account
 
     // Admin users bypass tenant filtering
     if (isAdminUser(contextUser, config.adminRoles)) return params;
 
-    const provider = requestProvider ?? Metadata.Provider;
     if (!provider) throw new Error('[MultiTenancy] No database provider available for tenant filtering.');
     const tenantID = contextUser.TenantContext.TenantID;
     if (params.ViewID || params.ViewName || params.ViewEntity) {
@@ -326,20 +355,27 @@ export function CreateTenantPreDeleteHook(config: MultiTenancyConfig): TenantWri
   return (entity, user, provider) => validateTenantWrite(config, entity, user, provider, 'Delete') === true;
 }
 
-/** All write modes require a valid request context, even when field validation is off. */
+/** All write modes require a valid request context for tenant-scoped entities, even when field validation is off. */
 function validateTenantWrite(config: MultiTenancyConfig, entity: BaseEntity, contextUser: UserInfo | undefined,
     provider: IMetadataProvider | undefined, operation: 'Save' | 'Delete'): boolean | string {
     if (!config.enabled) return true;
     if (operation === 'Delete' && contextUser && WellKnownUserSource.Instance.IsSystemUser(contextUser)) return true;
+
+    const name = entity.EntityInfo?.Name;
+    const info = provider && name ? provider.EntityByName(name) : entity.EntityInfo;
+    const entityName = info?.Name;
+    // Unscoped/shared entities (e.g. auto-excluded __mj core entities or non-scoped shared entities)
+    // do not belong to a tenant, so work without a tenant context may still save or delete them.
+    if (info && entityName && !isEntityScoped(entityName, info.SchemaName, config)) {
+        return true;
+    }
+
     if (!HasValidTenantContext(contextUser, config)) {
       return `${operation} rejected: a valid tenant context is required.`;
     }
     const tenant = contextUser?.TenantContext;
     if (!tenant || config.writeProtection === 'off' || isAdminUser(contextUser, config.adminRoles)) return true;
 
-    const name = entity.EntityInfo?.Name;
-    const info = provider && name ? provider.EntityByName(name) : entity.EntityInfo;
-    const entityName = info?.Name;
     if (!entityName) return `${operation} rejected: entity metadata is required for tenant validation.`;
     if (!IsTenantWriteScoped(info, config)) return true;
 

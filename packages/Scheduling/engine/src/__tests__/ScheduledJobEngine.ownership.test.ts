@@ -21,9 +21,10 @@ const provider = {
     GetEntityObject: async () => ({ ID: 'run', Save: vi.fn().mockResolvedValue(true), StartedAt: new Date() }),
 };
 
+const { getSystemUser } = vi.hoisted(() => ({ getSystemUser: vi.fn() }));
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class {},
-    WellKnownUserSource: { Instance: { IsSystemUser: (u: UserInfo) => u === owner } },
+    WellKnownUserSource: { Instance: { IsSystemUser: (u: UserInfo) => u === owner, GetSystemUser: getSystemUser } },
     Metadata: class {},
     LogError: vi.fn(),
     LogStatus: vi.fn(),
@@ -96,6 +97,71 @@ describe('scheduled job execution identity', () => {
         const run = await engine.ExecuteScheduledJob(job.ID, caller);
         expect(run.Status).toBe(saved ? 'Completed' : 'Failed');
         expect(execute).toHaveBeenCalledTimes(saved ? 1 : 0);
+    });
+
+    it('backfills ownerless jobs (active and inactive) by resolving the System user even with custom systemUserEmail, and logs when System user is missing', async () => {
+        job.OwnerUserID = null;
+        job.Status = 'Paused';
+        const entity = { ...job, Load: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true) };
+        const get = vi.spyOn(provider, 'GetEntityObject').mockResolvedValue(entity as never);
+        const logError = vi.fn();
+        getSystemUser.mockResolvedValueOnce(owner);
+        Object.assign(engine, {
+            Config: async (refresh: boolean) => { if (refresh) job.OwnerUserID = entity.OwnerUserID; },
+            ensureJobChangeSubscription: vi.fn(),
+            initializeNextRunTimes: async () => { throw new Error('stop before timer'); },
+            logError,
+        });
+        await expect(engine.StartPolling(caller)).rejects.toThrow('stop before timer');
+        expect(getSystemUser).toHaveBeenCalledWith(provider);
+        expect(get).toHaveBeenCalledWith('MJ: Scheduled Jobs', owner);
+        expect(entity.OwnerUserID).toBe(owner.ID);
+
+        // When System user cannot be resolved, log an error loudly instead of failing silently
+        job.OwnerUserID = null;
+        getSystemUser.mockResolvedValueOnce(null as unknown as UserInfo);
+        await expect(engine.StartPolling(caller)).rejects.toThrow('stop before timer');
+        expect(logError).toHaveBeenCalledWith(expect.stringContaining('Scheduled jobs backfill skipped'));
+        job.Status = 'Active';
+        get.mockRestore();
+    });
+
+    it('retries polling when JobsChanged$ arrives during a failing StartPolling instead of leaving polling off', async () => {
+        job.OwnerUserID = owner.ID;
+        const prevEnsure = (engine as unknown as Record<string, unknown>).ensureJobChangeSubscription;
+        delete (engine as unknown as Record<string, unknown>).ensureJobChangeSubscription;
+        let attempt = 0;
+        let releaseRetryDone!: () => void;
+        const retryDone = new Promise<void>(resolve => { releaseRetryDone = resolve; });
+        Object.assign(engine, {
+            Config: vi.fn().mockResolvedValue(true),
+            initializeNextRunTimes: vi.fn(async () => {
+                attempt++;
+                if (attempt === 1) {
+                    jobsChanged$.next();
+                    throw new Error('transient startup error');
+                }
+            }),
+            cleanupStaleLocks: vi.fn().mockResolvedValue(undefined),
+            probeLockSprocPermissions: vi.fn(async () => {
+                if (attempt >= 2) releaseRetryDone();
+            }),
+            warnAboutHighFrequencyJobs: vi.fn(),
+            logError: vi.fn(),
+        });
+        try {
+            await expect(engine.StartPolling(owner)).rejects.toThrow('transient startup error');
+            await retryDone;
+            // Allow microtask to finish enabling polling
+            await new Promise(resolve => setTimeout(resolve, 10));
+            expect(attempt).toBe(2);
+            expect(engine.IsPolling).toBe(true);
+        } finally {
+            await engine.StopPolling({ waitForInflight: true });
+            if (prevEnsure !== undefined) {
+                (engine as unknown as Record<string, unknown>).ensureJobChangeSubscription = prevEnsure;
+            }
+        }
     });
 
     it('binds the owner for drivers that perform no identity lookup of their own', async () => {

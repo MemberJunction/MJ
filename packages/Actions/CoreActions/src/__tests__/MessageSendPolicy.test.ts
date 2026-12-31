@@ -21,3 +21,11 @@ it('keeps duplicate delivery units and validates phone numbers separately', () =
     expect(EvaluateRecipientPolicy('a@x.org', 'SMS')).toBeNull();
     expect(EvaluateRecipientPolicy('+12025550123', 'SMS', { AllowedDomains: ['example.org'] })).toBeNull();
 });
+
+it('supports WhatsApp, Messenger, push channels and non-email tokens', () => {
+    expect(EvaluateRecipientPolicy('whatsapp:+14155552671', 'WhatsApp')).toEqual(['whatsapp:+14155552671']);
+    expect(EvaluateRecipientPolicy('psid_9876543210', 'Messenger')).toEqual(['psid_9876543210']);
+    expect(EvaluateRecipientPolicy('fcm-device-token-abc123', 'Push')).toEqual(['fcm-device-token-abc123']);
+    expect(EvaluateRecipientPolicy('has space', 'Push')).toBeNull();
+    expect(EvaluateRecipientPolicy('psid_9876543210', 'Messenger', { AllowedDomains: ['example.org'] })).toBeNull();
+});

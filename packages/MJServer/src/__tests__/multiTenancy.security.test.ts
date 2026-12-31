@@ -753,5 +753,38 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(CreateTenantPreSaveHook(makeConfig({ writeProtection: 'off' }))(entity, makeUser())).toContain('tenant context');
       expect(CreateTenantPreSaveHook(makeConfig({ enabled: false }))(entity, undefined)).toBe(true);
     });
+
+    it('allows non-tenant reads and writes of unscoped shared core entities while still refusing tenant-scoped entities', () => {
+      const config = makeConfig();
+      const readHook = CreateTenantPreRunViewHook(config);
+      const coreParams = { EntityName: 'Users', ExtraFilter: '' } as RunViewParams;
+      expect(readHook(coreParams, makeUser())).toBe(coreParams);
+
+      const scopedParams = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
+      expect(() => readHook(scopedParams, makeUser())).toThrow(/tenant context/);
+
+      const saveHook = CreateTenantPreSaveHook(config);
+      const deleteHook = CreateTenantPreDeleteHook(config);
+      const coreEntity = makeEntity('AI Models', null, true);
+      const scopedEntity = makeEntity('Customers', 'tenant-abc', true);
+
+      expect(saveHook(coreEntity, makeUser())).toBe(true);
+      expect(deleteHook(coreEntity, makeUser())).toBe(true);
+      expect(saveHook(scopedEntity, makeUser())).toContain('tenant context');
+      expect(deleteHook(scopedEntity, makeUser())).toBe(false);
+    });
+
+    it('refuses saved views whose resolved entity does not match the supplied EntityName hint', async () => {
+      const config = makeConfig();
+      const readHook = CreateTenantPreRunViewHook(config);
+      const getNameSpy = vi.spyOn(RunView, 'GetEntityNameFromRunViewParams').mockResolvedValue('Customers');
+      try {
+        const mismatched = { ViewID: 'view-1', EntityName: 'Users', ExtraFilter: '' } as RunViewParams;
+        await expect(Promise.resolve(readHook(mismatched, makeUser()))).rejects.toThrow(/tenant context/);
+        await expect(Promise.resolve(readHook(mismatched, makeUser('tenant-abc')))).rejects.toThrow(/Unable to resolve the view entity/);
+      } finally {
+        getNameSpy.mockRestore();
+      }
+    });
   });
 });

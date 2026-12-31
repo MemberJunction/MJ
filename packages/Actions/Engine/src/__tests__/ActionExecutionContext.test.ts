@@ -60,4 +60,30 @@ describe('dispatch authorization lifetime', () => {
         release();
         expect(await pending).not.toBeNull();
     });
+
+    it('breaks out of a closed action scope on a real Node timer via RunAsActionRoot', async () => {
+        const Check = vi.fn().mockResolvedValue(null);
+        const user = principal('scheduler');
+        let timerPromise!: Promise<{ direct: unknown; root: unknown }>;
+
+        await WithActionExecution(principal('outer'), { Check }, async () => {
+            // Arm a real Node timer INSIDE the outer action scope (which closes when this callback returns).
+            timerPromise = new Promise(resolve => {
+                setTimeout(() => {
+                    void (async () => {
+                        const direct = await WithActionExecution(user, { Check }, ctx => ctx.Authorize(id));
+                        const root = await RunAsActionRoot(() =>
+                            WithActionExecution(user, { Check }, ctx => ctx.Authorize(id))
+                        );
+                        resolve({ direct, root });
+                    })();
+                }, 10);
+            });
+        });
+
+        const outcome = await timerPromise;
+        // Direct dispatch inherits the closed outer scope and is refused; RunAsActionRoot starts a fresh root and succeeds.
+        expect(outcome.direct).not.toBeNull();
+        expect(outcome.root).toBeNull();
+    });
 });

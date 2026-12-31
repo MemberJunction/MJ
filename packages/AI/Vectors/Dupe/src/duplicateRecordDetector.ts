@@ -925,8 +925,9 @@ export class DuplicateRecordDetector extends VectorBase {
 
             // Skip validation and suppress its warnings, as sync does: records commonly have null
             // fields, and the templates handle them with {% if %} conditionals.
+            const renderUser = contextUser ?? this.CurrentUser;
             const result = await TemplateEngineServer.Instance.RenderTemplate(
-                template, templateContent, data, true, true
+                template, templateContent, data, true, true, renderUser ? { ContextUser: renderUser } : undefined
             );
 
             if (result.Success) {

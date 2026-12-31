@@ -325,7 +325,8 @@ function scheduleFixture() {
     vi.spyOn(Provider, 'EntityByName').mockReturnValue(info);
     const scope = vi.fn<(path: string, resource: string) => Promise<void>>().mockResolvedValue(undefined);
     const view = vi.spyOn(RunView.prototype, 'RunView');
-    const policy = new IntegrationWritePolicy({ Provider, User }, scope, () => '');
+    vi.spyOn(Provider, 'VerifyRecordRLS').mockResolvedValue(true);
+    const policy = new IntegrationWritePolicy({ Provider, User }, scope);
     return { scope, view, policy };
 }
 

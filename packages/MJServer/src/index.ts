@@ -66,10 +66,11 @@ import { GenericDatabaseProvider } from '@memberjunction/generic-database-provid
 import { ActionEngineServer } from '@memberjunction/actions';
 import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
 import { SetMessageSendPolicy } from '@memberjunction/core-actions';
+import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
 import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
-import { PrepareSubscriptionOperation } from './SubscriptionOperation.js';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute } from './SubscriptionOperation.js';
 import { CreateServerActionExecutionPolicy } from './services/ActionExecutionPolicy.js';
 import { ResolveSchemaPoolCredentials } from './services/PoolVerification.js';
 import { UsageReservations } from './services/UsageReservations.js';
@@ -777,6 +778,7 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   });
   SetPromptUsagePolicy(usage);
   SetMessageSendPolicy(usage);
+  SetTemplatePromptUsagePolicy(usage);
   CredentialEngine.Instance.SetEncryptionDiagnosticResolver({
     ReportUnavailable(encryptedValue) {
       const { keyId } = EncryptionEngine.Instance.ParseEncryptedValue(encryptedValue);
@@ -1173,6 +1175,7 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
           Limits: configInfo.graphqlQueryLimits,
         });
       },
+      execute: () => RefuseWebSocketExecute(),
       // context() now just reads the already-validated payload — no I/O, no logging
       context: async (ctx) => {
         return { userPayload: ctx.extra.userPayload as UserPayload };
