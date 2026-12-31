@@ -1,7 +1,7 @@
 import { EvaluateRecipientPolicy, GetMessageSendPolicy, type MessageSendReservation } from './MessageSendPolicy';
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
-import { Metadata } from "@memberjunction/core";
+import { LogErrorEx, Metadata } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { CommunicationEngine } from "@memberjunction/communication-engine";
 import { Message } from "@memberjunction/communication-types";
@@ -73,7 +73,14 @@ export class SendSingleMessageAction extends BaseAction {
             reservation = await policy.Reserve({
                 User: params.ContextUser, Provider: providerForPolicy, Recipients: recipients, MessageType: mt.Name
             });
-        } catch {
+        } catch (error) {
+            // The caller only sees the generic refusal. Log the reason so an admin can tell a daily limit from
+            // a recipient rule. Leave the recipients out of the log.
+            const reason = error instanceof Error ? error.message : String(error);
+            LogErrorEx({
+                message: `Send Single Message refused for user ${params.ContextUser.ID}, ${recipients.length} recipient(s): ${reason}`,
+                severity: 'warning',
+            });
             return refused;
         }
 
