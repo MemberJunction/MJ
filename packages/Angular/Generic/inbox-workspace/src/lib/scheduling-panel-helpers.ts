@@ -123,18 +123,18 @@ export function SanitizeBookingSlug(raw: string): string {
   return collapsed.slice(start, end).slice(0, 64);
 }
 
-/** Derives a default profile slug from the signed-in user's email or display name. */
+/** Derives a default profile slug preferring the user's display name, falling back to email local-part. */
 export function DeriveDefaultProfileSlug(name?: string | null, email?: string | null): string {
-  if (email && email.includes('@')) {
-    const localPart = SanitizeBookingSlug(email.split('@')[0] ?? '');
-    if (BOOKING_SLUG_REGEX.test(localPart)) {
-      return localPart;
-    }
-  }
   if (name) {
     const fromName = SanitizeBookingSlug(name);
     if (BOOKING_SLUG_REGEX.test(fromName)) {
       return fromName;
+    }
+  }
+  if (email && email.includes('@')) {
+    const localPart = SanitizeBookingSlug(email.split('@')[0] ?? '');
+    if (BOOKING_SLUG_REGEX.test(localPart)) {
+      return localPart;
     }
   }
   return 'me';
@@ -444,8 +444,13 @@ export function ExtractDiscoverableCalendarAccounts(
     if (acc['IsActive'] === false) {
       continue;
     }
-    const identifier = typeof acc['AccountIdentifier'] === 'string' ? acc['AccountIdentifier'].trim() : '';
-    if (!identifier || !identifier.includes('@')) {
+    const rawAddr =
+      typeof acc['AddressOrHandle'] === 'string' && acc['AddressOrHandle'].trim()
+        ? acc['AddressOrHandle'].trim()
+        : typeof acc['AccountIdentifier'] === 'string'
+          ? acc['AccountIdentifier'].trim()
+          : '';
+    if (!rawAddr || !rawAddr.includes('@')) {
       continue;
     }
     const ctId = typeof acc['ChannelTypeID'] === 'string' ? acc['ChannelTypeID'] : '';
@@ -454,8 +459,8 @@ export function ExtractDiscoverableCalendarAccounts(
     if (!providerKey) {
       continue;
     }
-    const key = `${providerKey}:${identifier.toLowerCase()}`;
-    if (existingIdentifiers.has(identifier.toLowerCase()) || seen.has(key)) {
+    const key = `${providerKey}:${rawAddr.toLowerCase()}`;
+    if (existingIdentifiers.has(rawAddr.toLowerCase()) || seen.has(key)) {
       continue;
     }
     seen.add(key);
@@ -465,10 +470,10 @@ export function ExtractDiscoverableCalendarAccounts(
     const displayLabel =
       typeof acc['DisplayLabel'] === 'string' && acc['DisplayLabel'].trim()
         ? acc['DisplayLabel'].trim()
-        : identifier;
+        : rawAddr;
     discovered.push({
       ProviderKey: providerKey,
-      AccountIdentifier: identifier,
+      AccountIdentifier: rawAddr,
       DisplayName: displayLabel,
       SourceLabel: providerKey === 'MSGraph' ? 'Microsoft 365' : 'Google Calendar',
     });
@@ -480,15 +485,20 @@ export function ExtractDiscoverableCalendarAccounts(
     if (ucaId && seenUcaIds.Has(ucaId)) {
       continue;
     }
-    const status = typeof uca['Status'] === 'string' ? uca['Status'] : 'Active';
-    if (status !== 'Active') {
+    const status = typeof uca['Status'] === 'string' ? uca['Status'] : 'Connected';
+    if (status !== 'Connected' && status !== 'Active') {
       continue;
     }
-    const email = typeof uca['ExternalUserEmail'] === 'string' ? uca['ExternalUserEmail'].trim() : '';
+    const email =
+      typeof uca['ExternalEmail'] === 'string' && uca['ExternalEmail'].trim()
+        ? uca['ExternalEmail'].trim()
+        : typeof uca['ExternalUserEmail'] === 'string'
+          ? uca['ExternalUserEmail'].trim()
+          : '';
     if (!email || !email.includes('@')) {
       continue;
     }
-    const hint = `${String(uca['ProviderName'] ?? '')} ${String(uca['ProviderKey'] ?? '')} ${String(uca['DisplayName'] ?? '')}`;
+    const hint = `${String(uca['Type'] ?? '')} ${String(uca['ProviderName'] ?? '')} ${String(uca['ProviderKey'] ?? '')} ${String(uca['Label'] ?? '')} ${String(uca['DisplayName'] ?? '')}`;
     const providerKey = detectCalendarProviderKey(hint);
     if (!providerKey) {
       continue;
@@ -499,9 +509,11 @@ export function ExtractDiscoverableCalendarAccounts(
     }
     seen.add(key);
     const displayName =
-      typeof uca['DisplayName'] === 'string' && uca['DisplayName'].trim()
-        ? uca['DisplayName'].trim()
-        : email;
+      typeof uca['Label'] === 'string' && uca['Label'].trim()
+        ? uca['Label'].trim()
+        : typeof uca['DisplayName'] === 'string' && uca['DisplayName'].trim()
+          ? uca['DisplayName'].trim()
+          : email;
     discovered.push({
       ProviderKey: providerKey,
       AccountIdentifier: email,
