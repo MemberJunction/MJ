@@ -1,4 +1,5 @@
 export * from './custom/MJAIPromptEntityServer.server';
+export * from './custom/MJMagicLinkInviteEntityServer.server';
 export * from './custom/ownerOnlyWrites';
 export * from './custom/pendingEntityPermissions';
 export * from './custom/MJApplicationRoleEntityServer.server';

@@ -1,4 +1,4 @@
-import { ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RLSSessionContext, UserInfo } from "@memberjunction/core";
+import { IsAnonymousUserIdentity, IsSystemUserIdentity, ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RLSSessionContext, UserInfo } from "@memberjunction/core";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { DiscoverMJConfig, LoadDynamicPackages } from "@memberjunction/dynamic-packages";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -171,7 +171,7 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
             systemUser
         );
 
-        if (!validationResult.IsValid) {
+        if (!validationResult.IsValid || !validationResult.User) {
             LogStatus(`A2A Server: Invalid API key attempt from ${requestContext.ipAddress}`);
             res.status(401).json({
                 error: {
@@ -182,12 +182,30 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
             return;
         }
 
+        // Hydrate from UserCache so UserRoles are populated for permission/RLS evaluation,
+        // and refuse inactive, System, or Anonymous principals on user API keys.
+        const hydratedUser = UserCache.Instance.UserByID(validationResult.User.ID) ?? validationResult.User;
+        if (
+            !hydratedUser.IsActive ||
+            IsSystemUserIdentity(hydratedUser) ||
+            IsAnonymousUserIdentity(hydratedUser)
+        ) {
+            LogStatus(`A2A Server: Refused API key for disallowed or inactive principal from ${requestContext.ipAddress}`);
+            res.status(401).json({
+                error: {
+                    code: 401,
+                    message: 'Invalid API key'
+                }
+            });
+            return;
+        }
+
         // Store the authenticated user on the request for use in handlers
-        (req as RequestWithUser).authenticatedUser = validationResult.User!;
+        (req as RequestWithUser).authenticatedUser = hydratedUser;
         (req as RequestWithUser).apiKeyId = validationResult.APIKeyId;
         (req as RequestWithUser).apiKeyHash = validationResult.APIKeyHash;
 
-        RLSSessionContext.Instance.RunWithUser(validationResult.User!, () => next());
+        RLSSessionContext.Instance.RunWithUser(hydratedUser, () => next());
     } catch (error) {
         LogError('A2A Server: API key validation error', undefined, error);
         res.status(500).json({

@@ -7,6 +7,8 @@ import {
     EntityInfo,
     FieldSecurityError,
     IMetadataProvider,
+    IsAnonymousUserIdentity,
+    IsSystemUserIdentity,
     LoadRecordPassingReadHooks,
     LogError,
     ProjectEntityValueRowsForUser,
@@ -78,6 +80,11 @@ export class EntityOperations {
         const user = UserCache.Instance.Users.find((u: UserInfo) => u.Email?.toLowerCase() === email.toLowerCase());
         if (!user) {
             this.identityError = `A2A entity operations are disabled: the configured user ${email} was not found.`;
+            LogError('EntityOperations', 'Constructor', this.identityError);
+            return null;
+        }
+        if (!user.IsActive || IsSystemUserIdentity(user) || IsAnonymousUserIdentity(user)) {
+            this.identityError = `A2A entity operations are disabled: the configured user ${email} is inactive or a built-in System/Anonymous principal.`;
             LogError('EntityOperations', 'Constructor', this.identityError);
             return null;
         }

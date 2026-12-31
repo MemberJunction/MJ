@@ -1,9 +1,96 @@
-import { GetGlobalObjectStore, MJGlobal } from "@memberjunction/global";
+import { GetGlobalObjectStore, MJGlobal, UUIDsEqual } from "@memberjunction/global";
 // Type-only imports: erased at compile time, so this module has no runtime dependency on the
 // rest of MJCore. That matters because entityInfo consumes it, and a runtime import back into
 // interfaces/securityInfo would close an import cycle.
 import type { IMetadataProvider } from "./interfaces";
 import type { UserInfo } from "./securityInfo";
+
+/** Canonical seeded System user ID across all MemberJunction databases. */
+export const SYSTEM_USER_ID = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+
+/** Canonical seeded System user email across all MemberJunction databases. */
+export const SYSTEM_USER_EMAIL = 'not.set@nowhere.com';
+
+/** Canonical seeded Anonymous / Magic-Link Guest user ID across all MemberJunction databases. */
+export const ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+
+/** Canonical seeded Anonymous / Magic-Link Guest user email across all MemberJunction databases. */
+export const ANONYMOUS_USER_EMAIL = 'anonymous@magic-link.local';
+
+function normalizeIdentityString(value: string | null | undefined): string {
+    return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+/**
+ * Returns true when the supplied user object, user ID, or email address identifies the
+ * built-in MJ System service principal (including any additional configured system emails).
+ */
+export function IsSystemUserIdentity(
+    userOrIdOrEmail: UserInfo | string | null | undefined,
+    additionalSystemEmails?: readonly string[],
+): boolean {
+    if (!userOrIdOrEmail) {
+        return false;
+    }
+    const extraEmails = (additionalSystemEmails ?? [])
+        .map(normalizeIdentityString)
+        .filter((e) => e.length > 0);
+
+    if (typeof userOrIdOrEmail === 'string') {
+        const normalized = normalizeIdentityString(userOrIdOrEmail);
+        if (!normalized) {
+            return false;
+        }
+        if (UUIDsEqual(normalized, SYSTEM_USER_ID) || normalized === SYSTEM_USER_EMAIL) {
+            return true;
+        }
+        return extraEmails.includes(normalized);
+    }
+
+    if (WellKnownUserSource.Instance.IsSystemUser(userOrIdOrEmail)) {
+        return true;
+    }
+    if (UUIDsEqual(userOrIdOrEmail.ID, SYSTEM_USER_ID)) {
+        return true;
+    }
+    const email = normalizeIdentityString(userOrIdOrEmail.Email);
+    if (email === SYSTEM_USER_EMAIL) {
+        return true;
+    }
+    return email.length > 0 && extraEmails.includes(email);
+}
+
+/**
+ * Returns true when the supplied user object, user ID, or email address identifies the
+ * built-in MJ Anonymous guest principal.
+ */
+export function IsAnonymousUserIdentity(userOrIdOrEmail: UserInfo | string | null | undefined): boolean {
+    if (!userOrIdOrEmail) {
+        return false;
+    }
+    if (typeof userOrIdOrEmail === 'string') {
+        const normalized = normalizeIdentityString(userOrIdOrEmail);
+        if (!normalized) {
+            return false;
+        }
+        return UUIDsEqual(normalized, ANONYMOUS_USER_ID) || normalized === ANONYMOUS_USER_EMAIL;
+    }
+    if (UUIDsEqual(userOrIdOrEmail.ID, ANONYMOUS_USER_ID)) {
+        return true;
+    }
+    return normalizeIdentityString(userOrIdOrEmail.Email) === ANONYMOUS_USER_EMAIL;
+}
+
+/**
+ * Returns true when the supplied user is an Owner (`Type === 'Owner'` / `IsOwner`) or the
+ * built-in System principal.
+ */
+export function IsOwnerOrSystemUser(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return user.IsOwner === true || IsSystemUserIdentity(user);
+}
 
 /**
  * Supplies the platform's **well-known users** — the built-in, non-human accounts MJ itself

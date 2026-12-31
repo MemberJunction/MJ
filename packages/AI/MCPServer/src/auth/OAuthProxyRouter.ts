@@ -27,6 +27,7 @@ import {
 } from './AuthorizationStateManager.js';
 import { CreateJWTIssuer, type JWTIssuer } from './JWTIssuer.js';
 import { LoadMJServerModule, ScreenAdmittedEmail } from './TokenValidator.js';
+import { IsAnonymousUserIdentity, IsSystemUserIdentity } from '@memberjunction/core';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { LoadActiveScopes, GetDefaultScopes } from './ScopeService.js';
 import { RenderConsentPageAsync, RenderConsentDeniedPage } from './ConsentPage.js';
@@ -723,35 +724,39 @@ async function handleRefreshTokenGrant(
     // Exchange refresh token with upstream provider
     const upstreamTokens = await refreshUpstreamToken(refresh_token, config);
 
-    // If JWT issuer is configured, validate user and issue new proxy JWT
+    // Always re-validate the upstream user on refresh; never fall back to passing through
+    // raw upstream tokens when validation fails (deactivated user, unverified email, system/anon).
+    const userValidation = await validateUpstreamUser(upstreamTokens, config);
+    if (!userValidation.valid || !userValidation.user) {
+      console.warn(`OAuth Proxy: User validation failed during refresh: ${userValidation.error ?? 'User validation failed'}`);
+      sendTokenError(res, 'invalid_grant', userValidation.error ?? 'User validation failed');
+      return;
+    }
+
+    // If JWT issuer is configured, issue a new proxy JWT for the validated user
     if (jwtIssuer) {
-      const userValidation = await validateUpstreamUser(upstreamTokens, config);
-      if (userValidation.valid && userValidation.user) {
-        const { user } = userValidation;
-        const scopes = upstreamTokens.scope?.split(' ') ?? ['openid', 'profile', 'email'];
+      const { user } = userValidation;
+      const scopes = upstreamTokens.scope?.split(' ') ?? ['openid', 'profile', 'email'];
 
-        const result = jwtIssuer.sign({
-          email: user.email,
-          mjUserId: user.mjUserId,
-          scopes,
-          upstreamProvider: user.upstreamProvider,
-          upstreamSub: user.upstreamSub,
-        });
+      const result = jwtIssuer.sign({
+        email: user.email,
+        mjUserId: user.mjUserId,
+        scopes,
+        upstreamProvider: user.upstreamProvider,
+        upstreamSub: user.upstreamSub,
+      });
 
-        const response: TokenResponse = {
-          access_token: result.token,
-          token_type: 'Bearer',
-          expires_in: result.expiresIn,
-          scope: scopes.join(' '),
-          refresh_token: upstreamTokens.refresh_token,
-        };
+      const response: TokenResponse = {
+        access_token: result.token,
+        token_type: 'Bearer',
+        expires_in: result.expiresIn,
+        scope: scopes.join(' '),
+        refresh_token: upstreamTokens.refresh_token,
+      };
 
-        console.log(`OAuth Proxy: Issued refreshed proxy JWT for user ${user.email}`);
-        res.json(response);
-        return;
-      }
-      // If user validation fails during refresh, fall through to upstream token passthrough
-      console.warn('OAuth Proxy: User validation failed during refresh, falling back to upstream tokens');
+      console.log(`OAuth Proxy: Issued refreshed proxy JWT for user ${user.email}`);
+      res.json(response);
+      return;
     }
 
     // Fallback: pass through upstream tokens
@@ -1003,10 +1008,10 @@ async function lookupMJUser(email: string): Promise<{ ID: string; Email: string 
     // Try to use the MJServer verifyUserRecord function
     const { verifyUserRecord } = await LoadMJServerModule();
     const user = await verifyUserRecord(email);
-    if (user) {
-      return { ID: user.ID, Email: user.Email };
+    if (!user || !user.IsActive || IsSystemUserIdentity(user) || IsAnonymousUserIdentity(user)) {
+      return null;
     }
-    return null;
+    return { ID: user.ID, Email: user.Email };
   } catch (error) {
     console.error('OAuth Proxy: Failed to lookup user:', error);
     return null;

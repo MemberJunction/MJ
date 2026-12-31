@@ -8,6 +8,8 @@
  */
 
 import {
+  IsAnonymousUserIdentity,
+  IsSystemUserIdentity,
   IsUniqueViolation,
   Metadata,
   RunView,
@@ -22,6 +24,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
 import {
+  MarkServerMintedCredential,
   type MJMagicLinkInviteEntity,
   type MJMagicLinkRedemptionEntity,
   type MJMagicLinkInviteApplicationEntity,
@@ -520,6 +523,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         return { success: false, errorCode: checked.ErrorCode, error: checked.Error };
       }
       const shape: InviteShape = checked;
+      if (shape.Email && (IsSystemUserIdentity(shape.Email) || IsAnonymousUserIdentity(shape.Email))) {
+        return {
+          success: false,
+          errorCode: 'forbidden',
+          error: 'Magic-link invites cannot target built-in System or Anonymous accounts.',
+        };
+      }
 
       const rawToken = GenerateRawToken();
       const tokenHash = HashToken(rawToken);
@@ -546,6 +556,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       invite.Status = 'Active';
       invite.RedirectPathTemplate = shape.RedirectPathTemplate ?? null;
 
+      MarkServerMintedCredential(invite);
       if (!(await invite.Save())) {
         return { success: false, error: `Failed to create invite: ${invite.LatestResult?.CompleteMessage ?? 'unknown error'}` };
       }
