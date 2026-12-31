@@ -2597,6 +2597,17 @@ export const MJAIAgentPermissionSchema = /* @__PURE__ */ deferredEntitySchema(()
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain.`),
+    Type: z.union([z.literal('Everyone'), z.literal('Role'), z.literal('User')]).describe(`
+        * * Field Name: Type
+        * * Display Name: Type
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Role
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Everyone
+    *   * Role
+    *   * User
+        * * Description: Grantee type: Everyone (all authenticated non-anonymous users), Role, or User`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent
@@ -9909,6 +9920,17 @@ export const MJAISkillPermissionSchema = /* @__PURE__ */ deferredEntitySchema(()
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Type: z.union([z.literal('Everyone'), z.literal('Role'), z.literal('User')]).describe(`
+        * * Field Name: Type
+        * * Display Name: Type
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Role
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Everyone
+    *   * Role
+    *   * User
+        * * Description: Grantee type: Everyone (all authenticated non-anonymous users), Role, or User`),
     Skill: z.string().nullable().describe(`
         * * Field Name: Skill
         * * Display Name: Skill
@@ -37284,6 +37306,17 @@ export const MJMCPServerConnectionPermissionSchema = /* @__PURE__ */ deferredEnt
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Type: z.union([z.literal('Everyone'), z.literal('Role'), z.literal('User')]).describe(`
+        * * Field Name: Type
+        * * Display Name: Type
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Role
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Everyone
+    *   * Role
+    *   * User
+        * * Description: Grantee type: Everyone (all authenticated non-anonymous users), Role, or User`),
     MCPServerConnection: z.string().nullable().describe(`
         * * Field Name: MCPServerConnection
         * * Display Name: MCP Server Connection
