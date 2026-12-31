@@ -292,7 +292,7 @@ mj ai agents run -a "Customer Insight Agent" -f ./prompt.txt --verbose --timeout
 mj ai agents run -a "Customer Insight Agent" --chat
 ```
 
-Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`).
+Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`, five minutes: the run is cancelled when it elapses and the command exits with an error, so raise it for a long agent; with `--chat` it applies to each message).
 
 #### mj ai prompts list / mj ai prompts run
 
