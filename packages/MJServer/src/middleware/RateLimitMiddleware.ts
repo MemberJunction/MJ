@@ -5,13 +5,16 @@
  * pre-auth Express handlers when `rateLimiting.enabled` is true (default in 6.3+).
  */
 
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseServerMiddleware } from './BaseServerMiddleware.js';
 import { configInfo } from '../config.js';
 import { ApiRoute } from '../apiRoot.js';
 import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import type { Request, RequestHandler } from 'express';
+
+/** Per-process ephemeral HMAC key for keying rate-limit buckets without storing raw credentials. */
+const BUCKET_HMAC_KEY = randomBytes(32);
 
 function normalizeRoutePath(pathValue: string): string {
     const trimmed = pathValue.trim();
@@ -30,7 +33,10 @@ function isSystemApiKeyRequest(req: Request): boolean {
     const configuredKey = configInfo.apiKey;
     if (!configuredKey) return false;
     const header = req.headers['x-mj-api-key'];
-    return typeof header === 'string' && header === configuredKey;
+    if (typeof header !== 'string') return false;
+    const a = Buffer.from(header, 'utf8');
+    const b = Buffer.from(configuredKey, 'utf8');
+    return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**
@@ -39,9 +45,9 @@ function isSystemApiKeyRequest(req: Request): boolean {
  * Falls back to normalized client IP for unauthenticated requests.
  */
 function resolveCallerBucketKey(req: Request): string {
-    const apiKey = req.headers['x-api-key'];
-    if (typeof apiKey === 'string' && apiKey.trim().length > 0) {
-        const digest = createHash('sha256').update(apiKey.trim()).digest('hex').slice(0, 24);
+    const callerKeyHeader = req.headers['x-api-key'];
+    if (typeof callerKeyHeader === 'string' && callerKeyHeader.trim().length > 0) {
+        const digest = createHmac('sha256', BUCKET_HMAC_KEY).update(callerKeyHeader.trim()).digest('hex').slice(0, 24);
         return `apikey:${digest}`;
     }
     const authHeader = req.headers.authorization;
@@ -125,40 +131,31 @@ export class RateLimitMiddleware extends BaseServerMiddleware {
         // GraphQL-specific rate limit — exact normalized path match (fixes graphqlRootPath === '/'
         // previously matching every route via startsWith) and per-user/API-key identity bucketing.
         const resolvedGraphqlPath = normalizeRoutePath(ApiRoute(configInfo.graphqlRootPath ?? '/'));
-        const gqlLimiter = rateLimit({
-            windowMs: cfg.graphql.windowMs,
-            max: cfg.graphql.maxRequests,
-            standardHeaders: true,
-            legacyHeaders: false,
-            keyGenerator: resolveCallerBucketKey,
-            skip: (req) => isHealthcheckRequest(req) || isSystemApiKeyRequest(req),
-        }) as RequestHandler;
-
-        handlers.push((req, res, next) => {
-            const reqPath = normalizeRoutePath(req.path);
-            if (reqPath === resolvedGraphqlPath && !isHealthcheckRequest(req)) {
-                gqlLimiter(req, res, next);
-            } else {
-                next();
-            }
-        });
+        handlers.push(
+            rateLimit({
+                windowMs: cfg.graphql.windowMs,
+                max: cfg.graphql.maxRequests,
+                standardHeaders: true,
+                legacyHeaders: false,
+                keyGenerator: resolveCallerBucketKey,
+                skip: (req) =>
+                    normalizeRoutePath(req.path) !== resolvedGraphqlPath ||
+                    isHealthcheckRequest(req) ||
+                    isSystemApiKeyRequest(req),
+            }) as RequestHandler
+        );
 
         // Auth brute-force limiter — strictly POST credential-exchange endpoints, failed attempts only
-        const authLimiter = rateLimit({
-            windowMs: cfg.auth.windowMs,
-            max: cfg.auth.maxAttempts,
-            standardHeaders: true,
-            legacyHeaders: false,
-            skipSuccessfulRequests: true,
-        }) as RequestHandler;
-
-        handlers.push((req, res, next) => {
-            if (isCredentialExchangeAuthRequest(req)) {
-                authLimiter(req, res, next);
-            } else {
-                next();
-            }
-        });
+        handlers.push(
+            rateLimit({
+                windowMs: cfg.auth.windowMs,
+                max: cfg.auth.maxAttempts,
+                standardHeaders: true,
+                legacyHeaders: false,
+                skipSuccessfulRequests: true,
+                skip: (req) => !isCredentialExchangeAuthRequest(req),
+            }) as RequestHandler
+        );
 
         return handlers;
     }
