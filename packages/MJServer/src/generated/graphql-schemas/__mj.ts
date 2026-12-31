@@ -63290,8 +63290,18 @@ export class MJInboxAccount_ {
     @Field({nullable: true, description: "Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets."}) 
     LastReauthEpisodeConnectedAt?: Date;
         
+    @Field({nullable: true, description: "Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy)."}) 
+    @MaxLength(36)
+    ReauthEpisodeID?: string;
+        
+    @Field({nullable: true, description: "Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode."}) 
+    ReauthNotificationClaimExpiresAt?: Date;
+        
     @Field(() => Int, {nullable: true, description: "Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits."}) 
     SyncConfigRevision?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset."}) 
+    CursorResetRevision?: number;
         
     @Field({nullable: true, description: "Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits."}) 
     ProviderRetryAfterUntil?: Date;
@@ -63350,19 +63360,10 @@ export class CreateMJInboxAccountInput {
     AddressOrHandle: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
@@ -63405,19 +63406,10 @@ export class UpdateMJInboxAccountInput {
     AddressOrHandle?: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON?: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON?: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError?: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt?: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;

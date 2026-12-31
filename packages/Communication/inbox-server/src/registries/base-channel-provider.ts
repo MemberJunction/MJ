@@ -67,6 +67,10 @@ import { CredentialEngine } from '@memberjunction/credentials';
 import { IsSharedInboxAccountScope } from '@memberjunction/scheduling-engine';
 import { SanitizeInboxSyncErrorMessage } from '../engine/inbox-background-sync-policy.js';
 import {
+  AssertAccountSyncLeaseHeldInTransaction,
+  InboxAccountSyncLeaseLostError,
+} from '../engine/inbox-account-sync-lease.js';
+import {
   ComputeCanonicalParticipantCohort,
   EMAIL_THREAD_BRANCH_SEPARATOR,
   IsEmailThreadBranchId,
@@ -1325,6 +1329,10 @@ export interface InboxChannelProviderContext {
   readonly ChannelDriver?: BaseInboxChannelProvider;
   /** Optional abort signal fired if the active account sync lease expires or is lost (R2-H03). */
   readonly AbortSignal?: AbortSignal;
+  /** Active account sync lease owner token for transactional persistence fencing (R3-H02). */
+  readonly LeaseOwner?: string;
+  /** Optional transactional lease-ownership verifier invoked inside DB write transactions (R3-H02). */
+  readonly AssertLeaseHeldInTransaction?: () => Promise<boolean>;
 }
 
 /**
@@ -2712,6 +2720,32 @@ export abstract class AudienceAwareChannelProviderBase extends BaseInboxChannelP
   }
 }
 
+/**
+ * R3-H02: Verifies active account sync lease ownership INSIDE the active persistence transaction
+ * (row-locking `InboxAccount` via `spInboxAssertAccountSyncLeaseHeld` on DB providers, or checking
+ * the injected/in-memory lease verifier), throwing {@link InboxAccountSyncLeaseLostError} on loss
+ * so `RunInEntityTransaction` rolls back cleanly with zero stale thread/message writes.
+ */
+async function assertContextLeaseHeldForPersistence(ctx: InboxChannelProviderContext): Promise<void> {
+  if (!ctx.LeaseOwner && !ctx.AssertLeaseHeldInTransaction) {
+    return;
+  }
+  if (ctx.AbortSignal?.aborted) {
+    throw new InboxAccountSyncLeaseLostError(ctx.Account.ID, ctx.LeaseOwner ?? 'aborted');
+  }
+  const held = ctx.AssertLeaseHeldInTransaction
+    ? await ctx.AssertLeaseHeldInTransaction()
+    : await AssertAccountSyncLeaseHeldInTransaction(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        ctx.Account.ID,
+        ctx.LeaseOwner!,
+      );
+  if (!held || ctx.AbortSignal?.aborted) {
+    throw new InboxAccountSyncLeaseLostError(ctx.Account.ID, ctx.LeaseOwner ?? 'unknown');
+  }
+}
+
 function isTransactionalProvider(
   provider: IMetadataProvider | (IMetadataProvider & Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>),
 ): provider is IMetadataProvider & Required<Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>> {
@@ -4085,6 +4119,9 @@ async function upsertSyncedMessage(
         return { CreatedThread: false, CreatedMessage: false, Skipped: true };
       }
     }
+    // R3-H02: Fence thread/message creation inside the active DB transaction so a worker
+    // suspended past lease expiry/replacement rolls back with zero stale writes.
+    await assertContextLeaseHeldForPersistence(ctx);
     const threadRes = await rv.RunView<MJInboxThreadEntity>(
       {
         EntityName: 'MJ: Inbox Threads',
@@ -5210,10 +5247,16 @@ async function resolveGraphProviderAndCredentials(
         subsystem: 'Communication',
       });
     } catch (err) {
+      const rawErrMsg = err instanceof Error ? err.message : String(err);
+      const safeErrMsg = SanitizeInboxSyncErrorMessage(rawErrMsg);
+      const isPermOrConfigAuthError =
+        /not\s*found|unauthorized|forbidden|permission|access\s*denied|decrypt|invalid\s*(?:grant|token|secret|credential)|revoked|expired/i.test(
+          rawErrMsg,
+        );
       throw new InboxChannelError(
-        `Credential '${ctx.Account.CredentialID}' could not be loaded for caller: ${err instanceof Error ? err.message : String(err)}`,
-        'Reauth Required',
-        'Definite',
+        `Credential '${ctx.Account.CredentialID}' could not be loaded for caller: ${safeErrMsg}`,
+        isPermOrConfigAuthError ? 'Reauth Required' : 'Disconnected',
+        isPermOrConfigAuthError ? 'Definite' : 'Unknown',
       );
     }
     const credentials: ProviderCredentialsBase = {
@@ -5500,9 +5543,16 @@ async function fetchOutlookMessagesWithReactionExpandFallback(
     );
     return { ...res, ReactionsSynced: true };
   } catch (err) {
+    if (
+      err instanceof InboxChannelError &&
+      (err.HealthStatus === 'Throttled' || err.HealthStatus === 'Reauth Required')
+    ) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
-    // Retry cleanly without `$expand` if the tenant or mock provider does not support extended property expansion.
-    if (/expand|extendedpropert|bad\s*request|\b400\b|\b501\b/i.test(msg)) {
+    // R3-M10: Only retry without `$expand` on genuine request-shape/unsupported-expand failures,
+    // never on throttled/reauth errors or unrelated numeric tokens (such as Retry-After: 400).
+    if (/(?:http|status)\s*(?:code\s*)?(?:400|501)\b|\b(?:bad\s*request|not\s*implemented)\b|\$?expand|extendedpropert/i.test(msg)) {
       const res = await fetchAllMessagesPaged(
         driver,
         credentials,
@@ -7510,7 +7560,7 @@ async function reconcileOutlookReadStateChanges(
     }
   } catch (err) {
     LogError(
-      `Inbox Outlook read-state reconciliation warning (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      `Inbox Outlook read-state reconciliation warning (non-fatal): ${SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err))}`,
     );
   }
 }
@@ -7681,7 +7731,7 @@ async function resolveTeamsDelegatedToken(
 
 function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string, retryAfterSeconds?: number): InboxChannelError {
   const snippet = SanitizeInboxSyncErrorMessage(rawBody.slice(0, 300).trim());
-  // R2-M08: Always prioritize HTTP 429 throttling BEFORE text-based auth/permission heuristics.
+  // R2-M08 / R3-M10: Always prioritize HTTP 429 and transient 5xx (preserving Retry-After) BEFORE auth heuristics.
   if (status === 429) {
     return new InboxChannelError(
       retryAfterSeconds
@@ -7692,28 +7742,39 @@ function classifyTeamsGraphError(status: number, rawBody: string, requiredScope:
       retryAfterSeconds,
     );
   }
-  if (
-    status === 401 ||
-    status === 403 ||
-    /Authorization_RequestDenied|Missing scope|Insufficient privileges/i.test(rawBody)
-  ) {
+  // R3-M11: Transient server errors (5xx) must NEVER become permanent Reauth Required pauses,
+  // even if upstream error bodies mention permission/scope strings; always preserve Retry-After (e.g. HTTP 503).
+  if (status >= 500 && status <= 599) {
+    return new InboxChannelError(
+      retryAfterSeconds
+        ? `Microsoft Teams Graph API transient error (HTTP ${status}; Retry-After: ${retryAfterSeconds}s): ${snippet || 'service unavailable'}`
+        : `Microsoft Teams Graph API error (HTTP ${status}): ${snippet || 'unexpected response'}`,
+      retryAfterSeconds !== undefined ? 'Throttled' : 'Disconnected',
+      'Unknown',
+      retryAfterSeconds,
+    );
+  }
+  if (status === 401 || status === 403) {
     if (requiredScope === 'ChatMessage.Send') {
       return new InboxChannelError(
         'Microsoft Teams reply requires the ChatMessage.Send permission — enable it on your Microsoft 365 app registration and reconnect in My Connected Accounts.',
         'Reauth Required',
         'Definite',
+        retryAfterSeconds,
       );
     }
     return new InboxChannelError(
       `Microsoft Teams chat requires the delegated '${requiredScope}' permission on your Microsoft 365 account. Reconnect your account in My Connected Accounts with Teams chat access enabled (Graph HTTP ${status}).`,
       'Reauth Required',
       'Definite',
+      retryAfterSeconds,
     );
   }
   return new InboxChannelError(
     `Microsoft Teams Graph API error (HTTP ${status}): ${snippet || 'unexpected response'}`,
-    'Disconnected',
+    retryAfterSeconds !== undefined ? 'Throttled' : 'Disconnected',
     ClassifyProviderFailureKind(rawBody),
+    retryAfterSeconds,
   );
 }
 
@@ -8113,6 +8174,11 @@ async function resolveTeamsGraphMeProfile(accessToken: string): Promise<TeamsGra
       },
     });
     if (!res.ok) {
+      const retryAfterSeconds = ParseRetryAfterSeconds(res.headers.get('retry-after'));
+      if (res.status === 429 || res.status === 401 || (res.status === 503 && retryAfterSeconds !== undefined)) {
+        const errText = await res.text().catch(() => '');
+        throw classifyTeamsGraphError(res.status, errText, 'User.Read', retryAfterSeconds);
+      }
       return { UserId: null, Emails: [], DisplayName: null };
     }
     const payload = (await res.json()) as {
@@ -8135,7 +8201,13 @@ async function resolveTeamsGraphMeProfile(accessToken: string): Promise<TeamsGra
           ? payload.displayName.trim()
           : null,
     };
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof InboxChannelError &&
+      (err.HealthStatus === 'Throttled' || err.HealthStatus === 'Reauth Required')
+    ) {
+      throw err;
+    }
     return { UserId: null, Emails: [], DisplayName: null };
   }
 }
@@ -9521,9 +9593,42 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     const primarySelfEmail = userEmail || meProfile.Emails[0] || '';
     const selfEmailDomain = extractEmailDomain(primarySelfEmail);
 
-    const chatsUrl = `${GRAPH_V1_BASE_URL}/me/chats?$top=${TEAMS_CHATS_PAGE_SIZE}&$expand=lastMessagePreview`;
-    const chatsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChat[] }>(chatsUrl, accessToken, 'Chat.Read');
-    const chats = Array.isArray(chatsResp.value) ? chatsResp.value : [];
+    // R3-H11: Paginate `/me/chats` via host-validated `@odata.nextLink` so accounts with >25 chats
+    // never miss chats or advance the shared cursor past unretrieved chats.
+    const TEAMS_MAX_CHAT_PAGES = 10; // bounds Graph pagination to 250 chats per sweep
+    const chats: GraphTeamsChat[] = [];
+    let nextChatsUrl: string | null = `${GRAPH_V1_BASE_URL}/me/chats?$top=${TEAMS_CHATS_PAGE_SIZE}&$expand=lastMessagePreview`;
+    const visitedChatUrls = new Set<string>();
+    let chatsTruncated = false;
+    for (let chatPage = 0; chatPage < TEAMS_MAX_CHAT_PAGES && nextChatsUrl; chatPage++) {
+      if (ctx.AbortSignal?.aborted) {
+        chatsTruncated = true;
+        break;
+      }
+      visitedChatUrls.add(nextChatsUrl);
+      const chatsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChat[]; '@odata.nextLink'?: unknown }>(
+        nextChatsUrl,
+        accessToken,
+        'Chat.Read',
+      );
+      if (Array.isArray(chatsResp.value)) {
+        chats.push(...chatsResp.value);
+      }
+      const rawNext = typeof chatsResp['@odata.nextLink'] === 'string' ? chatsResp['@odata.nextLink'].trim() : '';
+      if (rawNext && rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`) && !visitedChatUrls.has(rawNext)) {
+        if (chatPage === TEAMS_MAX_CHAT_PAGES - 1) {
+          chatsTruncated = true;
+          nextChatsUrl = null;
+        } else {
+          nextChatsUrl = rawNext;
+        }
+      } else {
+        if (rawNext && !rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`)) {
+          LogError('Inbox Teams chat pagination rejected off-host @odata.nextLink.');
+        }
+        nextChatsUrl = null;
+      }
+    }
 
     let syncedThreads = 0;
     let syncedMessages = 0;
@@ -9609,13 +9714,67 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         },
       );
 
-      const msgsUrl = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages?$top=${TEAMS_CHAT_MESSAGES_PAGE_SIZE}`;
-      const msgsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMessage[] }>(
-        msgsUrl,
-        accessToken,
-        'Chat.Read',
-      );
-      const rawMessages = (Array.isArray(msgsResp.value) ? msgsResp.value : [])
+      // R3-H11: Paginate `/me/chats/{chatId}/messages` via host-validated `@odata.nextLink` until
+      // crossing `receivedAfter` or reaching the bounded page cap; hold cursor if truncated.
+      const TEAMS_MAX_MESSAGE_PAGES_PER_CHAT = 10; // bounds Graph pagination to 250 messages/chat/sweep
+      const collectedChatMessages: GraphTeamsChatMessage[] = [];
+      let nextMsgsUrl: string | null = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages?$top=${TEAMS_CHAT_MESSAGES_PAGE_SIZE}`;
+      const visitedMsgUrls = new Set<string>();
+      for (let msgPage = 0; msgPage < TEAMS_MAX_MESSAGE_PAGES_PER_CHAT && nextMsgsUrl; msgPage++) {
+        if (ctx.AbortSignal?.aborted) {
+          hasFailedWithoutTimestamp = true;
+          break;
+        }
+        visitedMsgUrls.add(nextMsgsUrl);
+        const msgsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMessage[]; '@odata.nextLink'?: unknown }>(
+          nextMsgsUrl,
+          accessToken,
+          'Chat.Read',
+        );
+        const pageItems = Array.isArray(msgsResp.value) ? msgsResp.value : [];
+        collectedChatMessages.push(...pageItems);
+
+        let reachedBeforeCutoff = false;
+        if (receivedAfter && pageItems.length > 0) {
+          let oldestPageMs = Number.POSITIVE_INFINITY;
+          for (const pm of pageItems) {
+            const pMs = pm.createdDateTime ? Date.parse(pm.createdDateTime) : Number.NaN;
+            if (Number.isFinite(pMs) && pMs < oldestPageMs) {
+              oldestPageMs = pMs;
+            }
+          }
+          if (Number.isFinite(oldestPageMs) && oldestPageMs < receivedAfter.getTime()) {
+            reachedBeforeCutoff = true;
+          }
+        }
+        const rawNext = typeof msgsResp['@odata.nextLink'] === 'string' ? msgsResp['@odata.nextLink'].trim() : '';
+        if (!reachedBeforeCutoff && rawNext && rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`) && !visitedMsgUrls.has(rawNext)) {
+          if (msgPage === TEAMS_MAX_MESSAGE_PAGES_PER_CHAT - 1) {
+            let oldestRetrievedMs = Number.POSITIVE_INFINITY;
+            for (const cm of collectedChatMessages) {
+              const cmMs = cm.createdDateTime ? Date.parse(cm.createdDateTime) : Number.NaN;
+              if (Number.isFinite(cmMs) && cmMs < oldestRetrievedMs) {
+                oldestRetrievedMs = cmMs;
+              }
+            }
+            if (Number.isFinite(oldestRetrievedMs)) {
+              earliestFailedMs =
+                earliestFailedMs === null ? oldestRetrievedMs : Math.min(earliestFailedMs, oldestRetrievedMs);
+            } else {
+              hasFailedWithoutTimestamp = true;
+            }
+            nextMsgsUrl = null;
+          } else {
+            nextMsgsUrl = rawNext;
+          }
+        } else {
+          if (rawNext && !rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`)) {
+            LogError('Inbox Teams message pagination rejected off-host @odata.nextLink.');
+          }
+          nextMsgsUrl = null;
+        }
+      }
+      const rawMessages = collectedChatMessages
         .filter((m) => m.id && !m.deletedDateTime && (!m.messageType || m.messageType === 'message'))
         .sort((a, b) => {
           const ta = a.createdDateTime ? Date.parse(a.createdDateTime) : 0;
@@ -9691,6 +9850,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       });
 
       for (const m of rawMessages) {
+        if (ctx.AbortSignal?.aborted) {
+          hasFailedWithoutTimestamp = true;
+          break;
+        }
         const msgId = m.id?.trim();
         if (!msgId) continue;
         const createdMs = m.createdDateTime ? Date.parse(m.createdDateTime) : Number.NaN;
@@ -9884,15 +10047,21 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       }
     }
 
-    // Reconcile locally-unread Teams threads ranked outside the top-25 page (never re-processing already-reconciled chats).
-    await this.reconcileStaleUnreadTeamsThreads(
-      ctx,
-      accessToken,
-      seenChatIds,
-      reconciledChatIds,
-      seenChatEvidenceById,
-      meProfile.UserId,
-    );
+    // Reconcile locally-unread Teams threads ranked outside fetched chat pages (skip when aborted).
+    const staleReconcile = ctx.AbortSignal?.aborted
+      ? { RateLimited: false, RetryAfterSeconds: undefined }
+      : await this.reconcileStaleUnreadTeamsThreads(
+          ctx,
+          accessToken,
+          seenChatIds,
+          reconciledChatIds,
+          seenChatEvidenceById,
+          meProfile.UserId,
+        );
+
+    if (chatsTruncated || ctx.AbortSignal?.aborted) {
+      hasFailedWithoutTimestamp = true;
+    }
 
     const nextCursorJson = computeNextSyncCursorJson(
       ctx.Account.SyncCursorJSON,
@@ -9900,12 +10069,25 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       earliestFailedMs,
       hasFailedWithoutTimestamp,
     );
+    const effectiveErrorMessage =
+      firstErrorMessage ??
+      (staleReconcile.RateLimited
+        ? staleReconcile.RetryAfterSeconds
+          ? `Microsoft Teams stale-unread reconciliation throttled (HTTP 429; Retry-After: ${staleReconcile.RetryAfterSeconds}s).`
+          : 'Microsoft Teams stale-unread reconciliation throttled (HTTP 429).'
+        : undefined);
+    const effectiveErrorHealth: MJInboxAccountEntity['HealthStatus'] | undefined = staleReconcile.RateLimited
+      ? 'Throttled'
+      : effectiveErrorMessage
+        ? 'Disconnected'
+        : undefined;
     return {
       SyncedThreads: syncedThreads,
       SyncedMessages: syncedMessages,
       NextCursorJSON: nextCursorJson,
       NewMessageIDs: newMessageIds,
-      ...(firstErrorMessage ? { ErrorMessage: firstErrorMessage, ErrorHealthStatus: 'Disconnected' } : {}),
+      ...(effectiveErrorMessage ? { ErrorMessage: effectiveErrorMessage, ErrorHealthStatus: effectiveErrorHealth } : {}),
+      ...(staleReconcile.RetryAfterSeconds !== undefined ? { RetryAfterSeconds: staleReconcile.RetryAfterSeconds } : {}),
     };
   }
 
@@ -10451,7 +10633,9 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       }
     >,
     selfUserId: string | null,
-  ): Promise<void> {
+  ): Promise<{ RateLimited: boolean; RetryAfterSeconds?: number }> {
+    let rateLimited = false;
+    let maxRetryAfterSeconds: number | undefined;
     try {
       const rv = RunView.FromMetadataProvider(ctx.Provider);
       const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
@@ -10472,7 +10656,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       );
       if (!unreadRes.Success || unreadRes.Results.length === 0) {
         getTeamsStaleUnreadCursorMap().Delete(ctx.Account.ID);
-        return;
+        return { RateLimited: false };
       }
 
       // Exclude already-reconciled chats, in-flight pushes, and non-Teams threads BEFORE consuming budget.
@@ -10511,7 +10695,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
 
       if (allRemoteCandidates.length === 0) {
         getTeamsStaleUnreadCursorMap().Delete(ctx.Account.ID);
-        return;
+        return { RateLimited: false };
       }
 
       // M1: Deterministic ordering + rotating account-scoped cursor prevents permanent #51+ starvation.
@@ -10555,6 +10739,13 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
 
               const fetched = await this.fetchSingleTeamsChatFailSoft(accessToken, item.ChatId);
               if (fetched.Kind === 'rate_limited') {
+                rateLimited = true;
+                if (fetched.RetryAfterSeconds !== undefined) {
+                  maxRetryAfterSeconds =
+                    maxRetryAfterSeconds === undefined
+                      ? fetched.RetryAfterSeconds
+                      : Math.max(maxRetryAfterSeconds, fetched.RetryAfterSeconds);
+                }
                 stopRemoteFetches = true;
                 return;
               }
@@ -10596,15 +10787,16 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       }
     } catch (err) {
       LogError(
-        `Teams stale-unread reconciliation warning for account '${ctx.Account.ID}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+        `Teams stale-unread reconciliation warning for account '${ctx.Account.ID}' (non-fatal): ${SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err))}`,
       );
     }
+    return { RateLimited: rateLimited, RetryAfterSeconds: maxRetryAfterSeconds };
   }
 
   private async fetchSingleTeamsChatFailSoft(
     accessToken: string,
     chatId: string,
-  ): Promise<{ Kind: 'ok'; Chat: GraphTeamsChat } | { Kind: 'skip' } | { Kind: 'rate_limited' }> {
+  ): Promise<{ Kind: 'ok'; Chat: GraphTeamsChat } | { Kind: 'skip' } | { Kind: 'rate_limited'; RetryAfterSeconds?: number }> {
     try {
       const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}?$expand=lastMessagePreview`;
       const res = await fetch(url, {
@@ -10614,9 +10806,12 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           Accept: 'application/json',
         },
       });
-      if (res.status === 429) {
-        LogError(`Teams stale-unread reconciliation hit Graph 429 throttling on chat '${chatId}'; stopping pass cleanly.`);
-        return { Kind: 'rate_limited' };
+      const retryAfterSeconds = ParseRetryAfterSeconds(res.headers.get('retry-after'));
+      if (res.status === 429 || (res.status === 503 && retryAfterSeconds !== undefined)) {
+        LogError(
+          `Teams stale-unread reconciliation hit Graph HTTP ${res.status} throttling on chat '${chatId}'${retryAfterSeconds ? ` (Retry-After: ${retryAfterSeconds}s)` : ''}; stopping pass cleanly.`,
+        );
+        return { Kind: 'rate_limited', RetryAfterSeconds: retryAfterSeconds };
       }
       if (res.status === 404 || res.status === 403 || res.status === 410) {
         return { Kind: 'skip' };
@@ -10629,7 +10824,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       return { Kind: 'ok', Chat: chat };
     } catch (err) {
       LogError(
-        `Teams stale-unread reconciliation failed soft on chat '${chatId}': ${err instanceof Error ? err.message : String(err)}`,
+        `Teams stale-unread reconciliation failed soft on chat '${chatId}': ${SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err))}`,
       );
       return { Kind: 'skip' };
     }
@@ -15820,7 +16015,7 @@ export async function PersistNormalizedSyncItems(
             ...(item.ExtraMetadata ?? {}),
             ...(item.InReplyTo ? { inReplyTo: item.InReplyTo } : {}),
             ...(item.References && item.References.length > 0 ? { references: [...item.References] } : {}),
-            ...(hasDurableSourceTags ? { importedSourceTags: [...item.SourceTags!] } : {}),
+            ...(hasDurableSourceTags ? { triageImportedSourceTags: [...item.SourceTags!] } : {}),
           }
         : item.ExtraMetadata;
 
@@ -15881,6 +16076,9 @@ export async function PersistNormalizedSyncItems(
         handledTimestampsMs.push(item.CursorTimestampMs);
       }
     } catch (err) {
+      if (err instanceof InboxAccountSyncLeaseLostError) {
+        throw err;
+      }
       const rawErrMessage = err instanceof Error ? err.message : String(err);
       const errMessage = SanitizeInboxSyncErrorMessage(rawErrMessage);
       errorMessages.push(errMessage);

@@ -312,6 +312,8 @@ interface GmailLabelCatalog {
 interface ParsedGmailCursor {
   HistoryId: string | null;
   RetryFullSync: boolean;
+  PendingStartHistoryId: string | null;
+  PendingHistoryPageToken: string | null;
 }
 
 interface GmailHttpError extends Error {
@@ -839,24 +841,39 @@ function isGmailSystemLabel(label: GmailLabelResource | undefined, labelId: stri
 
 function parseGmailCursor(syncCursorJson: string | null | undefined, forceFullSync: boolean): ParsedGmailCursor {
   if (forceFullSync || !syncCursorJson || !syncCursorJson.trim()) {
-    return { HistoryId: null, RetryFullSync: false };
+    return { HistoryId: null, RetryFullSync: false, PendingStartHistoryId: null, PendingHistoryPageToken: null };
   }
   try {
     const parsed: unknown = JSON.parse(syncCursorJson);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { HistoryId: null, RetryFullSync: false };
+      return { HistoryId: null, RetryFullSync: false, PendingStartHistoryId: null, PendingHistoryPageToken: null };
     }
-    const obj = parsed as { historyId?: unknown; retryFullSync?: unknown };
+    const obj = parsed as {
+      historyId?: unknown;
+      retryFullSync?: unknown;
+      pendingStartHistoryId?: unknown;
+      pendingHistoryPageToken?: unknown;
+    };
     const historyId =
       typeof obj.historyId === 'string' && /^\d+$/.test(obj.historyId.trim())
         ? obj.historyId.trim()
         : null;
+    const pendingStartHistoryId =
+      typeof obj.pendingStartHistoryId === 'string' && /^\d+$/.test(obj.pendingStartHistoryId.trim())
+        ? obj.pendingStartHistoryId.trim()
+        : null;
+    const pendingHistoryPageToken =
+      typeof obj.pendingHistoryPageToken === 'string' && obj.pendingHistoryPageToken.trim().length > 0
+        ? obj.pendingHistoryPageToken.trim()
+        : null;
     return {
       HistoryId: historyId,
       RetryFullSync: obj.retryFullSync === true,
+      PendingStartHistoryId: pendingStartHistoryId,
+      PendingHistoryPageToken: pendingHistoryPageToken,
     };
   } catch {
-    return { HistoryId: null, RetryFullSync: false };
+    return { HistoryId: null, RetryFullSync: false, PendingStartHistoryId: null, PendingHistoryPageToken: null };
   }
 }
 
@@ -874,6 +891,7 @@ function maxNumericHistoryId(current: string | null, candidate: string | null | 
 function mergeHistoryIdIntoCursorJson(
   baseCursorJson: string | null | undefined,
   historyId: string | null,
+  pendingResume?: { StartHistoryId: string; PageToken: string } | null,
 ): string | null {
   let obj: Record<string, unknown> = {};
   if (baseCursorJson && baseCursorJson.trim()) {
@@ -888,6 +906,13 @@ function mergeHistoryIdIntoCursorJson(
   }
   if (historyId) {
     obj['historyId'] = historyId;
+  }
+  if (pendingResume && pendingResume.StartHistoryId && pendingResume.PageToken) {
+    obj['pendingStartHistoryId'] = pendingResume.StartHistoryId;
+    obj['pendingHistoryPageToken'] = pendingResume.PageToken;
+  } else {
+    delete obj['pendingStartHistoryId'];
+    delete obj['pendingHistoryPageToken'];
   }
   return Object.keys(obj).length > 0 ? JSON.stringify(obj) : null;
 }
@@ -1283,8 +1308,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
   private async listMessageIdsIncremental(
     accessToken: string,
     startHistoryId: string,
+    initialPageToken?: string | null,
+    abortSignal?: AbortSignal,
   ): Promise<{
     Expired: boolean;
+    Truncated: boolean;
+    RemainingPageToken: string | null;
     MessageIds: string[];
     ReadStateChangedMessageIds: string[];
     LatestHistoryId: string | null;
@@ -1294,9 +1323,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const readChanged: string[] = [];
     const seenReadChanged = new Set<string>();
     let latestHistoryId: string | null = startHistoryId;
-    let pageToken: string | undefined;
+    let pageToken: string | undefined = initialPageToken?.trim() || undefined;
+    let remainingPageToken: string | null = null;
+    let truncated = false;
 
     for (let page = 0; page < GMAIL_MAX_HISTORY_PAGES; page++) {
+      if (abortSignal?.aborted) {
+        truncated = true;
+        remainingPageToken = pageToken ?? null;
+        break;
+      }
       const query = new URLSearchParams({ startHistoryId });
       query.append('historyTypes', 'messageAdded');
       query.append('historyTypes', 'labelAdded');
@@ -1313,7 +1349,14 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         );
       } catch (err) {
         if (isGmailHttpError(err) && err.StatusCode === 404) {
-          return { Expired: true, MessageIds: [], ReadStateChangedMessageIds: [], LatestHistoryId: null };
+          return {
+            Expired: true,
+            Truncated: false,
+            RemainingPageToken: null,
+            MessageIds: [],
+            ReadStateChangedMessageIds: [],
+            LatestHistoryId: null,
+          };
         }
         throw err;
       }
@@ -1339,16 +1382,25 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         }
       }
       if (!resp.nextPageToken) {
+        remainingPageToken = null;
+        truncated = false;
         break;
       }
       pageToken = resp.nextPageToken;
+      if (page === GMAIL_MAX_HISTORY_PAGES - 1) {
+        // R3-H10: Reached page cap with continuation outstanding — never advance committed historyId past unprocessed pages!
+        truncated = true;
+        remainingPageToken = resp.nextPageToken;
+      }
     }
 
     return {
       Expired: false,
+      Truncated: truncated,
+      RemainingPageToken: remainingPageToken,
       MessageIds: collected,
       ReadStateChangedMessageIds: readChanged.filter((id) => !seen.has(id)),
-      LatestHistoryId: latestHistoryId,
+      LatestHistoryId: truncated ? startHistoryId : latestHistoryId,
     };
   }
 
@@ -1514,15 +1566,36 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     let readStateChangedIds: string[] = [];
     let latestHistoryId: string | null = parsedCursor.HistoryId;
     let usedIncremental = false;
+    let historyTruncated = false;
+    let pendingResume: { StartHistoryId: string; PageToken: string } | null = null;
 
     try {
-      if (parsedCursor.HistoryId && !parsedCursor.RetryFullSync) {
-        const inc = await this.listMessageIdsIncremental(AccessToken, parsedCursor.HistoryId);
+      const effectiveStartHistoryId = parsedCursor.PendingStartHistoryId ?? parsedCursor.HistoryId;
+      if (effectiveStartHistoryId && !parsedCursor.RetryFullSync) {
+        const inc = await this.listMessageIdsIncremental(
+          AccessToken,
+          effectiveStartHistoryId,
+          parsedCursor.PendingHistoryPageToken,
+          ctx.AbortSignal,
+        );
         if (!inc.Expired) {
           usedIncremental = true;
           messageIds = inc.MessageIds;
           readStateChangedIds = inc.ReadStateChangedMessageIds;
-          latestHistoryId = maxNumericHistoryId(latestHistoryId, inc.LatestHistoryId);
+          historyTruncated = inc.Truncated;
+          if (inc.Truncated) {
+            // R3-H10: Keep committed historyId anchored and persist resumable pageToken for next sweep
+            latestHistoryId = parsedCursor.HistoryId ?? effectiveStartHistoryId;
+            if (inc.RemainingPageToken) {
+              pendingResume = {
+                StartHistoryId: effectiveStartHistoryId,
+                PageToken: inc.RemainingPageToken,
+              };
+            }
+          } else {
+            latestHistoryId = maxNumericHistoryId(latestHistoryId, inc.LatestHistoryId);
+            pendingResume = null;
+          }
         }
       }
       if (!usedIncremental) {
@@ -1551,7 +1624,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         throw toInboxChannelError(err, `Failed to fetch Gmail message '${msgId}'.`);
       }
 
-      latestHistoryId = maxNumericHistoryId(latestHistoryId, fullMsg.historyId);
+      if (!historyTruncated) {
+        latestHistoryId = maxNumericHistoryId(latestHistoryId, fullMsg.historyId);
+      }
       const msgLabels = fullMsg.labelIds ?? [];
       if (msgLabels.some((id) => GMAIL_EXCLUDED_SYSTEM_LABELS.has(id.toUpperCase()))) {
         continue;
@@ -1643,7 +1718,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
             continue;
           }
           if (!item.Minimal) continue;
-          latestHistoryId = maxNumericHistoryId(latestHistoryId, item.Minimal.historyId);
+          if (!historyTruncated) {
+            latestHistoryId = maxNumericHistoryId(latestHistoryId, item.Minimal.historyId);
+          }
           const labels = item.Minimal.labelIds ?? [];
           if (labels.some((id) => GMAIL_EXCLUDED_SYSTEM_LABELS.has(id.toUpperCase()))) {
             continue;
@@ -1671,14 +1748,19 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       persisted.ErrorMessage && reconcileErrorMessage
         ? `${persisted.ErrorMessage} | ${reconcileErrorMessage}`
         : (persisted.ErrorMessage ?? reconcileErrorMessage);
-    const historyToPersist =
-      combinedErrorMessage || readStateReconcileFailed ? parsedCursor.HistoryId : latestHistoryId;
+    const hasFailure = Boolean(combinedErrorMessage || readStateReconcileFailed || ctx.AbortSignal?.aborted);
+    const historyToPersist = hasFailure || historyTruncated ? parsedCursor.HistoryId : latestHistoryId;
+    const resumeToPersist = hasFailure
+      ? parsedCursor.PendingStartHistoryId && parsedCursor.PendingHistoryPageToken
+        ? { StartHistoryId: parsedCursor.PendingStartHistoryId, PageToken: parsedCursor.PendingHistoryPageToken }
+        : null
+      : pendingResume;
     return {
       ...persisted,
       ...(combinedErrorMessage ? { ErrorMessage: combinedErrorMessage } : {}),
       ...(combinedErrorHealth ? { ErrorHealthStatus: combinedErrorHealth } : {}),
       ...(combinedRetryAfter !== undefined ? { RetryAfterSeconds: combinedRetryAfter } : {}),
-      NextCursorJSON: mergeHistoryIdIntoCursorJson(persisted.NextCursorJSON, historyToPersist),
+      NextCursorJSON: mergeHistoryIdIntoCursorJson(persisted.NextCursorJSON, historyToPersist, resumeToPersist),
     };
   }
 

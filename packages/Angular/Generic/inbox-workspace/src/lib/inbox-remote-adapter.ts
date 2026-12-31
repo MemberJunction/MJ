@@ -2214,9 +2214,18 @@ export class InboxRemoteDataAdapter {
   }
 
   /** Trigger incremental or full lookback-bounded sync on a connected Inbox account and return thread/message counts. */
-  public async SyncAccount(accountID: string, forceFullSync = false): Promise<InboxSyncAccountResult> {
+  public async SyncAccount(
+    accountID: string,
+    forceFullSync = false,
+    automatic = false,
+  ): Promise<InboxSyncAccountResult> {
+    const payload: { AccountID: string; ForceFullSync: boolean; Automatic?: boolean } = {
+      AccountID: accountID,
+      ForceFullSync: forceFullSync,
+      ...(automatic ? { Automatic: true } : {}),
+    };
     const res = await new InboxSyncAccountOperation().Execute(
-      { AccountID: accountID, ForceFullSync: forceFullSync },
+      payload,
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {

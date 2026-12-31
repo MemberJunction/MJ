@@ -62,12 +62,38 @@ export type RunWithAccountSyncLeaseResult<T> =
   | { Acquired: true; LeaseOwner: string; LeaseLost: boolean; Value: T };
 
 /** Parameters for atomic DB-fenced sync bookkeeping (`spInboxCommitAccountSyncBookkeeping`, R2-H03/H05/H06/H12/M16). */
+/**
+ * Typed error thrown inside transactional provider persistence (`upsertSyncedMessage`) or
+ * ingestion stages when the account's DB sync lease has expired or been reclaimed by another
+ * worker (R3-H02), guaranteeing transactional rollback and immediate abort of stale writes.
+ */
+export class InboxAccountSyncLeaseLostError extends Error {
+  public readonly AccountID: string;
+  public readonly LeaseOwner: string;
+
+  constructor(accountId: string, leaseOwner: string, message?: string) {
+    super(message ?? `Account sync lease '${leaseOwner}' is no longer held for Inbox account '${accountId}'.`);
+    this.name = 'InboxAccountSyncLeaseLostError';
+    this.AccountID = accountId;
+    this.LeaseOwner = leaseOwner;
+  }
+}
+
+/** Outcome returned by {@link ClaimReauthNotificationDelivery} (`spInboxClaimReauthNotificationDelivery`, R3-H05). */
+export interface ClaimReauthNotificationDeliveryResult {
+  Claimed: boolean;
+  ReauthEpisodeID: string | null;
+  ClaimExpiresAt: Date | null;
+}
+
 export interface CommitAccountSyncBookkeepingParams {
   AccountID: string;
   LeaseOwner: string;
   ExpectedConfigRevision: number;
+  ExpectedCursorResetRevision?: number | null;
   ExpectedConnectedAccountID?: string | null;
   ExpectedConnectedAt?: Date | null;
+  CheckConnectedAccountBinding?: boolean;
   HealthStatus: MJInboxAccountEntity['HealthStatus'];
   UpdateLastSyncError?: boolean;
   LastSyncError?: string | null;
@@ -83,18 +109,21 @@ export interface CommitAccountSyncBookkeepingParams {
   EnterReauthEpisode?: boolean;
   FallbackIntervalMinutes?: number;
   MinIntervalMinutes?: number;
+  AllowUserOverride?: boolean;
+  NotificationClaimSeconds?: number;
 }
 
 /** Outcome returned by {@link CommitAccountSyncBookkeeping}. */
 export interface CommitAccountSyncBookkeepingResult {
   Committed: boolean;
-  Reason: 'OK' | 'LEASE_LOST' | 'RECONNECTED' | 'NOT_FOUND' | 'INVALID_ARGS' | 'ERROR';
+  Reason: 'OK' | 'LEASE_LOST' | 'BINDING_CHANGED' | 'RECONNECTED' | 'NOT_FOUND' | 'INVALID_ARGS' | 'ERROR';
   ShouldSendReauthNotification: boolean;
   ResultingNextBackgroundSyncAt: Date | null;
+  ReauthEpisodeID: string | null;
   ErrorMessage?: string;
 }
 
-/** Parameters for atomic policy / cursor / interval update (`spInboxUpdateAccountSyncConfig`, R2-H12/M16). */
+/** Parameters for atomic policy / cursor / interval update (`spInboxUpdateAccountSyncConfig`, R2-H12/M16, R3-M08/M09). */
 export interface UpdateAccountSyncConfigParams {
   AccountID: string;
   UpdateSyncPolicy?: boolean;
@@ -106,12 +135,15 @@ export interface UpdateAccountSyncConfigParams {
   IsActive?: boolean;
   UpdateNextBackgroundSyncAt?: boolean;
   NextBackgroundSyncAt?: Date | null;
+  ExpectedConfigRevision?: number | null;
 }
 
 /** Outcome returned by {@link UpdateInboxAccountSyncConfig}. */
 export interface UpdateAccountSyncConfigResult {
   Updated: boolean;
+  Conflict: boolean;
   SyncConfigRevision: number;
+  CursorResetRevision: number;
   NextBackgroundSyncAt: Date | null;
   ErrorMessage?: string;
 }
@@ -141,6 +173,38 @@ function getProviderLeaseMap(provider: IMetadataProvider): Map<string, InMemoryL
     store.set(provider, map);
   }
   return map;
+}
+
+interface InMemoryReauthClaimEntry {
+  EpisodeID: string;
+  ExpiresAtMs: number;
+  Delivered: boolean;
+}
+
+const inMemoryReauthClaimsByProvider = new WeakMap<IMetadataProvider, Map<string, InMemoryReauthClaimEntry>>();
+
+function getProviderReauthClaimMap(provider: IMetadataProvider): Map<string, InMemoryReauthClaimEntry> {
+  let map = inMemoryReauthClaimsByProvider.get(provider);
+  if (!map) {
+    map = new Map<string, InMemoryReauthClaimEntry>();
+    inMemoryReauthClaimsByProvider.set(provider, map);
+  }
+  return map;
+}
+
+/** Forces an in-memory test-double lease to expire immediately (unit-test helper for crash takeover tests). */
+export function ForceExpireInMemoryAccountSyncLeaseForTest(provider: IMetadataProvider, accountId: string): void {
+  if (provider instanceof DatabaseProviderBase) return;
+  const entry = getProviderLeaseMap(provider).get(NormalizeUUID(accountId));
+  if (entry) {
+    entry.ExpiresAtMs = Date.now() - 1_000;
+  }
+}
+
+/** Resets the in-memory test-double reauth delivery claim for `accountId` on reconnect/healthy recovery. */
+export function ClearInMemoryReauthNotificationClaim(provider: IMetadataProvider, accountId: string): void {
+  if (provider instanceof DatabaseProviderBase) return;
+  inMemoryReauthClaimsByProvider.get(provider)?.delete(NormalizeUUID(accountId));
 }
 
 const EXPLICIT_TEST_IN_MEMORY_LEASE_PROVIDERS = new WeakSet<IMetadataProvider>();
@@ -199,7 +263,9 @@ type GuardedInboxSyncProcName =
   | 'spInboxAcquireAccountSyncLease'
   | 'spInboxRenewAccountSyncLease'
   | 'spInboxReleaseAccountSyncLease'
+  | 'spInboxAssertAccountSyncLeaseHeld'
   | 'spInboxCommitAccountSyncBookkeeping'
+  | 'spInboxClaimReauthNotificationDelivery'
   | 'spInboxMarkReauthNotificationDelivered'
   | 'spInboxResetAccountAfterReconnect'
   | 'spInboxUpdateAccountSyncConfig';
@@ -411,6 +477,32 @@ export async function ReleaseAccountSyncLease(
  * active lease ownership, config revision, reconnect generation, and provider cooldowns
  * (`spInboxCommitAccountSyncBookkeeping`, R2-H03/H05/H06/H12/M16).
  */
+/**
+ * Verifies inside the caller's active `RunInEntityTransaction` that `leaseOwner` still holds
+ * an unexpired DB sync lease on `accountId`, attaching an `UPDLOCK, ROWLOCK` / `FOR UPDATE` row
+ * lock so stale workers cannot commit thread/message writes after lease replacement (R3-H02).
+ */
+export async function AssertAccountSyncLeaseHeldInTransaction(
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+  accountId: string,
+  leaseOwner: string,
+  nowMs: number = Date.now(),
+): Promise<boolean> {
+  if (!accountId || !leaseOwner) return false;
+  if (!(provider instanceof DatabaseProviderBase)) {
+    return IsInMemoryAccountSyncLeaseHeld(provider, accountId, leaseOwner, nowMs);
+  }
+  const sql = buildProcCall(provider, 'spInboxAssertAccountSyncLeaseHeld', ['AccountID', 'LeaseOwner']);
+  const rows = await provider.ExecuteSQL<{ Held?: number | string }>(
+    sql,
+    [accountId, leaseOwner],
+    { isMutation: true, description: 'Inbox spInboxAssertAccountSyncLeaseHeld' },
+    contextUser,
+  );
+  return Array.isArray(rows) && Number(rows[0]?.Held ?? 0) === 1;
+}
+
 export async function CommitAccountSyncBookkeeping(
   provider: IMetadataProvider,
   contextUser: UserInfo,
@@ -440,12 +532,17 @@ export async function CommitAccountSyncBookkeeping(
     'EnterReauthEpisode',
     'FallbackIntervalMinutes',
     'MinIntervalMinutes',
+    'ExpectedCursorResetRevision',
+    'AllowUserOverride',
+    'NotificationClaimSeconds',
+    'CheckConnectedAccountBinding',
   ]);
   const rows = await provider.ExecuteSQL<{
     Committed?: number | string;
     Reason?: string | null;
     ShouldSendReauthNotification?: number | string;
     ResultingNextBackgroundSyncAt?: Date | string | null;
+    ReauthEpisodeID?: string | null;
   }>(
     sql,
     [
@@ -469,6 +566,12 @@ export async function CommitAccountSyncBookkeeping(
       toDbBit(provider, params.EnterReauthEpisode),
       Math.max(1, Math.floor(params.FallbackIntervalMinutes ?? 5)),
       Math.max(1, Math.floor(params.MinIntervalMinutes ?? 5)),
+      params.ExpectedCursorResetRevision !== undefined && params.ExpectedCursorResetRevision !== null
+        ? Math.max(0, Math.floor(params.ExpectedCursorResetRevision))
+        : null,
+      toDbBit(provider, params.AllowUserOverride ?? true),
+      Math.max(30, Math.min(900, Math.floor(params.NotificationClaimSeconds ?? 120))),
+      toDbBit(provider, params.CheckConnectedAccountBinding ?? true),
     ],
     { isMutation: true, description: 'Inbox spInboxCommitAccountSyncBookkeeping' },
     contextUser,
@@ -479,36 +582,109 @@ export async function CommitAccountSyncBookkeeping(
   const reason: CommitAccountSyncBookkeepingResult['Reason'] =
     rawReason === 'OK' ||
     rawReason === 'LEASE_LOST' ||
+    rawReason === 'BINDING_CHANGED' ||
     rawReason === 'RECONNECTED' ||
     rawReason === 'NOT_FOUND' ||
     rawReason === 'INVALID_ARGS'
       ? rawReason
       : 'ERROR';
+  const ep = typeof first?.ReauthEpisodeID === 'string' && first.ReauthEpisodeID.trim().length > 0
+    ? first.ReauthEpisodeID.trim()
+    : null;
   return {
     Committed: committed,
     Reason: reason,
     ShouldSendReauthNotification: Number(first?.ShouldSendReauthNotification ?? 0) === 1,
     ResultingNextBackgroundSyncAt: parseOptionalDate(first?.ResultingNextBackgroundSyncAt),
+    ReauthEpisodeID: ep,
   };
 }
 
 /**
- * Atomically marks a reauth notification as delivered ONLY if the account is STILL
- * in `'Reauth Required'` and unnotified (`spInboxMarkReauthNotificationDelivered`, R2-H05/H06).
- * Never overwrites a reconnected `'Healthy'` account.
+ * Atomically claims exclusive delivery rights for a pending reauth notification with an expiring TTL
+ * (`spInboxClaimReauthNotificationDelivery`, R3-H05) so overlapping reconcilers can never double-send.
+ */
+export async function ClaimReauthNotificationDelivery(
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+  accountId: string,
+  claimDurationSeconds: number = 120,
+  nowMs: number = Date.now(),
+  fallbackEpisodeId?: string | null,
+): Promise<ClaimReauthNotificationDeliveryResult> {
+  const safeSec = Math.max(30, Math.min(900, Math.floor(claimDurationSeconds || 120)));
+  if (!(provider instanceof DatabaseProviderBase)) {
+    const map = getProviderReauthClaimMap(provider);
+    const key = NormalizeUUID(accountId);
+    const existing = map.get(key);
+    if (existing && (existing.Delivered || existing.ExpiresAtMs > nowMs)) {
+      return { Claimed: false, ReauthEpisodeID: null, ClaimExpiresAt: null };
+    }
+    const episodeId = existing?.EpisodeID ?? fallbackEpisodeId ?? randomUUID();
+    const expMs = nowMs + safeSec * 1000;
+    map.set(key, { EpisodeID: episodeId, ExpiresAtMs: expMs, Delivered: false });
+    return { Claimed: true, ReauthEpisodeID: episodeId, ClaimExpiresAt: new Date(expMs) };
+  }
+  const sql = buildProcCall(provider, 'spInboxClaimReauthNotificationDelivery', [
+    'AccountID',
+    'ClaimDurationSeconds',
+  ]);
+  const rows = await provider.ExecuteSQL<{
+    Claimed?: number | string;
+    ReauthEpisodeID?: string | null;
+    ClaimExpiresAt?: Date | string | null;
+  }>(
+    sql,
+    [accountId, safeSec],
+    { isMutation: true, description: 'Inbox spInboxClaimReauthNotificationDelivery' },
+    contextUser,
+  );
+  const first = Array.isArray(rows) ? rows[0] : undefined;
+  const claimed = Number(first?.Claimed ?? 0) === 1;
+  const ep = typeof first?.ReauthEpisodeID === 'string' && first.ReauthEpisodeID.trim().length > 0
+    ? first.ReauthEpisodeID.trim()
+    : null;
+  return {
+    Claimed: claimed,
+    ReauthEpisodeID: claimed ? ep : null,
+    ClaimExpiresAt: claimed ? parseOptionalDate(first?.ClaimExpiresAt) : null,
+  };
+}
+
+/**
+ * Atomically marks a reauth notification as delivered ONLY if the account is STILL in
+ * `'Reauth Required'`, unnotified, AND still on the exact immutable `expectedEpisodeId`
+ * (`spInboxMarkReauthNotificationDelivered`, R2-H05, R3-H05).
  */
 export async function MarkReauthNotificationDelivered(
   provider: IMetadataProvider,
   contextUser: UserInfo,
   accountId: string,
+  expectedEpisodeId: string,
+  expectedConnectedAccountId?: string | null,
 ): Promise<boolean> {
+  if (!accountId || !expectedEpisodeId) return false;
   if (!(provider instanceof DatabaseProviderBase)) {
+    const map = getProviderReauthClaimMap(provider);
+    const key = NormalizeUUID(accountId);
+    const existing = map.get(key);
+    if (existing && existing.EpisodeID.toLowerCase() !== expectedEpisodeId.toLowerCase()) {
+      return false;
+    }
+    if (existing && existing.Delivered) {
+      return false;
+    }
+    map.set(key, { EpisodeID: expectedEpisodeId, ExpiresAtMs: 0, Delivered: true });
     return true;
   }
-  const sql = buildProcCall(provider, 'spInboxMarkReauthNotificationDelivered', ['AccountID']);
+  const sql = buildProcCall(provider, 'spInboxMarkReauthNotificationDelivered', [
+    'AccountID',
+    'ExpectedEpisodeID',
+    'ExpectedConnectedAccountID',
+  ]);
   const rows = await provider.ExecuteSQL<{ Marked?: number | string }>(
     sql,
-    [accountId],
+    [accountId, expectedEpisodeId, expectedConnectedAccountId ?? null],
     { isMutation: true, description: 'Inbox spInboxMarkReauthNotificationDelivered' },
     contextUser,
   );
@@ -517,22 +693,29 @@ export async function MarkReauthNotificationDelivered(
 
 /**
  * Atomically clears reauth pause/notification state on a linked Inbox account after verified
- * `MJ: User Connected Accounts` reconnection (`spInboxResetAccountAfterReconnect`, R2-H06/H07).
- * Preserves any active `ProviderRetryAfterUntil` cooldown.
+ * `MJ: User Connected Accounts` reconnection (`spInboxResetAccountAfterReconnect`, R2-H06/H07, R3-H07).
+ * Verifies binding equality, strictly newer `ConnectedAt` generation, and optional `expectedEpisodeId`
+ * under the DB row lock, while preserving any active `ProviderRetryAfterUntil` cooldown.
  */
 export async function ResetInboxAccountAfterReconnect(
   provider: IMetadataProvider,
   contextUser: UserInfo,
   accountId: string,
   connectedAccountId: string,
+  expectedEpisodeId?: string | null,
 ): Promise<boolean> {
   if (!(provider instanceof DatabaseProviderBase)) {
+    ClearInMemoryReauthNotificationClaim(provider, accountId);
     return false;
   }
-  const sql = buildProcCall(provider, 'spInboxResetAccountAfterReconnect', ['AccountID', 'ConnectedAccountID']);
+  const sql = buildProcCall(provider, 'spInboxResetAccountAfterReconnect', [
+    'AccountID',
+    'ConnectedAccountID',
+    'ExpectedEpisodeID',
+  ]);
   const rows = await provider.ExecuteSQL<{ Reset?: number | string }>(
     sql,
-    [accountId, connectedAccountId],
+    [accountId, connectedAccountId, expectedEpisodeId ?? null],
     { isMutation: true, description: 'Inbox spInboxResetAccountAfterReconnect' },
     contextUser,
   );
@@ -541,8 +724,9 @@ export async function ResetInboxAccountAfterReconnect(
 
 /**
  * Atomically updates account sync policy, cursor reset, active flag, and background sync interval,
- * incrementing `SyncConfigRevision` and preserving active `ProviderRetryAfterUntil` cooldowns
- * (`spInboxUpdateAccountSyncConfig`, R2-H12/M16).
+ * incrementing `SyncConfigRevision` (and `CursorResetRevision` strictly on cursor reset), checking
+ * optional optimistic `ExpectedConfigRevision`, and preserving active `ProviderRetryAfterUntil`
+ * cooldowns (`spInboxUpdateAccountSyncConfig`, R2-H12/M16, R3-M08/M09).
  */
 export async function UpdateInboxAccountSyncConfig(
   provider: IMetadataProvider,
@@ -563,10 +747,13 @@ export async function UpdateInboxAccountSyncConfig(
     'IsActive',
     'UpdateNextBackgroundSyncAt',
     'NextBackgroundSyncAt',
+    'ExpectedConfigRevision',
   ]);
   const rows = await provider.ExecuteSQL<{
     Updated?: number | string;
+    Conflict?: number | string;
     SyncConfigRevision?: number | string;
+    CursorResetRevision?: number | string;
     NextBackgroundSyncAt?: Date | string | null;
   }>(
     sql,
@@ -578,9 +765,12 @@ export async function UpdateInboxAccountSyncConfig(
       toDbBit(provider, params.UpdateBgInterval),
       params.BackgroundSyncIntervalMinutes ?? null,
       toDbBit(provider, params.UpdateIsActive),
-      params.IsActive === undefined ? null : toDbBit(provider, params.IsActive),
+      params.IsActive !== undefined ? toDbBit(provider, params.IsActive) : null,
       toDbBit(provider, params.UpdateNextBackgroundSyncAt),
       toDbTimestampParam(params.NextBackgroundSyncAt),
+      params.ExpectedConfigRevision !== undefined && params.ExpectedConfigRevision !== null
+        ? Math.max(0, Math.floor(params.ExpectedConfigRevision))
+        : null,
     ],
     { isMutation: true, description: 'Inbox spInboxUpdateAccountSyncConfig' },
     contextUser,
@@ -588,22 +778,11 @@ export async function UpdateInboxAccountSyncConfig(
   const first = Array.isArray(rows) ? rows[0] : undefined;
   return {
     Updated: Number(first?.Updated ?? 0) === 1,
+    Conflict: Number(first?.Conflict ?? 0) === 1,
     SyncConfigRevision: Number(first?.SyncConfigRevision ?? 0),
+    CursorResetRevision: Number(first?.CursorResetRevision ?? 0),
     NextBackgroundSyncAt: parseOptionalDate(first?.NextBackgroundSyncAt),
   };
-}
-
-/** Test-only helper allowing unit tests to simulate an expired in-memory lease takeover. */
-export function ForceExpireInMemoryAccountSyncLeaseForTest(
-  provider: IMetadataProvider,
-  accountId: string,
-): void {
-  if (provider instanceof DatabaseProviderBase) return;
-  const map = getProviderLeaseMap(provider);
-  const existing = map.get(NormalizeUUID(accountId));
-  if (existing) {
-    existing.ExpiresAtMs = 0;
-  }
 }
 
 interface MutableLeaseRuntimeState {
@@ -659,7 +838,14 @@ function startLeaseHeartbeatTimer(
         if (res.ExpiresAt) {
           state.ExpiresAt = res.ExpiresAt;
         }
-        options.OnHeartbeat?.();
+        if (options.OnHeartbeat) {
+          try {
+            await Promise.resolve(options.OnHeartbeat());
+          } catch (hbErr) {
+            const safeHbErr = SanitizeInboxBackgroundSyncError(hbErr instanceof Error ? hbErr.message : String(hbErr));
+            LogError(`Inbox account sync lease OnHeartbeat callback failed for account '${state.AccountID}': ${safeHbErr}`);
+          }
+        }
       } catch (err) {
         const safeErr = SanitizeInboxBackgroundSyncError(err instanceof Error ? err.message : String(err));
         LogError(

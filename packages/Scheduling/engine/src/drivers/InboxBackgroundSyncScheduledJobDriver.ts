@@ -170,6 +170,23 @@ export function ParseAndValidateInboxBackgroundSyncJobConfiguration(
         }
     }
 
+    const SUPPORTED_CONFIG_KEYS = new Set<string>([
+        'BatchSize',
+        'MaxConcurrency',
+        'LeaseDurationSeconds',
+        'JitterMaxPercent',
+        'BaseBackoffSeconds',
+        'MaxBackoffMinutes',
+        'MaxStaggerMs',
+        'ChannelDriverClasses',
+        'AccountIDs',
+    ]);
+    for (const key of Object.keys(parsed)) {
+        if (!SUPPORTED_CONFIG_KEYS.has(key)) {
+            errors.push(`Unrecognized configuration property '${key}'.`);
+        }
+    }
+
     const cfg = parsed as InboxBackgroundSyncJobConfiguration;
     checkBoundedIntError(errors, 'BatchSize', cfg.BatchSize, 1, HARD_MAX_INBOX_BG_SYNC_BATCH_SIZE);
     checkBoundedIntError(errors, 'MaxConcurrency', cfg.MaxConcurrency, 1, HARD_MAX_INBOX_BG_SYNC_CONCURRENCY);
@@ -859,6 +876,13 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                     return eligible;
                 }
             }
+            // R3-M04: If Phase 1 finished on the exact final page of the scan budget (short or empty
+            // final page), Phase 2 will execute 0 queries this sweep — persist the phase transition to
+            // 'overdue' so the next sweep starts directly in Phase 2 instead of re-scanning Phase 1 forever!
+            if (pagesScanned >= MAX_DISCOVERY_SCAN_PAGES_PER_SWEEP && eligible.length < settings.BatchSize) {
+                discoveryContinuationByJobId.set(jobKey, { Phase: 'overdue', LastID: null });
+                return eligible;
+            }
         }
 
         // Phase 2: Overdue scheduled accounts (NextBackgroundSyncAt <= now, oldest first)
@@ -959,26 +983,36 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
     ): Promise<void> {
         let nextIndex = 0;
         const providerCapable = context.Provider as IMetadataProvider & IndependentProviderCapable;
-        let canRunParallel = typeof providerCapable.CreateIndependentInstance === 'function';
-        let preClonedFirst: IMetadataProvider | null = null;
+        const desiredWorkers = Math.min(settings.MaxConcurrency, work.length);
+        let workerProviders: IMetadataProvider[] = [context.Provider];
 
-        // R2-H10: Verify CreateIndependentInstance actually returns a distinct provider instance;
-        // if it returns the original instance, serialize execution (concurrency = 1).
-        if (canRunParallel && settings.MaxConcurrency > 1 && work.length > 1) {
+        // R2-H10 / R3-M05: Allocate and verify the COMPLETE worker-provider set upfront so every
+        // concurrent worker owns a distinct provider instance (different from context.Provider AND
+        // from every sibling worker). Serialize to concurrency = 1 if any clone aliases or fails.
+        if (desiredWorkers > 1 && typeof providerCapable.CreateIndependentInstance === 'function') {
             try {
-                const probe = await providerCapable.CreateIndependentInstance!();
-                if (probe === context.Provider) {
-                    canRunParallel = false;
-                } else {
-                    preClonedFirst = probe;
+                const allocated: IMetadataProvider[] = [];
+                const seenProviders = new Set<IMetadataProvider>([context.Provider]);
+                let allDistinct = true;
+                for (let i = 0; i < desiredWorkers; i++) {
+                    const clone = await providerCapable.CreateIndependentInstance();
+                    if (!clone || seenProviders.has(clone)) {
+                        allDistinct = false;
+                        break;
+                    }
+                    seenProviders.add(clone);
+                    allocated.push(clone);
+                }
+                if (allDistinct && allocated.length === desiredWorkers) {
+                    workerProviders = allocated;
                 }
             } catch {
-                canRunParallel = false;
+                workerProviders = [context.Provider];
             }
         }
 
-        const effectiveConcurrency = canRunParallel ? settings.MaxConcurrency : 1;
-        const workerCount = Math.min(effectiveConcurrency, work.length);
+        const workerCount = workerProviders.length;
+        const canRunParallel = workerCount > 1;
         const allowedDrivers = settings.ChannelDriverClasses
             ? new Set(settings.ChannelDriverClasses.map((d) => d.trim().toLowerCase()))
             : undefined;
@@ -986,15 +1020,11 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
             ? new Set(settings.AccountIDs.map((id) => id.trim().toLowerCase()))
             : undefined;
 
-        const runWorker = async (): Promise<void> => {
+        const runWorker = async (workerProvider: IMetadataProvider): Promise<void> => {
             while (true) {
                 const idx = nextIndex++;
                 if (idx >= work.length) return;
                 const item = work[idx];
-                const injectedProvider = idx === 0 && preClonedFirst ? preClonedFirst : undefined;
-                if (injectedProvider) {
-                    preClonedFirst = null;
-                }
                 await this.syncSingleAccountIsolated(
                     item.Account,
                     item.Owner,
@@ -1003,7 +1033,7 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                     context,
                     totals,
                     canRunParallel,
-                    injectedProvider,
+                    workerProvider,
                     allowedDrivers,
                     allowedAccounts
                 );
@@ -1012,7 +1042,7 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
 
         const workers: Array<Promise<void>> = [];
         for (let i = 0; i < workerCount; i++) {
-            workers.push(runWorker());
+            workers.push(runWorker(workerProviders[i]));
         }
         await Promise.all(workers);
     }
@@ -1036,7 +1066,12 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                     await this.sleepFn(staggerMs);
                 }
             }
-            void context.heartbeat?.();
+            if (context.heartbeat) {
+                await Promise.resolve(context.heartbeat()).catch((hbErr: unknown) => {
+                    const safeHb = SanitizeInboxBackgroundSyncError(hbErr instanceof Error ? hbErr.message : String(hbErr));
+                    LogError(`[InboxBackgroundSyncScheduledJobDriver] Scheduler heartbeat warning: ${safeHb}`);
+                });
+            }
 
             const accountProvider =
                 preClonedProvider ??
@@ -1053,7 +1088,14 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                 AllowedDriverClasses: allowedDrivers,
                 AllowedAccountIDs: allowedAccounts,
                 OnHeartbeat: () => {
-                    void context.heartbeat?.();
+                    if (context.heartbeat) {
+                        void Promise.resolve(context.heartbeat()).catch((hbErr: unknown) => {
+                            const safeHb = SanitizeInboxBackgroundSyncError(
+                                hbErr instanceof Error ? hbErr.message : String(hbErr)
+                            );
+                            LogError(`[InboxBackgroundSyncScheduledJobDriver] Scheduler lease heartbeat warning: ${safeHb}`);
+                        });
+                    }
                 },
             });
 
@@ -1540,7 +1582,10 @@ async function lookupAgentOwnerUserId(
         },
         systemUser
     );
-    if (!res.Success || res.Results.length === 0) return null;
+    if (!res.Success) {
+        throw new Error(`Failed to load agent '${agentId}': ${res.ErrorMessage || 'unknown error'}`);
+    }
+    if (res.Results.length === 0) return null;
     return res.Results[0].OwnerUserID?.trim() || null;
 }
 
@@ -1567,7 +1612,10 @@ async function lookupActiveUserForRoles(
             },
             systemUser
         );
-        if (!res.Success || res.Results.length === 0) return null;
+        if (!res.Success) {
+            throw new Error(`Failed to load MJ: User Roles for shared account principal resolution: ${res.ErrorMessage || 'unknown error'}`);
+        }
+        if (res.Results.length === 0) return null;
         for (const row of res.Results) {
             const uid = row.UserID?.trim();
             if (!uid) continue;

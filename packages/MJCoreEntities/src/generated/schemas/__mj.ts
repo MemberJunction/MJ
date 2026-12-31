@@ -33977,12 +33977,28 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Last Reauth Episode Connected At
         * * SQL Data Type: datetimeoffset
         * * Description: Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets.`),
+    ReauthEpisodeID: z.string().nullable().describe(`
+        * * Field Name: ReauthEpisodeID
+        * * Display Name: Reauth Episode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy).`),
+    ReauthNotificationClaimExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ReauthNotificationClaimExpiresAt
+        * * Display Name: Reauth Notification Claim Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode.`),
     SyncConfigRevision: z.number().describe(`
         * * Field Name: SyncConfigRevision
         * * Display Name: Sync Config Revision
         * * SQL Data Type: int
         * * Default Value: 0
         * * Description: Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits.`),
+    CursorResetRevision: z.number().describe(`
+        * * Field Name: CursorResetRevision
+        * * Display Name: Cursor Reset Revision
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset.`),
     ProviderRetryAfterUntil: z.date().nullable().describe(`
         * * Field Name: ProviderRetryAfterUntil
         * * Display Name: Provider Retry After Until

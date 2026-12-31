@@ -406,7 +406,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
             Now: new Date('2026-12-30T12:00:00Z'),
             BatchSize: 10,
         });
-        const acctCall = (fakeProvider.RunView as ReturnType<typeof vi.fn>).mock.calls.find(
+        const acctCall = ((fakeProvider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView).mock.calls.find(
             (c) => (c[0] as { EntityName: string }).EntityName === 'MJ: Inbox Accounts'
         );
         expect(acctCall).toBeDefined();
@@ -643,5 +643,175 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         } finally {
             (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache = origUserCache;
         }
+    });
+
+    it('R3-M04: persists transition into overdue phase when unscheduled discovery exhausts page budget on short/empty final page (4,950 ineligible unscheduled + 1 eligible overdue)', async () => {
+        const activeUser = makeUser(USER_A_ID, 'Alice', true);
+        const origUserCache = (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache;
+        (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache = {
+            FindUser: async ({ ID }: { ID: string }) => (ID === USER_A_ID ? activeUser : makeUser(ID, 'Inactive', false)),
+            GetSystemUser: () => makeUser(SYSTEM_USER_ID, 'System'),
+        };
+        try {
+            // 4,950 ineligible unscheduled accounts (99 full pages of 50 + 1 empty page = 100 pages = exact page budget!)
+            const unscheduledRows = Array.from({ length: 4950 }, (_, i) => ({
+                ID: `20000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+                ChannelTypeID: 'ch-outlook',
+                AccountScope: 'Personal',
+                OwnerUserID: INACTIVE_USER_ID,
+                UserConnectedAccountID: null,
+                CredentialID: null,
+                AgentID: null,
+                SyncPolicyJSON: null,
+                DisplayLabel: `Ineligible ${i}`,
+                NextBackgroundSyncAt: null,
+            }));
+            const overdueEligible = {
+                ID: '30000000-0000-4000-8000-000000000001',
+                ChannelTypeID: 'ch-outlook',
+                AccountScope: 'Personal',
+                OwnerUserID: USER_A_ID,
+                UserConnectedAccountID: null,
+                CredentialID: null,
+                AgentID: null,
+                SyncPolicyJSON: null,
+                DisplayLabel: 'Eligible Overdue Alice',
+                NextBackgroundSyncAt: new Date(Date.now() - 60_000).toISOString(),
+            };
+            const provider = {
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
+                    if (params.EntityName === 'MJ: Inbox Channel Types') {
+                        return { Success: true, Results: [{ ID: 'ch-outlook', DriverClass: 'OutlookGraph', IsActive: true }] };
+                    }
+                    if (params.EntityName === 'MJ: Inbox Accounts') {
+                        const f = params.ExtraFilter ?? '';
+                        if (f.includes('NextBackgroundSyncAt IS NULL')) {
+                            const m = /AND ID > '([^']+)'/.exec(f);
+                            const cursor = m ? m[1] : null;
+                            const slice = unscheduledRows.filter((r) => !cursor || r.ID > cursor).slice(0, params.MaxRows ?? 50);
+                            return { Success: true, Results: slice };
+                        }
+                        if (f.includes('NextBackgroundSyncAt IS NOT NULL')) {
+                            return { Success: true, Results: [overdueEligible] };
+                        }
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as IMetadataProvider;
+
+            const syncedIds: string[] = [];
+            const driver = new InboxBackgroundSyncScheduledJobDriver({
+                ReconcileReauthAccounts: async () => ({ AccountsResetAfterReconnect: 0, PendingNotificationsDelivered: 0, Errors: [] }),
+                ExecuteAccountSync: async (req) => {
+                    syncedIds.push(req.AccountID);
+                    return { Success: true, SyncedThreads: 0, SyncedMessages: 0 };
+                },
+                Sleep: async () => undefined,
+            });
+            const ctx = {
+                Schedule: {
+                    ID: 'job-r3-m04-boundary',
+                    Name: 'Unified Inbox Background Sync',
+                    Configuration: JSON.stringify({ BatchSize: 1, MaxConcurrency: 1, MaxStaggerMs: 0 }),
+                } as unknown as MJScheduledJobEntity,
+                Run: { ID: 'run-r3-m04-1' } as unknown as MJScheduledJobRunEntity,
+                ContextUser: makeUser(SYSTEM_USER_ID, 'System'),
+                Provider: provider,
+            };
+            // Sweep 1 hits exact 100-page scan budget on the empty trailing unscheduled page -> persists { Phase: 'overdue', LastID: null }
+            const res1 = await driver.Execute(ctx);
+            expect(res1.Success).toBe(true);
+            expect(syncedIds).toHaveLength(0);
+
+            // Sweep 2 resumes directly in overdue phase and syncs the eligible overdue account!
+            const res2 = await driver.Execute({ ...ctx, Run: { ID: 'run-r3-m04-2' } as unknown as MJScheduledJobRunEntity });
+            expect(res2.Success).toBe(true);
+            expect(syncedIds).toEqual([overdueEligible.ID]);
+        } finally {
+            (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache = origUserCache;
+        }
+    });
+
+    it('R3-M05: serializes concurrency to 1 when CreateIndependentInstance returns the same cached secondary clone', async () => {
+        const userA = makeUser(USER_A_ID, 'Alice');
+        const seenProviders: IMetadataProvider[] = [];
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const driver = new InboxBackgroundSyncScheduledJobDriver({
+            ReconcileReauthAccounts: async () => ({ AccountsResetAfterReconnect: 0, PendingNotificationsDelivered: 0, Errors: [] }),
+            DiscoverAccounts: async () => [
+                makeCandidate({ ID: 'c1' }),
+                makeCandidate({ ID: 'c2' }),
+                makeCandidate({ ID: 'c3' }),
+            ],
+            ResolveAccountOwner: async () => userA,
+            ExecuteAccountSync: async (req) => {
+                seenProviders.push(req.Provider);
+                inFlight++;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise((r) => setTimeout(r, 15));
+                inFlight--;
+                return { Success: true, SyncedThreads: 0, SyncedMessages: 0 };
+            },
+            Sleep: async () => undefined,
+        });
+        const ctx = makeContext({ BatchSize: 10, MaxConcurrency: 3 });
+        const sharedSecondaryClone = { ProviderType: 'Database', Entities: [] } as unknown as IMetadataProvider;
+        // Different from ctx.Provider, but identical across every CreateIndependentInstance() call!
+        (ctx.Provider as unknown as { CreateIndependentInstance?: () => Promise<IMetadataProvider> }).CreateIndependentInstance = async () =>
+            sharedSecondaryClone;
+        const res = await driver.Execute(ctx);
+        expect(res.Success).toBe(true);
+        expect(maxInFlight).toBe(1);
+        expect(seenProviders).toHaveLength(3);
+    });
+
+    it('R3-M07, R3-M15 & R3-M17: rejects misspelled config key AccountIds, throws on failed role lookup, and safely catches async heartbeat rejections', async () => {
+        // R3-M07: Misspelled restriction key fails validation instead of widening scope
+        const misspelled = ParseAndValidateInboxBackgroundSyncJobConfiguration(JSON.stringify({ AccountIds: [] }));
+        expect(misspelled.Valid).toBe(false);
+        expect(misspelled.Errors.some((e) => e.includes('AccountIds'))).toBe(true);
+
+        // R3-M15: Failed MJ: User Roles query throws instead of returning null silently
+        const failingRoleProvider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: User Roles') {
+                    return { Success: false, ErrorMessage: 'DB connection lost', Results: [] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+        await expect(
+            ResolveInboxAccountOwner({
+                Account: makeCandidate({
+                    AccountScope: 'Org Shared',
+                    OwnerUserID: null,
+                    UserConnectedAccountID: null,
+                    CredentialID: 'cred-1',
+                    SyncPolicyJSON: JSON.stringify({ AuthorizedRoleIDs: ['role-1'] }),
+                }),
+                Provider: failingRoleProvider,
+                SystemUser: makeUser(SYSTEM_USER_ID, 'System'),
+            })
+        ).rejects.toThrow(/MJ: User Roles/);
+
+        // R3-M17: Rejected async heartbeat promise never escapes as unhandled rejection
+        const userA = makeUser(USER_A_ID, 'Alice');
+        let heartbeatCalled = 0;
+        const driver = new InboxBackgroundSyncScheduledJobDriver({
+            ReconcileReauthAccounts: async () => ({ AccountsResetAfterReconnect: 0, PendingNotificationsDelivered: 0, Errors: [] }),
+            DiscoverAccounts: async () => [makeCandidate({ ID: 'hb-1' })],
+            ResolveAccountOwner: async () => userA,
+            ExecuteAccountSync: async () => ({ Success: true, SyncedThreads: 0, SyncedMessages: 0 }),
+            Sleep: async () => undefined,
+        });
+        const ctx = makeContext({ BatchSize: 1, MaxConcurrency: 1 });
+        ctx.heartbeat = () => {
+            heartbeatCalled++;
+            return Promise.reject(new Error('Simulated scheduler heartbeat timeout'));
+        };
+        const res = await driver.Execute(ctx);
+        expect(res.Success).toBe(true);
+        expect(heartbeatCalled).toBeGreaterThanOrEqual(1);
     });
 });

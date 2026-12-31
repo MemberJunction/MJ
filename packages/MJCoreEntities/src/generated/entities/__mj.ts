@@ -98148,9 +98148,6 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     get SyncCursorJSON(): string | null {
         return this.Get('SyncCursorJSON');
     }
-    set SyncCursorJSON(value: string | null) {
-        this.Set('SyncCursorJSON', value);
-    }
 
     /**
     * * Field Name: SyncPolicyJSON
@@ -98194,9 +98191,6 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     get LastSyncError(): string | null {
         return this.Get('LastSyncError');
     }
-    set LastSyncError(value: string | null) {
-        this.Set('LastSyncError', value);
-    }
 
     /**
     * * Field Name: LastSyncedAt
@@ -98206,9 +98200,6 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     */
     get LastSyncedAt(): Date | null {
         return this.Get('LastSyncedAt');
-    }
-    set LastSyncedAt(value: Date | null) {
-        this.Set('LastSyncedAt', value);
     }
 
     /**
@@ -98342,6 +98333,26 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     }
 
     /**
+    * * Field Name: ReauthEpisodeID
+    * * Display Name: Reauth Episode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy).
+    */
+    get ReauthEpisodeID(): string | null {
+        return this.Get('ReauthEpisodeID');
+    }
+
+    /**
+    * * Field Name: ReauthNotificationClaimExpiresAt
+    * * Display Name: Reauth Notification Claim Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode.
+    */
+    get ReauthNotificationClaimExpiresAt(): Date | null {
+        return this.Get('ReauthNotificationClaimExpiresAt');
+    }
+
+    /**
     * * Field Name: SyncConfigRevision
     * * Display Name: Sync Config Revision
     * * SQL Data Type: int
@@ -98350,6 +98361,17 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     */
     get SyncConfigRevision(): number {
         return this.Get('SyncConfigRevision');
+    }
+
+    /**
+    * * Field Name: CursorResetRevision
+    * * Display Name: Cursor Reset Revision
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset.
+    */
+    get CursorResetRevision(): number {
+        return this.Get('CursorResetRevision');
     }
 
     /**

@@ -50,7 +50,10 @@ ADD [SyncLeaseOwner] NVARCHAR(150) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [ReauthNotifiedAt] DATETIMEOFFSET NULL,
     [ReauthNotificationPending] BIT NOT NULL CONSTRAINT [DF_InboxAccount_ReauthNotificationPending] DEFAULT 0,
     [LastReauthEpisodeConnectedAt] DATETIMEOFFSET NULL,
+    [ReauthEpisodeID] UNIQUEIDENTIFIER NULL,
+    [ReauthNotificationClaimExpiresAt] DATETIMEOFFSET NULL,
     [SyncConfigRevision] INT NOT NULL CONSTRAINT [DF_InboxAccount_SyncConfigRevision] DEFAULT 0,
+    [CursorResetRevision] INT NOT NULL CONSTRAINT [DF_InboxAccount_CursorResetRevision] DEFAULT 0,
     [ProviderRetryAfterUntil] DATETIMEOFFSET NULL,
     [BackgroundSyncIntervalMinutes] INT NULL;
 GO
@@ -60,6 +63,8 @@ ADD CONSTRAINT [CK_InboxAccount_ConsecutiveSyncErrors]
     CHECK ([ConsecutiveSyncErrors] >= 0),
     CONSTRAINT [CK_InboxAccount_SyncConfigRevision]
     CHECK ([SyncConfigRevision] >= 0),
+    CONSTRAINT [CK_InboxAccount_CursorResetRevision]
+    CHECK ([CursorResetRevision] >= 0),
     CONSTRAINT [CK_InboxAccount_BackgroundSyncIntervalMinutes]
     CHECK ([BackgroundSyncIntervalMinutes] >= 1 AND [BackgroundSyncIntervalMinutes] <= 1440);
 GO
@@ -264,6 +269,38 @@ REVOKE EXECUTE ON [${flyway:defaultSchema}].[spInboxReleaseAccountSyncLease] FRO
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spInboxReleaseAccountSyncLease] TO [cdp_UI];
 GO
 
+CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxAssertAccountSyncLeaseHeld]
+    @AccountID UNIQUEIDENTIFIER,
+    @LeaseOwner NVARCHAR(150)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET LOCK_TIMEOUT 5000;
+
+    IF @AccountID IS NULL OR @LeaseOwner IS NULL OR LEN(LTRIM(RTRIM(@LeaseOwner))) = 0
+    BEGIN
+        SELECT CAST(0 AS INT) AS [Held];
+        RETURN;
+    END
+
+    -- R3-H02: Attaches row lock to caller active RunInEntityTransaction so stale workers
+    -- cannot commit thread/message writes after lease expiry or replacement.
+    DECLARE @Held INT = 0;
+    SELECT @Held = 1
+    FROM [${flyway:defaultSchema}].[InboxAccount] WITH (UPDLOCK, ROWLOCK)
+    WHERE [ID] = @AccountID
+      AND [SyncLeaseOwner] = @LeaseOwner
+      AND [SyncLeaseExpiresAt] > SYSDATETIMEOFFSET();
+
+    SELECT @Held AS [Held];
+END;
+GO
+
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spInboxAssertAccountSyncLeaseHeld] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spInboxAssertAccountSyncLeaseHeld] FROM [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spInboxAssertAccountSyncLeaseHeld] TO [cdp_UI];
+GO
+
 CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxCommitAccountSyncBookkeeping]
     @AccountID UNIQUEIDENTIFIER,
     @LeaseOwner NVARCHAR(150),
@@ -284,7 +321,11 @@ CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxCommitAccountSyncBoo
     @ClearProviderRetryAfter BIT = 0,
     @EnterReauthEpisode BIT = 0,
     @FallbackIntervalMinutes INT = 5,
-    @MinIntervalMinutes INT = 5
+    @MinIntervalMinutes INT = 5,
+    @ExpectedCursorResetRevision INT = NULL,
+    @AllowUserOverride BIT = 1,
+    @NotificationClaimSeconds INT = 120,
+    @CheckConnectedAccountBinding BIT = 1
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -296,7 +337,8 @@ BEGIN
         SELECT CAST(0 AS INT) AS [Committed],
                N'INVALID_ARGS' AS [Reason],
                CAST(0 AS INT) AS [ShouldSendReauthNotification],
-               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt];
+               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt],
+               CAST(NULL AS UNIQUEIDENTIFIER) AS [ReauthEpisodeID];
         RETURN;
     END
 
@@ -310,10 +352,12 @@ BEGIN
     DECLARE @LiveLeaseOwner NVARCHAR(150);
     DECLARE @LiveLeaseExpiresAt DATETIMEOFFSET;
     DECLARE @LiveConfigRevision INT;
+    DECLARE @LiveCursorResetRevision INT;
     DECLARE @LiveUserConnectedAccountID UNIQUEIDENTIFIER;
     DECLARE @LiveBgInterval INT;
-    DECLARE @LiveCursorJSON NVARCHAR(MAX);
     DECLARE @LiveReauthNotifiedAt DATETIMEOFFSET;
+    DECLARE @LiveReauthEpisodeID UNIQUEIDENTIFIER;
+    DECLARE @LiveReauthClaimExpiresAt DATETIMEOFFSET;
     DECLARE @LiveProviderRetryAfterUntil DATETIMEOFFSET;
     DECLARE @Found BIT = 0;
 
@@ -321,10 +365,12 @@ BEGIN
            @LiveLeaseOwner = [SyncLeaseOwner],
            @LiveLeaseExpiresAt = [SyncLeaseExpiresAt],
            @LiveConfigRevision = [SyncConfigRevision],
+           @LiveCursorResetRevision = [CursorResetRevision],
            @LiveUserConnectedAccountID = [UserConnectedAccountID],
            @LiveBgInterval = [BackgroundSyncIntervalMinutes],
-           @LiveCursorJSON = [SyncCursorJSON],
            @LiveReauthNotifiedAt = [ReauthNotifiedAt],
+           @LiveReauthEpisodeID = [ReauthEpisodeID],
+           @LiveReauthClaimExpiresAt = [ReauthNotificationClaimExpiresAt],
            @LiveProviderRetryAfterUntil = [ProviderRetryAfterUntil]
     FROM [${flyway:defaultSchema}].[InboxAccount] WITH (UPDLOCK, ROWLOCK)
     WHERE [ID] = @AccountID;
@@ -337,7 +383,8 @@ BEGIN
         SELECT CAST(0 AS INT) AS [Committed],
                N'NOT_FOUND' AS [Reason],
                CAST(0 AS INT) AS [ShouldSendReauthNotification],
-               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt];
+               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt],
+               CAST(NULL AS UNIQUEIDENTIFIER) AS [ReauthEpisodeID];
         RETURN;
     END
 
@@ -348,30 +395,50 @@ BEGIN
         SELECT CAST(0 AS INT) AS [Committed],
                N'LEASE_LOST' AS [Reason],
                CAST(0 AS INT) AS [ShouldSendReauthNotification],
-               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt];
+               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt],
+               CAST(NULL AS UNIQUEIDENTIFIER) AS [ReauthEpisodeID];
         RETURN;
     END
 
-    -- R2-H06: Atomic reconnect-generation fencing before entering Reauth Required
+    -- R3-H07: Verify immutable UserConnectedAccountID binding equality across ALL outcomes
+    IF @CheckConnectedAccountBinding = 1
+       AND (
+            (@ExpectedConnectedAccountID IS NOT NULL AND (@LiveUserConnectedAccountID IS NULL OR @LiveUserConnectedAccountID <> @ExpectedConnectedAccountID))
+            OR (@ExpectedConnectedAccountID IS NULL AND @LiveUserConnectedAccountID IS NOT NULL)
+       )
+    BEGIN
+        IF @StartedTran = 1 COMMIT TRANSACTION;
+        SELECT CAST(0 AS INT) AS [Committed],
+               N'BINDING_CHANGED' AS [Reason],
+               CAST(0 AS INT) AS [ShouldSendReauthNotification],
+               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt],
+               CAST(NULL AS UNIQUEIDENTIFIER) AS [ReauthEpisodeID];
+        RETURN;
+    END
+
+    -- R2-H06 / R3-H07: Atomic reconnect-generation fencing across ALL outcomes (success, error, and reauth)
     DECLARE @LiveUcaStatus NVARCHAR(50) = NULL;
     DECLARE @LiveUcaConnectedAt DATETIMEOFFSET = NULL;
-    DECLARE @EffectiveUcaID UNIQUEIDENTIFIER = COALESCE(@ExpectedConnectedAccountID, @LiveUserConnectedAccountID);
-    IF @EnterReauthEpisode = 1 AND @EffectiveUcaID IS NOT NULL
+    IF @LiveUserConnectedAccountID IS NOT NULL
     BEGIN
         SELECT @LiveUcaStatus = [Status],
                @LiveUcaConnectedAt = [ConnectedAt]
         FROM [${flyway:defaultSchema}].[UserConnectedAccount]
-        WHERE [ID] = @EffectiveUcaID;
+        WHERE [ID] = @LiveUserConnectedAccountID;
 
         IF @LiveUcaStatus = N'Connected'
            AND @LiveUcaConnectedAt IS NOT NULL
-           AND (@ExpectedConnectedAt IS NULL OR @LiveUcaConnectedAt >= DATEADD(MILLISECOND, 1, @ExpectedConnectedAt))
+           AND (
+                (@ExpectedConnectedAt IS NOT NULL AND @LiveUcaConnectedAt >= DATEADD(MILLISECOND, 1, @ExpectedConnectedAt))
+                OR (@ExpectedConnectedAt IS NULL AND @EnterReauthEpisode = 1)
+           )
         BEGIN
             IF @StartedTran = 1 COMMIT TRANSACTION;
             SELECT CAST(0 AS INT) AS [Committed],
                    N'RECONNECTED' AS [Reason],
                    CAST(0 AS INT) AS [ShouldSendReauthNotification],
-                   CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt];
+                   CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt],
+                   CAST(NULL AS UNIQUEIDENTIFIER) AS [ReauthEpisodeID];
             RETURN;
         END
     END
@@ -384,51 +451,90 @@ BEGIN
         ELSE NULL
     END;
 
-    -- R2-H12: Recompute NextBackgroundSyncAt from live config if SyncConfigRevision advanced mid-sync
+    -- R2-H12 / R3-M09: Separate explicit CursorResetRevision from general SyncConfigRevision
     DECLARE @ConfigChanged BIT = CASE WHEN @LiveConfigRevision <> @ExpectedConfigRevision THEN 1 ELSE 0 END;
+    DECLARE @CursorResetChanged BIT = CASE
+        WHEN @ExpectedCursorResetRevision IS NOT NULL AND @LiveCursorResetRevision <> @ExpectedCursorResetRevision THEN 1
+        ELSE 0
+    END;
     DECLARE @EffectiveNextSync DATETIMEOFFSET = NULL;
     DECLARE @ApplyNextSync BIT = @UpdateNextBackgroundSyncAt;
+    DECLARE @SafeMin INT = CASE WHEN @MinIntervalMinutes IS NULL OR @MinIntervalMinutes < 1 THEN 1 ELSE @MinIntervalMinutes END;
+    DECLARE @SafeDef INT = CASE WHEN @FallbackIntervalMinutes IS NULL OR @FallbackIntervalMinutes < @SafeMin THEN @SafeMin ELSE @FallbackIntervalMinutes END;
 
     IF @EnterReauthEpisode = 1
     BEGIN
         SET @EffectiveNextSync = NULL;
         SET @ApplyNextSync = 1;
     END
+    ELSE IF @CursorResetChanged = 1
+    BEGIN
+        SET @ApplyNextSync = 1;
+        SET @EffectiveNextSync = @EffectiveCooldown;
+    END
     ELSE IF @ConfigChanged = 1 AND @HealthStatus = N'Healthy'
     BEGIN
         SET @ApplyNextSync = 1;
-        IF @LiveCursorJSON IS NULL
-            SET @EffectiveNextSync = @EffectiveCooldown; -- cursor reset: due immediately once cooldown expires
-        ELSE
-        BEGIN
-            DECLARE @SafeMin INT = CASE WHEN @MinIntervalMinutes IS NULL OR @MinIntervalMinutes < 1 THEN 1 ELSE @MinIntervalMinutes END;
-            DECLARE @SafeDef INT = CASE WHEN @FallbackIntervalMinutes IS NULL OR @FallbackIntervalMinutes < @SafeMin THEN @SafeMin ELSE @FallbackIntervalMinutes END;
-            DECLARE @EffMin INT = CASE
-                WHEN @LiveBgInterval IS NOT NULL AND @LiveBgInterval >= @SafeMin THEN @LiveBgInterval
-                WHEN @LiveBgInterval IS NOT NULL THEN @SafeMin
-                ELSE @SafeDef
-            END;
-            SET @EffectiveNextSync = DATEADD(MINUTE, @EffMin, COALESCE(@LastSyncedAt, @Now));
-            IF @EffectiveCooldown IS NOT NULL AND @EffectiveCooldown > @EffectiveNextSync
-                SET @EffectiveNextSync = @EffectiveCooldown;
-        END
+        DECLARE @EffMin INT = CASE
+            WHEN @AllowUserOverride = 1 AND @LiveBgInterval IS NOT NULL AND @LiveBgInterval >= @SafeMin THEN @LiveBgInterval
+            WHEN @AllowUserOverride = 1 AND @LiveBgInterval IS NOT NULL THEN @SafeMin
+            ELSE @SafeDef
+        END;
+        SET @EffectiveNextSync = DATEADD(MINUTE, @EffMin, COALESCE(@LastSyncedAt, @Now));
+        IF @EffectiveCooldown IS NOT NULL AND @EffectiveCooldown > @EffectiveNextSync
+            SET @EffectiveNextSync = @EffectiveCooldown;
     END
     ELSE IF @UpdateNextBackgroundSyncAt = 1
     BEGIN
         SET @EffectiveNextSync = @NextBackgroundSyncAt;
+        IF @ConfigChanged = 1 AND @EffectiveNextSync IS NOT NULL
+        BEGIN
+            DECLARE @MinFloor DATETIMEOFFSET = DATEADD(MINUTE, @SafeMin, @Now);
+            IF @MinFloor > @EffectiveNextSync
+                SET @EffectiveNextSync = @MinFloor;
+        END
         IF @EffectiveCooldown IS NOT NULL AND (@EffectiveNextSync IS NULL OR @EffectiveCooldown > @EffectiveNextSync)
             SET @EffectiveNextSync = @EffectiveCooldown;
     END
 
-    DECLARE @ShouldNotify BIT = CASE
-        WHEN @EnterReauthEpisode = 1 AND @LiveReauthNotifiedAt IS NULL THEN 1
-        ELSE 0
+    -- R3-H05: Immutable ReauthEpisodeID + atomic delivery claim preventing duplicate notifications
+    DECLARE @SafeClaimSec INT = CASE
+        WHEN @NotificationClaimSeconds IS NULL OR @NotificationClaimSeconds < 30 THEN 30
+        WHEN @NotificationClaimSeconds > 900 THEN 900
+        ELSE @NotificationClaimSeconds
     END;
+    DECLARE @EffectiveEpisodeID UNIQUEIDENTIFIER = NULL;
+    DECLARE @NewClaimExpiresAt DATETIMEOFFSET = NULL;
+    DECLARE @ShouldNotify BIT = 0;
+
+    IF @EnterReauthEpisode = 1
+    BEGIN
+        IF @LiveReauthNotifiedAt IS NULL
+        BEGIN
+            SET @EffectiveEpisodeID = COALESCE(@LiveReauthEpisodeID, NEWID());
+            IF @LiveReauthEpisodeID IS NULL OR @LiveReauthClaimExpiresAt IS NULL OR @LiveReauthClaimExpiresAt <= @Now
+            BEGIN
+                SET @ShouldNotify = 1;
+                SET @NewClaimExpiresAt = DATEADD(SECOND, @SafeClaimSec, @Now);
+            END
+            ELSE
+            BEGIN
+                SET @ShouldNotify = 0;
+                SET @NewClaimExpiresAt = @LiveReauthClaimExpiresAt;
+            END
+        END
+        ELSE
+        BEGIN
+            SET @EffectiveEpisodeID = @LiveReauthEpisodeID;
+            SET @ShouldNotify = 0;
+            SET @NewClaimExpiresAt = NULL;
+        END
+    END
 
     UPDATE [${flyway:defaultSchema}].[InboxAccount]
     SET [HealthStatus] = @HealthStatus,
         [LastSyncError] = CASE WHEN @UpdateLastSyncError = 1 THEN @LastSyncError ELSE [LastSyncError] END,
-        [SyncCursorJSON] = CASE WHEN @UpdateCursor = 1 AND @ConfigChanged = 0 THEN @SyncCursorJSON ELSE [SyncCursorJSON] END,
+        [SyncCursorJSON] = CASE WHEN @UpdateCursor = 1 AND @CursorResetChanged = 0 THEN @SyncCursorJSON ELSE [SyncCursorJSON] END,
         [LastSyncedAt] = COALESCE(@LastSyncedAt, [LastSyncedAt]),
         [LastBackgroundSyncAt] = COALESCE(@LastBackgroundSyncAt, [LastBackgroundSyncAt]),
         [NextBackgroundSyncAt] = CASE WHEN @ApplyNextSync = 1 THEN @EffectiveNextSync ELSE [NextBackgroundSyncAt] END,
@@ -445,6 +551,16 @@ BEGIN
             WHEN @EnterReauthEpisode = 1 THEN COALESCE(@LiveUcaConnectedAt, @ExpectedConnectedAt, [LastReauthEpisodeConnectedAt])
             ELSE [LastReauthEpisodeConnectedAt]
         END,
+        [ReauthEpisodeID] = CASE
+            WHEN @HealthStatus = N'Healthy' THEN NULL
+            WHEN @EnterReauthEpisode = 1 THEN @EffectiveEpisodeID
+            ELSE [ReauthEpisodeID]
+        END,
+        [ReauthNotificationClaimExpiresAt] = CASE
+            WHEN @HealthStatus = N'Healthy' THEN NULL
+            WHEN @EnterReauthEpisode = 1 THEN @NewClaimExpiresAt
+            ELSE [ReauthNotificationClaimExpiresAt]
+        END,
         [__mj_UpdatedAt] = GETUTCDATE()
     WHERE [ID] = @AccountID
       AND [SyncLeaseOwner] = @LeaseOwner
@@ -457,12 +573,14 @@ BEGIN
         SELECT CAST(1 AS INT) AS [Committed],
                N'OK' AS [Reason],
                CAST(@ShouldNotify AS INT) AS [ShouldSendReauthNotification],
-               @EffectiveNextSync AS [ResultingNextBackgroundSyncAt];
+               @EffectiveNextSync AS [ResultingNextBackgroundSyncAt],
+               @EffectiveEpisodeID AS [ReauthEpisodeID];
     ELSE
         SELECT CAST(0 AS INT) AS [Committed],
                N'LEASE_LOST' AS [Reason],
                CAST(0 AS INT) AS [ShouldSendReauthNotification],
-               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt];
+               CAST(NULL AS DATETIMEOFFSET) AS [ResultingNextBackgroundSyncAt],
+               CAST(NULL AS UNIQUEIDENTIFIER) AS [ReauthEpisodeID];
 END;
 GO
 
@@ -471,8 +589,9 @@ REVOKE EXECUTE ON [${flyway:defaultSchema}].[spInboxCommitAccountSyncBookkeeping
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spInboxCommitAccountSyncBookkeeping] TO [cdp_UI];
 GO
 
-CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxMarkReauthNotificationDelivered]
-    @AccountID UNIQUEIDENTIFIER
+CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxClaimReauthNotificationDelivery]
+    @AccountID UNIQUEIDENTIFIER,
+    @ClaimDurationSeconds INT = 120
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -480,6 +599,124 @@ BEGIN
     SET LOCK_TIMEOUT 5000;
 
     IF @AccountID IS NULL
+    BEGIN
+        SELECT CAST(0 AS INT) AS [Claimed],
+               CAST(NULL AS UNIQUEIDENTIFIER) AS [ReauthEpisodeID],
+               CAST(NULL AS DATETIMEOFFSET) AS [ClaimExpiresAt];
+        RETURN;
+    END
+
+    DECLARE @SafeSeconds INT = CASE
+        WHEN @ClaimDurationSeconds IS NULL OR @ClaimDurationSeconds < 30 THEN 30
+        WHEN @ClaimDurationSeconds > 900 THEN 900
+        ELSE @ClaimDurationSeconds
+    END;
+
+    DECLARE @StartedTran BIT = 0;
+    IF @@TRANCOUNT = 0
+    BEGIN
+        SET @StartedTran = 1;
+        BEGIN TRANSACTION;
+    END
+
+    DECLARE @Found BIT = 0;
+    DECLARE @LiveActive BIT;
+    DECLARE @LiveHealth NVARCHAR(30);
+    DECLARE @LivePending BIT;
+    DECLARE @LiveNotifiedAt DATETIMEOFFSET;
+    DECLARE @LiveClaimExp DATETIMEOFFSET;
+    DECLARE @LiveEpisodeID UNIQUEIDENTIFIER;
+    DECLARE @LiveUcaID UNIQUEIDENTIFIER;
+    DECLARE @LiveEpisodeConnectedAt DATETIMEOFFSET;
+
+    SELECT @Found = 1,
+           @LiveActive = [IsActive],
+           @LiveHealth = [HealthStatus],
+           @LivePending = [ReauthNotificationPending],
+           @LiveNotifiedAt = [ReauthNotifiedAt],
+           @LiveClaimExp = [ReauthNotificationClaimExpiresAt],
+           @LiveEpisodeID = [ReauthEpisodeID],
+           @LiveUcaID = [UserConnectedAccountID],
+           @LiveEpisodeConnectedAt = [LastReauthEpisodeConnectedAt]
+    FROM [${flyway:defaultSchema}].[InboxAccount] WITH (UPDLOCK, ROWLOCK)
+    WHERE [ID] = @AccountID;
+
+    DECLARE @Now DATETIMEOFFSET = SYSDATETIMEOFFSET();
+    DECLARE @Claimed INT = 0;
+    DECLARE @ResultEpisode UNIQUEIDENTIFIER = NULL;
+    DECLARE @ResultExp DATETIMEOFFSET = NULL;
+
+    IF @Found = 1
+       AND @LiveActive = 1
+       AND @LiveHealth = N'Reauth Required'
+       AND @LivePending = 1
+       AND @LiveNotifiedAt IS NULL
+       AND (@LiveClaimExp IS NULL OR @LiveClaimExp <= @Now)
+    BEGIN
+        DECLARE @AlreadyReconnected BIT = 0;
+        IF @LiveUcaID IS NOT NULL
+        BEGIN
+            DECLARE @UcaStatus NVARCHAR(50) = NULL;
+            DECLARE @UcaConnectedAt DATETIMEOFFSET = NULL;
+            SELECT @UcaStatus = [Status], @UcaConnectedAt = [ConnectedAt]
+            FROM [${flyway:defaultSchema}].[UserConnectedAccount]
+            WHERE [ID] = @LiveUcaID;
+            IF @UcaStatus = N'Connected'
+               AND @UcaConnectedAt IS NOT NULL
+               AND (@LiveEpisodeConnectedAt IS NULL OR @UcaConnectedAt >= DATEADD(MILLISECOND, 1, @LiveEpisodeConnectedAt))
+            BEGIN
+                SET @AlreadyReconnected = 1;
+            END
+        END
+
+        IF @AlreadyReconnected = 0
+        BEGIN
+            SET @ResultEpisode = COALESCE(@LiveEpisodeID, NEWID());
+            SET @ResultExp = DATEADD(SECOND, @SafeSeconds, @Now);
+            UPDATE [${flyway:defaultSchema}].[InboxAccount]
+            SET [ReauthEpisodeID] = @ResultEpisode,
+                [ReauthNotificationClaimExpiresAt] = @ResultExp,
+                [__mj_UpdatedAt] = GETUTCDATE()
+            WHERE [ID] = @AccountID
+              AND [IsActive] = 1
+              AND [HealthStatus] = N'Reauth Required'
+              AND [ReauthNotificationPending] = 1
+              AND [ReauthNotifiedAt] IS NULL
+              AND ([ReauthNotificationClaimExpiresAt] IS NULL OR [ReauthNotificationClaimExpiresAt] <= @Now);
+            IF @@ROWCOUNT > 0
+                SET @Claimed = 1;
+            ELSE
+            BEGIN
+                SET @ResultEpisode = NULL;
+                SET @ResultExp = NULL;
+            END
+        END
+    END
+
+    IF @StartedTran = 1 COMMIT TRANSACTION;
+
+    SELECT @Claimed AS [Claimed],
+           @ResultEpisode AS [ReauthEpisodeID],
+           @ResultExp AS [ClaimExpiresAt];
+END;
+GO
+
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spInboxClaimReauthNotificationDelivery] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spInboxClaimReauthNotificationDelivery] FROM [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spInboxClaimReauthNotificationDelivery] TO [cdp_UI];
+GO
+
+CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxMarkReauthNotificationDelivered]
+    @AccountID UNIQUEIDENTIFIER,
+    @ExpectedEpisodeID UNIQUEIDENTIFIER,
+    @ExpectedConnectedAccountID UNIQUEIDENTIFIER = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    SET LOCK_TIMEOUT 5000;
+
+    IF @AccountID IS NULL OR @ExpectedEpisodeID IS NULL
     BEGIN
         SELECT CAST(0 AS INT) AS [Marked];
         RETURN;
@@ -504,10 +741,13 @@ BEGIN
         UPDATE [${flyway:defaultSchema}].[InboxAccount]
         SET [ReauthNotifiedAt] = @Now,
             [ReauthNotificationPending] = 0,
+            [ReauthNotificationClaimExpiresAt] = NULL,
             [__mj_UpdatedAt] = GETUTCDATE()
         WHERE [ID] = @AccountID
           AND [HealthStatus] = N'Reauth Required'
-          AND [ReauthNotifiedAt] IS NULL;
+          AND [ReauthNotifiedAt] IS NULL
+          AND [ReauthEpisodeID] = @ExpectedEpisodeID
+          AND (@ExpectedConnectedAccountID IS NULL OR [UserConnectedAccountID] = @ExpectedConnectedAccountID);
         SET @Marked = CASE WHEN @@ROWCOUNT > 0 THEN 1 ELSE 0 END;
     END
     IF @StartedTran = 1 COMMIT TRANSACTION;
@@ -523,7 +763,8 @@ GO
 
 CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxResetAccountAfterReconnect]
     @AccountID UNIQUEIDENTIFIER,
-    @ConnectedAccountID UNIQUEIDENTIFIER
+    @ConnectedAccountID UNIQUEIDENTIFIER,
+    @ExpectedEpisodeID UNIQUEIDENTIFIER = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -544,35 +785,56 @@ BEGIN
     END
 
     DECLARE @RowLocked BIT = 0;
-    SELECT @RowLocked = 1
+    DECLARE @LiveUcaID UNIQUEIDENTIFIER = NULL;
+    DECLARE @LiveEpisodeID UNIQUEIDENTIFIER = NULL;
+    DECLARE @LiveEpisodeConnectedAt DATETIMEOFFSET = NULL;
+
+    SELECT @RowLocked = 1,
+           @LiveUcaID = [UserConnectedAccountID],
+           @LiveEpisodeID = [ReauthEpisodeID],
+           @LiveEpisodeConnectedAt = [LastReauthEpisodeConnectedAt]
     FROM [${flyway:defaultSchema}].[InboxAccount] WITH (UPDLOCK, ROWLOCK)
     WHERE [ID] = @AccountID;
 
     DECLARE @WasReset INT = 0;
-    IF @RowLocked = 1 AND EXISTS (
-        SELECT 1
-        FROM [${flyway:defaultSchema}].[UserConnectedAccount]
-        WHERE [ID] = @ConnectedAccountID
-          AND [Status] = N'Connected'
-    )
+    IF @RowLocked = 1
+       AND @LiveUcaID = @ConnectedAccountID
+       AND (@ExpectedEpisodeID IS NULL OR @LiveEpisodeID = @ExpectedEpisodeID)
     BEGIN
-        DECLARE @Now DATETIMEOFFSET = SYSDATETIMEOFFSET();
-        UPDATE [${flyway:defaultSchema}].[InboxAccount]
-        SET [HealthStatus] = N'Healthy',
-            [LastSyncError] = NULL,
-            [ConsecutiveSyncErrors] = 0,
-            [ReauthNotifiedAt] = NULL,
-            [ReauthNotificationPending] = 0,
-            [LastReauthEpisodeConnectedAt] = NULL,
-            [NextBackgroundSyncAt] = CASE
-                WHEN [ProviderRetryAfterUntil] IS NOT NULL AND [ProviderRetryAfterUntil] > @Now THEN [ProviderRetryAfterUntil]
-                ELSE NULL
-            END,
-            [__mj_UpdatedAt] = GETUTCDATE()
-        WHERE [ID] = @AccountID
-          AND [UserConnectedAccountID] = @ConnectedAccountID
-          AND ([HealthStatus] = N'Reauth Required' OR [ReauthNotifiedAt] IS NOT NULL OR [ReauthNotificationPending] = 1);
-        SET @WasReset = CASE WHEN @@ROWCOUNT > 0 THEN 1 ELSE 0 END;
+        DECLARE @LiveUcaStatus NVARCHAR(50) = NULL;
+        DECLARE @LiveUcaConnectedAt DATETIMEOFFSET = NULL;
+        SELECT @LiveUcaStatus = [Status],
+               @LiveUcaConnectedAt = [ConnectedAt]
+        FROM [${flyway:defaultSchema}].[UserConnectedAccount]
+        WHERE [ID] = @ConnectedAccountID;
+
+        IF @LiveUcaStatus = N'Connected'
+           AND (
+                @LiveEpisodeConnectedAt IS NULL
+                OR (@LiveUcaConnectedAt IS NOT NULL AND @LiveUcaConnectedAt >= DATEADD(MILLISECOND, 1, @LiveEpisodeConnectedAt))
+           )
+        BEGIN
+            DECLARE @Now DATETIMEOFFSET = SYSDATETIMEOFFSET();
+            UPDATE [${flyway:defaultSchema}].[InboxAccount]
+            SET [HealthStatus] = N'Healthy',
+                [LastSyncError] = NULL,
+                [ConsecutiveSyncErrors] = 0,
+                [ReauthNotifiedAt] = NULL,
+                [ReauthNotificationPending] = 0,
+                [LastReauthEpisodeConnectedAt] = NULL,
+                [ReauthEpisodeID] = NULL,
+                [ReauthNotificationClaimExpiresAt] = NULL,
+                [NextBackgroundSyncAt] = CASE
+                    WHEN [ProviderRetryAfterUntil] IS NOT NULL AND [ProviderRetryAfterUntil] > @Now THEN [ProviderRetryAfterUntil]
+                    ELSE NULL
+                END,
+                [__mj_UpdatedAt] = GETUTCDATE()
+            WHERE [ID] = @AccountID
+              AND [UserConnectedAccountID] = @ConnectedAccountID
+              AND (@ExpectedEpisodeID IS NULL OR [ReauthEpisodeID] = @ExpectedEpisodeID)
+              AND ([HealthStatus] = N'Reauth Required' OR [ReauthNotifiedAt] IS NOT NULL OR [ReauthNotificationPending] = 1);
+            SET @WasReset = CASE WHEN @@ROWCOUNT > 0 THEN 1 ELSE 0 END;
+        END
     END
     IF @StartedTran = 1 COMMIT TRANSACTION;
 
@@ -595,7 +857,8 @@ CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxUpdateAccountSyncCon
     @UpdateIsActive BIT = 0,
     @IsActive BIT = NULL,
     @UpdateNextBackgroundSyncAt BIT = 0,
-    @NextBackgroundSyncAt DATETIMEOFFSET = NULL
+    @NextBackgroundSyncAt DATETIMEOFFSET = NULL,
+    @ExpectedConfigRevision INT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -605,7 +868,9 @@ BEGIN
     IF @AccountID IS NULL
     BEGIN
         SELECT CAST(0 AS INT) AS [Updated],
+               CAST(0 AS INT) AS [Conflict],
                CAST(0 AS INT) AS [SyncConfigRevision],
+               CAST(0 AS INT) AS [CursorResetRevision],
                CAST(NULL AS DATETIMEOFFSET) AS [NextBackgroundSyncAt];
         RETURN;
     END
@@ -620,15 +885,33 @@ BEGIN
     DECLARE @Found BIT = 0;
     DECLARE @LiveHealth NVARCHAR(30);
     DECLARE @LiveCooldown DATETIMEOFFSET;
+    DECLARE @LiveConfigRevision INT;
+    DECLARE @LiveCursorResetRevision INT;
+    DECLARE @LiveNextSync DATETIMEOFFSET;
 
     SELECT @Found = 1,
            @LiveHealth = [HealthStatus],
-           @LiveCooldown = [ProviderRetryAfterUntil]
+           @LiveCooldown = [ProviderRetryAfterUntil],
+           @LiveConfigRevision = [SyncConfigRevision],
+           @LiveCursorResetRevision = [CursorResetRevision],
+           @LiveNextSync = [NextBackgroundSyncAt]
     FROM [${flyway:defaultSchema}].[InboxAccount] WITH (UPDLOCK, ROWLOCK)
     WHERE [ID] = @AccountID;
 
+    IF @Found = 1 AND @ExpectedConfigRevision IS NOT NULL AND @LiveConfigRevision <> @ExpectedConfigRevision
+    BEGIN
+        IF @StartedTran = 1 COMMIT TRANSACTION;
+        SELECT CAST(0 AS INT) AS [Updated],
+               CAST(1 AS INT) AS [Conflict],
+               @LiveConfigRevision AS [SyncConfigRevision],
+               @LiveCursorResetRevision AS [CursorResetRevision],
+               @LiveNextSync AS [NextBackgroundSyncAt];
+        RETURN;
+    END
+
     DECLARE @Updated TABLE (
         [SyncConfigRevision] INT,
+        [CursorResetRevision] INT,
         [NextBackgroundSyncAt] DATETIMEOFFSET
     );
 
@@ -649,7 +932,7 @@ BEGIN
         IF @ShouldWriteNext = 1
         BEGIN
             IF @ResetCursor = 1
-                SET @EffectiveNextSync = @ActiveCooldown; -- R2-M16: preserve active cooldown even on cursor reset
+                SET @EffectiveNextSync = @ActiveCooldown;
             ELSE
                 SET @EffectiveNextSync = CASE
                     WHEN @ActiveCooldown IS NOT NULL AND (@NextBackgroundSyncAt IS NULL OR @ActiveCooldown > @NextBackgroundSyncAt) THEN @ActiveCooldown
@@ -664,21 +947,26 @@ BEGIN
             [IsActive] = CASE WHEN @UpdateIsActive = 1 THEN @IsActive ELSE [IsActive] END,
             [NextBackgroundSyncAt] = CASE WHEN @ShouldWriteNext = 1 THEN @EffectiveNextSync ELSE [NextBackgroundSyncAt] END,
             [SyncConfigRevision] = [SyncConfigRevision] + 1,
+            [CursorResetRevision] = [CursorResetRevision] + CASE WHEN @ResetCursor = 1 THEN 1 ELSE 0 END,
             [__mj_UpdatedAt] = GETUTCDATE()
-        OUTPUT INSERTED.[SyncConfigRevision], INSERTED.[NextBackgroundSyncAt]
-          INTO @Updated ([SyncConfigRevision], [NextBackgroundSyncAt])
+        OUTPUT INSERTED.[SyncConfigRevision], INSERTED.[CursorResetRevision], INSERTED.[NextBackgroundSyncAt]
+          INTO @Updated ([SyncConfigRevision], [CursorResetRevision], [NextBackgroundSyncAt])
         WHERE [ID] = @AccountID;
     END
     IF @StartedTran = 1 COMMIT TRANSACTION;
 
     IF EXISTS (SELECT 1 FROM @Updated)
         SELECT CAST(1 AS INT) AS [Updated],
+               CAST(0 AS INT) AS [Conflict],
                [SyncConfigRevision],
+               [CursorResetRevision],
                [NextBackgroundSyncAt]
         FROM @Updated;
     ELSE
         SELECT CAST(0 AS INT) AS [Updated],
+               CAST(0 AS INT) AS [Conflict],
                CAST(0 AS INT) AS [SyncConfigRevision],
+               CAST(0 AS INT) AS [CursorResetRevision],
                CAST(NULL AS DATETIMEOFFSET) AS [NextBackgroundSyncAt];
 END;
 GO
@@ -778,6 +1066,30 @@ EXEC sp_addextendedproperty
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'InboxAccount',
     @level2type = N'COLUMN', @level2name = N'BackgroundSyncIntervalMinutes';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy).',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'InboxAccount',
+    @level2type = N'COLUMN', @level2name = N'ReauthEpisodeID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'InboxAccount',
+    @level2type = N'COLUMN', @level2name = N'ReauthNotificationClaimExpiresAt';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'InboxAccount',
+    @level2type = N'COLUMN', @level2name = N'CursorResetRevision';
 GO
 
 
@@ -1532,6 +1844,27 @@ GO
          )
       END;
 
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9c4080f4-7265-4283-89fb-82671327514f' OR (EntityID = '732C52C9-E214-4011-9292-83C0BFBEB87D' AND Name = 'ReauthEpisodeID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         ([ID],[EntityID],[Sequence],[Name],[DisplayName],[Description],[Type],[Length],[Precision],[Scale],[AllowsNull],[DefaultValue],[AutoIncrement],[AllowUpdateAPI],[IsVirtual],[IsComputed],[RelatedEntityID],[RelatedEntityFieldName],[IsNameField],[IncludeInUserSearchAPI],[IncludeRelatedEntityNameFieldInBaseView],[DefaultInView],[IsPrimaryKey],[IsUnique],[RelatedEntityDisplayType],[__mj_CreatedAt],[__mj_UpdatedAt])
+         VALUES
+         ('9c4080f4-7265-4283-89fb-82671327514f','732C52C9-E214-4011-9292-83C0BFBEB87D',(SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '732C52C9-E214-4011-9292-83C0BFBEB87D'),'ReauthEpisodeID','Reauth Episode ID','Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy).','uniqueidentifier',16,0,0,1,NULL,0,0,0,0,NULL,NULL,0,0,0,0,0,0,'Search',GETUTCDATE(),GETUTCDATE())
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '78d61235-c568-4129-ac91-deac9aa179fe' OR (EntityID = '732C52C9-E214-4011-9292-83C0BFBEB87D' AND Name = 'ReauthNotificationClaimExpiresAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         ([ID],[EntityID],[Sequence],[Name],[DisplayName],[Description],[Type],[Length],[Precision],[Scale],[AllowsNull],[DefaultValue],[AutoIncrement],[AllowUpdateAPI],[IsVirtual],[IsComputed],[RelatedEntityID],[RelatedEntityFieldName],[IsNameField],[IncludeInUserSearchAPI],[IncludeRelatedEntityNameFieldInBaseView],[DefaultInView],[IsPrimaryKey],[IsUnique],[RelatedEntityDisplayType],[__mj_CreatedAt],[__mj_UpdatedAt])
+         VALUES
+         ('78d61235-c568-4129-ac91-deac9aa179fe','732C52C9-E214-4011-9292-83C0BFBEB87D',(SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '732C52C9-E214-4011-9292-83C0BFBEB87D'),'ReauthNotificationClaimExpiresAt','Reauth Notification Claim Expires At','Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode.','datetimeoffset',10,34,7,1,NULL,0,0,0,0,NULL,NULL,0,0,0,0,0,0,'Search',GETUTCDATE(),GETUTCDATE())
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '90751aeb-ff3f-4a51-9c99-2935de4d57da' OR (EntityID = '732C52C9-E214-4011-9292-83C0BFBEB87D' AND Name = 'CursorResetRevision')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         ([ID],[EntityID],[Sequence],[Name],[DisplayName],[Description],[Type],[Length],[Precision],[Scale],[AllowsNull],[DefaultValue],[AutoIncrement],[AllowUpdateAPI],[IsVirtual],[IsComputed],[RelatedEntityID],[RelatedEntityFieldName],[IsNameField],[IncludeInUserSearchAPI],[IncludeRelatedEntityNameFieldInBaseView],[DefaultInView],[IsPrimaryKey],[IsUnique],[RelatedEntityDisplayType],[__mj_CreatedAt],[__mj_UpdatedAt])
+         VALUES
+         ('90751aeb-ff3f-4a51-9c99-2935de4d57da','732C52C9-E214-4011-9292-83C0BFBEB87D',(SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '732C52C9-E214-4011-9292-83C0BFBEB87D'),'CursorResetRevision','Cursor Reset Revision','Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset.','int',4,10,0,0,'((0))',0,0,0,0,NULL,NULL,0,0,0,0,0,0,'Search',GETUTCDATE(),GETUTCDATE())
+      END;
+
 /* SQL text to sync entity indexes (1 added, 1 updated, 0 removed) */
 DELETE FROM [${flyway:defaultSchema}].[EntityIndexField] WHERE [EntityIndexID] IN (SELECT ei.[ID] FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '732C52C9-E214-4011-9292-83C0BFBEB87D' AND ei.[Name] = 'IDX_InboxAccount_BackgroundSyncDue' AND ei.[Status] = 'Active');
 INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0dc66db9-c83e-4503-98cd-e2b754e7c2f4', '732C52C9-E214-4011-9292-83C0BFBEB87D', 'IDX_InboxAccount_BackgroundSyncDue', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([IsActive]=(1))', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '732C52C9-E214-4011-9292-83C0BFBEB87D' AND existing.[Name] = 'IDX_InboxAccount_BackgroundSyncDue');
@@ -1569,9 +1902,15 @@ WHERE [EntityID] = '732C52C9-E214-4011-9292-83C0BFBEB87D'
       N'ReauthNotifiedAt',
       N'ReauthNotificationPending',
       N'LastReauthEpisodeConnectedAt',
+      N'ReauthEpisodeID',
+      N'ReauthNotificationClaimExpiresAt',
       N'SyncConfigRevision',
+      N'CursorResetRevision',
       N'ProviderRetryAfterUntil',
-      N'BackgroundSyncIntervalMinutes'
+      N'BackgroundSyncIntervalMinutes',
+      N'SyncCursorJSON',
+      N'LastSyncError',
+      N'LastSyncedAt'
   );
 
 UPDATE [${flyway:defaultSchema}].[EntityField]
@@ -1582,7 +1921,10 @@ WHERE [EntityID] = '732C52C9-E214-4011-9292-83C0BFBEB87D'
       N'SyncLeaseExpiresAt',
       N'ReauthNotificationPending',
       N'LastReauthEpisodeConnectedAt',
+      N'ReauthEpisodeID',
+      N'ReauthNotificationClaimExpiresAt',
       N'SyncConfigRevision',
+      N'CursorResetRevision',
       N'ProviderRetryAfterUntil'
   );
 GO
@@ -1649,3 +1991,163 @@ GRANT SELECT ON [${flyway:defaultSchema}].[vwInboxAccounts] TO [cdp_UI];
 
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwInboxAccounts] FROM [cdp_UI]
 GRANT SELECT ON [${flyway:defaultSchema}].[vwInboxAccounts] TO [cdp_UI];
+
+GO
+
+/* Create/Update Stored Procedures for MJ: Inbox Accounts (AllowUpdateAPI = 0 operational fields excluded — R3-M02) */
+IF OBJECT_ID('[${flyway:defaultSchema}].[spCreateInboxAccount]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spCreateInboxAccount];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateInboxAccount]
+    @ID uniqueidentifier = NULL,
+    @ChannelTypeID uniqueidentifier,
+    @OwnerUserID_Clear bit = 0,
+    @OwnerUserID uniqueidentifier = NULL,
+    @UserConnectedAccountID_Clear bit = 0,
+    @UserConnectedAccountID uniqueidentifier = NULL,
+    @CredentialID_Clear bit = 0,
+    @CredentialID uniqueidentifier = NULL,
+    @AccountScope nvarchar(30) = NULL,
+    @DisplayLabel nvarchar(200),
+    @AddressOrHandle_Clear bit = 0,
+    @AddressOrHandle nvarchar(320) = NULL,
+    @SyncPolicyJSON_Clear bit = 0,
+    @SyncPolicyJSON nvarchar(MAX) = NULL,
+    @HealthStatus nvarchar(30) = NULL,
+    @IsActive bit = NULL,
+    @AgentID_Clear bit = 0,
+    @AgentID uniqueidentifier = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER);
+
+    IF @ID IS NOT NULL
+    BEGIN
+        INSERT INTO [${flyway:defaultSchema}].[InboxAccount]
+            (
+                [ID],
+                [ChannelTypeID],
+                [OwnerUserID],
+                [UserConnectedAccountID],
+                [CredentialID],
+                [AccountScope],
+                [DisplayLabel],
+                [AddressOrHandle],
+                [SyncPolicyJSON],
+                [HealthStatus],
+                [IsActive],
+                [AgentID]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ID,
+                @ChannelTypeID,
+                CASE WHEN @OwnerUserID_Clear = 1 THEN NULL ELSE ISNULL(@OwnerUserID, NULL) END,
+                CASE WHEN @UserConnectedAccountID_Clear = 1 THEN NULL ELSE ISNULL(@UserConnectedAccountID, NULL) END,
+                CASE WHEN @CredentialID_Clear = 1 THEN NULL ELSE ISNULL(@CredentialID, NULL) END,
+                ISNULL(@AccountScope, 'Personal'),
+                @DisplayLabel,
+                CASE WHEN @AddressOrHandle_Clear = 1 THEN NULL ELSE ISNULL(@AddressOrHandle, NULL) END,
+                CASE WHEN @SyncPolicyJSON_Clear = 1 THEN NULL ELSE ISNULL(@SyncPolicyJSON, NULL) END,
+                ISNULL(@HealthStatus, 'Healthy'),
+                ISNULL(@IsActive, 1),
+                CASE WHEN @AgentID_Clear = 1 THEN NULL ELSE ISNULL(@AgentID, NULL) END
+            );
+    END
+    ELSE
+    BEGIN
+        INSERT INTO [${flyway:defaultSchema}].[InboxAccount]
+            (
+                [ChannelTypeID],
+                [OwnerUserID],
+                [UserConnectedAccountID],
+                [CredentialID],
+                [AccountScope],
+                [DisplayLabel],
+                [AddressOrHandle],
+                [SyncPolicyJSON],
+                [HealthStatus],
+                [IsActive],
+                [AgentID]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ChannelTypeID,
+                CASE WHEN @OwnerUserID_Clear = 1 THEN NULL ELSE ISNULL(@OwnerUserID, NULL) END,
+                CASE WHEN @UserConnectedAccountID_Clear = 1 THEN NULL ELSE ISNULL(@UserConnectedAccountID, NULL) END,
+                CASE WHEN @CredentialID_Clear = 1 THEN NULL ELSE ISNULL(@CredentialID, NULL) END,
+                ISNULL(@AccountScope, 'Personal'),
+                @DisplayLabel,
+                CASE WHEN @AddressOrHandle_Clear = 1 THEN NULL ELSE ISNULL(@AddressOrHandle, NULL) END,
+                CASE WHEN @SyncPolicyJSON_Clear = 1 THEN NULL ELSE ISNULL(@SyncPolicyJSON, NULL) END,
+                ISNULL(@HealthStatus, 'Healthy'),
+                ISNULL(@IsActive, 1),
+                CASE WHEN @AgentID_Clear = 1 THEN NULL ELSE ISNULL(@AgentID, NULL) END
+            );
+    END
+
+    SELECT * FROM [${flyway:defaultSchema}].[vwInboxAccounts] WHERE [ID] = (SELECT [ID] FROM @InsertedRow);
+END;
+GO
+
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateInboxAccount] FROM [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateInboxAccount] TO [cdp_UI];
+GO
+
+IF OBJECT_ID('[${flyway:defaultSchema}].[spUpdateInboxAccount]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spUpdateInboxAccount];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateInboxAccount]
+    @ID uniqueidentifier,
+    @ChannelTypeID uniqueidentifier = NULL,
+    @OwnerUserID_Clear bit = 0,
+    @OwnerUserID uniqueidentifier = NULL,
+    @UserConnectedAccountID_Clear bit = 0,
+    @UserConnectedAccountID uniqueidentifier = NULL,
+    @CredentialID_Clear bit = 0,
+    @CredentialID uniqueidentifier = NULL,
+    @AccountScope nvarchar(30) = NULL,
+    @DisplayLabel nvarchar(200) = NULL,
+    @AddressOrHandle_Clear bit = 0,
+    @AddressOrHandle nvarchar(320) = NULL,
+    @SyncPolicyJSON_Clear bit = 0,
+    @SyncPolicyJSON nvarchar(MAX) = NULL,
+    @HealthStatus nvarchar(30) = NULL,
+    @IsActive bit = NULL,
+    @AgentID_Clear bit = 0,
+    @AgentID uniqueidentifier = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE [${flyway:defaultSchema}].[InboxAccount]
+    SET
+        [ChannelTypeID] = ISNULL(@ChannelTypeID, [ChannelTypeID]),
+        [OwnerUserID] = CASE WHEN @OwnerUserID_Clear = 1 THEN NULL ELSE ISNULL(@OwnerUserID, [OwnerUserID]) END,
+        [UserConnectedAccountID] = CASE WHEN @UserConnectedAccountID_Clear = 1 THEN NULL ELSE ISNULL(@UserConnectedAccountID, [UserConnectedAccountID]) END,
+        [CredentialID] = CASE WHEN @CredentialID_Clear = 1 THEN NULL ELSE ISNULL(@CredentialID, [CredentialID]) END,
+        [AccountScope] = ISNULL(@AccountScope, [AccountScope]),
+        [DisplayLabel] = ISNULL(@DisplayLabel, [DisplayLabel]),
+        [AddressOrHandle] = CASE WHEN @AddressOrHandle_Clear = 1 THEN NULL ELSE ISNULL(@AddressOrHandle, [AddressOrHandle]) END,
+        [SyncPolicyJSON] = CASE WHEN @SyncPolicyJSON_Clear = 1 THEN NULL ELSE ISNULL(@SyncPolicyJSON, [SyncPolicyJSON]) END,
+        [HealthStatus] = ISNULL(@HealthStatus, [HealthStatus]),
+        [IsActive] = ISNULL(@IsActive, [IsActive]),
+        [AgentID] = CASE WHEN @AgentID_Clear = 1 THEN NULL ELSE ISNULL(@AgentID, [AgentID]) END,
+        [__mj_UpdatedAt] = GETUTCDATE()
+    WHERE
+        [ID] = @ID;
+
+    IF @@ROWCOUNT = 0
+        SELECT TOP 0 * FROM [${flyway:defaultSchema}].[vwInboxAccounts] WHERE 1=0;
+    ELSE
+        SELECT * FROM [${flyway:defaultSchema}].[vwInboxAccounts] WHERE [ID] = @ID;
+END;
+GO
+
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateInboxAccount] FROM [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateInboxAccount] TO [cdp_UI];
+GO

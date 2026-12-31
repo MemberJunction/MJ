@@ -423,12 +423,17 @@ import {
 } from '../entities/inbox-server-scope.js';
 import { AgentInboxBindingError } from '../entities/inbox-agent-binding-entity-guard.js';
 import {
+  IsInboxDriverInboundCapable,
   IsSharedInboxAccountScope,
   type InboxReauthReconcileOutcome,
 } from '@memberjunction/scheduling-engine';
 import {
+  AssertAccountSyncLeaseHeldInTransaction,
+  ClaimReauthNotificationDelivery,
+  ClearInMemoryReauthNotificationClaim,
   CommitAccountSyncBookkeeping,
   CreateAccountSyncLeaseOwner,
+  InboxAccountSyncLeaseLostError,
   IsExplicitTestInMemoryLeaseProvider,
   IsInMemoryAccountSyncLeaseHeld,
   MarkReauthNotificationDelivered,
@@ -459,9 +464,15 @@ type WritableInboxAccountSyncFields = {
     | 'ReauthNotifiedAt'
     | 'ReauthNotificationPending'
     | 'LastReauthEpisodeConnectedAt'
+    | 'ReauthEpisodeID'
+    | 'ReauthNotificationClaimExpiresAt'
     | 'SyncConfigRevision'
+    | 'CursorResetRevision'
     | 'ProviderRetryAfterUntil'
-    | 'BackgroundSyncIntervalMinutes']: MJInboxAccountEntity[K];
+    | 'BackgroundSyncIntervalMinutes'
+    | 'SyncCursorJSON'
+    | 'LastSyncError'
+    | 'LastSyncedAt']: MJInboxAccountEntity[K];
 };
 
 /**
@@ -940,10 +951,15 @@ function readPersistedImportedSourceTags(metadataJson: string | null | undefined
   try {
     const parsed = JSON.parse(metadataJson) as Record<string, unknown>;
     const committed = readTriageCommittedState(metadataJson);
-    const rawTags = parsed['triageImportedSourceTags'];
-    const pendingTags = Array.isArray(rawTags)
-      ? rawTags.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    const rawTagsPrimary = parsed['triageImportedSourceTags'];
+    const rawTagsLegacy = parsed['importedSourceTags'];
+    const primaryList = Array.isArray(rawTagsPrimary)
+      ? rawTagsPrimary.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
       : [];
+    const legacyList = Array.isArray(rawTagsLegacy)
+      ? rawTagsLegacy.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+    const pendingTags = ComputeMergedSourceTags(primaryList, legacyList, 'add');
     return ComputeMergedSourceTags(committed?.ImportedSourceTags ?? [], pendingTags, 'add');
   } catch {
     return [];
@@ -3439,28 +3455,34 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (provider instanceof DatabaseProviderBase) {
       try {
         const systemUser = await this.resolveSystemUser(provider, user);
+        const hasIsActiveUpdate = typeof input.IsActive === 'boolean';
+        const expectedConfigRev = Number.isFinite(account.SyncConfigRevision) ? account.SyncConfigRevision : 0;
         const cfgRes = await UpdateInboxAccountSyncConfig(provider, systemUser, {
           AccountID: account.ID,
-          UpdateSyncPolicy: true,
+          UpdateSyncPolicy: hasPolicyFieldUpdate,
           SyncPolicyJSON: nextPolicyJson,
           ResetCursor: shouldResetCursor,
           UpdateBgInterval: hasBgIntervalUpdate,
           BackgroundSyncIntervalMinutes: nextBgIntervalMinutes,
-          UpdateIsActive: true,
-          IsActive: nextIsActive,
+          UpdateIsActive: hasIsActiveUpdate,
+          IsActive: hasIsActiveUpdate ? nextIsActive : undefined,
           UpdateNextBackgroundSyncAt: rescheduledNextSyncAt !== undefined,
           NextBackgroundSyncAt: rescheduledNextSyncAt ?? null,
+          ExpectedConfigRevision: expectedConfigRev,
         });
         saved = cfgRes.Updated;
         if (saved) {
-          account.SyncPolicyJSON = nextPolicyJson;
-          account.IsActive = nextIsActive;
-          if (shouldResetCursor) account.SyncCursorJSON = null;
+          if (hasPolicyFieldUpdate) account.SyncPolicyJSON = nextPolicyJson;
+          if (hasIsActiveUpdate) account.IsActive = nextIsActive;
           applyInMemoryAccountSyncFields(account, {
+            ...(shouldResetCursor ? { SyncCursorJSON: null } : {}),
             ...(hasBgIntervalUpdate ? { BackgroundSyncIntervalMinutes: nextBgIntervalMinutes } : {}),
             NextBackgroundSyncAt: cfgRes.NextBackgroundSyncAt,
             SyncConfigRevision: cfgRes.SyncConfigRevision,
+            CursorResetRevision: cfgRes.CursorResetRevision,
           });
+        } else if (cfgRes.Conflict) {
+          errMsg = 'Account sync configuration was modified concurrently; please reload and retry.';
         } else {
           errMsg = cfgRes.ErrorMessage ?? 'Failed to update account sync configuration.';
         }
@@ -3469,14 +3491,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         errMsg = SanitizeInboxSyncErrorMessage(cfgErr instanceof Error ? cfgErr.message : String(cfgErr));
       }
     } else {
+      const hasIsActiveUpdate = typeof input.IsActive === 'boolean';
       const applyConfig = (record: MJInboxAccountEntity): void => {
-        record.SyncPolicyJSON = nextPolicyJson;
-        record.IsActive = nextIsActive;
-        if (shouldResetCursor) {
-          record.SyncCursorJSON = null;
+        if (hasPolicyFieldUpdate) {
+          record.SyncPolicyJSON = nextPolicyJson;
+        }
+        if (hasIsActiveUpdate) {
+          record.IsActive = nextIsActive;
         }
         const opPatch: Partial<WritableInboxAccountSyncFields> = {
           SyncConfigRevision: (Number.isFinite(record.SyncConfigRevision) ? record.SyncConfigRevision : 0) + 1,
+          ...(shouldResetCursor
+            ? {
+                SyncCursorJSON: null,
+                CursorResetRevision: (Number.isFinite(record.CursorResetRevision) ? record.CursorResetRevision : 0) + 1,
+              }
+            : {}),
         };
         if (hasBgIntervalUpdate) {
           opPatch.BackgroundSyncIntervalMinutes = nextBgIntervalMinutes;
@@ -8367,7 +8397,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     accountId: string,
     forceFullSync: boolean = false,
     options?: {
-      Mode?: 'foreground' | 'background';
+      Mode?: 'foreground' | 'auto_foreground' | 'background';
       LeaseOwner?: string;
       LeaseDurationSeconds?: number;
       RequireBackgroundDue?: boolean;
@@ -8405,8 +8435,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
 
     const mode = options?.Mode ?? 'foreground';
+    const isAutomaticMode = mode === 'background' || mode === 'auto_foreground';
     const leaseOwner =
-      options?.LeaseOwner?.trim() || CreateAccountSyncLeaseOwner(mode === 'background' ? 'bg-sync' : 'fg-sync');
+      options?.LeaseOwner?.trim() ||
+      CreateAccountSyncLeaseOwner(mode === 'background' ? 'bg-sync' : mode === 'auto_foreground' ? 'auto-fg' : 'fg-sync');
     const leaseRun = await RunWithAccountSyncLease(
       {
         Provider: provider,
@@ -8414,7 +8446,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         AccountID: preAccount.ID,
         LeaseOwner: leaseOwner,
         LeaseDurationSeconds: options?.LeaseDurationSeconds,
-        RequireBackgroundDue: options?.RequireBackgroundDue ?? (mode === 'background'),
+        RequireBackgroundDue: options?.RequireBackgroundDue ?? isAutomaticMode,
         OnHeartbeat: options?.OnHeartbeat,
         Now: options?.Now,
       },
@@ -8493,7 +8525,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     accountId: string,
     forceFullSync: boolean,
-    mode: 'foreground' | 'background',
+    mode: 'foreground' | 'auto_foreground' | 'background',
     leaseHandle: InboxAccountSyncLeaseHandle,
     options?: {
       AllowedDriverClasses?: ReadonlyArray<string>;
@@ -8516,8 +8548,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }> {
     const nowFn = options?.Now ?? (() => new Date());
 
-    // H06: Reload fresh account state AFTER acquiring the atomic DB lease
-    const account = await this.loadAccount(provider, user, accountId);
+    // H06 / R3-M15: Reload fresh account state AFTER acquiring the atomic DB lease, distinguishing
+    // transient DB lookup failures from genuinely missing/inactive accounts.
+    const accountLookup = await this.loadAccountWithStatus(provider, user, accountId);
+    if (accountLookup.Status === 'error') {
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        HealthStatus: 'Disconnected',
+        ErrorMessage: accountLookup.ErrorMessage,
+      };
+    }
+    const account = accountLookup.Account;
     if (!account || !account.IsActive) {
       return {
         Success: false,
@@ -8559,8 +8602,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    // R2-H12 & R2-H06: Capture pre-sync config revision, policy JSON & connected-account generation snapshots
+    // R2-H12 / R2-H06 / R3-M09: Capture pre-sync config revision, cursor-reset revision, policy JSON & UCA generation snapshots
     const capturedConfigRevision = Number.isFinite(account.SyncConfigRevision) ? account.SyncConfigRevision : 0;
+    const capturedCursorResetRevision = Number.isFinite(account.CursorResetRevision) ? account.CursorResetRevision : 0;
     const preSyncPolicyJSON = account.SyncPolicyJSON ?? null;
     const preSyncConn = await this.loadConnectedAccountGeneration(provider, user, account.UserConnectedAccountID);
 
@@ -8581,6 +8625,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         nowFn(),
         preSyncConn,
         capturedConfigRevision,
+        capturedCursorResetRevision,
         preSyncPolicyJSON,
         options?.ScheduleTuning,
       );
@@ -8598,12 +8643,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     const channelType = channelLookup.ChannelType;
 
-    // R2-M01: Revalidate driver restriction inside the lease after reloading fresh channel assignment
+    const isAutomaticMode = mode === 'background' || mode === 'auto_foreground';
+    // R2-M01 / R3-M07: Revalidate BOTH explicit job driver restrictions AND default inbound capability
+    // (excluding Slack outbound-only accounts) inside the lease against the freshly loaded channel.
     if (
-      options?.AllowedDriverClasses &&
-      !options.AllowedDriverClasses.some(
-        (d) => d.trim().toLowerCase() === (channelType.DriverClass ?? '').trim().toLowerCase(),
-      )
+      (isAutomaticMode && !IsInboxDriverInboundCapable(channelType.DriverClass)) ||
+      (options?.AllowedDriverClasses &&
+        !options.AllowedDriverClasses.some(
+          (d) => d.trim().toLowerCase() === (channelType.DriverClass ?? '').trim().toLowerCase(),
+        ))
     ) {
       return {
         Success: true,
@@ -8614,7 +8662,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    if (mode === 'background') {
+    if (isAutomaticMode) {
       if (account.HealthStatus === 'Reauth Required') {
         return {
           Success: false,
@@ -8672,6 +8720,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ResolveOrgMaxSyncLookbackDays(provider, user),
       ]);
 
+      const assertLeaseHeldInTx = async (): Promise<boolean> => {
+        if (leaseHandle.IsLeaseLost()) return false;
+        const held = await AssertAccountSyncLeaseHeldInTransaction(
+          provider,
+          user,
+          account.ID,
+          leaseHandle.LeaseOwner,
+          nowFn().getTime(),
+        );
+        return held && !leaseHandle.IsLeaseLost();
+      };
       syncResult = await driver.SyncAccount(
         this.buildChannelContext(
           provider,
@@ -8682,24 +8741,38 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
           maxSyncLookbackDays,
           leaseHandle.AbortSignal,
+          leaseHandle.LeaseOwner,
+          assertLeaseHeldInTx,
         ),
         forceFullSync,
       );
     } catch (err) {
+      // R3-H02: If transactional lease fencing detected lease loss mid-persistence, abort immediately
+      // with LeaseLost=true (never running offline ingestion or overwriting replacement worker state).
+      if (err instanceof InboxAccountSyncLeaseLostError || leaseHandle.IsLeaseLost()) {
+        return {
+          Success: false,
+          SyncedThreads: 0,
+          SyncedMessages: 0,
+          LeaseLost: true,
+          ErrorMessage: 'Account sync lease lost during provider persistence; aborted stale writes.',
+        };
+      }
       // R2-H04: Drain any already-persisted local INGESTION_PENDING messages independently of provider fetch failure!
       if (!leaseHandle.IsLeaseLost()) {
         try {
-          const incompleteIds = await this.loadIncompleteIngestionMessageIds(
+          const incompleteRes = await this.loadIncompleteIngestionMessageIds(
             provider,
             user,
             account,
             [],
             leaseHandle.AbortSignal,
           );
-          if (incompleteIds.length > 0 && !leaseHandle.IsLeaseLost()) {
-            await this.runIngestionPipeline(provider, user, account, channelType, incompleteIds, undefined, [], {
+          if (incompleteRes.MessageIDs.length > 0 && !leaseHandle.IsLeaseLost()) {
+            await this.runIngestionPipeline(provider, user, account, channelType, incompleteRes.MessageIDs, undefined, [], {
               AbortSignal: leaseHandle.AbortSignal,
               SkipProviderWriteback: true,
+              LeaseOwner: leaseHandle.LeaseOwner,
             });
           }
         } catch (drainErr) {
@@ -8722,6 +8795,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         nowFn(),
         preSyncConn,
         capturedConfigRevision,
+        capturedCursorResetRevision,
         preSyncPolicyJSON,
         options?.ScheduleTuning,
       );
@@ -8794,6 +8868,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         syncedAt,
         preSyncConn,
         capturedConfigRevision,
+        capturedCursorResetRevision,
         preSyncPolicyJSON,
         options?.ScheduleTuning,
         cursorForFailure,
@@ -8837,6 +8912,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     });
     const commitRes = await this.commitAccountSyncBookkeeping(provider, user, account, leaseHandle, {
       ExpectedConfigRevision: capturedConfigRevision,
+      ExpectedCursorResetRevision: capturedCursorResetRevision,
       ExpectedSyncPolicyJSON: preSyncPolicyJSON,
       ExpectedConnectedAccountID: account.UserConnectedAccountID ?? null,
       ExpectedConnectedAt: preSyncConn.ConnectedAt,
@@ -8898,7 +8974,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     errOrMessage: unknown,
     explicitHealth: MJInboxAccountEntity['HealthStatus'] | undefined,
     explicitRetryAfter: number | undefined,
-    mode: 'foreground' | 'background',
+    mode: 'foreground' | 'auto_foreground' | 'background',
     orgBgPolicy: OrgInboxBackgroundSyncPolicy,
     leaseHandle: InboxAccountSyncLeaseHandle,
     attemptAt: Date,
@@ -8909,6 +8985,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ConnectedAtMs: number | null;
     },
     capturedConfigRevision: number,
+    capturedCursorResetRevision: number,
     preSyncPolicyJSON: string | null,
     tuning?: InboxBackgroundSyncScheduleTuning,
     nextCursor?: string | null,
@@ -8976,6 +9053,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     // R2-H03/H05/H06/H12/M16: Atomically commit failure state conditioned on active lease, config revision, and UCA generation!
     const commitRes = await this.commitAccountSyncBookkeeping(provider, user, account, leaseHandle, {
       ExpectedConfigRevision: capturedConfigRevision,
+      ExpectedCursorResetRevision: capturedCursorResetRevision,
       ExpectedSyncPolicyJSON: preSyncPolicyJSON,
       ExpectedConnectedAccountID: account.UserConnectedAccountID ?? null,
       ExpectedConnectedAt: preSyncConn.ConnectedAt,
@@ -9024,7 +9102,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
 
     let reauthNotified = false;
-    if (commitRes.Committed && commitRes.ShouldSendReauthNotification) {
+    if (commitRes.Committed && commitRes.ShouldSendReauthNotification && commitRes.ReauthEpisodeID) {
       try {
         const systemUser = await this.resolveSystemUser(provider, user);
         const recipient = await this.resolveReauthNotificationRecipient(provider, systemUser, user, account);
@@ -9037,10 +9115,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             AddressOrHandle: account.AddressOrHandle,
             ChannelDisplayName: channelType?.DisplayName ?? undefined,
             ErrorMessage: classified.SanitizedMessage,
+            ReauthEpisodeID: commitRes.ReauthEpisodeID,
           });
           if (reauthNotified) {
-            // R2-H05/H06: Stamp ReauthNotifiedAt ONLY if the account is STILL Reauth Required (never overwrites a concurrent reconnect!).
-            await this.markReauthNotificationDelivered(provider, systemUser, account, attemptAt);
+            // R2-H05/H06 / R3-H05: Stamp ReauthNotifiedAt conditioned strictly on immutable ReauthEpisodeID
+            // and active Reauth Required state (never acknowledging a newer episode B or overwriting reconnect!).
+            await this.markReauthNotificationDelivered(
+              provider,
+              systemUser,
+              account,
+              attemptAt,
+              commitRes.ReauthEpisodeID,
+              account.UserConnectedAccountID ?? null,
+            );
           }
           // R2-H05/H06: On delivery failure, DO NOT rewrite InboxAccount; ReauthNotificationPending stays 1 for ReconcileReauthAccounts!
         }
@@ -9199,9 +9286,28 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     systemUser: UserInfo,
     account: MJInboxAccountEntity,
     deliveredAt: Date,
+    expectedEpisodeId: string,
+    expectedConnectedAccountId?: string | null,
   ): Promise<boolean> {
+    if (!expectedEpisodeId) return false;
     if (provider instanceof DatabaseProviderBase) {
-      return MarkReauthNotificationDelivered(provider, systemUser, account.ID);
+      return MarkReauthNotificationDelivered(
+        provider,
+        systemUser,
+        account.ID,
+        expectedEpisodeId,
+        expectedConnectedAccountId ?? null,
+      );
+    }
+    const claimMarked = await MarkReauthNotificationDelivered(
+      provider,
+      systemUser,
+      account.ID,
+      expectedEpisodeId,
+      expectedConnectedAccountId ?? null,
+    );
+    if (!claimMarked) {
+      return false;
     }
     let marked = false;
     const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
@@ -9210,10 +9316,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Provider: provider,
       Caller: systemUser,
       Apply: (record) => {
-        if (record.HealthStatus === 'Reauth Required' && !record.ReauthNotifiedAt) {
+        const liveEp = record.ReauthEpisodeID?.trim() || null;
+        const epMatches = !liveEp || liveEp.toLowerCase() === expectedEpisodeId.toLowerCase();
+        if (record.HealthStatus === 'Reauth Required' && !record.ReauthNotifiedAt && epMatches) {
           applyInMemoryAccountSyncFields(record, {
             ReauthNotifiedAt: deliveredAt,
             ReauthNotificationPending: false,
+            ReauthNotificationClaimExpiresAt: null,
           });
           marked = true;
         }
@@ -9223,6 +9332,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       applyInMemoryAccountSyncFields(account, {
         ReauthNotifiedAt: deliveredAt,
         ReauthNotificationPending: false,
+        ReauthNotificationClaimExpiresAt: null,
       });
     }
     return outcome === 'Stamped' && marked;
@@ -9230,12 +9340,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
   /**
    * Independent reauth lifecycle reconciler invoked by `InboxBackgroundSyncScheduledJobDriver`
-   * before due-account discovery (R2-H05 & R2-H07):
-   * - Pass A: Heals any `Reauth Required` account whose linked `MJ: User Connected Accounts` row has
-   *   already reconnected (`Status = 'Connected'` with `ConnectedAt > LastReauthEpisodeConnectedAt`),
-   *   recovering from transient failures during `MJUserConnectedAccountEntityServer.Save`.
-   * - Pass B: Retries durable pending reauth notifications (`ReauthNotificationPending = 1 AND ReauthNotifiedAt IS NULL`)
-   *   so failed notification delivery is guaranteed to retry independently of normal account discovery.
+   * before due-account discovery (R2-H05/H07, R3-H05/H06/H07):
+   * - Pushes both `AccountIDs` and resolved `ChannelDriverClasses` directly into SQL `ExtraFilter`
+   *   and fails closed if a scoped driver lookup fails (never widening scope!).
+   * - Keyset-paginates BOTH Pass A (reconnect resets) and Pass B (pending reauth notifications)
+   *   so >200 paused accounts never permanently starve later accounts.
+   * - Uses atomic `ClaimReauthNotificationDelivery` + immutable `ReauthEpisodeID` fencing on both
+   *   delivery acknowledgement and reconnect reset.
    */
   public async ReconcileReauthAccounts(
     provider: IMetadataProvider,
@@ -9245,6 +9356,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ChannelDriverClasses?: ReadonlyArray<string>;
     },
   ): Promise<InboxReauthReconcileOutcome> {
+    const MAX_RECONCILE_PAGES = 50; // bounds sweep at 5,000 rows while guaranteeing progress well past 200
+    const RECONCILE_PAGE_SIZE = 100;
     const outcome: InboxReauthReconcileOutcome = {
       AccountsResetAfterReconnect: 0,
       PendingNotificationsDelivered: 0,
@@ -9252,6 +9365,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     };
     try {
       const rv = RunView.FromMetadataProvider(provider);
+      const hasDriverScope = Boolean(options?.ChannelDriverClasses && options.ChannelDriverClasses.length > 0);
       let allowedChannelTypeIds: UUIDSet | null = null;
       const channelNameById = new UUIDMap<string>();
       const chRes = await rv.RunView<{ ID: string; DriverClass?: string | null; DisplayName?: string | null; IsActive?: boolean }>(
@@ -9263,11 +9377,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         },
         systemUser,
       );
-      if (chRes.Success) {
-        const driverFilterSet =
-          options?.ChannelDriverClasses && options.ChannelDriverClasses.length > 0
-            ? new Set(options.ChannelDriverClasses.map((d) => d.trim().toLowerCase()))
-            : null;
+      if (!chRes.Success) {
+        const msg = SanitizeInboxSyncErrorMessage(chRes.ErrorMessage ?? 'Failed to load MJ: Inbox Channel Types.');
+        outcome.Errors.push(`ReconcileReauthAccounts channel catalog lookup failed: ${msg}`);
+        if (hasDriverScope) {
+          return outcome;
+        }
+      } else {
+        const driverFilterSet = hasDriverScope
+          ? new Set(options!.ChannelDriverClasses!.map((d) => d.trim().toLowerCase()))
+          : null;
         if (driverFilterSet) allowedChannelTypeIds = new UUIDSet();
         for (const ch of chRes.Results) {
           if (ch.ID && ch.DisplayName) channelNameById.Set(ch.ID, ch.DisplayName);
@@ -9275,9 +9394,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             allowedChannelTypeIds!.Add(ch.ID);
           }
         }
+        if (allowedChannelTypeIds && allowedChannelTypeIds.Size === 0) {
+          return outcome;
+        }
       }
+
       const allowedAccountSet =
         options?.AccountIDs && options.AccountIDs.length > 0 ? new UUIDSet(options.AccountIDs) : null;
+
+      const scopeClauses: string[] = [];
+      if (allowedAccountSet) {
+        const acctIn = [...allowedAccountSet].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        scopeClauses.push(`ID IN (${acctIn})`);
+      }
+      if (allowedChannelTypeIds) {
+        const chIn = [...allowedChannelTypeIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        scopeClauses.push(`ChannelTypeID IN (${chIn})`);
+      }
+      const scopeSql = scopeClauses.length > 0 ? ` AND ${scopeClauses.join(' AND ')}` : '';
 
       const filterMatchesScope = (acct: MJInboxAccountEntity): boolean => {
         if (allowedAccountSet && !allowedAccountSet.Has(acct.ID)) return false;
@@ -9285,21 +9419,36 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         return true;
       };
 
-      // Pass A (R2-H07): Reconcile accounts paused in Reauth Required whose linked UCA already reconnected
+      // Pass A (R2-H07 / R3-H06 / R3-H07): Keyset-paginated reconnect reconciliation
       const resetAccountIds = new UUIDSet();
-      const reauthRes = await rv.RunView<MJInboxAccountEntity>(
-        {
-          EntityName: 'MJ: Inbox Accounts',
-          ExtraFilter: "IsActive = 1 AND HealthStatus = 'Reauth Required' AND UserConnectedAccountID IS NOT NULL",
-          OrderBy: 'ID ASC',
-          MaxRows: 200,
-          BypassCache: true,
-          ResultType: 'entity_object',
-        },
-        systemUser,
-      );
-      if (reauthRes.Success && reauthRes.Results.length > 0) {
-        const candidates = reauthRes.Results.filter(filterMatchesScope);
+      let passALastId: string | null = null;
+      const passASeenIds = new UUIDSet();
+      for (let page = 0; page < MAX_RECONCILE_PAGES; page++) {
+        const keyset = passALastId ? ` AND ID > '${EscapeSQLString(passALastId)}'` : '';
+        const reauthRes = await rv.RunView<MJInboxAccountEntity>(
+          {
+            EntityName: 'MJ: Inbox Accounts',
+            ExtraFilter: `IsActive = 1 AND HealthStatus = 'Reauth Required' AND UserConnectedAccountID IS NOT NULL${scopeSql}${keyset}`,
+            OrderBy: 'ID ASC',
+            MaxRows: RECONCILE_PAGE_SIZE,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          systemUser,
+        );
+        if (!reauthRes.Success) {
+          outcome.Errors.push(
+            `ReconcileReauthAccounts Pass A query failed: ${SanitizeInboxSyncErrorMessage(reauthRes.ErrorMessage ?? 'unknown error')}`,
+          );
+          break;
+        }
+        if (reauthRes.Results.length === 0) break;
+        const tailId = reauthRes.Results[reauthRes.Results.length - 1]?.ID ?? null;
+        const candidates = reauthRes.Results.filter((a) => {
+          if (!a.ID || passASeenIds.Has(a.ID)) return false;
+          passASeenIds.Add(a.ID);
+          return filterMatchesScope(a);
+        });
         const ucaIds = [...new Set(candidates.map((a) => a.UserConnectedAccountID).filter((id): id is string => Boolean(id)))];
         const ucaById = new UUIDMap<{ Status?: string | null; ConnectedAt?: Date | string | null }>();
         if (ucaIds.length > 0) {
@@ -9314,7 +9463,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             },
             systemUser,
           );
-          if (ucaRes.Success) {
+          if (!ucaRes.Success) {
+            outcome.Errors.push(
+              `ReconcileReauthAccounts UCA batch lookup failed: ${SanitizeInboxSyncErrorMessage(ucaRes.ErrorMessage ?? 'unknown error')}`,
+            );
+          } else {
             for (const u of ucaRes.Results) {
               if (u.ID) ucaById.Set(u.ID, u);
             }
@@ -9339,17 +9492,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 : Number.NaN;
           const isNewerConnection =
             Number.isFinite(ucaConnectedMs) &&
-            (!Number.isFinite(episodeConnectedMs) || ucaConnectedMs > episodeConnectedMs);
+            (!Number.isFinite(episodeConnectedMs) || ucaConnectedMs >= episodeConnectedMs + 1);
           if (!isNewerConnection) continue;
 
           try {
             let didReset = false;
+            const capturedEpisodeId = acct.ReauthEpisodeID?.trim() || null;
             if (provider instanceof DatabaseProviderBase) {
               didReset = await ResetInboxAccountAfterReconnect(
                 provider,
                 systemUser,
                 acct.ID,
                 acct.UserConnectedAccountID,
+                capturedEpisodeId,
               );
             } else {
               const nowMs = Date.now();
@@ -9359,6 +9514,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 Provider: provider,
                 Caller: systemUser,
                 Apply: (record) => {
+                  const liveEp = record.ReauthEpisodeID?.trim() || null;
+                  if (capturedEpisodeId && liveEp && liveEp.toLowerCase() !== capturedEpisodeId.toLowerCase()) {
+                    return;
+                  }
                   const cooldownMs =
                     record.ProviderRetryAfterUntil instanceof Date
                       ? record.ProviderRetryAfterUntil.getTime()
@@ -9366,18 +9525,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                         ? Date.parse(String(record.ProviderRetryAfterUntil))
                         : Number.NaN;
                   record.HealthStatus = 'Healthy';
-                  record.LastSyncError = null;
                   applyInMemoryAccountSyncFields(record, {
+                    LastSyncError: null,
                     ConsecutiveSyncErrors: 0,
                     ReauthNotifiedAt: null,
                     ReauthNotificationPending: false,
                     LastReauthEpisodeConnectedAt: null,
+                    ReauthEpisodeID: null,
+                    ReauthNotificationClaimExpiresAt: null,
                     NextBackgroundSyncAt:
                       Number.isFinite(cooldownMs) && cooldownMs > nowMs ? new Date(cooldownMs) : null,
                   });
                 },
               });
               didReset = stampOutcome === 'Stamped';
+              if (didReset) {
+                ClearInMemoryReauthNotificationClaim(provider, acct.ID);
+              }
             }
             if (didReset) {
               resetAccountIds.Add(acct.ID);
@@ -9389,26 +9553,55 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             );
           }
         }
+        if (reauthRes.Results.length < RECONCILE_PAGE_SIZE || !tailId || tailId === passALastId) {
+          break;
+        }
+        passALastId = tailId;
       }
 
-      // Pass B (R2-H05): Retry durable pending reauth notifications independently of normal discovery
-      const pendingRes = await rv.RunView<MJInboxAccountEntity>(
-        {
-          EntityName: 'MJ: Inbox Accounts',
-          ExtraFilter: "IsActive = 1 AND HealthStatus = 'Reauth Required' AND ReauthNotificationPending = 1 AND ReauthNotifiedAt IS NULL",
-          OrderBy: 'ID ASC',
-          MaxRows: 200,
-          BypassCache: true,
-          ResultType: 'entity_object',
-        },
-        systemUser,
-      );
-      if (pendingRes.Success && pendingRes.Results.length > 0) {
+      // Pass B (R2-H05 / R3-H05 / R3-H06): Keyset-paginated & exclusively-claimed pending reauth notification retry
+      let passBLastId: string | null = null;
+      const passBSeenIds = new UUIDSet();
+      for (let page = 0; page < MAX_RECONCILE_PAGES; page++) {
+        const keyset = passBLastId ? ` AND ID > '${EscapeSQLString(passBLastId)}'` : '';
+        const pendingRes = await rv.RunView<MJInboxAccountEntity>(
+          {
+            EntityName: 'MJ: Inbox Accounts',
+            ExtraFilter:
+              `IsActive = 1 AND HealthStatus = 'Reauth Required' AND ReauthNotificationPending = 1 AND ReauthNotifiedAt IS NULL${scopeSql}${keyset}`,
+            OrderBy: 'ID ASC',
+            MaxRows: RECONCILE_PAGE_SIZE,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          systemUser,
+        );
+        if (!pendingRes.Success) {
+          outcome.Errors.push(
+            `ReconcileReauthAccounts Pass B query failed: ${SanitizeInboxSyncErrorMessage(pendingRes.ErrorMessage ?? 'unknown error')}`,
+          );
+          break;
+        }
+        if (pendingRes.Results.length === 0) break;
+        const tailId = pendingRes.Results[pendingRes.Results.length - 1]?.ID ?? null;
         for (const acct of pendingRes.Results) {
+          if (!acct.ID || passBSeenIds.Has(acct.ID)) continue;
+          passBSeenIds.Add(acct.ID);
           if (resetAccountIds.Has(acct.ID) || !filterMatchesScope(acct)) continue;
           try {
             const recipient = await this.resolveReauthNotificationRecipient(provider, systemUser, null, acct);
             if (!recipient) continue;
+            const claim = await ClaimReauthNotificationDelivery(
+              provider,
+              systemUser,
+              acct.ID,
+              120,
+              Date.now(),
+              acct.ReauthEpisodeID ?? null,
+            );
+            if (!claim.Claimed || !claim.ReauthEpisodeID) {
+              continue;
+            }
             const sent = await SendOnceOnlyReauthNotification({
               Provider: provider,
               OwnerUser: recipient,
@@ -9417,9 +9610,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               AddressOrHandle: acct.AddressOrHandle,
               ChannelDisplayName: acct.ChannelTypeID ? channelNameById.Get(acct.ChannelTypeID) : undefined,
               ErrorMessage: acct.LastSyncError,
+              ReauthEpisodeID: claim.ReauthEpisodeID,
             });
             if (sent) {
-              const marked = await this.markReauthNotificationDelivered(provider, systemUser, acct, new Date());
+              const marked = await this.markReauthNotificationDelivered(
+                provider,
+                systemUser,
+                acct,
+                new Date(),
+                claim.ReauthEpisodeID,
+                acct.UserConnectedAccountID ?? null,
+              );
               if (marked) {
                 outcome.PendingNotificationsDelivered++;
               }
@@ -9430,6 +9631,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             );
           }
         }
+        if (pendingRes.Results.length < RECONCILE_PAGE_SIZE || !tailId || tailId === passBLastId) {
+          break;
+        }
+        passBLastId = tailId;
       }
     } catch (err) {
       outcome.Errors.push(
@@ -9471,16 +9676,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const pipelineErrors: string[] = [];
     // R2-H04: Recover incomplete INGESTION_PENDING messages through FULL ingestion (NOT triage-only retry)
     // with NO 14-day cutoff and NO 3-attempt cap, oldest-first!
-    const incompleteIngestionIds = await this.loadIncompleteIngestionMessageIds(
+    const incompleteRes = await this.loadIncompleteIngestionMessageIds(
       provider,
       user,
       account,
       syncResult.NewMessageIDs,
       abortSignal,
     );
+    if (incompleteRes.QueryFailed) {
+      pipelineErrors.push(incompleteRes.ErrorMessage ?? 'Failed to query incomplete ingestion messages.');
+    }
     const fullIngestionSet = new UUIDSet();
     const fullIngestionMessageIds: string[] = [];
-    for (const id of [...incompleteIngestionIds, ...syncResult.NewMessageIDs]) {
+    for (const id of [...incompleteRes.MessageIDs, ...syncResult.NewMessageIDs]) {
       if (!id || fullIngestionSet.Has(id)) continue;
       fullIngestionSet.Add(id);
       fullIngestionMessageIds.push(id);
@@ -9552,6 +9760,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     leaseHandle: InboxAccountSyncLeaseHandle,
     params: {
       ExpectedConfigRevision: number;
+      ExpectedCursorResetRevision?: number | null;
       ExpectedSyncPolicyJSON?: string | null;
       ExpectedConnectedAccountID?: string | null;
       ExpectedConnectedAt?: Date | null;
@@ -9575,8 +9784,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Committed: boolean;
     LeaseLost?: boolean;
     Reconnected?: boolean;
+    BindingChanged?: boolean;
     Reason: string;
     ShouldSendReauthNotification: boolean;
+    ReauthEpisodeID?: string | null;
     ResultingNextBackgroundSyncAt?: Date | null;
     ErrorMessage?: string;
   }> {
@@ -9587,8 +9798,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           AccountID: account.ID,
           LeaseOwner: leaseHandle.LeaseOwner,
           ExpectedConfigRevision: params.ExpectedConfigRevision,
+          ExpectedCursorResetRevision: params.ExpectedCursorResetRevision ?? null,
           ExpectedConnectedAccountID: params.ExpectedConnectedAccountID ?? null,
           ExpectedConnectedAt: params.ExpectedConnectedAt ?? null,
+          CheckConnectedAccountBinding: true,
           HealthStatus: params.HealthStatus,
           UpdateLastSyncError: params.UpdateLastSyncError,
           LastSyncError: params.LastSyncError ?? null,
@@ -9604,12 +9817,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           EnterReauthEpisode: params.EnterReauthEpisode,
           FallbackIntervalMinutes: params.OrgPolicy.DefaultIntervalMinutes,
           MinIntervalMinutes: params.OrgPolicy.MinIntervalMinutes,
+          AllowUserOverride: params.OrgPolicy.AllowUserOverride,
+          NotificationClaimSeconds: 120,
         });
         if (res.Reason === 'LEASE_LOST') {
           return {
             Committed: false,
             LeaseLost: true,
             Reason: 'LEASE_LOST',
+            ShouldSendReauthNotification: false,
+          };
+        }
+        if (res.Reason === 'BINDING_CHANGED') {
+          return {
+            Committed: false,
+            BindingChanged: true,
+            Reconnected: true,
+            Reason: 'BINDING_CHANGED',
             ShouldSendReauthNotification: false,
           };
         }
@@ -9626,6 +9850,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           Committed: res.Committed,
           Reason: res.Reason,
           ShouldSendReauthNotification: res.ShouldSendReauthNotification,
+          ReauthEpisodeID: res.ReauthEpisodeID,
           ResultingNextBackgroundSyncAt: res.ResultingNextBackgroundSyncAt,
           ErrorMessage: res.ErrorMessage,
         };
@@ -9639,17 +9864,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
-    // Explicit in-memory unit-test double path (R2-H03/H05/H06/H10/H12/M16)
     if (!IsExplicitTestInMemoryLeaseProvider(provider)) {
       return {
         Committed: false,
-        Reason: 'ERROR',
+        Reason: 'UNSUPPORTED_PROVIDER',
         ShouldSendReauthNotification: false,
-        ErrorMessage: 'CommitAccountSyncBookkeeping requires a DatabaseProviderBase instance.',
+        ErrorMessage:
+          'Account sync bookkeeping requires a DatabaseProviderBase with atomic stored procedures (spInboxCommitAccountSyncBookkeeping).',
       };
     }
 
-    if (!IsInMemoryAccountSyncLeaseHeld(provider, account.ID, leaseHandle.LeaseOwner, params.Now.getTime())) {
+    if (
+      leaseHandle.IsLeaseLost() ||
+      !IsInMemoryAccountSyncLeaseHeld(provider, account.ID, leaseHandle.LeaseOwner, params.Now.getTime())
+    ) {
       return {
         Committed: false,
         LeaseLost: true,
@@ -9658,30 +9886,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    // Check reconnect generation before committing EnterReauthEpisode on test doubles
-    if (params.EnterReauthEpisode && params.ExpectedConnectedAccountID) {
-      const liveConn = await this.loadConnectedAccountGeneration(provider, user, params.ExpectedConnectedAccountID);
-      if (liveConn.Status === 'unavailable') {
-        return {
-          Committed: false,
-          Reason: 'ERROR',
-          ShouldSendReauthNotification: false,
-          ErrorMessage: 'Connected account generation could not be verified.',
-        };
-      }
-      const expectedMs = params.ExpectedConnectedAt ? params.ExpectedConnectedAt.getTime() : null;
-      const reconnected =
+    const expectedUcaId = params.ExpectedConnectedAccountID ?? null;
+    if (expectedUcaId) {
+      const liveConn = await this.loadConnectedAccountGeneration(provider, user, expectedUcaId);
+      const expectedMs = params.ExpectedConnectedAt ? params.ExpectedConnectedAt.getTime() : Number.NaN;
+      const isReconnected =
         liveConn.Status === 'loaded' &&
         liveConn.ConnectedStatus === 'Connected' &&
         liveConn.ConnectedAtMs !== null &&
-        (expectedMs === null || liveConn.ConnectedAtMs > expectedMs);
-      if (reconnected) {
-        let resultingNext: Date | null = params.Now;
+        ((Number.isFinite(expectedMs) && liveConn.ConnectedAtMs >= expectedMs + 1) ||
+          (!Number.isFinite(expectedMs) && Boolean(params.EnterReauthEpisode)));
+      if (isReconnected) {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        let resultingNext: Date = params.Now;
         await StampRecordAsSystem<MJInboxAccountEntity>({
           EntityName: 'MJ: Inbox Accounts',
           Key: account.PrimaryKey,
           Provider: provider,
-          Caller: user,
+          Caller: systemUser,
           Apply: (record) => {
             const cooldownMs =
               record.ProviderRetryAfterUntil instanceof Date
@@ -9694,16 +9916,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 ? new Date(cooldownMs)
                 : params.Now;
             record.HealthStatus = 'Healthy';
-            record.LastSyncError = null;
             applyInMemoryAccountSyncFields(record, {
+              LastSyncError: null,
               ConsecutiveSyncErrors: 0,
               ReauthNotifiedAt: null,
               ReauthNotificationPending: false,
               LastReauthEpisodeConnectedAt: null,
+              ReauthEpisodeID: null,
+              ReauthNotificationClaimExpiresAt: null,
               NextBackgroundSyncAt: resultingNext,
             });
           },
         });
+        ClearInMemoryReauthNotificationClaim(provider, account.ID);
         return {
           Committed: false,
           Reconnected: true,
@@ -9715,33 +9940,44 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
 
     let shouldSendReauth = false;
+    let reauthEpisodeId: string | null = null;
+    let bindingChanged = false;
     let resultingNext: Date | null | undefined = params.NextBackgroundSyncAt;
     const applyPatch = (record: MJInboxAccountEntity): void => {
+      const liveUca = record.UserConnectedAccountID ?? null;
+      if ((expectedUcaId ?? '').toLowerCase() !== (liveUca ?? '').toLowerCase()) {
+        bindingChanged = true;
+        return;
+      }
       const currentRev = Number.isFinite(record.SyncConfigRevision) ? record.SyncConfigRevision : 0;
+      const currentCursorRev = Number.isFinite(record.CursorResetRevision) ? record.CursorResetRevision : 0;
       const configChangedMidSync =
         currentRev !== params.ExpectedConfigRevision ||
         (params.ExpectedSyncPolicyJSON !== undefined &&
           (record.SyncPolicyJSON ?? null) !== params.ExpectedSyncPolicyJSON);
+      const cursorResetChangedMidSync =
+        params.ExpectedCursorResetRevision !== undefined &&
+        params.ExpectedCursorResetRevision !== null &&
+        currentCursorRev !== params.ExpectedCursorResetRevision;
 
-      if (params.UpdateCursor && !configChangedMidSync) {
-        record.SyncCursorJSON = params.SyncCursorJSON ?? null;
-      }
-      if (params.LastSyncedAt !== undefined && params.LastSyncedAt !== null) {
-        record.LastSyncedAt = params.LastSyncedAt;
-      }
-      if (params.UpdateLastSyncError) {
-        record.LastSyncError = params.LastSyncError ?? null;
-      }
       record.HealthStatus = params.HealthStatus;
 
       const opPatch: Partial<WritableInboxAccountSyncFields> = {
         ConsecutiveSyncErrors: params.ConsecutiveSyncErrors,
       };
+      if (params.UpdateCursor && !cursorResetChangedMidSync) {
+        opPatch.SyncCursorJSON = params.SyncCursorJSON ?? null;
+      }
+      if (params.LastSyncedAt !== undefined && params.LastSyncedAt !== null) {
+        opPatch.LastSyncedAt = params.LastSyncedAt;
+      }
+      if (params.UpdateLastSyncError) {
+        opPatch.LastSyncError = params.LastSyncError ?? null;
+      }
       if (params.LastBackgroundSyncAt !== undefined && params.LastBackgroundSyncAt !== null) {
         opPatch.LastBackgroundSyncAt = params.LastBackgroundSyncAt;
       }
 
-      // Cooldown calculation (R2-M16)
       let effectiveCooldownMs = 0;
       if (params.ClearProviderRetryAfter) {
         opPatch.ProviderRetryAfterUntil = null;
@@ -9768,29 +10004,43 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         opPatch.NextBackgroundSyncAt = null;
         opPatch.LastReauthEpisodeConnectedAt = params.ExpectedConnectedAt ?? null;
         if (!record.ReauthNotifiedAt) {
+          reauthEpisodeId = record.ReauthEpisodeID?.trim() || randomUUID();
+          const claimExpMs =
+            record.ReauthNotificationClaimExpiresAt instanceof Date
+              ? record.ReauthNotificationClaimExpiresAt.getTime()
+              : Number.NaN;
+          opPatch.ReauthEpisodeID = reauthEpisodeId;
           opPatch.ReauthNotificationPending = true;
-          shouldSendReauth = true;
+          if (!record.ReauthEpisodeID || !Number.isFinite(claimExpMs) || claimExpMs <= params.Now.getTime()) {
+            opPatch.ReauthNotificationClaimExpiresAt = new Date(params.Now.getTime() + 120_000);
+            shouldSendReauth = true;
+          }
         }
       } else {
         if (params.HealthStatus === 'Healthy') {
           opPatch.ReauthNotifiedAt = null;
           opPatch.ReauthNotificationPending = false;
           opPatch.LastReauthEpisodeConnectedAt = null;
+          opPatch.ReauthEpisodeID = null;
+          opPatch.ReauthNotificationClaimExpiresAt = null;
+          ClearInMemoryReauthNotificationClaim(provider, account.ID);
         }
-        if (configChangedMidSync) {
-          if (record.SyncCursorJSON === null) {
-            resultingNext = effectiveCooldownMs > 0 ? new Date(effectiveCooldownMs) : null;
-          } else {
-            const effMin = ComputeEffectiveAccountSyncIntervalMinutes(
-              record.BackgroundSyncIntervalMinutes,
-              params.OrgPolicy,
-            );
-            resultingNext = new Date(Math.max(params.Now.getTime() + effMin * 60_000, effectiveCooldownMs));
-          }
+        if (cursorResetChangedMidSync) {
+          resultingNext = effectiveCooldownMs > 0 ? new Date(effectiveCooldownMs) : null;
+          opPatch.NextBackgroundSyncAt = resultingNext;
+        } else if (configChangedMidSync && params.HealthStatus === 'Healthy') {
+          const effMin = ComputeEffectiveAccountSyncIntervalMinutes(
+            record.BackgroundSyncIntervalMinutes,
+            params.OrgPolicy,
+          );
+          resultingNext = new Date(Math.max(params.Now.getTime() + effMin * 60_000, effectiveCooldownMs));
           opPatch.NextBackgroundSyncAt = resultingNext;
         } else if (params.UpdateNextBackgroundSyncAt) {
           if (params.NextBackgroundSyncAt) {
-            resultingNext = new Date(Math.max(params.NextBackgroundSyncAt.getTime(), effectiveCooldownMs));
+            const minFloor = configChangedMidSync
+              ? params.Now.getTime() + params.OrgPolicy.MinIntervalMinutes * 60_000
+              : 0;
+            resultingNext = new Date(Math.max(params.NextBackgroundSyncAt.getTime(), effectiveCooldownMs, minFloor));
           } else {
             resultingNext = effectiveCooldownMs > 0 ? new Date(effectiveCooldownMs) : null;
           }
@@ -9800,37 +10050,50 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       applyInMemoryAccountSyncFields(record, opPatch);
     };
 
-    const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
+    const systemUser = await this.resolveSystemUser(provider, user);
+    const stampOutcome = await StampRecordAsSystem<MJInboxAccountEntity>({
       EntityName: 'MJ: Inbox Accounts',
       Key: account.PrimaryKey,
       Provider: provider,
-      Caller: user,
+      Caller: systemUser,
       Apply: applyPatch,
     });
-    if (outcome === 'Stamped') {
-      // Mirror committed fields onto caller-visible account handle
+    if (bindingChanged) {
+      return {
+        Committed: false,
+        BindingChanged: true,
+        Reconnected: true,
+        Reason: 'BINDING_CHANGED',
+        ShouldSendReauthNotification: false,
+      };
+    }
+    if (stampOutcome === 'Stamped') {
       account.HealthStatus = params.HealthStatus;
-      if (params.UpdateLastSyncError) account.LastSyncError = params.LastSyncError ?? null;
-      if (params.LastSyncedAt) account.LastSyncedAt = params.LastSyncedAt;
       const mirrorPatch: Partial<WritableInboxAccountSyncFields> = {
         ConsecutiveSyncErrors: params.ConsecutiveSyncErrors,
+        ...(params.UpdateLastSyncError ? { LastSyncError: params.LastSyncError ?? null } : {}),
+        ...(params.LastSyncedAt ? { LastSyncedAt: params.LastSyncedAt } : {}),
         ...(params.LastBackgroundSyncAt ? { LastBackgroundSyncAt: params.LastBackgroundSyncAt } : {}),
         ...(resultingNext !== undefined ? { NextBackgroundSyncAt: resultingNext } : {}),
         ...(params.ClearProviderRetryAfter ? { ProviderRetryAfterUntil: null } : {}),
       };
       if (params.EnterReauthEpisode) {
         mirrorPatch.LastReauthEpisodeConnectedAt = params.ExpectedConnectedAt ?? null;
+        if (reauthEpisodeId) mirrorPatch.ReauthEpisodeID = reauthEpisodeId;
         if (shouldSendReauth) mirrorPatch.ReauthNotificationPending = true;
       } else if (params.HealthStatus === 'Healthy') {
         mirrorPatch.ReauthNotifiedAt = null;
         mirrorPatch.ReauthNotificationPending = false;
         mirrorPatch.LastReauthEpisodeConnectedAt = null;
+        mirrorPatch.ReauthEpisodeID = null;
+        mirrorPatch.ReauthNotificationClaimExpiresAt = null;
       }
       applyInMemoryAccountSyncFields(account, mirrorPatch);
       return {
         Committed: true,
         Reason: 'OK',
         ShouldSendReauthNotification: shouldSendReauth,
+        ReauthEpisodeID: reauthEpisodeId,
         ResultingNextBackgroundSyncAt: resultingNext,
       };
     }
@@ -9838,19 +10101,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Committed: false,
       Reason: 'ERROR',
       ShouldSendReauthNotification: false,
-      ErrorMessage: `StampRecordAsSystem returned '${outcome}'.`,
+      ErrorMessage: `StampRecordAsSystem returned '${stampOutcome}'.`,
     };
   }
 
-  /**
-   * List principal-scoped threads with optional filters.
-   * - Enforces entity Read permission on `MJ: Inbox Threads`.
-   * - Keeps the caller's own non-shared rows loaded as `user` (never `System`).
-   * - Uses `System` only to authorize/select granted `Org Shared` rows, then projects
-   *   every shared row through `ProjectEntityValuesForUser` into a caller-scoped object.
-   * - Excludes ALL unauthorized/revoked `Org Shared` accounts, even for rows the caller owns.
-   * - Omits FLS-denied fields from the `Query` `LIKE` predicate.
-   */
   public async ListThreads(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -9882,6 +10136,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Threads: MJInboxThreadEntity[];
     ThreadSummaries: InboxThreadSummary[];
     TotalCount: number;
+    /** Raw underlying page row count before post-query scope/driver filtering (R3-M12). */
+    UnderlyingPageCount?: number;
+    /** True when the underlying ordered query still has more rows beyond this page (R3-M12). */
+    HasMoreRawRows?: boolean;
+    /** True when an own/shared partition query failed so aggregate counts may be incomplete (R3-M12). */
+    HasIncompletePartitions?: boolean;
     ViewCounts?: InboxViewCountsSummary;
     ErrorCode?: string;
     ErrorMessage?: string;
@@ -10151,10 +10411,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           })
         : Promise.resolve(undefined),
     ]);
+    const underlyingLimit = filters.Limit ?? DEFAULT_THREAD_LIMIT;
+    const underlyingCount = page.Threads.length;
+    const hasMoreRawRows =
+      page.HasMoreRawRows ?? (underlyingCount >= underlyingLimit && startRow + underlyingCount < page.TotalCount);
     return {
       Threads: summaryResult.Threads,
       ThreadSummaries: summaryResult.ThreadSummaries,
       TotalCount: visibleTotal,
+      UnderlyingPageCount: underlyingCount,
+      HasMoreRawRows: hasMoreRawRows,
+      HasIncompletePartitions: Boolean(page.HasIncompletePartitions),
       ...(viewCounts ? { ViewCounts: viewCounts } : {}),
     };
   }
@@ -19121,7 +19388,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         // burn the per-message permanent 3-attempt retry cap!
         const isInfraOrConfigOutage =
           effectiveReason === 'WORKFLOW_RESOLUTION_FAILED' || effectiveReason === 'RULE_LOAD_FAILED';
-        const nextAttempts = isTriageOnlyRetry && !isInfraOrConfigOutage ? priorAttempts + 1 : priorAttempts;
+        const wasPriorIncompleteIngestion = readTriagePendingReason(liveBase) === 'INGESTION_PENDING';
+        const nextAttempts =
+          (isTriageOnlyRetry || wasPriorIncompleteIngestion) && !isInfraOrConfigOutage
+            ? priorAttempts + 1
+            : priorAttempts;
         const mergedImportedTags = ComputeMergedSourceTags(
           readPersistedImportedSourceTags(liveBase),
           extraOptions?.ImportedSourceTags ?? [],
@@ -19246,8 +19517,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     account: MJInboxAccountEntity,
     alreadyInBatchIds: ReadonlyArray<string>,
     abortSignal?: AbortSignal,
-  ): Promise<string[]> {
-    const MAX_INCOMPLETE_RECOVERY_BATCH = 500; // bounds single-pass recovery while draining across sweeps
+  ): Promise<{ MessageIDs: string[]; QueryFailed: boolean; ErrorMessage?: string }> {
+    const MAX_INCOMPLETE_RECOVERY_BATCH = 500;
+    const MAX_RECOVERY_PAGES = 20;
     const PAGE_SIZE = 100;
     try {
       const isOrgShared = IsSharedInboxAccountScope(account.AccountScope);
@@ -19255,63 +19527,77 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const rv = RunView.FromMetadataProvider(provider);
       const existingSet = new UUIDSet(alreadyInBatchIds);
       const out: string[] = [];
-      let lastCreatedAtIso: string | null = null;
       let lastId: string | null = null;
+      const seenPageIds = new UUIDSet();
 
-      while (out.length < MAX_INCOMPLETE_RECOVERY_BATCH) {
+      for (let page = 0; page < MAX_RECOVERY_PAGES && out.length < MAX_INCOMPLETE_RECOVERY_BATCH; page++) {
         if (abortSignal?.aborted) break;
-        const cursorClause =
-          lastCreatedAtIso && lastId
-            ? ` AND (__mj_CreatedAt > '${EscapeSQLString(lastCreatedAtIso)}' OR (__mj_CreatedAt = '${EscapeSQLString(lastCreatedAtIso)}' AND ID > '${EscapeSQLString(lastId)}'))`
-            : '';
+        const cursorClause = lastId ? ` AND ID > '${EscapeSQLString(lastId)}'` : '';
         const res = await rv.RunView<{
           ID: string;
           AccountID?: string | null;
           MetadataJSON?: string | null;
-          __mj_CreatedAt?: Date | string | null;
         }>(
           {
             EntityName: 'MJ: Inbox Messages',
-            Fields: ['ID', 'AccountID', 'MetadataJSON', '__mj_CreatedAt'],
+            Fields: ['ID', 'AccountID', 'MetadataJSON'],
             ExtraFilter:
-              `AccountID = '${EscapeSQLString(account.ID)}' AND ` +
-              `MetadataJSON LIKE '%INGESTION_PENDING%'` +
+              `AccountID = '${EscapeSQLString(account.ID)}' AND (` +
+              `MetadataJSON LIKE '%INGESTION_PENDING%' OR ` +
+              `MetadataJSON LIKE '%postTriageExtensionsPending%' OR ` +
+              `MetadataJSON LIKE '%correlationWritebackPending%')` +
               cursorClause,
-            OrderBy: '__mj_CreatedAt ASC, ID ASC',
+            OrderBy: 'ID ASC',
             MaxRows: PAGE_SIZE,
             BypassCache: true,
             ResultType: 'simple',
           },
           readUser,
         );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+        if (!res.Success) {
+          return {
+            MessageIDs: out,
+            QueryFailed: true,
+            ErrorMessage: SanitizeInboxSyncErrorMessage(
+              res.ErrorMessage ?? `Incomplete ingestion discovery failed for account '${account.ID}'.`,
+            ),
+          };
+        }
+        if (!Array.isArray(res.Results) || res.Results.length === 0) {
           break;
         }
-        let advanced = false;
+        let pageTailId: string | null = null;
+        let sawAnyNewRow = false;
         for (const row of res.Results) {
-          if (row.ID) {
-            const rawTs = row.__mj_CreatedAt;
-            const isoTs = rawTs instanceof Date ? rawTs.toISOString() : typeof rawTs === 'string' ? rawTs : null;
-            if (isoTs) {
-              lastCreatedAtIso = isoTs;
-              lastId = row.ID;
-              advanced = true;
-            }
+          if (!row.ID) continue;
+          pageTailId = row.ID;
+          if (!seenPageIds.Has(row.ID)) {
+            seenPageIds.Add(row.ID);
+            sawAnyNewRow = true;
           }
-          if (!row.ID || existingSet.Has(row.ID)) continue;
-          if (typeof row.MetadataJSON !== 'string' || !row.MetadataJSON.includes('INGESTION_PENDING')) continue;
-          if (readTriagePendingReason(row.MetadataJSON) !== 'INGESTION_PENDING') continue;
+          if (existingSet.Has(row.ID)) continue;
+          if (typeof row.MetadataJSON !== 'string') continue;
+          const isPendingIngestion = readTriagePendingReason(row.MetadataJSON) === 'INGESTION_PENDING';
+          const parsedMeta = parseJsonObject(row.MetadataJSON);
+          const hasPendingExt = parsedMeta['postTriageExtensionsPending'] === true && !parsedMeta['extensionsDispatchedAt'];
+          const hasPendingCorr = parsedMeta['correlationWritebackPending'] === true;
+          if (!isPendingIngestion && !hasPendingExt && !hasPendingCorr) continue;
           existingSet.Add(row.ID);
           out.push(row.ID);
           if (out.length >= MAX_INCOMPLETE_RECOVERY_BATCH) break;
         }
-        if (res.Results.length < PAGE_SIZE || !advanced) {
+        if (res.Results.length < PAGE_SIZE || !pageTailId || pageTailId === lastId || !sawAnyNewRow) {
           break;
         }
+        lastId = pageTailId;
       }
-      return out;
-    } catch {
-      return [];
+      return { MessageIDs: out, QueryFailed: false };
+    } catch (err) {
+      return {
+        MessageIDs: [],
+        QueryFailed: true,
+        ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+      };
     }
   }
 
@@ -19409,6 +19695,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     pipelineOptions?: {
       AbortSignal?: AbortSignal;
       SkipProviderWriteback?: boolean;
+      LeaseOwner?: string;
     },
   ): Promise<{ Errors: string[] }> {
     const errors: string[] = [];
@@ -19493,6 +19780,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       entityNameById.Set(ent.ID, ent.Name);
     }
 
+    if (!resolversRes.Success) {
+      recordFailure(
+        `failed to load MJ: Inbox Entity Resolvers for account '${account.ID}'`,
+        new Error(resolversRes.ErrorMessage ?? 'MJ: Inbox Entity Resolvers query returned Success=false'),
+      );
+    }
+    if (!extRes.Success) {
+      recordFailure(
+        `failed to load MJ: Inbox Agent Extensions for account '${account.ID}'`,
+        new Error(extRes.ErrorMessage ?? 'MJ: Inbox Agent Extensions query returned Success=false'),
+      );
+    }
     const resolvers = resolversRes.Success ? resolversRes.Results : [];
     const extensions = extRes.Success ? extRes.Results : [];
     const activeRules = rulesLoadFailed
@@ -19528,9 +19827,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       let threadAccess: Awaited<ReturnType<InboxService['LoadAccessibleThread']>>;
       try {
         msg = await this.loadAccessibleMessage(provider, user, msgId);
-        if (!msg) continue;
+        if (!msg) {
+          recordFailure(`queued message '${msgId}' could not be loaded for ingestion`, new Error('Message not accessible or unavailable'));
+          continue;
+        }
         threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
-        if (!threadAccess) continue;
+        if (!threadAccess) {
+          recordFailure(`thread '${msg.ThreadID}' for message '${msgId}' could not be loaded for ingestion`, new Error('Thread not accessible or unavailable'));
+          continue;
+        }
       } catch (err) {
         recordFailure(`failed to load message '${msgId}'`, err);
         continue;
@@ -19563,19 +19868,57 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
 
       // 0b. Stamp MJ correlation metadata onto newly synced source messages once (skip on triage-only retry or offline drain).
-      if (!isTriageOnlyRetry && !pipelineOptions?.SkipProviderWriteback && channelDriver) {
-        await this.stampMessageCorrelationIfEnabled(
-          provider,
-          user,
-          thread,
-          msg,
-          account,
-          channelType,
-          channelDriver,
-          resolvedPolicy.EffectivePolicy.InternalDomains,
-          threadIsSharedNonOwner,
-          resolvedPolicy.EffectivePolicy.AllowProviderWriteback,
-        );
+      const initialMsgMeta = parseJsonObject(msg.MetadataJSON);
+      const isPostTriageExtensionOnlyRecovery =
+        !isTriageOnlyRetry &&
+        readTriagePendingReason(msg.MetadataJSON) !== 'INGESTION_PENDING' &&
+        initialMsgMeta['postTriageExtensionsPending'] === true &&
+        !initialMsgMeta['extensionsDispatchedAt'];
+      const hasDeferredCorrelationWriteback = initialMsgMeta['correlationWritebackPending'] === true;
+
+      if (!isTriageOnlyRetry && channelDriver) {
+        if (pipelineOptions?.SkipProviderWriteback) {
+          if (
+            resolvedPolicy.EffectivePolicy.AllowProviderWriteback &&
+            channelDriver.Capabilities.SupportsSourceCorrelationMetadata &&
+            !hasDeferredCorrelationWriteback
+          ) {
+            await this.persistMessageMetadataJsonTransform(
+              provider,
+              user,
+              msg,
+              () => ({ correlationWritebackPending: true }),
+              threadIsSharedNonOwner,
+            );
+          }
+        } else if (!pipelineOptions?.AbortSignal?.aborted) {
+          const stamped = await this.stampMessageCorrelationIfEnabled(
+            provider,
+            user,
+            thread,
+            msg,
+            account,
+            channelType,
+            channelDriver,
+            resolvedPolicy.EffectivePolicy.InternalDomains,
+            threadIsSharedNonOwner,
+            resolvedPolicy.EffectivePolicy.AllowProviderWriteback,
+          );
+          if (
+            hasDeferredCorrelationWriteback &&
+            (stamped ||
+              !resolvedPolicy.EffectivePolicy.AllowProviderWriteback ||
+              !channelDriver.Capabilities.SupportsSourceCorrelationMetadata)
+          ) {
+            await this.persistMessageMetadataJsonTransform(
+              provider,
+              user,
+              msg,
+              () => ({ correlationWritebackPending: undefined }),
+              threadIsSharedNonOwner,
+            );
+          }
+        }
       }
 
       const deterministicLinks: InlineEntityLinkDraft[] = [];
@@ -19910,14 +20253,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       // 2. Execute the configured Inbox Message Triage Flow workflow (Rules -> Optional AI -> Apply Outcomes & Sync -> Urgent/VIP Hook)
       const priorRetryAttempts = readTriageRetryAttempts(msg.MetadataJSON);
       const priorPendingReason = readTriagePendingReason(msg.MetadataJSON);
-      // Opus R16-M1: Never inherit an outage-exempt prior reason (`RULE_LOAD_FAILED` / `WORKFLOW_RESOLUTION_FAILED`)
-      // as the fallback reason for a subsequent unrelated failure; default those to `CORE_SAVE_FAILED`.
+      // Opus R16-M1 / R3-H04: Never inherit outage-exempt prior reasons OR initial `INGESTION_PENDING`
+      // as the fallback reason for a thrown workflow failure; transition to bounded `CORE_SAVE_FAILED`!
       const nonOutagePriorReason: InboxTriagePendingReason | null =
         priorPendingReason &&
         priorPendingReason !== 'RULE_LOAD_FAILED' &&
-        priorPendingReason !== 'WORKFLOW_RESOLUTION_FAILED'
+        priorPendingReason !== 'WORKFLOW_RESOLUTION_FAILED' &&
+        priorPendingReason !== 'INGESTION_PENDING'
           ? priorPendingReason
           : null;
+      let workflowSucceededThisPass = isPostTriageExtensionOnlyRecovery;
       const stampPendingBestEffort = async (
         reason: InboxTriagePendingReason,
         pendingReleaseAutomationKeys?: ReadonlyArray<string>,
@@ -19956,9 +20301,28 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
       };
 
-      if (rulesLoadFailed) {
+      const needsPostTriageExtensions =
+        !isTriageOnlyRetry &&
+        extensions.length > 0 &&
+        !parseJsonObject(msg.MetadataJSON)['extensionsDispatchedAt'];
+      if (isPostTriageExtensionOnlyRecovery) {
+        // Already triaged cleanly in a prior pass before crash; proceed directly to Stage 3 extensions.
+      } else if (pipelineOptions?.AbortSignal?.aborted) {
+        recordFailure(`triage aborted on message '${msg.ID}' because account sync lease was lost`, new Error('Lease lost'));
+      } else if (rulesLoadFailed) {
         await stampPendingBestEffort('RULE_LOAD_FAILED');
       } else {
+        // R3-H03: When Agent Extensions are enabled, durably mark postTriageExtensionsPending BEFORE
+        // triage clears INGESTION_PENDING so a crash between triage commit and extension dispatch recovers!
+        if (needsPostTriageExtensions && parseJsonObject(msg.MetadataJSON)['postTriageExtensionsPending'] !== true) {
+          await this.persistMessageMetadataJsonTransform(
+            provider,
+            user,
+            msg,
+            () => ({ postTriageExtensionsPending: true }),
+            threadIsSharedNonOwner,
+          );
+        }
         try {
           const workflowRes = await this.triageWorkflowRunner.Execute({
             Provider: provider,
@@ -19974,6 +20338,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             RequireConfiguredWorkflow: this.requireConfiguredWorkflow,
           });
           if (workflowRes.DisabledBySetting) {
+            workflowSucceededThisPass = true;
             if (!loggedDisabledBySetting) {
               loggedDisabledBySetting = true;
               LogStatus(
@@ -20013,6 +20378,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               );
             }
           } else {
+            workflowSucceededThisPass = true;
             if (!ingestionIsNoCache && workflowRes.SemanticAIAllowed && !workflowRes.DisabledBySetting && !workflowRes.RetryablePendingReason &&
                 !isTriageOnlyRetry && resolvedPolicy.EffectivePolicy.EnableAITriage && !msg.IsDraft &&
                 thread.DeletionState === 'Active' && thread.Status !== 'Trash' && IsSemanticPrincipal(principal)) {
@@ -20046,14 +20412,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
       }
 
-      // 3. Optional Axis 4 Agent Extensions (strictly zero calls when 0 enabled; skip on triage-only retry)
-      if (!isTriageOnlyRetry && extensions.length > 0) {
+      // 3. Optional Axis 4 Agent Extensions (strictly zero calls when 0 enabled; skip on triage-only retry,
+      // failed workflow passes, lost lease, or messages already durably marked extensionsDispatchedAt — R3-H02/H03/H04)
+      const currentMetaForExt = parseJsonObject(msg.MetadataJSON);
+      const alreadyDispatchedExtensions = Boolean(currentMetaForExt['extensionsDispatchedAt']);
+      if (
+        !isTriageOnlyRetry &&
+        extensions.length > 0 &&
+        workflowSucceededThisPass &&
+        !alreadyDispatchedExtensions &&
+        !pipelineOptions?.AbortSignal?.aborted
+      ) {
         const descriptors = extensions.map((e) => ({
           DriverClass: e.DriverClass,
           IsEnabled: e.IsEnabled,
           Priority: e.Priority,
         }));
         const tools = this.buildPrincipalScopedTools(provider, user);
+        let extensionStageFailed = false;
         try {
           await this.AgentExtensionRegistry.DispatchEvent(
             principal,
@@ -20067,9 +20443,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             tools,
           );
         } catch (err) {
+          extensionStageFailed = true;
           recordFailure(`extension event 'MessageArrived' failed on message '${msg.ID}' thread '${thread.ID}'`, err);
         }
-        if (thread.IsExternalAudience) {
+        if (thread.IsExternalAudience && !pipelineOptions?.AbortSignal?.aborted) {
           try {
             await this.AgentExtensionRegistry.DispatchEvent(
               principal,
@@ -20083,11 +20460,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               tools,
             );
           } catch (err) {
+            extensionStageFailed = true;
             recordFailure(
               `extension event 'ExternalAudienceDetected' failed on message '${msg.ID}' thread '${thread.ID}'`,
               err,
             );
           }
+        }
+        if (!extensionStageFailed && !pipelineOptions?.AbortSignal?.aborted) {
+          await this.persistMessageMetadataJsonTransform(
+            provider,
+            user,
+            msg,
+            () => ({
+              extensionsDispatchedAt: new Date().toISOString(),
+              postTriageExtensionsPending: undefined,
+            }),
+            threadIsSharedNonOwner,
+          );
         }
       }
     }
@@ -21374,6 +21764,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     internalDomainsLockedByLowerTier?: boolean,
     maxSyncLookbackDays?: number,
     abortSignal?: AbortSignal,
+    leaseOwner?: string,
+    assertLeaseHeldInTransaction?: () => Promise<boolean>,
   ): InboxChannelProviderContext {
     return {
       Provider: provider,
@@ -21387,6 +21779,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ...(typeof maxSyncLookbackDays === 'number' ? { MaxSyncLookbackDays: maxSyncLookbackDays } : {}),
       ...(this.tryResolveChannelDriver(channelType) ? { ChannelDriver: this.tryResolveChannelDriver(channelType)! } : {}),
       ...(abortSignal ? { AbortSignal: abortSignal } : {}),
+      ...(leaseOwner ? { LeaseOwner: leaseOwner } : {}),
+      ...(assertLeaseHeldInTransaction ? { AssertLeaseHeldInTransaction: assertLeaseHeldInTransaction } : {}),
     };
   }
 
@@ -21810,34 +22204,70 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
   }
 
-  private async loadAccount(provider: IMetadataProvider, user: UserInfo, accountId: string): Promise<MJInboxAccountEntity | null> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJInboxAccountEntity>(
-      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${EscapeSQLString(accountId)}'`, MaxRows: 1, ResultType: 'entity_object' },
-      user,
-    );
-    if (res.Success && res.Results.length > 0) {
-      return res.Results[0];
-    }
-    // Grant-checked server path for Org Shared / Native Virtual accounts hidden by owner-only UI RLS (F-8).
-    const systemUser = await this.resolveSystemUser(provider, user);
-    const sysRes = await rv.RunView<MJInboxAccountEntity>(
-      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${EscapeSQLString(accountId)}'`, MaxRows: 1, ResultType: 'entity_object' },
-      systemUser,
-    );
-    if (!sysRes.Success || sysRes.Results.length === 0) {
-      return null;
-    }
-    const candidate = sysRes.Results[0];
-    if (IsSharedInboxAccountScope(candidate.AccountScope) && this.canSendFromAccount(user, candidate)) {
-      return candidate;
-    }
-    // R2-H01: Support ownerless Agent Inbox accounts for their authorized principal or Agent owner
-    if (!candidate.OwnerUserID && candidate.AgentID) {
-      if (this.canSendFromAccount(user, candidate)) {
-        return candidate;
+  private async loadAccountWithStatus(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountId: string,
+  ): Promise<
+    | { Status: 'found'; Account: MJInboxAccountEntity }
+    | { Status: 'not_found'; Account: null }
+    | { Status: 'error'; Account: null; ErrorMessage: string }
+  > {
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<MJInboxAccountEntity>(
+        { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${EscapeSQLString(accountId)}'`, MaxRows: 1, ResultType: 'entity_object' },
+        user,
+      );
+      if (res.Success && res.Results.length > 0) {
+        return { Status: 'found', Account: res.Results[0] };
       }
-      try {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sysRes = await rv.RunView<MJInboxAccountEntity>(
+        { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${EscapeSQLString(accountId)}'`, MaxRows: 1, ResultType: 'entity_object' },
+        systemUser,
+      );
+      if (!sysRes.Success) {
+        return {
+          Status: 'error',
+          Account: null,
+          ErrorMessage: SanitizeInboxSyncErrorMessage(sysRes.ErrorMessage ?? 'Failed to load Inbox account.'),
+        };
+      }
+      if (sysRes.Results.length === 0) {
+        return { Status: 'not_found', Account: null };
+      }
+      const candidate = sysRes.Results[0];
+      if (IsSharedInboxAccountScope(candidate.AccountScope) && this.canSendFromAccount(user, candidate)) {
+        return { Status: 'found', Account: candidate };
+      }
+      if (!candidate.OwnerUserID && candidate.UserConnectedAccountID) {
+        const ucaRes = await rv.RunView<{ UserID?: string | null }>(
+          {
+            EntityName: 'MJ: User Connected Accounts',
+            Fields: ['UserID'],
+            ExtraFilter: `ID = '${EscapeSQLString(candidate.UserConnectedAccountID)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          systemUser,
+        );
+        if (!ucaRes.Success) {
+          return {
+            Status: 'error',
+            Account: null,
+            ErrorMessage: SanitizeInboxSyncErrorMessage(ucaRes.ErrorMessage ?? 'Failed to verify connected account owner.'),
+          };
+        }
+        const ucaOwnerId = ucaRes.Results[0]?.UserID;
+        if (ucaOwnerId && UUIDsEqual(ucaOwnerId, user.ID)) {
+          return { Status: 'found', Account: candidate };
+        }
+      }
+      if (!candidate.OwnerUserID && candidate.AgentID) {
+        if (this.canSendFromAccount(user, candidate)) {
+          return { Status: 'found', Account: candidate };
+        }
         const agentRes = await rv.RunView<{ OwnerUserID?: string | null }>(
           {
             EntityName: 'MJ: AI Agents',
@@ -21848,15 +22278,31 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           },
           systemUser,
         );
-        const agentOwnerId = agentRes.Success ? agentRes.Results[0]?.OwnerUserID : null;
-        if (agentOwnerId && UUIDsEqual(agentOwnerId, user.ID)) {
-          return candidate;
+        if (!agentRes.Success) {
+          return {
+            Status: 'error',
+            Account: null,
+            ErrorMessage: SanitizeInboxSyncErrorMessage(agentRes.ErrorMessage ?? 'Failed to verify agent owner.'),
+          };
         }
-      } catch {
-        return null;
+        const agentOwnerId = agentRes.Results[0]?.OwnerUserID;
+        if (agentOwnerId && UUIDsEqual(agentOwnerId, user.ID)) {
+          return { Status: 'found', Account: candidate };
+        }
       }
+      return { Status: 'not_found', Account: null };
+    } catch (err) {
+      return {
+        Status: 'error',
+        Account: null,
+        ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+      };
     }
-    return null;
+  }
+
+  private async loadAccount(provider: IMetadataProvider, user: UserInfo, accountId: string): Promise<MJInboxAccountEntity | null> {
+    const res = await this.loadAccountWithStatus(provider, user, accountId);
+    return res.Status === 'found' ? res.Account : null;
   }
 
   private async loadAuthorizedSharedAccounts(
@@ -21993,7 +22439,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     startRow: number = 0,
     orderBy: string = 'LastMessageAt DESC',
     deniedReadFields: ReadonlySet<string> = new Set(),
-  ): Promise<{ Threads: MJInboxThreadEntity[]; TotalCount: number }> {
+  ): Promise<{ Threads: MJInboxThreadEntity[]; TotalCount: number; HasMoreRawRows?: boolean; HasIncompletePartitions?: boolean }> {
     const rv = RunView.FromMetadataProvider(provider);
     const runOwn = !filterAccountId || !sharedSet.Has(filterAccountId);
     const runShared = filterAccountId ? sharedSet.Has(filterAccountId) : partition.AuthorizedIDs.length > 0;
@@ -22001,6 +22447,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     let ownRows: MJInboxThreadEntity[] = [];
     let ownTotal = 0;
+    let hasIncompletePartitions = false;
+    let ownHasPotentialMore = false;
     if (runOwn) {
       const clauses = [this.buildOwnNonSharedVisibilityClause(user.ID, partition.AllIDs), ...commonClauses];
       if (filterAccountId) clauses.push(`AccountID = '${EscapeSQLString(filterAccountId)}'`);
@@ -22016,14 +22464,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       );
       if (res.Success) {
         ownRows = res.Results;
-        ownTotal = typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length
-          ? res.TotalRowCount
-          : res.Results.length;
+        const hasAuthoritativeTotal = typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length;
+        ownTotal = hasAuthoritativeTotal ? res.TotalRowCount : res.Results.length;
+        ownHasPotentialMore = hasAuthoritativeTotal
+          ? res.TotalRowCount > startRow + limit
+          : res.Results.length >= fetchLimit;
+      } else {
+        hasIncompletePartitions = true;
       }
     }
 
     let sharedRows: MJInboxThreadEntity[] = [];
     let sharedTotal = 0;
+    let sharedHasPotentialMore = false;
     if (runShared) {
       const systemUser = await this.resolveSystemUser(provider, user);
       const sharedScope = filterAccountId
@@ -22043,9 +22496,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         sharedRows = await Promise.all(
           res.Results.map((row) => this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', row)),
         );
-        sharedTotal = typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length
-          ? res.TotalRowCount
-          : res.Results.length;
+        const hasAuthoritativeTotal = typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length;
+        sharedTotal = hasAuthoritativeTotal ? res.TotalRowCount : res.Results.length;
+        sharedHasPotentialMore = hasAuthoritativeTotal
+          ? res.TotalRowCount > startRow + limit
+          : res.Results.length >= fetchLimit;
+      } else {
+        hasIncompletePartitions = true;
       }
     }
 
@@ -22058,7 +22515,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return row;
     });
     sortMergedThreadsByOrderBy(merged, orderBy, deniedReadFields);
-    return { Threads: merged.slice(startRow, startRow + limit), TotalCount: ownTotal + sharedTotal };
+    const pageSlice = merged.slice(startRow, startRow + limit);
+    const combinedTotal = ownTotal + sharedTotal;
+    const hasMoreRawRows =
+      merged.length > startRow + limit ||
+      ownHasPotentialMore ||
+      sharedHasPotentialMore ||
+      combinedTotal > startRow + pageSlice.length;
+    return {
+      Threads: pageSlice,
+      TotalCount: combinedTotal,
+      HasMoreRawRows: hasMoreRawRows,
+      HasIncompletePartitions: hasIncompletePartitions,
+    };
   }
 
   private async loadActivePersonalAccountIdsForSemanticSearch(

@@ -129,7 +129,9 @@ const GUARDED_SYNC_LEASE_PROCS = [
   'spInboxAcquireAccountSyncLease',
   'spInboxRenewAccountSyncLease',
   'spInboxReleaseAccountSyncLease',
+  'spInboxAssertAccountSyncLeaseHeld',
   'spInboxCommitAccountSyncBookkeeping',
+  'spInboxClaimReauthNotificationDelivery',
   'spInboxMarkReauthNotificationDelivered',
   'spInboxResetAccountAfterReconnect',
   'spInboxUpdateAccountSyncConfig',
@@ -802,5 +804,63 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
     expect(afterBad.get('vwInboxAccounts')?.select.has('cdp_UI')).toBe(false);
     expect(afterBad.get('InboxAccount')?.insert.has('cdp_UI')).toBe(false);
     expect(afterBad.get('spInboxClaimMessageForSend')?.execute.has('cdp_UI')).toBe(false);
+  });
+
+  it('R3-H01, R3-M02 & R3-L06: verifies PG dependency replay preserves matview indexes and raises on function failure, strips all 17 operational columns from SS/PG generic CRUD, and syncs PG EntityIndex metadata', () => {
+    const ssMigrations = loadSqlServerMigrationsFromInboxCore();
+    const pgMigrations = loadPgMigrationsFromInboxCore();
+    const ss310005 = ssMigrations.find((m) => m.name.includes('V202612310005'));
+    const pg310005 = pgMigrations.find((m) => m.name.includes('V202612310005'));
+    expect(ss310005).toBeDefined();
+    expect(pg310005).toBeDefined();
+
+    // R3-H01: PG _vw_regen_deps replay SELECT includes indexes_sql and dependent function failure raises EXCEPTION
+    expect(pg310005!.sql).toMatch(/SELECT[\s\S]{0,300}indexes_sql[\s\S]{0,200}FROM _vw_regen_deps/i);
+    expect(pg310005!.sql).not.toMatch(/RAISE NOTICE 'Could not recreate dependent function/i);
+    expect(pg310005!.sql).toMatch(/RAISE EXCEPTION 'Failed to restore dependent function/i);
+
+    // R3-L06: PG migration synchronizes EntityIndex & EntityIndexField for both new InboxAccount indexes
+    expect(pg310005!.sql).toContain('IDX_InboxAccount_BackgroundSyncDue');
+    expect(pg310005!.sql).toContain('IDX_InboxAccount_ReauthReconcile');
+    expect(pg310005!.sql).toMatch(/INSERT INTO __mj\."EntityIndex"/i);
+    expect(pg310005!.sql).toMatch(/INSERT INTO __mj\."EntityIndexField"/i);
+
+    // R3-M02: Both SQL Server and PG spCreateInboxAccount & spUpdateInboxAccount exclude all 17 server-owned operational columns
+    const strippedOps = [
+      'SyncCursorJSON',
+      'LastSyncError',
+      'LastSyncedAt',
+      'SyncLeaseOwner',
+      'SyncLeaseExpiresAt',
+      'LastBackgroundSyncAt',
+      'NextBackgroundSyncAt',
+      'ConsecutiveSyncErrors',
+      'ReauthNotifiedAt',
+      'ReauthNotificationPending',
+      'LastReauthEpisodeConnectedAt',
+      'ReauthEpisodeID',
+      'ReauthNotificationClaimExpiresAt',
+      'BackgroundSyncIntervalMinutes',
+      'SyncConfigRevision',
+      'CursorResetRevision',
+      'ProviderRetryAfterUntil',
+    ];
+    const ssCreateMatch = ss310005!.sql.match(/CREATE PROCEDURE[\s\S]*?spCreateInboxAccount[\s\S]*?\bAS\b/i);
+    const ssUpdateMatch = ss310005!.sql.match(/CREATE PROCEDURE[\s\S]*?spUpdateInboxAccount[\s\S]*?\bAS\b/i);
+    const pgCreateMatch = pg310005!.sql.match(/CREATE OR REPLACE FUNCTION "?__mj"?\."spCreateInboxAccount"\([\s\S]*?\)\s*RETURNS/i);
+    const pgUpdateMatch = pg310005!.sql.match(/CREATE OR REPLACE FUNCTION "?__mj"?\."spUpdateInboxAccount"\([\s\S]*?\)\s*RETURNS/i);
+    expect(ssCreateMatch, 'SS spCreateInboxAccount signature').not.toBeNull();
+    expect(ssUpdateMatch, 'SS spUpdateInboxAccount signature').not.toBeNull();
+    expect(pgCreateMatch, 'PG spCreateInboxAccount signature').not.toBeNull();
+    expect(pgUpdateMatch, 'PG spUpdateInboxAccount signature').not.toBeNull();
+
+    for (const col of strippedOps) {
+      const ssParam = new RegExp(`@${col}\\b`, 'i');
+      const pgParam = new RegExp(`\\bp_${col}\\b`, 'i');
+      expect(ssCreateMatch![0], `SS spCreateInboxAccount must omit @${col}`).not.toMatch(ssParam);
+      expect(ssUpdateMatch![0], `SS spUpdateInboxAccount must omit @${col}`).not.toMatch(ssParam);
+      expect(pgCreateMatch![0], `PG spCreateInboxAccount must omit p_${col}`).not.toMatch(pgParam);
+      expect(pgUpdateMatch![0], `PG spUpdateInboxAccount must omit p_${col}`).not.toMatch(pgParam);
+    }
   });
 });

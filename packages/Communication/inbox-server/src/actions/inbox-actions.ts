@@ -857,6 +857,8 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
     const seenThreadIds = new UUIDSet();
     let totalScanned = 0;
     let reachedBeforeHorizon = false;
+    let hasIncompletePartitions = Boolean(firstPage.HasIncompletePartitions);
+    let hasMoreRawAfterLoop = false;
     let currentPage = firstPage;
     let startRow = 0;
 
@@ -921,16 +923,27 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
         }
       }
 
-      totalScanned += currentPage.Threads.length;
+      const pageRawCount =
+        typeof currentPage.UnderlyingPageCount === 'number'
+          ? currentPage.UnderlyingPageCount
+          : currentPage.Threads.length;
+      totalScanned += pageRawCount;
+      const pageHasMoreRaw =
+        typeof currentPage.HasMoreRawRows === 'boolean'
+          ? currentPage.HasMoreRawRows
+          : currentPage.Threads.length >= BRIEFING_PAGE_SIZE && startRow + BRIEFING_PAGE_SIZE < firstPage.TotalCount;
+      if (currentPage.HasIncompletePartitions) {
+        hasIncompletePartitions = true;
+      }
       if (pageHasValidMs && pageOldestMs < cutoffMs) {
         reachedBeforeHorizon = true;
         break;
       }
       if (
-        currentPage.Threads.length < BRIEFING_PAGE_SIZE ||
-        totalScanned >= firstPage.TotalCount ||
+        !pageHasMoreRaw ||
         totalScanned >= MAX_BRIEFING_SCAN_THREADS
       ) {
+        hasMoreRawAfterLoop = pageHasMoreRaw;
         break;
       }
       startRow += BRIEFING_PAGE_SIZE;
@@ -945,12 +958,18 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
       if (currentPage.ErrorCode === 'AGENT_NOT_BOUND' && currentPage.BindingDenial) {
         return failAgentNotBound(params, currentPage.BindingDenial);
       }
-      if (currentPage.Threads.length === 0) {
+      const nextRawCount =
+        typeof currentPage.UnderlyingPageCount === 'number'
+          ? currentPage.UnderlyingPageCount
+          : currentPage.Threads.length;
+      if (nextRawCount === 0 && !currentPage.HasMoreRawRows) {
         break;
       }
     }
 
-    const horizonCountsTruncated = !reachedBeforeHorizon && totalScanned < firstPage.TotalCount;
+    const horizonCountsTruncated =
+      hasIncompletePartitions ||
+      (!reachedBeforeHorizon && (hasMoreRawAfterLoop || totalScanned < firstPage.TotalCount));
 
     // H03: Explicitly project account rows through FLS for params.ContextUser (and exclude lease tokens)
     const accountEntity = provider.EntityByName('MJ: Inbox Accounts');

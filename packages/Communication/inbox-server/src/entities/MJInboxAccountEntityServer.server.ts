@@ -2,6 +2,7 @@ import {
   BaseEntity,
   BaseEntityResult,
   CompositeKey,
+  RunView,
   ValidationErrorInfo,
   ValidationErrorType,
   type EntityDeleteOptions,
@@ -34,7 +35,10 @@ export const SERVER_MANAGED_INBOX_ACCOUNT_FIELDS: ReadonlyArray<string> = [
   'ReauthNotifiedAt',
   'ReauthNotificationPending',
   'LastReauthEpisodeConnectedAt',
+  'ReauthEpisodeID',
+  'ReauthNotificationClaimExpiresAt',
   'SyncConfigRevision',
+  'CursorResetRevision',
   'ProviderRetryAfterUntil',
   'BackgroundSyncIntervalMinutes',
   'HealthStatus',
@@ -52,6 +56,7 @@ function isDefaultCreateValueForOperationalField(fieldName: string, value: unkno
       return value === 'Healthy';
     case 'ConsecutiveSyncErrors':
     case 'SyncConfigRevision':
+    case 'CursorResetRevision':
       return value === 0;
     case 'ReauthNotificationPending':
       return value === false || value === 0;
@@ -102,6 +107,10 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
         if (healthField && (!healthField.Value || healthField.Value === '')) {
           this.HealthStatus = 'Healthy';
         }
+      } else if (this.ID && this.ContextCurrentUser) {
+        // R3-M02: Preserve live HealthStatus on generic non-operational updates (e.g. DisplayLabel edit
+        // from a stale snapshot) so a concurrent background sync health transition is never clobbered.
+        await this.preserveLiveHealthStatusOnStaleUpdate();
       }
     }
     return super.Save(options);
@@ -140,5 +149,30 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
       }
     }
     return forbidden;
+  }
+
+  private async preserveLiveHealthStatusOnStaleUpdate(): Promise<void> {
+    if (!this.ID || !this.ContextCurrentUser || !this.RunViewProviderToUse) return;
+    try {
+      const safeId = this.ID.replace(/'/g, "''");
+      const rv = new RunView(this.RunViewProviderToUse);
+      const res = await rv.RunView<{ HealthStatus?: MJInboxAccountEntity['HealthStatus'] }>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          ExtraFilter: `ID = '${safeId}'`,
+          Fields: ['HealthStatus'],
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        this.ContextCurrentUser,
+      );
+      const liveHealth = res.Success ? res.Results[0]?.HealthStatus : undefined;
+      if (liveHealth && liveHealth !== this.HealthStatus) {
+        this.HealthStatus = liveHealth;
+      }
+    } catch {
+      // Non-fatal: caller retains existing snapshot value if live probe is unavailable
+    }
   }
 }

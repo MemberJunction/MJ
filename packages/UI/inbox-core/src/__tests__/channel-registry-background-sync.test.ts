@@ -122,7 +122,7 @@ describe('MJInboxChannelRegistryController background sync visibility & interval
     controller.Mount(host);
 
     const telemetry = host.querySelector('[data-testid="inbox-account-telemetry-22222222-2222-4222-8222-222222222222"]');
-    expect(telemetry?.textContent ?? '').toContain('Next sync: Disabled (admin switch off)');
+    expect(telemetry?.textContent ?? '').toContain('Next sync: No scheduled sync for this account');
 
     // Clicking Default clears stored override even though 1m < 5m org min
     const defaultBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-bg-sync-acct-22222222-2222-4222-8222-222222222222-default"]');

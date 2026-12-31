@@ -90,7 +90,12 @@ export type WorkSurfacePollDiscoverCandidatesFn = (params: {
     Provider?: IMetadataProvider;
     SurfaceCodes?: readonly string[];
     MaxUsers: number;
-}) => Promise<{ OrgEnabledSurfaceCodes: string[]; EligibleUserIDs: string[]; EnabledSurfacesByUser?: UUIDMap<string[]> }>;
+}) => Promise<{
+    OrgEnabledSurfaceCodes: string[];
+    EligibleUserIDs: string[];
+    EnabledSurfacesByUser?: UUIDMap<string[]>;
+    SurfaceLastSyncedMsByUser?: UUIDMap<Map<string, number | null>>;
+}>;
 
 /** Injectable per-user attention-pass runner seam for deterministic unit testing. */
 export type WorkSurfacePollRunAttentionPassFn = (
@@ -224,13 +229,17 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                     ? normalizedSurfaceCodes
                     : discovery.OrgEnabledSurfaceCodes;
 
-            // R2-M17: Track attempted passes separately from UsersProcessed so throwing or zero-work
-            // attention passes cannot exceed MaxUsersPerRun.
-            let usersAttempted = 0;
-            for (const userId of candidateUserIds) {
-                if (usersAttempted >= maxUsers) {
-                    break;
-                }
+            // R3-M14: Compute each user's effective UNCOVERED surfaces first and rank users by
+            // their oldest uncovered surface LastSyncedAt (NULL first) so an ancient covered preference
+            // can never anchor a mixed-coverage user ahead of users with genuinely overdue uncovered surfaces.
+            const prioritizedUsers: Array<{
+                UserID: string;
+                Surfaces: string[];
+                MinUncoveredSyncMs: number;
+                OriginalIndex: number;
+            }> = [];
+            for (let idx = 0; idx < candidateUserIds.length; idx++) {
+                const userId = candidateUserIds[idx];
                 const coveredForUser = coverageUnknown
                     ? unknownConservativeSkipSet
                     : inboxCoverage.InboxBackgroundSyncActive
@@ -247,11 +256,49 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                 if (userSurfaceCodes.length === 0) {
                     continue;
                 }
+                const syncMap = discovery.SurfaceLastSyncedMsByUser?.Get(userId);
+                let minUncoveredSyncMs = Number.POSITIVE_INFINITY;
+                if (syncMap) {
+                    for (const code of userSurfaceCodes) {
+                        const ms = syncMap.has(code.toLowerCase()) ? syncMap.get(code.toLowerCase()) : syncMap.get(code);
+                        if (ms === null) {
+                            minUncoveredSyncMs = Number.NEGATIVE_INFINITY;
+                            break;
+                        }
+                        if (typeof ms === 'number' && Number.isFinite(ms) && ms < minUncoveredSyncMs) {
+                            minUncoveredSyncMs = ms;
+                        }
+                    }
+                }
+                prioritizedUsers.push({
+                    UserID: userId,
+                    Surfaces: userSurfaceCodes,
+                    MinUncoveredSyncMs: minUncoveredSyncMs,
+                    OriginalIndex: idx,
+                });
+            }
+
+            if (discovery.SurfaceLastSyncedMsByUser && discovery.SurfaceLastSyncedMsByUser.Size > 0) {
+                prioritizedUsers.sort((a, b) => {
+                    if (a.MinUncoveredSyncMs !== b.MinUncoveredSyncMs) {
+                        return a.MinUncoveredSyncMs - b.MinUncoveredSyncMs;
+                    }
+                    return a.OriginalIndex - b.OriginalIndex;
+                });
+            }
+
+            // R2-M17: Track attempted passes separately from UsersProcessed so throwing or zero-work
+            // attention passes cannot exceed MaxUsersPerRun.
+            let usersAttempted = 0;
+            for (const entry of prioritizedUsers) {
+                if (usersAttempted >= maxUsers) {
+                    break;
+                }
                 usersAttempted++;
                 await this.pollSingleUserIsolated(
-                    userId,
+                    entry.UserID,
                     context,
-                    userSurfaceCodes,
+                    entry.Surfaces,
                     maxItemsPerSurface,
                     maxPendingPerUser,
                     maxDailyCostPerUser,
@@ -548,7 +595,12 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
     Provider?: IMetadataProvider;
     SurfaceCodes?: readonly string[];
     MaxUsers: number;
-}): Promise<{ OrgEnabledSurfaceCodes: string[]; EligibleUserIDs: string[]; EnabledSurfacesByUser: UUIDMap<string[]> }> {
+}): Promise<{
+    OrgEnabledSurfaceCodes: string[];
+    EligibleUserIDs: string[];
+    EnabledSurfacesByUser: UUIDMap<string[]>;
+    SurfaceLastSyncedMsByUser: UUIDMap<Map<string, number | null>>;
+}> {
     const rv = params.Provider ? RunView.FromMetadataProvider(params.Provider) : new RunView();
     const systemUser = await resolveSystemUserForPollDiscovery(params.ContextUser, params.Provider);
     const surfaceRes = await rv.RunView<MJWorkSurfaceTypeEntity>(
@@ -578,15 +630,26 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
     }
 
     const enabledSurfacesByUser = new UUIDMap<string[]>();
+    const surfaceLastSyncedMsByUser = new UUIDMap<Map<string, number | null>>();
     if (surfaceIdToCode.Size === 0) {
-        return { OrgEnabledSurfaceCodes: [], EligibleUserIDs: [], EnabledSurfacesByUser: enabledSurfacesByUser };
+        return {
+            OrgEnabledSurfaceCodes: [],
+            EligibleUserIDs: [],
+            EnabledSurfacesByUser: enabledSurfacesByUser,
+            SurfaceLastSyncedMsByUser: surfaceLastSyncedMsByUser,
+        };
     }
 
-    const prefRes = await rv.RunView<{ ID?: string; UserID: string; WorkSurfaceTypeID: string }>(
+    const prefRes = await rv.RunView<{
+        ID?: string;
+        UserID: string;
+        WorkSurfaceTypeID: string;
+        LastSyncedAt?: Date | string | null;
+    }>(
         {
             EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
             ExtraFilter: 'IsEnabled = 1',
-            Fields: ['ID', 'UserID', 'WorkSurfaceTypeID'],
+            Fields: ['ID', 'UserID', 'WorkSurfaceTypeID', 'LastSyncedAt'],
             OrderBy: 'LastSyncedAt ASC, ID ASC',
             ResultType: 'simple',
         },
@@ -612,6 +675,15 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
         if (activeUserIds && !activeUserIds.Has(uid)) {
             continue;
         }
+        const rawSync = row.LastSyncedAt;
+        const parsedMs =
+            rawSync instanceof Date
+                ? rawSync.getTime()
+                : typeof rawSync === 'string' && rawSync.trim().length > 0
+                  ? Date.parse(rawSync)
+                  : Number.NaN;
+        const syncMs = Number.isFinite(parsedMs) ? parsedMs : null;
+
         if (!seenUsers.Has(uid)) {
             if (eligibleUserIds.length >= params.MaxUsers) {
                 continue;
@@ -619,10 +691,21 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
             seenUsers.Add(uid);
             eligibleUserIds.push(uid);
             enabledSurfacesByUser.Set(uid, [surfaceCode]);
+            surfaceLastSyncedMsByUser.Set(uid, new Map([[surfaceCode.toLowerCase(), syncMs]]));
         } else {
             const list = enabledSurfacesByUser.Get(uid);
             if (list && !list.some((c) => c.toLowerCase() === surfaceCode.toLowerCase())) {
                 list.push(surfaceCode);
+            }
+            let syncMap = surfaceLastSyncedMsByUser.Get(uid);
+            if (!syncMap) {
+                syncMap = new Map();
+                surfaceLastSyncedMsByUser.Set(uid, syncMap);
+            }
+            const normCode = surfaceCode.toLowerCase();
+            const existingMs = syncMap.get(normCode);
+            if (existingMs === undefined || syncMs === null || (existingMs !== null && syncMs < existingMs)) {
+                syncMap.set(normCode, syncMs);
             }
         }
     }
@@ -631,6 +714,7 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
         OrgEnabledSurfaceCodes: orgEnabledSurfaceCodes,
         EligibleUserIDs: eligibleUserIds,
         EnabledSurfacesByUser: enabledSurfacesByUser,
+        SurfaceLastSyncedMsByUser: surfaceLastSyncedMsByUser,
     };
 }
 
@@ -837,21 +921,31 @@ async function loadUserInboxCoveredSurfaceMap(
         }
     }
 
+    // R3-H08: Require affirmative proof of connected-account inventory before suppressing any
+    // family-backed surface. If either type discovery or connection discovery failed, preserve
+    // Work Surface Poll fallback rather than suppressing unproven personal connections.
+    const ucaInventoryVerified = ucaTypesRes.Success && ucaRes.Success;
+
     for (const [uid, surfaceMap] of coveredInfoByUser) {
         const userFamilies = activeUcasByUserFamily.Get(uid);
         for (const [surface, info] of surfaceMap.entries()) {
             const fam = SURFACE_TO_PROVIDER_FAMILY[surface];
-            const requiredUcas = fam && userFamilies ? userFamilies.get(fam) : undefined;
-            if (requiredUcas && requiredUcas.Size > 0 && !info.HasUnboundCovered) {
-                let allCovered = true;
-                for (const ucaId of requiredUcas) {
-                    if (!info.CoveredUcaIds.Has(ucaId)) {
-                        allCovered = false;
-                        break;
-                    }
-                }
-                if (!allCovered) {
+            if (fam) {
+                if (!ucaInventoryVerified) {
                     continue;
+                }
+                const requiredUcas = userFamilies ? userFamilies.get(fam) : undefined;
+                if (requiredUcas && requiredUcas.Size > 0) {
+                    let allCovered = true;
+                    for (const ucaId of requiredUcas) {
+                        if (!info.CoveredUcaIds.Has(ucaId)) {
+                            allCovered = false;
+                            break;
+                        }
+                    }
+                    if (!allCovered) {
+                        continue;
+                    }
                 }
             }
             let set = coveredByUser.Get(uid);

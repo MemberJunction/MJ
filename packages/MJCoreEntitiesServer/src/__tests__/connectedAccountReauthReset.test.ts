@@ -31,6 +31,8 @@ function makeConnectedAccountInstance(params: {
     status: string;
     previousStatus: string;
     connectedAtDirty: boolean;
+    connectedAt?: Date | null;
+    oldConnectedAt?: Date | null;
     lastRefreshedDirty: boolean;
     contextUser: UserInfo;
     provider: IMetadataProvider;
@@ -42,6 +44,7 @@ function makeConnectedAccountInstance(params: {
         Status: { value: params.status, writable: true, configurable: true },
         ExternalAccountID: { value: 'ext-alice-1', writable: true, configurable: true },
         ExternalEmail: { value: 'alice@example.com', writable: true, configurable: true },
+        ConnectedAt: { value: params.connectedAt ?? null, writable: true, configurable: true },
         DisconnectedAt: { value: null, writable: true, configurable: true },
         ContextCurrentUser: { value: params.contextUser, writable: true, configurable: true },
         ProviderToUse: { value: params.provider, writable: true, configurable: true },
@@ -49,7 +52,7 @@ function makeConnectedAccountInstance(params: {
         GetFieldByName: {
             value: (name: string) => {
                 if (name === 'Status') return { Dirty: params.status !== params.previousStatus, OldValue: params.previousStatus };
-                if (name === 'ConnectedAt') return { Dirty: params.connectedAtDirty, OldValue: null };
+                if (name === 'ConnectedAt') return { Dirty: params.connectedAtDirty, OldValue: params.oldConnectedAt ?? null };
                 if (name === 'LastRefreshedAt') return { Dirty: params.lastRefreshedDirty, OldValue: null };
                 return { Dirty: false, OldValue: null };
             },
@@ -150,5 +153,47 @@ describe('MJUserConnectedAccountEntityServer re-authentication reset on linked I
 
         expect(await entity.Save()).toBe(true);
         expect(runViewSpy).not.toHaveBeenCalled();
+    });
+
+    it('R3-H07 & R3-M18: enforces strictly monotonic ConnectedAt advancement on reconnect and sanitizes reset failure logs', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'System', 'Owner');
+        const priorConnectedAt = new Date(Date.now() + 60_000);
+        const failingAcct = {
+            ID: INBOX_ACCOUNT_1_ID,
+            HealthStatus: 'Reauth Required',
+            ReauthNotifiedAt: new Date('2026-12-30T01:00:00Z'),
+            ConsecutiveSyncErrors: 1,
+            LastSyncError: 'HTTP 401',
+            NextBackgroundSyncAt: null,
+            Save: vi.fn().mockRejectedValue(new Error('Bearer secret-jwt-token-xyz access_token=rawSecret123')),
+            LatestResult: { CompleteMessage: '' },
+        } as unknown as MJInboxAccountEntity;
+
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: true, Results: [failingAcct] });
+        const fakeProvider = {
+            ProviderType: 'Database',
+            Entities: [],
+            RunView: runViewSpy,
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+        vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+
+        const entity = makeConnectedAccountInstance({
+            status: 'Connected',
+            previousStatus: 'Error',
+            connectedAtDirty: true,
+            connectedAt: new Date(priorConnectedAt.getTime()),
+            oldConnectedAt: priorConnectedAt,
+            lastRefreshedDirty: false,
+            contextUser: systemUser,
+            provider: fakeProvider,
+        });
+
+        expect(await entity.Save()).toBe(true);
+        expect(entity.ConnectedAt).toBeInstanceOf(Date);
+        expect(entity.ConnectedAt!.getTime()).toBeGreaterThanOrEqual(priorConnectedAt.getTime() + 2);
     });
 });

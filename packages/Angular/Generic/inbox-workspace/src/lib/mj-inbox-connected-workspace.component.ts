@@ -234,6 +234,10 @@ export class MJInboxConnectedWorkspaceComponent
   private isRefreshingFromBackground = false;
   private pendingQuietRefresh = false;
   private pendingQuietForceRefresh = false;
+  private dragDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  private quietRefreshRetryCount = 0;
+  private static readonly MAX_FORCED_QUIET_REFRESH_RETRIES = 3; // bounds transient forced-refresh retry attempts on network blips before yielding to next poll
+  private static readonly DRAG_DRAIN_POLL_MS = 200; // polls splitter drag release every 200ms to flush deferred quiet refreshes cleanly
   private quietRefreshSeq = 0;
   private backgroundRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
@@ -1087,6 +1091,29 @@ export class MJInboxConnectedWorkspaceComponent
       clearTimeout(this.backgroundRefreshTimer);
       this.backgroundRefreshTimer = null;
     }
+    if (this.dragDrainTimer !== null) {
+      clearTimeout(this.dragDrainTimer);
+      this.dragDrainTimer = null;
+    }
+  }
+
+  /** R3-M13: Guarantees queued quiet refreshes drain promptly once splitter dragging completes, even with auto-sync off. */
+  private scheduleDragCompletionDrain(): void {
+    if (this.isDestroyed || this.dragDrainTimer !== null) return;
+    this.dragDrainTimer = setTimeout(() => {
+      this.dragDrainTimer = null;
+      if (this.isDestroyed || !this.pendingQuietRefresh) return;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+        return;
+      }
+      if (!this.isSyncingAll && !this.isRefreshingFromBackground) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
+    }, MJInboxConnectedWorkspaceComponent.DRAG_DRAIN_POLL_MS);
   }
 
   private scheduleQuietBackgroundRefresh(): void {
@@ -1094,6 +1121,9 @@ export class MJInboxConnectedWorkspaceComponent
     if (this.isSyncingAll || this.workspaceComp?.IsDraggingSplitter()) {
       this.pendingQuietRefresh = true;
       this.pendingQuietForceRefresh = true;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+      }
       return;
     }
     this.clearBackgroundRefreshTimer();
@@ -1104,11 +1134,11 @@ export class MJInboxConnectedWorkspaceComponent
   }
 
   private computeAccountsSyncFingerprint(accounts: ReadonlyArray<InboxAccountModel>): string {
-    // M11: Include all scheduling policy & job-ownership fields so enable/disable transitions are never discarded
+    // M11 / R3-M13: Include channel identity, driver class, display label, and all scheduling policy/ownership fields
     return accounts
       .map(
         (a) =>
-          `${a.ID}|${a.LastSyncedAt ?? ''}|${a.LastBackgroundSyncAt ?? ''}|${a.NextBackgroundSyncAt ?? ''}|${a.HealthStatus}|${a.LastSyncError ?? ''}|${a.IsActive}|${Boolean(a.BackgroundSyncJobEnabled)}|${a.BackgroundSyncIntervalMinutes ?? ''}|${a.BackgroundSyncDefaultIntervalMinutes ?? ''}|${a.BackgroundSyncMinIntervalMinutes ?? ''}|${Boolean(a.BackgroundSyncAllowUserOverride)}`,
+          `${a.ID}|${a.ChannelTypeID ?? ''}|${a.DriverClass ?? ''}|${a.DisplayLabel ?? ''}|${a.LastSyncedAt ?? ''}|${a.LastBackgroundSyncAt ?? ''}|${a.NextBackgroundSyncAt ?? ''}|${a.HealthStatus}|${a.LastSyncError ?? ''}|${a.IsActive}|${Boolean(a.BackgroundSyncJobEnabled)}|${a.BackgroundSyncIntervalMinutes ?? ''}|${a.BackgroundSyncDefaultIntervalMinutes ?? ''}|${a.BackgroundSyncMinIntervalMinutes ?? ''}|${Boolean(a.BackgroundSyncAllowUserOverride)}`,
       )
       .sort()
       .join('||');
@@ -1119,6 +1149,9 @@ export class MJInboxConnectedWorkspaceComponent
     if (this.isSyncingAll || this.workspaceComp?.IsDraggingSplitter()) {
       this.pendingQuietRefresh = true;
       if (forceWorkspaceRefresh) this.pendingQuietForceRefresh = true;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+      }
       return;
     }
     // R2-M11: Coalesce events arriving during an in-flight quiet refresh into a single trailing refresh
@@ -1160,11 +1193,25 @@ export class MJInboxConnectedWorkspaceComponent
         };
         this.cdr.markForCheck();
       }
+      this.quietRefreshRetryCount = 0;
       if (accountsChanged || forceWorkspaceRefresh) {
-        await this.refreshWorkspaceInPlace();
+        // R3-M13: Forward selected-thread rehydration intent on forced invalidation refreshes
+        await this.refreshWorkspaceInPlace(true, forceWorkspaceRefresh && Boolean(this.activeSelectedThreadID));
       }
     } catch {
-      // Silent background refresh never flashes errors on transient network blips.
+      // R3-M13: Retain failed forced-refresh intent for bounded retry so invalidation never leaves scrubbed/stale state
+      if (
+        forceWorkspaceRefresh &&
+        !this.isDestroyed &&
+        this.quietRefreshRetryCount < MJInboxConnectedWorkspaceComponent.MAX_FORCED_QUIET_REFRESH_RETRIES
+      ) {
+        this.quietRefreshRetryCount++;
+        const retryDelayMs = 1500 * this.quietRefreshRetryCount;
+        this.backgroundRefreshTimer = setTimeout(() => {
+          this.backgroundRefreshTimer = null;
+          void this.refreshAccountsAndWorkspaceQuietly(true);
+        }, retryDelayMs);
+      }
     } finally {
       this.isRefreshingFromBackground = false;
       if (this.pendingQuietRefresh && !this.isDestroyed) {
@@ -1207,7 +1254,15 @@ export class MJInboxConnectedWorkspaceComponent
     if (!account.IsActive) return false;
     if (account.BackgroundSyncJobEnabled) return false;
     if ((account.DriverClass ?? '').trim().toLowerCase() === 'slack') return false;
-    if (account.HealthStatus === 'ReauthRequired' || account.HealthStatus === 'Throttled') return false;
+    if (account.HealthStatus === 'ReauthRequired') return false;
+    // R3-H09: Honor scheduled cooldown/backoff deadlines on Throttled and Disconnected accounts,
+    // and permit automatic recovery as soon as NextBackgroundSyncAt expires (or is null).
+    if (account.HealthStatus === 'Throttled' || account.HealthStatus === 'Disconnected') {
+      const nextMs = account.NextBackgroundSyncAt ? Date.parse(account.NextBackgroundSyncAt) : Number.NaN;
+      if (Number.isFinite(nextMs) && nextMs > Date.now()) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -1216,6 +1271,7 @@ export class MJInboxConnectedWorkspaceComponent
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     if (this.workspaceComp?.IsDraggingSplitter()) {
       this.pendingQuietRefresh = true;
+      this.scheduleDragCompletionDrain();
       return;
     }
     const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
@@ -1258,7 +1314,7 @@ export class MJInboxConnectedWorkspaceComponent
       for (const acct of activeAccounts) {
         if (this.isDestroyed) break;
         try {
-          const res = await adapter.SyncAccount(acct.ID);
+          const res = await adapter.SyncAccount(acct.ID, false, Boolean(options?.Silent));
           if (!res.Success) {
             const label = acct.DisplayLabel || acct.AddressOrHandle || 'Account';
             errors.push(res.ErrorMessage || `Failed to sync ${label}.`);

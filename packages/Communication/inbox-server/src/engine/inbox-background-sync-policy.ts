@@ -115,6 +115,8 @@ export interface SendInboxReauthNotificationParams {
   AddressOrHandle?: string | null;
   ChannelDisplayName?: string | null;
   ErrorMessage?: string | null;
+  /** Immutable episode UUID used as notification idempotency key across crashes/reconcilers (R3-H05). */
+  ReauthEpisodeID?: string | null;
 }
 
 type CachedOrgSettings = Pick<
@@ -133,12 +135,17 @@ function resolveDatabasePolicyCacheKey(provider: IMetadataProvider): string | nu
   if (!(provider instanceof DatabaseProviderBase)) {
     return null;
   }
-  const platform = provider.PlatformKey ?? 'unknown';
-  const schema = provider.MJCoreSchemaName ?? '__mj';
+  const platform = (provider.PlatformKey ?? '').trim();
+  const schema = (provider.MJCoreSchemaName ?? '__mj').trim();
   const cfg = (provider as { ConfigData?: { Host?: string; Database?: string; Port?: number } }).ConfigData;
-  const host = cfg?.Host ?? '';
-  const db = cfg?.Database ?? '';
-  const port = cfg?.Port ?? '';
+  const host = typeof cfg?.Host === 'string' ? cfg.Host.trim() : '';
+  const db = typeof cfg?.Database === 'string' ? cfg.Database.trim() : '';
+  // R3-M06: Never build a shared DB cache key when host or database identity is empty/unpopulated;
+  // fall back to the provider-scoped WeakMap so distinct pool-backed providers cannot alias.
+  if (!platform || !host || !db) {
+    return null;
+  }
+  const port = typeof cfg?.Port === 'number' && Number.isFinite(cfg.Port) ? String(cfg.Port) : '';
   return `${platform}:${host}:${port}:${db}:${schema}`.toLowerCase();
 }
 
@@ -441,6 +448,8 @@ export function ClassifyInboxSyncFailure(
       HealthStatus: 'Reauth Required',
       IsReauthRequired: true,
       IsThrottled: false,
+      // R3-M10: Preserve provider Retry-After cooldown independently of final Reauth Required health.
+      ...(retryAfterSeconds !== undefined ? { RetryAfterSeconds: retryAfterSeconds } : {}),
       SanitizedMessage: sanitized,
     };
   }
@@ -513,6 +522,35 @@ export function ClassifyInboxSyncFailure(
 export async function SendOnceOnlyReauthNotification(
   params: SendInboxReauthNotificationParams,
 ): Promise<boolean> {
+  const episodeId = params.ReauthEpisodeID?.trim() || null;
+  // R3-H05: Idempotency check — if a prior worker crashed AFTER creating the notification row for
+  // this immutable ReauthEpisodeID and BEFORE marking ReauthNotifiedAt, treat it as already delivered.
+  if (episodeId) {
+    try {
+      const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(params.Provider, params.OwnerUser);
+      const rv = RunView.FromMetadataProvider(params.Provider);
+      const existingRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: User Notifications',
+          Fields: ['ID'],
+          ExtraFilter:
+            `UserID = '${EscapeSQLString(params.OwnerUser.ID)}' AND ` +
+            `ResourceRecordID = '${EscapeSQLString(params.AccountID)}' AND ` +
+            `ResourceConfiguration LIKE '%${EscapeSQLString(episodeId)}%'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (existingRes.Success && existingRes.Results.length > 0) {
+        return true;
+      }
+    } catch {
+      // Fall through to delivery if deduplication probe is unsupported on a test provider
+    }
+  }
+
   const accountLabel = params.AccountDisplayLabel?.trim() || params.AddressOrHandle?.trim() || 'Connected Inbox Account';
   const channelNote = params.ChannelDisplayName?.trim() ? ` (${params.ChannelDisplayName.trim()})` : '';
   const title = `Reconnect ${accountLabel}${channelNote}`;
@@ -520,6 +558,11 @@ export async function SendOnceOnlyReauthNotification(
     ? ` Background sync paused: ${SanitizeInboxSyncErrorMessage(params.ErrorMessage)}`
     : ' Background sync has been paused until you reconnect this account.';
   const message = `Your Unified Inbox account "${accountLabel}" requires re-authentication.${detail}`;
+  const resourceConfigObj: Record<string, string> = {
+    AccountID: params.AccountID,
+    Action: 'ReconnectInboxAccount',
+    ...(episodeId ? { ReauthEpisodeID: episodeId } : {}),
+  };
 
   try {
     await NotificationEngine.Instance.Config(false, params.OwnerUser, params.Provider);
@@ -531,10 +574,7 @@ export async function SendOnceOnlyReauthNotification(
         message,
         resourceEntityName: 'MJ: Inbox Accounts',
         resourceRecordId: params.AccountID,
-        resourceConfiguration: {
-          AccountID: params.AccountID,
-          Action: 'ReconnectInboxAccount',
-        },
+        resourceConfiguration: resourceConfigObj,
         templateData: {
           accountLabel,
           accountId: params.AccountID,
@@ -553,13 +593,14 @@ export async function SendOnceOnlyReauthNotification(
     );
   }
 
-  return writeDirectInAppReauthNotification(params, title, message);
+  return writeDirectInAppReauthNotification(params, title, message, resourceConfigObj);
 }
 
 async function writeDirectInAppReauthNotification(
   params: SendInboxReauthNotificationParams,
   title: string,
   message: string,
+  resourceConfigObj: Record<string, string>,
 ): Promise<boolean> {
   try {
     const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(params.Provider, params.OwnerUser);
@@ -572,6 +613,7 @@ async function writeDirectInAppReauthNotification(
     notif.Message = message;
     notif.Unread = true;
     notif.ResourceRecordID = params.AccountID;
+    notif.ResourceConfiguration = JSON.stringify(resourceConfigObj);
     const saved = await notif.Save();
     if (!saved) {
       LogError(

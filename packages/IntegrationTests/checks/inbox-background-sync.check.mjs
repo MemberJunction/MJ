@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 
-import { RunView, SetProvider } from '../../MJCore/dist/index.js';
+import { RunInEntityTransaction, RunView, SetProvider } from '../../MJCore/dist/index.js';
 import { MJGlobal, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
@@ -36,6 +36,8 @@ import {
 } from '../../Scheduling/engine/dist/index.js';
 import {
   AcquireAccountSyncLease,
+  AssertAccountSyncLeaseHeldInTransaction,
+  ClaimReauthNotificationDelivery,
   CommitAccountSyncBookkeeping,
   CreateAccountSyncLeaseOwner,
   GetInboxBriefingSummaryAction,
@@ -45,6 +47,7 @@ import {
   PersistNormalizedSyncItems,
   ReleaseAccountSyncLease,
   RenewAccountSyncLease,
+  ResetInboxAccountAfterReconnect,
   UpdateInboxAccountSyncConfig,
 } from '../../Communication/inbox-server/dist/index.js';
 
@@ -121,7 +124,7 @@ async function createLiveProvider() {
   };
 }
 
-async function createUserWithUIRole(provider, systemUser, label, suffix) {
+async function createUserWithUIRole(provider, systemUser, label, suffix, tracker) {
   const rv = RunView.FromMetadataProvider(provider);
   const uiRoleRes = await rv.RunView(
     { EntityName: 'MJ: Roles', ExtraFilter: `Name = 'UI'`, ResultType: 'simple' },
@@ -140,6 +143,7 @@ async function createUserWithUIRole(provider, systemUser, label, suffix) {
   userEntity.IsActive = true;
   const savedUser = await userEntity.Save();
   assert.equal(savedUser, true, `Failed to create ${label}: ${userEntity.LatestResult?.CompleteMessage}`);
+  tracker.userIds.push(userEntity.ID);
 
   const urEntity = await provider.GetEntityObject('MJ: User Roles', systemUser);
   urEntity.NewRecord();
@@ -147,6 +151,7 @@ async function createUserWithUIRole(provider, systemUser, label, suffix) {
   urEntity.RoleID = uiRoleId;
   const savedUr = await urEntity.Save();
   assert.equal(savedUr, true, `Failed to assign UI role to ${label}: ${urEntity.LatestResult?.CompleteMessage}`);
+  tracker.userRoleIds.push(urEntity.ID);
 
   await UserCache.Instance.Refresh(provider, true);
   const cached = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, userEntity.ID));
@@ -187,6 +192,10 @@ async function main() {
   let systemUser = null;
   const fixtureAccountIds = [];
   const fixtureUserIds = [];
+  const fixtureUserRoleIds = [];
+  const fixtureUcaIds = [];
+  const fixtureRuleIds = [];
+  const fixtureTracker = { userIds: fixtureUserIds, userRoleIds: fixtureUserRoleIds };
 
   try {
     SetProvider(provider);
@@ -233,9 +242,8 @@ async function main() {
     const ucaTypeId = msType.ID;
 
     // Seed Alice & Bob (real non-owner UI users)
-    const alice = await createUserWithUIRole(provider, systemUser, 'Alice', suffix);
-    const bob = await createUserWithUIRole(provider, systemUser, 'Bob', suffix);
-    fixtureUserIds.push(alice.ID, bob.ID);
+    const alice = await createUserWithUIRole(provider, systemUser, 'Alice', suffix, fixtureTracker);
+    const bob = await createUserWithUIRole(provider, systemUser, 'Bob', suffix, fixtureTracker);
 
     // Seed Alice's UserConnectedAccount (so we prove real re-auth reset hook!)
     const aliceUca = await provider.GetEntityObject('MJ: User Connected Accounts', systemUser);
@@ -248,6 +256,7 @@ async function main() {
     aliceUca.DisplayName = 'Alice Microsoft 365';
     aliceUca.ConnectedAt = new Date(Date.now() - 3600_000);
     assert.equal(await aliceUca.Save(), true, `Failed to create Alice UCA: ${aliceUca.LatestResult?.CompleteMessage}`);
+    fixtureUcaIds.push(aliceUca.ID);
 
     // Seed Alice's Outlook & Teams Inbox accounts + Bob's Outlook Inbox account
     const aliceOutlook = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
@@ -267,6 +276,7 @@ async function main() {
     aliceTeams.NewRecord();
     aliceTeams.ChannelTypeID = teamsCh.ID;
     aliceTeams.OwnerUserID = alice.ID;
+    aliceTeams.UserConnectedAccountID = aliceUca.ID;
     aliceTeams.AccountScope = 'Personal';
     aliceTeams.DisplayLabel = `Alice Teams ${suffix}`;
     aliceTeams.AddressOrHandle = alice.Email;
@@ -336,17 +346,77 @@ async function main() {
     forgedCreate.DisplayLabel = `Forged Create ${suffix}`;
     forgedCreate.AddressOrHandle = alice.Email;
     forgedCreate.IsActive = true;
+    // R3-M02: Verify SyncCursorJSON/LastSyncError/LastSyncedAt/ReauthEpisodeID/CursorResetRevision are read-only AllowUpdateAPI=0 getters!
+    const acctProto = Object.getPrototypeOf(forgedCreate);
+    for (const roCol of ['SyncCursorJSON', 'LastSyncError', 'LastSyncedAt', 'SyncLeaseOwner', 'ReauthEpisodeID', 'CursorResetRevision']) {
+      const desc = Object.getOwnPropertyDescriptor(acctProto, roCol);
+      assert.equal(desc?.set, undefined, `R3-M02: ${roCol} must be read-only (AllowUpdateAPI = 0) on generated MJInboxAccountEntity`);
+    }
     forgedCreate.HealthStatus = 'Reauth Required';
-    forgedCreate.SyncCursorJSON = '{"cursor":"forged"}';
     const createTamperSaved = await forgedCreate.Save();
-    assert.equal(createTamperSaved, false, 'R2-H02: Non-system client Create must NOT set forged HealthStatus/SyncCursorJSON');
+    assert.equal(createTamperSaved, false, 'R2-H02: Non-system client Create must NOT set forged HealthStatus');
 
     const tamperHealth = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
     assert.equal(await tamperHealth.Load(aliceOutlook.ID), true);
     tamperHealth.HealthStatus = 'Reauth Required';
     const healthTamperSaved = await tamperHealth.Save();
     assert.equal(healthTamperSaved, false, 'R2-H02: Non-system client Update must NOT mutate HealthStatus');
-    console.log(`  ✅ R2-H02 + R2-H08 + R2-M03 PASSED [${platform}]: Unified Create/Update guard, fixture-scoped job (persistent job untouched), account-targeted coverage verified`);
+
+    // R3-M02 LIVE STALE-SNAPSHOT PRESERVATION: load stale snapshot as Alice, advance lease/cursor/health in DB, save DisplayLabel edit -> live operational state MUST survive intact on BOTH SQL & PG!
+    const staleDisplayEdit = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
+    assert.equal(await staleDisplayEdit.Load(aliceOutlook.ID), true);
+    const m02Lease = CreateAccountSyncLeaseOwner('r3-m02-live');
+    assert.equal((await AcquireAccountSyncLease(provider, alice, aliceOutlook.ID, m02Lease, 120)).Acquired, true);
+    const m02Commit = await CommitAccountSyncBookkeeping(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      LeaseOwner: m02Lease,
+      ExpectedConfigRevision: 0,
+      ExpectedConnectedAccountID: aliceUca.ID,
+      HealthStatus: 'Throttled',
+      UpdateLastSyncError: true,
+      LastSyncError: 'HTTP 429 live throttle',
+      UpdateCursor: true,
+      SyncCursorJSON: '{"cursor":"live-m02-cursor"}',
+      ConsecutiveSyncErrors: 2,
+    });
+    assert.equal(m02Commit.Committed, true);
+    staleDisplayEdit.DisplayLabel = `Alice Outlook Renamed ${suffix}`;
+    assert.equal(await staleDisplayEdit.Save(), true, `R3-M02: Non-operational DisplayLabel edit failed: ${staleDisplayEdit.LatestResult?.CompleteMessage}`);
+    const afterStaleGenericSave = (await rv.RunView(
+      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${aliceOutlook.ID}'`, ResultType: 'simple', BypassCache: true },
+      systemUser,
+    )).Results[0];
+    assert.equal(afterStaleGenericSave.DisplayLabel, `Alice Outlook Renamed ${suffix}`);
+    assert.equal(afterStaleGenericSave.SyncLeaseOwner, m02Lease, 'R3-M02: Stale generic Save must preserve live SyncLeaseOwner');
+    assert.equal(afterStaleGenericSave.SyncCursorJSON, '{"cursor":"live-m02-cursor"}', 'R3-M02: Stale generic Save must preserve live SyncCursorJSON');
+    assert.equal(afterStaleGenericSave.HealthStatus, 'Throttled', 'R3-M02: Stale generic Save must preserve live HealthStatus');
+    assert.equal(await ReleaseAccountSyncLease(provider, alice, aliceOutlook.ID, m02Lease), true);
+    const restoreLabel = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
+    assert.equal(await restoreLabel.Load(aliceOutlook.ID), true);
+    restoreLabel.DisplayLabel = `Alice Outlook ${suffix}`;
+    assert.equal(await restoreLabel.Save(), true, `Failed restoring DisplayLabel: ${restoreLabel.LatestResult?.CompleteMessage}`);
+    // Restore Healthy & original label/null cursor for Criteria 1-6
+    await (async () => {
+      const resetLease = CreateAccountSyncLeaseOwner('r3-m02-reset');
+      assert.equal((await AcquireAccountSyncLease(provider, alice, aliceOutlook.ID, resetLease, 60)).Acquired, true);
+      await CommitAccountSyncBookkeeping(provider, systemUser, {
+        AccountID: aliceOutlook.ID,
+        LeaseOwner: resetLease,
+        ExpectedConfigRevision: 0,
+        ExpectedConnectedAccountID: aliceUca.ID,
+        HealthStatus: 'Healthy',
+        UpdateLastSyncError: true,
+        LastSyncError: null,
+        UpdateCursor: true,
+        SyncCursorJSON: null,
+        UpdateNextBackgroundSyncAt: true,
+        NextBackgroundSyncAt: null,
+        ConsecutiveSyncErrors: 0,
+        ClearProviderRetryAfter: true,
+      });
+      await ReleaseAccountSyncLease(provider, alice, aliceOutlook.ID, resetLease);
+    })();
+    console.log(`  ✅ R2-H02 + R3-M02 + R2-H08 + R2-M03 PASSED [${platform}]: Unified Create/Update guard, AllowUpdateAPI=0 CRUD stripping + stale-snapshot preservation, fixture-scoped job, account-targeted coverage verified`);
 
     // Seed a deterministic triage rule for Alice (Urgent Board Deck -> Priority = Urgent, SkipAITriage = true)
     const aliceRule = await provider.GetEntityObject('MJ: Inbox Rules', alice);
@@ -362,6 +432,7 @@ async function main() {
       SkipAITriage: true,
     });
     assert.equal(await aliceRule.Save(), true, `Failed to create Alice rule: ${aliceRule.LatestResult?.CompleteMessage}`);
+    fixtureRuleIds.push(aliceRule.ID);
 
     // Deterministic driver harness restricted strictly to fixtureAccountIds!
     const seenPrincipals = [];
@@ -877,12 +948,22 @@ async function main() {
     const w1Token = CreateAccountSyncLeaseOwner('r2-h03-w1');
     const w2Token = CreateAccountSyncLeaseOwner('r2-h03-w2');
     assert.equal((await AcquireAccountSyncLease(provider, alice, aliceOutlook.ID, w1Token, 120)).Acquired, true);
+    // R3-H02: AssertAccountSyncLeaseHeldInTransaction succeeds inside RunInEntityTransaction while w1 holds lease!
+    const w1HeldTx = await RunInEntityTransaction(provider, async () =>
+      AssertAccountSyncLeaseHeldInTransaction(provider, alice, aliceOutlook.ID, w1Token),
+    );
+    assert.equal(w1HeldTx, true, 'R3-H02: spInboxAssertAccountSyncLeaseHeld must succeed when w1 holds unexpired lease');
     await execDirectSql(
       `UPDATE [${schemaName}].[InboxAccount] SET [SyncLeaseExpiresAt] = DATEADD(SECOND, -10, SYSDATETIMEOFFSET()) WHERE [ID] = @p0`,
       `UPDATE "${schemaName}"."InboxAccount" SET "SyncLeaseExpiresAt" = clock_timestamp() - interval '10 seconds' WHERE "ID" = $1`,
       [aliceOutlook.ID],
     );
     assert.equal((await AcquireAccountSyncLease(provider, alice, aliceOutlook.ID, w2Token, 120)).Acquired, true);
+    // R3-H02: After w2 takes over, w1 transactional fence MUST return false before any thread/message write!
+    const w1LostTx = await RunInEntityTransaction(provider, async () =>
+      AssertAccountSyncLeaseHeldInTransaction(provider, alice, aliceOutlook.ID, w1Token),
+    );
+    assert.equal(w1LostTx, false, 'R3-H02: spInboxAssertAccountSyncLeaseHeld must reject stale worker w1 inside transaction');
     const revNowRow = (await rv.RunView(
       { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${aliceOutlook.ID}'`, ResultType: 'simple', BypassCache: true },
       systemUser,
@@ -891,6 +972,7 @@ async function main() {
       AccountID: aliceOutlook.ID,
       LeaseOwner: w2Token,
       ExpectedConfigRevision: Number(revNowRow.SyncConfigRevision ?? 0),
+      ExpectedConnectedAccountID: aliceUca.ID,
       HealthStatus: 'Healthy',
       UpdateLastSyncError: true,
       LastSyncError: null,
@@ -907,6 +989,7 @@ async function main() {
       AccountID: aliceOutlook.ID,
       LeaseOwner: w1Token,
       ExpectedConfigRevision: Number(revNowRow.SyncConfigRevision ?? 0),
+      ExpectedConnectedAccountID: aliceUca.ID,
       HealthStatus: 'Disconnected',
       UpdateLastSyncError: true,
       LastSyncError: 'Stale worker overwrite',
@@ -935,6 +1018,7 @@ async function main() {
       AccountID: aliceOutlook.ID,
       LeaseOwner: h12Token,
       ExpectedConfigRevision: revBeforeCfg,
+      ExpectedConnectedAccountID: aliceUca.ID,
       HealthStatus: 'Throttled',
       UpdateLastSyncError: true,
       LastSyncError: 'HTTP 429 Retry-After 600s',
@@ -956,6 +1040,26 @@ async function main() {
     });
     assert.equal(cfgUpdate.Updated, true);
     assert.equal(cfgUpdate.SyncConfigRevision, revBeforeCfg + 1, 'R2-H12: SyncConfigRevision must increment');
+    // R3-M08: Stale ExpectedConfigRevision returns Conflict=true without mutating row!
+    const staleCfgConflict = await UpdateInboxAccountSyncConfig(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      ExpectedConfigRevision: revBeforeCfg,
+      UpdateIsActive: true,
+      IsActive: false,
+    });
+    assert.equal(staleCfgConflict.Updated, false, 'R3-M08: Stale ExpectedConfigRevision must NOT update');
+    assert.equal(staleCfgConflict.Conflict, true, 'R3-M08: Stale ExpectedConfigRevision must return Conflict=true');
+    // R3-M09: Interval-only update with ResetCursor=false increments SyncConfigRevision while keeping CursorResetRevision unchanged!
+    const cursorRevAfterReset = cfgUpdate.CursorResetRevision;
+    const intervalOnlyCfg = await UpdateInboxAccountSyncConfig(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      ExpectedConfigRevision: cfgUpdate.SyncConfigRevision,
+      UpdateBgInterval: true,
+      BackgroundSyncIntervalMinutes: 30,
+    });
+    assert.equal(intervalOnlyCfg.Updated, true);
+    assert.equal(intervalOnlyCfg.SyncConfigRevision, cfgUpdate.SyncConfigRevision + 1, 'R3-M09: SyncConfigRevision increments on interval edit');
+    assert.equal(intervalOnlyCfg.CursorResetRevision, cursorRevAfterReset, 'R3-M09: CursorResetRevision must NOT increment on interval-only edit');
     assert.ok(
       cfgUpdate.NextBackgroundSyncAt && cfgUpdate.NextBackgroundSyncAt.getTime() >= cooldownUntil.getTime() - 2000,
       'R2-M16: ResetCursor must preserve active ProviderRetryAfterUntil cooldown',
@@ -965,6 +1069,8 @@ async function main() {
       AccountID: aliceOutlook.ID,
       LeaseOwner: h12Token,
       ExpectedConfigRevision: revBeforeCfg,
+      ExpectedCursorResetRevision: Number(afterH03.CursorResetRevision ?? 0),
+      ExpectedConnectedAccountID: aliceUca.ID,
       HealthStatus: 'Healthy',
       UpdateLastSyncError: true,
       LastSyncError: null,
@@ -1016,6 +1122,39 @@ async function main() {
     });
     assert.equal(enterReauthRes.Committed, true);
     assert.equal(enterReauthRes.ShouldSendReauthNotification, true);
+    const epA = enterReauthRes.ReauthEpisodeID;
+    assert.ok(epA, 'R3-H05: Entering reauth episode must mint immutable ReauthEpisodeID');
+
+    // R3-H05: Expire initial claim TTL and race TWO concurrent reconcilers calling spInboxClaimReauthNotificationDelivery -> EXACTLY ONE wins!
+    await execDirectSql(
+      `UPDATE [${schemaName}].[InboxAccount] SET [ReauthNotificationClaimExpiresAt] = DATEADD(SECOND, -5, SYSDATETIMEOFFSET()) WHERE [ID] = @p0`,
+      `UPDATE "${schemaName}"."InboxAccount" SET "ReauthNotificationClaimExpiresAt" = clock_timestamp() - interval '5 seconds' WHERE "ID" = $1`,
+      [aliceOutlook.ID],
+    );
+    const [liveClaim1, liveClaim2] = await Promise.all([
+      ClaimReauthNotificationDelivery(provider, systemUser, aliceOutlook.ID, 120),
+      ClaimReauthNotificationDelivery(provider, systemUser, aliceOutlook.ID, 120),
+    ]);
+    assert.equal(
+      [liveClaim1.Claimed, liveClaim2.Claimed].filter(Boolean).length,
+      1,
+      'R3-H05: Concurrent spInboxClaimReauthNotificationDelivery must grant exclusive delivery to EXACTLY ONE reconciler',
+    );
+
+    // R3-H07: Mid-sync UCA binding mismatch must be rejected as BINDING_CHANGED!
+    const wrongUcaCommit = await CommitAccountSyncBookkeeping(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      LeaseOwner: h06Token,
+      ExpectedConfigRevision: Number(afterH12.SyncConfigRevision ?? 0),
+      ExpectedConnectedAccountID: crypto.randomUUID(),
+      ExpectedConnectedAt: oldConnAt,
+      HealthStatus: 'Healthy',
+      UpdateLastSyncError: true,
+      LastSyncError: null,
+      ConsecutiveSyncErrors: 0,
+    });
+    assert.equal(wrongUcaCommit.Committed, false);
+    assert.equal(wrongUcaCommit.Reason, 'BINDING_CHANGED', 'R3-H07: Mismatched ExpectedConnectedAccountID must return BINDING_CHANGED');
 
     // User reconnects WHILE notification delivery is in flight!
     const ucaReconnect2 = await provider.GetEntityObject('MJ: User Connected Accounts', systemUser);
@@ -1026,10 +1165,25 @@ async function main() {
 
     // Late MarkReauthNotificationDelivered MUST return false and NEVER restore Reauth Required!
     assert.equal(
-      await MarkReauthNotificationDelivered(provider, systemUser, aliceOutlook.ID),
+      await MarkReauthNotificationDelivered(provider, systemUser, aliceOutlook.ID, epA, aliceUca.ID),
       false,
-      'R2-H06: Late MarkReauthNotificationDelivered after reconnect must return false',
+      'R2-H06/R3-H05: Late MarkReauthNotificationDelivered after reconnect must return false',
     );
+    // R3-H07: Late stale Healthy commit with oldConnAt MUST ALSO be fenced as RECONNECTED!
+    const staleHealthyRes = await CommitAccountSyncBookkeeping(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      LeaseOwner: h06Token,
+      ExpectedConfigRevision: Number(afterH12.SyncConfigRevision ?? 0),
+      ExpectedConnectedAccountID: aliceUca.ID,
+      ExpectedConnectedAt: oldConnAt,
+      HealthStatus: 'Healthy',
+      UpdateCursor: true,
+      SyncCursorJSON: '{"cursor":"stale-pre-reconnect"}',
+      ConsecutiveSyncErrors: 0,
+    });
+    assert.equal(staleHealthyRes.Committed, false);
+    assert.equal(staleHealthyRes.Reason, 'RECONNECTED', 'R3-H07: Stale Healthy commit after reconnect must be fenced as RECONNECTED');
+
     // Late stale EnterReauthEpisode with oldConnAt MUST return RECONNECTED and keep Healthy!
     const staleReauthRes = await CommitAccountSyncBookkeeping(provider, systemUser, {
       AccountID: aliceOutlook.ID,
@@ -1045,6 +1199,39 @@ async function main() {
     });
     assert.equal(staleReauthRes.Committed, false);
     assert.equal(staleReauthRes.Reason, 'RECONNECTED', 'R2-H06: Stale 401 after reconnect must be fenced as RECONNECTED');
+
+    // R3-H05: Enter Episode B -> verify stale Episode A acknowledgement CANNOT consume Episode B!
+    const enterEpB = await CommitAccountSyncBookkeeping(provider, systemUser, {
+      AccountID: aliceOutlook.ID,
+      LeaseOwner: h06Token,
+      ExpectedConfigRevision: Number(afterH12.SyncConfigRevision ?? 0),
+      ExpectedConnectedAccountID: aliceUca.ID,
+      ExpectedConnectedAt: ucaReconnect2.ConnectedAt,
+      HealthStatus: 'Reauth Required',
+      UpdateLastSyncError: true,
+      LastSyncError: 'HTTP 401 episode B',
+      ConsecutiveSyncErrors: 1,
+      EnterReauthEpisode: true,
+    });
+    assert.equal(enterEpB.Committed, true);
+    const epB = enterEpB.ReauthEpisodeID;
+    assert.ok(epB && epB !== epA, 'R3-H05: Episode B must mint a distinct ReauthEpisodeID');
+    assert.equal(
+      await MarkReauthNotificationDelivered(provider, systemUser, aliceOutlook.ID, epA, aliceUca.ID),
+      false,
+      'R3-H05: Stale Episode A mark MUST NOT consume Episode B',
+    );
+    assert.equal(
+      await MarkReauthNotificationDelivered(provider, systemUser, aliceOutlook.ID, epB, aliceUca.ID),
+      true,
+      'R3-H05: Matching Episode B mark must succeed',
+    );
+    // R3-H07: Episode-fenced ResetInboxAccountAfterReconnect rejects wrong episode ID!
+    assert.equal(
+      await ResetInboxAccountAfterReconnect(provider, systemUser, aliceOutlook.ID, aliceUca.ID, epA),
+      false,
+      'R3-H07: ResetInboxAccountAfterReconnect with stale Episode A must return false',
+    );
     assert.equal(await ReleaseAccountSyncLease(provider, alice, aliceOutlook.ID, h06Token), true);
 
     // R2-H07: Simulate a missed reconnect reset (DB row stuck in Reauth Required with older LastReauthEpisodeConnectedAt)
@@ -1056,11 +1243,12 @@ async function main() {
     const reconcileResetOutcome = await svc.ReconcileReauthAccounts(provider, systemUser, { AccountIDs: [aliceOutlook.ID] });
     assert.equal(reconcileResetOutcome.AccountsResetAfterReconnect, 1, 'R2-H07: ReconcileReauthAccounts must self-heal missed reconnect reset');
 
-    // R2-H05: Simulate failed notification delivery (Reauth Required with current episode ConnectedAt & ReauthNotificationPending = 1)
+    // R2-H05/R3-H05: Simulate failed notification delivery (Reauth Required with current episode ConnectedAt, ReauthEpisodeID, expired claim TTL & ReauthNotificationPending = 1)
+    const simEpC = crypto.randomUUID();
     await execDirectSql(
-      `UPDATE [${schemaName}].[InboxAccount] SET [HealthStatus] = 'Reauth Required', [ReauthNotificationPending] = 1, [ReauthNotifiedAt] = NULL, [LastReauthEpisodeConnectedAt] = @p1 WHERE [ID] = @p0`,
-      `UPDATE "${schemaName}"."InboxAccount" SET "HealthStatus" = 'Reauth Required', "ReauthNotificationPending" = TRUE, "ReauthNotifiedAt" = NULL, "LastReauthEpisodeConnectedAt" = $2 WHERE "ID" = $1`,
-      [aliceOutlook.ID, ucaReconnect2.ConnectedAt],
+      `UPDATE [${schemaName}].[InboxAccount] SET [HealthStatus] = 'Reauth Required', [ReauthNotificationPending] = 1, [ReauthNotifiedAt] = NULL, [ReauthEpisodeID] = @p2, [ReauthNotificationClaimExpiresAt] = NULL, [LastReauthEpisodeConnectedAt] = @p1 WHERE [ID] = @p0`,
+      `UPDATE "${schemaName}"."InboxAccount" SET "HealthStatus" = 'Reauth Required', "ReauthNotificationPending" = TRUE, "ReauthNotifiedAt" = NULL, "ReauthEpisodeID" = $3, "ReauthNotificationClaimExpiresAt" = NULL, "LastReauthEpisodeConnectedAt" = $2 WHERE "ID" = $1`,
+      [aliceOutlook.ID, ucaReconnect2.ConnectedAt, simEpC],
     );
     const reconcileNotifOutcome = await svc.ReconcileReauthAccounts(provider, systemUser, { AccountIDs: [aliceOutlook.ID] });
     assert.equal(reconcileNotifOutcome.PendingNotificationsDelivered, 1, 'R2-H05: ReconcileReauthAccounts must deliver durable pending reauth notification');
@@ -1127,7 +1315,7 @@ async function main() {
     assert.equal(postRecoveryThread.TriagePriority, 'Urgent', 'R2-H04: Deterministic rule must run on recovered INGESTION_PENDING message');
 
     // R2-M04: Blocked row-lock wait on second DB connection verifies lease expiry is sampled AFTER lock release!
-    const lockWaitMs = 1500;
+    const lockWaitMs = 2500;
     let lockReleasedAtMs = 0;
     if (platform === 'postgresql') {
       const pgMod = require('../../PostgreSQLDataProvider/node_modules/pg');
@@ -1143,7 +1331,7 @@ async function main() {
         const acquiredAfterWait = await waiterPromise;
         assert.equal(acquiredAfterWait.Acquired, true, 'R2-M04 PG: Lease acquisition must succeed after lock release');
         assert.ok(
-          acquiredAfterWait.ExpiresAt && acquiredAfterWait.ExpiresAt.getTime() - lockReleasedAtMs >= 28_000,
+          acquiredAfterWait.ExpiresAt && acquiredAfterWait.ExpiresAt.getTime() - lockReleasedAtMs >= 29_000,
           `R2-M04 PG: Lease TTL must be sampled AFTER lock release (remaining=${acquiredAfterWait.ExpiresAt ? acquiredAfterWait.ExpiresAt.getTime() - lockReleasedAtMs : -1}ms)`,
         );
         await ReleaseAccountSyncLease(provider, alice, aliceOutlook.ID, acquiredAfterWait.LeaseOwner);
@@ -1165,7 +1353,7 @@ async function main() {
         const acquiredAfterWait = await waiterPromise;
         assert.equal(acquiredAfterWait.Acquired, true, 'R2-M04 SQL Server: Lease acquisition must succeed after lock release');
         assert.ok(
-          acquiredAfterWait.ExpiresAt && acquiredAfterWait.ExpiresAt.getTime() - lockReleasedAtMs >= 28_000,
+          acquiredAfterWait.ExpiresAt && acquiredAfterWait.ExpiresAt.getTime() - lockReleasedAtMs >= 29_000,
           `R2-M04 SQL Server: Lease TTL must be sampled AFTER lock release (remaining=${acquiredAfterWait.ExpiresAt ? acquiredAfterWait.ExpiresAt.getTime() - lockReleasedAtMs : -1}ms)`,
         );
         await ReleaseAccountSyncLease(provider, alice, aliceOutlook.ID, acquiredAfterWait.LeaseOwner);
@@ -1197,32 +1385,117 @@ async function main() {
       }
     }
     if (systemUser) {
+      for (const ruleId of fixtureRuleIds) {
+        try {
+          const r = await provider.GetEntityObject('MJ: Inbox Rules', systemUser);
+          const loaded = await r.Load(ruleId);
+          if (!loaded) {
+            cleanupErrors.push(`Failed to Load fixture rule ${ruleId} during cleanup`);
+          } else if (!(await r.Delete())) {
+            cleanupErrors.push(`Failed to delete fixture rule ${ruleId}: ${r.LatestResult?.CompleteMessage}`);
+          }
+        } catch (err) {
+          cleanupErrors.push(`Exception deleting fixture rule ${ruleId}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       for (const acctId of fixtureAccountIds) {
         try {
+          const rvCleanup = RunView.FromMetadataProvider(provider);
+          const thrRes = await rvCleanup.RunView(
+            { EntityName: 'MJ: Inbox Threads', ExtraFilter: `AccountID = '${acctId}'`, Fields: ['ID'], ResultType: 'simple' },
+            systemUser,
+          );
+          if (thrRes.Success && thrRes.Results.length > 0) {
+            for (const thrRow of thrRes.Results) {
+              const msgRes = await rvCleanup.RunView(
+                { EntityName: 'MJ: Inbox Messages', ExtraFilter: `ThreadID = '${thrRow.ID}'`, Fields: ['ID'], ResultType: 'simple' },
+                systemUser,
+              );
+              if (msgRes.Success) {
+                for (const msgRow of msgRes.Results) {
+                  const linkRes = await rvCleanup.RunView(
+                    { EntityName: 'MJ: Inbox Entity Links', ExtraFilter: `MessageID = '${msgRow.ID}'`, Fields: ['ID'], ResultType: 'simple' },
+                    systemUser,
+                  );
+                  if (linkRes.Success) {
+                    for (const linkRow of linkRes.Results) {
+                      const lnk = await provider.GetEntityObject('MJ: Inbox Entity Links', systemUser);
+                      if (await lnk.Load(linkRow.ID)) await lnk.Delete();
+                    }
+                  }
+                  const m = await provider.GetEntityObject('MJ: Inbox Messages', systemUser);
+                  if (await m.Load(msgRow.ID)) await m.Delete();
+                }
+              }
+              const t = await provider.GetEntityObject('MJ: Inbox Threads', systemUser);
+              if (await t.Load(thrRow.ID)) await t.Delete();
+            }
+          }
           const e = await provider.GetEntityObject('MJ: Inbox Accounts', systemUser);
-          if (await e.Load(acctId)) {
-            e.IsActive = false;
-            const saved = await e.Save();
-            if (!saved) {
-              cleanupErrors.push(`Failed to deactivate fixture account ${acctId}: ${e.LatestResult?.CompleteMessage}`);
+          const loaded = await e.Load(acctId);
+          if (!loaded) {
+            cleanupErrors.push(`Failed to Load fixture account ${acctId} during cleanup`);
+          } else {
+            const deleted = await e.Delete();
+            if (!deleted) {
+              e.IsActive = false;
+              const saved = await e.Save();
+              if (!saved) {
+                cleanupErrors.push(`Failed to delete or deactivate fixture account ${acctId}: ${e.LatestResult?.CompleteMessage}`);
+              }
             }
           }
         } catch (err) {
-          cleanupErrors.push(`Exception deactivating fixture account ${acctId}: ${err instanceof Error ? err.message : String(err)}`);
+          cleanupErrors.push(`Exception cleaning fixture account ${acctId}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      for (const ucaId of fixtureUcaIds) {
+        try {
+          const uca = await provider.GetEntityObject('MJ: User Connected Accounts', systemUser);
+          const loaded = await uca.Load(ucaId);
+          if (!loaded) {
+            cleanupErrors.push(`Failed to Load fixture UCA ${ucaId} during cleanup`);
+          } else if (!(await uca.Delete())) {
+            uca.Status = 'Disconnected';
+            if (!(await uca.Save())) {
+              cleanupErrors.push(`Failed to delete or disconnect fixture UCA ${ucaId}: ${uca.LatestResult?.CompleteMessage}`);
+            }
+          }
+        } catch (err) {
+          cleanupErrors.push(`Exception cleaning fixture UCA ${ucaId}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      for (const urId of fixtureUserRoleIds) {
+        try {
+          const ur = await provider.GetEntityObject('MJ: User Roles', systemUser);
+          const loaded = await ur.Load(urId);
+          if (!loaded) {
+            cleanupErrors.push(`Failed to Load fixture user role ${urId} during cleanup`);
+          } else if (!(await ur.Delete())) {
+            cleanupErrors.push(`Failed to delete fixture user role ${urId}: ${ur.LatestResult?.CompleteMessage}`);
+          }
+        } catch (err) {
+          cleanupErrors.push(`Exception deleting fixture user role ${urId}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
       for (const uid of fixtureUserIds) {
         try {
           const u = await provider.GetEntityObject('MJ: Users', systemUser);
-          if (await u.Load(uid)) {
-            u.IsActive = false;
-            const saved = await u.Save();
-            if (!saved) {
-              cleanupErrors.push(`Failed to deactivate fixture user ${uid}: ${u.LatestResult?.CompleteMessage}`);
+          const loaded = await u.Load(uid);
+          if (!loaded) {
+            cleanupErrors.push(`Failed to Load fixture user ${uid} during cleanup`);
+          } else {
+            const deleted = await u.Delete();
+            if (!deleted) {
+              u.IsActive = false;
+              const saved = await u.Save();
+              if (!saved) {
+                cleanupErrors.push(`Failed to delete or deactivate fixture user ${uid}: ${u.LatestResult?.CompleteMessage}`);
+              }
             }
           }
         } catch (err) {
-          cleanupErrors.push(`Exception deactivating fixture user ${uid}: ${err instanceof Error ? err.message : String(err)}`);
+          cleanupErrors.push(`Exception cleaning fixture user ${uid}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }

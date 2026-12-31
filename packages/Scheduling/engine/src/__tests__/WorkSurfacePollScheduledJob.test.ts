@@ -1,11 +1,12 @@
 import { UUIDMap } from '@memberjunction/global';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RunView, type UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJScheduledJobEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import type { WorkActivityAttentionPassResult } from '@memberjunction/ai-agents';
 import { BaseScheduledJob, type ScheduledJobExecutionContext } from '../BaseScheduledJob';
 import {
+    DiscoverInboxCoveredWorkSurfaces,
     DiscoverOptedInWorkSurfaceUsers,
     WorkSurfacePollScheduledJob,
 } from '../drivers/WorkSurfacePollScheduledJob';
@@ -424,6 +425,150 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         const res = await driver.Execute(makeContext({ MaxUsersPerRun: 2 }));
         expect(res.Success).toBe(false);
         expect(attempted).toHaveLength(2);
+    });
+
+    it('R3-H08: fails closed to preserve fallback polling when UCA inventory lookup fails or when only an unbound Inbox account exists', async () => {
+        const aliceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const jobId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+        const chOutlookId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+        const msTypeId = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+        const uca1Id = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+        const uca2Id = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2';
+
+        const makeMockProvider = (opts: {
+            ucaTypeFails?: boolean;
+            ucaLookupFails?: boolean;
+            inboxUcaId: string | null;
+        }) =>
+            ({
+                RunView: vi.fn(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Scheduled Job Types') {
+                        return { Success: true, Results: [{ ID: 'jt-1' }] };
+                    }
+                    if (params.EntityName === 'MJ: Scheduled Jobs') {
+                        return { Success: true, Results: [{ ID: jobId, Configuration: null }] };
+                    }
+                    if (params.EntityName === 'MJ: Inbox Channel Types') {
+                        return { Success: true, Results: [{ ID: chOutlookId, DriverClass: 'OutlookGraph', IsActive: true }] };
+                    }
+                    if (params.EntityName === 'MJ: Inbox Accounts') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: 'ffffffff-ffff-4fff-8fff-fffffffffff1',
+                                    OwnerUserID: aliceId,
+                                    ChannelTypeID: chOutlookId,
+                                    UserConnectedAccountID: opts.inboxUcaId,
+                                    HealthStatus: 'Healthy',
+                                },
+                            ],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Account Types') {
+                        if (opts.ucaTypeFails) {
+                            return { Success: false, ErrorMessage: 'UCA type lookup failed', Results: [] };
+                        }
+                        return { Success: true, Results: [{ ID: msTypeId, Name: 'Microsoft 365' }] };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Accounts') {
+                        if (opts.ucaLookupFails) {
+                            return { Success: false, ErrorMessage: 'UCA lookup failed', Results: [] };
+                        }
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: uca1Id, UserID: aliceId, TypeID: msTypeId, Status: 'Connected' },
+                                { ID: uca2Id, UserID: aliceId, TypeID: msTypeId, Status: 'Connected' },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            }) as unknown as IMetadataProvider;
+
+        const sysUser = { ID: '11111111-1111-4111-8111-111111111111', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+
+        // 1. UCA type lookup fails -> MicrosoftMail MUST NOT be marked covered
+        const resTypeFail = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: makeMockProvider({ ucaTypeFails: true, inboxUcaId: uca1Id }),
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(resTypeFail.CoveredSurfacesByUser.Get(aliceId)?.has('MicrosoftMail') ?? false).toBe(false);
+
+        // 2. UCA connection lookup fails -> MicrosoftMail MUST NOT be marked covered
+        const resUcaFail = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: makeMockProvider({ ucaLookupFails: true, inboxUcaId: uca1Id }),
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(resUcaFail.CoveredSurfacesByUser.Get(aliceId)?.has('MicrosoftMail') ?? false).toBe(false);
+
+        // 3. Inbox account is unbound (UserConnectedAccountID = null) while user has active personal Microsoft UCAs -> MUST NOT suppress fallback!
+        const resUnbound = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: makeMockProvider({ inboxUcaId: null }),
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(resUnbound.CoveredSurfacesByUser.Get(aliceId)?.has('MicrosoftMail') ?? false).toBe(false);
+    });
+
+    it('R3-M14: ranks candidate users by oldest uncovered surface LastSyncedAt so mixed-coverage users with stale covered mail do not starve uncovered users', async () => {
+        const mixedUser = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa11';
+        const starvedUser = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa22';
+        const covered = new UUIDMap<Set<string>>();
+        covered.Set(mixedUser, new Set(['microsoftmail']));
+
+        const enabledByUser = new UUIDMap<string[]>();
+        enabledByUser.Set(mixedUser, ['MicrosoftMail', 'MicrosoftCalendar']);
+        enabledByUser.Set(starvedUser, ['MicrosoftCalendar']);
+
+        const lastSyncedByUser = new UUIDMap<Map<string, number | null>>();
+        // mixedUser has VERY OLD covered mail (Jan 1) + FRESH uncovered calendar (Dec 30)
+        lastSyncedByUser.Set(
+            mixedUser,
+            new Map<string, number | null>([
+                ['microsoftmail', Date.parse('2026-01-01T00:00:00Z')],
+                ['microsoftcalendar', Date.parse('2026-12-30T12:00:00Z')],
+            ])
+        );
+        // starvedUser has OLDER uncovered calendar (Jun 1) -> MUST rank ahead of mixedUser!
+        lastSyncedByUser.Set(
+            starvedUser,
+            new Map<string, number | null>([['microsoftcalendar', Date.parse('2026-06-01T00:00:00Z')]])
+        );
+
+        const polledOrder: string[] = [];
+        const driver = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: async () => ({
+                OrgEnabledSurfaceCodes: ['MicrosoftMail', 'MicrosoftCalendar'],
+                // Discovery returned mixedUser first because of its stale covered MicrosoftMail
+                EligibleUserIDs: [mixedUser, starvedUser],
+                EnabledSurfacesByUser: enabledByUser,
+                SurfaceLastSyncedMsByUser: lastSyncedByUser,
+            }),
+            DiscoverInboxCoverage: async () => ({
+                Status: 'active',
+                InboxBackgroundSyncActive: true,
+                CoveredSurfacesByUser: covered,
+            }),
+            RunAttentionPass: async (_user, opts) => {
+                polledOrder.push(...(opts?.UserIDs ?? []));
+                return {
+                    UsersProcessed: 1,
+                    SurfacesSynced: opts?.SurfaceCodes?.length ?? 0,
+                    ActivitiesEvaluated: 0,
+                    ActivitiesSurfaced: 0,
+                    ActivitiesSkippedCap: 0,
+                    Failures: [],
+                };
+            },
+        });
+
+        const res = await driver.Execute(makeContext({ MaxUsersPerRun: 1 }));
+        expect(res.Success).toBe(true);
+        expect(polledOrder).toEqual([starvedUser]);
     });
 });
 

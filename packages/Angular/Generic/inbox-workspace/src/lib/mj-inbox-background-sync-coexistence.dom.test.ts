@@ -179,7 +179,10 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
     comp.ngOnDestroy();
   });
 
-  it('R2-M15: excludes Slack, ReauthRequired, and Throttled accounts from automatic foreground polling', async () => {
+  it('R2-M15 & R3-H09: excludes Slack, ReauthRequired, and future-cooled Throttled/Disconnected accounts, resumes expired Throttled accounts, and forwards Automatic: true on silent polls', async () => {
+    const futureIso = new Date(Date.now() + 300_000).toISOString();
+    const pastIso = new Date(Date.now() - 300_000).toISOString();
+
     const slackUncovered = makeAccount({
       ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
       DriverClass: 'Slack',
@@ -191,10 +194,25 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       HealthStatus: 'ReauthRequired',
       BackgroundSyncJobEnabled: false,
     });
-    const throttledUncovered = makeAccount({
+    const throttledFuture = makeAccount({
       ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5',
       DriverClass: 'OutlookGraph',
       HealthStatus: 'Throttled',
+      NextBackgroundSyncAt: futureIso,
+      BackgroundSyncJobEnabled: false,
+    });
+    const throttledExpired = makeAccount({
+      ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7',
+      DriverClass: 'GmailOAuth',
+      HealthStatus: 'Throttled',
+      NextBackgroundSyncAt: pastIso,
+      BackgroundSyncJobEnabled: false,
+    });
+    const disconnectedFuture = makeAccount({
+      ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8',
+      DriverClass: 'OutlookGraph',
+      HealthStatus: 'Disconnected',
+      NextBackgroundSyncAt: futureIso,
       BackgroundSyncJobEnabled: false,
     });
     const healthyUncovered = makeAccount({
@@ -204,14 +222,42 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       BackgroundSyncJobEnabled: false,
     });
 
-    const { comp } = makeHarness([slackUncovered, reauthUncovered, throttledUncovered, healthyUncovered]);
+    const { comp } = makeHarness([
+      slackUncovered,
+      reauthUncovered,
+      throttledFuture,
+      throttledExpired,
+      disconnectedFuture,
+      healthyUncovered,
+    ]);
     const syncAllSpy = vi.spyOn(comp, 'SyncAllActiveAccounts').mockResolvedValue(undefined);
 
     (comp as unknown as { onAutoSyncTick: () => void }).onAutoSyncTick();
     expect(syncAllSpy).toHaveBeenCalledWith({
       Silent: true,
-      AccountIDs: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6'],
+      AccountIDs: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6'],
     });
+
+    // Verify SyncAllActiveAccounts forwards Automatic: true ONLY when Silent: true
+    syncAllSpy.mockRestore();
+    const adapterSyncSpy = vi
+      .spyOn(InboxRemoteDataAdapter.prototype, 'SyncAccount')
+      .mockResolvedValue({ Success: true, SyncedThreads: 0, SyncedMessages: 0 });
+    vi.spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels').mockResolvedValue({
+      ChannelTypes: [],
+      Accounts: [healthyUncovered],
+    });
+    vi.spyOn(
+      comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> },
+      'refreshWorkspaceInPlace',
+    ).mockResolvedValue(undefined);
+
+    await comp.SyncAllActiveAccounts({ Silent: true, AccountIDs: [healthyUncovered.ID] });
+    expect(adapterSyncSpy).toHaveBeenCalledWith(healthyUncovered.ID, false, true);
+
+    adapterSyncSpy.mockClear();
+    await comp.SyncAllActiveAccounts({ Silent: false, AccountIDs: [healthyUncovered.ID] });
+    expect(adapterSyncSpy).toHaveBeenCalledWith(healthyUncovered.ID, false, false);
   });
 
   it('R2-M10: refreshes coverage inside SyncAllActiveAccounts so enabling background sync stops future browser foreground polling without tab reload, and keeps probing empty workspaces', async () => {
@@ -284,5 +330,67 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
     expect(comp.WorkspaceData.Accounts[0].DisplayLabel).toBe('Alice Outlook');
 
     comp.ngOnDestroy();
+  });
+
+  it('R3-M13: drains pending quiet refresh after splitter drag completes, retries failed forced quiet refreshes, fingerprints presentation fields, and forwards selected-thread rehydration', async () => {
+    vi.useFakeTimers();
+    try {
+      const account = makeAccount({ DisplayLabel: 'Original Label', DriverClass: 'OutlookGraph' });
+      const { comp } = makeHarness([account]);
+      let dragging = true;
+      (comp as unknown as { workspaceComp: { IsDraggingSplitter: () => boolean } }).workspaceComp = {
+        IsDraggingSplitter: () => dragging,
+      };
+      (comp as unknown as { activeSelectedThreadID: string | null }).activeSelectedThreadID = 'thr-selected-1';
+
+      const listChannelsSpy = vi
+        .spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels')
+        .mockRejectedValueOnce(new Error('Transient channel refresh error'))
+        .mockResolvedValue({
+          ChannelTypes: [],
+          Accounts: [makeAccount({ DisplayLabel: 'Renamed Label', DriverClass: 'OutlookGraph' })],
+        });
+      const refreshInPlaceSpy = vi
+        .spyOn(
+          comp as unknown as {
+            refreshWorkspaceInPlace: (quiet: boolean, forceRehydrateSelected?: boolean) => Promise<void>;
+          },
+          'refreshWorkspaceInPlace',
+        )
+        .mockResolvedValue(undefined);
+
+      // 1. Fingerprint detects DisplayLabel and DriverClass changes
+      const fpFn = (
+        comp as unknown as { computeAccountsSyncFingerprint: (a: InboxAccountModel[]) => string }
+      ).computeAccountsSyncFingerprint.bind(comp);
+      expect(fpFn([makeAccount({ DisplayLabel: 'A' })])).not.toBe(fpFn([makeAccount({ DisplayLabel: 'B' })]));
+      expect(fpFn([makeAccount({ DriverClass: 'OutlookGraph' })])).not.toBe(
+        fpFn([makeAccount({ DriverClass: 'GmailOAuth' })]),
+      );
+
+      // 2. Event during drag queues pending refresh + drag-drain timer (even with auto-sync off)
+      (comp as unknown as { scheduleQuietBackgroundRefresh: () => void }).scheduleQuietBackgroundRefresh();
+      expect(listChannelsSpy).not.toHaveBeenCalled();
+
+      // Still dragging after first poll -> does not fire yet
+      await vi.advanceTimersByTimeAsync(300);
+      expect(listChannelsSpy).not.toHaveBeenCalled();
+
+      // Release drag -> drains pending forced refresh -> first ListChannels fails -> schedules bounded retry!
+      dragging = false;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(listChannelsSpy).toHaveBeenCalledTimes(1);
+      expect(refreshInPlaceSpy).not.toHaveBeenCalled();
+
+      // Advance past retry delay (1500ms) -> retry succeeds, updates DisplayLabel, and forwards forceRehydrateSelected=true!
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(listChannelsSpy).toHaveBeenCalledTimes(2);
+      expect(comp.WorkspaceData.Accounts[0].DisplayLabel).toBe('Renamed Label');
+      expect(refreshInPlaceSpy).toHaveBeenCalledWith(true, true);
+
+      comp.ngOnDestroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

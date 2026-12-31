@@ -210,6 +210,8 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
           const raw = { ...a.GetAll() } as Record<string, unknown>;
           delete raw['SyncLeaseOwner'];
           delete raw['SyncLeaseExpiresAt'];
+          delete raw['ReauthEpisodeID'];
+          delete raw['ReauthNotificationClaimExpiresAt'];
           const acctDriver = a.ChannelTypeID ? driverByChannelTypeId.Get(a.ChannelTypeID) : undefined;
           const acctCovered = IsAccountCoveredByOrgBackgroundSync(a.ID, acctDriver, orgBgPolicy);
           return {
@@ -228,14 +230,25 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
   }
 }
 
+/** Extended input for `Inbox.SyncAccount` distinguishing automatic browser fallback polling from manual clicks (R3-H09). */
+export interface InboxSyncAccountInputWithMode extends InboxSyncAccountInput {
+  Automatic?: boolean;
+}
+
 @RegisterClass(BaseRemotableOperation, 'Inbox.SyncAccount')
 export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
   protected async InternalExecute(
-    input: InboxSyncAccountInput,
+    input: InboxSyncAccountInputWithMode,
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSyncAccountOutput> {
-    const res = await getSharedInboxService().SyncAccount(provider, user, input.AccountID, Boolean(input.ForceFullSync));
+    const res = await getSharedInboxService().SyncAccount(
+      provider,
+      user,
+      input.AccountID,
+      Boolean(input.ForceFullSync),
+      input.Automatic ? { Mode: 'auto_foreground' } : undefined,
+    );
     return { ...res, AccountID: input.AccountID };
   }
 }

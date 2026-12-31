@@ -548,7 +548,7 @@ export class MJInboxChannelRegistryController {
     } else if (!acct.IsActive) {
       parts.push('Next sync: Paused (inactive)');
     } else if (!acct.BackgroundSyncJobEnabled) {
-      parts.push('Next sync: Disabled (admin switch off)');
+      parts.push('Next sync: No scheduled sync for this account');
     } else {
       const nextSyncText = this.formatTelemetryTimestamp(acct.NextBackgroundSyncAt);
       if (nextSyncText) {
