@@ -22560,6 +22560,9 @@ export class MJAgentChannel_ {
     @MaxLength(36)
     LinkedRecordUUID?: string;
         
+    @Field({nullable: true}) 
+    CapabilityEnvelopeJSON?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -22687,6 +22690,9 @@ export class CreateMJAgentChannelInput {
     @Field({ nullable: true })
     ParentID: string | null;
 
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -22813,6 +22819,9 @@ export class UpdateMJAgentChannelInput {
 
     @Field({ nullable: true })
     ParentID?: string | null;
+
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -27820,6 +27829,10 @@ export class MJCalendarAvailabilityAccount_ {
     @MaxLength(100)
     OwnerUser?: string;
         
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    InboxAccount?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -29584,6 +29597,9 @@ export class MJComment_ {
     LinkedRecordUUID?: string;
         
     @Field({nullable: true}) 
+    CapabilityEnvelopeJSON?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(100)
     CommentType?: string;
         
@@ -29690,6 +29706,9 @@ export class CreateMJCommentInput {
     @Field({ nullable: true })
     ParentID: string | null;
 
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -29792,6 +29811,9 @@ export class UpdateMJCommentInput {
 
     @Field({ nullable: true })
     ParentID?: string | null;
+
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -43741,6 +43763,9 @@ export class MJConversation_ {
     @MaxLength(36)
     LinkedRecordUUID?: string;
         
+    @Field({nullable: true, description: "Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, and realtime direct actions for all runs executed inside this conversation."}) 
+    CapabilityEnvelopeJSON?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
@@ -43909,6 +43934,9 @@ export class CreateMJConversationInput {
     @Field({ nullable: true })
     ParentID: string | null;
 
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -44008,6 +44036,9 @@ export class UpdateMJConversationInput {
 
     @Field({ nullable: true })
     ParentID?: string | null;
+
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -58713,6 +58744,9 @@ export class MJFieldSuggestion_ {
     LinkedRecordUUID?: string;
         
     @Field({nullable: true}) 
+    CapabilityEnvelopeJSON?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     AIPromptRun?: string;
         
@@ -58873,6 +58907,9 @@ export class CreateMJFieldSuggestionInput {
     @Field({ nullable: true })
     ParentID: string | null;
 
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -59017,6 +59054,9 @@ export class UpdateMJFieldSuggestionInput {
 
     @Field({ nullable: true })
     ParentID?: string | null;
+
+    @Field({ nullable: true })
+    CapabilityEnvelopeJSON?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -64590,6 +64630,10 @@ export class MJInboxEntityLink_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
+    @MaxLength(500)
+    Message?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(100)
     ResolvedForUser?: string;
         
@@ -65382,6 +65426,10 @@ export class MJInboxMessage_ {
     RuleEvaluationJSON?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(200)
+    Account?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
         
@@ -66120,6 +66168,10 @@ export class MJInboxThread_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    Account?: string;
         
     @Field({nullable: true}) 
     @MaxLength(100)

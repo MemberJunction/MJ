@@ -418,6 +418,10 @@ export interface InboxAccountModel {
   ReactionCapabilities?: InboxReactionCapabilities;
   /** Optional per-channel reaction capabilities for multi-source accounts. */
   ReactionCapabilitiesByChannel?: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
+  /** When non-null, this Inbox account is owned by an AI Agent and appears in the dedicated Agent Inboxes rail section. */
+  AgentID?: string | null;
+  /** Display name of the owning AI Agent (projected from `MJ: Inbox Accounts.Agent`). */
+  AgentName?: string | null;
 }
 
 /** Result returned by host `OnSyncAccount` callback (`Inbox.SyncAccount`). */
@@ -1786,6 +1790,18 @@ export interface InboxMessageModel extends InboxRecordSources {
   Reactions?: InboxMessageReactionModel[];
   /** Normalized provider-agnostic meeting invite metadata (`MetadataJSON.meetingInvite`). */
   MeetingInvite?: InboxMeetingInviteModel | null;
+  /** Sender/content trust classification set by the inbound security gate (`MJ: Inbox Messages.TrustState`). */
+  TrustState?: 'Trusted' | 'Untrusted' | 'Quarantined' | null;
+  /** Inbound sanitizer outcome (`MJ: Inbox Messages.SanitizerStatus`). */
+  SanitizerStatus?: 'Clean' | 'Sanitized' | 'Flagged' | 'Held' | null;
+  /** JSON summary of stripped/flagged elements from the inbound sanitizer. */
+  SanitizerSummaryJSON?: string | null;
+  /** Timestamp when the owning AI Agent finished handling this message (kept separate from human `IsRead`). */
+  AgentHandledAt?: string | null;
+  /** AI Agent Run ID that handled this message (`MJ: Inbox Messages.AgentHandledByRunID`). */
+  AgentHandledByRunID?: string | null;
+  /** JSON record of which channel policy rule matched and what decision was taken. */
+  RuleEvaluationJSON?: string | null;
 }
 
 /** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
@@ -2456,6 +2472,7 @@ export interface InboxWorkspaceData {
   InitialView?: InboxViewKey;
   InitialUserViewID?: string | null;
   InitialChannelID?: string | null;
+  InitialAccountID?: string | null;
   InitialThreadID?: string | null;
   IsLoading?: boolean;
   /** Thread ID currently fetching full messages over the network (never set for cached hits). */

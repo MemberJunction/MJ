@@ -2490,3 +2490,48 @@ mj-page-body {
         flex-shrink: 0;
     }
 }
+
+/* ── Simple / Advanced View Mode Toggle (100% semantic tokens) ── */
+.cos-view-mode-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 12px 0 4px;
+}
+
+.cos-view-mode-segmented {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--mj-bg-surface-sunken);
+    border: 1px solid var(--mj-border-subtle);
+    gap: 2px;
+}
+
+.cos-view-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--mj-text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.cos-view-mode-btn:hover {
+    color: var(--mj-text-primary);
+    background: var(--mj-bg-surface-hover);
+}
+
+.cos-view-mode-btn--active {
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-primary);
+    font-weight: 600;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--mj-text-primary) 10%, transparent);
+}

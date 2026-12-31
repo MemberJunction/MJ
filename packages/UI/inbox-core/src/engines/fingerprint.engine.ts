@@ -241,6 +241,12 @@ export function ComputeInboxMessageFingerprint(message: InboxMessageModel): stri
     projectEntityLinks(message.EntityLinks),
     projectEntityLinks(message.RecordLinks),
     projectEntityLinks(message.EntityReferences),
+    message.TrustState ?? '',
+    message.SanitizerStatus ?? '',
+    hashTextPayload(message.SanitizerSummaryJSON),
+    message.AgentHandledAt ?? '',
+    message.AgentHandledByRunID ?? '',
+    hashTextPayload(message.RuleEvaluationJSON),
   ]);
 }
 

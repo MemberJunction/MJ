@@ -327,7 +327,11 @@ class HandoffLoopHarness {
             }
             throw new Error(`HandoffLoopHarness: unexpected GetEntityObject('${entityName}')`);
         },
-        RunView: async () => ({ Success: true, Results: [] }),
+        RunView: async (params?: { EntityName?: string }) => (
+            params?.EntityName === "MJ: Conversations"
+                ? { Success: true, Results: [{ ID: "aaaaaaaa-9999-4000-8000-000000000000", CapabilityEnvelopeJSON: null }] }
+                : { Success: true, Results: [] }
+        ),
         RunViews: async () => [],
     };
 }

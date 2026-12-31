@@ -65,6 +65,7 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
       [DocumentUrls]="DocumentUrls"
       [InitialView]="ActiveView"
       [InitialChannelID]="ActiveChannelID"
+      [InitialAccountID]="ActiveAccountID"
       [InitialThreadID]="SelectedThreadID"
       [SchedulingOpen]="SchedulingOpen"
       [SchedulingSubView]="SchedulingSubView"
@@ -100,6 +101,7 @@ export class InboxDashboardResourceComponent
 
   public ActiveView: InboxViewKey = 'inbox';
   public ActiveChannelID: string | null = null;
+  public ActiveAccountID: string | null = null;
   public SelectedThreadID: string | null = null;
   public SchedulingOpen = false;
   public SchedulingSubView: InboxSchedulingSubView = 'team';
@@ -148,6 +150,7 @@ export class InboxDashboardResourceComponent
       this.workspace?.ApplyNavigationState({
         View: this.ActiveView,
         ChannelTypeID: this.ActiveChannelID,
+        ...(this.ActiveView === 'calendar' ? {} : { AccountID: this.ActiveAccountID }),
         SelectedThreadID: this.SelectedThreadID,
       });
     } else if (this.ActiveChannelID !== prevChannel) {
@@ -246,6 +249,7 @@ export class InboxDashboardResourceComponent
   public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     this.ActiveView = args.View;
     this.ActiveChannelID = args.ChannelID;
+    this.ActiveAccountID = args.View === 'calendar' ? null : (args.AccountID ?? null);
     this.SelectedThreadID = args.View === 'calendar' ? null : args.SelectedThreadID;
     if (args.View !== 'calendar') {
       this.savedInboxNav = {
@@ -258,6 +262,7 @@ export class InboxDashboardResourceComponent
       this.UpdateQueryParams({
         view: args.View === 'inbox' ? null : args.View,
         channel: args.ChannelID ?? null,
+        ...(args.View === 'calendar' ? {} : { account: args.AccountID ?? null }),
         thread: args.View === 'calendar' ? null : (args.SelectedThreadID ?? null),
         schedView: null,
       });
@@ -300,6 +305,7 @@ export class InboxDashboardResourceComponent
     const rawView = params['view']?.trim().toLowerCase();
     const rawSchedView = params['schedView']?.trim().toLowerCase();
     const rawChannel = params['channel']?.trim() || null;
+    const rawAccount = params['account']?.trim() || null;
     const rawThread = params['thread']?.trim() || null;
     const isSchedulingUrl = rawView === 'scheduling';
     // Classify as a local Scheduling echo ONLY when no explicit channel change occurred and
@@ -349,6 +355,7 @@ export class InboxDashboardResourceComponent
     }
     this.ActiveView = ParseInboxViewKey(params['view']);
     this.ActiveChannelID = rawChannel;
+    this.ActiveAccountID = this.ActiveView === 'calendar' ? null : rawAccount;
     this.SelectedThreadID = this.ActiveView === 'calendar' ? null : rawThread;
     if (this.ActiveView !== 'calendar') {
       this.savedInboxNav = {

@@ -1418,7 +1418,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (80 classes)
+// @memberjunction/ai-agents (89 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1426,6 +1426,12 @@ import {
     AgentActionPolicyHelper,
     AgentActionsHelper,
     AgentCompactionHelper,
+    AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxCreatePersonalAgentServerOperation,
+    AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxSaveChannelPolicyRuleServerOperation,
+    AgentInboxSimulateChannelPolicyServerOperation,
+    AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
@@ -1443,6 +1449,8 @@ import {
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
+    CommsSetupGetStateOperation,
+    CommsSetupSaveOrgPoliciesOperation,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
     DiagramToolLibrary,
@@ -1472,6 +1480,7 @@ import {
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    MyAgentsScopedSetupTurnServerOperation,
     NotetakerAppendScratchpadAnchorOperation,
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
@@ -2110,8 +2119,9 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (113 classes)
+// @memberjunction/inbox-server (115 classes)
 import {
+    AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -2146,6 +2156,7 @@ import {
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
@@ -3488,6 +3499,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentActionPolicyHelper,
     AgentActionsHelper,
     AgentCompactionHelper,
+    AgentInboxApplyPolicyPresetServerOperation,
+    AgentInboxCreatePersonalAgentServerOperation,
+    AgentInboxGetAgentOverviewServerOperation,
+    AgentInboxSaveChannelPolicyRuleServerOperation,
+    AgentInboxSimulateChannelPolicyServerOperation,
+    AgentInboxUpdateAgentHandleServerOperation,
     AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
@@ -3505,6 +3522,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
+    CommsSetupGetStateOperation,
+    CommsSetupSaveOrgPoliciesOperation,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
     DiagramToolLibrary,
@@ -3534,6 +3553,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    MyAgentsScopedSetupTurnServerOperation,
     NotetakerAppendScratchpadAnchorOperation,
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
@@ -3574,6 +3594,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     OpenCodeAdapter,
     PiAdapter,
     StdioJsonAdapter,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     AgentArchitectAgent,
     AgentBuilderAgent,
     PlanningDesignerAgent,
@@ -3583,10 +3607,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     FormBuilderDesignerAgent,
     RecordProcessCancelRunServerOperation,
     RecordProcessGetRunStatusServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     RecordProcessPauseRunServerOperation,
     RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
@@ -3778,6 +3798,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
     MJGraphScorecardMeasureEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJJurisdictionMemberEntityServer,
@@ -3787,10 +3811,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
     MJMLModelScoringBindingEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
     MJMLSearchStrategyComparisonEntityServer,
@@ -3982,6 +4002,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
@@ -3991,10 +4015,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetSkillDetailsAction,
     GetStockPriceAction,
     GetUploadUrlAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     GetViewTypeSchemaAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
@@ -4146,6 +4166,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -4180,10 +4201,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     InboxDispatchTeamBookingServerOperation,
     InboxDraftReplyServerOperation,
     InboxEvaluateDeterministicRulesAction,
@@ -4195,10 +4221,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetEffectiveGovernancePolicyServerOperation,
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
@@ -4378,7 +4400,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1959;
+export const CLASS_REGISTRATIONS_COUNT = 1970;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

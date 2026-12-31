@@ -35,3 +35,4 @@ export * from './engines/semantic-mention-decoration.engine.js';
 export * from './engines/semantic-mention-ranges.engine.js';
 // Backwards-compatible calendar re-exports (canonical source is @memberjunction/calendar-core).
 export * from '@memberjunction/calendar-core';
+export * from './engines/agent-inbox-provenance.engine.js';

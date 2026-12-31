@@ -2321,7 +2321,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AgentUserPolicyCommunicationChannelID
-    * * Display Name: Agent User Policy Communication Channel ID
+    * * Display Name: Agent User Policy Communication Channel
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
     * * Description: Foreign key to the parent agent user policy communication channel.
@@ -2402,7 +2402,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AllowedActionIDsJSON
-    * * Display Name: Allowed Action I Ds JSON
+    * * Display Name: Allowed Action IDs JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions.
     */
@@ -2415,7 +2415,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AllowedSubAgentIDsJSON
-    * * Display Name: Allowed Sub Agent I Ds JSON
+    * * Display Name: Allowed Sub Agent IDs JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents.
     */
@@ -2428,7 +2428,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: AllowedSkillIDsJSON
-    * * Display Name: Allowed Skill I Ds JSON
+    * * Display Name: Allowed Skill IDs JSON
     * * SQL Data Type: nvarchar(MAX)
     * * Description: JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills.
     */
@@ -2748,7 +2748,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
 
     /**
     * * Field Name: SpendUSD
-    * * Display Name: Spend USD
+    * * Display Name: Spend (USD)
     * * SQL Data Type: decimal(12, 6)
     * * Default Value: 0
     * * Description: Cumulative AI spend in USD recorded in this window.
@@ -40673,6 +40673,19 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
     }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
+    }
 }
 
 
@@ -48941,6 +48954,15 @@ export class MJCalendarAvailabilityAccountEntity extends BaseEntity<MJCalendarAv
     get OwnerUser(): string | null {
         return this.Get('OwnerUser');
     }
+
+    /**
+    * * Field Name: InboxAccount
+    * * Display Name: Inbox Account
+    * * SQL Data Type: nvarchar(200)
+    */
+    get InboxAccount(): string | null {
+        return this.Get('InboxAccount');
+    }
 }
 
 
@@ -51135,6 +51157,19 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
     }
 
     /**
@@ -70429,6 +70464,19 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, and realtime direct actions for all runs executed inside this conversation.
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
     }
 
     /**
@@ -91771,6 +91819,19 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     }
 
     /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
+    }
+
+    /**
     * * Field Name: AIPromptRun
     * * Display Name: AI Prompt Run Details
     * * SQL Data Type: nvarchar(255)
@@ -99375,7 +99436,7 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
 
     /**
     * * Field Name: Agent
-    * * Display Name: Agent
+    * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
     */
     get Agent(): string | null {
@@ -100337,6 +100398,15 @@ export class MJInboxEntityLinkEntity extends BaseEntity<MJInboxEntityLinkEntityT
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Message
+    * * Display Name: Message
+    * * SQL Data Type: nvarchar(500)
+    */
+    get Message(): string | null {
+        return this.Get('Message');
     }
 
     /**
@@ -101569,6 +101639,15 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
     }
 
     /**
+    * * Field Name: Account
+    * * Display Name: Account
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Account(): string | null {
+        return this.Get('Account');
+    }
+
+    /**
     * * Field Name: OwnerUser
     * * Display Name: Owner User
     * * SQL Data Type: nvarchar(100)
@@ -102407,6 +102486,15 @@ export class MJInboxThreadEntity extends BaseEntity<MJInboxThreadEntityType> {
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Account
+    * * Display Name: Account
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Account(): string | null {
+        return this.Get('Account');
     }
 
     /**

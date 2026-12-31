@@ -43,6 +43,12 @@ import {
 } from './InboundCommsSenderResolver';
 import { CheckActivePolicyForAgentAndUser } from './wake-policy-guard';
 import { WakeStartupGuard } from './wake-coalescer';
+import { ResolveColleagueStatusForSender } from './helpers/AgentInboxOrgPolicyHelper';
+import {
+    ExecutePoliteDeclineIfEligible,
+    type PoliteDeclineDispatchPayload,
+    type UnmatchedExternalReplyMode,
+} from './helpers/AgentPoliteDeclineService';
 import type {
     AgentWakeResumeState,
     AgentWakeTriggerResult,
@@ -100,6 +106,14 @@ export interface InboundCommsMessageWakeInput {
     identities?: MJAIBridgeAgentIdentityEntity[];
     users?: UserInfo[];
     now?: Date;
+    /** Optional raw RFC 5322 headers for RFC 3834 automated-mail suppression checks. */
+    inboundHeaders?: Readonly<Record<string, string | null | undefined>> | null;
+    /** Pre-computed loop-suppression flag from inbound comms ingress. */
+    loopSuppressed?: boolean;
+    /** Unmatched external sender reply policy ('None' or 'PoliteDecline'). */
+    unmatchedExternalReplyMode?: UnmatchedExternalReplyMode;
+    /** Optional callback invoked to dispatch a fixed-template RFC 3834 polite decline. */
+    sendPoliteDecline?: (payload: PoliteDeclineDispatchPayload) => Promise<void>;
 }
 
 /** Callbacks supplied by `AgentWakeTriggerService` for primary-agent resolution and wake persistence. */
@@ -541,6 +555,11 @@ export async function RouteInboundCommsMessageWakeImpl(
         md.Entities?.find((e) => e.Name.toLowerCase() === 'mj: communication logs') ??
         null;
 
+    const colleagueCheck =
+        channel === 'Email' && senderTrustLevel === 'untrusted_external' && input.senderAuthVerified === true
+            ? await ResolveColleagueStatusForSender(md, targetUser, input.fromAddress, true)
+            : { IsColleague: false, ConfiguredDomains: [] };
+
     if (senderTrustLevel === 'untrusted_external' && untrustedPolicy === 'NotifyOnly') {
         if (!homeConversationID) {
             return deps.notTriggered(
@@ -578,6 +597,31 @@ export async function RouteInboundCommsMessageWakeImpl(
         };
     }
 
+    // Polite Decline runs strictly AFTER NotifyOnly so NotifyOnly preserves its zero-outbound-send guarantee.
+    if (
+        channel === 'Email' &&
+        senderTrustLevel === 'untrusted_external' &&
+        !colleagueCheck.IsColleague &&
+        input.unmatchedExternalReplyMode === 'PoliteDecline' &&
+        input.sendPoliteDecline
+    ) {
+        await ExecutePoliteDeclineIfEligible({
+            Mode: 'PoliteDecline',
+            SenderAddress: input.fromAddress,
+            AgentEmailAddress: identity.IdentityValue,
+            SenderAuthVerified: input.senderAuthVerified === true,
+            LoopSuppressed: input.loopSuppressed,
+            InboundHeaders: input.inboundHeaders,
+            InboundInternetMessageID: input.messageID,
+            Provider: md,
+            ContextUser: targetUser,
+            AgentID: resolvedTarget.ID,
+            OwnerUserID: targetUser.ID,
+            ChannelKey: 'Email',
+            Now: now,
+            SendDecline: input.sendPoliteDecline,
+        });
+    }
     const subjectText = input.subject?.trim() || '';
 
     // 5b. Evaluate stored MJ: AI Agent Channel Policy Rules + org safety limits and build
@@ -638,6 +682,7 @@ export async function RouteInboundCommsMessageWakeImpl(
         ...(input.applicationID ? { applicationID: input.applicationID } : {}),
         agentUserPolicyStatus: policy.Status,
         senderTrustLevel,
+        ...(colleagueCheck.IsColleague ? { isColleagueSender: true } : {}),
         ...(senderTrustLevel === 'untrusted_external' ? { untrustedSendersPolicy: untrustedPolicy } : {}),
         ...(policyResolution.Envelope ? { capabilityEnvelope: JSON.stringify(policyResolution.Envelope) } : {}),
         ...(policyResolution.MatchedRuleSignatureHash

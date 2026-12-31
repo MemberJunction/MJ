@@ -28,7 +28,8 @@
             ]
           }
         }
-      }
+      },
+      "AcceptsSkills": "Limited"
     },
     "relatedEntities": {
       "MJ: AI Agent Data Sources": [
@@ -996,6 +997,18 @@
           "sync": {
             "lastModified": "2026-12-29T23:38:12.896Z",
             "checksum": "d66082907b3522b03c03f53f55eea1d7d8395b0e137882308453c9758e7093d4"
+          }
+        }
+      ],
+      "MJ: AI Agent Skills": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "SkillID": "@lookup:MJ: AI Skills.Name=Agent Instance Setup",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9A4F1C32-7B12-4A90-8E22-510C93B71A04"
           }
         }
       ]
