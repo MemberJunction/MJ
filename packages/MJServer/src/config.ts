@@ -252,6 +252,8 @@ const notificationsSchema = z.object({
   smsProviders: z.array(z.string()).optional(),
   smsMessageType: z.string().optional(),
   pushProvider: z.string().optional(),
+  appBaseUrl: z.string().optional(),
+  allowFallbackEmailWithoutTemplate: z.boolean().optional(),
 }).passthrough();
 
 const scheduledJobsSchema = z.object({

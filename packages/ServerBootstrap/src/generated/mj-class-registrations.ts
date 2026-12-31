@@ -1961,7 +1961,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (191 classes)
+// @memberjunction/core-entities-server (192 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2022,6 +2022,7 @@ import {
     MJAuthenticationProviderEntityServer,
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
+    MJBrandKitAssetEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
@@ -2589,7 +2590,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (115 classes)
+// @memberjunction/inbox-server (119 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2644,6 +2645,7 @@ import {
     InboxGetAttachmentContentServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
     InboxGetFrontDoorContextServerOperation,
+    InboxGetNotificationServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
     InboxGetUnifiedAvailabilityServerOperation,
@@ -2652,6 +2654,7 @@ import {
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListFeedServerOperation,
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
@@ -2662,6 +2665,7 @@ import {
     InboxMarkReadServerOperation,
     InboxNotifySpaceGrantRevokedServerOperation,
     InboxPreviewAudienceServerOperation,
+    InboxPreviewNotificationEmailServerOperation,
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
@@ -2676,6 +2680,7 @@ import {
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxSendTestNotificationEmailServerOperation,
     InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
@@ -4345,6 +4350,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJAuthenticationProviderEntityServer,
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
+    MJBrandKitAssetEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
@@ -4455,11 +4461,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
-    MJUserConnectedAccountBindingEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
@@ -4659,11 +4665,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
-    ExportCanonBundleAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -4863,11 +4869,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     AutotagAndVectorizeContentAction,
     BuildCanonConceptProfilesAction,
     KnowledgeHubFinalizeCycleAction,
-    KnowledgeHubIngestSourcesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    KnowledgeHubIngestSourcesAction,
     KnowledgeHubRouteStewardReviewAction,
     KnowledgeHubRunIngestionWorkflowAction,
     KnowledgeHubSweepContradictionsAction,
@@ -4927,6 +4933,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxGetAttachmentContentServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
     InboxGetFrontDoorContextServerOperation,
+    InboxGetNotificationServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
     InboxGetUnifiedAvailabilityServerOperation,
@@ -4935,6 +4942,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListFeedServerOperation,
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
@@ -4945,6 +4953,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxMarkReadServerOperation,
     InboxNotifySpaceGrantRevokedServerOperation,
     InboxPreviewAudienceServerOperation,
+    InboxPreviewNotificationEmailServerOperation,
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
@@ -4959,6 +4968,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxSendTestNotificationEmailServerOperation,
     InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
@@ -5063,15 +5073,15 @@ const CLASS_REGISTRATIONS_10: any[] = [
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
     TestingGetCanaryReportOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_11: any[] = [
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_11: any[] = [
     DiagnosticsGetMySessionStatusServerOperation,
     DiagnosticsIssueSenderRegistrationCodeServerOperation,
     DiagnosticsReactivateSenderServerOperation,
@@ -5106,7 +5116,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2212;
+export const CLASS_REGISTRATIONS_COUNT = 2217;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

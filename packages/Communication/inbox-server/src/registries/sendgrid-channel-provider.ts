@@ -11,6 +11,7 @@
  */
 
 import * as crypto from 'node:crypto';
+import { SanitizeAllowedOutboundNotificationHeaders } from '../feed/notification-email-dedup.js';
 import { LogError, RunView } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { MJInboxMessageEntity } from '@memberjunction/core-entities';
@@ -365,6 +366,13 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
             'Auto-Submitted': 'auto-replied',
             'X-Auto-Response-Suppress': 'All',
         };
+
+        const safeExtraHeaders = SanitizeAllowedOutboundNotificationHeaders(input.ExtraHeaders);
+        if (safeExtraHeaders) {
+            for (const [name, val] of Object.entries(safeExtraHeaders)) {
+                headers[name] = val;
+            }
+        }
 
         if (input.ReplyToProviderMessageID?.trim()) {
             headers['In-Reply-To'] = input.ReplyToProviderMessageID.trim();

@@ -8,6 +8,7 @@ import {
 } from '@memberjunction/core-entities';
 
 import { NotificationEngine } from './NotificationEngine';
+import { ResolveAppBaseUrl } from './appBaseUrl';
 import { NOTIFICATION_ORIGIN_SCOPE, type NotificationOrigin } from './scoped-notification-config-resolver';
 import { OriginForUserType } from './shareNotificationHandler';
 
@@ -40,6 +41,9 @@ export function CreateCommentMentionHandler(): MentionNotificationHandler {
             const resourceTypeId = await resolveResourceTypeId(input);
             const resourceUrl = buildMentionResourceUrl(input);
             const entityName = readStringExtra(input.ExtraConfiguration, 'Entity');
+            const sourceConversationDetailId =
+                readStringExtra(input.ExtraConfiguration, 'ConversationDetailID') ??
+                readStringExtra(input.ExtraConfiguration, 'messageId');
 
             const defaultTitle = isAnchored
                 ? `${authorName} mentioned you on ${anchorLabel || resourceName}`
@@ -53,6 +57,7 @@ export function CreateCommentMentionHandler(): MentionNotificationHandler {
                     title: input.Title ?? defaultTitle,
                     message: input.Message ?? defaultMessage,
                     ...(entityName ? { resourceEntityName: entityName } : {}),
+                    ...(sourceConversationDetailId ? { sourceConversationDetailId } : {}),
                     resourceTypeId,
                     resourceRecordId: input.ResourceRecordID,
                     resourceConfiguration: {
@@ -101,14 +106,10 @@ export function BuildMentionResourceUrl(input: MentionNotificationInput): string
 }
 
 function buildMentionResourceUrl(input: MentionNotificationInput): string | null {
-    const rawBase =
-        process.env.APP_BASE_URL?.trim() ||
-        process.env.MJ_MAGIC_LINK_EXPLORER_URL?.trim() ||
-        '';
-    if (!rawBase) {
+    const baseUrl = ResolveAppBaseUrl();
+    if (!baseUrl) {
         return null;
     }
-    const baseUrl = rawBase.replace(/\/+$/, '');
     const extra = input.ExtraConfiguration;
     const resourceTypeName = (input.ResourceTypeName ?? '').trim().toLowerCase();
 

@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
+  ExtractVerifiedNotificationDedupFromHeaders,
+  type InboxMessageNotificationDedupMetadata,
+} from '../feed/notification-email-dedup.js';
+import {
   BuildEligibleCollaborationConversationSqlFilter,
   ChunkValues,
   EvaluateCollaborationConversationScope,
@@ -1481,6 +1485,8 @@ export interface InboxDispatchInput {
   CorrelationThreadID?: string | null;
   /** Optional MJ Inbox Message ID stamped onto outbound headers (e.g., Gmail X-MJ-Message-ID). */
   CorrelationMessageID?: string | null;
+  /** Optional safe outbound RFC 5322 headers (e.g., X-MJ-Notification-ID, X-MJ-Notification-HMAC, Auto-Submitted). */
+  ExtraHeaders?: Record<string, string>;
   /** Verified `AudienceHash` re-checked at the provider write boundary to minimize TOCTOU windows. */
   ExpectedAudienceHash?: string | null;
   /** Explicit caller-requested recipient additions kept distinct from existing conversation readers (e.g. MJ Collaboration). */
@@ -4635,6 +4641,19 @@ function extractThreadingHeadersFromSourceItem(sourceItem: unknown): {
   return { InReplyTo: inReplyTo, References: references };
 }
 
+function extractNotificationDedupFromSourceItem(
+  sourceItem: unknown,
+): InboxMessageNotificationDedupMetadata | null {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return null;
+  }
+  const obj = sourceItem as { internetMessageHeaders?: unknown };
+  if (!Array.isArray(obj.internetMessageHeaders)) {
+    return null;
+  }
+  return ExtractVerifiedNotificationDedupFromHeaders(obj.internetMessageHeaders);
+}
+
 function extractReadStateFromSourceItem(sourceItem: unknown): boolean | null {
   if (!sourceItem || typeof sourceItem !== 'object') {
     return null;
@@ -4761,6 +4780,7 @@ interface ExtractedSourceItemMetadata {
   Reactions?: InboxMessageReaction[];
   IsEventMessage?: boolean;
   RawEventMessage?: unknown;
+  NotificationDedup?: InboxMessageNotificationDedupMetadata;
 }
 
 /**
@@ -5008,6 +5028,7 @@ async function fetchAllMessagesPaged(
       const declaredBody = extractDeclaredBodyFromSourceItem(sourceArr[i]);
       const internetMessageId = extractInternetMessageIdFromSourceItem(sourceArr[i]);
       const threadingHeaders = extractThreadingHeadersFromSourceItem(sourceArr[i]);
+      const notificationDedup = extractNotificationDedupFromSourceItem(sourceArr[i]);
       const isRead = extractReadStateFromSourceItem(sourceArr[i]);
       const hasAttachments = extractHasAttachmentsFromSourceItem(sourceArr[i]);
       const parentFolderId = extractParentFolderIdFromSourceItem(sourceArr[i]);
@@ -5032,7 +5053,8 @@ async function fetchAllMessagesPaged(
         senderAddress !== null ||
         sourceTags.length > 0 ||
         reactions.length > 0 ||
-        isEventMessage
+        isEventMessage ||
+        notificationDedup !== null
       ) {
         sourceMetadataByMessageId.set(id, {
           DeclaredBody: declaredBody,
@@ -5047,6 +5069,7 @@ async function fetchAllMessagesPaged(
           ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
           ...(reactions.length > 0 ? { Reactions: reactions } : {}),
           ...(isEventMessage ? { IsEventMessage: true, RawEventMessage: sourceArr[i] } : {}),
+          ...(notificationDedup ? { NotificationDedup: notificationDedup } : {}),
         });
       }
     }
@@ -16735,6 +16758,9 @@ async function persistFetchedMessages(
         }
         if (sourceMeta?.ParentFolderID && sourceMeta.ParentFolderID.trim()) {
           extraMeta['sourceFolderId'] = sourceMeta.ParentFolderID.trim();
+        }
+        if (sourceMeta?.NotificationDedup) {
+          extraMeta['mjNotification'] = sourceMeta.NotificationDedup;
         }
         return Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {};
       })(),

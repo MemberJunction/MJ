@@ -15,8 +15,19 @@ export interface ShareNotificationInput {
     ContextUser: import('@memberjunction/core').UserInfo;
     /** ID of the user who granted the share — the `from`. */
     GrantorUserID: string;
-    /** ID of the user receiving the share — the `to` and the notification recipient. */
+    /**
+     * ID of the user receiving the share — required for direct `'User'` shares.
+     * May be empty when `GranteeType` is `'Role'` or `'Team'` (use `GranteeRoleOrTeamID`).
+     */
     GranteeUserID: string;
+    /**
+     * Type of share target (`'User'`, `'Role'`, or `'Team'`). Defaults to `'User'`.
+     * Group targets (`'Role'` / `'Team'`) are fanned out server-side by the registered
+     * share notification handler according to admin settings (skipping pseudo-groups like Everyone/Public).
+     */
+    GranteeType?: 'User' | 'Role' | 'Team';
+    /** ID of the target `MJ: Roles` or Team record when `GranteeType` is `'Role'` or `'Team'`. */
+    GranteeRoleOrTeamID?: string | null;
     /**
      * Human-readable resource type label used in notification text (e.g., "Dashboard",
      * "Collection"). Distinct from `ResourceTypeName` below — this is purely cosmetic.
@@ -134,9 +145,15 @@ export function RegisterShareNotificationHandler(handler: ShareNotificationHandl
  * throws — sharing succeeds even if notification delivery fails.
  */
 export async function CreateShareNotification(input: ShareNotificationInput): Promise<boolean> {
-    // Self-shares are a no-op (guards against duplicate-notification loops on seeded data).
-    if (input.GrantorUserID === input.GranteeUserID) return true;
-    if (!input.GranteeUserID || !input.ResourceRecordID) return true;
+    const granteeType = input.GranteeType ?? 'User';
+    if (granteeType === 'User') {
+        // Self-shares are a no-op (guards against duplicate-notification loops on seeded data).
+        if (input.GrantorUserID === input.GranteeUserID) return true;
+        if (!input.GranteeUserID || !input.ResourceRecordID) return true;
+    } else {
+        // Role or Team fan-out requires the target Role/Team ID and ResourceRecordID.
+        if (!input.GranteeRoleOrTeamID || !input.ResourceRecordID) return true;
+    }
 
     const handler = getRegisteredHandler();
     if (handler) {
@@ -150,6 +167,11 @@ export async function CreateShareNotification(input: ShareNotificationInput): Pr
             );
             // Fall through to default implementation below
         }
+    }
+
+    if (granteeType !== 'User') {
+        // Group fan-out requires the server-side NotificationEngine handler.
+        return true;
     }
 
     return defaultInAppDispatch(input);

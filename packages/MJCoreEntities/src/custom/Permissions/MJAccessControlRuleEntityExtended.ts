@@ -35,21 +35,29 @@ export class MJAccessControlRuleEntityExtended extends MJAccessControlRuleEntity
         const saved = await super.Save(options);
         if (saved) {
             await DispatchShareNotificationAfterSave(this, isNewShare, this.GrantedByUserID, (provider, grantorId) => {
-                // Only user grantees get individual notifications.
-                if (this.GranteeType !== 'User' || !this.GranteeID) return null;
+                // Notify individual users and fan out to Role grantees; skip unauthenticated/public pseudo-groups.
+                if (!this.GranteeID || (this.GranteeType !== 'User' && this.GranteeType !== 'Role')) {
+                    return null;
+                }
 
                 const entityInfo = provider.EntityByID(this.EntityID);
                 return {
                     Provider: provider,
                     ContextUser: this.ContextCurrentUser,
                     GrantorUserID: grantorId,
-                    GranteeUserID: this.GranteeID,
+                    GranteeUserID: this.GranteeType === 'User' ? this.GranteeID : '',
+                    GranteeType: this.GranteeType,
+                    GranteeRoleOrTeamID: this.GranteeType === 'Role' ? this.GranteeID : null,
                     ResourceTypeLabel: entityInfo?.Name ?? 'Record',
                     ResourceTypeName: 'Records',
                     ResourceName: null,
                     ResourceRecordID: this.RecordID,
                     ActionsSummary: this.actionsSummary(),
-                    ExtraConfiguration: { AccessControlRuleID: this.ID, EntityID: this.EntityID },
+                    ExtraConfiguration: {
+                        AccessControlRuleID: this.ID,
+                        EntityID: this.EntityID,
+                        ...(entityInfo?.Name ? { Entity: entityInfo.Name } : {}),
+                    },
                 };
             });
         }
