@@ -86,6 +86,16 @@ describe('In-app link parity: @memberjunction/global ⇔ Chat (ConversationUtili
         expect(ParseInAppLinkTokens(text).RenderedText).toBe(ConversationUtility.ToPlainText(text));
     });
 
+    it('ToPlainText leaves @{...} spans inside code untouched after an unclosed @{ (like the parser)', () => {
+        for (const text of [
+            '@{ broken\n`@{"type":"record","entityName":"Accounts","ID":"1","name":"Acme"}`',
+            '@{ broken\n```\n@{"type":"record","entityName":"Accounts","ID":"1","name":"Acme"}\n```',
+            '@{"type":"record","entityName":"  Accounts  ","ID":"1"}',
+        ]) {
+            expect(ConversationUtility.ToPlainText(text), text).toBe(ParseInAppLinkTokens(text).RenderedText);
+        }
+    });
+
     it('in-code @{...} spans after an unclosed @{ never block an enclosing wiki citation (ParseMessageCitations)', () => {
         for (const text of [
             '@{ broken\n[[Accounts|1|See `@{"type":"record","entityName":"Contacts","ID":"2"}`]]',

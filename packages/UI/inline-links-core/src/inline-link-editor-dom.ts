@@ -142,6 +142,13 @@ export function RenderEditorContent(
 
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['DIV', 'P', 'LI']);
 
+/** Private-use sentinel marking a DOM point inside a cloned editor tree (never valid source text). */
+const POINT_SENTINEL = '\uE000\uE001\uE000';
+
+function isPointSentinel(node: Node | undefined): boolean {
+    return node?.nodeType === 3 && node.nodeValue === POINT_SENTINEL;
+}
+
 /** True for the editor's own tagged placeholder `<br>` — never content, wherever it ends up. */
 function isTaggedPlaceholder(el: Element): boolean {
     return el.hasAttribute(PLACEHOLDER_BREAK_ATTR);
@@ -159,8 +166,9 @@ function isPlaceholderBreak(index: number, count: number, parent: Node, before: 
     if (index !== count - 1 || parent.nodeType !== 1) {
         return false;
     }
-    // The editor root is itself a <div>: only *nested* blocks get the line-terminator rule.
-    return (!isRoot && BLOCK_TAGS.has((parent as Element).tagName)) || before === '' || before.endsWith('\n');
+    // The editor root is itself a <div>: only *nested* blocks get the line-terminator rule, and
+    // only the root gets the empty-last-line rule (a `<br>` ending an inline wrapper is real).
+    return (!isRoot && BLOCK_TAGS.has((parent as Element).tagName)) || (isRoot && (before === '' || before.endsWith('\n')));
 }
 
 /**
@@ -178,6 +186,12 @@ export function SerializeEditorNodes(parent: Node, isRoot = true): string {
         }
     };
     const children = Array.from(parent.childNodes);
+    // A point sentinel (SourceOffsetOfPoint) carries no structure: it must not stop a trailing
+    // `<br>` from being recognized as the last child.
+    let lastIndex = children.length;
+    while (lastIndex > 0 && isPointSentinel(children[lastIndex - 1])) {
+        lastIndex--;
+    }
     children.forEach((node, index) => {
         if (node.nodeType === 3) {
             const text = node.nodeValue ?? '';
@@ -201,7 +215,7 @@ export function SerializeEditorNodes(parent: Node, isRoot = true): string {
                 return;
             }
             breakAfterBlock();
-            out += isPlaceholderBreak(index, children.length, parent, out, isRoot) ? '' : '\n';
+            out += isPlaceholderBreak(index, lastIndex, parent, out, isRoot) ? '' : '\n';
         } else if (BLOCK_TAGS.has(el.tagName)) {
             if (afterBlock) {
                 breakAfterBlock();
@@ -270,9 +284,6 @@ export function IsCanonicalEditorContent(root: HTMLElement, isKnownChip: (el: HT
         return false;
     });
 }
-
-/** Private-use sentinel marking a DOM point inside a cloned editor tree (never valid source text). */
-const POINT_SENTINEL = '\uE000\uE001\uE000';
 
 /** Child-index path from `root` down to `node` (`root.contains(node)` must hold). */
 function childIndexPath(root: Node, node: Node): number[] {

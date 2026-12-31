@@ -154,6 +154,31 @@ describe('inline-link editor DOM controller (L1)', () => {
         expect(SourceOffsetOfPoint(root, root, 1)).toBe(5);
     });
 
+    it('a point after a block\'s trailing <br> stays on that line', () => {
+        const html = (markup: string): HTMLDivElement => {
+            const root = document.createElement('div');
+            root.innerHTML = markup; // static test fixture
+            return root;
+        };
+        const r1 = html('<div>hello<br></div><div>world</div>');
+        expect(SerializeEditorNodes(r1)).toBe('hello\nworld');
+        expect(SourceOffsetOfPoint(r1, r1.firstChild as Node, 2)).toBe(5);
+        const r2 = html('<div><br></div><div>world</div>');
+        expect(SourceOffsetOfPoint(r2, r2.firstChild as Node, 1)).toBe(0);
+        const r3 = html('<div>a</div><div><br></div><div>b</div>');
+        expect(SerializeEditorNodes(r3)).toBe('a\n\nb');
+        expect(SourceOffsetOfPoint(r3, r3.childNodes[1], 1)).toBe(2);
+    });
+
+    it('a <br> ending an inline wrapper is a real line break', () => {
+        const root = document.createElement('div');
+        root.innerHTML = 'a<span><br></span>b'; // static test fixture
+        expect(SerializeEditorNodes(root)).toBe('a\nb');
+        const root2 = document.createElement('div');
+        root2.innerHTML = '<span>hello\n<br></span>world';
+        expect(SerializeEditorNodes(root2)).toBe('hello\n\nworld');
+    });
+
     it('detects new-tab gestures', () => {
         expect(IsOpenInNewTabGesture(new MouseEvent('click', { ctrlKey: true }))).toBe(true);
         expect(IsOpenInNewTabGesture(new MouseEvent('auxclick', { button: 1 }))).toBe(true);

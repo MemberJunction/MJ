@@ -159,7 +159,9 @@ export class ConversationUtility {
     const replacements: Array<{ startIndex: number; endIndex: number; replacement: string }> = [];
 
     for (const token of tokens) {
-      if (this.isAppMentionToken(token) && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+      // Never expand a token that starts inside markdown code (only reachable after an earlier
+      // unclosed `@{`) — matches the message renderer and the shared in-app link parser.
+      if (IsIndexInCodeRange(token.startIndex, codeRanges)) {
         continue;
       }
       let replacement = '';
@@ -213,7 +215,9 @@ export class ConversationUtility {
     const replacements: Array<{ startIndex: number; endIndex: number; replacement: string }> = [];
 
     for (const token of tokens) {
-      if (this.isAppMentionToken(token) && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+      // Never expand a token that starts inside markdown code (only reachable after an earlier
+      // unclosed `@{`) — matches the message renderer and the shared in-app link parser.
+      if (IsIndexInCodeRange(token.startIndex, codeRanges)) {
         continue;
       }
       let replacement = '';
@@ -340,7 +344,7 @@ export class ConversationUtility {
    */
   public static ResolveRecordLinkLabel(content: MentionContent): string {
     const n = (content.name ?? '').trim();
-    return n || content.entityName || 'record';
+    return n || (content.entityName ?? '').trim() || 'record';
   }
 
   /**
