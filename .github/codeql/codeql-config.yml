@@ -1,7 +1,7 @@
 # .github/codeql/codeql-config.yml
 #
 # Used by the actions and python analyses. The four JavaScript/TypeScript analyses have
-# their own configs (codeql-config-core.yml, -rest.yml, -ui.yml and -tools.yml) because
+# their own configs (codeql-config-core.yml, -rest.yml, -ui.yml and -apps.yml) because
 # they split the language between them; the exclusions below are the shared baseline, kept
 # identical across all the files so that they tell one story.
 #

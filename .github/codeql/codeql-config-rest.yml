@@ -5,7 +5,7 @@
 # engines, plus repository scripts. It is the catch-all, so a new package is scanned here
 # until someone assigns it to another job.
 #
-# Until 30 December 2026 this job also held what js-ui and js-tools now own. See "WHY
+# Until 30 December 2026 this job also held what js-ui and js-apps now own. See "WHY
 # THE REMAINDER IS SPLIT IN THREE" in codeql.yml for the measurements.
 #
 # The exclusion list below is the shared baseline from codeql-config.yml, plus the paths
@@ -25,16 +25,17 @@ paths-ignore:
   - 'packages/React/runtime/**'
 
   # --- owned by js-ui: keep in step with paths: in codeql-config-ui.yml ---------------
-  - 'packages/Angular/**'
   - 'packages/UI/**'
+  - 'packages/Angular/Generic/**'
+
+  # --- owned by js-apps: keep in step with paths: in codeql-config-apps.yml -----------
+  - 'packages/Angular/**'
   - 'packages/React/**'
   - 'packages/MJExplorer/**'
   - 'packages/MobileApp/**'
   - 'packages/DesktopApp/**'
   - 'packages/BrowserExtension/**'
   - 'packages/OfficeAddins/**'
-
-  # --- owned by js-tools: keep in step with paths: in codeql-config-tools.yml ---------
   - 'packages/TestingFramework/**'
   - 'packages/IntegrationTests/**'
   - 'packages/CodeGenLib/**'
