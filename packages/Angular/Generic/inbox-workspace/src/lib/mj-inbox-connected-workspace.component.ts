@@ -232,6 +232,8 @@ export class MJInboxConnectedWorkspaceComponent
   private static readonly QUIET_BACKGROUND_REFRESH_DEBOUNCE_MS = 800; // coalesces bursty BaseEntity remote-invalidate sync events into one zero-flash refresh
   private isSyncingAll = false;
   private isRefreshingFromBackground = false;
+  private pendingQuietRefresh = false;
+  private pendingQuietForceRefresh = false;
   private backgroundRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncTimerIntervalSec = -1;
@@ -1097,22 +1099,38 @@ export class MJInboxConnectedWorkspaceComponent
   }
 
   private computeAccountsSyncFingerprint(accounts: ReadonlyArray<InboxAccountModel>): string {
+    // M11: Include all scheduling policy & job-ownership fields so enable/disable transitions are never discarded
     return accounts
-      .map((a) => `${a.ID}|${a.LastSyncedAt ?? ''}|${a.LastBackgroundSyncAt ?? ''}|${a.NextBackgroundSyncAt ?? ''}|${a.HealthStatus}|${a.LastSyncError ?? ''}|${a.IsActive}`)
+      .map(
+        (a) =>
+          `${a.ID}|${a.LastSyncedAt ?? ''}|${a.LastBackgroundSyncAt ?? ''}|${a.NextBackgroundSyncAt ?? ''}|${a.HealthStatus}|${a.LastSyncError ?? ''}|${a.IsActive}|${Boolean(a.BackgroundSyncJobEnabled)}|${a.BackgroundSyncIntervalMinutes ?? ''}|${a.BackgroundSyncDefaultIntervalMinutes ?? ''}|${a.BackgroundSyncMinIntervalMinutes ?? ''}|${Boolean(a.BackgroundSyncAllowUserOverride)}`,
+      )
       .sort()
       .join('||');
   }
 
   private async refreshAccountsAndWorkspaceQuietly(forceWorkspaceRefresh: boolean = false): Promise<void> {
-    if (this.isDestroyed || !this.isLoaded || this.isSyncingAll || this.isRefreshingFromBackground) return;
+    if (this.isDestroyed || !this.isLoaded || this.isSyncingAll) return;
+    // M12: Coalesce events arriving during an in-flight quiet refresh into a single trailing refresh
+    if (this.isRefreshingFromBackground) {
+      this.pendingQuietRefresh = true;
+      if (forceWorkspaceRefresh) this.pendingQuietForceRefresh = true;
+      return;
+    }
     const provider = this.resolveProvider();
     if (!provider) return;
+    const capturedUserId = provider.CurrentUser?.ID ?? null;
+    const capturedEpoch = this.hydrationRevocationEpoch;
     this.isRefreshingFromBackground = true;
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       const prevFingerprint = this.computeAccountsSyncFingerprint(this.WorkspaceData.Accounts);
       const channels = await adapter.ListChannels(true);
-      if (this.isDestroyed) return;
+      // M12: Drop stale completions after destruction, user switch, or permission-revocation epoch advance
+      if (this.isDestroyed || this.hydrationRevocationEpoch !== capturedEpoch) return;
+      const liveUserId = this.resolveProvider()?.CurrentUser?.ID ?? null;
+      if (capturedUserId && liveUserId && !UUIDsEqual(capturedUserId, liveUserId)) return;
+
       const nextFingerprint = this.computeAccountsSyncFingerprint(channels.Accounts);
       const accountsChanged = nextFingerprint !== prevFingerprint;
       if (accountsChanged) {
@@ -1130,6 +1148,12 @@ export class MJInboxConnectedWorkspaceComponent
       // Silent background refresh never flashes errors on transient network blips.
     } finally {
       this.isRefreshingFromBackground = false;
+      if (this.pendingQuietRefresh && !this.isDestroyed) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
     }
   }
 
@@ -1164,24 +1188,34 @@ export class MJInboxConnectedWorkspaceComponent
     if (this.isDestroyed || !this.isLoaded || this.isSyncingAll) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     if (this.workspaceComp?.IsDraggingSplitter()) return;
-    if (!this.WorkspaceData.Accounts.some((a) => a.IsActive)) return;
-    if (this.WorkspaceData.Accounts.some((a) => a.BackgroundSyncJobEnabled)) {
-      // Server-side scheduled background sync owns external provider polling — run zero-flash quiet state check.
+    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    if (activeAccounts.length === 0) return;
+    // H11: Evaluate coverage PER ACCOUNT so driver-scoped background jobs only suppress covered accounts!
+    const uncoveredAccounts = activeAccounts.filter((a) => !a.BackgroundSyncJobEnabled);
+    if (uncoveredAccounts.length === 0) {
+      // Server-side scheduled background sync owns all active accounts — run zero-flash quiet state check.
       void this.refreshAccountsAndWorkspaceQuietly(false);
+      return;
+    }
+    if (uncoveredAccounts.length < activeAccounts.length) {
+      void this.SyncAllActiveAccounts({ Silent: true, AccountIDs: uncoveredAccounts.map((a) => a.ID) });
       return;
     }
     void this.SyncAllActiveAccounts({ Silent: true });
   }
 
   /**
-   * Sync all active accounts sequentially, then refresh workspace data ONCE in place
+   * Sync all active (or specified) accounts sequentially, then refresh workspace data ONCE in place
    * (zero `IsLoading` flashing, zero scroll jumps, zero success toasts).
    */
-  public async SyncAllActiveAccounts(options?: { Silent?: boolean }): Promise<void> {
+  public async SyncAllActiveAccounts(options?: { Silent?: boolean; AccountIDs?: ReadonlyArray<string> }): Promise<void> {
     if (this.isDestroyed || this.isSyncingAll) return;
     const provider = this.resolveProvider();
     if (!provider) return;
-    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    const filterIds = options?.AccountIDs ? new Set(options.AccountIDs.map((id) => id.toLowerCase())) : null;
+    const activeAccounts = this.WorkspaceData.Accounts.filter(
+      (a) => a.IsActive && (!filterIds || filterIds.has(a.ID.toLowerCase())),
+    );
     if (activeAccounts.length === 0) return;
 
     this.isSyncingAll = true;
@@ -3059,10 +3093,14 @@ export class MJInboxConnectedWorkspaceComponent
         let totalThreads = 0;
         let totalMessages = 0;
         let firstError: string | null = null;
+        const busyLabels: string[] = [];
         for (const acct of targets) {
           if (this.isDestroyed) break;
           const res = await getAdapter().SyncAccount(acct.ID, true);
-          if (res.Success) {
+          // M13: Incremental background sync holding the lease does NOT satisfy a ForceFullSync backfill!
+          if (res.AlreadyInProgress) {
+            busyLabels.push(acct.DisplayLabel || acct.AddressOrHandle || 'Account');
+          } else if (res.Success) {
             totalThreads += res.SyncedThreads;
             totalMessages += res.SyncedMessages;
           } else if (!firstError) {
@@ -3072,12 +3110,20 @@ export class MJInboxConnectedWorkspaceComponent
         if (!this.isDestroyed) {
           await this.refreshWorkspaceInPlace();
         }
+        const busyMessage =
+          busyLabels.length > 0
+            ? `Background sync is currently running for ${busyLabels.join(', ')} — please retry loading older history in a moment.`
+            : null;
+        if (busyMessage && !firstError) {
+          this.Notification.emit({ Message: busyMessage, Style: 'info' });
+        }
         return {
-          Success: !firstError,
+          Success: !firstError && busyLabels.length === 0,
           AccountID: accountID ?? targets[0]!.ID,
           SyncedThreads: totalThreads,
           SyncedMessages: totalMessages,
-          ErrorMessage: firstError,
+          ...(busyLabels.length > 0 ? { AlreadyInProgress: true } : {}),
+          ErrorMessage: firstError ?? busyMessage,
         };
       },
       OnGetAttachmentContent: async (messageID, attachmentID) => {
@@ -3742,6 +3788,9 @@ export class MJInboxConnectedWorkspaceComponent
       InboxEngine.Invalidate(provider);
     }
     this.hydrationRevocationEpoch++;
+    this.pendingQuietRefresh = false;
+    this.pendingQuietForceRefresh = false;
+    this.clearBackgroundRefreshTimer();
     // R2-H10: Invalidate ALL outstanding list/refresh AND slot queries so late pre-revocation responses can never restore scrubbed state!
     this.viewQuerySeq++;
     this.slotSeq++;

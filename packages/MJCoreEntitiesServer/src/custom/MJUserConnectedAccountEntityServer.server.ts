@@ -472,14 +472,11 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                 return false;
             }
         } else if (externalIdentityChanged) {
-            const lastRefreshedFieldOnIdChange =
-                typeof this.GetFieldByName === 'function' ? this.GetFieldByName('LastRefreshedAt') : undefined;
             const connectedAtFieldOnIdChange =
                 typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ConnectedAt') : undefined;
             const shouldResetReauthOnIdChange =
                 this.Status === 'Connected' &&
                 (Boolean(statusField?.Dirty && previousStatus !== 'Connected') ||
-                    Boolean(lastRefreshedFieldOnIdChange?.Dirty) ||
                     Boolean(connectedAtFieldOnIdChange?.Dirty));
             try {
                 await RunInEntityTransaction(
@@ -508,14 +505,11 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                 return false;
             }
         }
-        const lastRefreshedField =
-            typeof this.GetFieldByName === 'function' ? this.GetFieldByName('LastRefreshedAt') : undefined;
         const connectedAtField =
             typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ConnectedAt') : undefined;
         const shouldResetInboxReauth =
             this.Status === 'Connected' &&
             (Boolean(statusField?.Dirty && previousStatus !== 'Connected') ||
-                Boolean(lastRefreshedField?.Dirty) ||
                 Boolean(connectedAtField?.Dirty));
 
         if (transitioningToPurgeState && !this.DisconnectedAt) {
@@ -551,15 +545,21 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                 return;
             }
             for (const inboxAccount of res.Results) {
-                inboxAccount.HealthStatus = 'Healthy';
-                inboxAccount.ReauthNotifiedAt = null;
-                inboxAccount.ConsecutiveSyncErrors = 0;
-                inboxAccount.LastSyncError = null;
-                inboxAccount.NextBackgroundSyncAt = null;
-                const updated = await inboxAccount.Save();
-                if (!updated) {
+                try {
+                    inboxAccount.HealthStatus = 'Healthy';
+                    inboxAccount.ReauthNotifiedAt = null;
+                    inboxAccount.ConsecutiveSyncErrors = 0;
+                    inboxAccount.LastSyncError = null;
+                    inboxAccount.NextBackgroundSyncAt = null;
+                    const updated = await inboxAccount.Save();
+                    if (!updated) {
+                        LogError(
+                            `MJUserConnectedAccountEntityServer failed to reset reauth state on InboxAccount ${inboxAccount.ID}: ${inboxAccount.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                        );
+                    }
+                } catch (acctErr) {
                     LogError(
-                        `MJUserConnectedAccountEntityServer failed to reset reauth state on InboxAccount ${inboxAccount.ID}: ${inboxAccount.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                        `MJUserConnectedAccountEntityServer threw resetting reauth state on InboxAccount ${inboxAccount.ID}: ${acctErr instanceof Error ? acctErr.message : String(acctErr)}`
                     );
                 }
             }

@@ -205,7 +205,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
   ): Promise<InboxChannelSyncResult> {
     throw new InboxChannelError(
       'SlackInboxProvider.SyncAccount is not yet implemented for live Slack workspaces.',
-      'Healthy',
+      'Disconnected',
       'Definite',
     );
   }

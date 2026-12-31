@@ -14,7 +14,8 @@ import { MJUserConnectedAccountEntityServer } from '../custom/MJUserConnectedAcc
 const SYSTEM_USER_ID = '11111111-1111-4111-8111-111111111111';
 const ALICE_ID = '22222222-2222-4222-8222-222222222222';
 const CONNECTED_ACCOUNT_ID = '33333333-3333-4333-8333-333333333333';
-const INBOX_ACCOUNT_ID = '44444444-4444-4444-8444-444444444444';
+const INBOX_ACCOUNT_1_ID = '44444444-4444-4444-8444-444444444441';
+const INBOX_ACCOUNT_2_ID = '44444444-4444-4444-8444-444444444442';
 
 function makeUser(id: string, name: string, type: 'Owner' | 'User'): UserInfo {
     return {
@@ -29,6 +30,7 @@ function makeUser(id: string, name: string, type: 'Owner' | 'User'): UserInfo {
 function makeConnectedAccountInstance(params: {
     status: string;
     previousStatus: string;
+    connectedAtDirty: boolean;
     lastRefreshedDirty: boolean;
     contextUser: UserInfo;
     provider: IMetadataProvider;
@@ -47,6 +49,7 @@ function makeConnectedAccountInstance(params: {
         GetFieldByName: {
             value: (name: string) => {
                 if (name === 'Status') return { Dirty: params.status !== params.previousStatus, OldValue: params.previousStatus };
+                if (name === 'ConnectedAt') return { Dirty: params.connectedAtDirty, OldValue: null };
                 if (name === 'LastRefreshedAt') return { Dirty: params.lastRefreshedDirty, OldValue: null };
                 return { Dirty: false, OldValue: null };
             },
@@ -56,34 +59,41 @@ function makeConnectedAccountInstance(params: {
     return entity;
 }
 
-describe('MJUserConnectedAccountEntityServer re-authentication reset on linked Inbox accounts', () => {
+describe('MJUserConnectedAccountEntityServer re-authentication reset on linked Inbox accounts (M09)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
     });
 
-    it('clears ReauthNotifiedAt, ConsecutiveSyncErrors, LastSyncError, NextBackgroundSyncAt and restores Healthy when Status transitions to Connected', async () => {
+    it('clears ReauthNotifiedAt and isolates per-account failures when Status transitions to Connected or ConnectedAt updates', async () => {
         const systemUser = makeUser(SYSTEM_USER_ID, 'System', 'Owner');
         const alice = makeUser(ALICE_ID, 'Alice', 'User');
 
-        const saveInboxSpy = vi.fn().mockResolvedValue(true);
-        const linkedInboxAccount = {
-            ID: INBOX_ACCOUNT_ID,
-            UserConnectedAccountID: CONNECTED_ACCOUNT_ID,
-            OwnerUserID: ALICE_ID,
+        const throwingSaveSpy = vi.fn().mockRejectedValue(new Error('Transient lock on account 1'));
+        const okSaveSpy = vi.fn().mockResolvedValue(true);
+
+        const acct1 = {
+            ID: INBOX_ACCOUNT_1_ID,
             HealthStatus: 'Reauth Required',
             ReauthNotifiedAt: new Date('2026-12-30T01:00:00Z'),
             ConsecutiveSyncErrors: 3,
-            LastSyncError: 'HTTP 401 token expired',
+            LastSyncError: 'HTTP 401',
             NextBackgroundSyncAt: null,
-            Save: saveInboxSpy,
+            Save: throwingSaveSpy,
             LatestResult: { CompleteMessage: '' },
         } as unknown as MJInboxAccountEntity;
 
-        const runViewSpy = vi.fn().mockResolvedValue({
-            Success: true,
-            Results: [linkedInboxAccount],
-        });
+        const acct2 = {
+            ID: INBOX_ACCOUNT_2_ID,
+            HealthStatus: 'Reauth Required',
+            ReauthNotifiedAt: new Date('2026-12-30T01:00:00Z'),
+            ConsecutiveSyncErrors: 2,
+            LastSyncError: 'HTTP 401',
+            NextBackgroundSyncAt: null,
+            Save: okSaveSpy,
+            LatestResult: { CompleteMessage: '' },
+        } as unknown as MJInboxAccountEntity;
 
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: true, Results: [acct1, acct2] });
         const fakeProvider = {
             ProviderType: 'Database',
             Entities: [],
@@ -92,38 +102,29 @@ describe('MJUserConnectedAccountEntityServer re-authentication reset on linked I
 
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
         vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser);
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: runViewSpy,
-        } as unknown as RunView);
-        const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+        vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
 
         const entity = makeConnectedAccountInstance({
             status: 'Connected',
             previousStatus: 'Error',
-            lastRefreshedDirty: true,
+            connectedAtDirty: true,
+            lastRefreshedDirty: false,
             contextUser: systemUser,
             provider: fakeProvider,
         });
 
-        const saved = await entity.Save();
-        expect(saved).toBe(true);
-        expect(superSaveSpy).toHaveBeenCalledTimes(1);
-        expect(runViewSpy).toHaveBeenCalledWith(
-            expect.objectContaining({
-                EntityName: 'MJ: Inbox Accounts',
-                BypassCache: true,
-            }),
-            systemUser
-        );
-        expect(linkedInboxAccount.HealthStatus).toBe('Healthy');
-        expect(linkedInboxAccount.ReauthNotifiedAt).toBeNull();
-        expect(linkedInboxAccount.ConsecutiveSyncErrors).toBe(0);
-        expect(linkedInboxAccount.LastSyncError).toBeNull();
-        expect(linkedInboxAccount.NextBackgroundSyncAt).toBeNull();
-        expect(saveInboxSpy).toHaveBeenCalledTimes(1);
+        expect(await entity.Save()).toBe(true);
+        expect(throwingSaveSpy).toHaveBeenCalledTimes(1);
+        expect(okSaveSpy).toHaveBeenCalledTimes(1);
+        expect(acct2.HealthStatus).toBe('Healthy');
+        expect(acct2.ReauthNotifiedAt).toBeNull();
+        expect(acct2.ConsecutiveSyncErrors).toBe(0);
+        expect(acct2.LastSyncError).toBeNull();
+        expect(acct2.NextBackgroundSyncAt).toBeNull();
     });
 
-    it('does NOT reset linked Inbox accounts when connected account saves in non-Connected status (e.g. Error)', async () => {
+    it('does NOT reset reauth state on routine background token refresh (LastRefreshedAt dirty alone while already Connected)', async () => {
         const systemUser = makeUser(SYSTEM_USER_ID, 'System', 'Owner');
         const runViewSpy = vi.fn().mockResolvedValue({ Success: true, Results: [] });
         const fakeProvider = {
@@ -134,21 +135,19 @@ describe('MJUserConnectedAccountEntityServer re-authentication reset on linked I
 
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
         vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser);
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: runViewSpy,
-        } as unknown as RunView);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
         vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
 
         const entity = makeConnectedAccountInstance({
-            status: 'Error',
+            status: 'Connected',
             previousStatus: 'Connected',
-            lastRefreshedDirty: false,
+            connectedAtDirty: false,
+            lastRefreshedDirty: true,
             contextUser: systemUser,
             provider: fakeProvider,
         });
 
-        const saved = await entity.Save();
-        expect(saved).toBe(true);
+        expect(await entity.Save()).toBe(true);
         expect(runViewSpy).not.toHaveBeenCalled();
     });
 });

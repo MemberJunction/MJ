@@ -3,18 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { MJInboxChannelRegistryController } from '../dom/channel-registry.controller.js';
 import type { InboxAccountModel, InboxChannelTypeModel } from '../types/inbox-models.js';
 
-const CHANNEL_TYPE_OUTLOOK: InboxChannelTypeModel = {
+const CHANNEL_TYPE_OUTLOOK = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Outlook',
+  Name: 'OutlookGraph',
   DisplayName: 'Microsoft Outlook',
-  ChannelKind: 'Email',
+  Category: 'Email',
   AuthMode: 'UserConnectedAccount',
-  DriverClass: 'OutlookGraphChannelProvider',
+  DriverClass: 'OutlookGraph',
   IconClass: 'fa-solid fa-envelope',
   IsActive: true,
   Capabilities: {
     Shape: 'ThreadedEmail',
-    CachePolicy: 'LocalCache',
+    CachePolicy: 'EncryptedBodyCache',
     SupportsOutbound: true,
     SupportsDrafts: true,
     SupportsAttachments: true,
@@ -23,17 +23,17 @@ const CHANNEL_TYPE_OUTLOOK: InboxChannelTypeModel = {
     SupportsSnoozeMirror: true,
     SupportsNativeCategories: true,
   },
-};
+} satisfies InboxChannelTypeModel;
 
 function makeAccount(overrides: Partial<InboxAccountModel> = {}): InboxAccountModel {
   return {
     ID: '22222222-2222-4222-8222-222222222222',
     ChannelTypeID: CHANNEL_TYPE_OUTLOOK.ID,
-    ChannelName: 'Outlook',
-    ChannelDisplayName: 'Microsoft Outlook',
-    ChannelKind: 'Email',
+    ChannelTypeName: CHANNEL_TYPE_OUTLOOK.Name,
+    DriverClass: CHANNEL_TYPE_OUTLOOK.DriverClass,
+    Category: CHANNEL_TYPE_OUTLOOK.Category,
     DisplayLabel: 'Alice Work Mail',
-    ExternalAddress: 'alice@example.com',
+    AddressOrHandle: 'alice@example.com',
     AccountScope: 'Personal',
     IsActive: true,
     HealthStatus: 'Healthy',
@@ -48,13 +48,12 @@ function makeAccount(overrides: Partial<InboxAccountModel> = {}): InboxAccountMo
     BackgroundSyncAllowUserOverride: true,
     BackgroundSyncJobEnabled: true,
     SyncLookbackDays: 30,
-    EffectiveSyncLookbackDays: 30,
-    OrgMaxSyncLookbackDays: 90,
+    MaxSyncLookbackDays: 90,
     ...overrides,
-  };
+  } satisfies InboxAccountModel;
 }
 
-describe('MJInboxChannelRegistryController background sync visibility & interval override', () => {
+describe('MJInboxChannelRegistryController background sync visibility & interval override (L02, L03)', () => {
   it('displays LastSyncAt, NextSyncAt, LastSyncError and submits BackgroundSyncIntervalMinutes override', async () => {
     const onUpdatePolicy = vi.fn().mockResolvedValue({
       Success: true,
@@ -96,7 +95,12 @@ describe('MJInboxChannelRegistryController background sync visibility & interval
     host.remove();
   });
 
-  it('respects admin min interval floor and shows paused state on ReauthRequired', () => {
+  it('L02: shows Disabled when admin switch is off, allows clearing sub-minimum stored override, and surfaces failed interval save errors', async () => {
+    const onUpdatePolicy = vi.fn().mockResolvedValue({
+      Success: false,
+      AccountID: '22222222-2222-4222-8222-222222222222',
+      ErrorMessage: 'Organization policy temporarily unavailable.',
+    });
     const host = document.createElement('div');
     document.body.appendChild(host);
 
@@ -105,24 +109,31 @@ describe('MJInboxChannelRegistryController background sync visibility & interval
       ChannelTypes: [CHANNEL_TYPE_OUTLOOK],
       Accounts: [
         makeAccount({
-          HealthStatus: 'ReauthRequired',
-          NextBackgroundSyncAt: null,
+          BackgroundSyncJobEnabled: false,
+          BackgroundSyncIntervalMinutes: 1, // stored override below newly raised org min (5m)
           BackgroundSyncDefaultIntervalMinutes: 10,
           BackgroundSyncMinIntervalMinutes: 5,
           BackgroundSyncAllowUserOverride: true,
         }),
       ],
-      OnUpdateAccountSyncPolicy: vi.fn(),
+      OnUpdateAccountSyncPolicy: onUpdatePolicy,
     });
     controller.Mount(host);
 
     const telemetry = host.querySelector('[data-testid="inbox-account-telemetry-22222222-2222-4222-8222-222222222222"]');
-    expect(telemetry?.textContent ?? '').toContain('Paused (re-authentication required)');
+    expect(telemetry?.textContent ?? '').toContain('Next sync: Disabled (admin switch off)');
 
-    const btn1 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-bg-sync-acct-22222222-2222-4222-8222-222222222222-1"]');
-    expect(btn1?.disabled).toBe(true);
-    const btn15 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-bg-sync-acct-22222222-2222-4222-8222-222222222222-15"]');
-    expect(btn15?.disabled).toBe(false);
+    // Clicking Default clears stored override even though 1m < 5m org min
+    const defaultBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-bg-sync-acct-22222222-2222-4222-8222-222222222222-default"]');
+    expect(defaultBtn?.getAttribute('aria-pressed')).toBe('false');
+    defaultBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onUpdatePolicy).toHaveBeenCalledWith({
+      AccountID: '22222222-2222-4222-8222-222222222222',
+      BackgroundSyncIntervalMinutes: null,
+    });
 
     controller.Destroy();
     host.remove();

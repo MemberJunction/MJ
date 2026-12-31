@@ -44,7 +44,7 @@ ALTER TABLE [${flyway:defaultSchema}].[InboxAccount]
 ADD CONSTRAINT [CK_InboxAccount_ConsecutiveSyncErrors]
     CHECK ([ConsecutiveSyncErrors] >= 0),
     CONSTRAINT [CK_InboxAccount_BackgroundSyncIntervalMinutes]
-    CHECK ([BackgroundSyncIntervalMinutes] >= 1);
+    CHECK ([BackgroundSyncIntervalMinutes] >= 1 AND [BackgroundSyncIntervalMinutes] <= 1440);
 GO
 
 CREATE NONCLUSTERED INDEX [IDX_InboxAccount_BackgroundSyncDue]
@@ -59,7 +59,8 @@ GO
 CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spInboxAcquireAccountSyncLease]
     @AccountID UNIQUEIDENTIFIER,
     @LeaseOwner NVARCHAR(150),
-    @LeaseDurationSeconds INT = 420
+    @LeaseDurationSeconds INT = 420,
+    @RequireBackgroundDue BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -77,8 +78,6 @@ BEGIN
         WHEN @LeaseDurationSeconds > 3600 THEN 3600
         ELSE @LeaseDurationSeconds
     END;
-    DECLARE @Now DATETIMEOFFSET = SYSDATETIMEOFFSET();
-    DECLARE @ExpiresAt DATETIMEOFFSET = DATEADD(SECOND, @SafeSeconds, @Now);
     DECLARE @Acquired TABLE (
         [ID] UNIQUEIDENTIFIER,
         [SyncLeaseOwner] NVARCHAR(150),
@@ -87,7 +86,7 @@ BEGIN
 
     UPDATE [${flyway:defaultSchema}].[InboxAccount]
     SET [SyncLeaseOwner] = @LeaseOwner,
-        [SyncLeaseExpiresAt] = @ExpiresAt
+        [SyncLeaseExpiresAt] = DATEADD(SECOND, @SafeSeconds, SYSDATETIMEOFFSET())
     OUTPUT INSERTED.[ID], INSERTED.[SyncLeaseOwner], INSERTED.[SyncLeaseExpiresAt]
       INTO @Acquired ([ID], [SyncLeaseOwner], [SyncLeaseExpiresAt])
     WHERE [ID] = @AccountID
@@ -95,8 +94,15 @@ BEGIN
       AND (
           [SyncLeaseOwner] IS NULL
           OR [SyncLeaseExpiresAt] IS NULL
-          OR [SyncLeaseExpiresAt] <= @Now
+          OR [SyncLeaseExpiresAt] <= SYSDATETIMEOFFSET()
           OR [SyncLeaseOwner] = @LeaseOwner
+      )
+      AND (
+          ISNULL(@RequireBackgroundDue, 0) = 0
+          OR (
+              [HealthStatus] <> N'Reauth Required'
+              AND ([NextBackgroundSyncAt] IS NULL OR [NextBackgroundSyncAt] <= SYSDATETIMEOFFSET())
+          )
       );
 
     IF EXISTS (SELECT 1 FROM @Acquired)
@@ -136,18 +142,17 @@ BEGIN
         WHEN @LeaseDurationSeconds > 3600 THEN 3600
         ELSE @LeaseDurationSeconds
     END;
-    DECLARE @Now DATETIMEOFFSET = SYSDATETIMEOFFSET();
-    DECLARE @ExpiresAt DATETIMEOFFSET = DATEADD(SECOND, @SafeSeconds, @Now);
     DECLARE @Renewed TABLE (
         [SyncLeaseExpiresAt] DATETIMEOFFSET
     );
 
     UPDATE [${flyway:defaultSchema}].[InboxAccount]
-    SET [SyncLeaseExpiresAt] = @ExpiresAt
+    SET [SyncLeaseExpiresAt] = DATEADD(SECOND, @SafeSeconds, SYSDATETIMEOFFSET())
     OUTPUT INSERTED.[SyncLeaseExpiresAt]
       INTO @Renewed ([SyncLeaseExpiresAt])
     WHERE [ID] = @AccountID
-      AND [SyncLeaseOwner] = @LeaseOwner;
+      AND [SyncLeaseOwner] = @LeaseOwner
+      AND [SyncLeaseExpiresAt] > SYSDATETIMEOFFSET();
 
     IF EXISTS (SELECT 1 FROM @Renewed)
         SELECT CAST(1 AS INT) AS [Renewed], [SyncLeaseExpiresAt] FROM @Renewed;

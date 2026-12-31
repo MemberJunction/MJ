@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Unified Inbox Background Sync",
-      "Description": "Sweeps due active Unified Inbox accounts (most overdue first) and syncs each account strictly under its owner's UserInfo through InboxService.SyncAccount using atomic database leases, jitter, Retry-After backoff, and once-only owner reauth notifications. Default per-account interval is governed by Inbox.BackgroundSyncDefaultIntervalMinutes (5m). Ships Disabled — flip Status to Active to enable organization-wide background sync on worker-capable replicas (MJ_SERVER_ROLE=all or worker).",
+      "Description": "Periodic bounded background synchronization for active Unified Inbox accounts whose channel drivers support live inbound sync (Outlook, shared mailboxes with an eligible execution principal, Teams, Gmail, Collaboration, and owner-backed Agent Inboxes; excludes Slack until live inbound Slack sync ships). Reuses InboxService.SyncAccount with atomic database leases, per-owner principal isolation, exponential backoff, Retry-After handling, and once-only re-authentication notifications. Shipped Disabled — activate this job as the single org-wide admin switch.",
       "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=InboxBackgroundSyncScheduledJobDriver",
       "CronExpression": "0 * * * * *",
       "Timezone": "UTC",
@@ -21,8 +21,8 @@
       "ID": "98B81855-48AD-46BD-86CD-58D17A491410"
     },
     "sync": {
-      "lastModified": "2026-12-31T00:24:45.006Z",
-      "checksum": "7eca7a558d7950ea3dd418f507235f58d8ebaa328d1a459717e634424a65a9eb"
+      "lastModified": "2026-12-31T01:29:07.266Z",
+      "checksum": "13b5696068199c1a93757ccb724143a4f82bbd335cf9525182c428c926aab8c3"
     }
   }
 ]

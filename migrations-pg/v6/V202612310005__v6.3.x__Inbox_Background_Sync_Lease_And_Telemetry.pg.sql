@@ -21,7 +21,7 @@ ALTER TABLE __mj."InboxAccount"
 
 ALTER TABLE __mj."InboxAccount"
   ADD CONSTRAINT "CK_InboxAccount_ConsecutiveSyncErrors" CHECK ("ConsecutiveSyncErrors" >= 0),
-  ADD CONSTRAINT "CK_InboxAccount_BackgroundSyncIntervalMinutes" CHECK ("BackgroundSyncIntervalMinutes" >= 1);
+  ADD CONSTRAINT "CK_InboxAccount_BackgroundSyncIntervalMinutes" CHECK ("BackgroundSyncIntervalMinutes" >= 1 AND "BackgroundSyncIntervalMinutes" <= 1440);
 
 CREATE INDEX "IDX_InboxAccount_BackgroundSyncDue" ON __mj."InboxAccount"("IsActive", "NextBackgroundSyncAt", "HealthStatus")
 WHERE
@@ -55,7 +55,8 @@ END $$;
 CREATE OR REPLACE FUNCTION "__mj"."spInboxAcquireAccountSyncLease"(
     IN p_AccountID            UUID,
     IN p_LeaseOwner           VARCHAR(150),
-    IN p_LeaseDurationSeconds INTEGER DEFAULT 420
+    IN p_LeaseDurationSeconds INTEGER DEFAULT 420,
+    IN p_RequireBackgroundDue BOOLEAN DEFAULT FALSE
 )
 RETURNS TABLE(
     "Acquired"           INTEGER,
@@ -65,8 +66,6 @@ RETURNS TABLE(
 $mjfn$
 DECLARE
     _v_safe_seconds INTEGER;
-    _v_now          TIMESTAMPTZ := NOW();
-    _v_expires_at   TIMESTAMPTZ;
     _v_owner        VARCHAR(150);
     _v_exp          TIMESTAMPTZ;
 BEGIN
@@ -80,18 +79,24 @@ BEGIN
         WHEN p_LeaseDurationSeconds > 3600 THEN 3600
         ELSE p_LeaseDurationSeconds
     END;
-    _v_expires_at := _v_now + make_interval(secs => _v_safe_seconds);
 
     UPDATE "__mj"."InboxAccount" AS "a"
        SET "SyncLeaseOwner"     = p_LeaseOwner,
-           "SyncLeaseExpiresAt" = _v_expires_at
+           "SyncLeaseExpiresAt" = clock_timestamp() + make_interval(secs => _v_safe_seconds)
      WHERE "a"."ID" = p_AccountID
        AND "a"."IsActive" = TRUE
        AND (
            "a"."SyncLeaseOwner" IS NULL
            OR "a"."SyncLeaseExpiresAt" IS NULL
-           OR "a"."SyncLeaseExpiresAt" <= _v_now
+           OR "a"."SyncLeaseExpiresAt" <= clock_timestamp()
            OR "a"."SyncLeaseOwner" = p_LeaseOwner
+       )
+       AND (
+           COALESCE(p_RequireBackgroundDue, FALSE) = FALSE
+           OR (
+               "a"."HealthStatus" <> 'Reauth Required'
+               AND ("a"."NextBackgroundSyncAt" IS NULL OR "a"."NextBackgroundSyncAt" <= clock_timestamp())
+           )
        )
     RETURNING "a"."SyncLeaseOwner", "a"."SyncLeaseExpiresAt"
          INTO _v_owner, _v_exp;
@@ -116,8 +121,6 @@ RETURNS TABLE(
 $mjfn$
 DECLARE
     _v_safe_seconds INTEGER;
-    _v_now          TIMESTAMPTZ := NOW();
-    _v_expires_at   TIMESTAMPTZ;
     _v_exp          TIMESTAMPTZ;
 BEGIN
     IF p_AccountID IS NULL OR p_LeaseOwner IS NULL OR LENGTH(BTRIM(p_LeaseOwner)) = 0 THEN
@@ -130,12 +133,12 @@ BEGIN
         WHEN p_LeaseDurationSeconds > 3600 THEN 3600
         ELSE p_LeaseDurationSeconds
     END;
-    _v_expires_at := _v_now + make_interval(secs => _v_safe_seconds);
 
     UPDATE "__mj"."InboxAccount" AS "a"
-       SET "SyncLeaseExpiresAt" = _v_expires_at
+       SET "SyncLeaseExpiresAt" = clock_timestamp() + make_interval(secs => _v_safe_seconds)
      WHERE "a"."ID" = p_AccountID
        AND "a"."SyncLeaseOwner" = p_LeaseOwner
+       AND "a"."SyncLeaseExpiresAt" > clock_timestamp()
     RETURNING "a"."SyncLeaseExpiresAt"
          INTO _v_exp;
 

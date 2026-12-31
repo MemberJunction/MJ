@@ -164,7 +164,9 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
             },
         });
 
-        const res = await driver.Execute(makeContext({ BatchSize: 6, MaxConcurrency: 2 }));
+        const ctx = makeContext({ BatchSize: 6, MaxConcurrency: 2 });
+        (ctx.Provider as unknown as { CreateIndependentInstance?: () => Promise<IMetadataProvider> }).CreateIndependentInstance = async () => ctx.Provider;
+        const res = await driver.Execute(ctx);
         expect(res.Success).toBe(true);
         expect(maxInFlight).toBeLessThanOrEqual(2);
         expect(maxInFlight).toBe(2);
@@ -218,30 +220,33 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
     it('orders DiscoverDueInboxAccounts most overdue first (NULL NextBackgroundSyncAt first, then oldest ASC) and filters disabled channels', async () => {
         const systemUser = makeUser(SYSTEM_USER_ID, 'System');
         const now = new Date('2026-12-30T12:00:00.000Z');
-        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
-            Success: true,
-            Results: [
-                { ID: CH_OUTLOOK_ID, DriverClass: 'OutlookGraph' },
-                { ID: CH_TEAMS_ID, DriverClass: 'TeamsDelegatedChat' },
-            ],
-        } as Awaited<ReturnType<RunView['RunView']>>);
-
-        const runViewsSpy = vi.spyOn(RunView.prototype, 'RunViews').mockResolvedValue([
-            {
-                Success: true,
-                Results: [
-                    { ID: 'acct-never', ChannelTypeID: CH_OUTLOOK_ID, AccountScope: 'Personal', OwnerUserID: USER_A_ID, NextBackgroundSyncAt: null },
-                    { ID: 'acct-disabled-ch', ChannelTypeID: CH_SHARED_ID, AccountScope: 'Org Shared', OwnerUserID: USER_A_ID, NextBackgroundSyncAt: null },
-                ],
-            },
-            {
+        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Inbox Channel Types') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: CH_OUTLOOK_ID, DriverClass: 'OutlookGraph' },
+                        { ID: CH_TEAMS_ID, DriverClass: 'TeamsDelegatedChat' },
+                    ],
+                } as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            if (String(params.ExtraFilter ?? '').includes('NextBackgroundSyncAt IS NULL')) {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'acct-never', ChannelTypeID: CH_OUTLOOK_ID, AccountScope: 'Personal', OwnerUserID: USER_A_ID, NextBackgroundSyncAt: null },
+                        { ID: 'acct-disabled-ch', ChannelTypeID: CH_SHARED_ID, AccountScope: 'Org Shared', OwnerUserID: USER_A_ID, NextBackgroundSyncAt: null },
+                    ],
+                } as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
                 Success: true,
                 Results: [
                     { ID: 'acct-older', ChannelTypeID: CH_TEAMS_ID, AccountScope: 'Personal', OwnerUserID: USER_B_ID, NextBackgroundSyncAt: '2026-12-30T11:30:00.000Z' },
                     { ID: 'acct-newer', ChannelTypeID: CH_OUTLOOK_ID, AccountScope: 'Personal', OwnerUserID: USER_A_ID, NextBackgroundSyncAt: '2026-12-30T11:55:00.000Z' },
                 ],
-            },
-        ] as Awaited<ReturnType<RunView['RunViews']>>);
+            } as Awaited<ReturnType<RunView['RunView']>>;
+        });
 
         const fakeProvider = { PlatformKey: 'sqlserver' } as unknown as IMetadataProvider;
         const rows = await DiscoverDueInboxAccounts({
@@ -251,8 +256,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
             BatchSize: 10,
         });
 
-        expect(runViewSpy).toHaveBeenCalledTimes(1);
-        expect(runViewsSpy).toHaveBeenCalledTimes(1);
+        expect(runViewSpy).toHaveBeenCalledTimes(3);
         expect(rows.map((r) => r.ID)).toEqual(['acct-never', 'acct-older', 'acct-newer']);
     });
 
@@ -282,15 +286,34 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
             });
             expect(inactiveRes).toBeNull();
 
-            // Personal or Agent account with missing OwnerUserID returns null (fail closed)
-            const missingOwnerAgent = await ResolveInboxAccountOwner({
-                Account: makeCandidate({ OwnerUserID: null, AgentID: 'agent-1', ChannelTypeID: CH_AGENT_ID, UserConnectedAccountID: null }),
+            // H02: Ownerless Agent Inbox resolves MJ: AI Agents.OwnerUserID (and fails closed if agent has no active owner)
+            const roleAndAgentProvider = {
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === 'MJ: AI Agents' && params.ExtraFilter?.includes('agent-owned')) {
+                        return { Success: true, Results: [{ OwnerUserID: USER_A_ID }] };
+                    }
+                    if (params.EntityName === 'MJ: User Roles' && params.ExtraFilter?.includes('role-support')) {
+                        return { Success: true, Results: [{ UserID: USER_A_ID }] };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as IMetadataProvider;
+
+            const ownerlessAgentResolved = await ResolveInboxAccountOwner({
+                Account: makeCandidate({ OwnerUserID: null, AgentID: 'agent-owned', ChannelTypeID: CH_AGENT_ID, UserConnectedAccountID: null }),
                 SystemUser: systemUser,
-                Provider: {} as IMetadataProvider,
+                Provider: roleAndAgentProvider,
+            });
+            expect(ownerlessAgentResolved?.ID).toBe(USER_A_ID);
+
+            const missingOwnerAgent = await ResolveInboxAccountOwner({
+                Account: makeCandidate({ OwnerUserID: null, AgentID: 'agent-unowned', ChannelTypeID: CH_AGENT_ID, UserConnectedAccountID: null }),
+                SystemUser: systemUser,
+                Provider: roleAndAgentProvider,
             });
             expect(missingOwnerAgent).toBeNull();
 
-            // Pure Org Shared mailbox with CredentialID and no OwnerUserID resolves to authorized user or System
+            // H01 + H02: Org Shared / Shared mailbox resolves AuthorizedUserIDs or AuthorizedRoleIDs — NEVER falls back to System!
             const sharedWithAuth = await ResolveInboxAccountOwner({
                 Account: makeCandidate({
                     AccountScope: 'Org Shared',
@@ -300,10 +323,24 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
                     SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_A_ID] }),
                 }),
                 SystemUser: systemUser,
-                Provider: {} as IMetadataProvider,
+                Provider: roleAndAgentProvider,
             });
             expect(sharedWithAuth?.ID).toBe(USER_A_ID);
 
+            const sharedViaRole = await ResolveInboxAccountOwner({
+                Account: makeCandidate({
+                    AccountScope: 'Shared',
+                    OwnerUserID: null,
+                    UserConnectedAccountID: null,
+                    CredentialID: 'cred-1',
+                    SyncPolicyJSON: JSON.stringify({ AuthorizedRoleIDs: ['role-support'] }),
+                }),
+                SystemUser: systemUser,
+                Provider: roleAndAgentProvider,
+            });
+            expect(sharedViaRole?.ID).toBe(USER_A_ID);
+
+            // H01: Org Shared with NO eligible active human/service principal FAILS CLOSED (null, NEVER System!)
             const sharedOrgOnly = await ResolveInboxAccountOwner({
                 Account: makeCandidate({
                     AccountScope: 'Org Shared',
@@ -313,9 +350,9 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
                     SyncPolicyJSON: null,
                 }),
                 SystemUser: systemUser,
-                Provider: {} as IMetadataProvider,
+                Provider: roleAndAgentProvider,
             });
-            expect(sharedOrgOnly?.ID).toBe(SYSTEM_USER_ID);
+            expect(sharedOrgOnly).toBeNull();
         } finally {
             if (origCache === undefined) {
                 delete (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'];
@@ -323,5 +360,64 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
                 (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'] = origCache;
             }
         }
+    });
+
+    it('H10/H12/H13/M02: excludes non-inbound Slack in SQL filter, isolates owner lookup failures, and redacts quoted JSON secrets', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'System');
+        const userA = makeUser(USER_A_ID, 'Alice');
+        const fakeProvider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Inbox Channel Types') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: CH_OUTLOOK_ID, DriverClass: 'OutlookGraph' },
+                            { ID: 'ch-slack-id', DriverClass: 'Slack' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        await DiscoverDueInboxAccounts({
+            SystemUser: systemUser,
+            Provider: fakeProvider,
+            Now: new Date('2026-12-30T12:00:00Z'),
+            BatchSize: 10,
+        });
+        const acctCall = (fakeProvider.RunView as ReturnType<typeof vi.fn>).mock.calls.find(
+            (c) => (c[0] as { EntityName: string }).EntityName === 'MJ: Inbox Accounts'
+        );
+        expect(acctCall).toBeDefined();
+        expect(String((acctCall![0] as { ExtraFilter: string }).ExtraFilter)).toContain(CH_OUTLOOK_ID);
+        expect(String((acctCall![0] as { ExtraFilter: string }).ExtraFilter)).not.toContain('ch-slack-id');
+
+        const synced: string[] = [];
+        const driver = new InboxBackgroundSyncScheduledJobDriver({
+            DiscoverDueAccounts: async () => [
+                makeCandidate({ ID: 'acct-bad-owner', OwnerUserID: 'broken-user' }),
+                makeCandidate({ ID: 'acct-healthy', OwnerUserID: USER_A_ID }),
+            ],
+            ResolveAccountOwner: async ({ Account }) => {
+                if (Account.ID === 'acct-bad-owner') {
+                    throw new Error('Directory failure {"refresh_token":"rt-secret-99","client_secret":"cs-secret-88"}');
+                }
+                return userA;
+            },
+            SyncAccount: async (req) => {
+                synced.push(req.AccountID);
+                return { Success: true, SyncedThreads: 1, SyncedMessages: 1 };
+            },
+            Sleep: async () => undefined,
+        });
+
+        const ctx = makeContext({ BatchSize: 10, MaxConcurrency: 2, MaxStaggerMs: 0 });
+        (ctx.Provider as unknown as { CreateIndependentInstance?: () => Promise<IMetadataProvider> }).CreateIndependentInstance = async () => ctx.Provider;
+        const res = await driver.Execute(ctx);
+        expect(synced).toEqual(['acct-healthy']);
+        expect(res.Success).toBe(false);
+        expect(res.ErrorMessage).not.toContain('rt-secret-99');
+        expect(res.ErrorMessage).not.toContain('cs-secret-88');
     });
 });

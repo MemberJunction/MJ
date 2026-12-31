@@ -3,6 +3,7 @@ import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import {
   Metadata,
+  AgentExecutionContext,
   ProjectEntityValueRowsForUser,
   ProjectEntityValuesForUser,
   type IMetadataProvider,
@@ -803,6 +804,13 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
     const trusted = extractTrustedAgentContext(params);
+    const activeAmbientAgentId = AgentExecutionContext?.Instance?.ActiveAgentID?.trim() || null;
+    const effectiveTrustedAgentId = trusted.AgentID ?? activeAmbientAgentId;
+    // H03: Fail closed if an agent run context exists without a trusted agent identity
+    if (params.Context?.AgentRunID && !effectiveTrustedAgentId) {
+      return fail('UNTRUSTED_AGENT_CONTEXT', 'Agent-originated briefing call is missing trusted AgentID.');
+    }
+
     const horizonDays = clampBriefingInt(
       getParamValue<number | string>(params, 'HorizonDays'),
       DEFAULT_INBOX_BRIEFING_HORIZON_DAYS,
@@ -816,17 +824,22 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
       MAX_INBOX_BRIEFING_ITEMS,
     );
     const svc = getActionInboxService();
+    // M10: Use a fixed horizon scan limit independent of MaxItems so aggregate counts never vary with MaxItems
+    const BRIEFING_HORIZON_SCAN_LIMIT = 500; // bounds per-briefing open-thread aggregation across a user's mailbox
     const [listRes, channelsRes] = await Promise.all([
       svc.ListThreads(provider, params.ContextUser, {
         Status: 'Open',
-        Limit: Math.max(maxItems * 2, 25),
+        Limit: BRIEFING_HORIZON_SCAN_LIMIT,
         IncludeViewCounts: true,
-        TrustedAgentID: trusted.AgentID,
+        TrustedAgentID: effectiveTrustedAgentId,
       }),
-      svc.ListChannels(provider, params.ContextUser, false),
+      svc.ListChannels(provider, params.ContextUser, false, effectiveTrustedAgentId),
     ]);
     if (listRes.ErrorCode === 'AGENT_NOT_BOUND' && listRes.BindingDenial) {
       return failAgentNotBound(params, listRes.BindingDenial);
+    }
+    if (channelsRes.ErrorCode === 'AGENT_NOT_BOUND' && channelsRes.BindingDenial) {
+      return failAgentNotBound(params, channelsRes.BindingDenial);
     }
 
     const cutoffMs = Date.now() - horizonDays * 24 * 60 * 60 * 1000;
@@ -840,9 +853,11 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
     }
 
     const channelCounts: Record<string, number> = {};
+    let totalInHorizon = 0;
     let unreadInHorizon = 0;
     let urgentCount = 0;
     let highPriorityCount = 0;
+    let needsReplyInHorizon = 0;
     const highlights: Array<Record<string, unknown>> = [];
 
     for (const row of projectedRows) {
@@ -853,15 +868,19 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
           : typeof lastMsgRaw === 'string'
             ? Date.parse(lastMsgRaw)
             : Number.NaN;
-      if (Number.isFinite(lastMsgMs) && lastMsgMs < cutoffMs) continue;
+      // M10: Exclude rows missing valid LastMessageAt or older than the requested horizon
+      if (!Number.isFinite(lastMsgMs) || lastMsgMs < cutoffMs) continue;
 
+      totalInHorizon++;
       const id = typeof row['ID'] === 'string' ? row['ID'] : '';
       const summary = id ? summaryById.Get(id) : undefined;
       const isUnread = row['IsRead'] === false;
+      const needsReply = Boolean(row['NeedsReply']);
       const priority = typeof row['TriagePriority'] === 'string' ? row['TriagePriority'] : null;
       const channelKind = summary?.SourceChannelKind ?? 'Email';
       channelCounts[channelKind] = (channelCounts[channelKind] ?? 0) + 1;
       if (isUnread) unreadInHorizon++;
+      if (needsReply) needsReplyInHorizon++;
       if (priority === 'Urgent') urgentCount++;
       if (priority === 'High') highPriorityCount++;
 
@@ -871,7 +890,7 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
           Subject: row['Subject'] ?? null,
           Snippet: row['Snippet'] ?? null,
           IsUnread: isUnread,
-          NeedsReply: Boolean(row['NeedsReply']),
+          NeedsReply: needsReply,
           Priority: priority,
           TriageSummary: row['TriageSummary'] ?? null,
           LastMessageAt: lastMsgRaw instanceof Date ? lastMsgRaw.toISOString() : (lastMsgRaw ?? null),
@@ -884,15 +903,30 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
       }
     }
 
-    const accountsNeedingReauth = channelsRes.Accounts.filter((a) => a.HealthStatus === 'Reauth Required').map((a) => ({
-      AccountID: a.ID,
+    // H03: Explicitly project account rows through FLS for params.ContextUser (and exclude lease tokens)
+    const accountEntity = provider.EntityByName('MJ: Inbox Accounts');
+    const rawAccountRows: Record<string, unknown>[] = channelsRes.Accounts.map((a) => ({
+      ID: a.ID,
       DisplayLabel: a.DisplayLabel,
-      AddressOrHandle: a.AddressOrHandle ?? null,
-      LastSyncedAt: a.LastSyncedAt instanceof Date ? a.LastSyncedAt.toISOString() : (a.LastSyncedAt ?? null),
+      AddressOrHandle: a.AddressOrHandle,
+      HealthStatus: a.HealthStatus,
+      LastSyncedAt: a.LastSyncedAt,
+      LastBackgroundSyncAt: a.LastBackgroundSyncAt,
     }));
+    const projectedAccountRows =
+      ProjectEntityValueRowsForUser(provider, accountEntity, rawAccountRows, params.ContextUser) ?? rawAccountRows;
 
-    const latestSyncMs = channelsRes.Accounts.reduce((maxMs, acct) => {
-      const candidate = acct.LastSyncedAt ?? acct.LastBackgroundSyncAt;
+    const accountsNeedingReauth = projectedAccountRows
+      .filter((a) => a['HealthStatus'] === 'Reauth Required')
+      .map((a) => ({
+        AccountID: typeof a['ID'] === 'string' ? a['ID'] : '',
+        DisplayLabel: typeof a['DisplayLabel'] === 'string' ? a['DisplayLabel'] : null,
+        AddressOrHandle: typeof a['AddressOrHandle'] === 'string' ? a['AddressOrHandle'] : null,
+        LastSyncedAt: a['LastSyncedAt'] instanceof Date ? a['LastSyncedAt'].toISOString() : (a['LastSyncedAt'] ?? null),
+      }));
+
+    const latestSyncMs = projectedAccountRows.reduce((maxMs, acct) => {
+      const candidate = acct['LastSyncedAt'] ?? acct['LastBackgroundSyncAt'];
       const ms = candidate instanceof Date ? candidate.getTime() : candidate ? Date.parse(String(candidate)) : Number.NaN;
       return Number.isFinite(ms) && ms > maxMs ? ms : maxMs;
     }, 0);
@@ -900,10 +934,11 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
     const payload = {
       HorizonDays: horizonDays,
       TotalOpenThreads: listRes.TotalCount,
+      TotalOpenInHorizon: totalInHorizon,
       UnreadInHorizon: unreadInHorizon,
       UrgentCount: urgentCount,
       HighPriorityCount: highPriorityCount,
-      NeedsReplyCount: listRes.ViewCounts?.NeedsReply ?? 0,
+      NeedsReplyCount: needsReplyInHorizon,
       CountsByChannel: channelCounts,
       LatestAccountSyncAt: latestSyncMs > 0 ? new Date(latestSyncMs).toISOString() : null,
       AccountsNeedingReauth: accountsNeedingReauth,

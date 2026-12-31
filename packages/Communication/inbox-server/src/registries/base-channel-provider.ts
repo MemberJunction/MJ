@@ -1533,9 +1533,13 @@ export function ExtractRetryAfterSecondsFromError(err: unknown): number | undefi
     }
   }
   const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
-  const match = msg.match(/retry[-\s]?after[:=\s]+(\d+)/i);
-  if (match?.[1]) {
-    return ParseRetryAfterSeconds(match[1]);
+  const numericMatch = msg.match(/retry[-\s]?after[:=\s]+(\d+)/i);
+  if (numericMatch?.[1]) {
+    return ParseRetryAfterSeconds(numericMatch[1]);
+  }
+  const dateMatch = msg.match(/retry[-\s]?after[:=\s]+([A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT)/i);
+  if (dateMatch?.[1]) {
+    return ParseRetryAfterSeconds(dateMatch[1]);
   }
   return undefined;
 }
@@ -4147,10 +4151,15 @@ async function upsertSyncedMessage(
     msg.IsRead = effectiveIsRead;
     msg.IsDraft = false;
     msg.OutboxState = data.Direction === 'Outbound' ? 'Sent' : 'None';
-    if (data.InternetMessageID || safeExtraMetadata) {
+    const pendingIngestionMarker =
+      data.Direction === 'Inbound'
+        ? { triagePendingReason: 'INGESTION_PENDING', triagePendingAt: new Date().toISOString() }
+        : {};
+    if (data.InternetMessageID || safeExtraMetadata || data.Direction === 'Inbound') {
       msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
         ...(safeExtraMetadata ?? {}),
         ...(data.InternetMessageID ? { internetMessageId: data.InternetMessageID } : {}),
+        ...pendingIngestionMarker,
       });
     }
 
@@ -4860,10 +4869,10 @@ async function fetchAllMessagesPaged(
     );
     if (!res.Success) {
       const msg = res.ErrorMessage || 'GetMessages failed.';
-      const status: MJInboxAccountEntity['HealthStatus'] = /401|auth|token/i.test(msg)
-        ? 'Reauth Required'
-        : /429|throttl/i.test(msg)
-          ? 'Throttled'
+      const status: MJInboxAccountEntity['HealthStatus'] = /\b429\b|throttl|too\s+many\s+requests|rate[\s_-]?limit/i.test(msg)
+        ? 'Throttled'
+        : /\b401\b|invalidauthenticationtoken|unauthorized|expired\s+token|token\s+expired|invalid_grant|interaction_required|requires\s+re-?authentication/i.test(msg)
+          ? 'Reauth Required'
           : 'Disconnected';
       throw new InboxChannelError(msg, status, ClassifyProviderFailureKind(msg), ExtractRetryAfterSecondsFromError(msg));
     }
@@ -15751,6 +15760,7 @@ export async function PersistNormalizedSyncItems(
   let hasFailedWithoutTimestamp = false;
   const errorMessages: string[] = [];
   let errorHealthStatus: MJInboxAccountEntity['HealthStatus'] | undefined;
+  let maxRetryAfterSeconds: number | undefined;
   const syncBatchMemo = { ReclassifiedEmailThreadIds: new Set<string>() };
   const resolvedEmailBranchThreadIds = await resolveEmailBranchThreadIdsForSyncItems(ctx, items);
 
@@ -15830,10 +15840,23 @@ export async function PersistNormalizedSyncItems(
         handledTimestampsMs.push(item.CursorTimestampMs);
       }
     } catch (err) {
-      const errMessage = err instanceof Error ? err.message : String(err);
+      const rawErrMessage = err instanceof Error ? err.message : String(err);
+      const errMessage = rawErrMessage
+        .replace(/("(?:access_token|refresh_token|id_token|client_secret|password|secret|authorization|api_key)"\s*:\s*)"[^"]*"/gi, '$1"[REDACTED]"')
+        .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+        .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
       errorMessages.push(errMessage);
-      if (!errorHealthStatus) {
-        errorHealthStatus = err instanceof InboxChannelError ? err.HealthStatus : 'Disconnected';
+      const retrySec = ExtractRetryAfterSecondsFromError(err);
+      if (retrySec !== undefined) {
+        maxRetryAfterSeconds = maxRetryAfterSeconds === undefined ? retrySec : Math.max(maxRetryAfterSeconds, retrySec);
+      }
+      if (!errorHealthStatus || errorHealthStatus === 'Disconnected') {
+        errorHealthStatus =
+          err instanceof InboxChannelError
+            ? err.HealthStatus
+            : retrySec !== undefined
+              ? 'Throttled'
+              : 'Disconnected';
       }
       LogError(
         `Inbox ${logContext} failed on message '${item.ProviderMessageID}' (thread '${item.ProviderThreadID}'): ${errMessage}`,
@@ -15871,6 +15894,7 @@ export async function PersistNormalizedSyncItems(
       ? {
           ErrorMessage: errorMessages.join('; '),
           ErrorHealthStatus: errorHealthStatus,
+          ...(maxRetryAfterSeconds !== undefined ? { RetryAfterSeconds: maxRetryAfterSeconds } : {}),
         }
       : {}),
   };

@@ -511,6 +511,7 @@ export function MapAccountScope(
     case 'Personal':
       return 'Personal';
     case 'Org Shared':
+    case 'Shared':
       return 'OrgShared';
     case 'Native Virtual':
       return 'NativeVirtual';

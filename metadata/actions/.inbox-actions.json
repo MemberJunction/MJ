@@ -1973,24 +1973,6 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
-            "Name": "AgentID",
-            "Type": "Input",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "Description": "Optional agent ID passed by Assemble My Briefing (server always prefers trusted execution context).",
-            "IsRequired": false
-          },
-          "primaryKey": {
-            "ID": "854D3C4D-3151-43AF-8D5C-38646F76B29C"
-          },
-          "sync": {
-            "lastModified": "2026-12-31T00:24:40.320Z",
-            "checksum": "9a1227de028a4975fd3aa8d0e0a78b277420fed7db7a5f97c5a9bd08a6a84721"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
             "Name": "BriefingSummaryJSON",
             "Type": "Output",
             "ValueType": "Simple Object",

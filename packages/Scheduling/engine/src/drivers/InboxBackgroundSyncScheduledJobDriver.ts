@@ -61,6 +61,147 @@ const MAX_INBOX_BG_SYNC_ERROR_SUMMARY_CHARS = 500; // keeps ScheduledJobRun.Erro
 
 /** Driver registration key for the `InboxService`-backed executor in `@memberjunction/inbox-server`. */
 export const INBOX_SERVICE_BACKGROUND_SYNC_EXECUTOR_KEY = 'InboxServiceBackgroundSyncExecutor';
+/** Driver class name of the authoritative Unified Inbox Background Sync scheduled job. */
+export const INBOX_BACKGROUND_SYNC_JOB_DRIVER_CLASS = 'InboxBackgroundSyncScheduledJobDriver';
+/** Max keyset scan pages per discovery slice eliminating candidate starvation (H12). */
+const MAX_DISCOVERY_SCAN_PAGES = 10; // bounds per-tick DB pagination while skipping ineligible rows
+/** Lowercased channel driver classes lacking live inbound SyncAccount (H10). */
+export const INBOX_NON_INBOUND_DRIVER_CLASSES: ReadonlySet<string> = new Set([
+    'slack', // SlackInboxProvider.SyncAccount is outbound-only until live inbound Slack sync ships
+]);
+const REDACT_JSON_SECRET_REGEX =
+    /("(?:access_token|refresh_token|id_token|client_secret|password|secret|authorization|api_key|apikey|x-api-key)"\s*:\s*)"[^"]*"/gi;
+const REDACT_KV_SECRET_REGEX =
+    /\b(access_token|refresh_token|id_token|client_secret|password|secret|api_key|apikey|sig|code)\s*([=:])\s*([^\s&'",;}\]]+)/gi;
+const REDACT_AUTH_HEADER_REGEX = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+const REDACT_JWT_REGEX = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+
+/** Authoritative coverage status of active Unified Inbox Background Sync jobs (H11, M15). */
+export interface ActiveInboxBackgroundSyncCoverage {
+    Status: 'active' | 'inactive' | 'unknown';
+    /** `null` when at least one active job covers all inbound-capable drivers; otherwise lowercased allowlist. */
+    AllowedDriverClasses: Set<string> | null;
+    ErrorMessage?: string;
+}
+
+/** Normalizes canonical 'Org Shared' and alias 'Shared' account scope values (H02). */
+export function IsSharedInboxAccountScope(scope: string | null | undefined): boolean {
+    const normalized = (scope ?? '').trim().toLowerCase();
+    return normalized === 'org shared' || normalized === 'shared';
+}
+
+/** Returns true when a channel driver supports live inbound background sync (H10). */
+export function IsInboxDriverInboundCapable(driverClass: string | null | undefined): boolean {
+    const lower = (driverClass ?? '').trim().toLowerCase();
+    return lower.length > 0 && !INBOX_NON_INBOUND_DRIVER_CLASSES.has(lower);
+}
+
+/** Returns true when an active Unified Inbox Background Sync job covers the given channel driver class (H11). */
+export function IsInboxDriverCoveredByBackgroundSync(
+    driverClass: string | null | undefined,
+    coverage: ActiveInboxBackgroundSyncCoverage
+): boolean {
+    if (coverage.Status !== 'active' || !IsInboxDriverInboundCapable(driverClass)) {
+        return false;
+    }
+    if (coverage.AllowedDriverClasses === null) {
+        return true;
+    }
+    return coverage.AllowedDriverClasses.has((driverClass ?? '').trim().toLowerCase());
+}
+
+/**
+ * Single authoritative coverage resolver shared by the scheduler, Work Surface Poll,
+ * and InboxListChannelsServerOperation (H11, M15).
+ */
+export async function ResolveActiveInboxBackgroundSyncCoverage(
+    provider: IMetadataProvider | undefined,
+    systemUser: UserInfo
+): Promise<ActiveInboxBackgroundSyncCoverage> {
+    try {
+        const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+        const jobTypeRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Scheduled Job Types',
+                ExtraFilter: `DriverClass = '${INBOX_BACKGROUND_SYNC_JOB_DRIVER_CLASS}'`,
+                Fields: ['ID'],
+                MaxRows: 5,
+                ResultType: 'simple',
+            },
+            systemUser
+        );
+        if (!jobTypeRes.Success) {
+            return {
+                Status: 'unknown',
+                AllowedDriverClasses: null,
+                ErrorMessage: jobTypeRes.ErrorMessage || 'Failed to query MJ: Scheduled Job Types',
+            };
+        }
+        if (jobTypeRes.Results.length === 0) {
+            return { Status: 'inactive', AllowedDriverClasses: null };
+        }
+        const jobTypeIn = jobTypeRes.Results.map((r) => `'${EscapeSQLString(r.ID)}'`).join(',');
+        const activeJobsRes = await rv.RunView<{ ID: string; Configuration?: string | null }>(
+            {
+                EntityName: 'MJ: Scheduled Jobs',
+                ExtraFilter: `Status = 'Active' AND JobTypeID IN (${jobTypeIn})`,
+                Fields: ['ID', 'Configuration'],
+                MaxRows: 20,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            systemUser
+        );
+        if (!activeJobsRes.Success) {
+            return {
+                Status: 'unknown',
+                AllowedDriverClasses: null,
+                ErrorMessage: activeJobsRes.ErrorMessage || 'Failed to query active Unified Inbox Background Sync jobs',
+            };
+        }
+        if (activeJobsRes.Results.length === 0) {
+            return { Status: 'inactive', AllowedDriverClasses: null };
+        }
+        const allowedDrivers = new Set<string>();
+        let coversAll = false;
+        for (const job of activeJobsRes.Results) {
+            const rawCfg = job.Configuration;
+            let drivers: string[] | undefined;
+            if (typeof rawCfg === 'string' && rawCfg.trim()) {
+                try {
+                    const parsed = JSON.parse(rawCfg) as { ChannelDriverClasses?: unknown };
+                    if (Array.isArray(parsed.ChannelDriverClasses)) {
+                        drivers = parsed.ChannelDriverClasses.filter(
+                            (d): d is string => typeof d === 'string' && d.trim().length > 0
+                        );
+                    }
+                } catch {
+                    // Malformed configuration falls back to unrestricted coverage check
+                }
+            }
+            if (!drivers || drivers.length === 0) {
+                coversAll = true;
+                break;
+            }
+            for (const d of drivers) {
+                const lower = d.trim().toLowerCase();
+                if (!INBOX_NON_INBOUND_DRIVER_CLASSES.has(lower)) {
+                    allowedDrivers.add(lower);
+                }
+            }
+        }
+        return {
+            Status: 'active',
+            AllowedDriverClasses: coversAll ? null : allowedDrivers,
+        };
+    } catch (error) {
+        return {
+            Status: 'unknown',
+            AllowedDriverClasses: null,
+            ErrorMessage: sanitizeDriverError(error instanceof Error ? error.message : String(error)),
+        };
+    }
+}
 
 /** Configuration JSON schema for `InboxBackgroundSyncScheduledJobDriver`. */
 export interface InboxBackgroundSyncJobConfiguration extends ScheduledJobConfiguration {
@@ -73,6 +214,8 @@ export interface InboxBackgroundSyncJobConfiguration extends ScheduledJobConfigu
     MaxStaggerMs?: number;
     /** Optional allowlist of `InboxChannelType.DriverClass` values to restrict this job to. */
     ChannelDriverClasses?: string[];
+    /** Optional explicit allowlist of MJ: Inbox Accounts.ID values for targeted runs. */
+    AccountIDs?: string[];
 }
 
 /** Minimal discovered account record used by the scheduled background sync driver. */
@@ -80,7 +223,7 @@ export interface DueInboxAccountCandidate {
     ID: string;
     ChannelTypeID: string;
     ChannelDriverClass: string;
-    AccountScope: 'Personal' | 'Org Shared' | 'Native Virtual';
+    AccountScope: 'Personal' | 'Org Shared' | 'Shared' | 'Native Virtual';
     OwnerUserID: string | null;
     UserConnectedAccountID: string | null;
     CredentialID: string | null;
@@ -100,6 +243,8 @@ export interface InboxBackgroundAccountSyncRequest {
     BaseBackoffSeconds: number;
     MaxBackoffMinutes: number;
     OnHeartbeat?: () => Promise<void>;
+    /** Enforce atomic background due-eligibility inside spInboxAcquireAccountSyncLease (H06). */
+    RequireBackgroundDue?: boolean;
 }
 
 /** Outcome returned by {@link BaseInboxBackgroundSyncExecutor.SyncAccount}. */
@@ -108,6 +253,8 @@ export interface InboxBackgroundAccountSyncOutcome {
     SyncedThreads: number;
     SyncedMessages: number;
     AlreadyInProgress?: boolean;
+    LeaseLost?: boolean;
+    BookkeepingFailed?: boolean;
     HealthStatus?: 'Healthy' | 'Reauth Required' | 'Throttled' | 'Disconnected';
     RetryAfterSeconds?: number;
     ReauthNotified?: boolean;
@@ -134,6 +281,7 @@ export type InboxBackgroundSyncDiscoverFn = (params: {
     Now: Date;
     BatchSize: number;
     ChannelDriverClasses?: readonly string[];
+    AccountIDs?: readonly string[];
 }) => Promise<DueInboxAccountCandidate[]>;
 
 /** Injectable owner-resolution seam for deterministic unit testing. */
@@ -174,6 +322,8 @@ interface BackgroundSyncBatchTotals {
     AccountsSucceeded: number;
     AccountsSkippedLocked: number;
     AccountsSkippedInactive: number;
+    AccountsSkippedNoEligiblePrincipal: number;
+    AccountsLeaseLost: number;
     AccountsReauthRequired: number;
     AccountsThrottled: number;
     AccountsFailed: number;
@@ -192,6 +342,7 @@ interface NormalizedSyncRunSettings {
     MaxBackoffMinutes: number;
     MaxStaggerMs: number;
     ChannelDriverClasses?: string[];
+    AccountIDs?: string[];
 }
 
 /**
@@ -246,6 +397,7 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                 Now: this.nowFn(),
                 BatchSize: settings.BatchSize,
                 ChannelDriverClasses: settings.ChannelDriverClasses,
+                AccountIDs: settings.AccountIDs,
             });
             totals.AccountsDiscovered = candidates.length;
 
@@ -283,6 +435,18 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
         validateBoundedInt(result, 'BaseBackoffSeconds', cfg.BaseBackoffSeconds, 5, MAX_INBOX_BG_SYNC_BASE_BACKOFF_SECONDS);
         validateBoundedInt(result, 'MaxBackoffMinutes', cfg.MaxBackoffMinutes, 1, MAX_INBOX_BG_SYNC_MAX_BACKOFF_MINUTES);
         validateBoundedInt(result, 'MaxStaggerMs', cfg.MaxStaggerMs, 0, HARD_MAX_INBOX_BG_SYNC_STAGGER_MS);
+        const effBaseSec = cfg.BaseBackoffSeconds ?? DEFAULT_INBOX_BG_SYNC_BASE_BACKOFF_SECONDS;
+        const effMaxMin = cfg.MaxBackoffMinutes ?? DEFAULT_INBOX_BG_SYNC_MAX_BACKOFF_MINUTES;
+        if (Number.isFinite(effBaseSec) && Number.isFinite(effMaxMin) && effBaseSec > effMaxMin * 60) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    'BaseBackoffSeconds must not exceed MaxBackoffMinutes * 60.',
+                    cfg.BaseBackoffSeconds,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
 
         if (
             cfg.ChannelDriverClasses !== undefined &&
@@ -330,15 +494,31 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
         provider: IMetadataProvider,
         totals: BackgroundSyncBatchTotals
     ): Promise<Array<{ Account: DueInboxAccountCandidate; OwnerUser: UserInfo }>> {
+        if (this.resolveOwnerFn === defaultResolveInboxAccountOwner && candidates.length > 0 && !isGlobalUserCacheAvailable()) {
+            throw new Error(
+                'Global UserCache is unavailable; refusing to skip accounts silently or fall back to System.'
+            );
+        }
         const eligible: Array<{ Account: DueInboxAccountCandidate; OwnerUser: UserInfo }> = [];
         for (const account of candidates) {
             if (eligible.length >= batchSize) break;
-            const ownerUser = await this.resolveOwnerFn({ Account: account, SystemUser: systemUser, Provider: provider });
-            if (!ownerUser || ownerUser.IsActive === false) {
-                totals.AccountsSkippedInactive++;
-                continue;
+            try {
+                const ownerUser = await this.resolveOwnerFn({ Account: account, SystemUser: systemUser, Provider: provider });
+                if (!ownerUser || ownerUser.IsActive === false) {
+                    if (account.OwnerUserID?.trim()) {
+                        totals.AccountsSkippedInactive++;
+                    } else {
+                        totals.AccountsSkippedNoEligiblePrincipal++;
+                    }
+                    continue;
+                }
+                eligible.push({ Account: account, OwnerUser: ownerUser });
+            } catch (err) {
+                totals.AccountsFailed++;
+                const safeErr = sanitizeDriverError(err instanceof Error ? err.message : String(err));
+                LogError(`[InboxBackgroundSyncScheduledJobDriver] Owner resolution failed for account '${account.ID}': ${safeErr}`);
+                totals.Failures.push(`${account.ChannelDriverClass || 'Inbox'}(owner): ${safeErr}`);
             }
-            eligible.push({ Account: account, OwnerUser: ownerUser });
         }
         return eligible;
     }
@@ -349,7 +529,9 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
         context: ScheduledJobExecutionContext,
         totals: BackgroundSyncBatchTotals
     ): Promise<void> {
-        const workerCount = Math.min(settings.MaxConcurrency, workItems.length);
+        const supportsClone = typeof (context.Provider as IMetadataProvider & IndependentProviderCapable).CreateIndependentInstance === 'function';
+        const effectiveMaxConcurrency = supportsClone ? settings.MaxConcurrency : 1;
+        const workerCount = Math.min(effectiveMaxConcurrency, workItems.length);
         let nextIndex = 0;
 
         const runWorker = async (workerIndex: number): Promise<void> => {
@@ -396,6 +578,7 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                 BaseBackoffSeconds: settings.BaseBackoffSeconds,
                 MaxBackoffMinutes: settings.MaxBackoffMinutes,
                 OnHeartbeat: context.heartbeat,
+                RequireBackgroundDue: true,
             });
             recordAccountOutcome(account, outcome, totals);
         } catch (err) {
@@ -434,6 +617,9 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
             MaxBackoffMinutes: clampInt(cfg.MaxBackoffMinutes, DEFAULT_INBOX_BG_SYNC_MAX_BACKOFF_MINUTES, 1, MAX_INBOX_BG_SYNC_MAX_BACKOFF_MINUTES),
             MaxStaggerMs: clampInt(cfg.MaxStaggerMs, DEFAULT_INBOX_BG_SYNC_MAX_STAGGER_MS, 0, HARD_MAX_INBOX_BG_SYNC_STAGGER_MS),
             ChannelDriverClasses: cleanedDrivers.length > 0 ? cleanedDrivers : undefined,
+            AccountIDs: Array.isArray(cfg.AccountIDs)
+                ? cfg.AccountIDs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim())
+                : undefined,
         };
     }
 }
@@ -445,6 +631,8 @@ function createEmptyTotals(): BackgroundSyncBatchTotals {
         AccountsSucceeded: 0,
         AccountsSkippedLocked: 0,
         AccountsSkippedInactive: 0,
+        AccountsSkippedNoEligiblePrincipal: 0,
+        AccountsLeaseLost: 0,
         AccountsReauthRequired: 0,
         AccountsThrottled: 0,
         AccountsFailed: 0,
@@ -464,6 +652,10 @@ function recordAccountOutcome(
         totals.AccountsSkippedLocked++;
         return;
     }
+    if (outcome.LeaseLost) {
+        totals.AccountsLeaseLost++;
+        return;
+    }
     totals.SyncedThreads += outcome.SyncedThreads ?? 0;
     totals.SyncedMessages += outcome.SyncedMessages ?? 0;
     if (outcome.ReauthNotified) {
@@ -473,12 +665,15 @@ function recordAccountOutcome(
         totals.AccountsSucceeded++;
         return;
     }
-    if (outcome.HealthStatus === 'Reauth Required') {
+    if (outcome.HealthStatus === 'Reauth Required' && !outcome.BookkeepingFailed) {
         totals.AccountsReauthRequired++;
         return;
     }
     if (outcome.HealthStatus === 'Throttled') {
         totals.AccountsThrottled++;
+        if (!outcome.BookkeepingFailed) {
+            return;
+        }
     }
     totals.AccountsFailed++;
     const safeErr = sanitizeDriverError(outcome.ErrorMessage || 'Account sync failed.');
@@ -528,7 +723,10 @@ function truncateSummary(text: string): string {
 
 function sanitizeDriverError(raw: string): string {
     return raw
-        .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+        .replace(REDACT_JSON_SECRET_REGEX, '$1"[REDACTED]"')
+        .replace(REDACT_AUTH_HEADER_REGEX, '$1 [REDACTED]')
+        .replace(REDACT_JWT_REGEX, '[REDACTED_JWT]')
+        .replace(REDACT_KV_SECRET_REGEX, '$1$2[REDACTED]')
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -563,9 +761,10 @@ async function resolveSystemUserForInboxDiscovery(
 }
 
 /**
- * Discovers due active `MJ: Inbox Accounts` belonging to active `MJ: Inbox Channel Types`,
- * strictly ordered most-overdue first (`NextBackgroundSyncAt ASC NULLS FIRST`) in a
- * cross-dialect SQL Server + PostgreSQL safe two-slice query (`NULL` first, then `<= Now ASC`).
+ * Discovers due active `MJ: Inbox Accounts` belonging to active inbound-capable
+ * `MJ: Inbox Channel Types` (excluding outbound-only drivers like Slack), strictly ordered
+ * most-overdue first (`NextBackgroundSyncAt ASC NULLS FIRST`, tie-broken by `ID ASC`) with
+ * DB-level `ChannelTypeID IN (...)` filtering and keyset pagination to prevent starvation (H10, H12).
  */
 export async function DiscoverDueInboxAccounts(params: {
     SystemUser: UserInfo;
@@ -573,6 +772,7 @@ export async function DiscoverDueInboxAccounts(params: {
     Now: Date;
     BatchSize: number;
     ChannelDriverClasses?: readonly string[];
+    AccountIDs?: readonly string[];
 }): Promise<DueInboxAccountCandidate[]> {
     const rv = RunView.FromMetadataProvider(params.Provider);
     const activeChannels = await loadActiveInboxChannelMap(rv, params.SystemUser, params.ChannelDriverClasses);
@@ -580,13 +780,20 @@ export async function DiscoverDueInboxAccounts(params: {
         return [];
     }
 
+    const channelIdsIn = [...activeChannels.Keys()].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const accountIdsClause =
+        params.AccountIDs && params.AccountIDs.length > 0
+            ? ` AND ID IN (${params.AccountIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`
+            : '';
     const nowIso = EscapeSQLString(params.Now.toISOString());
-    const fetchLimit = Math.min(
+    const targetCandidateLimit = Math.min(
         HARD_MAX_INBOX_BG_SYNC_BATCH_SIZE * CANDIDATE_FETCH_OVERSAMPLE_MULTIPLIER,
         Math.max(params.BatchSize * CANDIDATE_FETCH_OVERSAMPLE_MULTIPLIER, params.BatchSize)
     );
-    const leaseOpenFilter = `(SyncLeaseExpiresAt IS NULL OR SyncLeaseExpiresAt <= '${nowIso}')`;
-    const baseFilter = `IsActive = 1 AND HealthStatus <> 'Reauth Required' AND ${leaseOpenFilter}`;
+    const pageSize = Math.min(HARD_MAX_INBOX_BG_SYNC_BATCH_SIZE, Math.max(params.BatchSize * 2, 50));
+    const leaseOpenFilter = `(SyncLeaseOwner IS NULL OR SyncLeaseExpiresAt IS NULL OR SyncLeaseExpiresAt <= '${nowIso}')`;
+    const baseFilter =
+        `IsActive = 1 AND HealthStatus <> 'Reauth Required' AND ChannelTypeID IN (${channelIdsIn}) AND ${leaseOpenFilter}${accountIdsClause}`;
     const fields = [
         'ID',
         'ChannelTypeID',
@@ -600,40 +807,75 @@ export async function DiscoverDueInboxAccounts(params: {
         'NextBackgroundSyncAt',
     ];
 
-    const [neverScheduledRes, overdueRes] = await rv.RunViews<RawDueAccountRow>(
-        [
-            {
-                EntityName: 'MJ: Inbox Accounts',
-                ExtraFilter: `${baseFilter} AND NextBackgroundSyncAt IS NULL`,
-                OrderBy: '__mj_CreatedAt ASC',
-                MaxRows: fetchLimit,
-                Fields: fields,
-                BypassCache: true,
-                ResultType: 'simple',
-            },
-            {
-                EntityName: 'MJ: Inbox Accounts',
-                ExtraFilter: `${baseFilter} AND NextBackgroundSyncAt IS NOT NULL AND NextBackgroundSyncAt <= '${nowIso}'`,
-                OrderBy: 'NextBackgroundSyncAt ASC, __mj_CreatedAt ASC',
-                MaxRows: fetchLimit,
-                Fields: fields,
-                BypassCache: true,
-                ResultType: 'simple',
-            },
-        ],
-        params.SystemUser
-    );
-
-    if (!neverScheduledRes?.Success && !overdueRes?.Success) {
-        throw new Error(
-            `Failed to discover due Inbox accounts: ${neverScheduledRes?.ErrorMessage || overdueRes?.ErrorMessage || 'unknown error'}`
-        );
-    }
-
     const seen = new UUIDSet();
     const out: DueInboxAccountCandidate[] = [];
-    const combined = [...(neverScheduledRes?.Results ?? []), ...(overdueRes?.Results ?? [])];
-    for (const row of combined) {
+
+    let lastUnscheduledId: string | null = null;
+    for (let page = 0; page < MAX_DISCOVERY_SCAN_PAGES && out.length < targetCandidateLimit; page++) {
+        const keyset = lastUnscheduledId ? ` AND ID > '${EscapeSQLString(lastUnscheduledId)}'` : '';
+        const res = await rv.RunView<RawDueAccountRow>(
+            {
+                EntityName: 'MJ: Inbox Accounts',
+                ExtraFilter: `${baseFilter} AND NextBackgroundSyncAt IS NULL${keyset}`,
+                OrderBy: 'ID ASC',
+                MaxRows: pageSize,
+                Fields: fields,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            params.SystemUser
+        );
+        if (!res.Success) {
+            throw new Error(`Failed to discover unscheduled due Inbox accounts: ${res.ErrorMessage || 'unknown error'}`);
+        }
+        if (res.Results.length === 0) break;
+        lastUnscheduledId = res.Results[res.Results.length - 1].ID;
+        appendMappedDueAccounts(res.Results, activeChannels, seen, out, targetCandidateLimit);
+        if (res.Results.length < pageSize) break;
+    }
+
+    let lastOverdueNextIso: string | null = null;
+    let lastOverdueId: string | null = null;
+    for (let page = 0; page < MAX_DISCOVERY_SCAN_PAGES && out.length < targetCandidateLimit; page++) {
+        const keyset =
+            lastOverdueNextIso && lastOverdueId
+                ? ` AND (NextBackgroundSyncAt > '${EscapeSQLString(lastOverdueNextIso)}' OR (NextBackgroundSyncAt = '${EscapeSQLString(lastOverdueNextIso)}' AND ID > '${EscapeSQLString(lastOverdueId)}'))`
+                : '';
+        const res = await rv.RunView<RawDueAccountRow>(
+            {
+                EntityName: 'MJ: Inbox Accounts',
+                ExtraFilter: `${baseFilter} AND NextBackgroundSyncAt IS NOT NULL AND NextBackgroundSyncAt <= '${nowIso}'${keyset}`,
+                OrderBy: 'NextBackgroundSyncAt ASC, ID ASC',
+                MaxRows: pageSize,
+                Fields: fields,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            params.SystemUser
+        );
+        if (!res.Success) {
+            throw new Error(`Failed to discover overdue Inbox accounts: ${res.ErrorMessage || 'unknown error'}`);
+        }
+        if (res.Results.length === 0) break;
+        const tailRow = res.Results[res.Results.length - 1];
+        lastOverdueId = tailRow.ID;
+        lastOverdueNextIso = normalizeIsoTimestamp(tailRow.NextBackgroundSyncAt);
+        appendMappedDueAccounts(res.Results, activeChannels, seen, out, targetCandidateLimit);
+        if (res.Results.length < pageSize || !lastOverdueNextIso) break;
+    }
+
+    return out;
+}
+
+function appendMappedDueAccounts(
+    rows: readonly RawDueAccountRow[],
+    activeChannels: UUIDMap<string>,
+    seen: UUIDSet,
+    out: DueInboxAccountCandidate[],
+    limit: number
+): void {
+    for (const row of rows) {
+        if (out.length >= limit) break;
         if (!row.ID || seen.Has(row.ID)) continue;
         const driverClass = row.ChannelTypeID ? activeChannels.Get(row.ChannelTypeID) : undefined;
         if (!driverClass) continue;
@@ -642,7 +884,7 @@ export async function DiscoverDueInboxAccounts(params: {
             ID: row.ID,
             ChannelTypeID: row.ChannelTypeID,
             ChannelDriverClass: driverClass,
-            AccountScope: row.AccountScope,
+            AccountScope: IsSharedInboxAccountScope(row.AccountScope) ? 'Org Shared' : row.AccountScope,
             OwnerUserID: row.OwnerUserID ?? null,
             UserConnectedAccountID: row.UserConnectedAccountID ?? null,
             CredentialID: row.CredentialID ?? null,
@@ -652,13 +894,19 @@ export async function DiscoverDueInboxAccounts(params: {
             NextBackgroundSyncAt: row.NextBackgroundSyncAt ?? null,
         });
     }
-    return out;
+}
+
+function normalizeIsoTimestamp(raw: string | Date | null | undefined): string | null {
+    if (!raw) return null;
+    if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.toISOString() : null;
+    const ms = Date.parse(String(raw));
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
 interface RawDueAccountRow {
     ID: string;
     ChannelTypeID: string;
-    AccountScope: 'Personal' | 'Org Shared' | 'Native Virtual';
+    AccountScope: 'Personal' | 'Org Shared' | 'Shared' | 'Native Virtual';
     OwnerUserID?: string | null;
     UserConnectedAccountID?: string | null;
     CredentialID?: string | null;
@@ -693,6 +941,7 @@ async function loadActiveInboxChannelMap(
     for (const ch of channelRes.Results) {
         const driver = (ch.DriverClass ?? '').trim();
         if (!ch.ID || !driver) continue;
+        if (!IsInboxDriverInboundCapable(driver)) continue;
         if (filterSet && !filterSet.has(driver.toLowerCase())) continue;
         map.Set(ch.ID, driver);
     }
@@ -700,10 +949,8 @@ async function loadActiveInboxChannelMap(
 }
 
 /**
- * Resolves the strict owning `UserInfo` for an account.
- * - Any account with `OwnerUserID` MUST resolve to that exact active user (never falls back to System).
- * - Only org-owned `Org Shared` accounts with `OwnerUserID == null`, `UserConnectedAccountID == null`,
- *   and `CredentialID != null` may run under an active authorized user or the org system principal.
+ * Resolves the strict per-account execution `UserInfo` principal (H01, H02).
+ * **NEVER falls back to `SystemUser`** — System is discovery-only.
  */
 export async function ResolveInboxAccountOwner(params: {
     Account: DueInboxAccountCandidate;
@@ -714,31 +961,122 @@ export async function ResolveInboxAccountOwner(params: {
     if (ownerId) {
         return lookupActiveUserById(ownerId);
     }
-    const isOrgCredentialShared =
-        params.Account.AccountScope === 'Org Shared' &&
-        !params.Account.UserConnectedAccountID &&
-        !params.Account.AgentID &&
-        Boolean(params.Account.CredentialID?.trim());
-    if (!isOrgCredentialShared) {
+
+    const policy = parseSyncPolicyPrincipals(params.Account.SyncPolicyJSON);
+    const isShared = IsSharedInboxAccountScope(params.Account.AccountScope);
+    const isAgentOwned = Boolean(params.Account.AgentID?.trim());
+    if (!isShared && !isAgentOwned) {
         return null;
     }
-    const authorizedIds = parseAuthorizedUserIds(params.Account.SyncPolicyJSON);
-    for (const uid of authorizedIds) {
+
+    if (policy.BackgroundSyncPrincipalUserID) {
+        const explicitPrincipal = await lookupActiveUserById(policy.BackgroundSyncPrincipalUserID);
+        if (explicitPrincipal) return explicitPrincipal;
+    }
+
+    if (isAgentOwned && params.Account.AgentID) {
+        const agentOwnerId = await lookupAgentOwnerUserId(params.Provider, params.SystemUser, params.Account.AgentID);
+        if (agentOwnerId) {
+            const agentOwner = await lookupActiveUserById(agentOwnerId);
+            if (agentOwner) return agentOwner;
+        }
+    }
+
+    for (const uid of policy.AuthorizedUserIDs) {
         const user = await lookupActiveUserById(uid);
         if (user) return user;
     }
-    return params.SystemUser.IsActive === false ? null : params.SystemUser;
+
+    if (isShared && policy.AuthorizedRoleIDs.length > 0) {
+        const roleUser = await lookupActiveUserForRoles(params.Provider, params.SystemUser, policy.AuthorizedRoleIDs);
+        if (roleUser) return roleUser;
+    }
+
+    return null;
 }
 
-function parseAuthorizedUserIds(syncPolicyJson: string | null): string[] {
-    if (!syncPolicyJson || !syncPolicyJson.trim()) return [];
-    try {
-        const parsed = JSON.parse(syncPolicyJson) as { AuthorizedUserIDs?: unknown };
-        if (!Array.isArray(parsed?.AuthorizedUserIDs)) return [];
-        return parsed.AuthorizedUserIDs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
-    } catch {
-        return [];
+function parseSyncPolicyPrincipals(syncPolicyJson: string | null): {
+    BackgroundSyncPrincipalUserID: string | null;
+    AuthorizedUserIDs: string[];
+    AuthorizedRoleIDs: string[];
+} {
+    if (!syncPolicyJson || !syncPolicyJson.trim()) {
+        return { BackgroundSyncPrincipalUserID: null, AuthorizedUserIDs: [], AuthorizedRoleIDs: [] };
     }
+    try {
+        const parsed = JSON.parse(syncPolicyJson) as {
+            BackgroundSyncPrincipalUserID?: unknown;
+            AuthorizedUserIDs?: unknown;
+            AuthorizedRoleIDs?: unknown;
+        };
+        const principal =
+            typeof parsed?.BackgroundSyncPrincipalUserID === 'string' && parsed.BackgroundSyncPrincipalUserID.trim()
+                ? parsed.BackgroundSyncPrincipalUserID.trim()
+                : null;
+        const users = Array.isArray(parsed?.AuthorizedUserIDs)
+            ? parsed.AuthorizedUserIDs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            : [];
+        const roles = Array.isArray(parsed?.AuthorizedRoleIDs)
+            ? parsed.AuthorizedRoleIDs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            : [];
+        return { BackgroundSyncPrincipalUserID: principal, AuthorizedUserIDs: users, AuthorizedRoleIDs: roles };
+    } catch {
+        return { BackgroundSyncPrincipalUserID: null, AuthorizedUserIDs: [], AuthorizedRoleIDs: [] };
+    }
+}
+
+async function lookupAgentOwnerUserId(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    agentId: string
+): Promise<string | null> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<{ OwnerUserID?: string | null }>(
+        {
+            EntityName: 'MJ: AI Agents',
+            ExtraFilter: `ID = '${EscapeSQLString(agentId)}'`,
+            Fields: ['OwnerUserID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        systemUser
+    );
+    if (!res.Success || res.Results.length === 0) return null;
+    return res.Results[0].OwnerUserID?.trim() || null;
+}
+
+async function lookupActiveUserForRoles(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    roleIds: readonly string[]
+): Promise<UserInfo | null> {
+    if (roleIds.length === 0) return null;
+    const rv = RunView.FromMetadataProvider(provider);
+    const roleIn = roleIds.map((r) => `'${EscapeSQLString(r)}'`).join(',');
+    const res = await rv.RunView<{ UserID?: string | null }>(
+        {
+            EntityName: 'MJ: User Roles',
+            ExtraFilter: `RoleID IN (${roleIn})`,
+            Fields: ['UserID'],
+            OrderBy: 'UserID ASC',
+            MaxRows: 25,
+            ResultType: 'simple',
+        },
+        systemUser
+    );
+    if (!res.Success || res.Results.length === 0) return null;
+    for (const row of res.Results) {
+        const uid = row.UserID?.trim();
+        if (!uid) continue;
+        const user = await lookupActiveUserById(uid);
+        if (user) return user;
+    }
+    return null;
+}
+
+function isGlobalUserCacheAvailable(): boolean {
+    const userCache = (globalThis as { ___SINGLETON__UserCache?: GlobalUserCacheRef }).___SINGLETON__UserCache;
+    return Boolean(userCache && typeof userCache.FindUser === 'function');
 }
 
 async function lookupActiveUserById(userId: string): Promise<UserInfo | null> {

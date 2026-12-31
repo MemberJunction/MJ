@@ -673,7 +673,10 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
     }
 
     // Verify SQL Server migration uses static T-SQL (no sp_executesql / dynamic EXEC) so ownership chaining applies.
-    const ss0700 = ssMigrations.find((m) => m.name.includes('V202612250700'))!;
+    const ss310005 = ssMigrations.find((m) => m.name.includes('V202612310005'));
+    expect(ss310005, 'V202612310005 SQL Server migration must exist').toBeDefined();
+    expect(ss310005!.sql.slice(0, 10000)).not.toMatch(/sp_executesql|\bEXEC\s*\(/i);
+        const ss0700 = ssMigrations.find((m) => m.name.includes('V202612250700'))!;
     expect(ss0700).toBeDefined();
     expect(ss0700.sql).not.toMatch(/\bsp_executesql\b/i);
     expect(ss0700.sql).not.toMatch(/\bEXEC\s*\(/i);

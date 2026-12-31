@@ -890,9 +890,12 @@ function mergeHistoryIdIntoCursorJson(
   return Object.keys(obj).length > 0 ? JSON.stringify(obj) : null;
 }
 
-function mapHttpStatusToHealth(status: number): MJInboxAccountEntity['HealthStatus'] {
-  if (status === 401 || status === 403) return 'Reauth Required';
+function mapHttpStatusToHealth(status: number, detail?: string): MJInboxAccountEntity['HealthStatus'] {
   if (status === 429) return 'Throttled';
+  if (status === 403 && detail && /rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded|too\s+many\s+requests/i.test(detail)) {
+    return 'Throttled';
+  }
+  if (status === 401 || status === 403) return 'Reauth Required';
   return 'Disconnected';
 }
 
@@ -904,7 +907,11 @@ function mapHttpStatusToFailureKind(status: number): 'Definite' | 'Unknown' {
 }
 
 function createGmailHttpError(operation: string, status: number, bodySnippet: string, statusText: string, retryAfterSeconds?: number): GmailHttpError {
-  const detail = bodySnippet.slice(0, GMAIL_ERROR_SNIPPET_LENGTH).trim() || statusText || `HTTP ${status}`;
+  const sanitizedSnippet = bodySnippet
+    .replace(/("(?:access_token|refresh_token|id_token|client_secret|password|secret|authorization|api_key)"\s*:\s*)"[^"]*"/gi, '$1"[REDACTED]"')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
+  const detail = sanitizedSnippet.slice(0, GMAIL_ERROR_SNIPPET_LENGTH).trim() || statusText || `HTTP ${status}`;
   const err = new Error(`Gmail API ${operation} failed (HTTP ${status}): ${detail}`) as GmailHttpError;
   err.StatusCode = status;
   err.BodySnippet = detail;
@@ -957,7 +964,7 @@ function toInboxChannelError(err: unknown, fallbackMessage: string): InboxChanne
   if (isGmailHttpError(err)) {
     return new InboxChannelError(
       err.message,
-      mapHttpStatusToHealth(err.StatusCode),
+      mapHttpStatusToHealth(err.StatusCode, err.BodySnippet),
       mapHttpStatusToFailureKind(err.StatusCode),
       err.RetryAfterSeconds,
     );

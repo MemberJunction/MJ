@@ -1,3 +1,4 @@
+import { UUIDMap } from '@memberjunction/global';
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
 import { RegisterClass } from '@memberjunction/global';
@@ -95,6 +96,7 @@ import type {
   ProviderActionParamValue,
   ProviderActionSemanticAlias,
 } from '../registries/base-channel-provider.js';
+import { IsAccountCoveredByOrgBackgroundSync, MAX_BACKGROUND_SYNC_INTERVAL_MINUTES } from '../engine/inbox-background-sync-policy.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
 
@@ -196,18 +198,29 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
       service.ResolveMaxSyncLookbackDays(provider, user),
       service.ResolveOrgBackgroundSyncPolicy(provider, user),
     ]);
+    const driverByChannelTypeId = new UUIDMap<string>();
+    for (const c of data.ChannelTypes) {
+      if (c.ID && c.DriverClass) driverByChannelTypeId.Set(c.ID, c.DriverClass);
+    }
     return {
       ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
       AccountsJSON: JSON.stringify(
-        data.Accounts.map((a) => ({
-          // fls-guard: loaded as the caller; width follows its user
-          ...a.GetAll(),
-          MaxSyncLookbackDays: maxSyncLookbackDays,
-          BackgroundSyncDefaultIntervalMinutes: orgBgPolicy.DefaultIntervalMinutes,
-          BackgroundSyncMinIntervalMinutes: orgBgPolicy.MinIntervalMinutes,
-          BackgroundSyncAllowUserOverride: orgBgPolicy.AllowUserOverride,
-          BackgroundSyncJobEnabled: orgBgPolicy.BackgroundSyncJobEnabled,
-        })),
+        data.Accounts.map((a) => {
+          // fls-guard: loaded as the caller; width follows its user; server-internal lease tokens excluded (H04)
+          const raw = { ...a.GetAll() } as Record<string, unknown>;
+          delete raw['SyncLeaseOwner'];
+          delete raw['SyncLeaseExpiresAt'];
+          const acctDriver = a.ChannelTypeID ? driverByChannelTypeId.Get(a.ChannelTypeID) : undefined;
+          const acctCovered = IsAccountCoveredByOrgBackgroundSync(acctDriver, orgBgPolicy);
+          return {
+            ...raw,
+            MaxSyncLookbackDays: maxSyncLookbackDays,
+            BackgroundSyncDefaultIntervalMinutes: orgBgPolicy.DefaultIntervalMinutes,
+            BackgroundSyncMinIntervalMinutes: orgBgPolicy.MinIntervalMinutes,
+            BackgroundSyncAllowUserOverride: orgBgPolicy.AllowUserOverride,
+            BackgroundSyncJobEnabled: acctCovered,
+          };
+        }),
       ),
       // fls-guard: loaded as the caller; width follows its user
       ConnectedAccountsJSON: JSON.stringify(data.ConnectedAccounts.map((u) => u.GetAll())),
@@ -1084,13 +1097,14 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
       input.BackgroundSyncIntervalMinutes !== undefined &&
       input.BackgroundSyncIntervalMinutes !== null &&
       (typeof input.BackgroundSyncIntervalMinutes !== 'number' ||
-        !Number.isFinite(input.BackgroundSyncIntervalMinutes) ||
-        input.BackgroundSyncIntervalMinutes < 1)
+        !Number.isInteger(input.BackgroundSyncIntervalMinutes) ||
+        input.BackgroundSyncIntervalMinutes < 1 ||
+        input.BackgroundSyncIntervalMinutes > MAX_BACKGROUND_SYNC_INTERVAL_MINUTES)
     ) {
       return {
         Success: false,
         AccountID: input.AccountID,
-        ErrorMessage: 'BackgroundSyncIntervalMinutes must be a positive number or null.',
+        ErrorMessage: `BackgroundSyncIntervalMinutes must be an integer between 1 and ${MAX_BACKGROUND_SYNC_INTERVAL_MINUTES} or null.`,
       };
     }
     const res = await getSharedInboxService().UpdateAccountSyncPolicy(provider, user, input);

@@ -6,33 +6,43 @@ import {
   type InboxBackgroundAccountSyncRequest,
 } from '@memberjunction/scheduling-engine';
 import { GetSharedInboxService } from '../operations/inbox-remote-operations.js';
+import { CreateAccountSyncLeaseOwner } from './inbox-account-sync-lease.js';
 
 /**
- * Concrete `BaseInboxBackgroundSyncExecutor` registered by `@memberjunction/inbox-server`.
- * Invokes `InboxService.SyncAccount` directly under the account owner's `UserInfo` so
- * cursors, atomic DB leases, deterministic rules, linking, triage, backoff, and once-only
- * reauth alerts run through the exact same single sync path as foreground `Inbox.SyncAccount`.
+ * ClassFactory-registered bridge letting `InboxBackgroundSyncScheduledJobDriver`
+ * invoke the canonical `InboxService.SyncAccount` path directly under the account owner's
+ * `UserInfo` (`ContextUser`) — zero duplicated sync logic.
  */
 @RegisterClass(BaseInboxBackgroundSyncExecutor, INBOX_SERVICE_BACKGROUND_SYNC_EXECUTOR_KEY)
 export class InboxServiceBackgroundSyncExecutor extends BaseInboxBackgroundSyncExecutor {
   public async SyncAccount(
     request: InboxBackgroundAccountSyncRequest,
   ): Promise<InboxBackgroundAccountSyncOutcome> {
-    return GetSharedInboxService().SyncAccount(
-      request.Provider,
-      request.OwnerUser,
-      request.AccountID,
-      false,
-      {
-        Mode: 'background',
-        LeaseDurationSeconds: request.LeaseDurationSeconds,
-        OnHeartbeat: request.OnHeartbeat,
-        ScheduleTuning: {
-          JitterMaxPercent: request.JitterMaxPercent,
-          BaseBackoffSeconds: request.BaseBackoffSeconds,
-          MaxBackoffMinutes: request.MaxBackoffMinutes,
-        },
+    const svc = GetSharedInboxService();
+    const res = await svc.SyncAccount(request.Provider, request.OwnerUser, request.AccountID, false, {
+      Mode: 'background',
+      LeaseOwner: CreateAccountSyncLeaseOwner('bg-job'),
+      LeaseDurationSeconds: request.LeaseDurationSeconds,
+      RequireBackgroundDue: request.RequireBackgroundDue ?? true,
+      OnHeartbeat: request.OnHeartbeat,
+      ScheduleTuning: {
+        JitterMaxPercent: request.JitterMaxPercent,
+        BaseBackoffSeconds: request.BaseBackoffSeconds,
+        MaxBackoffMinutes: request.MaxBackoffMinutes,
       },
-    );
+    });
+    return {
+      Success: res.Success,
+      SyncedThreads: res.SyncedThreads,
+      SyncedMessages: res.SyncedMessages,
+      AlreadyInProgress: res.AlreadyInProgress,
+      LeaseLost: res.LeaseLost,
+      BookkeepingFailed: res.BookkeepingFailed,
+      HealthStatus: res.HealthStatus,
+      RetryAfterSeconds: res.RetryAfterSeconds,
+      ReauthNotified: res.ReauthNotified,
+      NextBackgroundSyncAt: res.NextBackgroundSyncAt,
+      ErrorMessage: res.ErrorMessage,
+    };
   }
 }

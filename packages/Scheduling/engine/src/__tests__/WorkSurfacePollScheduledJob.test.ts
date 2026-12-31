@@ -336,6 +336,73 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         expect(runSpy).not.toHaveBeenCalled();
         expect(res.Details?.SurfacesSkippedForInboxSync).toBe(2);
     });
+
+    it('M14/M15: does not let Inbox-only users starve downstream calendar users and conservatively skips overlapping surfaces on unknown coverage', async () => {
+        const mailOnly1 = '11111111-1111-4111-8111-111111111101';
+        const mailOnly2 = '11111111-1111-4111-8111-111111111102';
+        const calendarUser = '22222222-2222-4222-8222-222222222203';
+        const covered = new UUIDMap<Set<string>>();
+        covered.Set(mailOnly1, new Set(['microsoftmail']));
+        covered.Set(mailOnly2, new Set(['microsoftmail']));
+
+        const polledUsers: string[] = [];
+        const nonStarveJob = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: async () => ({
+                OrgEnabledSurfaceCodes: ['MicrosoftMail'],
+                EligibleUserIDs: [mailOnly1, mailOnly2, calendarUser],
+            }),
+            DiscoverInboxCoverage: async () => ({
+                Status: 'active',
+                InboxBackgroundSyncActive: true,
+                CoveredSurfacesByUser: covered,
+            }),
+            RunAttentionPass: async (_user, opts) => {
+                polledUsers.push(...(opts?.UserIDs ?? []));
+                return {
+                    UsersProcessed: 1,
+                    SurfacesSynced: opts?.SurfaceCodes?.length ?? 0,
+                    ActivitiesEvaluated: 0,
+                    ActivitiesSurfaced: 0,
+                    ActivitiesSkippedCap: 0,
+                    Failures: [],
+                };
+            },
+        });
+        const nonStarveRes = await nonStarveJob.Execute(makeContext({ MaxUsersPerRun: 1 }));
+        expect(nonStarveRes.Success).toBe(true);
+        // mailOnly1 & mailOnly2 were fully covered by Inbox -> skipped without consuming MaxUsersPerRun=1!
+        expect(polledUsers).toEqual([calendarUser]);
+
+        // M15: unknown coverage conservatively skips mail/Teams while continuing Calendar, Slack, and GoogleChat
+        const unknownPolledSurfaces: string[][] = [];
+        const unknownJob = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: async () => ({
+                OrgEnabledSurfaceCodes: ['MicrosoftMail', 'Gmail', 'TeamsChat', 'Slack', 'MicrosoftCalendar', 'GoogleChat'],
+                EligibleUserIDs: [calendarUser],
+            }),
+            DiscoverInboxCoverage: async () => ({
+                Status: 'unknown',
+                InboxBackgroundSyncActive: true,
+                CoveredSurfacesByUser: new UUIDMap<Set<string>>(),
+                ErrorMessage: 'Transient DB timeout',
+            }),
+            RunAttentionPass: async (_user, opts) => {
+                unknownPolledSurfaces.push([...(opts?.SurfaceCodes ?? [])]);
+                return {
+                    UsersProcessed: 1,
+                    SurfacesSynced: opts?.SurfaceCodes?.length ?? 0,
+                    ActivitiesEvaluated: 0,
+                    ActivitiesSurfaced: 0,
+                    ActivitiesSkippedCap: 0,
+                    Failures: [],
+                };
+            },
+        });
+        const unknownRes = await unknownJob.Execute(makeContext({ MaxUsersPerRun: 5 }));
+        expect(unknownRes.Success).toBe(true);
+        expect(unknownPolledSurfaces).toEqual([['Slack', 'MicrosoftCalendar', 'GoogleChat']]);
+        expect(unknownRes.Details?.InboxCoverageStatus).toBe('unknown');
+    });
 });
 
 afterEach(() => {

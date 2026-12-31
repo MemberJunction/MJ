@@ -535,17 +535,24 @@ export class MJInboxChannelRegistryController {
 
   private buildAccountSyncTelemetryRow(doc: Document, acct: InboxAccountModel): HTMLElement | null {
     const parts: string[] = [];
-    const lastSyncText = this.formatTelemetryTimestamp(acct.LastSyncedAt ?? acct.LastBackgroundSyncAt);
-    parts.push(`Last sync: ${lastSyncText ?? 'Never'}`);
+    // L02: Separate last successful sync (LastSyncedAt) from last background attempt (LastBackgroundSyncAt)
+    const lastSuccessText = this.formatTelemetryTimestamp(acct.LastSyncedAt);
+    const lastAttemptText = this.formatTelemetryTimestamp(acct.LastBackgroundSyncAt);
+    parts.push(`Last sync: ${lastSuccessText ?? 'Never'}`);
+    if (lastAttemptText && (!lastSuccessText || lastAttemptText !== lastSuccessText) && acct.LastSyncError) {
+      parts.push(`Last attempt: ${lastAttemptText}`);
+    }
     if (acct.HealthStatus === 'ReauthRequired') {
       parts.push('Next sync: Paused (re-authentication required)');
     } else if (!acct.IsActive) {
       parts.push('Next sync: Paused (inactive)');
+    } else if (!acct.BackgroundSyncJobEnabled) {
+      parts.push('Next sync: Disabled (admin switch off)');
     } else {
       const nextSyncText = this.formatTelemetryTimestamp(acct.NextBackgroundSyncAt);
       if (nextSyncText) {
         parts.push(`Next sync: ${nextSyncText}`);
-      } else if (acct.BackgroundSyncJobEnabled) {
+      } else {
         parts.push('Next sync: Due on next sweep');
       }
     }
@@ -571,11 +578,12 @@ export class MJInboxChannelRegistryController {
     const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', `Background sync interval for ${acct.DisplayLabel}`);
+    const hasStoredOverride = typeof acct.BackgroundSyncIntervalMinutes === 'number';
     const defaultBtn = CreateBtn(doc, 'mj-inbox-view-mode', `Default (${orgDefault}m)`, `inbox-bg-sync-acct-${acct.ID}-default`);
-    defaultBtn.setAttribute('aria-pressed', String(currentOverride === null));
+    defaultBtn.setAttribute('aria-pressed', String(!hasStoredOverride));
     defaultBtn.disabled = isSaving || !acct.IsActive;
     this.listeners.Add(defaultBtn, 'click', () => {
-      if (currentOverride !== null) void this.handleUpdateBackgroundSyncInterval(acct, null);
+      if (hasStoredOverride) void this.handleUpdateBackgroundSyncInterval(acct, null);
     });
     group.appendChild(defaultBtn);
     for (const mins of INBOX_BACKGROUND_SYNC_INTERVAL_PRESET_MINUTES) {
@@ -602,11 +610,20 @@ export class MJInboxChannelRegistryController {
     if (this.savingAccountIds.has(acctKey)) return;
     this.savingAccountIds.add(acctKey);
     this.Render();
+    this.folderErrorByAccountId.delete(acctKey);
     try {
-      await this.options.OnUpdateAccountSyncPolicy({
+      const res = await this.options.OnUpdateAccountSyncPolicy({
         AccountID: acct.ID,
         BackgroundSyncIntervalMinutes: intervalMinutes,
       });
+      if (res && !res.Success) {
+        this.folderErrorByAccountId.set(acctKey, res.ErrorMessage || 'Failed to save background sync interval.');
+      }
+    } catch (err) {
+      this.folderErrorByAccountId.set(
+        acctKey,
+        err instanceof Error ? err.message : 'Failed to save background sync interval.',
+      );
     } finally {
       this.savingAccountIds.delete(acctKey);
       if (this.container) this.Render();

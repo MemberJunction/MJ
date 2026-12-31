@@ -1,3 +1,5 @@
+import { MJInboxAccountEntityServer } from '../entities/MJInboxAccountEntityServer.server.js';
+import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DatabaseProviderBase,
@@ -25,6 +27,7 @@ import {
 } from '../engine/inbox-account-sync-lease.js';
 import {
   ClassifyInboxSyncFailure,
+  ResolveOrgBackgroundSyncPolicy,
   ComputeEffectiveAccountSyncIntervalMinutes,
   ComputeNextBackgroundSyncAt,
   SanitizeInboxSyncErrorMessage,
@@ -122,8 +125,8 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
       ConsecutiveSyncErrors: 3,
       Tuning: { BaseBackoffSeconds: 60, MaxBackoffMinutes: 60, JitterMaxPercent: 15, Random: () => 0 },
     });
-    expect(err1?.toISOString()).toBe('2026-12-30T12:01:00.000Z');
-    expect(err3?.toISOString()).toBe('2026-12-30T12:04:00.000Z');
+    expect(err1?.toISOString()).toBe('2026-12-30T12:02:00.000Z');
+    expect(err3?.toISOString()).toBe('2026-12-30T12:08:00.000Z');
 
     // Retry-After (300s) overrides smaller exponential backoff (60s)
     const throttled = ComputeNextBackgroundSyncAt({
@@ -195,7 +198,7 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     expect(await RenewAccountSyncLease(ss.provider, userA, ACCT_A_ID, 'worker-1', 420)).toBe(true);
     expect(await ReleaseAccountSyncLease(ss.provider, userA, ACCT_A_ID, 'worker-1')).toBe(true);
     expect(ss.calls.map((c) => c.sql)).toEqual([
-      'EXEC [__mj].[spInboxAcquireAccountSyncLease] @AccountID=@p0, @LeaseOwner=@p1, @LeaseDurationSeconds=@p2',
+      'EXEC [__mj].[spInboxAcquireAccountSyncLease] @AccountID=@p0, @LeaseOwner=@p1, @LeaseDurationSeconds=@p2, @RequireBackgroundDue=@p3',
       'EXEC [__mj].[spInboxRenewAccountSyncLease] @AccountID=@p0, @LeaseOwner=@p1, @LeaseDurationSeconds=@p2',
       'EXEC [__mj].[spInboxReleaseAccountSyncLease] @AccountID=@p0, @LeaseOwner=@p1',
     ]);
@@ -206,7 +209,7 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     expect(await RenewAccountSyncLease(pg.provider, userA, ACCT_A_ID, 'worker-1', 420)).toBe(true);
     expect(await ReleaseAccountSyncLease(pg.provider, userA, ACCT_A_ID, 'worker-1')).toBe(true);
     expect(pg.calls.map((c) => c.sql)).toEqual([
-      'SELECT * FROM __mj."spInboxAcquireAccountSyncLease"($1, $2, $3)',
+      'SELECT * FROM __mj."spInboxAcquireAccountSyncLease"($1, $2, $3, $4)',
       'SELECT * FROM __mj."spInboxRenewAccountSyncLease"($1, $2, $3)',
       'SELECT * FROM __mj."spInboxReleaseAccountSyncLease"($1, $2)',
     ]);
@@ -527,5 +530,80 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     expect(summary.HighPriorityCount).toBe(1);
     expect(summary.CountsByChannel).toEqual({ Email: 1, Teams: 1 });
     expect(summary.RecentHighlights.map((h) => h.ThreadID)).toEqual(['thr-outlook-1', 'thr-teams-1']);
+  });
+
+  it('Round 1 Adversarial Regressions (H04, H13, M05, M06, M08): entity guard blocks client lease tampering, redacts JSON secrets, fails closed on policy DB error, caps jittered backoff, and preserves 429 over 401 regex', async () => {
+    // H13: Quoted JSON secret fields and JWTs are redacted cleanly
+    const rawDiag = 'Upstream failed {"refresh_token":"rt-xyz-999","client_secret":"cs-abc-888","access_token":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature12345"}';
+    const cleanDiag = SanitizeInboxSyncErrorMessage(rawDiag);
+    expect(cleanDiag).not.toContain('rt-xyz-999');
+    expect(cleanDiag).not.toContain('cs-abc-888');
+    expect(cleanDiag).not.toContain('signature12345');
+
+    // M08: Structured Throttled error whose message contains "401" (e.g. Retry-After: 401) NEVER flips to Reauth Required!
+    const throttledWith401 = ClassifyInboxSyncFailure(
+      new InboxChannelError('HTTP 429 Retry-After: 401', 'Throttled', 'Unknown', 401),
+    );
+    expect(throttledWith401.HealthStatus).toBe('Throttled');
+    expect(throttledWith401.IsReauthRequired).toBe(false);
+    expect(throttledWith401.IsThrottled).toBe(true);
+    expect(throttledWith401.RetryAfterSeconds).toBe(401);
+
+    // M06: Backoff obeys org MinIntervalMinutes floor AND never exceeds MaxBackoffMinutes even with max positive jitter
+    const now = new Date('2026-12-30T12:00:00.000Z');
+    const orgStrict = { DefaultIntervalMinutes: 15, MinIntervalMinutes: 15, AllowUserOverride: false };
+    const firstRetry = ComputeNextBackgroundSyncAt({
+      Outcome: 'transient_error',
+      Now: now,
+      OrgPolicy: orgStrict,
+      ConsecutiveSyncErrors: 1,
+      Tuning: { BaseBackoffSeconds: 60, MaxBackoffMinutes: 60, JitterMaxPercent: 0, Random: () => 0 },
+    });
+    expect((firstRetry!.getTime() - now.getTime()) / 1000).toBe(900); // floored to 15m org min
+
+    const cappedRetry = ComputeNextBackgroundSyncAt({
+      Outcome: 'transient_error',
+      Now: now,
+      OrgPolicy: { DefaultIntervalMinutes: 5, MinIntervalMinutes: 1, AllowUserOverride: true },
+      ConsecutiveSyncErrors: 10,
+      Tuning: { BaseBackoffSeconds: 60, MaxBackoffMinutes: 60, JitterMaxPercent: 25, Random: () => 0.999 },
+    });
+    expect((cappedRetry!.getTime() - now.getTime()) / 1000).toBeLessThanOrEqual(3600); // capped at 60m ceiling
+
+    // M05: Org policy fails closed (AllowUserOverride=false, MinIntervalMinutes=5, PolicyLoadFailed=true) on DB error
+    const brokenProvider = {
+      RunView: vi.fn().mockResolvedValue({ Success: false, Results: [], ErrorMessage: 'DB timeout' }),
+    } as unknown as IMetadataProvider;
+    const failedPolicy = await ResolveOrgBackgroundSyncPolicy(brokenProvider, makeUser(USER_A_ID, 'Alice'));
+    expect(failedPolicy.PolicyLoadFailed).toBe(true);
+    expect(failedPolicy.AllowUserOverride).toBe(false);
+    expect(failedPolicy.MinIntervalMinutes).toBeGreaterThanOrEqual(5);
+
+    // H04: MJInboxAccountEntityServer blocks direct non-system client mutation of SyncLeaseOwner / ReauthNotifiedAt / BackgroundSyncIntervalMinutes
+    const alice = makeUser(USER_A_ID, 'Alice');
+    const entity = Object.create(MJInboxAccountEntityServer.prototype) as MJInboxAccountEntityServer;
+    const superSaveSpy = vi.spyOn(Object.getPrototypeOf(MJInboxAccountEntityServer.prototype), 'Save').mockResolvedValue(true);
+    Object.defineProperties(entity, {
+      ID: { value: ACCT_A_ID, configurable: true },
+      IsSaved: { value: true, configurable: true },
+      ContextCurrentUser: { value: alice, configurable: true },
+      ProviderToUse: { value: { ProviderType: 'Database' }, configurable: true },
+      RegisterResultHistoryEntry: { value: vi.fn(), configurable: true },
+      GetFieldByName: {
+        value: (name: string) =>
+          name === 'SyncLeaseOwner' || name === 'BackgroundSyncIntervalMinutes'
+            ? { Dirty: true, Value: 'forged' }
+            : { Dirty: false, Value: null },
+        configurable: true,
+      },
+    });
+    expect(await entity.Save()).toBe(false);
+    expect(superSaveSpy).not.toHaveBeenCalled();
+
+    // Authorized server write scope IS permitted
+    const allowed = await RunInInboxServerWriteScope(alice.ID, ['MJ: Inbox Accounts'], () => entity.Save());
+    expect(allowed).toBe(true);
+    expect(superSaveSpy).toHaveBeenCalledTimes(1);
+    superSaveSpy.mockRestore();
   });
 });

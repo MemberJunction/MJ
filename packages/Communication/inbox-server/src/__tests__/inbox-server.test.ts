@@ -9042,8 +9042,8 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
     const run2 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
     expect(run1.Success).toBe(false);
     expect(run2.Success).toBe(false);
-    // 1 sync tx commit for msg 1 + 2 transactional triage core/metadata commits for msg 1 (Astra R12-H13)
-    expect(commits).toBe(3);
+    // 1 sync tx commit for msg 1 (with INGESTION_PENDING) + 1 correlation tx + 2 transactional triage core/provenance-clear commits for msg 1 (0 commits on run2)
+    expect(commits).toBe(4);
     expect(rollbacks).toBe(2);
 
     const thread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-c17-f3')!;
@@ -9059,8 +9059,8 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
     expect(thread.MessageCount).toBe(2);
     expect(thread.UnreadCount).toBe(2);
     expect(thread.Snippet).toBe('Failing reply body');
-    // +1 sync tx commit for msg 2 + 2 transactional triage core/metadata commits for msg 2 (Astra R12-H13)
-    expect(commits).toBe(6);
+    // +1 sync tx commit for msg 2 (with INGESTION_PENDING) + 1 correlation tx + 2 transactional triage core/provenance-clear commits for msg 2
+    expect(commits).toBe(8);
   });
 
   it('F-4: OutlookGraph and SharedMailbox exclude Drafts/Deleted Items/Junk Email and skip SourceData items with isDraft=true', async () => {

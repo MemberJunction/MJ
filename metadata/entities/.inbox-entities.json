@@ -9,8 +9,7 @@
       "AllowCaching": false,
       "AllowUserSearchAPI": true,
       "AutoUpdateAllowUserSearchAPI": false,
-      "TrustServerCacheCompletely": false,
-      "AllowDirectSQLUpdate": true
+      "TrustServerCacheCompletely": false
     },
     "relatedEntities": {
       "MJ: Entity Fields": [
@@ -44,8 +43,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Accounts"
     },
     "sync": {
-      "lastModified": "2026-12-31T00:24:50.149Z",
-      "checksum": "152e72c8028e168e1bb22793d832d3eaa5abb8ea8270f499527e986d472fff02"
+      "lastModified": "2026-12-31T01:29:12.615Z",
+      "checksum": "0586fde3403de2c20ada6c22b72c379a673eed1e688ec4ae10d28a24d2559d50"
     }
   },
   {
