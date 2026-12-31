@@ -63,6 +63,8 @@ function createEntityStub(id: string, name: string, pk = 'ID', nameField = 'Name
     FirstPrimaryKey: { Name: pk },
     PrimaryKeys: [{ Name: pk }],
     NameField: { Name: nameField },
+    ReadableNameField: () => ({ Name: nameField }),
+    IsFieldReadableByUser: () => true,
     Fields: fields.map((f) => ({ Name: f })),
   };
 }
@@ -5422,6 +5424,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       Icon: 'fa-solid fa-building',
       AllowUpdateAPI: true,
       FieldLevelSecurityApplies: true,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       FirstPrimaryKey: { Name: 'ID' },
       PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
       NameField: nameField,
@@ -5572,6 +5575,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       Icon: 'fa-solid fa-building',
       AllowUpdateAPI: true,
       FieldLevelSecurityApplies: true,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       FirstPrimaryKey: { Name: 'ID' },
       PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
       NameField: nameField,
@@ -5585,6 +5589,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       Icon: 'fa-solid fa-receipt',
       AllowUpdateAPI: true,
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       FirstPrimaryKey: { Name: 'ID' },
       PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
       NameField: nameField,

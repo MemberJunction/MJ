@@ -183,6 +183,7 @@ type EventListenerMap = { [K in keyof DiagramCanvasEventMap]: Set<(args: Diagram
 
 interface ExplicitHostOverrides {
     GridSize?: number;
+    ShowGrid?: boolean;
     RoutingStyle?: DiagramEdgeRouting;
     LayoutDirection?: DiagramLayoutDirection;
     AriaLabel?: string;
@@ -221,6 +222,9 @@ export class MJDiagramCanvasController {
     };
 
     private hostOverrides: ExplicitHostOverrides;
+    private hostShowGridPriority: 'fallback' | 'override' = 'fallback';
+    private pendingControlledShowGridRequest: { DocID: string; ShowGrid: boolean } | null = null;
+    private readOnlyLocalShowGrid: boolean | null = null;
     private options: Required<
         Pick<
             DiagramCanvasOptions,
@@ -294,17 +298,19 @@ export class MJDiagramCanvasController {
         this.store = new DiagramDocumentStore(options.Document);
         this.hostOverrides = {
             GridSize: options.GridSize,
+            ShowGrid: options.ShowGrid,
             RoutingStyle: options.RoutingStyle,
             LayoutDirection: options.LayoutDirection,
             AriaLabel: options.AriaLabel,
         };
+        this.hostShowGridPriority = 'fallback';
         this.options = {
             Controlled: options.Controlled ?? false,
             ReadOnly: options.ReadOnly ?? false,
             ShowToolbar: options.ShowToolbar ?? true,
             ShowPalette: options.ShowPalette ?? !options.ReadOnly,
             ShowMinimap: options.ShowMinimap ?? true,
-            ShowGrid: options.ShowGrid ?? true,
+            ShowGrid: this.resolveShowGrid(options.Document),
             ShowStatusBar: options.ShowStatusBar ?? true,
             ShowPageTabs: options.ShowPageTabs,
             GridSize: this.resolveGridSize(options.Document),
@@ -642,6 +648,19 @@ export class MJDiagramCanvasController {
         }
 
         const sameDocument = CanonicalDiagramKey(this.store.Document.ID) === CanonicalDiagramKey(document.ID);
+        if (!sameDocument) {
+            this.readOnlyLocalShowGrid = null;
+            this.pendingControlledShowGridRequest = null;
+        } else if (
+            this.pendingControlledShowGridRequest !== null &&
+            DiagramIdsEqual(document.ID, this.pendingControlledShowGridRequest.DocID) &&
+            document.ShowGrid === this.pendingControlledShowGridRequest.ShowGrid
+        ) {
+            if (this.hostShowGridPriority === 'override' && this.hostOverrides.ShowGrid !== undefined) {
+                this.hostShowGridPriority = 'fallback';
+            }
+            this.pendingControlledShowGridRequest = null;
+        }
         const explicitAction = options?.HistoryAction;
         const pending = this.pendingHistoryTransition;
         const pendingLayout = this.pendingExplicitLayoutDirection;
@@ -732,11 +751,21 @@ export class MJDiagramCanvasController {
         }
 
         if ('GridSize' in partial) this.hostOverrides.GridSize = partial.GridSize;
+        if ('ShowGrid' in partial) {
+            this.hostOverrides.ShowGrid = partial.ShowGrid;
+            this.hostShowGridPriority = partial.ShowGrid !== undefined ? 'override' : 'fallback';
+            this.pendingControlledShowGridRequest = null;
+            this.readOnlyLocalShowGrid = null;
+        }
         if ('RoutingStyle' in partial) this.hostOverrides.RoutingStyle = partial.RoutingStyle;
         if ('LayoutDirection' in partial) this.hostOverrides.LayoutDirection = partial.LayoutDirection;
         if ('AriaLabel' in partial) this.hostOverrides.AriaLabel = partial.AriaLabel;
 
         const prevRouting = this.options.RoutingStyle;
+        const leavingReadOnly = this.options.ReadOnly && partial.ReadOnly === false;
+        if (leavingReadOnly) {
+            this.readOnlyLocalShowGrid = null;
+        }
         const doc = this.store.Document;
         this.options = {
             ...this.options,
@@ -745,7 +774,7 @@ export class MJDiagramCanvasController {
             ShowToolbar: partial.ShowToolbar ?? this.options.ShowToolbar,
             ShowPalette: partial.ShowPalette ?? this.options.ShowPalette,
             ShowMinimap: partial.ShowMinimap ?? this.options.ShowMinimap,
-            ShowGrid: partial.ShowGrid ?? this.options.ShowGrid,
+            ShowGrid: 'ShowGrid' in partial || leavingReadOnly ? this.resolveShowGrid(doc) : this.options.ShowGrid,
             ShowStatusBar: partial.ShowStatusBar ?? this.options.ShowStatusBar,
             ShowPageTabs: 'ShowPageTabs' in partial ? partial.ShowPageTabs : this.options.ShowPageTabs,
             AutoFitOnMount: partial.AutoFitOnMount ?? this.options.AutoFitOnMount,
@@ -1244,6 +1273,7 @@ export class MJDiagramCanvasController {
 
         this.applyViewportTransform();
         this.stageEl.classList.toggle('mj-diagram-stage--grid', this.options.ShowGrid);
+        this.stageEl.setAttribute('data-show-grid', String(this.options.ShowGrid));
         this.stageEl.classList.toggle('mj-diagram-stage--pan', this.panMode);
 
         const activePageLayers = (doc.Layers ?? [])
@@ -2063,6 +2093,18 @@ export class MJDiagramCanvasController {
         return this.hostOverrides.GridSize ?? doc.GridSize ?? DEFAULT_GRID_SIZE_PX;
     }
 
+    private resolveShowGrid(doc: DiagramDocument): boolean {
+        if (this.options?.ReadOnly && this.readOnlyLocalShowGrid !== null) {
+            return this.readOnlyLocalShowGrid;
+        }
+        if (this.hostOverrides.ShowGrid !== undefined) {
+            return this.hostShowGridPriority === 'override'
+                ? this.hostOverrides.ShowGrid
+                : (doc.ShowGrid ?? this.hostOverrides.ShowGrid);
+        }
+        return doc.ShowGrid ?? true;
+    }
+
     private resolveRoutingStyle(doc: DiagramDocument): DiagramEdgeRouting {
         return this.hostOverrides.RoutingStyle ?? doc.DefaultRouting ?? 'orthogonal';
     }
@@ -2078,6 +2120,7 @@ export class MJDiagramCanvasController {
     private refreshDocumentDerivedSettings(): void {
         const doc = this.store.Document;
         this.options.GridSize = this.resolveGridSize(doc);
+        this.options.ShowGrid = this.resolveShowGrid(doc);
         this.options.RoutingStyle = this.resolveRoutingStyle(doc);
         this.options.LayoutDirection = this.resolveLayoutDirection(doc);
         this.options.AriaLabel = this.resolveAriaLabel(doc);
@@ -2231,10 +2274,7 @@ export class MJDiagramCanvasController {
                 OnAutoLayout: () => this.AutoLayout(),
                 OnToggleDirection: () => this.AutoLayout(this.options.LayoutDirection === 'horizontal' ? 'vertical' : 'horizontal'),
                 OnCycleRouting: () => this.cycleRoutingStyle(),
-                OnToggleGrid: () => {
-                    this.options.ShowGrid = !this.options.ShowGrid;
-                    this.Render();
-                },
+                OnToggleGrid: () => this.toggleGrid(),
                 OnToggleMinimap: () => {
                     this.options.ShowMinimap = !this.options.ShowMinimap;
                     this.renderChromeOnly();
@@ -2292,6 +2332,60 @@ export class MJDiagramCanvasController {
                 HintText: this.keyboardConnectSourceID ? 'Connect mode: click or focus target & press Enter' : null,
             });
         }
+    }
+
+    private toggleGrid(): void {
+        const nextShowGrid = !this.options.ShowGrid;
+        if (this.options.ReadOnly) {
+            this.readOnlyLocalShowGrid = nextShowGrid;
+            this.options.ShowGrid = nextShowGrid;
+            this.Render();
+            this.announce(nextShowGrid ? 'Canvas grid shown.' : 'Canvas grid hidden.');
+            return;
+        }
+        const versionBefore = this.documentVersion;
+        const docIdBefore = this.store.Document.ID;
+        if (this.options.Controlled) {
+            this.pendingControlledShowGridRequest = { DocID: docIdBefore, ShowGrid: nextShowGrid };
+        }
+        const res = this.DispatchOperations(
+            [{ Type: 'update_document', Changes: { ShowGrid: nextShowGrid } }],
+            'toggle-grid',
+        );
+        if (!res.Success || this.destroyed) {
+            this.pendingControlledShowGridRequest = null;
+            return;
+        }
+        if (this.options.Controlled) {
+            if (this.documentVersion !== versionBefore) {
+                const sameDoc = DiagramIdsEqual(this.store.Document.ID, docIdBefore);
+                if (!sameDoc) {
+                    this.pendingControlledShowGridRequest = null;
+                } else if (this.store.Document.ShowGrid === nextShowGrid) {
+                    this.pendingControlledShowGridRequest = null;
+                    if (this.hostShowGridPriority === 'override' && this.hostOverrides.ShowGrid !== undefined) {
+                        this.hostShowGridPriority = 'fallback';
+                        this.options.ShowGrid = this.resolveShowGrid(this.store.Document);
+                        this.Render();
+                    }
+                    this.announce(nextShowGrid ? 'Canvas grid shown.' : 'Canvas grid hidden.');
+                }
+                return;
+            }
+            // Host did not synchronously replace or switch the controlled document; reflect toggle visually
+            // while keeping pendingControlledShowGridRequest active for async acceptance.
+            this.options.ShowGrid = nextShowGrid;
+            this.Render();
+        } else if (
+            this.documentVersion === versionBefore + 1 &&
+            this.hostShowGridPriority === 'override' &&
+            this.hostOverrides.ShowGrid !== undefined
+        ) {
+            this.hostShowGridPriority = 'fallback';
+            this.options.ShowGrid = this.resolveShowGrid(this.store.Document);
+            this.Render();
+        }
+        this.announce(nextShowGrid ? 'Canvas grid shown.' : 'Canvas grid hidden.');
     }
 
     private cycleRoutingStyle(): void {

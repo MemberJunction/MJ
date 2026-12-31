@@ -105,6 +105,21 @@ export {
   type DialSipParticipantParams,
   type EnsureInboundRoutingParams,
   type InboundRoutingResult,
+  SIP_CARRIER_PRESETS,
+  SipConfigurationError,
+  IsValidSipE164,
+  NormalizeSipAddress,
+  DescribeOutboundTrunkWarnings,
+  MaskSipCredential,
+  MaskSipNumber,
+  RedactSipSecrets,
+  type SipCarrier,
+  type SipCarrierPreset,
+  type SipTrunkTransport,
+  type EnsureOutboundTrunkParams,
+  type OutboundTrunkResult,
+  type SipOutboundTrunkSummary,
+  type SipDispatchRuleSummary,
 } from './livekit-sip-service';
 
 export {

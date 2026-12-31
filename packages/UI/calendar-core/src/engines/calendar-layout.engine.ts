@@ -16,12 +16,30 @@ export const DEFAULT_CALENDAR_GRID_START_HOUR = 7; // standard business day open
 export const DEFAULT_CALENDAR_GRID_END_HOUR = 19; // covers early evening wrap-up meetings without excessive scrolling
 /** Minimum rendered height in minutes so 15-minute cards stay legible & tappable. */
 export const MIN_VISUAL_EVENT_DURATION_MINUTES = 28; // ensures subject + time fit cleanly without clipping
+/** Maximum duration (in minutes) rendered as a single horizontal row (15-min & 30-min events). */
+export const CALENDAR_SHORT_EVENT_MAX_MINUTES = 40; // prevents vertical text clipping on short timed cards
+/** Maximum duration (in minutes) rendered as a compact two-line card before using spacious layout. */
+export const CALENDAR_COMPACT_EVENT_MAX_MINUTES = 59; // 45-59 min cards use compact 2-line padding; >= 60 min uses spacious layout
 /** Default number of days displayed in Agenda mode. */
 export const DEFAULT_AGENDA_DAYS = 7; // full rolling week lookahead in Agenda view
 /** Milliseconds in one minute. */
 const MS_PER_MINUTE = 60_000; // SI conversion constant
 /** Total nominal minutes in a 24-hour wall-clock day. */
 const MINUTES_PER_DAY = 1_440; // 24 * 60 wall-clock minutes per day
+
+/** Adaptive visual density tier for a timed calendar event card. */
+export type CalendarEventCardDensity = 'short' | 'compact' | 'standard';
+
+/** Resolve the adaptive density tier for a timed event card based on its rendered duration in minutes. */
+export function ResolveCalendarEventCardDensity(durationMinutes: number): CalendarEventCardDensity {
+  if (durationMinutes <= CALENDAR_SHORT_EVENT_MAX_MINUTES) {
+    return 'short';
+  }
+  if (durationMinutes <= CALENDAR_COMPACT_EVENT_MAX_MINUTES) {
+    return 'compact';
+  }
+  return 'standard';
+}
 
 /** Positioned timed event rectangle within a single day column (0..100 percentages). */
 export interface PositionedCalendarEvent {
@@ -35,6 +53,8 @@ export interface PositionedCalendarEvent {
   EndMinuteOfDay: number;
   IsClampedBefore: boolean;
   IsClampedAfter: boolean;
+  /** Adaptive visual density tier (`short` <= 40m, `compact` 41-59m, `standard` >= 60m). */
+  CardDensity: CalendarEventCardDensity;
 }
 
 /** One date column header in a Week or Day view. */
@@ -465,6 +485,8 @@ export function LayoutTimedEventsForDay(
       const item = cluster[i]!;
       const topPct = ((item.StartMin - gridStartMin) / totalGridMinutes) * 100;
       const heightPct = ((item.VisualEndMin - item.StartMin) / totalGridMinutes) * 100;
+      const visibleMinutes = Math.max(1, Math.round(item.EndMin - item.StartMin));
+      const effectiveDensityMinutes = Math.min(item.DurationMinutes, visibleMinutes);
       positioned.push({
         Event: item.Event,
         TopPercent: Math.max(0, Math.min(100, topPct)),
@@ -476,6 +498,7 @@ export function LayoutTimedEventsForDay(
         EndMinuteOfDay: Math.round(item.EndMin),
         IsClampedBefore: item.IsClampedBefore,
         IsClampedAfter: item.IsClampedAfter,
+        CardDensity: ResolveCalendarEventCardDensity(effectiveDensityMinutes),
       });
     }
   }

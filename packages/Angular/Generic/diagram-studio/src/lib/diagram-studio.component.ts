@@ -35,6 +35,7 @@ import {
     CreateDiagramId,
     DiagramIdSet,
     DiagramIdsEqual,
+    GetDiagramStencilIcon,
     RESTRICTED_CARD_PLACEHOLDER_LABEL,
     ResolveDiagramExportTheme,
     ScreenToCanvasPoint,
@@ -54,7 +55,10 @@ import {
     type DiagramPoint,
     type DiagramResolvedTheme,
     type DiagramSelection,
+    type DiagramShapeKind,
     type DiagramSide,
+    type DiagramStencilIconKind,
+    type DiagramStencilIconSpec,
     type DiagramViewport,
     type DynamicDataGroupBinding,
     type ErdLiveDiagramOperation,
@@ -283,6 +287,23 @@ const KEYBOARD_NUDGE_LARGE_PX = 20; // Grid-aligned coarse keyboard nudge step.
 /** Pixel offset applied when duplicating selected elements via toolbar/inspector button. */
 const DUPLICATE_OFFSET_PX = 24; // Keeps duplicated shapes visibly offset from originals.
 
+/** Returns true only for the canonical built-in Sticky Note / Callout stencil definitions duplicated by the Annotations section. */
+function isBuiltInDuplicateAnnotationStencil(stencil: DiagramStencilDefinition): boolean {
+    if (stencil.ID !== undefined) return false;
+    if (stencil.Kind !== 'sticky' && stencil.Kind !== 'callout') return false;
+    const defaultMatch = DEFAULT_DIAGRAM_STENCILS.find((d) => d.Kind === stencil.Kind);
+    if (!defaultMatch) return false;
+    return (
+        stencil.Label === defaultMatch.Label &&
+        stencil.DefaultLabel === defaultMatch.DefaultLabel &&
+        stencil.DefaultSubtitle === defaultMatch.DefaultSubtitle &&
+        stencil.Description === defaultMatch.Description &&
+        stencil.AccentColor === defaultMatch.AccentColor &&
+        stencil.DefaultSize.Width === defaultMatch.DefaultSize.Width &&
+        stencil.DefaultSize.Height === defaultMatch.DefaultSize.Height
+    );
+}
+
 /**
  * Source-independent L2A standalone Angular Diagram Studio component (`<mj-diagram-studio>`).
  *
@@ -320,6 +341,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     private _canRedo = false;
     private _showMinimapPreference = true;
     private _showShareAction = false;
+    private localShowGridOverride: boolean | null = null;
     private _stencils: ReadonlyArray<DiagramStencilDefinition> = DEFAULT_DIAGRAM_STENCILS;
     private _layoutWorkerFactory: DiagramLayoutWorkerFactory | null | undefined = undefined;
 
@@ -354,6 +376,12 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     private inAlignOrDistribute = false;
     private viewInitialized = false;
     private destroyed = false;
+
+    public readonly AnnotationPaletteItems: ReadonlyArray<{ Kind: DiagramAnnotation['Kind']; Label: string }> = [
+        { Kind: 'sticky', Label: 'Sticky Note' },
+        { Kind: 'callout', Label: 'Callout' },
+        { Kind: 'label', Label: 'Label' },
+    ];
 
     public ContainerWidthPx = 1280;
     public Breakpoint: DiagramStudioBreakpoint = 'wide';
@@ -401,11 +429,28 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     public set Document(value: DiagramDocument | null) {
         if (value === this._document) return;
         this.cancelInFlightLayout();
+        const prevDoc = this._document;
+        const sameDocId =
+            prevDoc !== null &&
+            value !== null &&
+            CanonicalDiagramKey(prevDoc.ID) === CanonicalDiagramKey(value.ID);
+        const keepLocalViewerOverride =
+            this.localShowGridOverride !== null &&
+            !this.CanPersistGrid &&
+            sameDocId &&
+            prevDoc.ShowGrid === value.ShowGrid;
+        const clearingLocalGridOverride = this.localShowGridOverride !== null && !keepLocalViewerOverride;
+        if (!keepLocalViewerOverride) {
+            this.localShowGridOverride = null;
+        }
         this._document = value;
         this.reconcileActivePage();
         this.recomputeTheme();
         if (this.viewInitialized) {
             if (this.controller && value) {
+                if (clearingLocalGridOverride) {
+                    this.controller.UpdateOptions({ ShowGrid: undefined });
+                }
                 this.controller.SetDocument(this.buildLayerFilteredDocument(value));
                 if (this._activePageID) {
                     this.controller.SetActivePage(this._activePageID);
@@ -428,7 +473,11 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         if (next === this._readOnly) return;
         this._readOnly = next;
         if (next) this.cancelInFlightLayout();
-        this.controller?.UpdateOptions({ ReadOnly: this.EffectiveCanvasReadOnly });
+        this.reconcileGridOverrideForModeChange();
+        this.controller?.UpdateOptions({
+            ReadOnly: this.EffectiveCanvasReadOnly,
+            ...(this.localShowGridOverride === null ? { ShowGrid: undefined } : {}),
+        });
         this.cdr.markForCheck();
     }
     public get ReadOnly(): boolean {
@@ -455,7 +504,11 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         if (next === this._viewMode) return;
         this._viewMode = next;
         if (this.IsMutationBlocked) this.cancelInFlightLayout();
-        this.controller?.UpdateOptions({ ReadOnly: this.EffectiveCanvasReadOnly });
+        this.reconcileGridOverrideForModeChange();
+        this.controller?.UpdateOptions({
+            ReadOnly: this.EffectiveCanvasReadOnly,
+            ...(this.localShowGridOverride === null ? { ShowGrid: undefined } : {}),
+        });
         if (next === 'suggest') {
             this.ActiveRailTab = 'review';
         }
@@ -613,6 +666,26 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     public get ShowDockedPalette(): boolean {
         return !this.IsDrawerOrCompact && !this.IsMutationBlocked;
+    }
+
+    /** Deduplicated stencils shown under the Stencils heading (keeps built-in Sticky Note and Callout exclusively in Annotations). */
+    public get PaletteStencils(): readonly DiagramStencilDefinition[] {
+        return this._stencils.filter((s) => !isBuiltInDuplicateAnnotationStencil(s));
+    }
+
+    /** True when grid changes should persist to `Document.ShowGrid` via `update_document` rather than local viewing state. */
+    public get CanPersistGrid(): boolean {
+        return !this.IsMutationBlocked && this._viewMode === 'edit' && Boolean(this._document);
+    }
+
+    /** Effective canvas grid visibility derived from the active DiagramDocument (defaults to true when omitted). */
+    public get ShowGrid(): boolean {
+        return this.localShowGridOverride ?? (this._document?.ShowGrid ?? true);
+    }
+
+    /** Returns the shared L0 16x16 miniature SVG silhouette descriptor for a stencil or annotation kind. */
+    public GetStencilIcon(kind: DiagramStencilIconKind): DiagramStencilIconSpec {
+        return GetDiagramStencilIcon(kind);
     }
 
     public get ShowDockedRail(): boolean {
@@ -1243,6 +1316,43 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         this.cdr.markForCheck();
     }
 
+    /** Toggles per-document canvas grid visibility, persisting `ShowGrid` via `update_document` in edit mode. */
+    public ToggleGrid(): void {
+        this.SetShowGrid(!this.ShowGrid);
+    }
+
+    /** Sets canvas grid visibility from toolbar or inspector using a single mode-consistent path. */
+    public SetShowGrid(nextShowGrid: boolean): void {
+        if (nextShowGrid === this.ShowGrid) return;
+        if (this.CanPersistGrid && this._document) {
+            const originatingDoc = this._document;
+            this.emitControlledOperations(
+                [{ Type: 'update_document', Changes: { ShowGrid: nextShowGrid } }],
+                'toggle-grid',
+            );
+            // If host synchronously replaced, switched, or cleared Document (or destroyed component), honor host state.
+            if (this.destroyed || this._document !== originatingDoc) {
+                this.cdr.markForCheck();
+                return;
+            }
+            // In controlled mode with an active OperationsRequested observer, wait for host authority rather than masking it.
+            if (this.OperationsRequested.observed) {
+                this.cdr.markForCheck();
+                return;
+            }
+        }
+        const docDefault = this._document?.ShowGrid ?? true;
+        this.localShowGridOverride = nextShowGrid === docDefault ? null : nextShowGrid;
+        this.controller?.UpdateOptions({ ShowGrid: this.localShowGridOverride ?? undefined });
+        this.cdr.markForCheck();
+    }
+
+    private reconcileGridOverrideForModeChange(): void {
+        if (this.CanPersistGrid && this.localShowGridOverride !== null) {
+            this.localShowGridOverride = null;
+        }
+    }
+
     public OnStencilAdd(stencil: DiagramStencilDefinition): void {
         if (this.IsMutationBlocked || !this._document) return;
         const pageId = this.EffectiveActivePageID;
@@ -1526,7 +1636,11 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     public OnSetViewMode(mode: DiagramStudioViewMode): void {
         this._viewMode = mode;
         if (this.IsMutationBlocked) this.cancelInFlightLayout();
-        this.controller?.UpdateOptions({ ReadOnly: this.EffectiveCanvasReadOnly });
+        this.reconcileGridOverrideForModeChange();
+        this.controller?.UpdateOptions({
+            ReadOnly: this.EffectiveCanvasReadOnly,
+            ...(this.localShowGridOverride === null ? { ShowGrid: undefined } : {}),
+        });
         this.ViewModeChanged.emit(mode);
         if (mode === 'suggest') {
             this.SelectRailTab('review');
@@ -1719,7 +1833,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             ShowToolbar: false,
             ShowPalette: false,
             ShowMinimap: this.ShowMinimap,
-            ShowGrid: true,
+            ...(this.localShowGridOverride !== null ? { ShowGrid: this.localShowGridOverride } : {}),
             ShowStatusBar: false,
             ShowPageTabs: false,
             AutoFitOnMount: true,

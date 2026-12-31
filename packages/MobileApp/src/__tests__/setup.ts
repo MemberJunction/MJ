@@ -60,3 +60,8 @@ vi.mock('expo-web-browser', () => ({
     maybeCompleteAuthSession: vi.fn(() => ({ type: 'failed' })),
     openAuthSessionAsync: vi.fn(async () => ({ type: 'cancel' })),
 }));
+
+vi.mock('expo-clipboard', () => ({
+    setStringAsync: vi.fn(async () => true),
+    getStringAsync: vi.fn(async () => ''),
+}));

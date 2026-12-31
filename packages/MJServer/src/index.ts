@@ -345,6 +345,7 @@ export * from './generic/PushStatusResolver.js';
 export * from './generic/PubSubManager.js';
 export * from './generic/CacheInvalidationResolver.js';
 export * from './generic/ResolverBase.js';
+export * from './generic/EntityReadPermissionError.js';
 export * from './generic/refusalExtensions.js';
 export * from './generic/RunViewResolver.js';
 export * from './resolvers/RunTemplateResolver.js';
@@ -2520,6 +2521,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   NotificationEngine.EmailProviderName = configInfo.notifications?.emailProvider;
   NotificationEngine.EmailSenderID = configInfo.notifications?.emailSenderId;
   NotificationEngine.SMSProviderName = configInfo.notifications?.smsProvider;
+  NotificationEngine.SMSProviderNames = configInfo.notifications?.smsProviders;
+  NotificationEngine.SMSMessageTypeName = configInfo.notifications?.smsMessageType;
   NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
 
   // Wire multi-channel notification delivery for Metadata Override alerts and run the universal

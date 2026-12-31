@@ -145,7 +145,7 @@ function canFilterDocumentText(contextUser: UserInfo | undefined): boolean {
     if (!contextUser) return true;
     const entity = new Metadata().EntityByName(ENTITY_RECORD_DOCUMENTS); // global-provider-ok: matches permissionClassOf which reads the same global provider metadata
     if (!entity) return true;
-    const denied = entity.GetDeniedReadFields(contextUser);
+    const denied = entity.GetEffectiveDeniedReadFields(contextUser);
     if (!denied || denied.size === 0) return true;
     for (const field of denied) {
         if (field.trim().toLowerCase() === 'documenttext') {
@@ -171,7 +171,7 @@ function permissionClassOf(contextUser: UserInfo | undefined): PermissionClass |
         return { Key: userKey, RowFiltered: true };
     }
     const rowFilter = entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') ?? '';
-    const denied = Array.from(entity.GetDeniedReadFields(contextUser) ?? [])
+    const denied = Array.from(entity.GetEffectiveDeniedReadFields(contextUser) ?? [])
         .map(name => name.trim().toLowerCase())
         .filter(name => INDEX_COLUMNS.includes(name))
         .sort();

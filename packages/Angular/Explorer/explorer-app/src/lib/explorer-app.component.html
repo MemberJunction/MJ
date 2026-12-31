@@ -28,6 +28,7 @@
     <!-- Floating chat overlay — persistent across navigation, hidden during load and in Conversations -->
     @if (IsChatOverlayReady && ShowChatOverlay) {
       <mj-chat-agents-overlay
+        [Provider]="ProviderToUse"
         [IsVisible]="!isChatRoute && !IsChatOverlaySuppressedBySurface"
         [SuppressLiveCallPill]="TourVoiceGuideActive"
         [AppContext]="$any(AppContextSnapshot)"
@@ -35,6 +36,7 @@
         [TopBoundaryPx]="ChatOverlayTopBoundaryPx"
         (ToolExecuted)="OnOverlayToolExecuted($event)"
         (OpenEntityRecord)="OnOverlayOpenRecord($event)"
+        (OpenApp)="OnOverlayOpenApp($event)"
         (NavigationRequested)="OnOverlayNavigationRequested($event)"
         (OpenFullChatWorkspace)="OnOverlayOpenFullChatWorkspace($event)"
       ></mj-chat-agents-overlay>

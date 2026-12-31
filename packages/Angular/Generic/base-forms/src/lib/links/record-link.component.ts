@@ -71,6 +71,16 @@ export type MjRecordLinkVariant = 'inline' | 'chip' | 'box';
                         <span class="mj-record-link__label">{{ EffectiveDisplayName }}</span>
                     </span>
                 }
+                @if (NameLookupFailed) {
+                    <button
+                        type="button"
+                        class="mj-record-link__retry-btn"
+                        (click)="OnRetryName($event)"
+                        title="The name could not be loaded. Retry"
+                        aria-label="The name could not be loaded. Retry">
+                        <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+                    </button>
+                }
                 @if (ShowCopyIdButton && target.RecordID) {
                     <button
                         type="button"
@@ -154,6 +164,7 @@ export type MjRecordLinkVariant = 'inline' | 'chip' | 'box';
             opacity: 0.72;
             flex-shrink: 0;
         }
+        .mj-record-link__retry-btn,
         .mj-record-link__copy-btn {
             display: inline-flex;
             align-items: center;
@@ -168,6 +179,10 @@ export type MjRecordLinkVariant = 'inline' | 'chip' | 'box';
             cursor: pointer;
             padding: 0;
         }
+        .mj-record-link__retry-btn {
+            color: var(--mj-status-error);
+        }
+        .mj-record-link__retry-btn:hover,
         .mj-record-link__copy-btn:hover {
             color: var(--mj-brand-primary);
             border-color: var(--mj-brand-primary);
@@ -202,8 +217,11 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
 
     private _destroyed = false;
     private _resolvedAsyncName: string | null | undefined = undefined;
+    private _nameLookupFailed = false;
     private _resolvedTargetKey = '';
     private _loadingAsyncName = false;
+    /** Counts lookups, so an answer to an earlier one never replaces a later one's. */
+    private _nameLookup = 0;
     private _copyTimer: ReturnType<typeof setTimeout> | null = null;
 
     public get Target(): ResolvedRecordLinkTarget | null {
@@ -220,6 +238,8 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
         });
         if (target) {
             this.ensureAsyncDisplayName(target, provider);
+        } else if (this._resolvedTargetKey !== '' || this._nameLookupFailed || this._resolvedAsyncName !== undefined) {
+            this.resetAsyncNameState();
         }
         return target;
     }
@@ -246,6 +266,20 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
             return this._resolvedAsyncName.trim();
         }
         return target.RecordID;
+    }
+
+    /** True while the record's name could not be loaded; the link shows the key and a retry. */
+    public get NameLookupFailed(): boolean {
+        return this._nameLookupFailed && this._resolvedAsyncName === null && !this.DisplayName?.trim();
+    }
+
+    /** Looks the record's name up again after a failure. */
+    public OnRetryName(event: MouseEvent): void {
+        event.preventDefault();
+        event.stopPropagation();
+        this._resolvedAsyncName = undefined;
+        this._nameLookupFailed = false;
+        this.cdr.markForCheck();
     }
 
     public ngOnChanges(_changes: SimpleChanges): void {
@@ -293,27 +327,40 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
         }, 1600);
     }
 
+    private resetAsyncNameState(): void {
+        this._resolvedTargetKey = '';
+        this._resolvedAsyncName = undefined;
+        this._nameLookupFailed = false;
+        this._loadingAsyncName = false;
+        this._nameLookup++;
+    }
+
     private ensureAsyncDisplayName(
         target: ResolvedRecordLinkTarget,
         provider: IMetadataProvider | null
     ): void {
-        if (this.DisplayName?.trim() || target.DisplayName?.trim()) {
-            return;
-        }
         const sig = `${target.EntityName}::${target.PrimaryKey.ToConcatenatedString()}`;
         if (this._resolvedTargetKey !== sig) {
             this._resolvedTargetKey = sig;
             this._resolvedAsyncName = undefined;
+            this._nameLookupFailed = false;
             this._loadingAsyncName = false;
+            this._nameLookup++;
+        }
+        if (this.DisplayName?.trim() || target.DisplayName?.trim()) {
+            this._nameLookupFailed = false;
+            return;
         }
         if (this._resolvedAsyncName !== undefined || this._loadingAsyncName || !provider) {
             return;
         }
         this._loadingAsyncName = true;
+        this._nameLookupFailed = false;
+        const lookup = ++this._nameLookup;
         provider
             .GetEntityRecordName(target.EntityName, target.PrimaryKey)
             .then(name => {
-                if (this._destroyed || this._resolvedTargetKey !== sig) {
+                if (this._destroyed || lookup !== this._nameLookup) {
                     return;
                 }
                 this._resolvedAsyncName = name || null;
@@ -321,10 +368,11 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
                 this.cdr.markForCheck();
             })
             .catch(() => {
-                if (this._destroyed || this._resolvedTargetKey !== sig) {
+                if (this._destroyed || lookup !== this._nameLookup) {
                     return;
                 }
                 this._resolvedAsyncName = null;
+                this._nameLookupFailed = true;
                 this._loadingAsyncName = false;
                 this.cdr.markForCheck();
             });

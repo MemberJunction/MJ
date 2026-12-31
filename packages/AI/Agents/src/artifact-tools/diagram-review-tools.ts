@@ -377,6 +377,7 @@ function collectSingleOpTargets(
                 Direction: doc.Direction,
                 DefaultRouting: doc.DefaultRouting,
                 GridSize: doc.GridSize ?? null,
+                ...(doc.ShowGrid !== undefined ? { ShowGrid: doc.ShowGrid } : {}),
                 Preset: doc.Preset ?? null,
                 Theme: doc.Theme ?? null,
                 SemanticModel: doc.SemanticModel ?? null,

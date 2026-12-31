@@ -552,6 +552,7 @@ const documentShape = shape(
         Direction: direction,
         DefaultRouting: routing,
         GridSize: positive,
+        ShowGrid: bool,
         Metadata: opaque,
         Description: text,
         Theme: theme,

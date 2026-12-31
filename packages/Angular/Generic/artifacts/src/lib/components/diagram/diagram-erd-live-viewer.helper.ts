@@ -203,7 +203,7 @@ export function BuildAuthorizedErdSnapshotFromProvider(
         if (currentUser && !entityInfo.GetUserPermisions(currentUser).CanRead) continue;
         const deniedLower = new Set<string>();
         if (currentUser) {
-            for (const fieldName of entityInfo.GetDeniedReadFields(currentUser)) {
+            for (const fieldName of entityInfo.GetEffectiveDeniedReadFields(currentUser)) {
                 deniedLower.add(fieldName.trim().toLowerCase());
             }
         }

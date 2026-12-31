@@ -64,6 +64,8 @@
         (ConversationCreated)="OnChatConversationCreated($event)"
         (PendingMessageConsumed)="OnPendingMessageConsumed()"
         (PendingArtifactConsumed)="OnPendingArtifactConsumed()"
+        (OpenEntityRecord)="OnOpenEntityRecord($event)"
+        (OpenApp)="OnOpenApp($event)"
         (navigationRequest)="OnNavigationRequest($event)"
       >
         <ng-template mjChatSlot="headerActions" let-conversation>

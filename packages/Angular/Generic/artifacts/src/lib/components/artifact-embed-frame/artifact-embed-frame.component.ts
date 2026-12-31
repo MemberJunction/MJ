@@ -940,7 +940,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       Container: host.nativeElement,
       Records: snap.Rows.map(ToDisplayRecord),
       Schema: entityInfo ? EntitySchemaAdapter.FromEntity(entityInfo, { User: user }) : null,
-      DeniedFields: entityInfo && user ? entityInfo.GetDeniedReadFields(user) : undefined,
+      DeniedFields: entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : undefined,
       AriaLabel: this.Spec?.TitleOverride || this.EffectiveVisualTypeName,
       HideTableToggle: true,
     };
@@ -1921,7 +1921,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const user = provider?.CurrentUser;
     const entityName = snap?.EntityName || this._entityName;
     const entity = entityName && snap ? provider?.EntityByName?.(entityName) : undefined;
-    const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
+    const denied = entity?.EffectiveReadFieldSecurityApplies && user ? [...entity.GetEffectiveDeniedReadFields(user)] : [];
     const key = JSON.stringify([
       this._entityName,
       this._spec?.SourceKind,
