@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t044-entity-form-email-and-url-field-link-rendering.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,form",
