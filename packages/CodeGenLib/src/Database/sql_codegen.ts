@@ -5107,17 +5107,30 @@ export class SQLCodeGenBase {
 
     /**
      * {@link GenerateBaseView} with the applied declared columns. Throws when one of them cannot be
-     * written, so the caller keeps the view as it is instead of losing the column.
+     * written, or a record puts one in the table and the table does not have it, so the caller keeps
+     * the view as it is instead of losing the column.
      */
     public async GenerateAppliedBaseView(pool: CodeGenConnection, entity: EntityInfo, extraBaseTableColumns?: readonly string[]): Promise<string> {
         const unreadable = entity.Fields.filter(f => f.DeclaredColumnRecord.Kind === 'Invalid').map(f => f.Name);
         if (unreadable.length > 0) {
             throw new Error(`CodeGen's declared-column record cannot be read on ${unreadable.join(', ')}, so the view is left as it is.`);
         }
+        const gone = await this.computedColumnsGoneFromTable(pool, entity);
+        if (gone.length > 0) {
+            throw new Error(`The table of ${entity.Name} does not have the computed column ${gone.join(', ')} that CodeGen's record puts there, so the view is left as it is.`);
+        }
         const viewSQL = await this.GenerateBaseView(pool, entity, extraBaseTableColumns);
         const problems = this.declaredColumns?.Errors.filter(e => e.EntityName === entity.Name) ?? [];
         if (problems.length > 0) throw new Error(problems.map(e => e.message).join('\n'));
         return viewSQL;
+    }
+
+    /** Columns recorded as `Computed` that the table lacks. A view takes these from the table, so it would lose them. */
+    private async computedColumnsGoneFromTable(pool: CodeGenConnection, entity: EntityInfo): Promise<string[]> {
+        const recorded = entity.Fields.filter(f => f.ConfigurationObject?.DeclaredColumn?.Declaration?.Computed).map(f => f.Name);
+        if (recorded.length === 0) return [];
+        const inTable = new Set((await this.loadColumnsOf(pool, entity.SchemaName, entity.BaseTable)).map(c => c.Name.toLowerCase()));
+        return recorded.filter(name => !inTable.has(name.toLowerCase()));
     }
 
     /**

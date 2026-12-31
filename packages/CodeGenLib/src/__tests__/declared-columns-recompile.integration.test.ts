@@ -64,6 +64,8 @@ const engines: Array<[string, Engine | null]> = [
 
 const declaration = (SQL: string) => ({ Name: 'Label', Expressions: [{ Platform: 'sqlserver' as const, SQL }], Field: { IsNameField: true } });
 const applied = (SQL: string) => record([['Owners', 'Name']], { Declaration: declaration(SQL), DeclaredIn: 'Metadata' });
+/** The record of a computed column, which the table of Owners does not have. */
+const computed = record([['Owners', 'Name']], { Declaration: { ...declaration('UPPER(Name)'), Computed: true }, DeclaredIn: 'Metadata' });
 
 /** Owners is named by a declared column, and Cats copies that name through its foreign key. */
 const specs = (declared: string, recorded = applied('UPPER(Name)')): EntitySpec[] => [
@@ -171,6 +173,8 @@ describe.each(engines)('recompiling base views on %s', (_name, engine) => {
         it.each([
             ['cannot be read', '{"DeclaredColumn":'],
             ['holds an expression that no longer works', applied('UPPER(Gone)')],
+            // A run that stopped between dropping the column and updating its record leaves this.
+            ['says the table has the column, which it does not', computed],
         ])('leaves the view alone when the record %s', async (_case, recorded) => {
             await writeViews(useMetadata(specs('UPPER(Name)')));
             const before = await columnsOf('vwOwner');
