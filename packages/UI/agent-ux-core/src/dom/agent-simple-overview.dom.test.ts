@@ -4,7 +4,7 @@ import {
   CreateEmptySimpleOverviewState,
   ValidateSimpleEmailLocalPart,
 } from "../simple-overview.engine.js";
-import { MJAgentSimpleOverviewController } from "../dom/agent-simple-overview.controller.js";
+import { MJAgentSimpleOverviewController } from "./agent-simple-overview.controller.js";
 
 describe("@memberjunction/agent-ux-core — MJAgentSimpleOverviewController", () => {
   it("validates reserved handles fail-closed and gates email saving on verified availability", () => {
