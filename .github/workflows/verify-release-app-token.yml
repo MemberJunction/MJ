@@ -51,12 +51,24 @@ jobs:
       RULESET_ID: '905656'
       ALLOW_INCONCLUSIVE: ${{ inputs.allow_inconclusive || 'false' }}
     steps:
+      # `app-id` accepts a client ID as well as a numeric app id, which is what the org
+      # variable holds. Pulling it from `vars` rather than hardcoding keeps this honest:
+      # it tests the SAME pair of values publish.yml uses.
       - name: Mint an installation token
         id: token
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          # No `owner:` — default scoping mints a token for THIS repository only. Setting
+          # owner would widen it to every repo the installation can reach, which the
+          # release path never needs.
+          #
+          # Naming the permissions is what makes this workflow read-only without losing
+          # coverage. GitHub refuses to mint a token carrying permissions the installation
+          # does not hold, so a trimmed grant fails HERE — no write required to detect it.
+          # These are exactly the two publish.yml needs: contents for the push to `next`,
+          # pull-requests for the back-merge fallback PR.
           permission-contents: write
           permission-pull-requests: write
 
@@ -88,6 +100,21 @@ jobs:
           fi
           exit "$rc"
 
+      # There is deliberately NO write test here any more.
+      #
+      # The first version created and deleted a throwaway ref, because the question at the
+      # time was one-off: does this key work at all? (It also replaced an earlier check that
+      # read `gh api repos/OWNER/REPO --jq .permissions` and asserted `.push == true` — that
+      # block is computed for an authenticated USER, so an installation token reads
+      # all-false no matter what it holds, and the assertion could only ever fail.)
+      #
+      # The scoped `permission-*` inputs on the mint step above cover the same regression
+      # read-only: if the App's grants were trimmed, the mint fails. Without them a trimmed
+      # grant would slip through, because `can_bypass` below would still report `always`
+      # while the actual push failed.
+      #
+      # For an installation token `current_user_can_bypass` reports the APP's standing
+      # against the ruleset. Fail closed unless `always` (or `allow_inconclusive=true`).
       - name: Verify App bypass standing on next-protect (fail closed)
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
@@ -122,6 +149,8 @@ jobs:
               exit 0
               ;;
             unreadable|null)
+              # `metadata: read` does not cover the rulesets endpoint; a 404 here is about
+              # the App's ability to READ the rule, not its ability to bypass it.
               if [ "$ALLOW_INCONCLUSIVE" = "true" ]; then
                 echo "::warning::Bypass standing not determinable with the App token (can_bypass=$CAN); allowed because allow_inconclusive=true."
                 exit 0

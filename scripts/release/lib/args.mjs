@@ -6,10 +6,10 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const VALID_MODES = new Set(['weekly-edge', 'lts-cyber-fast-track']);
+export const VALID_MODES = new Set(['weekly-edge', 'lts-patch', 'lts-cyber-fast-track']);
 
 // Note: `cyber-fast-track-order` runs BEFORE `cut-and-draft-pr` so LTS-First ordering is
-// enforced fail-closed before any branch or PR is ever created (H9).
+// enforced fail-closed before any branch or PR is ever created.
 export const ALL_STEPS = Object.freeze([
     'preflight',
     'cyber-fast-track-order',
@@ -53,11 +53,15 @@ export function parseReleaseTrainArgs(argv) {
         onlyStep: null,
         simulatePartialPublish: null,
         publishLogPath: null,
+        prepPhase: 'full',
+        approvedPrepSha: null,
+        allowPendingMetadataSync: false,
+        allowMajor: false,
         json: false,
         help: false,
     };
 
-    // A-H10: Strict value consumption so a missing value before `--dry-run` (or trailing `--step`)
+    // Strict value consumption so a missing value before `--dry-run` (or trailing `--step`)
     // NEVER swallows the next flag and converts an intended rehearsal into live execution!
     let i = 0;
     function requireValue(flag) {
@@ -110,6 +114,14 @@ export function parseReleaseTrainArgs(argv) {
             args.simulatePartialPublish = requireValue(a);
         } else if (a === '--publish-log') {
             args.publishLogPath = requireValue(a);
+        } else if (a === '--prep-phase') {
+            args.prepPhase = requireValue(a);
+        } else if (a === '--approved-prep-sha') {
+            args.approvedPrepSha = requireValue(a);
+        } else if (a === '--allow-pending-metadata-sync') {
+            args.allowPendingMetadataSync = true;
+        } else if (a === '--allow-major') {
+            args.allowMajor = true;
         } else if (a === '--json') {
             args.json = true;
         } else {
@@ -125,6 +137,15 @@ export function parseReleaseTrainArgs(argv) {
     }
     if (args.onlyStep && !ALL_STEPS.includes(args.onlyStep)) {
         throw new Error(`--step "${args.onlyStep}" is invalid; expected one of: ${ALL_STEPS.join(', ')}`);
+    }
+    const VALID_PREP_PHASES = new Set(['full', 'cut-only', 'freeze-checkpoint']);
+    if (!VALID_PREP_PHASES.has(args.prepPhase)) {
+        throw new Error(`--prep-phase "${args.prepPhase}" is invalid; expected one of: full, cut-only, freeze-checkpoint`);
+    }
+    if (args.allowPendingMetadataSync && !args.dryRun && args.prepPhase !== 'cut-only') {
+        throw new Error(
+            '--allow-pending-metadata-sync is only permitted with --dry-run or --prep-phase cut-only (live freeze requires verified Metadata_Sync and PG migration parity)'
+        );
     }
     if (args.offline && !args.dryRun) {
         throw new Error('--offline is only permitted with --dry-run (live releases must query npm)');

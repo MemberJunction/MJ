@@ -153,7 +153,7 @@ export function buildCyberFastTrackPlan({
         currentNewest: doc.edge?.newest ?? null,
         distTag: 'edge',
         secondaryDistTag: null,
-        concurrencyGroup: 'publish-edge',
+        concurrencyGroup: 'publish-edge-stream',
         embargoRequirement: 'Publish AFTER LTS lines so diffs are never disclosed before production `latest` is patched',
         referenceHostPolicy: 'edge-reference-host',
         cutStrategy: 'cut from `origin/main` + cherry-pick patch commit (NEVER merge unrelated `next` migrations/metadata)',
@@ -171,7 +171,7 @@ export function buildCyberFastTrackPlan({
             Boolean(first?.currentNewest) &&
             observedNpmLatest !== first.currentNewest;
 
-        // H9: Fail closed if Wave #2+ is requested without proof Wave #1 (`latest`) already shipped!
+        // Fail closed if Wave #2+ is requested without proof Wave #1 (`latest`) already shipped.
         if (!verifiedPriorWaves && !latestAlreadyAdvanced) {
             errors.push(
                 `LTS-First ordering violation: requested "${requestedLine}" (wave #${requestedEntry.order}), ` +

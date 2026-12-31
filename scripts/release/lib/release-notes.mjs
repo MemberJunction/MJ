@@ -101,7 +101,7 @@ export function collectReleaseNotesContext({
     includePendingChangesets = false,
 }) {
     const changesetDir = join(repoRoot, '.changeset');
-    // A-M10: Always read `pre.json` from `targetRef` in git first (never blindly from working tree
+    // Always read `pre.json` from `targetRef` in git first (never blindly from working tree
     // when inspecting a historical/pinned tag!), falling back to disk only during pre-bump rehearsal.
     let currentPre = null;
     const targetPreRaw = tryGit(repoRoot, ['show', `${targetRef}:.changeset/pre.json`]);
@@ -137,7 +137,7 @@ export function collectReleaseNotesContext({
     const prevConsumed = new Set(Array.isArray(prevPre?.changesets) ? prevPre.changesets : []);
     const currentConsumed = new Set(Array.isArray(currentPre?.changesets) ? currentPre.changesets : []);
 
-    // A-M10: Select strictly newly consumed changesets between prevTag and targetRef.
+    // Select strictly newly consumed changesets between prevTag and targetRef.
     // Only include unconsumed pending changesets from `targetRef` (or disk) during explicit pre-bump rehearsal!
     const selectedIds = new Set();
     for (const id of currentConsumed) {
@@ -245,7 +245,7 @@ export function renderReleaseNotesAndComms({
         buckets[item.category].push(item.text);
     }
 
-    // C2: Keep pre-disclosure titles neutral so embargoed release artifacts never announce CVEs before latest is live.
+    // Keep pre-disclosure titles neutral so embargoed release artifacts never announce CVEs before latest is live.
     const h1 = isEdge
         ? `# MemberJunction v${cleanVersion} Edge Release`
         : `# MemberJunction v${cleanVersion} Maintenance Release`;
@@ -346,7 +346,7 @@ export async function runReleaseNotesAndComms({
 }) {
     let resolvedPrevTag = prevTag;
     if (!resolvedPrevTag) {
-        // A-M7: Describe from `targetRef^` first when targetRef itself is tagged so we find the
+        // Describe from `targetRef^` first when targetRef itself is tagged so we find the
         // PREVIOUS release tag instead of `targetRef` itself (which yields 0 changesets!).
         const exactTagAtTarget = tryGit(repoRoot, ['describe', '--tags', '--exact-match', '--match', 'v*', targetRef]);
         const baseRef = exactTagAtTarget ? `${targetRef}^` : targetRef;

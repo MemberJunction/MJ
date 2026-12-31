@@ -422,9 +422,23 @@ jobs:
       - name: Check for mixed changesets (#8482) and invalid bump levels
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          ALLOW_MAJOR: ${{ contains(github.event.pull_request.labels.*.name, 'allow-major-bump') }}
         run: |
           set -euo pipefail
-          node scripts/release/lib/mixed-changeset-guard.mjs --line "$BASE_REF"
+          # Scope strictly to changesets added or modified by THIS PR (matching check-changeset-bump.mjs
+          # so a pre-existing changeset on the base branch can never block unrelated PRs).
+          PR_CHANGESETS=$(git diff --name-only --diff-filter=AM --no-renames "$BASE_SHA" "$HEAD_SHA" -- '.changeset/*.md' | grep -v '^\.changeset/README\.md$' | paste -sd, - || true)
+          if [ -z "$PR_CHANGESETS" ]; then
+            echo "No changeset files added or modified by this PR — skipping mixed-changeset guard."
+            exit 0
+          fi
+          EXTRA_ARGS=()
+          if [ "$ALLOW_MAJOR" = "true" ]; then
+            EXTRA_ARGS=(--allow-major)
+          fi
+          node scripts/release/lib/mixed-changeset-guard.mjs --line "$BASE_REF" --files "$PR_CHANGESETS" "${EXTRA_ARGS[@]}"
 
       - name: Check for minor version change
         if: steps.check_migrations.outputs.has_migrations == 'true'

@@ -182,6 +182,9 @@ function stripTopLevelSync(record) {
 function stripRecordSyncForCompare(record) {
     if (!isPlainObject(record)) return record;
     const copy = stripTopLevelSync(record);
+    if (isPlainObject(copy.primaryKey) && Object.keys(copy.primaryKey).length > 0) {
+        copy.primaryKey = normalizePrimaryKeyForIdentity(copy.primaryKey);
+    }
     if (isPlainObject(copy.relatedEntities)) {
         const rel = {};
         for (const [relName, arr] of Object.entries(copy.relatedEntities)) {
@@ -192,10 +195,20 @@ function stripRecordSyncForCompare(record) {
     return copy;
 }
 
+const UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizePrimaryKeyForIdentity(pk) {
+    const normalized = {};
+    for (const [k, v] of Object.entries(pk)) {
+        normalized[k] = typeof v === 'string' && UUID_RX.test(v) ? v.toLowerCase() : v;
+    }
+    return normalized;
+}
+
 function recordIdentityKey(record) {
     if (!isPlainObject(record)) return null;
     if (isPlainObject(record.primaryKey) && Object.keys(record.primaryKey).length > 0) {
-        return `pk:${canonicalJson(record.primaryKey)}`;
+        return `pk:${canonicalJson(normalizePrimaryKeyForIdentity(record.primaryKey))}`;
     }
     if (isPlainObject(record.fields) && typeof record.fields.Name === 'string' && record.fields.Name.length > 0) {
         return `name:${record.fields.Name}`;
@@ -279,12 +292,34 @@ function mergeThreeWayValue(base, ours, theirs, keyPath) {
  *       push them! Callers that explicitly want freshly computed checksums pass
  *       `syncStrategy: 'regenerate'`.
  */
+function hasDeleteRecordFlag(record) {
+    if (!isPlainObject(record)) return false;
+    return record.deleteRecord === true || (isPlainObject(record.deleteRecord) && record.deleteRecord.delete === true);
+}
+
 function mergeRecord(baseRec, oursRec, theirsRec, keyPath, checksumOpts) {
     const bCmp = baseRec ? stripRecordSyncForCompare(baseRec) : undefined;
     const oCmp = oursRec ? stripRecordSyncForCompare(oursRec) : undefined;
     const tCmp = theirsRec ? stripRecordSyncForCompare(theirsRec) : undefined;
 
-    // Fast path 1: neither side changed semantically (only sync timestamps/checksums differed)
+    // Fail closed if one side marks deleteRecord while the other side semantically modifies the record.
+    const bDel = hasDeleteRecordFlag(baseRec);
+    const oDel = hasDeleteRecordFlag(oursRec);
+    const tDel = hasDeleteRecordFlag(theirsRec);
+    if (oDel !== tDel) {
+        if (oDel && !bDel && bCmp !== undefined && !deepEqual(tCmp, bCmp)) {
+            return { ok: false, reason: `deleteRecord on next conflicts with semantic edit on main at ${keyPath}` };
+        }
+        if (tDel && !bDel && bCmp !== undefined && !deepEqual(oCmp, bCmp)) {
+            return { ok: false, reason: `semantic edit on next conflicts with deleteRecord on main at ${keyPath}` };
+        }
+    }
+
+    // Fast path 0: concurrent identical add (only sync or primaryKey UUID case differed)
+    if (bCmp === undefined && deepEqual(oCmp, tCmp)) {
+        return { ok: true, value: structuredClone(theirsRec) };
+    }
+    // Fast path 1: neither side changed semantically (only sync timestamps/checksums or UUID case differed)
     if (bCmp !== undefined && deepEqual(oCmp, bCmp) && deepEqual(tCmp, bCmp)) {
         return { ok: true, value: structuredClone(theirsRec) };
     }
@@ -309,6 +344,9 @@ function mergeRecord(baseRec, oursRec, theirsRec, keyPath, checksumOpts) {
         if (!isPlainObject(rec)) return rec;
         const copy = stripTopLevelSync(rec);
         delete copy.relatedEntities;
+        if (isPlainObject(copy.primaryKey) && Object.keys(copy.primaryKey).length > 0) {
+            copy.primaryKey = normalizePrimaryKeyForIdentity(copy.primaryKey);
+        }
         return copy;
     };
 
@@ -336,7 +374,7 @@ function mergeRecord(baseRec, oursRec, theirsRec, keyPath, checksumOpts) {
     // Reconstruct top-level `sync` block cleanly
     const hasSync = isPlainObject(oursRec?.sync) || isPlainObject(theirsRec?.sync) || isPlainObject(baseRec?.sync);
     if (hasSync) {
-        // R2-M4: Even when both branches converged to the same unpushed semantic edit,
+        // Even when both branches converged to the same unpushed semantic edit,
         // keep main's released sync block under `preserve-dirty` so `mj sync push --incremental`
         // never silently skips pushing that edit to the database.
         const strategy = checksumOpts.syncStrategy ?? 'preserve-dirty';
@@ -415,7 +453,7 @@ function mergeRecordArray(baseArr, oursArr, theirsArr, keyPath, checksumOpts) {
     const tIdx = indexRecords(theirsArr, `${keyPath}(theirs)`);
     if (!tIdx.ok) return tIdx;
 
-    // Guard M5: refuse if both sides independently added a record with the same fields.Name
+    // Refuse if both sides independently added a record with the same fields.Name
     // under different identity keys (e.g. one side generated a primaryKey UUID and the other didn't)
     const addedOnlyOursNames = new Map();
     for (const k of oIdx.order) {
@@ -461,6 +499,14 @@ function mergeRecordArray(baseArr, oursArr, theirsArr, keyPath, checksumOpts) {
             } else if (oRec === undefined && tRec !== undefined) {
                 merged.push(structuredClone(tRec));
             } else {
+                // Both sides independently added a record with the same identity key.
+                // Only auto-merge when both sides added semantically identical content; otherwise fail closed.
+                if (!deepEqual(stripRecordSyncForCompare(oRec), stripRecordSyncForCompare(tRec))) {
+                    return {
+                        ok: false,
+                        reason: `concurrent add of record ${k} with differing content at ${keyPath}`,
+                    };
+                }
                 const res = mergeRecord(undefined, oRec, tRec, `${keyPath}<${k}>`, checksumOpts);
                 if (!res.ok) return res;
                 merged.push(res.value);
@@ -529,7 +575,7 @@ export function analyzeMetadataJsonConflict({
         return { resolvable: false, reason: 'conflicting top-level JSON types across merge sides' };
     }
 
-    // R2-M5: Match first indented non-whitespace token (e.g. `  {` in an array file), not first quoted key at depth 2!
+    // Match the first indented non-whitespace token (e.g. `  {` in an array file), not the first quoted key at depth 2.
     const indent = /^([ \t]+)\S/m.exec(ours)?.[1] ?? '  ';
     const content = JSON.stringify(merged, null, indent) + (ours.endsWith('\n') || ours === '' ? '\n' : '');
     return { resolvable: true, content, recordsMerged };
@@ -587,6 +633,7 @@ export function analyzeManifestConflict({ base, ours, theirs }) {
         return { resolvable: false, reason: `a side is not valid JSON (${error.message})` };
     }
 
+    // What main changed, entry by entry. An entry main added or removed is not a bump.
     const baseVersions = versionEntries(baseJson);
     const theirVersions = versionEntries(theirsJson);
     const bumps = [];
@@ -600,6 +647,8 @@ export function analyzeManifestConflict({ base, ours, theirs }) {
         if (!theirVersions.has(key)) return { resolvable: false, reason: `main removed ${key}` };
     }
 
+    // Main's side with its version moves undone must be the merge base exactly — same
+    // fields, same values, same key order. Anything else is a real change on main.
     const theirsUnbumped = mapVersionEntries(theirsJson, (key) => baseVersions.get(key));
     if (JSON.stringify(theirsUnbumped) !== JSON.stringify(baseJson)) {
         return { resolvable: false, reason: 'main changed more than version strings' };
@@ -649,7 +698,7 @@ function serializeLike(oursText, resolved, oldVersions, releaseVersion) {
     try {
         if (JSON.stringify(JSON.parse(edited)) === JSON.stringify(resolved)) return edited;
     } catch {
-        // fall through
+        // fall through to a full rewrite
     }
     const indent = /^([ \t]+)"/m.exec(oursText)?.[1] ?? '  ';
     return JSON.stringify(resolved, null, indent) + (oursText.endsWith('\n') ? '\n' : '');
@@ -701,6 +750,8 @@ export async function mergeMainIntoNext(
 
         const { unresolvable, manifests, metadataFiles, lockfileConflicted } = classifyMergeConflicts(conflicted);
 
+        // Decide every manifest and metadata file before touching the tree, so a single real
+        // conflict aborts the whole merge with nothing half-written.
         const manifestResolutions = [];
         const metadataResolutions = [];
         const reasons = [];

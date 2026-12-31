@@ -387,10 +387,12 @@ v6.1.0-edge.6 went ([#4382](https://github.com/MemberJunction/MJ/pull/4382)).
   on the routine path; don't fight it.
 - `changeset pre enter`/`exit` happen only in operation 2 (and era opens). Nowhere else.
 - Lines never merge into `main` or `next`. Fixes flow `next` → line, never the reverse.
-- The post-publish `main` → `next` back-merge **aborts rather than auto-resolving** a
-  conflict outside `pnpm-lock.yaml`. An abort means the release succeeded and only the
-  back-merge is outstanding — **never re-run the release**. `publish.yml` now opens a PR
-  for you; see *Recovery: released, but the back-merge did not land* above.
+- The post-publish `main` → `next` back-merge deterministically resolves pure version-bump
+  `package.json` conflicts, 3-way `metadata/**/*.json` MetadataSync conflicts (failing closed
+  on real semantic/deleteRecord/duplicate-add conflicts), and `pnpm-lock.yaml` (regenerated),
+  and **aborts rather than guessing** on any other conflict. An abort means the release
+  succeeded and only the back-merge is outstanding — **never re-run the release**.
+  `publish.yml` opens a fallback PR for you; see *Recovery: released, but the back-merge did not land* above.
 - A green `docs.yml` does **not** mean your docs change shipped. It checks out `lts/5` on
   every trigger but an explicit-`ref` dispatch, so a `main` push rebuilds the LTS site and
   reports success while ignoring the commit that triggered it.
@@ -532,6 +534,14 @@ The deterministic Node.js release train orchestrator (`scripts/release/release-t
 dependencies) and its GitHub Actions control-plane workflows (`.github/workflows/release-train.yml` and
 `.github/workflows/estate-certify.yml`) codify the full release lifecycle into an auditable, resumable
 8-step state machine with SHA-256 hash-bound JSON receipts.
+
+### Two-Stage Prep for `Metadata_Sync` & PostgreSQL Migrations
+
+Preflight fails closed whenever files under `metadata/` have changed since the newest `Metadata_Sync` migration or when any SQL Server migration lacks its `migrations-pg/` counterpart. On releases that require `DEPLOYMENT.md` Steps 3–4 (`Metadata_Sync` and PostgreSQL conversion) on the prep branch before freezing `pre-publish-checkpoint.json`, run prep in two stages:
+
+1. **Stage 1 (`--prep-phase cut-only`):** Cuts the prep branch and opens the Draft PR cleanly while warning (not failing) on pending `Metadata_Sync`.
+2. **Operator Step:** Run `DEPLOYMENT.md` Steps 3–4 (`Metadata_Sync` + PG migration conversion) on the prep branch and note the resulting commit SHA (`<approved-prep-sha>`).
+3. **Stage 2 (`--prep-phase freeze-checkpoint --resume <run-id> --approved-prep-sha <approved-prep-sha>`):** Re-runs preflight strictly (verifying `Metadata_Sync` and PG parity are now clean), confirms `HEAD === <approved-prep-sha>` before invoking `pnpm`/`npm`, bumps versions, freezes `pre-publish-checkpoint.json` (with cryptographic `releaseTreeSha`), and rehearses the back-merge.
 
 ### Dry-Run Rehearsal Commands
 

@@ -260,7 +260,7 @@ test('writeReleaseLinesAtomic serializes and atomically writes large release-lin
   }
 });
 
-test('classifyDbImpact catches DDL inside dynamic SQL EXEC and sp_executesql strings (M4)', () => {
+test('classifyDbImpact catches DDL inside dynamic SQL EXEC and sp_executesql strings', () => {
   const execDdl = classifyDbImpact(
     ['migrations/v6/V202612300003__Dynamic.sql'],
     () => "EXEC('ALTER TABLE __mj.Entity ADD Extra INT');"
@@ -276,7 +276,7 @@ test('classifyDbImpact catches DDL inside dynamic SQL EXEC and sp_executesql str
   assert.deepEqual(spExec.evidence, ['migrations/v6/V202612300004__SpExec.sql: DROP']);
 });
 
-test('R2-L3: ordinary EXEC stored proc calls with DDL words inside string args stay metadata while dynamic EXEC/sp_executesql stay schema', () => {
+test('ordinary EXEC stored proc calls with DDL words inside string args stay metadata while dynamic EXEC/sp_executesql stay schema', () => {
     const procCallSql = "EXEC [__mj].[spCreateRecord] @Name = 'Demo', @Description = 'Allows users to CREATE or DROP dashboards';";
     const rProc = classifyDbImpact(['migrations/v6/V20261230__metadata_proc.sql'], () => procCallSql);
     assert.equal(rProc.dbImpact, 'metadata');

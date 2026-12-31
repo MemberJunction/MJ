@@ -7,7 +7,7 @@
  *   - Prefer `git show origin/next:release-lines.json` and record its commit SHA.
  *   - In live mode (`strictOriginNext: true`), FAIL CLOSED if `origin/next:release-lines.json`
  *     cannot be read so an operator can never accidentally plan or bypass embargo from a stale
- *     LTS ledger snapshot (R3-L3).
+ *     LTS ledger snapshot.
  *
  * Pure Node.js stdlib.
  */
@@ -31,7 +31,7 @@ function tryGit(repoRoot, args) {
 export function loadCanonicalReleaseLinesWithMeta(repoRoot, { strictOriginNext = false } = {}) {
     const currentBranch = (tryGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? '').trim();
 
-    // A-M4: In strictOriginNext (live) mode, ALWAYS read authoritative origin/next:release-lines.json
+    // In strictOriginNext (live) mode, ALWAYS read authoritative origin/next:release-lines.json
     // even when checked out on local `next` (never fall back silently to a stale local working tree!).
     if (strictOriginNext || (currentBranch && currentBranch !== 'next')) {
         const originRaw = tryGit(repoRoot, ['show', 'origin/next:release-lines.json']);

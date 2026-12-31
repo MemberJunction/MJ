@@ -746,7 +746,7 @@ test('mergeMainIntoNext resolves an edge.8 metadata JSON conflict cleanly alongs
   assert.ok(names(calls).includes('raw commit --no-edit'));
 });
 
-test('analyzeMetadataJsonConflict preserves nested fields.sync and relatedEntities sync blocks (H2)', () => {
+test('analyzeMetadataJsonConflict preserves nested fields.sync and relatedEntities sync blocks', () => {
   const base = [
     {
       fields: { Name: 'Conn', Config: { sync: { intervalMinutes: 15, enabled: true } } },
@@ -785,7 +785,7 @@ test('analyzeMetadataJsonConflict preserves nested fields.sync and relatedEntiti
   });
 });
 
-test('analyzeMetadataJsonConflict fails closed on duplicate fields.Name added under different keys on both sides (M5)', () => {
+test('analyzeMetadataJsonConflict fails closed on duplicate fields.Name added under different keys on both sides', () => {
   const base = inboxBaseRecords();
   const ours = structuredClone(base);
   ours.push({ fields: { Name: 'NewChannel' }, primaryKey: { ID: 'AAAA1111-1111-1111-1111-111111111111' } });
@@ -802,7 +802,7 @@ test('analyzeMetadataJsonConflict fails closed on duplicate fields.Name added un
   assert.match(verdict.reason, /duplicate record added on both sides.*NewChannel/);
 });
 
-test('R2-M4 & R2-M5: converged unpushed metadata edits preserve released sync block and preserve 2-space array indentation', () => {
+test('converged unpushed metadata edits preserve released sync block and preserve 2-space array indentation', () => {
     const base = JSON.stringify([
         {
             fields: { Name: 'Email', Description: 'Original' },
@@ -835,8 +835,136 @@ test('R2-M4 & R2-M5: converged unpushed metadata edits preserve released sync bl
     });
     assert.equal(res.resolvable, true);
     const parsed = JSON.parse(res.content);
-    // R2-M4: Must preserve main's sync checksum (NOT regenerate a matching clean checksum that incremental push skips!)
+    // Must preserve main's sync checksum (NOT regenerate a matching clean checksum that incremental push skips!)
     assert.equal(parsed[0].sync.checksum, 'main-db-checksum');
-    // R2-M5: Must preserve 2-space indentation (`  {`), never re-indenting to 4 spaces (`    {`)
+    // Must preserve 2-space indentation (`  {`), never re-indenting to 4 spaces (`    {`)
     assert.match(res.content, /^\[\n  \{\n    "fields":/);
+});
+
+test('analyzeMetadataJsonConflict: normalizes UUID case in primaryKey to avoid false duplicates across SQL Server and Postgres', () => {
+    const base = JSON.stringify([
+        {
+            fields: { RoleID: 'A', SortOrder: 1 },
+            primaryKey: { ID: 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE' },
+            sync: { lastModified: '2026-01-01T00:00:00.000Z', checksum: 'base-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const ours = JSON.stringify([
+        {
+            fields: { RoleID: 'A', SortOrder: 2 },
+            primaryKey: { ID: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+            sync: { lastModified: '2026-01-02T00:00:00.000Z', checksum: 'ours-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const theirs = JSON.stringify([
+        {
+            fields: { RoleID: 'A', SortOrder: 1 },
+            primaryKey: { ID: 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE' },
+            sync: { lastModified: '2026-01-03T00:00:00.000Z', checksum: 'main-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const res = analyzeMetadataJsonConflict({ base, ours, theirs, filePath: 'metadata/join/.join.json' });
+    assert.equal(res.resolvable, true);
+    const parsed = JSON.parse(res.content);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].fields.SortOrder, 2);
+});
+
+test('analyzeMetadataJsonConflict: fails closed when one side sets deleteRecord and the other edits the record', () => {
+    const base = JSON.stringify([
+        {
+            fields: { Name: 'Channel', Description: 'Original' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            sync: { lastModified: '2026-01-01T00:00:00.000Z', checksum: 'base-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const ours = JSON.stringify([
+        {
+            fields: { Name: 'Channel', Description: 'Original' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            deleteRecord: { delete: true },
+            sync: { lastModified: '2026-01-02T00:00:00.000Z', checksum: 'ours-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const theirs = JSON.stringify([
+        {
+            fields: { Name: 'Channel', Description: 'Updated on main' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            sync: { lastModified: '2026-01-03T00:00:00.000Z', checksum: 'main-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const res = analyzeMetadataJsonConflict({ base, ours, theirs, filePath: 'metadata/channels/.channels.json' });
+    assert.equal(res.resolvable, false);
+    assert.match(res.reason, /deleteRecord/i);
+});
+
+test('analyzeMetadataJsonConflict: fails closed when both sides add the same relatedEntities child record with differing content', () => {
+    const base = JSON.stringify([
+        {
+            fields: { Name: 'Parent' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            relatedEntities: { 'MJ: Children': [] },
+            sync: { lastModified: '2026-01-01T00:00:00.000Z', checksum: 'base-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const ours = JSON.stringify([
+        {
+            fields: { Name: 'Parent' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            relatedEntities: {
+                'MJ: Children': [
+                    { primaryKey: { ID: '22222222-2222-2222-2222-222222222222' }, fields: { Name: 'ChildA', Role: 'next-only' } },
+                ],
+            },
+            sync: { lastModified: '2026-01-02T00:00:00.000Z', checksum: 'ours-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const theirs = JSON.stringify([
+        {
+            fields: { Name: 'Parent' },
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            relatedEntities: {
+                'MJ: Children': [
+                    { primaryKey: { ID: '22222222-2222-2222-2222-222222222222' }, fields: { Name: 'ChildA', Priority: 1 } },
+                ],
+            },
+            sync: { lastModified: '2026-01-03T00:00:00.000Z', checksum: 'main-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const res = analyzeMetadataJsonConflict({ base, ours, theirs, filePath: 'metadata/parent/.parent.json' });
+    assert.equal(res.resolvable, false);
+    assert.match(res.reason, /concurrent add/i);
+});
+
+test('analyzeMetadataJsonConflict: allows concurrent identical add whose primaryKey UUIDs differ only by case', () => {
+    const base = JSON.stringify([], null, 2) + '\n';
+    const ours = JSON.stringify([
+        {
+            fields: { Name: 'JoinRow', Value: 42 },
+            primaryKey: { ID: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+            sync: { lastModified: '2026-01-02T00:00:00.000Z', checksum: 'ours-cs' },
+        },
+    ], null, 2) + '\n';
+    const theirs = JSON.stringify([
+        {
+            fields: { Name: 'JoinRow', Value: 42 },
+            primaryKey: { ID: 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE' },
+            sync: { lastModified: '2026-01-03T00:00:00.000Z', checksum: 'main-cs' },
+        },
+    ], null, 2) + '\n';
+
+    const res = analyzeMetadataJsonConflict({ base, ours, theirs, filePath: 'metadata/join/.join.json' });
+    assert.equal(res.resolvable, true);
+    const parsed = JSON.parse(res.content);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].fields.Value, 42);
 });

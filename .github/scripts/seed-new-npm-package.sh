@@ -36,7 +36,13 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --visibility-policy)
-      VISIBILITY_POLICY="${2:?--visibility-policy requires a path}"
+      RAW_POLICY="${2:?--visibility-policy requires a path}"
+      # Resolve relative paths against the caller's cwd BEFORE cd "$REPO_ROOT"
+      if [[ "$RAW_POLICY" = /* ]]; then
+        VISIBILITY_POLICY="$RAW_POLICY"
+      else
+        VISIBILITY_POLICY="$(pwd)/$RAW_POLICY"
+      fi
       shift 2
       ;;
     --dry-run)
@@ -114,6 +120,9 @@ if (!name.startsWith('@memberjunction/')) {
   console.error(`❌ [visibility-guard] REFUSED: ${name} is outside the @memberjunction/* scope allowed by this public OIDC seed script.`);
   process.exit(1);
 }
+// Pre-merge seeding runs from --ref next before the new package's PR merges, so a missing
+// manifest on next must warn rather than deadlock the new-package gate. Any manifest that IS
+// present and marked private/restricted still fails closed, as do policy deny-lists and scope.
 const result = evaluateSeedVisibilityGuard({
   name,
   requestedAccess: 'public',
@@ -121,7 +130,7 @@ const result = evaluateSeedVisibilityGuard({
   pkgJson,
   policy,
   explicitTier,
-  requireManifest: true,
+  requireManifest: false,
 });
 
 if (!result.allowed) {
@@ -132,6 +141,9 @@ if (!result.allowed) {
     console.error(`   Safe alternative for tier "${result.resolution.tier}": ${result.safeCommand}`);
   }
   process.exit(1);
+}
+if (result.manifestMissingWarning) {
+  console.warn(`⚠️  [visibility-guard] ${name}: no workspace package.json found on current ref (expected for pre-merge seeding on next); verified scope and visibility policy deny-lists.`);
 }
 console.log(`✅ [visibility-guard] ${name} cleared for public OIDC seed (tier=${result.resolution.tier}; ${result.resolution.reason})`);
 JS

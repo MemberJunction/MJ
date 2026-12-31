@@ -12,7 +12,8 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkMixedChangesets } from './mixed-changeset-guard.mjs';
 import {
@@ -39,6 +40,146 @@ const VALID_COST_STATUSES = new Set(['Active', 'Expired']);
  *
  * @param {string} repoRoot
  */
+function tryGitOut(repoRoot, args) {
+    try {
+        return execFileSync('git', args, {
+            cwd: repoRoot,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            maxBuffer: 16 * 1024 * 1024,
+        }).trim();
+    } catch {
+        return null;
+    }
+}
+
+function resolvePreviousReleaseTag(repoRoot) {
+    const exact = tryGitOut(repoRoot, ['describe', '--tags', '--exact-match', '--match', 'v*', 'HEAD']);
+    const baseRef = exact ? 'HEAD^' : 'HEAD';
+    const prev = tryGitOut(repoRoot, ['describe', '--tags', '--abbrev=0', '--match', 'v*', baseRef]);
+    return prev ?? exact;
+}
+
+function findAiModelNameCountsAtRef(repoRoot, ref) {
+    const counts = new Map();
+    if (!ref) return counts;
+    const treeFiles = tryGitOut(repoRoot, ['ls-tree', '-r', '--name-only', ref, '--', 'metadata/ai-models']);
+    if (!treeFiles) return counts;
+    for (const relPath of treeFiles.split(/\r?\n/).filter(Boolean).sort()) {
+        const base = relPath.split('/').pop() ?? '';
+        if (!base.endsWith('.json') || base.startsWith('.mj-') || base === 'package.json') continue;
+        const raw = tryGitOut(repoRoot, ['show', `${ref}:${relPath}`]);
+        if (!raw) continue;
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch { continue; }
+        const records = Array.isArray(parsed) ? parsed : [parsed];
+        for (const rec of records) {
+            const name = rec?.fields?.Name;
+            if (typeof name === 'string' && name.trim().length > 0) {
+                const key = name.trim().toLowerCase();
+                counts.set(key, (counts.get(key) ?? 0) + 1);
+            }
+        }
+    }
+    return counts;
+}
+
+/**
+ * Verify release migration completeness:
+ *   1. If files under `metadata/` changed since the newest `Metadata_Sync` migration,
+ *      surface `metadataSyncRequired: true` so the operator runs DEPLOYMENT.md Steps 3-4
+ *      before freezing the immutable release checkpoint.
+ *   2. Verify every SQL Server migration under `migrations/v6+` (plus any migration added
+ *      since the previous release tag on `v5`) has a matching `migrations-pg/vN/*.pg.sql` file.
+ */
+export function checkMetadataSyncAndPgParity(repoRoot, { line = 'next' } = {}) {
+    const metadataDir = join(repoRoot, 'metadata');
+    const migrationsDir = join(repoRoot, 'migrations');
+    const prevTag = resolvePreviousReleaseTag(repoRoot);
+    let newestMetadataSyncCommit = null;
+    let newestMetadataSyncFile = null;
+    let changedMetadataFiles = [];
+    const missingPgMigrations = [];
+
+    if (existsSync(metadataDir) && existsSync(migrationsDir)) {
+        const logOut = tryGitOut(repoRoot, ['log', '-n', '1', '--format=%H', '--', 'migrations/v*/*Metadata_Sync*.sql']);
+        if (logOut) {
+            newestMetadataSyncCommit = logOut;
+            const syncFiles = tryGitOut(repoRoot, ['diff-tree', '--no-commit-id', '--name-only', '-r', newestMetadataSyncCommit, '--', 'migrations/v*/*Metadata_Sync*.sql']);
+            newestMetadataSyncFile = syncFiles ? syncFiles.split(/\r?\n/).filter(Boolean)[0] ?? null : null;
+            const diffOut = tryGitOut(repoRoot, ['diff', '--name-only', `${newestMetadataSyncCommit}..HEAD`, '--', 'metadata/']);
+            if (diffOut) {
+                changedMetadataFiles = diffOut.split(/\r?\n/).filter(Boolean);
+            }
+        } else if (prevTag) {
+            // No Metadata_Sync commit found in history yet: check metadata/ changes since the prior release tag.
+            const diffOut = tryGitOut(repoRoot, ['diff', '--name-only', `${prevTag}..HEAD`, '--', 'metadata/']);
+            if (diffOut) {
+                changedMetadataFiles = diffOut.split(/\r?\n/).filter(Boolean);
+            }
+        } else {
+            // No Metadata_Sync commit and no release tag: flag tracked metadata JSON files if any exist.
+            const trackedMeta = tryGitOut(repoRoot, ['ls-files', '--', 'metadata/']);
+            if (trackedMeta) {
+                changedMetadataFiles = trackedMeta.split(/\r?\n/).filter((f) => f.endsWith('.json'));
+            }
+        }
+    }
+
+    // Check PostgreSQL counterpart parity even if migrations-pg/ does not exist yet:
+    //   - All migrations/v6+ V*.sql files must have a migrations-pg/vN/<base>.pg.sql counterpart.
+    //   - Every migration added since the previous release tag across ALL channels (including lts/5)
+    //     must have a matching migrations-pg/vN/<base>.pg.sql counterpart.
+    if (existsSync(migrationsDir)) {
+        const dirs = readdirSync(migrationsDir, { withFileTypes: true })
+            .filter((e) => e.isDirectory() && /^v(\d+)$/.test(e.name))
+            .map((e) => ({ name: e.name, major: Number(e.name.slice(1)) }));
+        for (const { name: verDir, major } of dirs) {
+            // On tagged repos, check all v6+ directories unconditionally and rely on prevTag..HEAD
+            // below for newly added v5 migrations (historical pre-PG v5 migrations predate PG support).
+            // On untagged repos (no prevTag), check every migration directory including v5.
+            if (major < 6 && prevTag) continue;
+            const sqlDir = join(migrationsDir, verDir);
+            const pgDir = join(repoRoot, 'migrations-pg', verDir);
+            for (const entry of readdirSync(sqlDir, { withFileTypes: true })) {
+                if (!entry.isFile() || !/^V.+\.sql$/i.test(entry.name)) continue;
+                const base = entry.name.slice(0, -4);
+                const expectedPg = join(pgDir, `${base}.pg.sql`);
+                if (!existsSync(expectedPg)) {
+                    missingPgMigrations.push({
+                        sql: `migrations/${verDir}/${entry.name}`,
+                        expectedPg: `migrations-pg/${verDir}/${base}.pg.sql`,
+                    });
+                }
+            }
+        }
+
+        if (prevTag) {
+            const added = tryGitOut(repoRoot, ['diff', '--name-only', '--diff-filter=A', `${prevTag}..HEAD`, '--', 'migrations/v*/V*.sql']);
+            if (added) {
+                for (const rel of added.split(/\r?\n/).filter(Boolean)) {
+                    const m = /^migrations\/(v\d+)\/(V.+)\.sql$/i.exec(rel);
+                    if (!m) continue;
+                    const expectedPg = `migrations-pg/${m[1]}/${m[2]}.pg.sql`;
+                    if (!existsSync(join(repoRoot, expectedPg)) && !missingPgMigrations.some((x) => x.sql === rel)) {
+                        missingPgMigrations.push({ sql: rel, expectedPg });
+                    }
+                }
+            }
+        }
+    }
+
+    return {
+        ok: changedMetadataFiles.length === 0 && missingPgMigrations.length === 0,
+        metadataSyncRequired: changedMetadataFiles.length > 0,
+        newestMetadataSyncCommit,
+        newestMetadataSyncFile,
+        changedMetadataCount: changedMetadataFiles.length,
+        changedMetadataSample: changedMetadataFiles.slice(0, 10),
+        missingPgMigrations,
+    };
+}
+
 export function scanAiModelMetadata(repoRoot) {
     const modelsDir = join(repoRoot, 'metadata', 'ai-models');
     if (!existsSync(modelsDir)) {
@@ -63,7 +204,10 @@ export function scanAiModelMetadata(repoRoot) {
         }
     }
 
+    const prevTag = resolvePreviousReleaseTag(repoRoot);
+    const prevNameCounts = findAiModelNameCountsAtRef(repoRoot, prevTag);
     const seenNames = new Map();
+    const seenNameCounts = new Map();
     const seenApiTuples = new Map();
     const issues = [];
     const warnings = [];
@@ -88,12 +232,23 @@ export function scanAiModelMetadata(repoRoot) {
 
             if (typeof name === 'string' && name.trim().length > 0) {
                 const key = name.trim().toLowerCase();
+                const nextCount = (seenNameCounts.get(key) ?? 0) + 1;
+                seenNameCounts.set(key, nextCount);
                 if (seenNames.has(key)) {
-                    issues.push({
-                        file,
-                        code: 'DUPLICATE_AI_MODEL_NAME',
-                        message: `Duplicate AI Model Name "${name}" (already seen in ${seenNames.get(key)})`,
-                    });
+                    const prevCount = prevNameCounts.get(key) ?? 0;
+                    if (prevCount >= 2 && nextCount <= prevCount) {
+                        warnings.push({
+                            file,
+                            code: 'PREEXISTING_DUPLICATE_AI_MODEL_NAME',
+                            message: `Pre-existing duplicate AI Model Name "${name}" (${nextCount}/${prevCount} already present on ${prevTag}; seen in ${seenNames.get(key)} and ${file})`,
+                        });
+                    } else {
+                        issues.push({
+                            file,
+                            code: 'DUPLICATE_AI_MODEL_NAME',
+                            message: `Duplicate AI Model Name "${name}" (already seen in ${seenNames.get(key)}; occurrence #${nextCount}, prior tag count=${prevCount})`,
+                        });
+                    }
                 } else {
                     seenNames.set(key, file);
                 }
@@ -192,6 +347,9 @@ export async function runPreflight({
     visibilityPolicyPath = null,
     fetchFn = null,
     skipRegistryNetwork = false,
+    allowPendingMetadataSync = false,
+    prepPhase = 'full',
+    allowMajor = false,
 }) {
     const policy = visibilityPolicyPath ? loadVisibilityPolicy(visibilityPolicyPath) : { ...DEFAULT_VISIBILITY_POLICY };
     const checks = {};
@@ -220,7 +378,7 @@ export async function runPreflight({
     } else if (dryRun && dirtyFiles.length > 0) {
         warnings.push(`working tree has ${dirtyFiles.length} uncommitted path(s) (tolerated in --dry-run)`);
     }
-    // R2-H4: In live mode, verify HEAD matches the pinned commit so preflight validates the exact tree being cut
+    // In live mode, verify HEAD matches the pinned commit so preflight validates the exact tree being cut
     if (!dryRun && !headMatchesPin) {
         errors.push(
             `HEAD (${headSha.slice(0, 12)}) does not match pinned commit (${resolvedPinnedSha.slice(0, 12)}); checkout the pinned SHA before live release`
@@ -243,8 +401,23 @@ export async function runPreflight({
         errors.push('no GitHub App or GH_TOKEN credential detected; run verify-release-app-token.yml before live release');
     }
 
+    // In --dry-run when HEAD differs from resolvedPinnedSha (e.g., inspecting a newer
+    // --approved-prep-sha without mutating the caller checkout), inspect an isolated detached
+    // git worktree at resolvedPinnedSha so manifests, changesets, AI models, and PG/Metadata_Sync
+    // parity are validated against the exact pinned commit!
+    let inspectRoot = repoRoot;
+    let tempWorktreeDir = null;
+    try {
+    if (dryRun && !headMatchesPin && resolvedPinnedSha) {
+        tempWorktreeDir = mkdtempSync(join(tmpdir(), 'mj-preflight-wt-'));
+        execFileSync('git', ['worktree', 'add', '--detach', tempWorktreeDir, resolvedPinnedSha], {
+            cwd: repoRoot,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        inspectRoot = tempWorktreeDir;
+    }
     // 3. 4-Tier Visibility Policy & Parallel npm Package Inventory
-    const manifests = discoverWorkspacePackageManifests(repoRoot);
+    const manifests = discoverWorkspacePackageManifests(inspectRoot);
     const visibilityViolations = [];
     const tierCounts = {
         [VISIBILITY_TIERS.PUBLIC_PUBLIC]: 0,
@@ -257,7 +430,7 @@ export async function runPreflight({
 
     const manifestParseErrors = [];
     for (const entry of manifests) {
-        // A-M5: Propagate manifest parse errors so broken package.json ALWAYS fails preflight!
+        // Propagate manifest parse errors so broken package.json ALWAYS fails preflight!
         if (entry.parseError) {
             manifestParseErrors.push({ filePath: entry.filePath, error: entry.parseError });
             errors.push(`[MANIFEST_PARSE_ERROR] ${entry.filePath}: ${entry.parseError}`);
@@ -272,7 +445,7 @@ export async function runPreflight({
         const vis = resolvePackageVisibility({ name, pkgJson: entry.pkgJson, policy });
         tierCounts[vis.tier] = (tierCounts[vis.tier] ?? 0) + 1;
         if (vis.tier === VISIBILITY_TIERS.WORKSPACE_PRIVATE) {
-            // A-H9: Fail closed if policy designates workspace-private without "private": true in manifest!
+            // Fail closed if policy designates workspace-private without "private": true in manifest.
             if (entry.pkgJson.private !== true) {
                 const msg = `POLICY_MANIFEST_MISMATCH: ${name} is designated workspace-private by policy, but ${entry.filePath} lacks "private": true (Changesets would still publish it)`;
                 visibilityViolations.push({ name, tier: vis.tier, violations: [msg] });
@@ -309,7 +482,7 @@ export async function runPreflight({
     }
 
     let npmValidation;
-    // R2-H1: Always run real read-only npm registry GETs in --dry-run unless --offline explicitly disables network!
+    // Always run real read-only npm registry GETs in --dry-run unless --offline explicitly disables network.
     if (skipRegistryNetwork) {
         npmValidation = {
             ok: visibilityViolations.length === 0 && manifestParseErrors.length === 0,
@@ -326,7 +499,7 @@ export async function runPreflight({
         };
     } else {
         const res = await validateNpmPackages({
-            repoRoot,
+            repoRoot: inspectRoot,
             strict: true,
             policy,
             manifests,
@@ -361,7 +534,7 @@ export async function runPreflight({
     checks.npmPackages = npmValidation;
 
     // 4. #8482 Mixed-Changeset & Line Bump-Level Guard
-    const changesetCheck = checkMixedChangesets({ repoRoot, line });
+    const changesetCheck = checkMixedChangesets({ repoRoot: inspectRoot, line, allowMajor });
     checks.mixedChangesets = changesetCheck;
     if (!changesetCheck.ok) {
         for (const v of changesetCheck.violations) {
@@ -370,7 +543,7 @@ export async function runPreflight({
     }
 
     // 5. AI Model Metadata Duplicate, DriverClass, & Cost-Status Scan
-    const aiModels = scanAiModelMetadata(repoRoot);
+    const aiModels = scanAiModelMetadata(inspectRoot);
     checks.aiModels = aiModels;
     for (const w of aiModels.warnings) {
         warnings.push(`[${w.code}] ${w.message}`);
@@ -382,6 +555,35 @@ export async function runPreflight({
             } else {
                 errors.push(`[${iss.code}] ${iss.message}`);
             }
+        }
+    }
+
+    // 6. Metadata_Sync Freshness & PostgreSQL Migration Parity Gate
+    const migrationParity = checkMetadataSyncAndPgParity(inspectRoot, { line });
+    checks.migrationParity = migrationParity;
+    // Never allow deferring Metadata_Sync or PG parity checks during freeze-checkpoint or live full prep!
+    const deferMetadataSyncCheck =
+        prepPhase === 'cut-only' || (Boolean(allowPendingMetadataSync) && Boolean(dryRun) && prepPhase !== 'freeze-checkpoint');
+    if (migrationParity.metadataSyncRequired) {
+        const msg =
+            `[METADATA_SYNC_REQUIRED] ${migrationParity.changedMetadataCount} file(s) under metadata/ changed since newest Metadata_Sync ` +
+            `(${migrationParity.newestMetadataSyncFile ?? migrationParity.newestMetadataSyncCommit?.slice(0, 10) ?? 'unknown'}). ` +
+            `Run DEPLOYMENT.md Steps 3-4 (Metadata_Sync + PG conversion) before freezing the release checkpoint, or pass --prep-phase cut-only / --allow-pending-metadata-sync during pre-cut.`;
+        if (deferMetadataSyncCheck) {
+            warnings.push(msg);
+        } else {
+            errors.push(msg);
+        }
+    }
+    if (migrationParity.missingPgMigrations.length > 0) {
+        const sample = migrationParity.missingPgMigrations.slice(0, 5).map((m) => m.sql).join(', ');
+        const msg =
+            `[PG_MIGRATION_MISSING] ${migrationParity.missingPgMigrations.length} SQL Server migration(s) lack a migrations-pg counterpart (${sample}). ` +
+            `Run PG conversion before freezing the release checkpoint.`;
+        if (deferMetadataSyncCheck) {
+            warnings.push(msg);
+        } else {
+            errors.push(msg);
         }
     }
 
@@ -397,4 +599,17 @@ export async function runPreflight({
         warnings,
         errors,
     };
+    } finally {
+        if (tempWorktreeDir) {
+            try {
+                execFileSync('git', ['worktree', 'remove', '--force', tempWorktreeDir], {
+                    cwd: repoRoot,
+                    stdio: 'ignore',
+                });
+            } catch {
+                // Best-effort worktree removal
+            }
+            rmSync(tempWorktreeDir, { recursive: true, force: true });
+        }
+    }
 }

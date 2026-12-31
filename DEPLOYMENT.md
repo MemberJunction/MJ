@@ -951,7 +951,7 @@ This workflow:
 8. Creates the **GitHub Release** with auto-generated notes — never marked latest; edge builds are flagged prerelease. Certification later promotes the certified build (`gh release edit … --latest`)
 9. **Auto-merges `main` back into `next`** and refreshes `pnpm-lock.yaml`
 
-> **The back-merge refuses to guess, and that means it can fail loudly.** It resolves a `pnpm-lock.yaml` conflict by *regenerating* the file from the merged manifests, and **aborts on a conflict in any other file** rather than picking a side — leaving `next` untouched on the remote for a human to resolve.
+> **The back-merge refuses to guess, and that means it can fail loudly.** It deterministically auto-resolves pure version-bump conflicts in `package.json` manifests, 3-way per-record/per-key `metadata/**/*.json` MetadataSync conflicts (failing closed on conflicting field edits, `deleteRecord` vs edit, or duplicate adds), and `pnpm-lock.yaml` conflicts (by regenerating from the merged manifests). It **aborts on any other conflict** rather than picking a side — leaving `next` untouched on the remote for a human to resolve.
 >
 > It previously merged with `-X theirs`, silently resolving every conflicting hunk in `main`'s favour. That was invisible while `next` was frozen for the release (main's source and next's were identical, so the strategy never fired), but with a pinned `ref` letting `next` legitimately run ahead of what shipped, it would silently discard whatever landed after the pin.
 >

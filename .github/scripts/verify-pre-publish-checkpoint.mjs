@@ -2,23 +2,31 @@
 /**
  * Strict verifier for `pre-publish-checkpoint.json` invoked by `.github/workflows/publish.yml`.
  *
- * Enforces (A-H4, A-H5, A-H6):
+ * Enforces:
  *   - Malformed JSON or tampered `checkpointHash` ALWAYS fails closed (exit 1) — never silently
- *     falls back to ordinary versioning!
+ *     falls back to ordinary versioning.
  *   - When recovery binding inputs (`--expected-checkpoint-hash`, `--expected-release-sha`,
  *     `--expected-target-version`) are supplied, refuses missing file OR any mismatch (exit 1).
  *   - For any untagged outstanding checkpoint (or recovery dispatch), asserts exact version match
- *     against `packages/MJServer/package.json`, ancestry of `releaseSha` in `HEAD`, and zero
- *     diff across ALL repository release inputs (`:!pre-publish-checkpoint.json`).
+ *     against `packages/MJServer/package.json` and full repository tree integrity (allowing only
+ *     `pre-publish-checkpoint.json` and `packages/GraphQLDataProvider/src/version.generated.ts`).
+ *   - Supports both standard merge-commit ancestry AND squash/rebase-merged prep PRs via
+ *     cryptographic `releaseTreeSha` verification.
  *
  * Pure Node.js stdlib.
  */
 
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { computeCanonicalHash } from '../../scripts/release/lib/receipts.mjs';
+
+export const ALLOWED_POST_CHECKPOINT_PATHS = new Set([
+    'pre-publish-checkpoint.json',
+    'packages/GraphQLDataProvider/src/version.generated.ts',
+]);
 
 function gitOk(repoRoot, args) {
     try {
@@ -34,7 +42,34 @@ function gitOut(repoRoot, args) {
         cwd: repoRoot,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 64 * 1024 * 1024,
     }).trim();
+}
+
+/**
+ * Compute a deterministic SHA-256 hash of every tracked file blob in `ref`, excluding
+ * post-checkpoint metadata files (`pre-publish-checkpoint.json` and
+ * `packages/GraphQLDataProvider/src/version.generated.ts`). Identical source trees produce
+ * the exact same hash across merge commits, squash merges, and rebase merges.
+ */
+export function computeReleaseTreeHash(repoRoot, ref = 'HEAD') {
+    const raw = execFileSync('git', ['ls-tree', '-r', '-z', ref], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 64 * 1024 * 1024,
+    });
+    const entries = raw
+        .split('\0')
+        .filter(Boolean)
+        .filter((line) => {
+            const tabIdx = line.indexOf('\t');
+            if (tabIdx < 0) return true;
+            const filePath = line.slice(tabIdx + 1);
+            return !ALLOWED_POST_CHECKPOINT_PATHS.has(filePath);
+        })
+        .sort();
+    return crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
 }
 
 export function verifyPrePublishCheckpoint({
@@ -101,21 +136,47 @@ export function verifyPrePublishCheckpoint({
     }
 
     const headSha = gitOut(repoRoot, ['rev-parse', 'HEAD']);
-    if (!gitOk(repoRoot, ['merge-base', '--is-ancestor', doc.releaseSha, headSha])) {
+    const isAncestor = gitOk(repoRoot, ['merge-base', '--is-ancestor', doc.releaseSha, headSha]);
+    let verificationMode = 'ancestry-diff';
+
+    if (isAncestor) {
+        const diffArgs = [
+            'diff',
+            '--quiet',
+            doc.releaseSha,
+            headSha,
+            '--',
+            '.',
+            ':!pre-publish-checkpoint.json',
+            ':!packages/GraphQLDataProvider/src/version.generated.ts',
+        ];
+        if (!gitOk(repoRoot, diffArgs)) {
+            throw new Error(
+                `Repository inputs drifted between checkpoint releaseSha ${doc.releaseSha} and HEAD (${headSha}) — refusing to publish mutated tree under v${doc.targetVersion}.`
+            );
+        }
+    } else if (typeof doc.releaseTreeSha === 'string' && doc.releaseTreeSha.length === 64) {
+        // Support squash- or rebase-merged prep PRs when the tracked repository tree matches
+        // the frozen checkpoint tree cryptographically (excluding post-checkpoint metadata files).
+        const headTreeSha = computeReleaseTreeHash(repoRoot, headSha);
+        if (headTreeSha !== doc.releaseTreeSha) {
+            throw new Error(
+                `Repository tree hash mismatch for non-ancestor HEAD (${headSha}): expected releaseTreeSha ${doc.releaseTreeSha}, found ${headTreeSha} — refusing to publish mutated tree under v${doc.targetVersion}.`
+            );
+        }
+        verificationMode = 'tree-hash-squash-or-rebase';
+    } else {
         throw new Error(
-            `Checkpoint releaseSha ${doc.releaseSha} is not an ancestor of HEAD (${headSha}) — refusing to publish.`
-        );
-    }
-    if (!gitOk(repoRoot, ['diff', '--quiet', doc.releaseSha, headSha, '--', '.', ':!pre-publish-checkpoint.json'])) {
-        throw new Error(
-            `Repository inputs drifted between checkpoint releaseSha ${doc.releaseSha} and HEAD (${headSha}) — refusing to publish mutated tree under v${doc.targetVersion}.`
+            `Checkpoint releaseSha ${doc.releaseSha} is not an ancestor of HEAD (${headSha}) and checkpoint has no releaseTreeSha — refusing to publish.`
         );
     }
 
     return {
         checkpointVerified: true,
+        verificationMode,
         targetVersion: doc.targetVersion,
         releaseSha: doc.releaseSha,
+        releaseTreeSha: doc.releaseTreeSha ?? null,
         checkpointHash: doc.checkpointHash,
     };
 }

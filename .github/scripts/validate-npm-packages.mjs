@@ -115,7 +115,7 @@ async function fetchPackagePackument(pkgName, { registryUrl, fetchFn, authToken,
                 return { status: 'auth_error', httpStatus: res.status, packument: null };
             }
             if (res.ok) {
-                // A-L1: Keep timeout active through body consumption; clear in finally.
+                // Keep timeout active through body consumption; clear in finally.
                 const packument = await res.json();
                 return { status: 'exists', httpStatus: res.status, packument };
             }
@@ -184,7 +184,7 @@ export async function validateNpmPackages({
         }
         const vis = resolvePackageVisibility({ name, pkgJson: entry.pkgJson, policy });
         if (vis.tier === VISIBILITY_TIERS.WORKSPACE_PRIVATE) {
-            // A-H9: Fail closed if policy designates workspace-private yet package.json lacks "private": true
+            // Fail closed if policy designates workspace-private yet package.json lacks "private": true
             if (entry.pkgJson.private !== true) {
                 manifestVisibilityErrors.push({
                     name,

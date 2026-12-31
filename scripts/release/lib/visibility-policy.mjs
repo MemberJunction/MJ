@@ -232,6 +232,7 @@ export function evaluateSeedVisibilityGuard({
         resolution,
         violations,
         safeCommand,
+        manifestMissingWarning: !pkgJson,
     };
 }
 

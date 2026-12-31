@@ -1,23 +1,23 @@
 /**
  * Step 6: 5-Dimensional Publish Reconciliation & Partial-Publish Recovery.
  *
- * Hardening Guarantees (C1, M10, R2-H2/H3, R3-M3, A-H3, A-H4, A-H6, A-M1, A-M2, A-L1):
+ * Hardening Guarantees:
  *   - Live mode runs a 2-read fresh HTTP npm quorum probe (`probeRegistryQuorum`) capturing
  *     tarball `dist.integrity`, `dist.shasum`, `gitHead`, and `dist-tags`, keeping the
- *     request abort timer active through body consumption (`finally { clearTimeout }` — A-L1).
- *   - Complete 2-read quorum covers BOTH artifact existence AND dist-tag values (A-M1); missing
+ *     request abort timer active through body consumption (`finally { clearTimeout }`).
+ *   - Complete 2-read quorum covers BOTH artifact existence AND dist-tag values; missing
  *     entries in either read produce `READ_ERROR`, disagreeing existence or dist-tags hold in
  *     `RECONCILING`, and newer versions on the target dist-tag classify as `SUPERSEDED` (never
  *     regressing dist-tags backward!).
- *   - Artifact integrity & provenance check (A-H6): compares quorum `integrity` agreement,
+ *   - Artifact integrity & provenance check: compares quorum `integrity` agreement,
  *     optional `expectedIntegrity`, and `gitHead` ancestry against `checkpoint.releaseSha`.
- *   - Live execution probe (A-H4): queries GitHub Actions (`gh run view` / `gh run list`) for
+ *   - Live execution probe: queries GitHub Actions (`gh run view` / `gh run list`) for
  *     `publish.yml`; `rePublishPermitted` is granted ONLY on terminal execution states (NEVER
  *     while `ACTIVE` or `UNKNOWN`!).
- *   - Live partial-publish recovery dispatch (A-H3): when `--resume` + `--dispatch-publish`
+ *   - Live partial-publish recovery dispatch: when `--resume` + `--dispatch-publish`
  *     (or an injected `dispatchRecoveryPublishFn`) runs on a terminal partial publish, dispatches
  *     `publish.yml` bound to the immutable checkpoint (zero re-versioning!) and re-probes.
- *   - Remote git truth (A-M2): refreshes authoritative remote refs (`origin/next` + tags) before
+ *   - Remote git truth: refreshes authoritative remote refs (`origin/next` + tags) before
  *     checking tag ancestry and verifies `tagSha` against `origin/next` (no local fallback in live mode).
  *
  * Pure Node.js stdlib.
@@ -28,6 +28,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { loadCanonicalReleaseLines } from './release-lines-loader.mjs';
+import { computeReleaseTreeHash } from '../../../.github/scripts/verify-pre-publish-checkpoint.mjs';
 
 export const DIMENSIONS = Object.freeze({
     execution: ['ACTIVE', 'COMPLETED', 'FAILED_PRE_UPLOAD', 'FAILED_MID_UPLOAD', 'UNKNOWN'],
@@ -41,10 +42,14 @@ const TERMINAL_EXECUTION_STATES = new Set(['COMPLETED', 'FAILED_PRE_UPLOAD', 'FA
 const DEFAULT_REGISTRY_URL = 'https://registry.npmjs.org';
 const PROBE_CONCURRENCY = 20;
 const PROBE_TIMEOUT_MS = 10_000;
+const PROBE_MAX_RETRIES = 3;
+const PROBE_RETRY_BASE_MS = 400;
 const SEMVER_RX = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const VALID_NPM_PACKAGE_NAME_RX = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const NPM_NAME_MAX_LEN = 214;
 const NPM_NAME_ALPHABET = '@/-._0123456789abcdefghijklmnopqrstuvwxyz';
+const SEMVER_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-+';
+const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 /**
  * Strictly validate and reconstruct an npm package identifier from the static npm
@@ -69,14 +74,145 @@ export function canonicalizeNpmPackageName(rawName) {
     return clean;
 }
 
-function buildRegistryPackageUrl(registryUrl, pkgName) {
+function canonicalizeSemver(rawVersion) {
+    if (typeof rawVersion !== 'string' || !SEMVER_RX.test(rawVersion) || rawVersion.length > 128) {
+        throw new Error(`Invalid semver version in checkpoint: ${JSON.stringify(rawVersion)}`);
+    }
+    let clean = '';
+    for (let i = 0; i < rawVersion.length; i++) {
+        const idx = SEMVER_ALPHABET.indexOf(rawVersion[i]);
+        if (idx < 0) {
+            throw new Error(`Unexpected character in semver version: ${JSON.stringify(rawVersion)}`);
+        }
+        clean += SEMVER_ALPHABET[idx];
+    }
+    return clean;
+}
+
+function validateRegistryOrigin(registryUrl) {
     const parsedBase = new URL(registryUrl);
     if (parsedBase.protocol !== 'https:' && !(parsedBase.protocol === 'http:' && (parsedBase.hostname === '127.0.0.1' || parsedBase.hostname === 'localhost'))) {
         throw new Error(`Refusing insecure registry URL: ${registryUrl}`);
     }
+    return parsedBase;
+}
+
+function buildRegistryPackageUrl(registryUrl, pkgName) {
+    const parsedBase = validateRegistryOrigin(registryUrl);
     const canonicalName = canonicalizeNpmPackageName(pkgName);
     const basePath = parsedBase.pathname.endsWith('/') ? parsedBase.pathname : `${parsedBase.pathname}/`;
     return new URL(encodeURIComponent(canonicalName), `${parsedBase.origin}${basePath}`).toString();
+}
+
+export function buildRegistryAttestationUrl(registryUrl, pkgName, version) {
+    const parsedBase = validateRegistryOrigin(registryUrl);
+    const canonicalName = canonicalizeNpmPackageName(pkgName);
+    const canonicalVer = canonicalizeSemver(version);
+    const basePath = parsedBase.pathname.endsWith('/') ? parsedBase.pathname : `${parsedBase.pathname}/`;
+    return new URL(`-/npm/v1/attestations/${encodeURIComponent(canonicalName)}@${encodeURIComponent(canonicalVer)}`, `${parsedBase.origin}${basePath}`).toString();
+}
+
+/**
+ * Extract verified git commit SHA from an npm SLSA provenance attestation bundle (used when
+ * pnpm-published 6.x packages omit `gitHead` on the npm packument).
+ * Also verifies the DSSE subject sha512 digest matches `expectedIntegrity` when available.
+ */
+export function extractSlsaProvenanceCommit(attestationBundle, expectedIntegrity = null) {
+    const list = Array.isArray(attestationBundle?.attestations) ? attestationBundle.attestations : [];
+    for (const att of list) {
+        const predType = typeof att?.predicateType === 'string' ? att.predicateType : '';
+        if (!predType.startsWith('https://slsa.dev/provenance/')) continue;
+        const payloadB64 = att?.bundle?.dsseEnvelope?.payload;
+        if (typeof payloadB64 !== 'string' || payloadB64.length === 0) continue;
+        let statement;
+        try {
+            statement = JSON.parse(Buffer.from(payloadB64, 'base64').toString('utf8'));
+        } catch {
+            continue;
+        }
+        // Verify tarball sha512 matches the packument's dist.integrity SRI when present
+        let subjectIntegrityMatched = null;
+        if (typeof expectedIntegrity === 'string' && expectedIntegrity.startsWith('sha512-')) {
+            const expectedB64 = expectedIntegrity.slice('sha512-'.length);
+            const subjects = Array.isArray(statement?.subject) ? statement.subject : [];
+            const matched = subjects.some((s) => {
+                const hex = s?.digest?.sha512;
+                if (typeof hex !== 'string' || !/^[0-9a-f]{128}$/i.test(hex)) return false;
+                return Buffer.from(hex, 'hex').toString('base64') === expectedB64;
+            });
+            subjectIntegrityMatched = matched;
+            if (!matched) {
+                return { gitCommit: null, subjectIntegrityMatched: false, predicateType: predType };
+            }
+        }
+        const wf = statement?.predicate?.buildDefinition?.externalParameters?.workflow ?? null;
+        const ghParams = statement?.predicate?.buildDefinition?.internalParameters?.github ?? null;
+        const invocationId = statement?.predicate?.runDetails?.metadata?.invocationId ?? null;
+        const workflowMeta = wf
+            ? {
+                  repository: typeof wf.repository === 'string' ? wf.repository : null,
+                  path: typeof wf.path === 'string' ? wf.path : null,
+                  ref: typeof wf.ref === 'string' ? wf.ref : null,
+                  eventName: typeof ghParams?.event_name === 'string' ? ghParams.event_name : null,
+                  invocationId: typeof invocationId === 'string' ? invocationId : null,
+              }
+            : null;
+        // SLSA v1: predicate.buildDefinition.resolvedDependencies[*].digest.gitCommit
+        const resolvedDeps = statement?.predicate?.buildDefinition?.resolvedDependencies;
+        if (Array.isArray(resolvedDeps)) {
+            for (const dep of resolvedDeps) {
+                const commit = dep?.digest?.gitCommit ?? dep?.digest?.sha1 ?? null;
+                if (typeof commit === 'string' && /^[0-9a-f]{40}$/i.test(commit)) {
+                    return { gitCommit: commit.toLowerCase(), subjectIntegrityMatched, predicateType: predType, workflow: workflowMeta };
+                }
+            }
+        }
+        // SLSA v0.2 fallback: predicate.materials[*].digest.gitCommit / sha1
+        const materials = statement?.predicate?.materials;
+        if (Array.isArray(materials)) {
+            for (const mat of materials) {
+                const commit = mat?.digest?.gitCommit ?? mat?.digest?.sha1 ?? null;
+                if (typeof commit === 'string' && /^[0-9a-f]{40}$/i.test(commit)) {
+                    return { gitCommit: commit.toLowerCase(), subjectIntegrityMatched, predicateType: predType, workflow: workflowMeta };
+                }
+            }
+        }
+    }
+    return { gitCommit: null, subjectIntegrityMatched: null, predicateType: null, workflow: null };
+}
+
+async function fetchJsonWithRetry(url, { fetchFn, sleepFn, maxAttempts = PROBE_MAX_RETRIES, timeoutMs = PROBE_TIMEOUT_MS }) {
+    let lastStatus = 0;
+    let lastError = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const res = await fetchFn(url, {
+                headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+                signal: controller.signal,
+            });
+            if (res.status === 404) {
+                return { ok: false, notFound: true, status: 404, data: null };
+            }
+            if (res.ok) {
+                const data = await res.json();
+                return { ok: true, notFound: false, status: res.status, data };
+            }
+            lastStatus = res.status;
+            if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
+                return { ok: false, notFound: false, status: res.status, data: null };
+            }
+        } catch (err) {
+            lastError = err;
+        } finally {
+            clearTimeout(timer);
+        }
+        if (attempt < maxAttempts) {
+            await sleepFn(PROBE_RETRY_BASE_MS * attempt);
+        }
+    }
+    return { ok: false, notFound: false, status: lastStatus, error: lastError?.message ?? null, data: null };
 }
 
 function compareSemverLoose(a, b) {
@@ -157,31 +293,49 @@ function isAncestorOfRef(repoRoot, ancestorSha, targetRef) {
 }
 
 /**
- * A-H7: Verify that a descendant `gitHead` commit has an IDENTICAL publishable tree to
- * `checkpointReleaseSha` (excluding only `pre-publish-checkpoint.json`) so an unrelated
- * descendant release (e.g. edge.7 containing edge.6 as ancestor with 3,833 changed files!)
- * can NEVER satisfy provenance verification for edge.6!
+ * Verify that `candidateSha` has an identical publishable tree to `checkpointReleaseSha`
+ * (allowing only `pre-publish-checkpoint.json` and the post-release generated version file
+ * `packages/GraphQLDataProvider/src/version.generated.ts`), or matches `releaseTreeSha`
+ * cryptographically after a squash/rebase merge. Any source change fails closed.
  */
-function isTreeEquivalentDescendant(repoRoot, checkpointReleaseSha, gitHead) {
-    if (!repoRoot || !checkpointReleaseSha || !gitHead) return false;
-    if (gitHead === checkpointReleaseSha) return true;
-    if (!isAncestorOfRef(repoRoot, checkpointReleaseSha, gitHead)) return false;
-    try {
-        execFileSync(
-            'git',
-            ['diff', '--quiet', checkpointReleaseSha, gitHead, '--', '.', ':!pre-publish-checkpoint.json'],
-            { cwd: repoRoot, stdio: 'ignore' }
-        );
-        return true;
-    } catch {
-        return false;
+export function isTreeEquivalentDescendant(repoRoot, checkpointReleaseSha, candidateSha, releaseTreeSha = null) {
+    if (!repoRoot || !candidateSha) return false;
+    if (checkpointReleaseSha && candidateSha === checkpointReleaseSha) return true;
+    if (checkpointReleaseSha && isAncestorOfRef(repoRoot, checkpointReleaseSha, candidateSha)) {
+        try {
+            execFileSync(
+                'git',
+                [
+                    'diff',
+                    '--quiet',
+                    checkpointReleaseSha,
+                    candidateSha,
+                    '--',
+                    '.',
+                    ':!pre-publish-checkpoint.json',
+                    ':!packages/GraphQLDataProvider/src/version.generated.ts',
+                ],
+                { cwd: repoRoot, stdio: 'ignore' }
+            );
+            return true;
+        } catch {
+            return false;
+        }
     }
+    if (typeof releaseTreeSha === 'string' && releaseTreeSha.length === 64) {
+        try {
+            return computeReleaseTreeHash(repoRoot, candidateSha) === releaseTreeSha;
+        } catch {
+            return false;
+        }
+    }
+    return false;
 }
 
 /**
  * Default live 2-read fresh-cache npm registry quorum probe.
- * Captures version existence, dist-tags, tarball `integrity`/`shasum`, and `gitHead` provenance (A-H6),
- * keeping abort timers active until JSON body consumption completes (`finally` — A-L1).
+ * Captures version existence, dist-tags, tarball `integrity`/`shasum`, and `gitHead` provenance,
+ * keeping abort timers active until JSON body consumption completes (`finally`).
  */
 export async function probeRegistryQuorum(
     checkpoint,
@@ -203,17 +357,12 @@ export async function probeRegistryQuorum(
             while (cursor < packages.length) {
                 const pkg = packages[cursor++];
                 const url = buildRegistryPackageUrl(registryUrl, pkg.name);
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
                 try {
-                    const res = await fetchFn(url, {
-                        headers: { accept: 'application/json', 'cache-control': 'no-cache' },
-                        signal: controller.signal,
-                    });
-                    if (res.status === 404) {
+                    const packRes = await fetchJsonWithRetry(url, { fetchFn, sleepFn });
+                    if (packRes.notFound) {
                         readMap[pkg.name] = { exists: false, distTags: {} };
-                    } else if (res.ok) {
-                        const doc = await res.json();
+                    } else if (packRes.ok) {
+                        const doc = packRes.data;
                         const versionDoc =
                             doc?.versions && Object.prototype.hasOwnProperty.call(doc.versions, pkg.targetVersion)
                                 ? doc.versions[pkg.targetVersion]
@@ -221,13 +370,64 @@ export async function probeRegistryQuorum(
                         const hasVersion = Boolean(versionDoc);
                         const integrity = versionDoc?.dist?.integrity ?? null;
                         const shasum = versionDoc?.dist?.shasum ?? null;
-                        const gitHead = typeof versionDoc?.gitHead === 'string' ? versionDoc.gitHead : null;
+                        let gitHead = typeof versionDoc?.gitHead === 'string' ? versionDoc.gitHead : null;
+                        let provenanceSource = gitHead ? 'gitHead' : null;
+                        let slsaSubjectIntegrityMatched = null;
+                        let slsaWorkflow = null;
+
+                        // pnpm-published 6.x packages omit `gitHead` on npm packuments; fall back to
+                        // verifying the npm SLSA provenance attestation bundle and reading its gitCommit.
+                        if (hasVersion && !gitHead && versionDoc?.dist?.attestations?.url) {
+                            const attUrl = buildRegistryAttestationUrl(registryUrl, pkg.name, pkg.targetVersion);
+                            const attRes = await fetchJsonWithRetry(attUrl, { fetchFn, sleepFn });
+                            if (attRes.ok) {
+                                const slsa = extractSlsaProvenanceCommit(attRes.data, integrity);
+                                slsaSubjectIntegrityMatched = slsa.subjectIntegrityMatched;
+                                slsaWorkflow = slsa.workflow;
+                                if (slsa.gitCommit && slsa.subjectIntegrityMatched !== false) {
+                                    gitHead = slsa.gitCommit;
+                                    provenanceSource = 'slsa-attestation';
+                                }
+                            } else if (!attRes.notFound) {
+                                readMap[pkg.name] = { exists: false, readError: true, httpStatus: attRes.status };
+                                continue;
+                            }
+                        }
+
                         let gitHeadMatchesCheckpoint = null;
-                        if (hasVersion && gitHead && checkpoint.releaseSha) {
-                            // A-H7: Require exact releaseSha OR verified tree-equivalent descendant (not arbitrary descendant!)
-                            gitHeadMatchesCheckpoint =
+                        const isLtsCheckpoint = typeof checkpoint.line === 'string' && checkpoint.line.startsWith('lts/');
+                        if (hasVersion && slsaSubjectIntegrityMatched === false) {
+                            gitHeadMatchesCheckpoint = false;
+                        } else if (hasVersion && gitHead && checkpoint.releaseSha) {
+                            const commitMatches =
                                 gitHead === checkpoint.releaseSha ||
-                                (Boolean(repoRoot) && isTreeEquivalentDescendant(repoRoot, checkpoint.releaseSha, gitHead));
+                                (Boolean(repoRoot) &&
+                                    isTreeEquivalentDescendant(
+                                        repoRoot,
+                                        checkpoint.releaseSha,
+                                        gitHead,
+                                        checkpoint.releaseTreeSha ?? null
+                                    ));
+                            if (commitMatches) {
+                                gitHeadMatchesCheckpoint = true;
+                            } else if (
+                                isLtsCheckpoint &&
+                                provenanceSource === 'slsa-attestation' &&
+                                slsaSubjectIntegrityMatched === true &&
+                                slsaWorkflow?.repository === 'https://github.com/MemberJunction/MJ' &&
+                                slsaWorkflow?.path === '.github/workflows/publish.yml' &&
+                                slsaWorkflow?.ref === 'refs/heads/next' &&
+                                slsaWorkflow?.eventName === 'workflow_dispatch'
+                            ) {
+                                // LTS publishes (`publish-lts`) are dispatched via `workflow_dispatch --ref next`,
+                                // so GitHub Actions OIDC SLSA provenance records the `next` workflow-definition SHA
+                                // in `resolvedDependencies[0].digest.gitCommit` rather than the checked-out `lts/*` SHA.
+                                // Verify exact repo, trusted workflow path, workflow_dispatch on next, and tarball sha512.
+                                gitHeadMatchesCheckpoint = true;
+                                provenanceSource = 'slsa-lts-workflow-attestation';
+                            } else {
+                                gitHeadMatchesCheckpoint = false;
+                            }
                         }
                         readMap[pkg.name] = {
                             exists: hasVersion,
@@ -235,17 +435,15 @@ export async function probeRegistryQuorum(
                             integrity,
                             shasum,
                             gitHead,
+                            provenanceSource,
                             gitHeadMatchesCheckpoint,
                             hasAttestations: Boolean(versionDoc?.dist?.attestations?.url),
                         };
                     } else {
-                        readMap[pkg.name] = { exists: false, readError: true, httpStatus: res.status };
+                        readMap[pkg.name] = { exists: false, readError: true, httpStatus: packRes.status };
                     }
                 } catch {
                     readMap[pkg.name] = { exists: false, readError: true };
-                } finally {
-                    // A-L1: Clear timeout AFTER body consumption finishes (or aborts)
-                    clearTimeout(timer);
                 }
             }
         });
@@ -262,7 +460,7 @@ export async function probeRegistryQuorum(
 }
 
 /**
- * A-H4: Query GitHub Actions for active/terminal `publish.yml` execution state so reconciliation
+ * Query GitHub Actions for active/terminal `publish.yml` execution state so reconciliation
  * NEVER authorizes a second publisher while an existing run is in progress!
  */
 const PUBLISH_WORKFLOW_NAME = 'Build and publish new package versions';
@@ -283,7 +481,7 @@ export function probeWorkflowExecutionState(
     const activeStatuses = new Set(['in_progress', 'queued', 'waiting', 'pending', 'requested']);
     const isLtsLine = typeof line === 'string' && line.startsWith('lts/');
 
-    // A-H5: Require EXACT publish.yml identity (never match unrelated workflows like "Build and publish docker images"!)
+    // Require EXACT publish.yml identity (never match unrelated workflows like "Build and publish docker images"!)
     function isExactPublishWorkflow(run) {
         const wfPath = String(run.workflowPath ?? run.path ?? '');
         const wfName = String(run.workflowName ?? run.name ?? '');
@@ -300,7 +498,7 @@ export function probeWorkflowExecutionState(
     function isPositivelyCorrelatedRecoveryRun(run) {
         const title = String(run.displayTitle ?? '');
         if (NON_RELEASE_TITLE_RX.test(title)) return false;
-        // A-H5: When awaiting a specific recovery dispatch, REQUIRE the exact unique `[recovery:<id>]` token!
+        // When awaiting a specific recovery dispatch, REQUIRE the exact unique `[recovery:<id>]` token!
         if (expectedRecoveryDispatchId) {
             if (!title.includes(`[recovery:${expectedRecoveryDispatchId}]`)) return false;
         }
@@ -316,7 +514,7 @@ export function probeWorkflowExecutionState(
 
     function runMatchesRelease(run, { strictTitle = true } = {}) {
         const title = String(run.displayTitle ?? '');
-        // A-H5: Seed and candidate-cut runs are NEVER LTS or Edge release runs!
+        // Seed and candidate-cut runs are NEVER LTS or Edge release runs!
         if (NON_RELEASE_TITLE_RX.test(title)) return false;
         const titleLineMatch = OTHER_LINE_RX.exec(title);
         const titleVerMatch = VERSION_TOKEN_RX.exec(title);
@@ -344,7 +542,7 @@ export function probeWorkflowExecutionState(
     }
 
     try {
-        // A-H5: Fail CLOSED if active-run listing fails — NEVER swallow the error and authorize recovery from an old run ID!
+        // Fail CLOSED if active-run listing fails — NEVER swallow the error and authorize recovery from an old run ID!
         const listRaw = execFileSync(
             'gh',
             ['run', 'list', '--workflow', 'publish.yml', '--limit', '15', '--json', 'databaseId,status,conclusion,headBranch,headSha,displayTitle,workflowName,createdAt'],
@@ -355,7 +553,7 @@ export function probeWorkflowExecutionState(
             return { executionState: 'UNKNOWN', runId: null, error: 'gh run list did not return an array' };
         }
         const ignoredSet = new Set((ignoreRunIds ?? []).map((id) => String(id)));
-        // A-H5: When awaiting correlation of a newly dispatched recovery run, exclude pre-dispatch runs
+        // When awaiting correlation of a newly dispatched recovery run, exclude pre-dispatch runs
         // and ignored old failed run IDs so a subsequent --resume NEVER rediscovers the previous failed run!
         const allRuns = parsedAllRuns.filter((r) => {
             if (ignoredSet.has(String(r.databaseId))) return false;
@@ -365,7 +563,7 @@ export function probeWorkflowExecutionState(
             }
             return true;
         });
-        // A-H5: When awaiting a unique recovery_dispatch_id, ALWAYS check competing active publishers
+        // When awaiting a unique recovery_dispatch_id, ALWAYS check competing active publishers
         // BEFORE accepting any terminal result (including an older failed exact-token run)!
         if (expectedRecoveryDispatchId) {
             const activeExact = allRuns.find(
@@ -448,7 +646,7 @@ export function probeWorkflowExecutionState(
                 );
                 run = JSON.parse(raw);
             }
-            // A-H5: Apply the EXACT same ignore-list & minRunCreatedAtMs correlation filters to explicit lookups!
+            // Apply the EXACT same ignore-list & minRunCreatedAtMs correlation filters to explicit lookups!
             const explicitIgnored = ignoredSet.has(String(run?.databaseId ?? publishRunId));
             const explicitTooOld =
                 minRunCreatedAtMs != null &&
@@ -461,7 +659,7 @@ export function probeWorkflowExecutionState(
                     mismatchReason: `run ${publishRunId} is excluded by pending recovery correlation filter (ignored or predates dispatch)`,
                 };
             }
-            // A-H5: Explicit title contradictions in runMatchesRelease are ALWAYS authoritative (never overridden by headSha!)
+            // Explicit title contradictions in runMatchesRelease are ALWAYS authoritative (never overridden by headSha!)
             if (!isExactPublishWorkflow(run) || !runMatchesRelease(run, { strictTitle: false })) {
                 return {
                     executionState: 'UNKNOWN',
@@ -532,7 +730,7 @@ export function evaluateFiveDimensionalState({
     const readErrors = [];
     let cdnLagDetected = false;
 
-    // C1, A-M1 & A-M2: Require a genuine >=2-read quorum AND every read map to observe every package!
+    // C1, Require a genuine >=2-read quorum AND every read map to observe every package!
     if (!Array.isArray(registryReads) || registryReads.length < 2) {
         readErrors.push(...packages.map((p) => p.name));
     } else {
@@ -540,13 +738,13 @@ export function evaluateFiveDimensionalState({
             const spec = `${pkg.name}@${pkg.targetVersion}`;
             const perRead = registryReads.map((readMap) => readMap?.[pkg.name] ?? null);
 
-            // A-M1: Missing observation in ANY quorum read is a READ_ERROR
+            // Missing observation in ANY quorum read is a READ_ERROR
             if (perRead.some((r) => !r || r.readError)) {
                 readErrors.push(pkg.name);
                 continue;
             }
 
-            // A-H6 & A-H7: Check explicit integrityMismatch, expectedIntegrity mismatch, quorum integrity
+            // Check explicit integrityMismatch, expectedIntegrity mismatch, quorum integrity
             // disagreement, AND (when requireIntegrityEvidence=true) require BOTH tarball integrity AND
             // release-specific build provenance (matching gitHead, attestations, or expectedIntegrity)!
             let pkgIntegrityBad = perRead.some((r) => Boolean(r.integrityMismatch));
@@ -570,7 +768,7 @@ export function evaluateFiveDimensionalState({
                     pkgIntegrityBad = true;
                 }
                 if (requireIntegrityEvidence) {
-                    // A-H7: Do NOT accept an unverified `hasAttestations` URL as provenance proof!
+                    // Do NOT accept an unverified `hasAttestations` URL as provenance proof!
                     // Require tarball integrity AND either verified tree-equivalent `gitHead` OR matching `expectedIntegrity`.
                     const allHaveIntegrity = integrities.length === perRead.length;
                     const allHaveProvenance = perRead.every(
@@ -593,7 +791,7 @@ export function evaluateFiveDimensionalState({
             const allYes = existsAcrossReads.every(Boolean);
             const allNo = existsAcrossReads.every((v) => !v);
 
-            // A-M2: Quorum MUST agree on BOTH targetDistTag AND protected `latest` channel across ALL reads!
+            // Quorum MUST agree on BOTH targetDistTag AND protected `latest` channel across ALL reads!
             const targetTagValues = perRead.map((r) => r.distTags?.[pkg.targetDistTag] ?? null);
             const latestTagValues = perRead.map((r) => r.distTags?.latest ?? null);
             const channelsDisagree = new Set(targetTagValues).size > 1 || new Set(latestTagValues).size > 1;
@@ -627,7 +825,7 @@ export function evaluateFiveDimensionalState({
         artifactsState = 'PARTIAL';
     }
 
-    // Dimension 3: Channels (R2-H3, A-H9, A-M2: inspect ALL reads for latest hijacking AND evaluate
+    // Dimension 3: Channels (inspect ALL reads for latest hijacking AND evaluate
     // supersession across ALL packages including UNPUBLISHED targets so recovery NEVER publishes behind a newer dist-tag!)
     let latestCorrupted = false;
     const distTagLagging = [];
@@ -693,7 +891,7 @@ export function evaluateFiveDimensionalState({
         gitDimState = 'TAG_MISSING';
     }
 
-    // Dimension 5: Post-Release bookkeeping (R3-M3: release notes are advisory for Step 6!)
+    // Dimension 5: Post-Release bookkeeping (release notes are advisory for Step 6!)
     const blockingPostRelease = [];
     if (!isLtsLine && !postReleaseState.backMergeLanded) blockingPostRelease.push('back-merge');
     if (!postReleaseState.ledgerRecorded) blockingPostRelease.push('release-lines.json');
@@ -722,7 +920,7 @@ export function evaluateFiveDimensionalState({
     if (gitDimState === 'TAG_SHA_CONFLICT') {
         hardStops.push(`Git tag ${checkpoint.tagName} does not contain immutable checkpoint SHA ${checkpoint.releaseSha}`);
     }
-    // A-H9: Never authorize roll-forward publication of an older targetVersion behind a newer dist-tag!
+    // Never authorize roll-forward publication of an older targetVersion behind a newer dist-tag!
     if (supersededWhileUnpublished.length > 0) {
         hardStops.push(
             `Refusing to publish ${checkpoint.targetVersion} behind newer dist-tag on ${supersededWhileUnpublished.length} package(s): ${supersededWhileUnpublished.slice(0, 3).join(', ')}`
@@ -750,7 +948,7 @@ export function evaluateFiveDimensionalState({
             nextRunState = 'PUBLISHING';
             rePublishPermitted = true;
         } else {
-            // A-H4: Cannot prove no publisher is running when executionState === 'UNKNOWN' in live mode!
+            // Cannot prove no publisher is running when executionState === 'UNKNOWN' in live mode!
             recommendedAction = 'HOLD_IN_RECONCILING';
             nextRunState = 'RECONCILING';
         }
@@ -760,12 +958,12 @@ export function evaluateFiveDimensionalState({
             nextRunState = 'RECONCILING';
             rePublishPermitted = true;
         } else {
-            // A-H4: Refuse to authorize a second publisher while executionState is UNKNOWN!
+            // Refuse to authorize a second publisher while executionState is UNKNOWN!
             recommendedAction = 'HOLD_IN_RECONCILING';
             nextRunState = 'RECONCILING';
         }
     } else if (artifactsState === 'COMPLETE') {
-        // A-M3: When channelsState === 'SUPERSEDED', suppress backward dist-tag movement (do NOT
+        // When channelsState === 'SUPERSEDED', suppress backward dist-tag movement (do NOT
         // run CATCH_UP_DIST_TAGS_ONLY), while STILL enforcing git tag, GH release, back-merge & ledger checks!
         if (channelsState === 'PARTIAL_TAG_LAG') {
             recommendedAction = 'CATCH_UP_DIST_TAGS_ONLY';
@@ -847,7 +1045,7 @@ function checkNotesExistOnNextOrDisk(repoRoot, targetVersion, { strictRemote = f
 
 function dispatchAuthorizedPublishWorkflow(repoRoot, checkpoint) {
     const isLts = typeof checkpoint.line === 'string' && checkpoint.line.startsWith('lts/');
-    // A-H4 & A-H5: Bind recovery dispatch explicitly to expected_checkpoint_hash, expected_release_sha,
+    // Bind recovery dispatch explicitly to expected_checkpoint_hash, expected_release_sha,
     // expected_target_version, AND a unique per-dispatch `recovery_dispatch_id` embedded in publish.yml's
     // `run-name` so correlation is 100% deterministic with zero same-second or substring races!
     const recoveryDispatchId = `rec-${crypto.randomBytes(6).toString('hex')}`;
@@ -863,6 +1061,7 @@ function dispatchAuthorizedPublishWorkflow(repoRoot, checkpoint) {
             'workflow', 'run', 'publish.yml', '--ref', 'next',
             '-f', `line_branch=${checkpoint.line}`,
             '-f', `confirm_branch=${checkpoint.line}`,
+            '-f', `db_impact=${checkpoint.dbImpact ?? 'none'}`,
             ...bindingFlags,
         ]
         : [
@@ -917,6 +1116,7 @@ export async function runPublishReconcile({
     registryProbeFn = null,
     executionProbeFn = null,
     dispatchRecoveryPublishFn = null,
+    beforeDispatchCheck = null,
     skipRemoteFetch = false,
     pendingRecoveryCorrelation = null,
 }) {
@@ -1036,7 +1236,7 @@ export async function runPublishReconcile({
         };
     }
 
-    // A-M2 & A-M4: Refresh authoritative remote git refs (tags + origin/next + target branch)
+    // Refresh authoritative remote git refs (tags + origin/next + target branch)
     // and FAIL CLOSED if the remote refresh fails in live mode (never reconcile against stale local refs!).
     if (!dryRun && !skipRemoteFetch) {
         const pubBranch = isLtsLine ? checkpoint.line : 'main';
@@ -1056,7 +1256,7 @@ export async function runPublishReconcile({
         }
     }
 
-    // A-H5: Honor pending recovery correlation persisted on runState (survives transient fetch failures!)
+    // Honor pending recovery correlation persisted on runState (survives transient fetch failures!)
     // OR on priorReceipt.executionProbe until a replacement run is positively correlated!
     const activePending =
         (pendingRecoveryCorrelation?.pendingCorrelation ? pendingRecoveryCorrelation : null) ??
@@ -1085,7 +1285,7 @@ export async function runPublishReconcile({
                 expectedRecoveryDispatchId: pendingRecoveryDispatchId,
             });
         const execInfo = typeof execInfoRaw === 'string' ? { executionState: execInfoRaw } : { ...(execInfoRaw ?? { executionState: 'UNKNOWN' }) };
-        // A-H5: While pendingCorrelation is unresolved, NEVER pass an uncorrelated terminal state into
+        // While pendingCorrelation is unresolved, NEVER pass an uncorrelated terminal state into
         // evaluateFiveDimensionalState (force ACTIVE or UNKNOWN so rePublishPermitted stays FALSE!).
         if (priorPendingCorr && (!execInfo.runId || execInfo.strictlyCorrelated !== true)) {
             execInfo.pendingCorrelation = true;
@@ -1117,7 +1317,7 @@ export async function runPublishReconcile({
 
         const tagContainsReleaseSha =
             tagExists && tagSha && checkpoint.releaseSha
-                ? isAncestorOfRef(repoRoot, checkpoint.releaseSha, tagSha)
+                ? isTreeEquivalentDescendant(repoRoot, checkpoint.releaseSha, tagSha, checkpoint.releaseTreeSha ?? null)
                 : false;
 
         const ghReleaseExists = tagExists ? checkGhReleaseExists(repoRoot, checkpoint.tagName) : false;
@@ -1128,7 +1328,7 @@ export async function runPublishReconcile({
             Object.values(rl?.lines ?? {}).some((l) => Boolean(l?.releases?.[checkpoint.targetVersion]))
         );
 
-        // A-M2: Verify the actual tagged release commit (`tagSha`) landed on authoritative `origin/next`
+        // Verify the actual tagged release commit (`tagSha`) landed on authoritative `origin/next`
         // (no local `next` fallback in live mode!).
         const backMergeLanded = isLtsLine
             ? true
@@ -1154,8 +1354,8 @@ export async function runPublishReconcile({
     let { evaluated: reconciled, execInfo } = await probeOnce();
     let recoveryDispatch = null;
 
-    // A-H3: Connect live recovery to an authorized checkpoint-bound publish invocation when terminal & permitted!
-    // A-H5: NEVER dispatch recovery while pendingCorrelation is still unresolved!
+    // Connect live recovery to an authorized checkpoint-bound publish invocation when terminal & permitted!
+    // NEVER dispatch recovery while pendingCorrelation is still unresolved!
     if (
         !dryRun &&
         resuming &&
@@ -1166,11 +1366,17 @@ export async function runPublishReconcile({
         (dispatchPublish || Boolean(dispatchRecoveryPublishFn))
     ) {
         const oldFailedId = execInfo?.runId ?? trackedPublishRunId ?? null;
-        recoveryDispatch = dispatchRecoveryPublishFn
-            ? await dispatchRecoveryPublishFn(checkpoint, reconciled)
+        // Invoke beforeDispatchCheck synchronously immediately before initiating dispatch
+        // (zero await/microtask yield between validation and dispatch start!).
+        if (typeof beforeDispatchCheck === 'function') {
+            beforeDispatchCheck(checkpoint, reconciled);
+        }
+        const dispatchPromise = dispatchRecoveryPublishFn
+            ? dispatchRecoveryPublishFn(checkpoint, reconciled)
             : dispatchAuthorizedPublishWorkflow(repoRoot, checkpoint);
+        recoveryDispatch = await dispatchPromise;
 
-        // A-H5: ALWAYS replace correlation context with the NEW dispatch B's token, timestamp,
+        // ALWAYS replace correlation context with the NEW dispatch B's token, timestamp,
         // and updated ignore list BEFORE re-probing so consecutive recoveries NEVER match A's stale token!
         const nextIgnoreIds = [...new Set([...pendingIgnoreRunIds, ...(oldFailedId ? [oldFailedId] : [])])];
         pendingIgnoreRunIds = nextIgnoreIds;
@@ -1226,7 +1432,7 @@ export async function runPublishReconcile({
         ok: reconciled.ok,
         dryRun,
         observationOnly,
-        // A-H5: Prefer the latest positively identified run ID (e.g. active replacement run 42 over old run 41)!
+        // Prefer the latest positively identified run ID (e.g. active replacement run 42 over old run 41)!
         activePublishRunId: execInfo?.runId ?? trackedPublishRunId ?? null,
         executionProbe: execInfo,
         recoveryDispatch,

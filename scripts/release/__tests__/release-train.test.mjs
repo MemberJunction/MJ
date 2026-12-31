@@ -15,7 +15,7 @@ import {
     loadVisibilityPolicy,
     resolvePackageVisibility,
 } from '../lib/visibility-policy.mjs';
-import { checkMixedChangesets } from '../lib/mixed-changeset-guard.mjs';
+import { checkMixedChangesets, parseChangesetFrontmatter } from '../lib/mixed-changeset-guard.mjs';
 import {
     encodePackageName,
     inspectTrustedPublisherExpiry,
@@ -24,7 +24,10 @@ import {
 import {
     canonicalizeNpmPackageName,
     evaluateFiveDimensionalState,
+    extractSlsaProvenanceCommit,
     parsePublishLog,
+    probeRegistryQuorum,
+    runPublishReconcile,
 } from '../lib/publish-reconcile.mjs';
 import {
     buildEstateMatrixPlan,
@@ -41,7 +44,10 @@ import {
     renderReleaseNotesAndComms,
 } from '../lib/release-notes.mjs';
 import { ReceiptStore, computeCanonicalHash, generateRunId } from '../lib/receipts.mjs';
-import { buildPrePublishCheckpoint } from '../lib/prep-version-checkpoint.mjs';
+import { buildPrePublishCheckpoint, collectAllowedReleaseStagingPaths, loadDeclaredWorkspaceGlobs, runPrepVersionAndCheckpoint } from '../lib/prep-version-checkpoint.mjs';
+import { computeReleaseTarget } from '../lib/cut-and-draft-pr.mjs';
+import { checkMetadataSyncAndPgParity, scanAiModelMetadata } from '../lib/preflight.mjs';
+import { verifyPrePublishCheckpoint } from '../../../.github/scripts/verify-pre-publish-checkpoint.mjs';
 import { runPreflight } from '../lib/preflight.mjs';
 import { executeReleaseTrain } from '../release-train.mjs';
 import { checkReleaseNotesShape } from '../../../.github/scripts/check-release-notes-shape.mjs';
@@ -198,7 +204,7 @@ function seedFixtureRepo(dir, { pkgCount = 6, withRestrictedPkg = false } = {}) 
 
     git(['add', '.']);
     git(['commit', '-m', 'chore: initial fixture']);
-    git(['tag', 'v6.3.0-edge.8']);
+    git(['tag', '-f', 'v6.3.0-edge.8']);
     return git;
 }
 
@@ -606,12 +612,12 @@ test('buildEstateMatrixPlan classifies 27 repos into pass-through, selective-rep
 
 // --- 7. LTS-First Cyber Fast-Track Ordering ---
 
-test('buildCyberFastTrackPlan enforces LTS-First sequence (lts/6.2 -> lts/6.1 -> lts/5 -> next), fails closed out-of-order (H9), and refuses new packages', () => {
+test('buildCyberFastTrackPlan enforces LTS-First sequence (lts/6.2 -> lts/6.1 -> lts/5 -> next), fails closed out-of-order, and refuses new packages', () => {
     assert.equal(resolveLtsBranchForLineKey('5.51'), 'lts/5');
     assert.equal(resolveLtsBranchForLineKey('6.2'), 'lts/6.2');
     assert.equal(resolveLtsBranchForLineKey('6.1'), 'lts/6.1');
 
-    // L1: Isolated fixture release-lines.json (never depends on live repo release state)
+    // Isolated fixture release-lines.json (never depends on live repo release state)
     withTempDir((fixtureDir) => {
         writeFileSync(
             join(fixtureDir, 'release-lines.json'),
@@ -648,7 +654,7 @@ test('buildCyberFastTrackPlan enforces LTS-First sequence (lts/6.2 -> lts/6.1 ->
         assert.equal(refused.ok, false);
         assert.match(refused.errors[0], /0 interactive 2FA prompts/);
 
-        // H9: Wave #2 MUST FAIL CLOSED unless Wave #1 production latest is verified live!
+        // Wave #2 MUST FAIL CLOSED unless Wave #1 production latest is verified live!
         const wave2Blocked = buildCyberFastTrackPlan({
             repoRoot: fixtureDir,
             mode: 'lts-cyber-fast-track',
@@ -794,7 +800,7 @@ test('executeReleaseTrain fails closed in preflight when a restricted package is
     });
 });
 
-test('H3: --tier public-public cannot loosen restricted packages and requireManifest fails closed', () => {
+test('--tier public-public cannot loosen restricted packages and requireManifest fails closed', () => {
     const restrictedOverride = evaluateSeedVisibilityGuard({
         name: '@memberjunction/secret-pkg',
         requestedAccess: 'public',
@@ -816,7 +822,7 @@ test('H3: --tier public-public cannot loosen restricted packages and requireMani
     assert.equal(missingManifest.resolution.tier, VISIBILITY_TIERS.RESTRICTED);
 });
 
-test('C1 & M10: empty registryReads fails closed as READ_ERROR; CDN lag disagreement holds in RECONCILING; absent dist-tag lags', () => {
+test('empty registryReads fails closed as READ_ERROR; CDN lag disagreement holds in RECONCILING; absent dist-tag lags', () => {
     const checkpoint = {
         targetVersion: '6.3.0-edge.9',
         tagName: 'v6.3.0-edge.9',
@@ -825,13 +831,13 @@ test('C1 & M10: empty registryReads fails closed as READ_ERROR; CDN lag disagree
         packages: [{ name: '@memberjunction/core', targetVersion: '6.3.0-edge.9', targetDistTag: 'edge' }],
     };
 
-    // C1: empty registryReads -> READ_ERROR + HARD_STOP
+    // empty registryReads -> READ_ERROR + HARD_STOP
     const noReads = evaluateFiveDimensionalState({ checkpoint, registryReads: [] });
     assert.equal(noReads.ok, false);
     assert.equal(noReads.dimensions.artifacts, 'READ_ERROR');
     assert.equal(noReads.recommendedAction, 'HARD_STOP_ESCALATE');
 
-    // M10: registry reads say missing, publish.log says published -> HOLD_IN_RECONCILING (CDN lag!)
+    // registry reads say missing, publish.log says published -> HOLD_IN_RECONCILING (CDN lag!)
     const lag = evaluateFiveDimensionalState({
         checkpoint,
         registryReads: [
@@ -844,7 +850,7 @@ test('C1 & M10: empty registryReads fails closed as READ_ERROR; CDN lag disagree
     assert.equal(lag.recommendedAction, 'HOLD_IN_RECONCILING');
     assert.equal(lag.nextRunState, 'RECONCILING');
 
-    // M10: version exists, but target dist-tag is ABSENT -> PARTIAL_TAG_LAG (not CONVERGED!)
+    // version exists, but target dist-tag is ABSENT -> PARTIAL_TAG_LAG (not CONVERGED!)
     const missingTag = evaluateFiveDimensionalState({
         checkpoint,
         registryReads: [
@@ -856,7 +862,7 @@ test('C1 & M10: empty registryReads fails closed as READ_ERROR; CDN lag disagree
     assert.equal(missingTag.recommendedAction, 'CATCH_UP_DIST_TAGS_ONLY');
 });
 
-test('H5: ReceiptStore refuses --resume across dryRun <-> live boundaries and mismatched --pinned-sha', () => {
+test('ReceiptStore refuses --resume across dryRun <-> live boundaries and mismatched --pinned-sha', () => {
     withTempDir((dir) => {
         const store = new ReceiptStore(dir, 'run-h5-1');
         store.initOrLoad({ mode: 'weekly-edge', line: 'next', pinnedSha: 'sha-aaa', dryRun: true, resume: false });
@@ -872,7 +878,7 @@ test('H5: ReceiptStore refuses --resume across dryRun <-> live boundaries and mi
     });
 });
 
-test('C1 & C2: single-step run never marks VERIFIED; cyber Wave #1 enforces private advisory embargo (no public PR)', async () => {
+test('single-step run never marks VERIFIED; cyber Wave #1 enforces private advisory embargo (no public PR)', async () => {
     await withTempDirAsync(async (dir) => {
         seedFixtureRepo(dir, { pkgCount: 4 });
         // Switch fixture to patch-only changeset for LTS line
@@ -900,7 +906,7 @@ test('C1 & C2: single-step run never marks VERIFIED; cyber Wave #1 enforces priv
     });
 });
 
-test('R2-H2 & R2-H3: evaluateFiveDimensionalState accepts ancestor tag SHA and detects hijacked latest without expectedLatestVersion', () => {
+test('evaluateFiveDimensionalState accepts ancestor tag SHA and detects hijacked latest without expectedLatestVersion', () => {
     const checkpoint = {
         runId: 'train-next-20261230T000000Z-abc123',
         line: 'next',
@@ -916,7 +922,7 @@ test('R2-H2 & R2-H3: evaluateFiveDimensionalState accepts ancestor tag SHA and d
         '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.9', latest: '6.2.8' } },
     };
 
-    // R2-H2: Tag SHA is a descendant merge commit of releaseSha -> TAG_MATCHES_SHA & COMPLETE_NO_ACTION!
+    // Tag SHA is a descendant merge commit of releaseSha -> TAG_MATCHES_SHA & COMPLETE_NO_ACTION!
     const okAncestry = evaluateFiveDimensionalState({
         checkpoint,
         executionState: 'COMPLETED',
@@ -938,7 +944,7 @@ test('R2-H2 & R2-H3: evaluateFiveDimensionalState accepts ancestor tag SHA and d
     assert.equal(badAncestry.dimensions.git, 'TAG_SHA_CONFLICT');
     assert.equal(badAncestry.recommendedAction, 'HARD_STOP_ESCALATE');
 
-    // R2-H3: Hijacked latest detected WITHOUT passing expectedLatestVersion!
+    // Hijacked latest detected WITHOUT passing expectedLatestVersion!
     const hijackedRead = {
         '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.9', latest: '6.3.0-edge.9' } },
     };
@@ -953,11 +959,11 @@ test('R2-H2 & R2-H3: evaluateFiveDimensionalState accepts ancestor tag SHA and d
     assert.equal(hijacked.recommendedAction, 'HARD_STOP_ESCALATE');
 });
 
-test('R2-H7, R2-H11 & R2-M1: neutral runId/checkpoint, deferred PR on 0-commit LTS tip, and --step cut-and-draft-pr cannot bypass LTS-First gate', async () => {
+test('neutral runId/checkpoint, deferred PR on 0-commit LTS tip, and --step cut-and-draft-pr cannot bypass LTS-First gate', async () => {
     await withTempDirAsync(async (repo) => {
         seedFixtureRepo(repo, { pkgCount: 2 });
 
-        // R2-H7: runId & checkpoint never contain mode/cyber
+        // runId & checkpoint never contain mode/cyber
         const neutralRunId = generateRunId('lts-cyber-fast-track', 'lts/6.2');
         assert.match(neutralRunId, /^train-lts-6\.2-/);
         assert.ok(!neutralRunId.includes('cyber'));
@@ -973,7 +979,7 @@ test('R2-H7, R2-H11 & R2-M1: neutral runId/checkpoint, deferred PR on 0-commit L
         });
         assert.equal(Object.prototype.hasOwnProperty.call(ckpt, 'mode'), false);
 
-        // R2-M1: Invoking --step cut-and-draft-pr on Wave #2 (lts/6.1) without verifiedPriorWaves MUST fail closed!
+        // Invoking --step cut-and-draft-pr on Wave #2 (lts/6.1) without verifiedPriorWaves MUST fail closed!
         const receiptDir = join(repo, 'receipts-m1');
         const blocked = await executeReleaseTrain(
             {
@@ -999,7 +1005,7 @@ test('R2-H7, R2-H11 & R2-M1: neutral runId/checkpoint, deferred PR on 0-commit L
         assert.equal(blocked.failedStep, 'cut-and-draft-pr');
         assert.match(blocked.steps['cut-and-draft-pr'].summary, /LTS-First gate refused/);
 
-        // R2-H11: On an LTS branch where pinnedSha equals baseBranch tip (0 commits ahead), Draft PR defers until bump!
+        // On an LTS branch where pinnedSha equals baseBranch tip (0 commits ahead), Draft PR defers until bump!
         execFileSync('git', ['branch', 'lts/6.1'], { cwd: repo, stdio: 'ignore' });
         const receiptDirLts = join(repo, 'receipts-h11');
         const ltsCut = await executeReleaseTrain(
@@ -1029,11 +1035,11 @@ test('R2-H7, R2-H11 & R2-M1: neutral runId/checkpoint, deferred PR on 0-commit L
     });
 });
 
-test('R2-H1 & R2-H4: dry-run preflight calls registry when not offline, and live preflight fails when HEAD != pinnedSha', async () => {
+test('dry-run preflight calls registry when not offline, and live preflight fails when HEAD != pinnedSha', async () => {
     await withTempDirAsync(async (repo) => {
         const git = seedFixtureRepo(repo, { pkgCount: 2 });
 
-        // R2-H1: With skipRegistryNetwork: false, dry-run MUST invoke fetchFn (never silently skip to offline!)
+        // With skipRegistryNetwork: false, dry-run MUST invoke fetchFn (never silently skip to offline!)
         let fetchCalls = 0;
         const dryRes = await runPreflight({
             repoRoot: repo,
@@ -1050,7 +1056,7 @@ test('R2-H1 & R2-H4: dry-run preflight calls registry when not offline, and live
         assert.equal(dryRes.ok, true);
         assert.ok(fetchCalls >= 2, `expected >=2 registry fetches, got ${fetchCalls}`);
 
-        // R2-H4: Live preflight MUST fail when HEAD differs from pinnedSha!
+        // Live preflight MUST fail when HEAD differs from pinnedSha!
         const firstSha = git(['rev-parse', 'HEAD']);
         writeFileSync(join(repo, 'README.md'), 'second commit\n');
         git(['add', 'README.md']);
@@ -1097,27 +1103,27 @@ test('loadCanonicalReleaseLines prefers next ledger over stale lts/* snapshot', 
     });
 });
 
-test('R3-H1, R3-M3, R3-L3 & R3-L4: npm-era lockfile detection, notes do not block step 6, strictOriginNext fails closed, neutral chat summary', async () => {
+test('npm-era lockfile detection, notes do not block step 6, strictOriginNext fails closed, neutral chat summary', async () => {
     const { detectPackageManager } = await import('../lib/prep-version-checkpoint.mjs');
     const { loadCanonicalReleaseLinesWithMeta } = await import('../lib/release-lines-loader.mjs');
 
     await withTempDirAsync(async (repo) => {
         const git = seedFixtureRepo(repo, { pkgCount: 2 });
 
-        // R3-H1: npm-era tree (package-lock.json only) detects npm; pnpm-lock.yaml detects pnpm
+        // npm-era tree (package-lock.json only) detects npm; pnpm-lock.yaml detects pnpm
         writeFileSync(join(repo, 'package-lock.json'), '{"name":"test","lockfileVersion":3}\n');
         assert.deepEqual(detectPackageManager(repo), { pm: 'npm', lockfile: 'package-lock.json' });
         writeFileSync(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
         assert.deepEqual(detectPackageManager(repo), { pm: 'pnpm', lockfile: 'pnpm-lock.yaml' });
 
-        // R3-L3: strictOriginNext fails closed on lts/* when origin/next ref does not exist!
+        // strictOriginNext fails closed on lts/* when origin/next ref does not exist!
         git(['checkout', '-b', 'lts/6.2']);
         assert.throws(
             () => loadCanonicalReleaseLinesWithMeta(repo, { strictOriginNext: true }),
             /cannot read canonical origin\/next:release-lines\.json/
         );
 
-        // R3-M3: missing release notes does NOT block COMPLETE_NO_ACTION in publish-reconcile (Step 8 runs after Step 6!)
+        // missing release notes does NOT block COMPLETE_NO_ACTION in publish-reconcile (Step 8 runs after Step 6!)
         const ckpt = {
             runId: 'train-next-20261230T000000Z-abc123',
             line: 'next',
@@ -1138,7 +1144,7 @@ test('R3-H1, R3-M3, R3-L3 & R3-L4: npm-era lockfile detection, notes do not bloc
         assert.equal(rec.recommendedAction, 'COMPLETE_NO_ACTION');
         assert.equal(rec.nextRunState, 'VERIFIED');
 
-        // R3-L4: releaseChatSummary omits mode string (never prints lts-cyber-fast-track)
+        // releaseChatSummary omits mode string (never prints lts-cyber-fast-track)
         const rendered = renderReleaseNotesAndComms({
             version: '6.2.9',
             mode: 'lts-cyber-fast-track',
@@ -1149,7 +1155,7 @@ test('R3-H1, R3-M3, R3-L3 & R3-L4: npm-era lockfile detection, notes do not bloc
     });
 });
 
-test('A-H10: missing CLI option values reject next flag (--publish-log --dry-run) and trailing --step', () => {
+test('missing CLI option values reject next flag (--publish-log --dry-run) and trailing --step', () => {
     assert.throws(
         () => parseReleaseTrainArgs(['--mode', 'weekly-edge', '--line', 'next', '--publish-log', '--dry-run']),
         /requires a value/
@@ -1160,7 +1166,7 @@ test('A-H10: missing CLI option values reject next flag (--publish-log --dry-run
     );
 });
 
-test('A-H7: first Edge release after candidate cut targets X.(Y+1).0-edge.0 instead of closed X.Y stream', async () => {
+test('first Edge release after candidate cut targets X.(Y+1).0-edge.0 instead of closed X.Y stream', async () => {
     const { computeReleaseTarget } = await import('../lib/cut-and-draft-pr.mjs');
     await withTempDirAsync(async (repo) => {
         const git = seedFixtureRepo(repo, { pkgCount: 2 });
@@ -1188,7 +1194,7 @@ test('A-H7: first Edge release after candidate cut targets X.(Y+1).0-edge.0 inst
     });
 });
 
-test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, integrity/gitHead check, 2-read dist-tag quorum, and superseded tags', async () => {
+test('terminal-only rePublish, live recovery dispatch, integrity/gitHead check, 2-read dist-tag quorum, and superseded tags', async () => {
     const { runPublishReconcile } = await import('../lib/publish-reconcile.mjs');
     const ckpt = {
         runId: 'train-next-20261230T000000Z-abc123',
@@ -1203,7 +1209,7 @@ test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, 
         ],
     };
 
-    // A-H4: executionState UNKNOWN refuses rePublishPermitted on partial publish!
+    // executionState UNKNOWN refuses rePublishPermitted on partial publish!
     const partialMap = {
         '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.9' }, integrity: 'sha512-aaa', gitHead: 'aaa111' },
         '@memberjunction/global': { exists: false, distTags: {} },
@@ -1216,7 +1222,7 @@ test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, 
     assert.equal(unknownExec.rePublishPermitted, false);
     assert.equal(unknownExec.recommendedAction, 'HOLD_IN_RECONCILING');
 
-    // A-M1: One read map omits a package -> READ_ERROR (never silently passes on 1 read!)
+    // One read map omits a package -> READ_ERROR (never silently passes on 1 read!)
     const missingFromRead2 = { '@memberjunction/core': partialMap['@memberjunction/core'] };
     const incomplete = evaluateFiveDimensionalState({
         checkpoint: ckpt,
@@ -1226,7 +1232,7 @@ test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, 
     assert.equal(incomplete.dimensions.artifacts, 'READ_ERROR');
     assert.equal(incomplete.ok, false);
 
-    // A-M1: Disagreeing dist-tags between read1 and read2 -> HOLD_IN_RECONCILING
+    // Disagreeing dist-tags between read1 and read2 -> HOLD_IN_RECONCILING
     const fullA = {
         '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.8' }, integrity: 'sha512-aaa', gitHead: 'aaa111' },
         '@memberjunction/global': { exists: true, distTags: { edge: '6.3.0-edge.9' }, integrity: 'sha512-bbb', gitHead: 'aaa111' },
@@ -1243,7 +1249,7 @@ test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, 
     assert.equal(tagDisagree.cdnLagDetected, true);
     assert.equal(tagDisagree.recommendedAction, 'HOLD_IN_RECONCILING');
 
-    // A-M1: Newer version already owns dist-tag -> SUPERSEDED (never recommends CATCH_UP_DIST_TAGS_ONLY!)
+    // Newer version already owns dist-tag -> SUPERSEDED (never recommends CATCH_UP_DIST_TAGS_ONLY!)
     const supersededMap = {
         '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.10' }, integrity: 'sha512-aaa', gitHead: 'aaa111' },
         '@memberjunction/global': { exists: true, distTags: { edge: '6.3.0-edge.10' }, integrity: 'sha512-bbb', gitHead: 'aaa111' },
@@ -1258,7 +1264,7 @@ test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, 
     assert.equal(superseded.dimensions.channels, 'SUPERSEDED');
     assert.equal(superseded.recommendedAction, 'COMPLETE_NO_ACTION');
 
-    // A-H6: Mismatched gitHead provenance triggers INTEGRITY_MISMATCH hard stop!
+    // Mismatched gitHead provenance triggers INTEGRITY_MISMATCH hard stop!
     const badProv = {
         '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.9' }, integrity: 'sha512-aaa', gitHead: 'deadbeef' },
         '@memberjunction/global': { exists: true, distTags: { edge: '6.3.0-edge.9' }, integrity: 'sha512-bbb', gitHead: 'aaa111' },
@@ -1271,7 +1277,7 @@ test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, 
     assert.equal(badIntegrity.dimensions.artifacts, 'INTEGRITY_MISMATCH');
     assert.equal(badIntegrity.recommendedAction, 'HARD_STOP_ESCALATE');
 
-    // A-H3: Live --resume dispatches recovery on terminal FAILED_MID_UPLOAD and re-probes!
+    // Live --resume dispatches recovery on terminal FAILED_MID_UPLOAD and re-probes!
     await withTempDirAsync(async (repo) => {
         const git = seedFixtureRepo(repo, { pkgCount: 2 });
         git(['update-ref', 'refs/remotes/origin/next', 'HEAD']);
@@ -1301,8 +1307,8 @@ test('A-H3, A-H4, A-H6 & A-M1: terminal-only rePublish, live recovery dispatch, 
     });
 });
 
-test('A-H9, A-M5, A-M9 & A-M10: workspace-private mismatch, manifest parse errors, explicit targetLine precedence, and exact git-ref release notes', async () => {
-    // A-M9: Consumer pinned to 6.1 with broad ^6.1.0 MUST stay pinned-other-line on 6.2.9!
+test('workspace-private mismatch, manifest parse errors, explicit targetLine precedence, and exact git-ref release notes', async () => {
+    // Consumer pinned to 6.1 with broad ^6.1.0 MUST stay pinned-other-line on 6.2.9!
     const plan = buildEstateMatrixPlan({
         repoRoot: REPO_ROOT,
         targetVersion: '6.2.9',
@@ -1322,7 +1328,7 @@ test('A-H9, A-M5, A-M9 & A-M10: workspace-private mismatch, manifest parse error
     assert.equal(plan.counts.pinnedOtherLine, 1);
     assert.equal(plan.counts.selectiveRepublish, 0);
 
-    // A-H9 & A-M5: Policy workspace-private without "private": true AND malformed JSON both fail preflight!
+    // Policy workspace-private without "private": true AND malformed JSON both fail preflight!
     await withTempDirAsync(async (repo) => {
         seedFixtureRepo(repo, { pkgCount: 2 });
         const brokenDir = join(repo, 'packages', 'BrokenJson');
@@ -1341,7 +1347,7 @@ test('A-H9, A-M5, A-M9 & A-M10: workspace-private mismatch, manifest parse error
         assert.ok(res.errors.some((e) => e.includes('MANIFEST_PARSE_ERROR')));
     });
 
-    // A-M10: Without includePendingChangesets, unconsumed working-tree .changeset/*.md are excluded!
+    // Without includePendingChangesets, unconsumed working-tree .changeset/*.md are excluded!
     await withTempDirAsync(async (repo) => {
         seedFixtureRepo(repo, { pkgCount: 2 });
         const strictCtx = collectReleaseNotesContext({ repoRoot: repo, targetRef: 'HEAD', includePendingChangesets: false });
@@ -1350,7 +1356,7 @@ test('A-H9, A-M5, A-M9 & A-M10: workspace-private mismatch, manifest parse error
     });
 });
 
-test('Astra-R2 C1, H1 & M5: embargo obligation persists across ledger flip, post-embargo resume skips re-versioning, and unindexed step receipts fail closed', async () => {
+test('embargo obligation persists across ledger flip, post-embargo resume skips re-versioning, and unindexed step receipts fail closed', async () => {
     const { runCutAndDraftPr } = await import('../lib/cut-and-draft-pr.mjs');
     const { runPrepVersionAndCheckpoint } = await import('../lib/prep-version-checkpoint.mjs');
     await withTempDirAsync(async (repo) => {
@@ -1361,7 +1367,7 @@ test('Astra-R2 C1, H1 & M5: embargo obligation persists across ledger flip, post
         git(['update-ref', 'refs/remotes/origin/next', 'HEAD']);
         const sha = git(['rev-parse', 'HEAD']);
 
-        // C1: Initial Wave #1 embargo on lts/6.2 (certified) -> PRIVATE_PUBLICATION_HANDOFF
+        // Initial Wave #1 embargo on lts/6.2 (certified) -> PRIVATE_PUBLICATION_HANDOFF
         const cut1 = await runCutAndDraftPr({
             repoRoot: repo,
             mode: 'lts-cyber-fast-track',
@@ -1384,7 +1390,7 @@ test('Astra-R2 C1, H1 & M5: embargo obligation persists across ledger flip, post
         git(['commit', '-m', 'flip ledger after private publish']);
         git(['update-ref', 'refs/remotes/origin/next', 'HEAD']);
 
-        // Resuming WITHOUT --verified-embargo-published MUST STILL halt (C1)!
+        // Resuming WITHOUT --verified-embargo-published MUST STILL halt!
         const cutStillBlocked = await runCutAndDraftPr({
             repoRoot: repo,
             mode: 'lts-cyber-fast-track',
@@ -1399,7 +1405,7 @@ test('Astra-R2 C1, H1 & M5: embargo obligation persists across ledger flip, post
         assert.equal(cutStillBlocked.status, 'reconciling');
         assert.equal(cutStillBlocked.target.targetVersion, '6.2.9');
 
-        // H1: Resuming WITH --verified-embargo-published preserves 6.2.9 (NOT 6.2.10) and skips re-versioning!
+        // Resuming WITH --verified-embargo-published preserves 6.2.9 (NOT 6.2.10) and skips re-versioning!
         const cutCleared = await runCutAndDraftPr({
             repoRoot: repo,
             mode: 'lts-cyber-fast-track',
@@ -1432,7 +1438,7 @@ test('Astra-R2 C1, H1 & M5: embargo obligation persists across ledger flip, post
         assert.equal(prepPost.postPublishDirectReconcile, true);
         assert.equal(prepPost.targetVersion, '6.2.9');
 
-        // M5: Unindexed step receipt file planted in steps/ directory MUST be rejected when runState is passed!
+        // Unindexed step receipt file planted in steps/ directory MUST be rejected when runState is passed!
         const forged = { step: 'preflight', runId: 'other-run', dryRun: true, pinnedSha: sha, status: 'passed' };
         forged.receiptHash = computeCanonicalHash(forged, 'receiptHash');
         writeFileSync(join(store.stepsDir, 'preflight.json'), JSON.stringify(forged, null, 2));
@@ -1440,10 +1446,10 @@ test('Astra-R2 C1, H1 & M5: embargo obligation persists across ledger flip, post
     });
 });
 
-test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenance requirement, superseded-unpublished stop, workspace-private mismatch TDZ, quorum & unpinned consumer', async () => {
+test('strict checkpoint verifier, provenance requirement, superseded-unpublished stop, workspace-private mismatch TDZ, quorum & unpinned consumer', async () => {
     const { verifyPrePublishCheckpoint } = await import('../../../.github/scripts/verify-pre-publish-checkpoint.mjs');
 
-    // H6: Malformed JSON and tampered checkpointHash fail closed in verifyPrePublishCheckpoint!
+    // Malformed JSON and tampered checkpointHash fail closed in verifyPrePublishCheckpoint!
     await withTempDirAsync(async (repo) => {
         const git = seedFixtureRepo(repo, { pkgCount: 2 });
         writeFileSync(join(repo, 'pre-publish-checkpoint.json'), '{ malformed json');
@@ -1463,7 +1469,7 @@ test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenan
         writeFileSync(join(repo, 'pre-publish-checkpoint.json'), JSON.stringify(badHashCkpt));
         assert.throws(() => verifyPrePublishCheckpoint({ repoRoot: repo }), /SHA-256 integrity verification/);
 
-        // M1: validateNpmPackages policy workspace-private without "private": true returns visibilityErrors cleanly (no TDZ!)
+        // validateNpmPackages policy workspace-private without "private": true returns visibilityErrors cleanly (no TDZ!)
         const res = await validateNpmPackages({
             repoRoot: repo,
             strict: true,
@@ -1489,7 +1495,7 @@ test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenan
         packages: [{ name: '@memberjunction/core', targetVersion: '6.3.0-edge.9', targetDistTag: 'edge' }],
     };
 
-    // H7: Live requireIntegrityEvidence rejects missing gitHead/attestations/expectedIntegrity!
+    // Live requireIntegrityEvidence rejects missing gitHead/attestations/expectedIntegrity!
     const noProv = { '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.9' }, integrity: 'sha512-x' } };
     const h7 = evaluateFiveDimensionalState({
         checkpoint: ckpt,
@@ -1499,7 +1505,7 @@ test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenan
     });
     assert.equal(h7.dimensions.artifacts, 'INTEGRITY_MISMATCH');
 
-    // H9: Missing target version behind newer dist-tag hard-stops (NEVER rePublishPermitted!)
+    // Missing target version behind newer dist-tag hard-stops (NEVER rePublishPermitted!)
     const behindNewer = { '@memberjunction/core': { exists: false, distTags: { edge: '6.3.0-edge.10' } } };
     const h9 = evaluateFiveDimensionalState({
         checkpoint: ckpt,
@@ -1509,7 +1515,7 @@ test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenan
     assert.equal(h9.rePublishPermitted, false);
     assert.equal(h9.recommendedAction, 'HARD_STOP_ESCALATE');
 
-    // M2: Single read rejected as READ_ERROR; contradictory `latest` across 2 reads holds in RECONCILING!
+    // Single read rejected as READ_ERROR; contradictory `latest` across 2 reads holds in RECONCILING!
     const singleRead = evaluateFiveDimensionalState({
         checkpoint: ckpt,
         executionState: 'COMPLETED',
@@ -1526,7 +1532,7 @@ test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenan
     assert.equal(m2.cdnLagDetected, true);
     assert.equal(m2.recommendedAction, 'HOLD_IN_RECONCILING');
 
-    // M3: SUPERSEDED still enforces missing git tag & bookkeeping (does NOT jump to COMPLETE_NO_ACTION!)
+    // SUPERSEDED still enforces missing git tag & bookkeeping (does NOT jump to COMPLETE_NO_ACTION!)
     const sup = { '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.10', latest: '6.2.8' }, integrity: 'sha512-x', gitHead: 'aaa111' } };
     const m3 = evaluateFiveDimensionalState({
         checkpoint: ckpt,
@@ -1538,7 +1544,7 @@ test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenan
     assert.equal(m3.dimensions.channels, 'SUPERSEDED');
     assert.equal(m3.recommendedAction, 'FINISH_GIT_TAG_AND_GH_RELEASE_ONLY');
 
-    // M6: Unpinned incompatible consumer with pending changesets classifies as selective-republish (NOT pinned-other-line!)
+    // Unpinned incompatible consumer with pending changesets classifies as selective-republish (NOT pinned-other-line!)
     const m6Plan = buildEstateMatrixPlan({
         repoRoot: REPO_ROOT,
         targetVersion: '6.2.9',
@@ -1553,7 +1559,7 @@ test('Astra-R2 H6, H7, H9, M1, M2, M3 & M6: strict checkpoint verifier, provenan
     assert.equal(m6Plan.counts.pinnedOtherLine, 0);
 });
 
-test('Astra-R3 C1, H4, H7, M5 & M7: embargo persisted at ordering, foreign/tampered checkpoint rejected, unverified attestation rejected, missing indexed receipt throws, live Step 8 refuses pre-bump SHA', async () => {
+test('embargo persisted at ordering, foreign/tampered checkpoint rejected, unverified attestation rejected, missing indexed receipt throws, live Step 8 refuses pre-bump SHA', async () => {
     const { runPrepVersionAndCheckpoint } = await import('../lib/prep-version-checkpoint.mjs');
     await withTempDirAsync(async (repo) => {
         const git = seedFixtureRepo(repo, { pkgCount: 2 });
@@ -1563,7 +1569,7 @@ test('Astra-R3 C1, H4, H7, M5 & M7: embargo persisted at ordering, foreign/tampe
         git(['update-ref', 'refs/remotes/origin/next', 'HEAD']);
         const sha = git(['rev-parse', 'HEAD']);
 
-        // C1: Ordering step persists embargoObligation BEFORE cut step ever runs!
+        // Ordering step persists embargoObligation BEFORE cut step ever runs!
         const rDir = join(repo, 'receipts-c1');
         const orderRun = await executeReleaseTrain(
             {
@@ -1590,7 +1596,7 @@ test('Astra-R3 C1, H4, H7, M5 & M7: embargo persisted at ordering, foreign/tampe
         assert.equal(savedState.embargoObligation?.required, true);
         assert.equal(savedState.target?.targetVersion, '6.2.9');
 
-        // H4: Foreign checkpoint (from another run targeting 6.2.10) rejected by loadCheckpoint(runState, prepReceipt)!
+        // Foreign checkpoint (from another run targeting 6.2.10) rejected by loadCheckpoint(runState, prepReceipt)!
         const store = new ReceiptStore(join(repo, 'receipts-h4'), 'train-lts-6.2-orig');
         const st = store.initOrLoad({ mode: 'lts-cyber-fast-track', line: 'lts/6.2', pinnedSha: sha, dryRun: false, resume: false });
         st.target = { targetVersion: '6.2.9' };
@@ -1608,7 +1614,7 @@ test('Astra-R3 C1, H4, H7, M5 & M7: embargo persisted at ordering, foreign/tampe
         store.saveCheckpoint(foreignCkpt);
         assert.throws(() => store.loadCheckpoint(st, { checkpointHash: foreignCkpt.checkpointHash, releaseSha: sha }), /does not match run target/);
 
-        // H4: Tampered private checkpoint fails closed on import!
+        // Tampered private checkpoint fails closed on import!
         writeFileSync(
             join(repo, 'pre-publish-checkpoint.json'),
             JSON.stringify({ runId: 'priv', line: 'lts/6.2', targetVersion: '6.2.9', releaseSha: sha, checkpointHash: 'bad' })
@@ -1630,12 +1636,12 @@ test('Astra-R3 C1, H4, H7, M5 & M7: embargo persisted at ordering, foreign/tampe
         );
         rmSync(join(repo, 'pre-publish-checkpoint.json'));
 
-        // M5: Missing indexed receipt file MUST throw (never return null and re-execute!)
+        // Missing indexed receipt file MUST throw (never return null and re-execute!)
         store.saveStepReceipt(st, 'preflight', { status: 'passed', ok: true, summary: 'ok' });
         rmSync(join(store.stepsDir, 'preflight.json'));
         assert.throws(() => store.loadStepReceipt('preflight', st), /indexed step receipt "preflight" is missing/);
 
-        // H7: Unverified hasAttestations alone does NOT satisfy requireIntegrityEvidence!
+        // Unverified hasAttestations alone does NOT satisfy requireIntegrityEvidence!
         const ckpt = {
             runId: st.runId,
             line: 'next',
@@ -1656,7 +1662,7 @@ test('Astra-R3 C1, H4, H7, M5 & M7: embargo persisted at ordering, foreign/tampe
         });
         assert.equal(h7.dimensions.artifacts, 'INTEGRITY_MISMATCH');
 
-        // M7: Standalone live Step 8 without verified tag or checkpoint fails closed!
+        // Standalone live Step 8 without verified tag or checkpoint fails closed!
         const rNotes = await executeReleaseTrain({
             mode: 'weekly-edge',
             line: 'next',
@@ -1679,7 +1685,7 @@ test('Astra-R3 C1, H4, H7, M5 & M7: embargo persisted at ordering, foreign/tampe
     });
 });
 
-test('Astra-R9 H5: consecutive recovery dispatch replaces token A with token B and persists active run B with rePublishPermitted=false', async () => {
+test('consecutive recovery dispatch replaces token A with token B and persists active run B with rePublishPermitted=false', async () => {
     const { runPublishReconcile } = await import('../lib/publish-reconcile.mjs');
     await withTempDirAsync(async (repo) => {
         const git = seedFixtureRepo(repo, { pkgCount: 2 });
@@ -1774,4 +1780,1505 @@ test('CodeQL security hardening: canonicalizeNpmPackageName, full encodePackageN
         if (prevOverride !== undefined) process.env.MJ_RELEASE_RECEIPT_DIR = prevOverride;
         if (prevRunner !== undefined) process.env.RUNNER_TEMP = prevRunner;
     }
+});
+
+test('prep-version-and-checkpoint refuses to invoke npm/pnpm when prep HEAD advances with unapproved source changes', async () => {
+    await withTempDirAsync(async (dir) => {
+        const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        git(['init', '-b', 'prep']);
+        git(['config', 'user.name', 'Test']);
+        git(['config', 'user.email', 'test@example.com']);
+        mkdirSync(join(dir, 'packages', 'MJServer'), { recursive: true });
+        writeFileSync(join(dir, 'package-lock.json'), '{}\n');
+        writeFileSync(join(dir, 'packages', 'MJServer', 'package.json'), JSON.stringify({ name: '@memberjunction/server', version: '6.3.0-edge.8' }, null, 2) + '\n');
+        writeFileSync(join(dir, 'source.js'), 'export const v = 1;\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'approved commit A']);
+        const shaA = git(['rev-parse', 'HEAD']);
+
+        // Advance prep branch with unapproved source change (commit B)
+        writeFileSync(join(dir, 'source.js'), 'export const v = 2; // unapproved\n');
+        git(['add', 'source.js']);
+        git(['commit', '-m', 'unapproved commit B']);
+
+        // Put a stub `npm` outside the git repo so working tree stays clean
+        const binDir = mkdtempSync(join(tmpdir(), 'mj-stub-npm-'));
+        const markerFile = join(binDir, 'npm-was-invoked');
+        const stubNpm = join(binDir, 'npm');
+        writeFileSync(stubNpm, `#!/bin/sh\necho "$@" > "${markerFile}"\nexit 42\n`, { mode: 0o755 });
+        const prevPath = process.env.PATH;
+        process.env.PATH = `${binDir}:${prevPath}`;
+        try {
+            await assert.rejects(
+                () =>
+                    runPrepVersionAndCheckpoint({
+                        repoRoot: dir,
+                        runId: 'run-unapproved-test',
+                        mode: 'weekly-edge',
+                        line: 'next',
+                        target: {
+                            line: 'next',
+                            baseBranch: 'main',
+                            prepBranch: 'prep',
+                            targetVersion: '6.3.0-edge.9',
+                            tagName: 'v6.3.0-edge.9',
+                            distTag: 'edge',
+                            embargoPrivateAdvisoryMode: false,
+                        },
+                        pinnedSha: shaA,
+                        dryRun: false,
+                        receiptStore: null,
+                    }),
+                /does not match approved SHA/i
+            );
+            assert.equal(
+                (() => {
+                    try { readFileSync(markerFile); return true; } catch { return false; }
+                })(),
+                false,
+                'npm must NEVER be invoked when HEAD differs from approved pinnedSha'
+            );
+        } finally {
+            process.env.PATH = prevPath;
+            rmSync(binDir, { recursive: true, force: true });
+        }
+    });
+});
+
+test('publish-reconcile tag check returns TAG_SHA_CONFLICT on drifted source, and TAG_MATCHES_SHA on clean merge or version.generated.ts', async () => {
+    await withTempDirAsync(async (dir) => {
+        const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        git(['init', '-b', 'main']);
+        git(['config', 'user.name', 'Test']);
+        git(['config', 'user.email', 'test@example.com']);
+        mkdirSync(join(dir, 'packages', 'GraphQLDataProvider', 'src'), { recursive: true });
+        writeFileSync(join(dir, 'source.js'), 'export const ok = true;\n');
+        writeFileSync(join(dir, 'packages', 'GraphQLDataProvider', 'src', 'version.generated.ts'), 'export const VERSION = "6.3.0-edge.8";\n');
+        writeFileSync(join(dir, 'release-lines.json'), JSON.stringify({ edge: { releases: { '6.3.0-edge.9': {} } }, lines: {} }, null, 2) + '\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'checkpoint commit A']);
+        const shaA = git(['rev-parse', 'HEAD']);
+
+        // Stub `gh release view` outside the git repo so working tree stays clean
+        const binDir = mkdtempSync(join(tmpdir(), 'mj-stub-gh-'));
+        writeFileSync(join(binDir, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+        const ckpt = {
+            schemaVersion: 1,
+            runId: 'run-tag-check',
+            line: 'next',
+            releaseSha: shaA,
+            targetVersion: '6.3.0-edge.9',
+            tagName: 'v6.3.0-edge.9',
+            distTag: 'edge',
+            packages: [{ name: '@memberjunction/core', targetVersion: '6.3.0-edge.9', targetDistTag: 'edge' }],
+        };
+        const fullRead = { '@memberjunction/core': { exists: true, distTags: { edge: '6.3.0-edge.9', latest: '6.2.8' } } };
+
+        const prevPath = process.env.PATH;
+        process.env.PATH = `${binDir}:${prevPath}`;
+        try {
+            // Case 1: Tag on commit B with changed source.js -> TAG_SHA_CONFLICT
+            writeFileSync(join(dir, 'source.js'), 'export const ok = false; // tampered\n');
+            git(['add', 'source.js']);
+            git(['commit', '-m', 'drifted commit B']);
+            const shaB = git(['rev-parse', 'HEAD']);
+            git(['tag', 'v6.3.0-edge.9', shaB]);
+            git(['update-ref', 'refs/remotes/origin/next', shaB]);
+
+            const badRes = await runPublishReconcile({
+                repoRoot: dir,
+                checkpoint: ckpt,
+                dryRun: false,
+                skipRemoteFetch: true,
+                executionProbeFn: () => 'COMPLETED',
+                registryProbeFn: () => [fullRead, fullRead],
+            });
+            assert.equal(badRes.reconciliation.dimensions.git, 'TAG_SHA_CONFLICT');
+            assert.equal(badRes.reconciliation.recommendedAction, 'HARD_STOP_ESCALATE');
+
+            // Case 2: Tag on post-release commit changing ONLY packages/GraphQLDataProvider/src/version.generated.ts -> TAG_MATCHES_SHA
+            git(['reset', '--hard', shaA]);
+            git(['tag', '-d', 'v6.3.0-edge.9']);
+            writeFileSync(join(dir, 'packages', 'GraphQLDataProvider', 'src', 'version.generated.ts'), 'export const VERSION = "6.3.0-edge.9";\n');
+            git(['add', 'packages/GraphQLDataProvider/src/version.generated.ts']);
+            git(['commit', '-m', 'chore: post-release generated files']);
+            const shaGen = git(['rev-parse', 'HEAD']);
+            git(['tag', 'v6.3.0-edge.9', shaGen]);
+            git(['update-ref', 'refs/remotes/origin/next', shaGen]);
+
+            const genRes = await runPublishReconcile({
+                repoRoot: dir,
+                checkpoint: ckpt,
+                dryRun: false,
+                skipRemoteFetch: true,
+                executionProbeFn: () => 'COMPLETED',
+                registryProbeFn: () => [fullRead, fullRead],
+            });
+            assert.equal(genRes.reconciliation.dimensions.git, 'TAG_MATCHES_SHA');
+
+            // Case 3: Valid empty merge commit (identical tree) -> TAG_MATCHES_SHA
+            git(['reset', '--hard', shaA]);
+            git(['tag', '-d', 'v6.3.0-edge.9']);
+            git(['commit', '--allow-empty', '-m', 'Merge release PR']);
+            const shaMerge = git(['rev-parse', 'HEAD']);
+            git(['tag', 'v6.3.0-edge.9', shaMerge]);
+            git(['update-ref', 'refs/remotes/origin/next', shaMerge]);
+
+            const mergeRes = await runPublishReconcile({
+                repoRoot: dir,
+                checkpoint: ckpt,
+                dryRun: false,
+                skipRemoteFetch: true,
+                executionProbeFn: () => 'COMPLETED',
+                registryProbeFn: () => [fullRead, fullRead],
+            });
+            assert.equal(mergeRes.reconciliation.dimensions.git, 'TAG_MATCHES_SHA');
+        } finally {
+            process.env.PATH = prevPath;
+            rmSync(binDir, { recursive: true, force: true });
+        }
+    });
+});
+
+test('probeRegistryQuorum resolves pnpm 6.x npm SLSA v1 attestation gitCommit when gitHead is absent and retries transient 429', async () => {
+    const releaseSha = '04f0f96ca7ea6fb037dd8a6b8ed2c06f0952aaa8';
+    const tarballBytes = Buffer.from('deterministic-tarball-payload');
+    const cryptoMod = await import('node:crypto');
+    const sha512Buf = cryptoMod.createHash('sha512').update(tarballBytes).digest();
+    const sri = `sha512-${sha512Buf.toString('base64')}`;
+    const sha512Hex = sha512Buf.toString('hex');
+
+    const slsaPayload = {
+        subject: [{ name: 'pkg:npm/%40memberjunction/core@6.3.0-edge.8', digest: { sha512: sha512Hex } }],
+        predicate: {
+            buildDefinition: {
+                resolvedDependencies: [{ uri: 'git+https://github.com/MemberJunction/MJ@refs/heads/main', digest: { gitCommit: releaseSha } }],
+            },
+        },
+    };
+    const attBundle = {
+        attestations: [
+            {
+                predicateType: 'https://slsa.dev/provenance/v1',
+                bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(slsaPayload)).toString('base64') } },
+            },
+        ],
+    };
+
+    const parsed = extractSlsaProvenanceCommit(attBundle, sri);
+    assert.equal(parsed.gitCommit, releaseSha);
+    assert.equal(parsed.subjectIntegrityMatched, true);
+
+    // Mismatched integrity must be rejected
+    const badParsed = extractSlsaProvenanceCommit(attBundle, 'sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==');
+    assert.equal(badParsed.gitCommit, null);
+    assert.equal(badParsed.subjectIntegrityMatched, false);
+
+    // Full probeRegistryQuorum with NO gitHead + transient 429 on first attempt -> retries and proves COMPLETE!
+    let packumentHits = 0;
+    const mockFetch = async (url) => {
+        if (url.includes('/-/npm/v1/attestations/')) {
+            return { ok: true, status: 200, json: async () => attBundle };
+        }
+        packumentHits++;
+        if (packumentHits === 1) {
+            return { ok: false, status: 429, json: async () => ({}) };
+        }
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+                'dist-tags': { edge: '6.3.0-edge.8', latest: '6.2.8' },
+                versions: {
+                    '6.3.0-edge.8': {
+                        // Deliberately NO gitHead (real pnpm publish shape!)
+                        dist: {
+                            integrity: sri,
+                            attestations: { url: 'https://registry.npmjs.org/-/npm/v1/attestations/@memberjunction%2fcore@6.3.0-edge.8' },
+                        },
+                    },
+                },
+            }),
+        };
+    };
+
+    const ckpt = {
+        releaseSha,
+        targetVersion: '6.3.0-edge.8',
+        tagName: 'v6.3.0-edge.8',
+        distTag: 'edge',
+        packages: [{ name: '@memberjunction/core', targetVersion: '6.3.0-edge.8', targetDistTag: 'edge' }],
+    };
+
+    const [r1, r2] = await probeRegistryQuorum(ckpt, {
+        fetchFn: mockFetch,
+        delayBetweenReadsMs: 0,
+        sleepFn: async () => {},
+    });
+    assert.ok(packumentHits >= 3, 'should have retried transient 429 and completed 2 quorum reads');
+    assert.equal(r1['@memberjunction/core'].provenanceSource, 'slsa-attestation');
+    assert.equal(r1['@memberjunction/core'].gitHead, releaseSha);
+    assert.equal(r1['@memberjunction/core'].gitHeadMatchesCheckpoint, true);
+
+    const evalRes = evaluateFiveDimensionalState({
+        checkpoint: ckpt,
+        executionState: 'COMPLETED',
+        registryReads: [r1, r2],
+        gitState: { tagExists: true, tagContainsReleaseSha: true, ghReleaseExists: true },
+        postReleaseState: { backMergeLanded: true, ledgerRecorded: true, notesPrExists: true },
+        requireIntegrityEvidence: true,
+    });
+    assert.equal(evalRes.dimensions.artifacts, 'COMPLETE');
+    assert.equal(evalRes.recommendedAction, 'COMPLETE_NO_ACTION');
+});
+
+test('preflight detects missing Metadata_Sync and missing PG migration counterparts, and warns on pre-existing duplicate AI models', async () => {
+    await withTempDirAsync(async (dir) => {
+        const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        git(['init', '-b', 'next']);
+        git(['config', 'user.name', 'Test']);
+        git(['config', 'user.email', 'test@example.com']);
+        mkdirSync(join(dir, 'migrations', 'v6'), { recursive: true });
+        mkdirSync(join(dir, 'migrations-pg', 'v6'), { recursive: true });
+        mkdirSync(join(dir, 'metadata', 'ai-models'), { recursive: true });
+        mkdirSync(join(dir, 'metadata', 'entities'), { recursive: true });
+
+        writeFileSync(join(dir, 'migrations', 'v6', 'V202610010000__v6.3.x__Metadata_Sync.sql'), '-- sync\n');
+        writeFileSync(join(dir, 'migrations-pg', 'v6', 'V202610010000__v6.3.x__Metadata_Sync.pg.sql'), '-- sync pg\n');
+        writeFileSync(join(dir, 'metadata', 'entities', '.entities.json'), '[]\n');
+        // Pre-existing duplicate AI model on prior release tag
+        writeFileSync(join(dir, 'metadata', 'ai-models', 'a.json'), JSON.stringify([{ fields: { Name: 'Nano Banana 2.1' } }]));
+        writeFileSync(join(dir, 'metadata', 'ai-models', 'b.json'), JSON.stringify([{ fields: { Name: 'Nano Banana 2.1' } }]));
+        git(['add', '.']);
+        git(['commit', '-m', 'v6.2.8 base']);
+        git(['tag', 'v6.2.8']);
+
+        // Clean immediately after Metadata_Sync, and pre-existing AI model duplicate is a warning (not error)
+        const cleanParity = checkMetadataSyncAndPgParity(dir, { line: 'next' });
+        assert.equal(cleanParity.ok, true);
+        const aiPreexisting = scanAiModelMetadata(dir);
+        assert.equal(aiPreexisting.ok, true);
+        assert.ok(aiPreexisting.warnings.some((w) => w.code === 'PREEXISTING_DUPLICATE_AI_MODEL_NAME'));
+
+        // Modify metadata/ and add a v6 SQL migration without PG counterpart + introduce a NEW duplicate AI model
+        writeFileSync(join(dir, 'metadata', 'entities', '.entities.json'), '[{"fields":{"Name":"New"}}]\n');
+        writeFileSync(join(dir, 'migrations', 'v6', 'V202612300001__v6.3.x__Missing_PG.sql'), '-- tsql only\n');
+        writeFileSync(join(dir, 'metadata', 'ai-models', 'c.json'), JSON.stringify([{ fields: { Name: 'Brand New Dup' } }]));
+        writeFileSync(join(dir, 'metadata', 'ai-models', 'd.json'), JSON.stringify([{ fields: { Name: 'Brand New Dup' } }]));
+        git(['add', '.']);
+        git(['commit', '-m', 'post-sync metadata and missing pg']);
+
+        const dirtyParity = checkMetadataSyncAndPgParity(dir, { line: 'next' });
+        assert.equal(dirtyParity.ok, false);
+        assert.equal(dirtyParity.metadataSyncRequired, true);
+        assert.equal(dirtyParity.missingPgMigrations.length, 1);
+
+        const aiNewDup = scanAiModelMetadata(dir);
+        assert.equal(aiNewDup.ok, false);
+        assert.ok(aiNewDup.issues.some((i) => i.code === 'DUPLICATE_AI_MODEL_NAME' && i.message.includes('Brand New Dup')));
+    });
+});
+
+test('verify-pre-publish-checkpoint supports squash/rebase merges via releaseTreeSha and rejects drifted squash trees', async () => {
+    await withTempDirAsync(async (dir) => {
+        const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        git(['init', '-b', 'main']);
+        git(['config', 'user.name', 'Test']);
+        git(['config', 'user.email', 'test@example.com']);
+        mkdirSync(join(dir, 'packages', 'MJServer'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'MJServer', 'package.json'), JSON.stringify({ name: '@memberjunction/server', version: '6.3.0-edge.8' }, null, 2) + '\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'base main']);
+
+        // Prep branch bumps to edge.9 and builds checkpoint with releaseTreeSha
+        git(['checkout', '-b', 'prep']);
+        writeFileSync(join(dir, 'packages', 'MJServer', 'package.json'), JSON.stringify({ name: '@memberjunction/server', version: '6.3.0-edge.9' }, null, 2) + '\n');
+        writeFileSync(join(dir, 'feature.js'), 'export const x = 1;\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'bump edge.9']);
+        const releaseSha = git(['rev-parse', 'HEAD']);
+
+        const ckpt = buildPrePublishCheckpoint({
+            repoRoot: dir,
+            runId: 'run-squash-test',
+            mode: 'weekly-edge',
+            line: 'next',
+            releaseSha,
+            targetVersion: '6.3.0-edge.9',
+            distTag: 'edge',
+            verifyExactVersion: true,
+        });
+        assert.ok(typeof ckpt.releaseTreeSha === 'string' && ckpt.releaseTreeSha.length === 64);
+        writeFileSync(join(dir, 'pre-publish-checkpoint.json'), JSON.stringify(ckpt, null, 2) + '\n');
+        git(['add', 'pre-publish-checkpoint.json']);
+        git(['commit', '-m', 'freeze checkpoint']);
+
+        // Squash-merge prep into main (releaseSha is NOT an ancestor of HEAD!)
+        git(['checkout', 'main']);
+        git(['merge', '--squash', 'prep']);
+        git(['commit', '-m', 'squash merge release PR']);
+
+        const okSquash = verifyPrePublishCheckpoint({ repoRoot: dir });
+        assert.equal(okSquash.checkpointVerified, true);
+        assert.equal(okSquash.verificationMode, 'tree-hash-squash-or-rebase');
+
+        // Mutating a source file on squash-merged main must fail closed
+        writeFileSync(join(dir, 'feature.js'), 'export const x = 999;\n');
+        git(['add', 'feature.js']);
+        git(['commit', '-m', 'drifted source after squash']);
+        assert.throws(() => verifyPrePublishCheckpoint({ repoRoot: dir }), /tree hash mismatch/i);
+    });
+});
+
+test('mixed-changeset-guard handles inline YAML comments, --files scoping, and --allow-major; lts/5 excludes EOL lines; seed script allows pre-merge + relative policy', async () => {
+    const parsed = parseChangesetFrontmatter('---\n"@memberjunction/core": patch # inline note\n---\n\nBody\n');
+    assert.equal(parsed.parseErrors.length, 0);
+    assert.equal(parsed.entries.length, 1);
+    assert.equal(parsed.entries[0].level, 'patch');
+
+    await withTempDirAsync(async (dir) => {
+        mkdirSync(join(dir, '.changeset'), { recursive: true });
+        writeFileSync(join(dir, '.changeset', 'config.json'), JSON.stringify({ ignore: ['mj_*'], fixed: [['@memberjunction/*']] }));
+        writeFileSync(join(dir, '.changeset', 'pr-good.md'), '---\n"@memberjunction/core": patch # ok\n---\n\nSafe PR fix\n');
+        writeFileSync(join(dir, '.changeset', 'base-major.md'), '---\n"@memberjunction/core": major\n---\n\nUnrelated major on base\n');
+
+        // Scoped to only PR's file -> passes despite unrelated major on base
+        const scoped = checkMixedChangesets({ repoRoot: dir, line: 'next', onlyFiles: ['.changeset/pr-good.md'] });
+        assert.equal(scoped.ok, true);
+        assert.equal(scoped.checkedFiles, 1);
+
+        // --allow-major permits major bumps when explicitly opted in
+        const majorAllowed = checkMixedChangesets({ repoRoot: dir, line: 'next', allowMajor: true });
+        assert.equal(majorAllowed.ok, true);
+
+        // cut-and-draft-pr lts/5 excludes EOL 5.40 and selects active 5.51
+        mkdirSync(join(dir, 'packages', 'MJServer'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'MJServer', 'package.json'), JSON.stringify({ name: '@memberjunction/server', version: '5.51.11' }));
+        writeFileSync(
+            join(dir, 'release-lines.json'),
+            JSON.stringify({
+                lines: {
+                    '5.40': { status: 'eol', newest: '5.40.9' },
+                    '5.51': { status: 'maintenance', newest: '5.51.11' },
+                    '6.2': { status: 'certified', newest: '6.2.8' },
+                },
+                edge: { newest: '6.3.0-edge.8' },
+            })
+        );
+        const lts5Target = computeReleaseTarget({ repoRoot: dir, mode: 'lts-patch', line: 'lts/5', strictOriginNext: false });
+        assert.equal(lts5Target.targetVersion, '5.51.12');
+
+        const cyberPlan = buildCyberFastTrackPlan({ repoRoot: dir, mode: 'lts-cyber-fast-track', requestedLine: 'lts/6.2', strictOriginNext: false });
+        const edgeWave = cyberPlan.orderedWaves.find((w) => w.branch === 'next');
+        assert.equal(edgeWave.concurrencyGroup, 'publish-edge-stream');
+
+        // seed-new-npm-package.sh: allows pre-merge @memberjunction/* missing on next, and resolves relative --visibility-policy from caller cwd!
+        const scriptPath = join(REPO_ROOT, '.github', 'scripts', 'seed-new-npm-package.sh');
+        const premergeOut = execFileSync(scriptPath, ['--dry-run', '@memberjunction/premerge-unseen-pkg'], {
+            cwd: dir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        assert.match(premergeOut, /cleared for public OIDC seed/i);
+
+        writeFileSync(
+            join(dir, 'rel-policy.json'),
+            JSON.stringify({ allowedPublicScopes: ['@memberjunction/'], restrictedPackages: ['@memberjunction/blocked-by-rel-policy'] })
+        );
+        assert.throws(() => {
+            execFileSync(scriptPath, ['--dry-run', '--visibility-policy', './rel-policy.json', '@memberjunction/blocked-by-rel-policy'], {
+                cwd: dir,
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+        });
+    });
+});
+
+test('probeRegistryQuorum accepts verified cross-ref LTS SLSA workflow provenance and rejects wrong workflow or repo', async () => {
+    const cryptoMod = await import('node:crypto');
+    const sha512Buf = cryptoMod.createHash('sha512').update(Buffer.from('lts-tarball')).digest();
+    const sri = `sha512-${sha512Buf.toString('base64')}`;
+    const sha512Hex = sha512Buf.toString('hex');
+
+    const makeBundle = ({ repo, workflowPath, ref, eventName }) => ({
+        attestations: [
+            {
+                predicateType: 'https://slsa.dev/provenance/v1',
+                bundle: {
+                    dsseEnvelope: {
+                        payload: Buffer.from(
+                            JSON.stringify({
+                                subject: [{ name: 'pkg:npm/%40memberjunction/core@6.2.8', digest: { sha512: sha512Hex } }],
+                                predicate: {
+                                    buildDefinition: {
+                                        externalParameters: { workflow: { repository: repo, path: workflowPath, ref } },
+                                        internalParameters: { github: { event_name: eventName } },
+                                        resolvedDependencies: [
+                                            { uri: `git+${repo}@${ref}`, digest: { gitCommit: '26f1b419223a823857b883b90c2473ede23d363c' } },
+                                        ],
+                                    },
+                                },
+                            })
+                        ).toString('base64'),
+                    },
+                },
+            },
+        ],
+    });
+
+    const ckpt = {
+        line: 'lts/6.2',
+        releaseSha: '14d1f945fa68621855b268ae66ff26ddf603b7ee',
+        targetVersion: '6.2.8',
+        tagName: 'v6.2.8',
+        distTag: 'latest',
+        packages: [{ name: '@memberjunction/core', targetVersion: '6.2.8', targetDistTag: 'latest' }],
+    };
+
+    const makeFetch = (bundle) => async (url) => {
+        if (url.includes('/-/npm/v1/attestations/')) return { ok: true, status: 200, json: async () => bundle };
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+                'dist-tags': { latest: '6.2.8' },
+                versions: { '6.2.8': { dist: { integrity: sri, attestations: { url: 'https://registry.npmjs.org/-/npm/v1/attestations/@memberjunction%2fcore@6.2.8' } } } },
+            }),
+        };
+    };
+
+    const validBundle = makeBundle({
+        repo: 'https://github.com/MemberJunction/MJ',
+        workflowPath: '.github/workflows/publish.yml',
+        ref: 'refs/heads/next',
+        eventName: 'workflow_dispatch',
+    });
+    const [okRead] = await probeRegistryQuorum(ckpt, { fetchFn: makeFetch(validBundle), delayBetweenReadsMs: 0, sleepFn: async () => {} });
+    assert.equal(okRead['@memberjunction/core'].provenanceSource, 'slsa-lts-workflow-attestation');
+    assert.equal(okRead['@memberjunction/core'].gitHeadMatchesCheckpoint, true);
+
+    // Wrong workflow path MUST fail closed
+    const badWf = makeBundle({
+        repo: 'https://github.com/MemberJunction/MJ',
+        workflowPath: '.github/workflows/untrusted.yml',
+        ref: 'refs/heads/next',
+        eventName: 'workflow_dispatch',
+    });
+    const [badRead] = await probeRegistryQuorum(ckpt, { fetchFn: makeFetch(badWf), delayBetweenReadsMs: 0, sleepFn: async () => {} });
+    assert.equal(badRead['@memberjunction/core'].gitHeadMatchesCheckpoint, false);
+});
+
+test('approved-prep-sha resolution, strict freeze parity, missing migrations-pg, lts/5 PG parity, 3rd duplicate AI model, EOL refusal, and checkpoint dbImpact', async () => {
+    // H3: --allow-pending-metadata-sync forbidden on live freeze/full
+    assert.throws(
+        () => parseReleaseTrainArgs(['--mode', 'weekly-edge', '--line', 'next', '--allow-pending-metadata-sync']),
+        /only permitted with --dry-run or --prep-phase cut-only/i
+    );
+    assert.throws(
+        () => parseReleaseTrainArgs(['--mode', 'weekly-edge', '--line', 'next', '--prep-phase', 'freeze-checkpoint', '--allow-pending-metadata-sync']),
+        /only permitted with --dry-run or --prep-phase cut-only/i
+    );
+
+    await withTempDirAsync(async (dir) => {
+        const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        git(['init', '-b', 'lts/5']);
+        git(['config', 'user.name', 'Test']);
+        git(['config', 'user.email', 'test@example.com']);
+
+        // L4: EOL-only line refuses cleanly
+        mkdirSync(join(dir, 'packages', 'MJServer'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'MJServer', 'package.json'), JSON.stringify({ name: '@memberjunction/server', version: '5.40.9' }));
+        writeFileSync(join(dir, 'release-lines.json'), JSON.stringify({ lines: { '5.40': { status: 'eol', newest: '5.40.9' } }, edge: { newest: '6.3.0-edge.8' } }));
+        assert.throws(
+            () => computeReleaseTarget({ repoRoot: dir, mode: 'lts-patch', line: 'lts/5', strictOriginNext: false }),
+            /is EOL/i
+        );
+
+        // H5: Missing migrations-pg/ directory + lts/5 new migration + missing Metadata_Sync history MUST all be detected
+        mkdirSync(join(dir, 'migrations', 'v5'), { recursive: true });
+        mkdirSync(join(dir, 'metadata', 'ai-models'), { recursive: true });
+        writeFileSync(join(dir, 'metadata', 'ai-models', 'a.json'), JSON.stringify([{ fields: { Name: 'Existing Dup' } }]));
+        writeFileSync(join(dir, 'metadata', 'ai-models', 'b.json'), JSON.stringify([{ fields: { Name: 'Existing Dup' } }]));
+        git(['add', '.']);
+        git(['commit', '-m', 'v5.51.11 base']);
+        git(['tag', 'v5.51.11']);
+        const shaBase = git(['rev-parse', 'HEAD']);
+
+        // Add an lts/5 migration (with NO migrations-pg/ dir at all!), edit metadata/ with NO Metadata_Sync history, and add a 3rd copy of Existing Dup (L2)
+        writeFileSync(join(dir, 'migrations', 'v5', 'V202612300100__v5.51.x__Fix_Schema.sql'), 'CREATE TABLE __mj.NewTable (ID INT);\n');
+        writeFileSync(join(dir, 'metadata', 'ai-models', 'c.json'), JSON.stringify([{ fields: { Name: 'Existing Dup' } }]));
+        git(['add', '.']);
+        git(['commit', '-m', 'lts/5 schema migration and 3rd dup']);
+        const shaChild = git(['rev-parse', 'HEAD']);
+
+        const parity = checkMetadataSyncAndPgParity(dir, { line: 'lts/5' });
+        assert.equal(parity.ok, false);
+        assert.equal(parity.metadataSyncRequired, true, 'must flag metadata changes since prevTag when no Metadata_Sync exists');
+        assert.equal(parity.missingPgMigrations.length, 1, 'must catch missing PG counterpart on lts/5 even when migrations-pg/ dir is absent');
+
+        const aiScan = scanAiModelMetadata(dir);
+        assert.equal(aiScan.ok, false, 'adding a 3rd duplicate under an existing duplicate AI model name must fail');
+        assert.ok(aiScan.issues.some((i) => i.code === 'DUPLICATE_AI_MODEL_NAME'));
+
+        // M5: Checkpoint records classified dbImpact ('schema' for CREATE TABLE)
+        const ckpt = buildPrePublishCheckpoint({
+            repoRoot: dir,
+            runId: 'run-dbimpact',
+            mode: 'lts-patch',
+            line: 'lts/5',
+            releaseSha: shaChild,
+            targetVersion: '5.40.9',
+            distTag: 'lts-5',
+            verifyExactVersion: false,
+        });
+        assert.equal(ckpt.dbImpact, 'schema');
+
+        // H1: executeReleaseTrain with --approved-prep-sha resolves cleanly (no ReferenceError: resolveSha)
+        writeFileSync(join(dir, 'release-lines.json'), JSON.stringify({ lines: { '5.51': { status: 'maintenance', newest: '5.51.11' } }, edge: { newest: '6.3.0-edge.8' } }));
+        git(['add', 'release-lines.json']);
+        git(['commit', '-m', 'restore active lts/5 line']);
+        const shaApproved = git(['rev-parse', 'HEAD']);
+        const receiptDir = join(dir, '.receipts');
+        const dryRes = await executeReleaseTrain(
+            parseReleaseTrainArgs([
+                '--mode', 'lts-patch',
+                '--line', 'lts/5',
+                '--repo-root', dir,
+                '--pinned-sha', shaBase,
+                '--approved-prep-sha', shaApproved,
+                '--prep-phase', 'cut-only',
+                '--dry-run',
+                '--offline',
+                '--receipt-dir', receiptDir,
+            ]),
+            { skipRegistryNetwork: true, logger: () => {} }
+        );
+        // Should execute cleanly without ReferenceError (preflight fails on 3rd AI dup, proving approved-prep-sha resolved!)
+        assert.ok(dryRes.runId);
+    });
+});
+
+test('workspace staging filters strictly by declared pnpm-workspace globs, checkpoint classifies root R__ SQL migrations, and Edge pre-mode major calculation matches Changesets initialVersions', async () => {
+    // 1. Declared workspace glob filtering on the real MJ repository excludes non-workspace fixture manifests
+    const realGlobs = loadDeclaredWorkspaceGlobs(REPO_ROOT);
+    assert.ok(Array.isArray(realGlobs) && realGlobs.length > 0, 'pnpm-workspace.yaml globs must load');
+    const realAllowed = collectAllowedReleaseStagingPaths(REPO_ROOT);
+    assert.equal(realAllowed.has('packages/MJCore/package.json'), true);
+    assert.equal(realAllowed.has('packages/MJCore/CHANGELOG.md'), true);
+    assert.equal(realAllowed.has('packages/React/test-harness/react-test-example/package.json'), false);
+
+    await withTempDirAsync(async (dir) => {
+        const git = seedFixtureRepo(dir, { pkgCount: 1, version: '6.3.0-edge.8' });
+        writeFileSync(join(dir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n  - '!packages/excluded-pkg'\n");
+        mkdirSync(join(dir, 'packages', 'excluded-pkg'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'excluded-pkg', 'package.json'), JSON.stringify({ name: '@memberjunction/excluded', version: '6.3.0-edge.8' }));
+        mkdirSync(join(dir, 'packages', 'React', 'test-harness', 'example'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'React', 'test-harness', 'example', 'package.json'), JSON.stringify({ name: 'example', version: '0.0.1' }));
+        const allowed = collectAllowedReleaseStagingPaths(dir);
+        assert.equal(allowed.has('packages/MJServer/package.json'), true);
+        assert.equal(allowed.has('packages/excluded-pkg/package.json'), false);
+        assert.equal(allowed.has('packages/React/test-harness/example/package.json'), false);
+
+        // 2. Root-level repeatable SQL migration (migrations/R__RefreshMetadata.sql) classifies dbImpact as schema
+        git(['tag', '-f', 'v6.3.0-edge.8']);
+        mkdirSync(join(dir, 'migrations'), { recursive: true });
+        writeFileSync(join(dir, 'migrations', 'R__RefreshMetadata.sql'), 'CREATE OR ALTER VIEW __mj.vwTest AS SELECT 1 AS A;\n');
+        git(['add', 'migrations/R__RefreshMetadata.sql']);
+        git(['commit', '-m', 'add root repeatable migration']);
+        const headSha = git(['rev-parse', 'HEAD']);
+        const ckpt = buildPrePublishCheckpoint({
+            repoRoot: dir,
+            runId: 'run-root-repeatable',
+            mode: 'weekly-edge',
+            line: 'next',
+            releaseSha: headSha,
+            targetVersion: '6.3.0-edge.9',
+            distTag: 'edge',
+        });
+        assert.equal(ckpt.dbImpact, 'schema');
+
+        // 3. Subsequent major changeset on 7.0.0-edge.9 (with initialVersions 6.2.0) computes 7.0.0-edge.10, NOT 8.0.0-edge.10
+        mkdirSync(join(dir, 'packages', 'MJServer'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'MJServer', 'package.json'), JSON.stringify({ name: '@memberjunction/server', version: '7.0.0-edge.9' }));
+        writeFileSync(
+            join(dir, '.changeset', 'pre.json'),
+            JSON.stringify({ mode: 'pre', tag: 'edge', initialVersions: { '@memberjunction/server': '6.2.0' }, changesets: [] })
+        );
+        writeFileSync(
+            join(dir, 'release-lines.json'),
+            JSON.stringify({ lines: { '6.2': { status: 'certified', newest: '6.2.8' } }, edge: { newest: '7.0.0-edge.9' } })
+        );
+        writeFileSync(join(dir, '.changeset', 'second-major.md'), '---\n"@memberjunction/server": major\n---\n\nSecond breaking change\n');
+        const secondMajorTarget = computeReleaseTarget({ repoRoot: dir, mode: 'weekly-edge', line: 'next', strictOriginNext: false });
+        assert.equal(secondMajorTarget.targetVersion, '7.0.0-edge.10');
+        assert.equal(secondMajorTarget.prepBranch, 'release/v7.0-edge10-prep');
+
+        // First major changeset on 6.3.0-edge.8 (with initialVersions 6.2.0) still escalates to 7.0.0-edge.9
+        writeFileSync(join(dir, 'packages', 'MJServer', 'package.json'), JSON.stringify({ name: '@memberjunction/server', version: '6.3.0-edge.8' }));
+        writeFileSync(
+            join(dir, 'release-lines.json'),
+            JSON.stringify({ lines: { '6.2': { status: 'certified', newest: '6.2.8' } }, edge: { newest: '6.3.0-edge.8' } })
+        );
+        const firstMajorTarget = computeReleaseTarget({ repoRoot: dir, mode: 'weekly-edge', line: 'next', strictOriginNext: false });
+        assert.equal(firstMajorTarget.targetVersion, '7.0.0-edge.9');
+        assert.equal(firstMajorTarget.prepBranch, 'release/v7.0-edge9-prep');
+    });
+});
+
+test('changing --approved-prep-sha invalidates prior recorded checkpoints and forces fresh preflight, checkpoint, and back-merge rehearsal', async () => {
+    await withTempDirAsync(async (root) => {
+        const repo = join(root, 'repo');
+        const receiptDir = join(root, 'receipts');
+        mkdirSync(repo, { recursive: true });
+        const git = seedFixtureRepo(repo, { pkgCount: 1, version: '6.3.0-edge.8' });
+        writeFileSync(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+        writeFileSync(join(repo, 'shared.txt'), 'base-line\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'base']);
+        git(['tag', '-f', 'v6.3.0-edge.8']);
+        const baseSha = git(['rev-parse', 'HEAD']);
+
+        // Advance next with a conflicting edit to shared.txt
+        writeFileSync(join(repo, 'shared.txt'), 'next-line\n');
+        git(['add', 'shared.txt']);
+        git(['commit', '-m', 'next edit']);
+        git(['update-ref', 'refs/remotes/origin/next', 'HEAD']);
+
+        // Branch prep from baseSha with a conflicting edit (commit A), then a resolved commit (commit E)
+        git(['checkout', '-b', 'release/v6.3-edge9-prep', baseSha]);
+        writeFileSync(join(repo, 'shared.txt'), 'prep-conflict-line\n');
+        git(['add', 'shared.txt']);
+        git(['commit', '-m', 'conflicting prep commit A']);
+        const shaA = git(['rev-parse', 'HEAD']);
+
+        // 1. Dry-run stops at rehearse-back-merge failure on commit A
+        const baseArgs = {
+            mode: 'weekly-edge',
+            line: 'next',
+            pinnedSha: shaA,
+            dryRun: true,
+            offline: true,
+            resume: null,
+            receiptDir,
+            repoRoot: repo,
+            onlyStep: null,
+            prepPhase: 'full',
+            approvedPrepSha: null,
+            allowPendingMetadataSync: false,
+            allowMajor: false,
+            simulatePartialPublish: null,
+            estateManifest: null,
+            visibilityPolicy: null,
+            publishLogPath: null,
+            verifiedPriorWaves: false,
+            json: true,
+        };
+        const run1 = await executeReleaseTrain(baseArgs, { skipRegistryNetwork: true });
+        assert.equal(run1.ok, false);
+        assert.equal(run1.failedStep, 'rehearse-back-merge');
+
+        // Commit conflict resolution E onto prep branch AFTER rehearsal failed on A
+        writeFileSync(join(repo, 'shared.txt'), 'next-line\n');
+        writeFileSync(join(repo, 'clean-fix.txt'), 'resolved\n');
+        git(['add', 'shared.txt', 'clean-fix.txt']);
+        git(['commit', '-m', 'resolved prep commit E']);
+        const shaE = git(['rev-parse', 'HEAD']);
+
+        // 2. Resuming with --approved-prep-sha E MUST re-run preflight + prep-version-and-checkpoint + rehearse E (NOT stale A!)
+        const run2 = await executeReleaseTrain(
+            { ...baseArgs, resume: run1.runId, approvedPrepSha: shaE },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(run2.ok, true);
+        const prepReceipt2 = JSON.parse(readFileSync(join(receiptDir, run1.runId, 'steps', 'prep-version-and-checkpoint.json'), 'utf8'));
+        const rehearseReceipt2 = JSON.parse(readFileSync(join(receiptDir, run1.runId, 'steps', 'rehearse-back-merge.json'), 'utf8'));
+        const ckpt2 = JSON.parse(readFileSync(join(receiptDir, run1.runId, 'pre-publish-checkpoint.json'), 'utf8'));
+        assert.equal(prepReceipt2.approvedPrepSha, shaE);
+        assert.equal(ckpt2.releaseSha, shaE);
+        assert.equal(rehearseReceipt2.sourceRef, shaE);
+
+        // 3. In live mode, changing --approved-prep-sha clears previously recorded checkpoint SHAs and refuses
+        //    direct prep-version-and-checkpoint unless preflight ran on the NEW approved commit!
+        const liveReceiptDir = join(root, 'live-receipts');
+        const store = new ReceiptStore(liveReceiptDir, 'train-next-live-invalidate');
+        const st = store.initOrLoad({ mode: 'weekly-edge', line: 'next', pinnedSha: shaA, dryRun: false, resume: false });
+        st.approvedPrepSha = shaA;
+        st.recordedPrepSourceSha = shaA;
+        st.recordedPrepReleaseSha = shaA;
+        st.recordedPrepCheckpointCommitSha = shaA;
+        st.recordedPrepCheckpointHash = 'abc123';
+        st.target = {
+            mode: 'weekly-edge',
+            line: 'next',
+            targetVersion: '6.3.0-edge.9',
+            tagName: 'v6.3.0-edge.9',
+            distTag: 'edge',
+            baseBranch: 'main',
+            prepBranch: 'release/v6.3-edge9-prep',
+            embargoPrivateAdvisoryMode: false,
+        };
+        store.saveStepReceipt(st, 'preflight', {
+            status: 'passed',
+            ok: true,
+            resolvedPinnedSha: shaA,
+            checks: { migrationParity: { ok: true } },
+            summary: 'passed on A',
+        });
+        store.saveStepReceipt(st, 'cut-and-draft-pr', {
+            status: 'passed',
+            ok: true,
+            target: st.target,
+            summary: 'cut on A',
+        });
+        store.saveState(st);
+
+        // Direct step prep-version-and-checkpoint with NEW --approved-prep-sha E MUST fail closed
+        // and clear the stale recordedPrep* fields from runState!
+        const liveRun = await executeReleaseTrain(
+            {
+                ...baseArgs,
+                dryRun: false,
+                receiptDir: liveReceiptDir,
+                resume: 'train-next-live-invalidate',
+                onlyStep: 'prep-version-and-checkpoint',
+                approvedPrepSha: shaE,
+            },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(liveRun.ok, false);
+        assert.equal(liveRun.failedStep, 'prep-version-and-checkpoint');
+        const updatedState = JSON.parse(readFileSync(join(liveReceiptDir, 'train-next-live-invalidate', 'run-state.json'), 'utf8'));
+        assert.equal(updatedState.recordedPrepSourceSha, null);
+        assert.equal(updatedState.recordedPrepCheckpointCommitSha, null);
+        assert.equal(updatedState.recordedPrepReleaseSha, null);
+        assert.equal(updatedState.approvedPrepSha, shaE);
+    });
+});
+
+test('approval change blocks stale publish-reconcile dispatch, failed prep receipt never overrides authoritative checkpoint binding, split-step resume & dry-run checkout inspection, globstar negation, and divergent local prep protection', async () => {
+    // 1. Globstar negation (!packages/**/MJCore) must exclude packages/MJCore (zero intermediate dirs) AND nested packages/a/MJCore
+    await withTempDirAsync(async (outerRoot) => {
+        const dir = join(outerRoot, 'repo');
+        mkdirSync(dir, { recursive: true });
+        const git = seedFixtureRepo(dir, { pkgCount: 1 });
+        writeFileSync(join(dir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n  - 'packages/*/*'\n  - '!packages/**/MJCore'\n");
+        mkdirSync(join(dir, 'packages', 'MJCore'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'MJCore', 'package.json'), JSON.stringify({ name: '@memberjunction/core', version: '6.3.0-edge.8' }));
+        mkdirSync(join(dir, 'packages', 'sub', 'MJCore'), { recursive: true });
+        writeFileSync(join(dir, 'packages', 'sub', 'MJCore', 'package.json'), JSON.stringify({ name: '@memberjunction/core-sub', version: '6.3.0-edge.8' }));
+        const allowed = collectAllowedReleaseStagingPaths(dir);
+        assert.equal(allowed.has('packages/MJServer/package.json'), true);
+        assert.equal(allowed.has('packages/MJCore/package.json'), false);
+        assert.equal(allowed.has('packages/MJCore/CHANGELOG.md'), false);
+        assert.equal(allowed.has('packages/sub/MJCore/package.json'), false);
+
+        // 2. Approval change invalidates dependent receipts and blocks stale publish-reconcile dispatch!
+        writeFileSync(join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'commit A']);
+        const shaA = git(['rev-parse', 'HEAD']);
+        writeFileSync(join(dir, 'change.txt'), 'e\n');
+        git(['add', 'change.txt']);
+        git(['commit', '-m', 'commit E']);
+        const shaE = git(['rev-parse', 'HEAD']);
+        git(['update-ref', 'refs/remotes/origin/next', shaA]);
+
+        const recDir = join(outerRoot, 'approval-dispatch-receipts');
+        const store = new ReceiptStore(recDir, 'retry-dispatch');
+        const st = store.initOrLoad({ mode: 'weekly-edge', line: 'next', pinnedSha: shaA, dryRun: false, resume: false });
+        st.approvedPrepSha = shaA;
+        st.recordedPrepSourceSha = shaA;
+        const ck = store.saveCheckpoint({
+            runId: 'retry-dispatch',
+            line: 'next',
+            releaseSha: shaA,
+            targetVersion: '6.3.0-edge.9',
+            tagName: 'v6.3.0-edge.9',
+            distTag: 'edge',
+            packages: [{ name: '@memberjunction/server', targetVersion: '6.3.0-edge.9', visibilityTier: 'public-public', targetDistTag: 'edge' }],
+        });
+        st.checkpointHash = ck.checkpointHash;
+        store.saveStepReceipt(st, 'prep-version-and-checkpoint', {
+            status: 'passed',
+            ok: true,
+            approvedPrepSha: shaA,
+            releaseSha: ck.releaseSha,
+            checkpointHash: ck.checkpointHash,
+            summary: 'built for A',
+        });
+        store.saveState(st);
+
+        let dispatchCalled = false;
+        const absent = { '@memberjunction/server': { exists: false, distTags: {} } };
+        const reconcileRes = await executeReleaseTrain(
+            {
+                mode: 'weekly-edge',
+                line: 'next',
+                pinnedSha: shaA,
+                dryRun: false,
+                offline: true,
+                resume: 'retry-dispatch',
+                receiptDir: recDir,
+                repoRoot: dir,
+                onlyStep: 'publish-reconcile',
+                approvedPrepSha: shaE,
+                dispatchPublish: true,
+                prepPhase: 'full',
+                allowPendingMetadataSync: false,
+                allowMajor: false,
+                simulatePartialPublish: null,
+                estateManifest: null,
+                visibilityPolicy: null,
+                publishLogPath: null,
+                verifiedPriorWaves: false,
+                json: true,
+            },
+            {
+                skipRemoteFetch: true,
+                executionProbeFn: () => 'FAILED_PRE_UPLOAD',
+                registryProbeFn: () => [absent, absent],
+                dispatchRecoveryPublishFn: async () => {
+                    dispatchCalled = true;
+                    return { dispatchedRunId: '999' };
+                },
+            }
+        );
+        assert.equal(reconcileRes.ok, false);
+        assert.equal(dispatchCalled, false, 'stale checkpoint must NEVER authorize recovery dispatch after approval change');
+
+        // 3. Dry-run preflight with HEAD at clean commit A and --approved-prep-sha E (which adds an un-converted SQL migration)
+        //    MUST inspect commit E via detached worktree and FAIL PG migration parity!
+        mkdirSync(join(dir, 'migrations', 'v6'), { recursive: true });
+        writeFileSync(join(dir, 'migrations', 'v6', 'V202612310000__v6.3.x__MissingPg.sql'), 'CREATE TABLE __mj.TestTbl (ID UNIQUEIDENTIFIER);\n');
+        git(['add', 'migrations/v6/V202612310000__v6.3.x__MissingPg.sql']);
+        git(['commit', '-m', 'commit E2 missing PG']);
+        const shaMissingPg = git(['rev-parse', 'HEAD']);
+        git(['checkout', '-q', shaA]); // HEAD is back on clean commit A!
+
+        const dryPreflightE2 = await executeReleaseTrain(
+            {
+                mode: 'weekly-edge',
+                line: 'next',
+                pinnedSha: shaA,
+                approvedPrepSha: shaMissingPg,
+                dryRun: true,
+                offline: true,
+                resume: null,
+                receiptDir: join(outerRoot, 'approval-dryrun-wt'),
+                repoRoot: dir,
+                onlyStep: 'preflight',
+                prepPhase: 'full',
+                allowPendingMetadataSync: false,
+                allowMajor: false,
+                simulatePartialPublish: null,
+                estateManifest: null,
+                visibilityPolicy: null,
+                publishLogPath: null,
+                verifiedPriorWaves: false,
+                json: true,
+            },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(dryPreflightE2.ok, false, 'dry-run preflight MUST inspect approved commit E via detached worktree, not HEAD A');
+        assert.equal(dryPreflightE2.failedStep, 'preflight');
+        assert.equal(git(['rev-parse', 'HEAD']), shaA, 'dry-run detached worktree must leave caller HEAD untouched');
+
+        // 4. Direct --step rehearse-back-merge with a new --approved-prep-sha without rebuilding checkpoint MUST fail
+        const rehearseNoCkpt = await executeReleaseTrain(
+            {
+                mode: 'weekly-edge',
+                line: 'next',
+                pinnedSha: shaA,
+                approvedPrepSha: shaE,
+                dryRun: true,
+                offline: true,
+                resume: null,
+                receiptDir: join(outerRoot, 'approval-rehearse-nockpt'),
+                repoRoot: dir,
+                onlyStep: 'rehearse-back-merge',
+                prepPhase: 'full',
+                allowPendingMetadataSync: false,
+                allowMajor: false,
+                simulatePartialPublish: null,
+                estateManifest: null,
+                visibilityPolicy: null,
+                publishLogPath: null,
+                verifiedPriorWaves: false,
+                json: true,
+            },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(rehearseNoCkpt.ok, false);
+        assert.equal(rehearseNoCkpt.failedStep, 'rehearse-back-merge');
+
+        // 5. Failed prep receipt without checkpointHash MUST NOT bypass verifiedResumedCheckpoint hash enforcement!
+        git(['checkout', '-B', 'release/v6.3-edge9-prep', shaA]);
+        const oldCkptOnDisk = {
+            runId: 'fail-override-test',
+            line: 'next',
+            releaseSha: shaA,
+            targetVersion: '6.3.0-edge.9',
+            distTag: 'edge',
+            packages: [],
+        };
+        const tmpStore = new ReceiptStore(join(outerRoot, 'approval-fail-override'), 'fail-override-test');
+        const signedOld = tmpStore.saveCheckpoint(oldCkptOnDisk);
+        writeFileSync(join(dir, 'pre-publish-checkpoint.json'), JSON.stringify(signedOld, null, 2));
+        git(['add', 'pre-publish-checkpoint.json']);
+        git(['commit', '-m', 'old checkpoint commit']);
+        await assert.rejects(
+            () =>
+                runPrepVersionAndCheckpoint({
+                    repoRoot: dir,
+                    runId: 'fail-override-test',
+                    mode: 'weekly-edge',
+                    line: 'next',
+                    target: { targetVersion: '6.3.0-edge.9', distTag: 'edge', prepBranch: 'release/v6.3-edge9-prep', embargoPrivateAdvisoryMode: false },
+                    pinnedSha: shaA,
+                    approvedPrepSha: shaA,
+                    recordedPrepReceipt: { status: 'failed', ok: false }, // generic failed receipt lacking checkpointHash!
+                    dryRun: false,
+                    receiptStore: tmpStore,
+                }),
+            /does not match approved SHA/
+        );
+    });
+
+    // 6. Full-mode preflight MUST refuse resetting a divergent local prep branch containing unpushed commit F!
+    await withTempDirAsync(async (root) => {
+        const bare = join(root, 'origin.git');
+        const repo = join(root, 'repo');
+        mkdirSync(bare, { recursive: true });
+        mkdirSync(repo, { recursive: true });
+        execFileSync('git', ['init', '--bare'], { cwd: bare, stdio: 'ignore' });
+        const git = seedFixtureRepo(repo, { pkgCount: 1 });
+        writeFileSync(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'base A']);
+        const shaA = git(['rev-parse', 'HEAD']);
+        git(['remote', 'add', 'origin', bare]);
+        git(['push', '-u', 'origin', 'next']);
+
+        // Create remote prep branch at approved commit E
+        git(['checkout', '-b', 'release/v6.3-edge9-prep', shaA]);
+        writeFileSync(join(repo, 'e.txt'), 'approved E\n');
+        git(['add', 'e.txt']);
+        git(['commit', '-m', 'approved E']);
+        const shaE = git(['rev-parse', 'HEAD']);
+        git(['push', '-u', 'origin', 'release/v6.3-edge9-prep']);
+
+        // Advance local prep branch with unpushed commit F!
+        writeFileSync(join(repo, 'f.txt'), 'unpushed local work F\n');
+        git(['add', 'f.txt']);
+        git(['commit', '-m', 'unpushed local commit F']);
+        const shaF = git(['rev-parse', 'HEAD']);
+
+        const recDir = join(root, 'receipts');
+        const store = new ReceiptStore(recDir, 'divergent-local');
+        const st = store.initOrLoad({ mode: 'weekly-edge', line: 'next', pinnedSha: shaA, dryRun: false, resume: false });
+        st.target = {
+            mode: 'weekly-edge',
+            line: 'next',
+            targetVersion: '6.3.0-edge.9',
+            tagName: 'v6.3.0-edge.9',
+            distTag: 'edge',
+            baseBranch: 'main',
+            prepBranch: 'release/v6.3-edge9-prep',
+            embargoPrivateAdvisoryMode: false,
+        };
+        store.saveState(st);
+
+        const res = await executeReleaseTrain(
+            {
+                mode: 'weekly-edge',
+                line: 'next',
+                pinnedSha: shaA,
+                approvedPrepSha: shaE,
+                dryRun: false,
+                offline: true,
+                resume: 'divergent-local',
+                receiptDir: recDir,
+                repoRoot: repo,
+                onlyStep: 'preflight',
+                prepPhase: 'full',
+                allowPendingMetadataSync: false,
+                allowMajor: false,
+                simulatePartialPublish: null,
+                estateManifest: null,
+                visibilityPolicy: null,
+                publishLogPath: null,
+                verifiedPriorWaves: false,
+                json: true,
+            },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(res.ok, false);
+        assert.equal(res.failedStep, 'preflight');
+        assert.equal(git(['rev-parse', 'HEAD']), shaF, 'unpushed local commit F MUST NOT be reset to E');
+    });
+});
+
+test('concurrent dispatch race, misbound recorded checkpoint, post-embargo relabeling, dry-run split-step & target/pm worktree, lagging local prep recovery, and repeated freeze readiness', async () => {
+    // 1. Concurrent approval change, misbound recordedPrepCheckpointHash, and post-embargo relabeling all block stale recovery dispatch
+    for (const kind of ['concurrent', 'prior', 'private']) {
+        await withTempDirAsync(async (outer) => {
+            const repo = join(outer, 'repo');
+            const recDir = join(outer, 'receipts');
+            mkdirSync(repo, { recursive: true });
+            const git = seedFixtureRepo(repo, { pkgCount: 2 });
+            writeFileSync(join(repo, 'package-lock.json'), '{}\n');
+            git(['add', '.']);
+            git(['commit', '-m', 'a']);
+            const a = git(['rev-parse', 'HEAD']);
+            writeFileSync(join(repo, 'f1.txt'), 'e\n');
+            git(['add', 'f1.txt']);
+            git(['commit', '-m', 'e']);
+            const e = git(['rev-parse', 'HEAD']);
+            writeFileSync(join(repo, 'f2.txt'), 'r\n');
+            git(['add', 'f2.txt']);
+            git(['commit', '-m', 'r']);
+            const r = git(['rev-parse', 'HEAD']);
+            writeFileSync(join(repo, 'f3.txt'), 'c\n');
+            git(['add', 'f3.txt']);
+            git(['commit', '-m', 'c']);
+            const c = git(['rev-parse', 'HEAD']);
+            git(['update-ref', 'refs/remotes/origin/next', c]);
+
+            const line = 'lts/6.2';
+            const targetVersion = '6.2.9';
+            const distTag = 'latest';
+            const mode = 'lts-cyber-fast-track';
+            const runId = `seal-${kind}`;
+            const opts = { mode, line, pinnedSha: a, dryRun: false };
+            const args = {
+                ...opts,
+                repoRoot: repo,
+                receiptDir: recDir,
+                resume: runId,
+                offline: true,
+                prepPhase: 'full',
+                approvedPrepSha: null,
+                allowPendingMetadataSync: false,
+                allowMajor: false,
+                simulatePartialPublish: null,
+                estateManifest: null,
+                visibilityPolicy: null,
+                publishLogPath: null,
+                verifiedPriorWaves: false,
+                json: true,
+            };
+
+            const store = new ReceiptStore(recDir, runId);
+            const state = store.initOrLoad({ ...opts, resume: false });
+            state.target = { targetVersion, distTag, tagName: `v${targetVersion}` };
+            state.approvedPrepSha = kind === 'concurrent' ? a : e;
+
+            const names = ['@memberjunction/core', '@memberjunction/server'];
+            const old = store.saveCheckpoint({
+                ...state.target,
+                line,
+                runId,
+                releaseSha: a,
+                packages: names.map((name) => ({ name, targetVersion, visibilityTier: 'public-public', targetDistTag: distTag })),
+            });
+
+            if (kind === 'private') {
+                writeFileSync(join(repo, 'pre-publish-checkpoint.json'), JSON.stringify(old, null, 2));
+                await assert.rejects(
+                    () =>
+                        runPrepVersionAndCheckpoint({
+                            ...opts,
+                            runId,
+                            repoRoot: repo,
+                            target: state.target,
+                            approvedPrepSha: e,
+                            receiptStore: store,
+                            cutReceipt: { postPublishDirectReconcile: true },
+                        }),
+                    /refusing to relabel already-published private release content/
+                );
+                return;
+            }
+
+            const prep = { ...old, status: 'passed', ok: true, approvedPrepSha: state.approvedPrepSha };
+            if (kind === 'prior') {
+                const newer = store.saveCheckpoint({ ...old, releaseSha: r });
+                state.recordedPrepSourceSha = e;
+                state.recordedPrepReleaseSha = r;
+                state.recordedPrepCheckpointCommitSha = c;
+                state.recordedPrepCheckpointHash = newer.checkpointHash;
+                store.saveCheckpoint(old);
+            }
+            store.saveStepReceipt(state, 'prep-version-and-checkpoint', prep);
+
+            const read = {
+                [names[0]]: { exists: true, gitHead: a, integrity: 'sha512-test', distTags: { latest: targetVersion } },
+                [names[1]]: { exists: false, distTags: {} },
+            };
+
+            let dispatchCount = 0;
+            let first = true;
+            let concurrentReply = null;
+            const res = await executeReleaseTrain(
+                { ...args, onlyStep: 'publish-reconcile', dispatchPublish: true },
+                {
+                    skipRemoteFetch: true,
+                    executionProbeFn: () => 'FAILED_MID_UPLOAD',
+                    registryProbeFn: async () => {
+                        if (kind === 'concurrent' && first) {
+                            first = false;
+                            concurrentReply = await executeReleaseTrain(
+                                { ...args, onlyStep: 'rehearse-back-merge', approvedPrepSha: e },
+                                { skipRegistryNetwork: true }
+                            );
+                        }
+                        return [read, read];
+                    },
+                    dispatchRecoveryPublishFn: async () => {
+                        dispatchCount++;
+                        return { dispatchedRunId: '42' };
+                    },
+                }
+            );
+            if (kind === 'concurrent') {
+                // Exclusive per-run lock serializes concurrent mutations: the concurrent writer MUST be rejected
+                // with failedStep="run-lock" without mutating disk approval A!
+                assert.equal(concurrentReply.ok, false);
+                assert.equal(concurrentReply.failedStep, 'run-lock');
+                const diskState = JSON.parse(readFileSync(join(recDir, runId, 'run-state.json'), 'utf8'));
+                assert.equal(diskState.approvedPrepSha, a, 'locked concurrent writer must not mutate approval A mid-flight');
+            } else {
+                assert.equal(res.ok, false, `${kind}: stale recovery must fail`);
+                assert.equal(dispatchCount, 0, `${kind}: stale recovery must NEVER invoke dispatch`);
+            }
+        });
+    }
+
+    // 2. Dry-run split-step resume preserves approval, dry-run detached worktree resolves npm lockfile & major target from approved commit,
+    //    and repeated freeze-checkpoint preserves READY_FOR_APPROVAL!
+    await withTempDirAsync(async (outer) => {
+        const repo = join(outer, 'repo');
+        const recDir = join(outer, 'receipts');
+        mkdirSync(repo, { recursive: true });
+        const git = seedFixtureRepo(repo, { pkgCount: 2 });
+        writeFileSync(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'base pnpm patch commit B']);
+        const shaB = git(['rev-parse', 'HEAD']);
+        git(['update-ref', 'refs/remotes/origin/next', shaB]);
+
+        // Commit E switches to package-lock.json + adds a major changeset (checked out back to B afterwards!)
+        rmSync(join(repo, 'pnpm-lock.yaml'));
+        writeFileSync(join(repo, 'package-lock.json'), '{"lockfileVersion":3}\n');
+        writeFileSync(join(repo, '.changeset', 'major-e.md'), '---\n"@memberjunction/core": major\n---\n\nMajor bump on E\n');
+        git(['add', '-A']);
+        git(['commit', '-m', 'approved commit E with npm + major']);
+        const shaE = git(['rev-parse', 'HEAD']);
+
+        // Commit E_bad adds an unconverted SQL migration
+        mkdirSync(join(repo, 'migrations', 'v6'), { recursive: true });
+        writeFileSync(join(repo, 'migrations', 'v6', 'V202612310100__v6.3.x__Bad.sql'), 'CREATE TABLE __mj.Bad (ID INT);\n');
+        git(['add', 'migrations/v6/V202612310100__v6.3.x__Bad.sql']);
+        git(['commit', '-m', 'bad commit E_bad']);
+        const shaEBad = git(['rev-parse', 'HEAD']);
+
+        // Leave caller HEAD at B (pnpm + minor/patch)
+        git(['checkout', '-q', shaB]);
+
+        const baseDry = {
+            mode: 'weekly-edge',
+            line: 'next',
+            pinnedSha: shaB,
+            dryRun: true,
+            offline: true,
+            resume: null,
+            receiptDir: recDir,
+            repoRoot: repo,
+            onlyStep: null,
+            prepPhase: 'freeze-checkpoint',
+            approvedPrepSha: shaE,
+            allowPendingMetadataSync: false,
+            allowMajor: true,
+            simulatePartialPublish: null,
+            estateManifest: null,
+            visibilityPolicy: null,
+            publishLogPath: null,
+            verifiedPriorWaves: false,
+            json: true,
+        };
+        const freeze1 = await executeReleaseTrain(baseDry, { skipRegistryNetwork: true });
+        assert.equal(freeze1.ok, true);
+        assert.equal(freeze1.state, 'READY_FOR_APPROVAL');
+        assert.equal(freeze1.targetVersion, '7.0.0-edge.9', 'dry-run target must be computed from approved commit E');
+        const ckptE = JSON.parse(readFileSync(freeze1.checkpointPath, 'utf8'));
+        assert.equal(ckptE.packageManager, 'npm', 'dry-run packageManager must be detected from approved commit E');
+        assert.equal(ckptE.lockfile, 'package-lock.json');
+
+        // Repeating identical freeze-checkpoint with identical approval MUST keep READY_FOR_APPROVAL!
+        const freezeRepeat = await executeReleaseTrain({ ...baseDry, resume: freeze1.runId }, { skipRegistryNetwork: true });
+        assert.equal(freezeRepeat.ok, true);
+        assert.equal(freezeRepeat.state, 'READY_FOR_APPROVAL');
+
+        // Split-step dry-run preflight with failing E_bad persists approval & invalidates stale checkpoint ->
+        // resuming rehearse-back-merge WITHOUT repeating --approved-prep-sha MUST fail (never reuse E)!
+        const pfBad = await executeReleaseTrain(
+            { ...baseDry, resume: freeze1.runId, onlyStep: 'preflight', approvedPrepSha: shaEBad },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(pfBad.ok, false);
+        const rehWithoutFlag = await executeReleaseTrain(
+            { ...baseDry, resume: freeze1.runId, onlyStep: 'rehearse-back-merge', approvedPrepSha: null },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(rehWithoutFlag.ok, false, 'split-step dry-run resume without flag must NOT reuse stale checkpoint');
+    });
+
+    // 3. Lagging local prep branch (at pre-bump source A while origin has pushed recorded checkpoint C)
+    //    must fast-forward atomically to C instead of re-running version bump on A!
+    await withTempDirAsync(async (outer) => {
+        const bare = join(outer, 'origin.git');
+        const repo = join(outer, 'repo');
+        const recDir = join(outer, 'receipts');
+        mkdirSync(bare, { recursive: true });
+        mkdirSync(repo, { recursive: true });
+        execFileSync('git', ['init', '--bare'], { cwd: bare, stdio: 'ignore' });
+        const git = seedFixtureRepo(repo, { pkgCount: 1 });
+        writeFileSync(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'approved source A']);
+        const shaA = git(['rev-parse', 'HEAD']);
+        git(['remote', 'add', 'origin', bare]);
+        git(['push', '-u', 'origin', 'next']);
+
+        // Create prep branch, commit checkpoint C, push C to origin, then move local prep branch back to lagging A and switch to next
+        git(['checkout', '-b', 'release/v6.3-edge9-prep', shaA]);
+        const store = new ReceiptStore(recDir, 'lagging-local-recover');
+        const st = store.initOrLoad({ mode: 'weekly-edge', line: 'next', pinnedSha: shaA, dryRun: false, resume: false });
+        const ckpt = store.saveCheckpoint({
+            schemaVersion: 1,
+            runId: 'lagging-local-recover',
+            line: 'next',
+            releaseSha: shaA,
+            targetVersion: '6.3.0-edge.9',
+            tagName: 'v6.3.0-edge.9',
+            distTag: 'edge',
+            packageCount: 1,
+            inventorySha256: 'deadbeef',
+            packages: [{ name: '@memberjunction/server', targetVersion: '6.3.0-edge.9', visibilityTier: 'public-public', targetDistTag: 'edge' }],
+        });
+        writeFileSync(join(repo, 'pre-publish-checkpoint.json'), JSON.stringify(ckpt, null, 2));
+        git(['add', 'pre-publish-checkpoint.json']);
+        git(['commit', '-m', 'checkpoint commit C']);
+        const shaC = git(['rev-parse', 'HEAD']);
+        git(['push', '-u', 'origin', 'release/v6.3-edge9-prep']);
+
+        // Reset local prep branch to lagging A and switch to next
+        git(['checkout', '-q', 'next']);
+        git(['branch', '-f', 'release/v6.3-edge9-prep', shaA]);
+
+        st.approvedPrepSha = shaA;
+        st.recordedPrepSourceSha = shaA;
+        st.recordedPrepReleaseSha = shaA;
+        st.recordedPrepCheckpointCommitSha = shaC;
+        st.recordedPrepCheckpointHash = ckpt.checkpointHash;
+        st.target = {
+            mode: 'weekly-edge',
+            line: 'next',
+            targetVersion: '6.3.0-edge.9',
+            tagName: 'v6.3.0-edge.9',
+            distTag: 'edge',
+            baseBranch: 'main',
+            prepBranch: 'release/v6.3-edge9-prep',
+            embargoPrivateAdvisoryMode: false,
+        };
+        store.saveStepReceipt(st, 'cut-and-draft-pr', { status: 'passed', ok: true, target: st.target, draftPr: { url: 'https://github.com/MemberJunction/MJ/pull/1' }, summary: 'cut' });
+        store.saveStepReceipt(st, 'preflight', { status: 'passed', ok: true, resolvedPinnedSha: shaC, checks: { migrationParity: { ok: true } }, summary: 'pf' });
+
+        const res = await executeReleaseTrain(
+            {
+                mode: 'weekly-edge',
+                line: 'next',
+                pinnedSha: shaA,
+                approvedPrepSha: shaA,
+                dryRun: false,
+                offline: true,
+                resume: 'lagging-local-recover',
+                receiptDir: recDir,
+                repoRoot: repo,
+                onlyStep: 'prep-version-and-checkpoint',
+                prepPhase: 'freeze-checkpoint',
+                allowPendingMetadataSync: false,
+                allowMajor: false,
+                simulatePartialPublish: null,
+                estateManifest: null,
+                visibilityPolicy: null,
+                publishLogPath: null,
+                verifiedPriorWaves: false,
+                json: true,
+            },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(res.ok, true, 'lagging local prep branch must fast-forward to recorded remote checkpoint C without re-versioning');
+        assert.equal(git(['rev-parse', 'HEAD']), shaC);
+        const prepRec = JSON.parse(readFileSync(join(recDir, 'lagging-local-recover', 'steps', 'prep-version-and-checkpoint.json'), 'utf8'));
+        assert.equal(prepRec.resumedFromExistingCheckpoint, true);
+        assert.equal(prepRec.checkpointHash, ckpt.checkpointHash);
+    });
+});
+
+test('legacy inconsistent private receipt rejected, two-stage cut-only to freeze upgrades target, estate-matrix invalidated on target change, and failed preflight never promotes to READY_FOR_APPROVAL', async () => {
+    await withTempDirAsync(async (outer) => {
+        const repo = join(outer, 'repo');
+        const recDir = join(outer, 'receipts');
+        mkdirSync(repo, { recursive: true });
+        const git = seedFixtureRepo(repo, { pkgCount: 2 });
+        writeFileSync(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'base A']);
+        const shaA = git(['rev-parse', 'HEAD']);
+        git(['update-ref', 'refs/remotes/origin/next', shaA]);
+
+        writeFileSync(join(repo, '.changeset', 'maj.md'), '---\n"@memberjunction/core": major\n---\n\nMajor change on E\n');
+        git(['add', '.changeset/maj.md']);
+        git(['commit', '-m', 'major commit E']);
+        const shaE = git(['rev-parse', 'HEAD']);
+        git(['checkout', '-q', shaA]);
+
+        // 1. Legacy inconsistent private receipt (approvedPrepSha E, checkpoint releaseSha A) MUST be rejected before dispatch!
+        const legacyStore = new ReceiptStore(recDir, 'legacy-priv');
+        const ls = legacyStore.initOrLoad({ mode: 'lts-cyber-fast-track', line: 'lts/6.2', pinnedSha: shaA, dryRun: false, resume: false });
+        ls.approvedPrepSha = shaE;
+        ls.target = { targetVersion: '6.2.9', tagName: 'v6.2.9', distTag: 'latest' };
+        const ck = legacyStore.saveCheckpoint({
+            ...ls.target,
+            line: 'lts/6.2',
+            runId: 'legacy-priv',
+            releaseSha: shaA,
+            packages: [{ name: '@memberjunction/core', targetVersion: '6.2.9', visibilityTier: 'public-public', targetDistTag: 'latest' }],
+        });
+        legacyStore.saveStepReceipt(ls, 'prep-version-and-checkpoint', {
+            status: 'passed',
+            ok: true,
+            approvedPrepSha: shaE,
+            releaseSha: shaA,
+            checkpointHash: ck.checkpointHash,
+            importedPrivateCheckpoint: true,
+            postPublishDirectReconcile: true,
+        });
+        let legacyDispatched = false;
+        const missing = { '@memberjunction/core': { exists: false, distTags: {} } };
+        const legacyRes = await executeReleaseTrain(
+            {
+                mode: 'lts-cyber-fast-track',
+                line: 'lts/6.2',
+                pinnedSha: shaA,
+                dryRun: false,
+                offline: true,
+                resume: 'legacy-priv',
+                receiptDir: recDir,
+                repoRoot: repo,
+                onlyStep: 'publish-reconcile',
+                dispatchPublish: true,
+                prepPhase: 'full',
+                approvedPrepSha: null,
+                allowPendingMetadataSync: false,
+                allowMajor: false,
+                simulatePartialPublish: null,
+                estateManifest: null,
+                visibilityPolicy: null,
+                publishLogPath: null,
+                verifiedPriorWaves: false,
+                json: true,
+            },
+            {
+                skipRemoteFetch: true,
+                executionProbeFn: () => 'FAILED_PRE_UPLOAD',
+                registryProbeFn: () => [missing, missing],
+                dispatchRecoveryPublishFn: async () => {
+                    legacyDispatched = true;
+                    return { dispatchedRunId: '42' };
+                },
+            }
+        );
+        assert.equal(legacyRes.ok, false);
+        assert.equal(legacyDispatched, false);
+
+        // 2. Two-stage cut-only on A (6.3.0-edge.9) -> resume freeze-checkpoint approving E (major) MUST upgrade target to 7.0.0-edge.9!
+        const twoStageBase = {
+            mode: 'weekly-edge',
+            line: 'next',
+            pinnedSha: shaA,
+            dryRun: true,
+            offline: true,
+            resume: null,
+            receiptDir: recDir,
+            repoRoot: repo,
+            onlyStep: null,
+            prepPhase: 'cut-only',
+            approvedPrepSha: null,
+            allowPendingMetadataSync: false,
+            allowMajor: true,
+            simulatePartialPublish: null,
+            estateManifest: null,
+            visibilityPolicy: null,
+            publishLogPath: null,
+            verifiedPriorWaves: false,
+            json: true,
+        };
+        const cutStage = await executeReleaseTrain(twoStageBase, { skipRegistryNetwork: true });
+        assert.equal(cutStage.ok, true);
+        assert.equal(cutStage.targetVersion, '6.3.0-edge.9');
+
+        const freezeStage = await executeReleaseTrain(
+            { ...twoStageBase, resume: cutStage.runId, prepPhase: 'freeze-checkpoint', approvedPrepSha: shaE },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(freezeStage.ok, true);
+        assert.equal(freezeStage.state, 'READY_FOR_APPROVAL');
+        assert.equal(freezeStage.targetVersion, '7.0.0-edge.9');
+
+        // 3. Repeating freeze without --allow-major fails preflight; skipping --step rehearse-back-merge afterwards MUST stay FAILED (never READY_FOR_APPROVAL)!
+        const failPf = await executeReleaseTrain(
+            { ...twoStageBase, resume: cutStage.runId, prepPhase: 'freeze-checkpoint', approvedPrepSha: shaE, allowMajor: false },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(failPf.ok, false);
+        assert.equal(failPf.state, 'FAILED');
+
+        const skipRehAfterFailPf = await executeReleaseTrain(
+            { ...twoStageBase, resume: cutStage.runId, onlyStep: 'rehearse-back-merge', approvedPrepSha: shaE, allowMajor: false },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(skipRehAfterFailPf.state, 'FAILED', 'skipping rehearsal when preflight is failed must NEVER promote to READY_FOR_APPROVAL');
+
+        // 4. Full dry-run at A (6.3.0-edge.9) -> resume with E (7.0.0-edge.9) MUST invalidate & rebuild estate-matrix-plan for 7.0.0-edge.9!
+        const fullA = await executeReleaseTrain(
+            { ...twoStageBase, prepPhase: 'full', approvedPrepSha: null, allowMajor: true },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(fullA.ok, true);
+        assert.equal(fullA.targetVersion, '6.3.0-edge.9');
+        const fullE = await executeReleaseTrain(
+            { ...twoStageBase, resume: fullA.runId, prepPhase: 'full', approvedPrepSha: shaE, allowMajor: true },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(fullE.ok, true);
+        assert.equal(fullE.targetVersion, '7.0.0-edge.9');
+        const matrixRec = JSON.parse(readFileSync(join(recDir, fullA.runId, 'steps', 'estate-matrix-plan.json'), 'utf8'));
+        assert.equal(matrixRec.targetVersion, '7.0.0-edge.9', 'estate-matrix-plan must be rebuilt for new target version 7.0.0-edge.9');
+
+        // 5. Skipping preflight during an unresolved partial publish (RECONCILING) MUST preserve RECONCILING (never READY_FOR_APPROVAL)!
+        const partial = await executeReleaseTrain(
+            { ...twoStageBase, prepPhase: 'full', approvedPrepSha: null, simulatePartialPublish: '1/2' },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(partial.state, 'RECONCILING');
+        const skipPfWhileReconciling = await executeReleaseTrain(
+            { ...twoStageBase, resume: partial.runId, onlyStep: 'preflight', approvedPrepSha: null },
+            { skipRegistryNetwork: true }
+        );
+        assert.equal(skipPfWhileReconciling.state, 'RECONCILING', 'skipping preflight during RECONCILING must preserve RECONCILING');
+    });
 });

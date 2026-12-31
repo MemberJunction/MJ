@@ -4,19 +4,19 @@ name: Parallel Estate Registry-Consumer Certification
 #
 # Hardening Guarantees:
 #   - Uses `${{ inputs.* }}` uniformly across both `workflow_call` and `workflow_dispatch`
-#     (R2-M2: `github.event_name` in a called workflow is the caller's event, never `workflow_call`).
-#   - Properly binds `STATUS` and `NOTES` env vars BEFORE `node -e` (H12).
+#     (`github.event_name` in a called workflow is the caller's event, never `workflow_call`).
+#   - Properly binds `STATUS` and `NOTES` env vars BEFORE `node -e`.
 #   - Dry runs ALWAYS emit `clearance_scope=DRY_RUN_ONLY`. Live runs perform clean-room npm
 #     install + ESM import smoke of `@memberjunction/core@<ver>` and `@memberjunction/global@<ver>`
 #     and emit `CORE_READY` (never overclaiming `FULL_ESTATE_VERIFIED` until consumer checkout &
-#     build are wired), or `BLOCKED` if any consumer fails or 0 consumers ran (R2-H9).
-#   - Drops restrictive sparse-checkout so custom `estate_manifest_path` always resolves (M7).
+#     build are wired), or `BLOCKED` if any consumer fails or 0 consumers ran.
+#   - Drops restrictive sparse-checkout so custom `estate_manifest_path` always resolves.
 #   - Supports reading private estate manifests from `secrets.ESTATE_MANIFEST_JSON` (MUST be
-#     single-line JSON — R2-L5!) and masks ALL private identifiers across `matrix`, `manifestSource`,
+#     single-line JSON!) and masks ALL private identifiers across `matrix`, `manifestSource`,
 #     `selectivePublishWaves`, `templateConsumers`, `verification_profile`, and reports when
-#     `opaque_ids` is enabled (R2-H8).
+#     `opaque_ids` is enabled.
 #   - Deduplicates downloaded consumer receipts by newest `recordedAt` so re-running a failed
-#     consumer job clears prior failed attempts (L2).
+#     consumer job clears prior failed attempts.
 
 on:
   workflow_call:
@@ -84,7 +84,7 @@ on:
         type: boolean
         default: true
 
-# R2-M2: `inputs.*` is populated uniformly for both workflow_call and workflow_dispatch!
+# `inputs.*` is populated uniformly for both workflow_call and workflow_dispatch!
 concurrency:
   group: estate-certify-${{ inputs.mj_version }}-${{ inputs.dist_tag }}
   cancel-in-progress: false
@@ -103,8 +103,9 @@ jobs:
       clearance_scope: ${{ steps.plan.outputs.clearance_scope }}
       selective_republish_count: ${{ steps.plan.outputs.selective_republish_count }}
       effective_dry_run: ${{ steps.plan.outputs.effective_dry_run }}
+      plan_artifact_name: ${{ steps.plan.outputs.plan_artifact_name }}
     steps:
-      # M7: Full shallow checkout (no sparse-checkout) so any custom `estate_manifest_path` resolves.
+      # Full shallow checkout (no sparse-checkout) so any custom `estate_manifest_path` resolves.
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -131,7 +132,7 @@ jobs:
           EFFECTIVE_DRY_RUN="${EFFECTIVE_DRY_RUN:-true}"
           OPAQUE_IDS="${OPAQUE_IDS:-false}"
 
-          # M8: Prefer secret manifest JSON if supplied; force opaque_ids=true automatically!
+          # Prefer secret manifest JSON if supplied; force opaque_ids=true automatically!
           CMD=(node scripts/release/lib/estate-matrix-plan.mjs
             --version "$MJ_VERSION"
             --dist-tag "$DIST_TAG")
@@ -144,7 +145,7 @@ jobs:
 
           "${CMD[@]}" > "$RUNNER_TEMP/estate-matrix-plan-raw.json"
 
-          # R2-H8: Fully sanitize EVERY field containing private names/paths/profiles when opaque_ids=true!
+          # Fully sanitize EVERY field containing private names/paths/profiles when opaque_ids=true!
           OPAQUE_IDS="$OPAQUE_IDS" EFFECTIVE_DRY_RUN="$EFFECTIVE_DRY_RUN" node - <<'JS'
           const fs = require('node:fs');
           const raw = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/estate-matrix-plan-raw.json', 'utf8'));
@@ -171,8 +172,8 @@ jobs:
             };
           });
 
-          // R3-L4: Omit `mode` from public plan artifact so security cadence metadata never leaks.
-          // R3-M2: Plan step emits DRY_RUN_ONLY or NOT_CERTIFIED; summarize-estate grants CORE_READY only after jobs pass.
+          // Omit `mode` from public plan artifact so security cadence metadata never leaks.
+          // Plan step emits DRY_RUN_ONLY or NOT_CERTIFIED; summarize-estate grants CORE_READY only after jobs pass.
           const { mode: _omittedMode, ...rawWithoutMode } = raw;
           const sanitizedPlan = {
             ...rawWithoutMode,
@@ -214,6 +215,7 @@ jobs:
             echo "clearance_scope=$SCOPE"
             echo "selective_republish_count=$SEL_COUNT"
             echo "effective_dry_run=$EFFECTIVE_DRY_RUN"
+            echo "plan_artifact_name=estate-matrix-plan-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           } >> "$GITHUB_OUTPUT"
 
           jq -r '.summary' "$RUNNER_TEMP/estate-matrix-plan.json"
@@ -225,64 +227,67 @@ jobs:
           path: ${{ runner.temp }}/estate-matrix-plan.json
           retention-days: 30
 
+  # Execute clean-room core registry-consumer verification ONCE (rather than fanning out N identical
+  # runners while downstream repo checkout/build is not yet wired) and emit structured per-consumer
+  # certification receipts from the matrix plan.
   certify-consumer:
-    name: Certify ${{ matrix.display_id }} (${{ matrix.classification }})
+    name: Certify published @memberjunction/* core registry consumer
     needs: [plan-matrix]
     if: ${{ needs.plan-matrix.outputs.has_jobs == 'true' }}
-    timeout-minutes: 35
+    timeout-minutes: 25
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 10
-      matrix: ${{ fromJson(needs.plan-matrix.outputs.matrix_json) }}
     steps:
+      - name: Download estate matrix plan
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.plan-matrix.outputs.plan_artifact_name }}
+          path: ${{ runner.temp }}/plan
+
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 24
 
-      - name: Verify consumer compatibility against published @memberjunction/*
+      - name: Verify published @memberjunction/* clean-room registry install & ESM import
         env:
-          CONSUMER_NAME: ${{ matrix.name }}
-          CONSUMER_REPO: ${{ matrix.repository }}
-          CONSUMER_PM: ${{ matrix.package_manager }}
-          CLASSIFICATION: ${{ matrix.classification }}
-          REQUIRES_REPUBLISH: ${{ matrix.requires_republish }}
-          MJ_VERSION: ${{ matrix.mj_version }}
-          DIST_TAG: ${{ matrix.dist_tag }}
-          PROFILE: ${{ matrix.verification_profile }}
+          PLAN_FILE: ${{ runner.temp }}/plan/estate-matrix-plan.json
+          OUT_DIR: ${{ runner.temp }}/consumer-results
           DRY_RUN: ${{ needs.plan-matrix.outputs.effective_dry_run }}
-          RESULT_FILE: ${{ runner.temp }}/result-${{ matrix.name }}.json
         run: |
           set -euo pipefail
+          mkdir -p "$OUT_DIR"
+          MJ_VERSION=$(jq -r '.targetVersion' "$PLAN_FILE")
+          DIST_TAG=$(jq -r '.distTag' "$PLAN_FILE")
           STATUS="passed"
           NOTES="dry-run contract verified (no live consumer install executed)"
 
-          # H13/R2-H9: On live runs, execute a real clean-room registry install + ESM module load smoke
-          # against published @memberjunction/core@MJ_VERSION and @memberjunction/global@MJ_VERSION.
           if [ "$DRY_RUN" = "false" ]; then
             SANDBOX="$(mktemp -d)"
             CACHE_DIR="$(mktemp -d)"
-            echo "Running clean-room core consumer install of @memberjunction/core@${MJ_VERSION} for ${CONSUMER_NAME}..."
+            echo "Running single clean-room core consumer install of @memberjunction/core@${MJ_VERSION}..."
             LIVE_VER=$(npm view --cache "$CACHE_DIR" "@memberjunction/core@${MJ_VERSION}" version 2>/dev/null || true)
             if [ "$LIVE_VER" != "$MJ_VERSION" ]; then
               echo "::error::@memberjunction/core@${MJ_VERSION} is not yet live on npm (got '${LIVE_VER:-<unset>}')"
               STATUS="failed"
               NOTES="target MJ version not live on npm"
             else
-              cat > "$SANDBOX/package.json" <<PKGJSON
-          {
-            "name": "mj-consumer-smoke-${CONSUMER_NAME}",
-            "private": true,
-            "type": "module",
-            "dependencies": {
-              "@memberjunction/core": "${MJ_VERSION}",
-              "@memberjunction/global": "${MJ_VERSION}"
-            }
-          }
-          PKGJSON
+              # Serialize package.json safely via JSON.stringify (no raw shell heredoc interpolation).
+              SANDBOX="$SANDBOX" MJ_VERSION="$MJ_VERSION" node -e '
+                const fs = require("node:fs");
+                const path = require("node:path");
+                const pkg = {
+                  name: "mj-core-registry-consumer-smoke",
+                  private: true,
+                  type: "module",
+                  dependencies: {
+                    "@memberjunction/core": process.env.MJ_VERSION,
+                    "@memberjunction/global": process.env.MJ_VERSION,
+                  },
+                };
+                fs.writeFileSync(path.join(process.env.SANDBOX, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+              '
               if (cd "$SANDBOX" && npm install --no-audit --no-fund --cache "$CACHE_DIR" && node --input-type=module -e 'import * as mjCore from "@memberjunction/core"; import * as mjGlobal from "@memberjunction/global"; if (!mjCore || !mjGlobal) process.exit(1); console.log("Consumer ESM import OK");'); then
-                NOTES="clean-room npm install + ESM import verified for @memberjunction/core@${MJ_VERSION} (${PROFILE})"
+                NOTES="clean-room npm install + ESM import verified once for @memberjunction/core@${MJ_VERSION}"
               else
                 echo "::error::Clean-room consumer install/import failed for @memberjunction/core@${MJ_VERSION}"
                 STATUS="failed"
@@ -292,35 +297,41 @@ jobs:
             rm -rf "$SANDBOX" "$CACHE_DIR"
           fi
 
-          # H12: Pass STATUS and NOTES via env BEFORE node -e (never as trailing positional args!)
-          STATUS="$STATUS" NOTES="$NOTES" node -e '
+          STATUS="$STATUS" NOTES="$NOTES" MJ_VERSION="$MJ_VERSION" DIST_TAG="$DIST_TAG" node -e '
+            const crypto = require("node:crypto");
             const fs = require("node:fs");
-            const out = {
-              name: process.env.CONSUMER_NAME,
-              repository: process.env.CONSUMER_REPO,
-              packageManager: process.env.CONSUMER_PM,
-              classification: process.env.CLASSIFICATION,
-              requiresRepublish: process.env.REQUIRES_REPUBLISH === "true",
-              mjVersion: process.env.MJ_VERSION,
-              distTag: process.env.DIST_TAG,
-              profile: process.env.PROFILE,
-              dryRun: process.env.DRY_RUN !== "false",
-              status: process.env.STATUS,
-              notes: process.env.NOTES,
-              recordedAt: new Date().toISOString(),
-            };
-            fs.writeFileSync(process.env.RESULT_FILE, JSON.stringify(out, null, 2) + "\n");
+            const path = require("node:path");
+            const plan = JSON.parse(fs.readFileSync(process.env.PLAN_FILE, "utf8"));
+            const jobs = plan?.matrix?.include ?? [];
+            for (const j of jobs) {
+              const safeBase = String(j.name).replace(/[^a-zA-Z0-9._-]+/g, "_");
+              const nameHash = crypto.createHash("sha256").update(String(j.name)).digest("hex").slice(0, 8);
+              const safeFile = `${safeBase}-${nameHash}`;
+              const out = {
+                name: j.name,
+                repository: j.repository,
+                packageManager: j.package_manager,
+                classification: j.classification,
+                requiresRepublish: Boolean(j.requires_republish),
+                mjVersion: process.env.MJ_VERSION,
+                distTag: process.env.DIST_TAG,
+                profile: j.verification_profile,
+                dryRun: process.env.DRY_RUN !== "false",
+                status: process.env.STATUS,
+                notes: process.env.NOTES,
+                recordedAt: new Date().toISOString(),
+              };
+              fs.writeFileSync(path.join(process.env.OUT_DIR, `result-${safeFile}.json`), JSON.stringify(out, null, 2) + "\n");
+            }
           '
-
-          cat "$RESULT_FILE"
           [ "$STATUS" = "passed" ]
 
-      - name: Upload per-consumer certification receipt
+      - name: Upload consumer certification receipts
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: estate-consumer-result-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/result-${{ matrix.name }}.json
+          name: estate-consumer-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consumer-results/result-*.json
           if-no-files-found: ignore
           retention-days: 30
 
@@ -363,7 +374,7 @@ jobs:
                 plan = JSON.parse(fs.readFileSync(full, 'utf8'));
               } else if (entry.name.startsWith('result-') && entry.name.endsWith('.json')) {
                 const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
-                // L2: Keep only the newest recordedAt receipt per consumer so re-running a failed job clears attempt 1
+                // Keep only the newest recordedAt receipt per consumer so re-running a failed job clears attempt 1
                 const prev = byConsumer.get(parsed.name);
                 if (!prev || Date.parse(parsed.recordedAt || '') >= Date.parse(prev.recordedAt || '')) {
                   byConsumer.set(parsed.name, parsed);
@@ -384,7 +395,7 @@ jobs:
               ? (process.env.CERT_RESULT === 'success' || process.env.CERT_RESULT === 'skipped')
               : (process.env.CERT_RESULT === 'success' && results.length > 0));
 
-          // R2-H9: Never overclaim FULL_ESTATE_VERIFIED before full consumer repo checkout + build exist;
+          // Never overclaim FULL_ESTATE_VERIFIED before full consumer repo checkout + build exist;
           // live clean-room core smoke grants CORE_READY when >=1 consumer passed, else BLOCKED.
           const clearanceScope = isDry
             ? (overallOk ? 'DRY_RUN_ONLY' : 'BLOCKED')

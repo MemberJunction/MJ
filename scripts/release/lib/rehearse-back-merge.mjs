@@ -76,13 +76,14 @@ export async function runRehearseBackMerge({
     dryRun = false,
     targetVersion = null,
 }) {
-    // H6: LTS lines never back-merge into `next`
+    // LTS lines never back-merge into `next`
     if (typeof line === 'string' && line.startsWith('lts/')) {
         return {
             status: 'passed',
             ok: true,
             applicable: false,
             line,
+            sourceRef,
             totalConflicts: 0,
             lockfileConflicted: false,
             autoResolvedManifests: [],
@@ -105,7 +106,7 @@ export async function runRehearseBackMerge({
         targetSha = git(repoRoot, ['rev-parse', '--verify', `${effectiveTargetRef}^{commit}`]).stdout.trim();
         sourceSha = git(repoRoot, ['rev-parse', '--verify', `${sourceRef}^{commit}`]).stdout.trim();
 
-        // H7: Detect degenerate no-op merge (`sourceSha` already an ancestor of `targetSha`)
+        // Detect degenerate no-op merge (`sourceSha` already an ancestor of `targetSha`)
         const alreadyAncestor = git(repoRoot, ['merge-base', '--is-ancestor', sourceSha, targetSha], true).ok;
         if (alreadyAncestor) {
             if (!dryRun) {

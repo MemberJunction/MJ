@@ -46,7 +46,7 @@ export function parseChangesetFrontmatter(content) {
     for (let i = 1; i < closingIndex; i++) {
         const raw = lines[i].trim();
         if (raw === '' || raw.startsWith('#')) continue;
-        const m = /^['"]?([^'":\s]+)['"]?\s*:\s*([a-zA-Z]+)\s*$/.exec(raw);
+        const m = /^['"]?([^'":\s]+)['"]?\s*:\s*([a-zA-Z]+)\s*(?:#.*)?$/.exec(raw);
         if (!m) {
             parseErrors.push(`line ${i + 1}: unparseable frontmatter entry "${raw}"`);
             continue;
@@ -229,7 +229,8 @@ function parseArgs(argv) {
         else if (a === '--all') opts.all = true;
         else if (a === '--json') opts.json = true;
         else if (a === '--files') {
-            opts.files = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+            const rawFiles = argv[++i] ?? '';
+            opts.files = rawFiles.split(',').map((s) => s.trim()).filter(Boolean);
         } else {
             throw new Error(`unknown argument "${a}"`);
         }

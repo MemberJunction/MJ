@@ -37,7 +37,7 @@ async function main() {
             return;
         } catch (pushErr) {
             const msg = String(pushErr?.message ?? pushErr);
-            // R2-L2: Match only non-fast-forward / fetch-first races (never ruleset denials),
+            // Match only non-fast-forward / fetch-first races (never ruleset denials),
             // and only reset --hard inside CI so a local developer never loses uncommitted work.
             const isNonFastForward = /non-fast-forward|fetch first/i.test(msg);
             if (!isNonFastForward || !process.env.CI || attempt === MAX_PUSH_ATTEMPTS) {

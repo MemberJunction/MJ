@@ -239,7 +239,7 @@ export function buildEstateMatrixPlan({
         const explicitLine =
             typeof repo.targetLine === 'string' && repo.targetLine.trim() !== '' ? repo.targetLine.trim() : null;
         const repoLine = explicitLine ?? targetMajorMinor;
-        // A-M9 & A-M6: Explicit `targetLine` takes strict precedence (pinned 6.1 stays pinned-other-line);
+        // Explicit `targetLine` takes strict precedence (pinned 6.1 stays pinned-other-line);
         // unpinned consumers default to the target release line (`sameLine = true`) so peer-incompatible
         // ones classify as `selective-republish` rather than being silently dropped as pinned-other-line!
         const sameLine = explicitLine ? explicitLine === targetMajorMinor : true;
@@ -287,7 +287,7 @@ export function buildEstateMatrixPlan({
     }
 
     const selectivePublishWaves = sortSelectivePublishOrder(selectiveRepublish);
-    // R3-M2: Planning NEVER grants verification clearance — certification workflows emit
+    // Planning NEVER grants verification clearance — certification workflows emit
     // DRY_RUN_ONLY / CORE_READY / BLOCKED only after consumer checks execute.
     const clearanceScope = 'NOT_CERTIFIED';
 
@@ -374,7 +374,7 @@ if (isEntrypoint) {
             try {
                 parsedManifestObj = JSON.parse(opts.estateManifestJson);
             } catch {
-                // R3-L5: Fixed error message so malformed secret JSON never leaks characters into public logs!
+                // Fixed error message so malformed secret JSON never leaks characters into public logs!
                 throw new Error('invalid JSON passed to --estate-manifest-json (ensure ESTATE_MANIFEST_JSON is valid single-line JSON)');
             }
         }

@@ -1,7 +1,7 @@
 /**
  * Step 2 (Step 3 in sequence after cyber ordering): Cut Prep Branch & Open Draft Release PR.
  *
- * Security / Embargo & Idempotency Guarantees (C2, M6, H8):
+ * Security / Embargo & Idempotency Guarantees:
  *   - For `lts-cyber-fast-track` on the production `latest` line (Wave #1 under embargo),
  *     NEVER pushes a public prep branch or opens a public PR (which would disclose the security
  *     fix before `latest` is live!). Instead records `embargoPrivateAdvisoryMode: true` and
@@ -48,11 +48,33 @@ export function computeReleaseTarget({ repoRoot, mode, line, strictOriginNext = 
         const lineSuffix = line.slice('lts/'.length);
         let lineKey = null;
         if (releaseLines?.lines) {
-            if (releaseLines.lines[lineSuffix]) {
+            if (releaseLines.lines[lineSuffix] && releaseLines.lines[lineSuffix].status !== 'eol') {
                 lineKey = lineSuffix;
             } else {
-                const match = Object.keys(releaseLines.lines).find((k) => k.startsWith(`${lineSuffix}.`));
-                if (match) lineKey = match;
+                const candidates = Object.entries(releaseLines.lines)
+                    .filter(([k, meta]) => (k === lineSuffix || k.startsWith(`${lineSuffix}.`)) && meta?.status !== 'eol')
+                    .map(([k]) => k)
+                    .sort((a, b) => {
+                        const pa = a.split('.').map(Number);
+                        const pb = b.split('.').map(Number);
+                        for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+                            const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+                            if (diff !== 0) return diff;
+                        }
+                        return 0;
+                    });
+                if (candidates.length > 0) {
+                    lineKey = candidates[0];
+                } else {
+                    const matchedAny = Object.keys(releaseLines.lines).filter(
+                        (k) => k === lineSuffix || k.startsWith(`${lineSuffix}.`) 
+                    );
+                    if (matchedAny.length > 0) {
+                        throw new Error(
+                            `line "${line}" is EOL in release-lines.json (${matchedAny.join(', ')}) — refusing to plan a release on an EOL line`
+                        );
+                    }
+                }
             }
         }
         const lineMeta = lineKey ? releaseLines?.lines?.[lineKey] : null;
@@ -65,7 +87,7 @@ export function computeReleaseTarget({ repoRoot, mode, line, strictOriginNext = 
         ownsLatest = lineMeta?.status === 'certified';
         distTag = ownsLatest ? 'latest' : `lts-${lineSuffix}`;
         baseBranch = line;
-        // Neutral branch name (C2: never advertise "cyber" on public branches)
+        // Neutral branch name (never advertise security/cyber status on public branches)
         prepBranch = `release/v${targetVersion}-prep`;
     } else {
         const csCheck = checkMixedChangesets({ repoRoot, line });
@@ -76,7 +98,55 @@ export function computeReleaseTarget({ repoRoot, mode, line, strictOriginNext = 
         const ledgerEdgeNewest = releaseLines?.edge?.newest ?? null;
         const ledgerEdge = ledgerEdgeNewest ? RX_EDGE.exec(ledgerEdgeNewest) : null;
 
-        // A-H7: Right after a candidate cut (`candidate-cut.mjs reenter`), the workspace manifests
+        // Read pre-mode base versions from .changeset/pre.json so major/minor escalation matches
+        // @changesets/assemble-release-plan (which bumps relative to initialVersions rather than
+        // incrementing the current prerelease major on every subsequent major changeset).
+        const preInitialVer =
+            preJson?.mode === 'pre' && preJson?.initialVersions && typeof preJson.initialVersions === 'object'
+                ? (typeof currentPkg.name === 'string' && typeof preJson.initialVersions[currentPkg.name] === 'string'
+                      ? preJson.initialVersions[currentPkg.name]
+                      : typeof preJson.initialVersions['@memberjunction/server'] === 'string'
+                        ? preJson.initialVersions['@memberjunction/server']
+                        : typeof preJson.initialVersions['@memberjunction/core'] === 'string'
+                          ? preJson.initialVersions['@memberjunction/core']
+                          : Object.values(preJson.initialVersions).find((v) => typeof v === 'string' && RX_SEMVER.test(v)) ?? null)
+                : null;
+        const preInitialSem = preInitialVer ? RX_SEMVER.exec(preInitialVer) : null;
+
+        const computeNextEdgeFromActive = (edgeMatch) => {
+            const curMaj = Number(edgeMatch[1]);
+            const curMin = Number(edgeMatch[2]);
+            const curPat = Number(edgeMatch[3]);
+            const nextEdgeNum = Number(edgeMatch[4]) + 1;
+            if (csSummaryEarly.major > 0) {
+                const targetMaj = preInitialSem
+                    ? Math.max(curMaj, Number(preInitialSem[1]) + 1)
+                    : (curMin === 0 && curPat === 0 ? curMaj : curMaj + 1);
+                return {
+                    targetVersion: `${targetMaj}.0.0-edge.${nextEdgeNum}`,
+                    prepBranch: `release/v${targetMaj}.0-edge${nextEdgeNum}-prep`,
+                };
+            }
+            if (
+                preInitialSem &&
+                csSummaryEarly.minor > 0 &&
+                curMaj === Number(preInitialSem[1]) &&
+                curMin === Number(preInitialSem[2]) &&
+                curPat > 0
+            ) {
+                const targetMin = curMin + 1;
+                return {
+                    targetVersion: `${curMaj}.${targetMin}.0-edge.${nextEdgeNum}`,
+                    prepBranch: `release/v${curMaj}.${targetMin}-edge${nextEdgeNum}-prep`,
+                };
+            }
+            return {
+                targetVersion: `${curMaj}.${curMin}.${curPat}-edge.${nextEdgeNum}`,
+                prepBranch: `release/v${curMaj}.${curMin}-edge${nextEdgeNum}-prep`,
+            };
+        };
+
+        // Right after a candidate cut (`candidate-cut.mjs reenter`), the workspace manifests
         // carry the cut stable version `X.Y.0` and `.changeset/pre.json` is freshly re-entered
         // (`mode: 'pre'`, `changesets: []`), while `release-lines.json` still lists the closed
         // stream's `X.Y.0-edge.N`. Compute the NEW stream `X.(Y+1).0-edge.0` (or major/patch
@@ -108,16 +178,16 @@ export function computeReleaseTarget({ repoRoot, mode, line, strictOriginNext = 
                 (Number(pkgEdge[1]) === Number(ledgerEdge[1]) && Number(pkgEdge[2]) > Number(ledgerEdge[2])))
         ) {
             prevVersion = pkgVer;
-            const nextEdgeNum = Number(pkgEdge[4]) + 1;
-            targetVersion = `${pkgEdge[1]}.${pkgEdge[2]}.${pkgEdge[3]}-edge.${nextEdgeNum}`;
-            prepBranch = `release/v${pkgEdge[1]}.${pkgEdge[2]}-edge${nextEdgeNum}-prep`;
+            const next = computeNextEdgeFromActive(pkgEdge);
+            targetVersion = next.targetVersion;
+            prepBranch = next.prepBranch;
         } else {
             prevVersion = ledgerEdgeNewest ?? pkgVer;
             const edgeMatch = RX_EDGE.exec(prevVersion);
             if (edgeMatch) {
-                const nextEdgeNum = Number(edgeMatch[4]) + 1;
-                targetVersion = `${edgeMatch[1]}.${edgeMatch[2]}.${edgeMatch[3]}-edge.${nextEdgeNum}`;
-                prepBranch = `release/v${edgeMatch[1]}.${edgeMatch[2]}-edge${nextEdgeNum}-prep`;
+                const next = computeNextEdgeFromActive(edgeMatch);
+                targetVersion = next.targetVersion;
+                prepBranch = next.prepBranch;
             } else {
                 const sem = RX_SEMVER.exec(prevVersion);
                 if (!sem) {
@@ -201,7 +271,7 @@ export async function runCutAndDraftPr({
     persistedTarget = null,
     persistedEmbargoObligation = false,
 }) {
-    // A-C1 & A-H1: Reuse persistedTarget on resume so advancing the ledger after private publish
+    // Reuse persistedTarget on resume so advancing the ledger after private publish
     // NEVER bumps 6.2.9 -> 6.2.10 or drops an active embargo obligation when ownership flips!
     const computed = persistedTarget
         ? structuredClone(persistedTarget)
@@ -217,7 +287,7 @@ export async function runCutAndDraftPr({
         stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
 
-    // C2 & A-C1: Under embargo (lts-cyber-fast-track on production `latest` line), NEVER push a
+    // C2 & Under embargo (lts-cyber-fast-track on production `latest` line), NEVER push a
     // public prep branch, NEVER open a public PR, and NEVER merge the private advisory fork into
     // public GitHub BEFORE npm `latest` is verified live!
     if (target.embargoPrivateAdvisoryMode) {
@@ -273,7 +343,7 @@ export async function runCutAndDraftPr({
         existingBranchSha = null;
     }
 
-    // M6: Fail closed if an existing local prep branch points at a different SHA than pinnedSha
+    // Fail closed if an existing local prep branch points at a different SHA than pinnedSha
     if (existingBranchSha && existingBranchSha !== verifiedSha) {
         return {
             status: 'failed',
@@ -292,7 +362,7 @@ export async function runCutAndDraftPr({
     const prTitle = `chore(release): ${target.tagName} (${target.line} -> ${target.baseBranch})`;
     const prBody = buildDraftPrBody({ target, pinnedSha: verifiedSha, runId, preflightPassed });
 
-    // R2-H11: On LTS lines (or cyber Edge cut from origin/main), prep starts at the exact tip of
+    // On LTS lines (or cyber Edge cut from origin/main), prep starts at the exact tip of
     // baseBranch (0 commits ahead), so GitHub rejects `gh pr create` with "No commits between...".
     // Defer Draft PR creation until prep-version-and-checkpoint pushes the version bump commit!
     const commitsAheadOfBase = countCommitsAheadOfBase(repoRoot, target.baseBranch, verifiedSha);

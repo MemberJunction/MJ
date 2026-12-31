@@ -103,7 +103,7 @@ export function createSqlDdlScanner() {
     let firstHit = null;
     let sawDynamicSql = false;
     let firstStringDdlHit = null;
-    // R2-L3: Track whether we just saw EXEC/EXECUTE so ordinary stored procedure calls
+    // Track whether we just saw EXEC/EXECUTE so ordinary stored procedure calls
     // (`EXEC spSaveMetadata 'CREATE ...'`) do NOT trigger dynamic-SQL string scanning, while
     // `EXEC(`, `EXECUTE '...'`, `EXECUTE N'...'`, `EXECUTE @var`, `EXECUTE format(`, and
     // `sp_executesql` DO trigger dynamic-SQL string scanning.
@@ -528,6 +528,8 @@ async function main(argv) {
     console.log(`recorded ${args.version} (dbImpact=${dbImpact}) in ${args.file}`);
 }
 
+// process.argv[1] is undefined when this module is imported without a script path
+// (`node -e`, a test runner harness); pathToFileURL throws on undefined, so check first.
 function isDirectEntrypoint(metaUrl) {
     if (!process.argv[1]) return false;
     try {

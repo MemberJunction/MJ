@@ -24,7 +24,9 @@ on:
       - 'ci/**'
       - 'scripts/release/**'
       - '.github/scripts/validate-npm-packages.*'
+      - '.github/scripts/verify-pre-publish-checkpoint.mjs'
       - '.github/scripts/seed-new-npm-package.sh'
+      - '.github/workflows/publish.yml'
       - '.github/workflows/ci-scripts.yml'
   push:
     branches: [next]
@@ -32,7 +34,9 @@ on:
       - 'ci/**'
       - 'scripts/release/**'
       - '.github/scripts/validate-npm-packages.*'
+      - '.github/scripts/verify-pre-publish-checkpoint.mjs'
       - '.github/scripts/seed-new-npm-package.sh'
+      - '.github/workflows/publish.yml'
       - '.github/workflows/ci-scripts.yml'
   workflow_dispatch:
 
