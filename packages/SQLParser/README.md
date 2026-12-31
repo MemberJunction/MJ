@@ -339,8 +339,20 @@ comments. The exported `SQLAst` type is node-sql-parser's `AST`.
 | `ParseToIR`, `RenderIR` | `QueryTemplate` and `SqlDocument`; `EditSet` to change query text |
 | `CheckAggregateExpression` | `StrictFragmentValidator.ValidateAggregateExpression` |
 
-`IsReadOnlyQuery`, `IsBalancedSQLFragment`, `SplitTopLevelAndTerms` and `FindForbiddenFunctionCalls` are not
-deprecated.
+`IsReadOnlyQuery`, `IsBalancedSQLFragment`, `SplitTopLevelAndTerms`, `FindForbiddenFunctionCalls` and
+`FindForbiddenRLSObjectReferences` are not deprecated.
+
+## Screening caller SQL for forbidden calls and RLS bypasses
+
+`FindForbiddenFunctionCalls(sql, dialect)` and `FindForbiddenRLSObjectReferences(sql, dialect, protectedBaseTables?)`
+inspect the token stream directly so dialect-specific quoting and syntax quirks cannot evade AST-only checks:
+
+- `FindForbiddenFunctionCalls(sql, dialect)` returns the lower-cased names of any forbidden functions declared in
+  `dialect.CallerSQLForbiddenFunctions` that appear as call sites (bare, quoted, schema-qualified, or PostgreSQL
+  `U&"..." [UESCAPE '...']` Unicode-escaped identifiers followed by `(`).
+- `FindForbiddenRLSObjectReferences(sql, dialect, protectedBaseTables?)` fails closed on unterminated literals,
+  comments, or quoted identifiers and flags any `*_Unfiltered` view reference or direct read of an RLS-protected
+  base table listed in `protectedBaseTables`.
 
 ### Knowing whether a legacy extraction was complete
 
