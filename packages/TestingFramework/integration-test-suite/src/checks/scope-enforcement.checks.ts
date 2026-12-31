@@ -78,6 +78,7 @@ import type { APIKeyEngine, AuthorizationRequest } from '@memberjunction/api-key
 import { Assert, AssertEqual, SkipCheck } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
+import { CreateThrowawayUser, RunCleanups, type CleanupFn } from './canon-wave1b-extraction.fixtures';
 
 /** Tag on every throwaway row this bundle creates, so a stranded fixture is identifiable. */
 const TEST_TAG = '(mj-integration-test — safe to delete)';
@@ -94,20 +95,26 @@ function scopeIdByPath(engine: APIKeyEngine, fullPath: string): string | undefin
 }
 
 /**
- * Mint a real throwaway API key for `ctx.User` and register its deletion (including any usage-log
- * rows that `Authorize()` may write, which FK the key). Returns the key id + its SHA-256 hash.
+ * Mint a real throwaway API key owned by a new throwaway user, and register the deletion of both
+ * (including any usage-log rows that `Authorize()` may write, which FK the key). The owner is an
+ * ordinary user because user API keys cannot belong to the system account; `ctx.User` still does
+ * the fixture writes. Returns the key id, its SHA-256 hash and the owner's user id.
  */
 async function createKey(
     engine: APIKeyEngine,
     ctx: IntegrationCheckContext,
     cleanup: Cleanup[]
-): Promise<{ apiKeyId: string; hash: string }> {
-    const created = await engine.CreateAPIKey({ UserId: ctx.User.ID, Label: `scope-enf key ${TEST_TAG}` }, ctx.User);
+): Promise<{ apiKeyId: string; hash: string; ownerId: string }> {
+    const userCleanups: CleanupFn[] = [];
+    const owner = await CreateThrowawayUser(ctx, `scope-enf-${Date.now()}-${cleanup.length}`, userCleanups);
+    // The owner is deleted after the key and its children (LIFO).
+    cleanup.push(() => RunCleanups(userCleanups, true));
+    const created = await engine.CreateAPIKey({ UserId: owner.ID, Label: `scope-enf key ${TEST_TAG}` }, ctx.User);
     Assert(created.Success && !!created.RawKey && !!created.APIKeyId, `CreateAPIKey failed: ${created.Error}`);
     const apiKeyId = created.APIKeyId!;
     const hash = engine.HashAPIKey(created.RawKey!);
-    // Delete the key LAST — its FK children (scopes, bindings, usage logs) are pushed after this,
-    // and LIFO cleanup removes them first.
+    // Delete the key before its owner — its FK children (scopes, bindings, usage logs) are pushed
+    // after this, and LIFO cleanup removes them first.
     cleanup.push(async () => {
         const key = await ctx.Provider.GetEntityObject<MJAPIKeyEntity>('MJ: API Keys', ctx.User);
         if (await key.Load(apiKeyId)) {
@@ -115,7 +122,7 @@ async function createKey(
         }
     });
     cleanup.push(() => deleteUsageLogs(ctx, apiKeyId));
-    return { apiKeyId, hash };
+    return { apiKeyId, hash, ownerId: owner.ID };
 }
 
 /** Add one key-scope rule (allow or deny) to a key and register its deletion. */
@@ -379,7 +386,7 @@ export async function CheckSe4UnscopedKeyDefault(ctx: IntegrationCheckContext): 
         const ceilingProbe = new ScopeEvaluator('allow');
         const request: AuthorizationRequest = {
             APIKeyId: key.apiKeyId,
-            UserId: ctx.User.ID,
+            UserId: key.ownerId,
             ApplicationId: mjapi.ID,
             ScopePath: 'entity:read',
             Resource: 'Users'

@@ -9,7 +9,13 @@ const h = vi.hoisted(() => ({ userConfig: {} as Record<string, unknown> }));
 
 vi.mock('@memberjunction/core', () => ({ LogStatus: vi.fn(), LogError: vi.fn() }));
 vi.mock('@memberjunction/server', () => ({ DEFAULT_SERVER_CONFIG: {} }));
-vi.mock('@memberjunction/config', () => ({ mergeConfigs: (base: object, user: object) => ({ ...base, ...user }) }));
+vi.mock('@memberjunction/config', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/config')>();
+    return {
+        ...actual,
+        mergeConfigs: (base: object, user: object) => ({ ...base, ...user }),
+    };
+});
 vi.mock('cosmiconfig', () => ({
     cosmiconfigSync: () => ({ search: () => ({ config: h.userConfig, filepath: 'mj.config.cjs', isEmpty: false }) }),
 }));

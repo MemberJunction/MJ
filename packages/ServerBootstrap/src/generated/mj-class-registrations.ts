@@ -1961,7 +1961,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (191 classes)
+// @memberjunction/core-entities-server (192 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2089,6 +2089,7 @@ import {
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -4412,6 +4413,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -4455,11 +4457,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
-    MJUserConnectedAccountBindingEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
@@ -4659,11 +4661,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
-    ExportCanonBundleAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -4863,11 +4865,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     AutotagAndVectorizeContentAction,
     BuildCanonConceptProfilesAction,
     KnowledgeHubFinalizeCycleAction,
-    KnowledgeHubIngestSourcesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    KnowledgeHubIngestSourcesAction,
     KnowledgeHubRouteStewardReviewAction,
     KnowledgeHubRunIngestionWorkflowAction,
     KnowledgeHubSweepContradictionsAction,
@@ -5067,11 +5069,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
-    DiagnosticsGetBundlePreviewServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
     DiagnosticsIssueSenderRegistrationCodeServerOperation,
     DiagnosticsReactivateSenderServerOperation,
@@ -5106,7 +5108,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2212;
+export const CLASS_REGISTRATIONS_COUNT = 2213;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

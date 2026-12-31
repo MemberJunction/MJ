@@ -215,6 +215,29 @@ export class Metadata {
     }
 }
 
+export const SYSTEM_USER_ID = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+export const SYSTEM_USER_EMAIL = 'not.set@nowhere.com';
+export const ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+export const ANONYMOUS_USER_EMAIL = 'anonymous@magic-link.local';
+
+export function IsSystemUserIdentity(target: string | { ID?: string; Email?: string } | null | undefined): boolean {
+    if (!target) return false;
+    if (typeof target === 'string') {
+        const s = target.trim().toLowerCase();
+        return s === SYSTEM_USER_ID.toLowerCase() || s === SYSTEM_USER_EMAIL;
+    }
+    return IsSystemUserIdentity(target.ID) || IsSystemUserIdentity(target.Email);
+}
+
+export function IsAnonymousUserIdentity(target: string | { ID?: string; Email?: string } | null | undefined): boolean {
+    if (!target) return false;
+    if (typeof target === 'string') {
+        const s = target.trim().toLowerCase();
+        return s === ANONYMOUS_USER_ID.toLowerCase() || s === ANONYMOUS_USER_EMAIL;
+    }
+    return IsAnonymousUserIdentity(target.ID) || IsAnonymousUserIdentity(target.Email);
+}
+
 // Re-export for convenience
 export {
     MockRunViewResults,

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import type * as ConfigModule from '@memberjunction/config';
 
 // system_integrity imports ../Config/config, which runs cosmiconfig at module load and pulls in
 // @memberjunction/core + ora via status_logging. Stub the same edges config.test.ts does so this
@@ -24,7 +25,9 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     resolveDbPlatformFromEnv: vi.fn().mockReturnValue(undefined),
 }));
 
-vi.mock('@memberjunction/config', () => ({
+vi.mock('@memberjunction/config', async (importOriginal) => ({
+    // The real strict parser, so config schemas built at import time parse as they do in production.
+    StrictBoolean: (await importOriginal<typeof ConfigModule>()).StrictBoolean,
     mergeConfigs: vi.fn((...configs: unknown[]) => Object.assign({}, ...configs)),
     parseBooleanEnv: vi.fn((value: string | undefined, defaultValue: boolean) =>
         value === undefined || value === null ? defaultValue : value.toLowerCase() === 'true',

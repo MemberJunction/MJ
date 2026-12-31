@@ -18,12 +18,15 @@ import {
     Metadata,
     UserInfo,
     IMetadataProvider,
+    IsAnonymousUserIdentity,
+    IsSystemUserIdentity,
     LogError,
     type APIKeyActingContext,
     type APIKeyRowFilterBinding,
     type RowLevelSecurityFilterInfo
 } from '@memberjunction/core';
 import {
+    MarkServerMintedCredential,
     MJAPIKeyEntity,
     MJAPIApplicationEntity,
     MJAPIKeyApplicationEntity,
@@ -465,6 +468,13 @@ export class APIKeyEngine {
         provider?: IMetadataProvider
     ): Promise<CreateAPIKeyResult> {
         try {
+            if (IsSystemUserIdentity(params.UserId) || IsAnonymousUserIdentity(params.UserId)) {
+                return {
+                    Success: false,
+                    Error: 'User API keys cannot be created for built-in system or anonymous accounts'
+                };
+            }
+
             const { Raw, Hash } = this.GenerateAPIKey();
 
             const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
@@ -479,6 +489,7 @@ export class APIKeyEngine {
             apiKey.Status = 'Active';
             apiKey.CreatedByUserID = contextUser.ID;
 
+            MarkServerMintedCredential(apiKey);
             const success = await apiKey.Save();
 
             if (!success) {
@@ -560,6 +571,10 @@ export class APIKeyEngine {
 
         const apiKey = keyValidation.APIKey;
 
+        if (IsSystemUserIdentity(apiKey.UserID) || IsAnonymousUserIdentity(apiKey.UserID)) {
+            return { IsValid: false, Error: 'User API keys cannot authenticate as built-in system or anonymous accounts' };
+        }
+
         // 4. Check application binding (if ApplicationId or ApplicationName provided)
         if (options.ApplicationId || options.ApplicationName) {
             let appId = options.ApplicationId;
@@ -623,6 +638,11 @@ export class APIKeyEngine {
                 this._userValidationCache.delete(userCacheKey);
             }
             return { IsValid: false, Error: 'User account is inactive' };
+        }
+
+        if (IsSystemUserIdentity(userRecord.ID) || IsSystemUserIdentity(userRecord.Email) ||
+            IsAnonymousUserIdentity(userRecord.ID) || IsAnonymousUserIdentity(userRecord.Email)) {
+            return { IsValid: false, Error: 'User API keys cannot authenticate as built-in system or anonymous accounts' };
         }
 
         // 6. Update LastUsedAt (throttled per key to avoid a DB UPDATE on every request)

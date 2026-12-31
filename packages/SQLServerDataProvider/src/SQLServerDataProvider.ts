@@ -67,6 +67,7 @@ import {
   GetInternalRLSSessionStampSkipMode,
   MarkInternalRLSSessionStampSkip,
   RLSSessionStamp,
+  WellKnownUserSource,
   type RowFilterParameterBinder,
   type RLSStampAttachment,
   type RLSStampScope,
@@ -2284,7 +2285,10 @@ export class SQLServerDataProvider
         // each field in f must be processed
         if (sSQL.length > 0) sSQL += ' UNION ALL ';
 
-        const sourceObject = this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+        const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && entity.BaseView
+          ? entity.BaseView
+          : this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+        const rlsClause = this.BuildDependencyReadSecurityClause(entity, sourceObject, contextUser);
         const recordIDPredicate =
           bareValue && bareValue !== targetRecordID
             ? `[${f.Name}] IN ('${targetRecordID}', '${bareValue}')`
@@ -2308,7 +2312,7 @@ export class SQLServerDataProvider
                             [${entity.SchemaName}].[${sourceObject}]
                         WHERE
                             [${f.EntityIDFieldName}] = '${targetEntity.ID}' AND
-                            ${recordIDPredicate}`;
+                            ${recordIDPredicate}${rlsClause}`;
       });
     });
     return sSQL;
@@ -2342,7 +2346,10 @@ export class SQLServerDataProvider
 
       const pksToProject = relatedEntityInfo.PrimaryKeys?.length ? relatedEntityInfo.PrimaryKeys : entityInfo.PrimaryKeys;
       const primaryKeySelectString = `CONCAT(${pksToProject.map((pk) => `'${pk.Name}|', CAST([${pk.Name}] AS NVARCHAR(MAX))`).join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
-      const sourceObject = this.resolveDependencySourceObject(relatedEntityInfo, [entityDependency.FieldName]);
+      const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && relatedEntityInfo.BaseView
+        ? relatedEntityInfo.BaseView
+        : this.resolveDependencySourceObject(relatedEntityInfo, [entityDependency.FieldName]);
+      const rlsClause = this.BuildDependencyReadSecurityClause(relatedEntityInfo, sourceObject, contextUser);
 
       if (sSQL.length > 0) sSQL += ' UNION ALL ';
       sSQL += `SELECT
@@ -2355,7 +2362,7 @@ export class SQLServerDataProvider
                     FROM
                         [${relatedEntityInfo.SchemaName}].[${sourceObject}]
                     WHERE
-                        [${entityDependency.FieldName}] = ${this.GetRecordDependencyLinkSQL(entityDependency, entityInfo, relatedEntityInfo, compositeKey)}`;
+                        [${entityDependency.FieldName}] = ${this.GetRecordDependencyLinkSQL(entityDependency, entityInfo, relatedEntityInfo, compositeKey)}${rlsClause}`;
     }
     return sSQL;
   }

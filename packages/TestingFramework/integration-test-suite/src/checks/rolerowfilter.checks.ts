@@ -392,9 +392,12 @@ export async function CheckRf2BrokenRoleFilterEditRefused(ctx: IntegrationCheckC
     });
 }
 
-/** Creates an API key owned by the run's user; returns its id. */
-async function createApiKey(ctx: IntegrationCheckContext, tag: string): Promise<string> {
-    const created = await GetAPIKeyEngine().CreateAPIKey({ UserId: ctx.User.ID, Label: `${tag} (safe to delete)` }, ctx.User);
+/**
+ * Creates an API key owned by `ownerUserId`; returns its id. The owner must be an ordinary user,
+ * because user API keys cannot belong to the system account, so callers pass a fixture user.
+ */
+async function createApiKey(ctx: IntegrationCheckContext, tag: string, ownerUserId: string): Promise<string> {
+    const created = await GetAPIKeyEngine().CreateAPIKey({ UserId: ownerUserId, Label: `${tag} (safe to delete)` }, ctx.User);
     Assert(created.Success && !!created.APIKeyId, `CreateAPIKey failed: ${created.Error}`);
     return created.APIKeyId!;
 }
@@ -443,7 +446,7 @@ export async function CheckRf3ApiKeyFilterStaysStrict(ctx: IntegrationCheckConte
         await GetAPIKeyEngine().Config(true, ctx.User);
         const keyFilterText = `UserID = '{{UserID}}'`;
         const keyFilterId = await createFilter(ctx, `${fx.Tag}-key`, keyFilterText);
-        const apiKeyId = await createApiKey(ctx, fx.Tag);
+        const apiKeyId = await createApiKey(ctx, fx.Tag, fx.UserIDs[0]);
         try {
             await createKeyScopeRule(ctx, apiKeyId, ENTITY_ONE, keyFilterId);
             await stampAsUpdateFilter(ctx, fx.PermissionIDs[0], keyFilterId);

@@ -38,6 +38,10 @@ import {
     ClearMockMetadataState,
     EntityInfo,
     RowLevelSecurityFilterInfo,
+    SYSTEM_USER_ID,
+    SYSTEM_USER_EMAIL,
+    ANONYMOUS_USER_ID,
+    ANONYMOUS_USER_EMAIL,
 } from '../__mocks__/core';
 import {
     MJAPIKeyEntity,
@@ -1083,5 +1087,61 @@ describe('row filters', () => {
             expect(engine.CachedKeyValidationCount).toBe(0);
             engine.ClearCache();
         });
+    });
+});
+
+describe('built-in principals', () => {
+    const systemUser = new UserInfo({ ID: 'sys-user' });
+    const BUILT_IN_REFUSAL = 'cannot authenticate as built-in system or anonymous accounts';
+
+    beforeEach(() => {
+        ResetAPIKeyEngine();
+        ClearMockBaseState();
+        ClearMockRunViewResults();
+        ClearMockEntities();
+        ClearMockMetadataState();
+    });
+
+    /** Validates a freshly generated key whose stored row is bound to the given user. */
+    async function validateKeyBoundTo(userId: string, userRecord?: MJUserEntity) {
+        const engine = new APIKeyEngine({ loggingEnabled: false });
+        const { Raw } = engine.GenerateAPIKey();
+        SetMockRunViewResult('MJ: API Keys', {
+            Success: true,
+            Results: [new MJAPIKeyEntity({ ID: 'key-built-in', UserID: userId, Status: 'Active' })],
+        });
+        SetMockRunViewResult('MJ: Users', { Success: true, Results: userRecord ? [userRecord] : [] });
+        const result = await engine.ValidateAPIKey({ RawKey: Raw }, systemUser as never);
+        engine.ClearCache();
+        return result;
+    }
+
+    it('accepts a key bound to an active ordinary user', async () => {
+        const user = new MJUserEntity({ ID: 'user-1', Name: 'Person', Email: 'person@example.com', IsActive: true });
+        const result = await validateKeyBoundTo('user-1', user);
+        expect(result.IsValid).toBe(true);
+    });
+
+    it.each([SYSTEM_USER_ID, ANONYMOUS_USER_ID])('refuses a key bound to the built-in user %s', async (userId) => {
+        const result = await validateKeyBoundTo(userId);
+        expect(result.IsValid).toBe(false);
+        expect(result.Error).toContain(BUILT_IN_REFUSAL);
+    });
+
+    it.each([SYSTEM_USER_EMAIL, ANONYMOUS_USER_EMAIL])(
+        'refuses a key whose user record carries the built-in address %s',
+        async (email) => {
+            const user = new MJUserEntity({ ID: 'user-2', Name: 'Service', Email: email, IsActive: true });
+            const result = await validateKeyBoundTo('user-2', user);
+            expect(result.IsValid).toBe(false);
+            expect(result.Error).toContain(BUILT_IN_REFUSAL);
+        },
+    );
+
+    it('does not create a key for the System user', async () => {
+        const engine = new APIKeyEngine({ loggingEnabled: false });
+        const result = await engine.CreateAPIKey({ UserId: SYSTEM_USER_ID, Label: 'service' }, systemUser as never);
+        expect(result.Success).toBe(false);
+        expect(result.Error).toContain('built-in system or anonymous');
     });
 });

@@ -22,6 +22,7 @@ import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
 import { GetDataHooks, PostRunViewHook } from "./dataHooks";
 import { RLSSessionContext } from "./rlsSessionIdentity";
+import { WellKnownUserSource } from "./wellKnownUserSource";
 import { EntityRecordNameLookup } from "./entityRecordNameLookup";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
@@ -1715,8 +1716,22 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             // Validate up front. Reporting "no dependencies" for an entity we cannot resolve would be
             // indistinguishable, to a caller about to delete a record, from "this record is safe to
             // delete" - the same failure mode as skipping the soft-link query altogether.
-            if (!this.EntityByName(entityName)) {
+            const sourceEntity = this.EntityByName(entityName);
+            if (!sourceEntity) {
                 throw new Error(`Entity ${entityName} not found in metadata`);
+            }
+
+            if (resolvedUser && !WellKnownUserSource.Instance.IsSystemUser(resolvedUser)) {
+                if (typeof sourceEntity.CheckPermissions === 'function' && !sourceEntity.CheckPermissions(resolvedUser, EntityPermissionType.Read, false)) {
+                    throw new Error(`User does not have Read permission on entity ${entityName}`);
+                }
+                const sourceRecord = await this.GetEntityObject(entityName, resolvedUser);
+                if (sourceRecord && typeof sourceRecord.InnerLoad === 'function') {
+                    const sourceVisible = await sourceRecord.InnerLoad(compositeKey);
+                    if (!sourceVisible) {
+                        return recordDependencies;
+                    }
+                }
             }
 
             const linkType = resolvedOptions?.LinkType ?? 'both';
@@ -3946,6 +3961,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (!e || !e.AllowRecordMerge)
             throw new Error(`Entity ${request.EntityName} does not allow record merging, check the AllowRecordMerge property in the entity metadata`);
 
+        await this.assertMergeAuthority(e, request, contextUser);
+
         const isISAHierarchy = Boolean(e.ParentID || e.ChildEntities.length > 0);
         const rootEntity = isISAHierarchy ? this.resolveISARootEntity(e) : e;
 
@@ -3961,6 +3978,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 loserSubtypesMap.set(loserKey.Values(), subtypes);
             }
             this.validateISAMerge(rootEntity, request, survivorSubtypes, loserSubtypesMap);
+            this.assertISASubtypeMergePermissions(survivorSubtypes, loserSubtypesMap, contextUser);
         }
 
         // The field map is client input applied to the surviving record: a caller with any field
@@ -4096,7 +4114,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 if (loserLeaves.length > 0) {
                     for (const leafEntity of loserLeaves) {
                         const leafToDelete: BaseEntity = await this.GetEntityObject(leafEntity.Name, contextUser);
-                        await leafToDelete.InnerLoad(pksToDelete);
+                        if (!(await leafToDelete.InnerLoad(pksToDelete))) {
+                            newRecStatus.Message = `Error loading IS-A subtype record ${pksToDelete.ToString()} for entity ${leafEntity.Name}`;
+                            throw new Error(newRecStatus.Message);
+                        }
                         if (!(await leafToDelete.Delete())) {
                             newRecStatus.Message = `Error deleting IS-A subtype record ${pksToDelete.ToString()} for entity ${leafEntity.Name}`;
                             throw new Error(newRecStatus.Message);
@@ -4114,7 +4135,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     newRecStatus.Success = true;
                 } else {
                     const recordToDelete: BaseEntity = await this.GetEntityObject(rootEntity.Name, contextUser);
-                    await recordToDelete.InnerLoad(pksToDelete);
+                    if (!(await recordToDelete.InnerLoad(pksToDelete))) {
+                        newRecStatus.Message = `Error loading record ${pksToDelete.ToString()} for entity ${rootEntity.Name}`;
+                        throw new Error(newRecStatus.Message);
+                    }
                     if (!(await recordToDelete.Delete())) {
                         newRecStatus.Message = `Error deleting record ${pksToDelete.ToString()} for entity ${rootEntity.Name}`;
                         throw new Error(newRecStatus.Message);
@@ -4334,8 +4358,23 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 continue;
             }
 
+            if (contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+                const canUpdate = depEntity && typeof depEntity.CheckPermissions === 'function'
+                    ? depEntity.CheckPermissions(contextUser, EntityPermissionType.Update, false)
+                    : Boolean(depEntity);
+                if (!canUpdate) {
+                    recStatus.Success = false;
+                    recStatus.Message = 'Cannot merge records because one or more dependent records cannot be updated by the current user';
+                    throw new Error(recStatus.Message);
+                }
+            }
+
             const relatedEntity: BaseEntity = await this.GetEntityObject(dependency.RelatedEntityName, contextUser);
-            await relatedEntity.InnerLoad(dependency.PrimaryKey);
+            if (!(await relatedEntity.InnerLoad(dependency.PrimaryKey))) {
+                recStatus.Success = false;
+                recStatus.Message = 'Cannot merge records because one or more dependent records cannot be updated by the current user';
+                throw new Error(recStatus.Message);
+            }
 
             // Prevent self-cycle when the survivor itself has a self-referencing FK pointing to the loser
             // (e.g., Organization.ParentID on survivor pointing to loser): clear the FK instead of
@@ -4350,6 +4389,65 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 recStatus.Success = false;
                 recStatus.Message = `Error updating dependency record ${dependency.PrimaryKey.ToString()} for entity ${dependency.RelatedEntityName} to point to surviving record ${survivorKey.ToString()}`;
                 throw new Error(recStatus.Message);
+            }
+        }
+    }
+
+    /**
+     * Verifies caller permissions and row-level visibility for the survivor and every loser record
+     * before IS-A subtype probing or merge logging begins.
+     */
+    private async assertMergeAuthority(
+        entity: EntityInfo,
+        request: RecordMergeRequest,
+        contextUser?: UserInfo,
+    ): Promise<void> {
+        if (!contextUser || WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+            return;
+        }
+        if (typeof entity.CheckPermissions === 'function') {
+            const canRead = entity.CheckPermissions(contextUser, EntityPermissionType.Read, false);
+            const canUpdate = entity.CheckPermissions(contextUser, EntityPermissionType.Update, false);
+            const canDelete = entity.CheckPermissions(contextUser, EntityPermissionType.Delete, false);
+            if (!canRead || !canUpdate || !canDelete) {
+                throw new Error(`User does not have Read, Update, and Delete permissions to merge records in ${entity.Name}`);
+            }
+        }
+        const survivor = await this.GetEntityObject(entity.Name, contextUser);
+        if (!(await survivor.InnerLoad(request.SurvivingRecordCompositeKey))) {
+            throw new Error('Record does not exist or you do not have access to merge it');
+        }
+        for (const loserKey of request.RecordsToMerge) {
+            const loser = await this.GetEntityObject(entity.Name, contextUser);
+            if (!(await loser.InnerLoad(loserKey))) {
+                throw new Error('Record does not exist or you do not have access to merge it');
+            }
+        }
+    }
+
+    /**
+     * Verifies caller Update and Delete permissions on every discovered IS-A subtype involved in a merge.
+     */
+    private assertISASubtypeMergePermissions(
+        survivorSubtypes: EntityInfo[],
+        loserSubtypesMap: Map<string, EntityInfo[]>,
+        contextUser?: UserInfo,
+    ): void {
+        if (!contextUser || WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+            return;
+        }
+        const checked = new Set<string>();
+        const allSubtypes = [...survivorSubtypes, ...Array.from(loserSubtypesMap.values()).flat()];
+        for (const sub of allSubtypes) {
+            const key = sub.Name.toLowerCase();
+            if (checked.has(key)) continue;
+            checked.add(key);
+            if (typeof sub.CheckPermissions === 'function') {
+                const canUpdate = sub.CheckPermissions(contextUser, EntityPermissionType.Update, false);
+                const canDelete = sub.CheckPermissions(contextUser, EntityPermissionType.Delete, false);
+                if (!canUpdate || !canDelete) {
+                    throw new Error(`User does not have Update and Delete permissions on IS-A subtype ${sub.Name}`);
+                }
             }
         }
     }
