@@ -983,10 +983,10 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(r2.Success).toBe(true);
       expect(r2.Reactions.map((r) => r.Emoji).sort()).toEqual(['🚀', '🧀'].sort());
 
-      // M5: SlackInboxProvider.SyncAccount fails loudly and DispatchMessage preserves thread_ts & rejects attachments
+      // M5: SlackInboxProvider.SyncAccount fails closed on unavailable OAuth token and DispatchMessage preserves thread_ts & rejects attachments
       const slack = new SlackInboxProvider();
       const slackCtx = makeChannelContext({ DriverClass: 'Slack', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
-      await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/not yet implemented/i);
+      await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/Delegated Slack OAuth token is unavailable/i);
       await expect(
         slack.DispatchMessage(slackCtx, {
           ThreadProviderID: 'slack-C01CHEESE::1700000123.000100',
