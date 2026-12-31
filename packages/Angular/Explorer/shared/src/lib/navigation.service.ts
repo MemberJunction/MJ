@@ -193,6 +193,16 @@ export function FindNavItemByLabel<T extends { Label: string }>(navItems: readon
 }
 
 /**
+ * Handle returned by {@link NavigationService.BeginBeforeNavigate} so async shell
+ * navigation flows can abort cleanly if a newer navigation supersedes them across awaits.
+ */
+export interface BeforeNavigateHandle {
+  Allowed: boolean;
+  IsStale: () => boolean;
+  Signal: AbortSignal;
+}
+
+/**
  * Centralized navigation service that handles all navigation operations
  * with automatic shift-key detection for power user workflows
  */
@@ -237,15 +247,27 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
+   * Starts a tracked navigation operation and dispatches a synchronous {@link BeforeNavigate$}
+   * event for shell click paths that await app activation or tab setup before committing.
+   * Callers should check `handle.IsStale()` after every `await` so a superseded switch cannot
+   * mutate tabs or URLs after a newer navigation has won.
+   */
+  public BeginBeforeNavigate(target: BeforeNavigateTarget): BeforeNavigateHandle {
+    const op = this.beginNavigationOperation();
+    const allowed = this.allowNavigation({ Target: target }, op) && !this.isOperationStale(op);
+    return {
+      Allowed: allowed,
+      IsStale: () => this.isOperationStale(op),
+      Signal: op.AbortController.signal,
+    };
+  }
+
+  /**
    * Dispatches a synchronous {@link BeforeNavigate$} event for shell click paths that bypass
    * the `Open*` methods directly. Returns `true` when navigation may proceed, `false` if canceled.
    */
   public CheckBeforeNavigate(target: BeforeNavigateTarget): boolean {
-    const op = this.beginNavigationOperation();
-    if (!this.allowNavigation({ Target: target }, op)) {
-      return false;
-    }
-    return !this.isOperationStale(op);
+    return this.BeginBeforeNavigate(target).Allowed;
   }
 
   /**
@@ -1547,15 +1569,22 @@ export class NavigationService implements OnDestroy {
     // Re-resolve by the CANONICAL nav-item name when we have it — the label
     // is a display title that may have mutated into something SwitchToApp's
     // nav-item lookup can't match (e.g. a drilled entity name).
-    const switched = await this.SwitchToApp(origin.sourceAppId, origin.sourceNavItemName ?? origin.sourceNavLabel, origin.sourceQueryParams);
-    if (!switched) {
+    const fallbackOp = this.beginNavigationOperation();
+    const switched = await this.SwitchToApp(
+      origin.sourceAppId,
+      origin.sourceNavItemName ?? origin.sourceNavLabel,
+      origin.sourceQueryParams,
+      { CancelSignal: fallbackOp.AbortController.signal }
+    );
+    if (!switched || this.isOperationStale(fallbackOp)) {
       return;
     }
     // Same drift-proofing as the exact-tab path: force the delivery so the
     // restore can't be deduped away.
     if (origin.sourceQueryParams && Object.keys(origin.sourceQueryParams).length > 0) {
       const targetTabId = this.workspaceManager.GetActiveTabId();
-      if (targetTabId) {
+      const activeAppId = this.appManager.GetActiveApp()?.ID ?? origin.sourceAppId;
+      if (targetTabId && this.verifyDestinationTabOwnership(targetTabId, activeAppId)) {
         this.NotifyQueryParamsChanged(targetTabId, origin.sourceQueryParams, true);
       }
     }

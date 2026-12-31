@@ -720,4 +720,32 @@ describe('NavigationService — BaseEntityRecordOpener registry & SwitchToAppByN
     expect(switched).toBe(false);
     expect(manager.GetAppTabs(INBOX_APP_ID)).toHaveLength(0);
   });
+
+  it('ReturnToRecordSource fallback branch does not deliver stale query params onto an intervening view tab (R5 M3)', async () => {
+    const { service, manager, appManager } = createHarness();
+    const inboxApp = appManager.GetAppById(INBOX_APP_ID)!;
+    let releaseNavItems!: () => void;
+    const gate = new Promise<void>(resolve => { releaseNavItems = resolve; });
+    inboxApp.GetNavItems = async () => {
+      await gate;
+      return [{ Label: 'Inbox', Icon: 'fa-solid fa-envelope', ResourceType: 'Custom', DriverClass: 'InboxDashboardResource' }];
+    };
+
+    const notifySpy = vi.spyOn(service, 'NotifyQueryParamsChanged');
+
+    const returnPromise = service.ReturnToRecordSource({
+      sourceAppId: INBOX_APP_ID,
+      sourceNavItemName: 'Inbox',
+      sourceQueryParams: { view: 'calendar' },
+    });
+    await flushMicrotasks();
+
+    // Newer navigation opens a Home view tab while ReturnToRecordSource's SwitchToApp is suspended
+    const viewTabId = service.OpenView('v-intervene', 'Intervening View', { forceNewTab: true });
+    releaseNavItems();
+    await returnPromise;
+
+    expect(manager.GetActiveTabId()).toBe(viewTabId);
+    expect(notifySpy).not.toHaveBeenCalledWith(viewTabId, expect.anything(), expect.anything());
+  });
 });

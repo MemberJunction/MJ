@@ -173,13 +173,22 @@ export function FindMarkdownCodeRanges(text: string): TextRange[] {
     return ranges;
 }
 
-/** Returns true if character offset `pos` lies within any protected code range. */
+/**
+ * Returns true if character offset `pos` lies within any protected code range.
+ * Uses binary search (`O(log K)`) over the sorted, non-overlapping ranges emitted
+ * by {@link FindMarkdownCodeRanges}.
+ */
 export function IsIndexInCodeRange(pos: number, codeRanges: readonly TextRange[]): boolean {
-    for (const range of codeRanges) {
+    let low = 0;
+    let high = codeRanges.length - 1;
+    while (low <= high) {
+        const mid = (low + high) >>> 1;
+        const range = codeRanges[mid];
         if (pos < range.Start) {
-            return false;
-        }
-        if (pos >= range.Start && pos < range.End) {
+            high = mid - 1;
+        } else if (pos >= range.End) {
+            low = mid + 1;
+        } else {
             return true;
         }
     }
@@ -286,10 +295,17 @@ export function ReplaceWikiCitationsWithPlainText(text: string): string {
         return text;
     }
 
-    let result = text;
-    for (let i = matches.length - 1; i >= 0; i--) {
-        const m = matches[i];
-        result = result.substring(0, m.StartIndex) + m.DisplayName + result.substring(m.EndIndex);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const m of matches) {
+        if (m.StartIndex > cursor) {
+            parts.push(text.slice(cursor, m.StartIndex));
+        }
+        parts.push(m.DisplayName);
+        cursor = m.EndIndex;
     }
-    return result;
+    if (cursor < text.length) {
+        parts.push(text.slice(cursor));
+    }
+    return parts.join('');
 }

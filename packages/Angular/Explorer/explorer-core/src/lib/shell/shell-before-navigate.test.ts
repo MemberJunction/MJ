@@ -353,4 +353,39 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     expect(await pending).toBe(false);
     expect(appManager.GetActiveApp()).toBe(data);
   });
+
+  it('aborts a suspended shell OnAppSwitch when a newer chat OpenAppFromChat completes first (R5 H1)', async () => {
+    const inbox = createApp('app-1', 'Inbox');
+    const data = createApp('app-2', 'Data Explorer');
+    const { nav, manager, appManager } = createNavigationService([inbox, data]);
+    const shell = createShell(nav, manager, appManager);
+
+    let releaseDataNavItems!: () => void;
+    const dataGate = new Promise<void>(resolve => { releaseDataNavItems = resolve; });
+    data.GetNavItems = async () => {
+      await dataGate;
+      return [NAV_ITEM];
+    };
+
+    // Start shell switch to Data Explorer; it suspends in GetNavItems()
+    const slowShellSwitch = shell.OnAppSwitch(data.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Newer chat OpenAppFromChat navigates to Inbox and completes first
+    expect(await nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: NAV_ITEM.Label })).toBe(true);
+    const inboxTabId = manager.GetActiveTabId();
+    expect(inboxTabId).toBeTruthy();
+
+    // Resuming the stale shell switch must NOT create/activate a Data Explorer tab or overwrite URL
+    const routerNavSpy = Reflect.get(shell, 'router') as { navigateByUrl: ReturnType<typeof vi.fn> };
+    routerNavSpy.navigateByUrl.mockClear();
+    releaseDataNavItems();
+    await slowShellSwitch;
+
+    expect(appManager.GetActiveApp()).toBe(inbox);
+    expect(manager.GetActiveTabId()).toBe(inboxTabId);
+    expect(manager.GetAppTabs(data.ID)).toHaveLength(0);
+    expect(routerNavSpy.navigateByUrl).not.toHaveBeenCalled();
+  });
 });

@@ -335,4 +335,20 @@ describe('App Navigation Chips — parsing, sanitization & plain-text conversion
         expect(parsedProse.Citations).toHaveLength(1);
         expect(parsedProse.Citations[0].DisplayName).toBe('Bob');
     });
+
+    it('keeps code-range lookups logarithmic across thousands of alternating inline-code spans and chips (R5 L1)', () => {
+        const chunk = Array.from({ length: 16000 }, (_, i) =>
+            `\`c${i}\` [[app:Inbox|Item ${i}]]`
+        ).join(' ');
+        const start = performance.now();
+        const tokens = ScanWikiAppNavTokens(chunk);
+        const citations = ParseMessageCitations(chunk);
+        const plain = ConversationUtility.ToPlainText(chunk);
+        const elapsedMs = performance.now() - start;
+
+        expect(tokens).toHaveLength(16000);
+        expect(citations.Citations).toHaveLength(0);
+        expect(plain).toContain('Item 15999');
+        expect(elapsedMs).toBeLessThan(150);
+    });
 });

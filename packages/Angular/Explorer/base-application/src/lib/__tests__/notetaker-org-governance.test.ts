@@ -322,4 +322,34 @@ describe('ApplicationManager — Notetaker org governance (Notetaker.Enabled)', 
     userEngine.DataChange$.next({ config: { EntityName: 'MJ: User Applications' } });
     expect(manager.GetAppById(scopedAppId)?.Name).toBe('ScopedApp');
   });
+
+  it('deactivates an app that becomes org-disabled during its own suspended OnActivate and restores currentApp (R5 M1)', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+    const home = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const ntApp = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+    await manager.SetActiveApp(home.ID);
+
+    let resolveNtActivate!: () => void;
+    vi.spyOn(ntApp, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { resolveNtActivate = resolve; })
+    );
+    const ntDeactivate = vi.spyOn(ntApp, 'OnDeactivate');
+    const homeReactivate = vi.spyOn(home, 'OnActivate');
+
+    const switchPromise = manager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Org disables Notetaker while Notetaker.OnActivate() is still awaiting
+    instanceConfigFlags[NOTETAKER_ENABLED_CONFIG_KEY] = false;
+    manager.ApplyInstanceConfiguration();
+
+    resolveNtActivate();
+    await switchPromise;
+
+    expect(ntDeactivate).toHaveBeenCalledTimes(1);
+    expect(homeReactivate).toHaveBeenCalledTimes(1);
+    expect(manager.GetActiveApp()?.ID).toBe(home.ID);
+  });
 });

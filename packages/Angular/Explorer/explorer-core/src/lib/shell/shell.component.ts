@@ -4148,13 +4148,26 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
-    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
-      Kind: 'nav-item',
-      AppId: appId,
-      Label: app.Name,
-    })) {
+    const navHandle = this.navigationService?.BeginBeforeNavigate
+      ? this.navigationService.BeginBeforeNavigate({
+          Kind: 'nav-item',
+          AppId: appId,
+          Label: app.Name,
+        })
+      : this.navigationService?.CheckBeforeNavigate
+        ? {
+            Allowed: this.navigationService.CheckBeforeNavigate({
+              Kind: 'nav-item',
+              AppId: appId,
+              Label: app.Name,
+            }),
+            IsStale: () => false,
+          }
+        : null;
+    if (navHandle && !navHandle.Allowed) {
       return;
     }
+    const isStaleSwitch = (): boolean => Boolean(navHandle?.IsStale());
 
     // Remember if focus came from chrome (or just dropped to body when AppSwitcher closed
     // its launcher modal before emitting AppSelected) so a chrome swap moves focus to main.
@@ -4174,9 +4187,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     try {
       await this.appManager.SetActiveApp(appId);
+      if (isStaleSwitch()) {
+        return;
+      }
 
       // Get the default nav item for this app (if any)
       const navItems = await app.GetNavItems();
+      if (isStaleSwitch()) {
+        return;
+      }
       const defaultNavItem = navItems.find(item => item.isDefault);
 
       // Check if app has any tabs
@@ -4185,6 +4204,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appTabs.length === 0) {
         // No tabs - create default tab (will trigger URL sync via workspace config subscription)
         const defaultTab = await app.CreateDefaultTab();
+        if (isStaleSwitch()) {
+          return;
+        }
         if (defaultTab) {
           this.workspaceManager.OpenTab(defaultTab, app.GetColor());
         }
@@ -4197,6 +4219,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // Found existing tab for default nav item - activate it
           this.workspaceManager.SetActiveTab(defaultNavItemTab.id);
           const resourceUrl = await this.buildResourceUrl(defaultNavItemTab);
+          if (isStaleSwitch()) {
+            return;
+          }
           if (resourceUrl) {
             this.router.navigateByUrl(resourceUrl);
           }
@@ -4212,15 +4237,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         // The workspace configuration subscription will trigger URL sync
         // but we can also manually trigger it here to ensure immediate update
         const resourceUrl = await this.buildResourceUrl(firstTab);
+        if (isStaleSwitch()) {
+          return;
+        }
         if (resourceUrl) {
           this.router.navigateByUrl(resourceUrl);
         }
       }
     } finally {
-      // Clear loading indicator
-      this.pendingChromeFocusMove = false;
-      this.LoadingAppId = null;
-      this.cdr.detectChanges();
+      // Clear loading indicator only if a newer switch hasn't taken ownership
+      if (this.LoadingAppId === appId) {
+        this.pendingChromeFocusMove = false;
+        this.LoadingAppId = null;
+        this.cdr.detectChanges();
+      }
     }
   }
 
@@ -4292,19 +4322,38 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Open a nav bar app's default content in a new tab
    */
   private async openNavBarAppInNewTab(app: BaseApplication): Promise<void> {
-    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
-      Kind: 'nav-item',
-      AppId: app.ID,
-      Label: app.Name
-    })) {
+    const navHandle = this.navigationService?.BeginBeforeNavigate
+      ? this.navigationService.BeginBeforeNavigate({
+          Kind: 'nav-item',
+          AppId: app.ID,
+          Label: app.Name,
+        })
+      : this.navigationService?.CheckBeforeNavigate
+        ? {
+            Allowed: this.navigationService.CheckBeforeNavigate({
+              Kind: 'nav-item',
+              AppId: app.ID,
+              Label: app.Name,
+            }),
+            IsStale: () => false,
+          }
+        : null;
+    if (navHandle && !navHandle.Allowed) {
       return;
     }
+    const isStaleSwitch = (): boolean => Boolean(navHandle?.IsStale());
     // Create the default tab for this app with forceNewTab
     const tabRequest = await app.CreateDefaultTab();
+    if (isStaleSwitch()) {
+      return;
+    }
     if (tabRequest) {
       // Set the app as active first if it isn't already
       if (!UUIDsEqual(this.ActiveApp?.ID, app.ID)) {
         await this.appManager.SetActiveApp(app.ID);
+        if (isStaleSwitch()) {
+          return;
+        }
       }
 
       // Open in new tab by adding to workspace

@@ -125,12 +125,19 @@ export class ConversationUtility {
       nonOverlapping.push(item);
     }
 
-    let result = text;
-    for (let i = nonOverlapping.length - 1; i >= 0; i--) {
-      const rep = nonOverlapping[i];
-      result = result.substring(0, rep.startIndex) + rep.replacement + result.substring(rep.endIndex);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const rep of nonOverlapping) {
+      if (rep.startIndex > cursor) {
+        parts.push(text.slice(cursor, rep.startIndex));
+      }
+      parts.push(rep.replacement);
+      cursor = rep.endIndex;
     }
-    return result;
+    if (cursor < text.length) {
+      parts.push(text.slice(cursor));
+    }
+    return parts.join('');
   }
 
   /**

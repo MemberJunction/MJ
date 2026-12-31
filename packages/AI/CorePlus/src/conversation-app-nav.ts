@@ -558,12 +558,19 @@ export function ReplaceWikiAppNavTokensWithPlainText(text: string): string {
         return text;
     }
 
-    let result = text;
-    for (let i = matches.length - 1; i >= 0; i--) {
-        const m = matches[i];
-        result = result.substring(0, m.StartIndex) + m.Payload.Label + result.substring(m.EndIndex);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const m of matches) {
+        if (m.StartIndex > cursor) {
+            parts.push(text.slice(cursor, m.StartIndex));
+        }
+        parts.push(m.Payload.Label);
+        cursor = m.EndIndex;
     }
-    return result;
+    if (cursor < text.length) {
+        parts.push(text.slice(cursor));
+    }
+    return parts.join('');
 }
 
 /**
@@ -575,10 +582,17 @@ export function ReplaceWikiAppNavTokensForAgentContext(text: string): string {
         return text;
     }
 
-    let result = text;
-    for (let i = matches.length - 1; i >= 0; i--) {
-        const m = matches[i];
-        result = result.substring(0, m.StartIndex) + FormatAppNavAgentContext(m.Payload) + result.substring(m.EndIndex);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const m of matches) {
+        if (m.StartIndex > cursor) {
+            parts.push(text.slice(cursor, m.StartIndex));
+        }
+        parts.push(FormatAppNavAgentContext(m.Payload));
+        cursor = m.EndIndex;
     }
-    return result;
+    if (cursor < text.length) {
+        parts.push(text.slice(cursor));
+    }
+    return parts.join('');
 }
