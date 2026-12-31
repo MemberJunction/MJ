@@ -34,7 +34,6 @@ import {
     FindDispatcherOnlyFlowSteps,
     FormatFlowCompileErrors,
     ResolveFlowExecutionMode,
-    SeedStartingSteps,
 } from './flow-graph-executor';
 import { BaseAgentType, type AgentTypeExecutionRouting } from './base-agent-type';
 import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, AgentPayloadChangeRequest, AgentAction, ExecuteAgentParams, AgentConfiguration, ForEachOperation, WhileOperation, ToPromptTemplateValue, type LoopBodyActionStep } from '@memberjunction/ai-core-plus';
@@ -87,11 +86,6 @@ type FlowDecisionOutcome =
     | { Status: 'Complete'; Answers: Record<string, AgentDecisionAnswerSummary> }
     | { Status: 'Failed'; ErrorMessage: string }
     | { Status: 'Skipped' };
-
-/** Whether a payload can be handed to a workflow's steps, which read their inputs by name. No payload counts. */
-function isNamedValues(payload: unknown): payload is Record<string, unknown> | null | undefined {
-    return payload == null || (typeof payload === 'object' && !Array.isArray(payload));
-}
 
 /**
  * Where a Flow agent's steps execute.
@@ -563,15 +557,12 @@ export class FlowAgentType extends BaseAgentType {
             prompt.data = {};
         }
         
-        // The same names and shape TaskGraphPromptRunner gives a dispatched step, so a template reads
-        // its data the same way however the flow was started: by field, or whole as JSON.
+        // The names and shape TaskGraphPromptRunner gives a dispatched step: readable by field, or whole as JSON
         const templatePayload = ToPromptTemplateValue(payload || {});
         prompt.data[BaseAgentType.CURRENT_PAYLOAD_PLACEHOLDER] = templatePayload;
         if (prompt.data.payload === undefined) {
             prompt.data.payload = templatePayload;
         }
-        // Only an in-run flow has a user message. A dispatched one is started with data, so a template
-        // that must work both ways reads the payload.
         if (prompt.data.userMessage === undefined && Array.isArray(prompt.conversationMessages)) {
             const lastUserContent = ConversationMessageResolver.Resolve(
                 'conversation.user.last.content',
@@ -1733,11 +1724,6 @@ export class FlowAgentType extends BaseAgentType {
      * starting step or a loop in it is something the user can fix in the editor, so the message
      * names the step and the problem rather than reporting an internal error.
      *
-     * **The run's payload is the starting steps' input** ({@link SeedStartingSteps}). The dispatcher
-     * runs from the Task rows alone, so a payload left on this run would reach no step: the workflow
-     * would complete having worked on nothing, which is what a scheduled workflow's starting payload
-     * used to do.
-     *
      * @private
      */
     private determineInitialStepForDispatch<P>(
@@ -1769,18 +1755,9 @@ export class FlowAgentType extends BaseAgentType {
             });
         }
 
-        const prepared = this.compileAndValidateFlow(params);
+        const prepared = this.compileAndValidateFlow(params, false, payload);
         if ('ErrorMessage' in prepared) {
             return this.createNextStep('Failed', { errorMessage: prepared.ErrorMessage });
-        }
-
-        if (!isNamedValues(payload)) {
-            return this.createNextStep('Failed', {
-                errorMessage:
-                    `Workflow '${params.agent.Name}' was started with a payload that is ` +
-                    `${Array.isArray(payload) ? 'an array' : `a ${typeof payload}`}. Its steps read their inputs by ` +
-                    `name, so the payload must be an object, such as { "items": [...] }.`
-            });
         }
 
         this.logCompiledGraph(params.agent.Name, prepared.Spec.tasks.length, prepared.Excluded);
@@ -1791,7 +1768,7 @@ export class FlowAgentType extends BaseAgentType {
         return {
             step: 'Tasks' as BaseAgentNextStep<P>['step'],
             terminate: false,
-            taskGraph: { spec: SeedStartingSteps(prepared.Spec, { ...payload }), folded: false },
+            taskGraph: { spec: prepared.Spec, folded: false },
             previousPayload: payload,
             newPayload: payload
         };
@@ -1808,14 +1785,15 @@ export class FlowAgentType extends BaseAgentType {
      */
     private compileAndValidateFlow<P>(
         params: ExecuteAgentParams<P>,
-        allowCustomStepPlaceholders: boolean = false
+        allowCustomStepPlaceholders: boolean = false,
+        startingPayload?: P
     ): { Spec: TaskGraphSpec; Excluded: FlowCompileResult['Excluded'] } | { ErrorMessage: string } {
         return CompileAndValidateFlowAgent(
             params.agent.ID,
             params.agent.Name,
             params.agent.Description ?? undefined,
             params.agent.Isolation,
-            { AllowCustomStepPlaceholders: allowCustomStepPlaceholders, Provider: params.provider, ContextUser: params.contextUser }
+            { AllowCustomStepPlaceholders: allowCustomStepPlaceholders, Provider: params.provider, ContextUser: params.contextUser, StartingPayload: startingPayload }
         );
     }
 
