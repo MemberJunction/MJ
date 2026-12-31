@@ -164,7 +164,7 @@ describe('OAuth proxy upstream token email verification', () => {
     await expectRefused({ email: OWNER_EMAIL, xms_edov: false }, 'marks the email address as not verified');
   });
 
-  it.each([0, '0', 'unexpected', null, '', '   '])(
+  it.each([0, '0', 'unexpected', 'nope'])(
     'refuses an upstream token with email_verified=%j',
     async (value) => {
       await expectRefused({ email: OWNER_EMAIL, email_verified: value }, 'marks the email address as not verified');
@@ -189,6 +189,16 @@ describe('OAuth proxy upstream token email verification', () => {
       expect(status).toBe(302);
       expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
     });
+
+    it.each([null, '', '   '])(
+      'accepts an upstream token with email and blank or null email_verified=%j',
+      async (value) => {
+        upstreamReturns({ email: OWNER_EMAIL, email_verified: value });
+        const status = await dispatchCallback(router);
+        expect(status).toBe(302);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
+      },
+    );
   });
 
   describe('with userHandling.requireVerifiedEmail on and the provider setting off', () => {
@@ -229,6 +239,34 @@ describe('OAuth proxy upstream token email verification', () => {
       mockConfigInfo.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
       await expectRefused({ upn: OWNER_EMAIL }, 'Missing email claim');
     });
+
+    it.each([null, '', '   '])(
+      'refuses an upstream token with blank or null email_verified=%j from an unlisted provider',
+      async (value) => {
+        await expectRefused({ email: OWNER_EMAIL, email_verified: value }, 'requires a verified email address');
+      },
+    );
+
+    it.each([null, '', '   '])(
+      'accepts an upstream token with blank or null email_verified=%j when provider is listed in verifiedEmailOptionalProviders',
+      async (value) => {
+        mockConfigInfo.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
+        upstreamReturns({ email: OWNER_EMAIL, email_verified: value });
+        const status = await dispatchCallback(router);
+        expect(status).toBe(302);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
+      },
+    );
+
+    it.each([null, ''])(
+      'accepts an upstream token with email_verified: true and xms_edov=%j',
+      async (value) => {
+        upstreamReturns({ email: OWNER_EMAIL, email_verified: true, xms_edov: value });
+        const status = await dispatchCallback(router);
+        expect(status).toBe(302);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
+      },
+    );
   });
 
   describe('with requireVerifiedEmail on the provider (userHandling setting off)', () => {

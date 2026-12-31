@@ -188,6 +188,12 @@ module.exports = {
     enabled: true,
   },
 
+  // Daily AI and message limits per user — see "Usage and read limits" below
+  usage: {
+    DailyCostUsd: 10,
+    DailyRecipients: 100,
+  },
+
   // Debugging — see "Debugging GraphQL requests" below
   loggingSettings: {
     graphql: {
@@ -196,6 +202,64 @@ module.exports = {
   },
 };
 ```
+
+### Usage and read limits (`usage`, `limits`)
+
+These limits are on by default. Raise them in `mj.config.cjs`, then restart MJAPI:
+
+```javascript
+module.exports = {
+  usage: {
+    DailyCostUsd: 10,      // US dollars of direct AI use per user per day
+    DailyRecipients: 100,  // message recipients per user per day
+  },
+  limits: {
+    ResourceGuards: {
+      MaxViewRows: 10_000,
+      MaxQueryRows: 10_000,
+    },
+  },
+};
+```
+
+There is no "off" value: each setting takes a positive number. To effectively remove a limit, set a very high one. The `usage` names are case-sensitive, and MJServer ignores names that it doesn't recognize.
+
+#### A user hit a limit: which setting to raise
+
+| What the user or server log shows | Setting | Default |
+|---|---|---|
+| `Usage limit exceeded: daily AI cost budget.` | `usage.DailyCostUsd` (see the note below) | `10` |
+| `Message could not be authorized` from **Send Single Message** (result code `MESSAGE_REFUSED`). The server log gives the reason: `Usage limit exceeded: daily message recipient limit.` | `usage.DailyRecipients` | `100` |
+| The same message, with `Recipient policy refused this message.` in the server log | Not a limit. `usage.AllowedDomains` or `usage.AllowedRecipients` doesn't allow the address. | n/a |
+| The same message, with no reason in the server log | Not a limit. An address isn't valid, or the action ran without a user. | n/a |
+| `Resource limit exceeded.` or `Read limit exceeded. Request a smaller page or batch.` | The matching `limits.ResourceGuards` value in the next table | see below |
+| `Embedding batch limit exceeded.` | `limits.ResourceGuards.MaxVectorBatchSize` | `500` |
+| `Usage limit exceeded: maximum concurrent AI requests (10).` | None. Each user can have 10 direct AI calls running at once. | `10` |
+| `Usage accounting is unavailable.` in the server log | Not a limit. Redis is configured or required (`usage.RequireRedis`) but can't be reached. | n/a |
+
+> **The daily AI limit is the lower of two settings.** `limits.Budgets.PerUserPerDay.MaxCostUsd` also applies to these calls when it is set (it is unset by default). Setting it to `250` changes nothing while `usage.DailyCostUsd` is still `10`, so raise both.
+
+#### What counts toward the daily limits
+
+- **`usage.DailyCostUsd`** limits direct AI calls: `ExecuteSimplePrompt`, `RunAIPrompt`, `EmbedText`, `{% AIPrompt %}` tags in templates, and scheduled user routines.
+  - The cost is estimated before the call and replaced with the actual cost afterwards, so a call is refused when its estimate is more than the user has left.
+  - `ExecuteSimplePrompt`, `RunAIPrompt` and `EmbedText` calls made with the system API key (`x-mj-api-key`) are exempt.
+- **`usage.DailyRecipients`** counts every recipient of the Send Single Message action. A message that the provider rejects is not counted. One whose delivery ends in an error still is, because it may have been sent.
+- **Reset:** both start again at midnight UTC. Set `limits.Budgets.PerUserPerDay.DayBoundaryTimezone` to use another time zone.
+- **More than one server:** without Redis, each MJAPI process keeps its own counts and loses them on restart. Configure Redis to share them.
+
+#### Read limits
+
+These apply to reads that a client requests through GraphQL, REST, MCP or A2A. The system user and MJ's own server reads are not limited.
+
+| `limits.ResourceGuards` setting | Default | Limits |
+|---|---|---|
+| `MaxViewRows` | `10_000` | Rows from one view. Asking for more is refused. So is a view that has more rows, unless the request sets `MaxRows` or the entity sets `UserViewMaxRows`; those return one page. |
+| `MaxQueryRows` | `10_000` | Rows from one query |
+| `MaxResultBytes` | `16 * 1024 * 1024` | Size of one result |
+| `MaxBatchItems` | `100` | Views or queries in one request |
+| `MaxBatchBytes` | `32 * 1024 * 1024` | Combined size of the results of one request |
+| `MaxVectorBatchSize` | `500` | Texts in one `EmbedText` call |
 
 ### Debugging GraphQL requests
 

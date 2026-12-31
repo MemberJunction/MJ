@@ -121,7 +121,7 @@ describe('MCP bearer token email verification', () => {
     await expectRefused(signToken({ email: OWNER_EMAIL, xms_edov: false }), 'marks the email address as not verified');
   });
 
-  it.each([0, '0', 'unexpected', null, '', '   '])(
+  it.each([0, '0', 'unexpected', 'nope'])(
     'refuses a token with email_verified=%j',
     async (value) => {
       await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: value }), 'marks the email address as not verified');
@@ -144,6 +144,15 @@ describe('MCP bearer token email verification', () => {
       expect(result.authenticated).toBe(true);
       expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
     });
+
+    it.each([null, '', '   '])(
+      'accepts a token with email and blank or null email_verified=%j',
+      async (value) => {
+        const result = await authenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: value })), gateConfig);
+        expect(result.authenticated).toBe(true);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+      },
+    );
   });
 
   describe('with userHandling.requireVerifiedEmail on and the provider setting off', () => {
@@ -181,6 +190,32 @@ describe('MCP bearer token email verification', () => {
       mockConfigInfo.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
       await expectRefused(signToken({ preferred_username: OWNER_EMAIL }), 'Missing email claim');
     });
+
+    it.each([null, '', '   '])(
+      'refuses a token with blank or null email_verified=%j from an unlisted provider',
+      async (value) => {
+        await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: value }), 'requires a verified email address');
+      },
+    );
+
+    it.each([null, '', '   '])(
+      'accepts a token with blank or null email_verified=%j when provider is listed in verifiedEmailOptionalProviders',
+      async (value) => {
+        mockConfigInfo.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
+        const result = await authenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: value })), gateConfig);
+        expect(result.authenticated).toBe(true);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+      },
+    );
+
+    it.each([null, ''])(
+      'accepts a token with email_verified: true and xms_edov=%j',
+      async (value) => {
+        const result = await authenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: true, xms_edov: value })), gateConfig);
+        expect(result.authenticated).toBe(true);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+      },
+    );
   });
 
   describe('with requireVerifiedEmail on the provider (userHandling setting off)', () => {
