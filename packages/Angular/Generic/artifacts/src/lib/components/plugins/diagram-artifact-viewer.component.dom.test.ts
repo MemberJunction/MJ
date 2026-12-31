@@ -20,7 +20,7 @@ import {
     type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import { ImportDiagram } from '@memberjunction/diagram-core/formats';
-import { CreateDiagramArchiveAdapter, PopulateDiagramCrdt, type CollaboratorPresence } from '@memberjunction/artifacts-core';
+import { ApplyDiagramOperationsToCrdt, CreateDiagramArchiveAdapter, PopulateDiagramCrdt, type CollaboratorPresence } from '@memberjunction/artifacts-core';
 import { BaseArtifactViewerPluginComponent, type NavigationRequest } from '../base-artifact-viewer.component';
 import { ArtifactTypePluginViewerComponent } from '../artifact-type-plugin-viewer.component';
 import { ArtifactViewerPanelComponent } from '../artifact-viewer-panel.component';
@@ -2326,5 +2326,379 @@ describe('DiagramArtifactViewerComponent (DOM)', () => {
     expect(frozenFixture.componentInstance.ParseError).toBeNull();
     expect(frozenFixture.componentInstance.FrozenMode).toBe(true);
     expect(frozenFixture.componentInstance.FrozenSnapshotVerified).toBe(true);
+  });
+
+  it.each(['card', 'erd'] as const)('preserves %s metadata and newly inserted live cards through repeated grid toggles in local-only sessions (Round 2 H1/H2)', (kind) => {
+    const collabSpy = vi.spyOn(DocumentCollaborationService.prototype, 'HasCollaborationBackend').mockReturnValue(false);
+    try {
+      const doc = createIcfDiagram();
+      if (kind === 'erd') {
+        doc.Preset = 'erd';
+        doc.InitialViewport = {
+          PageID: 'page-1',
+          Center: { X: 100, Y: 100 },
+          Zoom: 1,
+        };
+      }
+
+      const artifactVersionStub: Partial<MJArtifactVersionEntity> = {
+        ID: `ver-grid-${kind}`,
+        ArtifactID: `art-grid-${kind}`,
+        VersionNumber: 1,
+        Name: `Grid ${kind} test`,
+        Content: ExportDiagramToJson(doc, false),
+      };
+      const providerStub: Pick<IMetadataProvider, 'CurrentUser' | 'Entities'> = {
+        CurrentUser: { ID: 'u-1', Name: 'Claire' } as UserInfo,
+        Entities: [],
+      };
+      const fixture = renderComponentFixture(DiagramArtifactViewerComponent, {
+        imports: [CommonModule, DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        declarations: [DiagramArtifactViewerComponent],
+        inputs: {
+          artifactVersion: artifactVersionStub as MJArtifactVersionEntity,
+          readonly: false,
+          Provider: providerStub as IMetadataProvider,
+        },
+      });
+
+      const comp = fixture.componentInstance;
+      if (kind === 'card') {
+        comp.OnStudioOperationRequested(
+          new DiagramStudioOperationEventArgs({
+            Kind: 'InsertLiveEntityRecord',
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+            NodeID: 'live-card',
+            Position: { X: 450, Y: 100 },
+            Label: 'Sponsor',
+            Binding: {
+              Kind: 'LiveEntityRecord',
+              EntityName: 'Sales Deals',
+              RecordID: '99999999-9999-4999-8999-999999999999',
+              TemplateSpec: { TitleField: 'DealName' },
+              RefreshMode: { Kind: 'manual' },
+            },
+          }),
+        );
+      }
+
+      const saves: DiagramDocument[] = [];
+      comp.ContentCommitted.subscribe((content) => saves.push(JSON.parse(content) as DiagramDocument));
+
+      for (let i = 0; i < 2; i++) {
+        fixture.detectChanges();
+        const gridBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+        expect(gridBtn).not.toBeNull();
+        gridBtn.click();
+        comp.FlushPendingLocalCommit();
+      }
+
+      const saved = saves.at(-1)!;
+      expect(saved.ShowGrid).toBe(true);
+      if (kind === 'card') {
+        expect(saved.Nodes.map((n) => n.ID)).toContain('live-card');
+      } else {
+        expect(saved.Preset).toBe('erd');
+        expect(saved.InitialViewport).toEqual(doc.InitialViewport);
+      }
+      fixture.destroy();
+    } finally {
+      collabSpy.mockRestore();
+    }
+  });
+
+  it('protects live card insertion from stale debounced and in-flight grid saves and undoes in chronological order (Round 3 H1/M1 + Round 4 H1)', () => {
+    const collabSpy = vi.spyOn(DocumentCollaborationService.prototype, 'HasCollaborationBackend').mockReturnValue(false);
+    try {
+      const doc = createIcfDiagram();
+      const initialVersion: Partial<MJArtifactVersionEntity> = {
+        ID: 'ver-r3-h1-m1',
+        ArtifactID: 'art-r3-h1-m1',
+        VersionNumber: 1,
+        Name: 'Round 3 H1/M1',
+        Content: ExportDiagramToJson(doc, false),
+      };
+      const providerStub: Pick<IMetadataProvider, 'CurrentUser' | 'Entities'> = {
+        CurrentUser: { ID: 'u-1', Name: 'Claire' } as UserInfo,
+        Entities: [],
+      };
+      const fixture = renderComponentFixture(DiagramArtifactViewerComponent, {
+        imports: [CommonModule, DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        declarations: [DiagramArtifactViewerComponent],
+        inputs: {
+          artifactVersion: initialVersion as MJArtifactVersionEntity,
+          readonly: false,
+          Provider: providerStub as IMetadataProvider,
+        },
+      });
+      const comp = fixture.componentInstance;
+      const saves: DiagramDocument[] = [];
+      comp.ContentCommitted.subscribe((content) => saves.push(JSON.parse(content) as DiagramDocument));
+
+      // Round 4 H1: Flush first grid toggle (in-flight save), then insert live card, then replay BOTH parent acknowledgements in order -> live card MUST survive!
+      fixture.detectChanges();
+      const gridBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+      gridBtn.click(); // ShowGrid: false
+      comp.FlushPendingLocalCommit(); // emits saves[0] (in-flight)
+
+      comp.OnStudioOperationRequested(
+        new DiagramStudioOperationEventArgs({
+          Kind: 'InsertLiveEntityRecord',
+          PageID: 'page-1',
+          LayerID: 'layer-1',
+          NodeID: 'live-card-h1',
+          Position: { X: 450, Y: 100 },
+          Label: 'Sponsor',
+          Binding: {
+            Kind: 'LiveEntityRecord',
+            EntityName: 'Sales Deals',
+            RecordID: '99999999-9999-4999-8999-999999999999',
+            TemplateSpec: { TitleField: 'DealName' },
+            RefreshMode: { Kind: 'manual' },
+          },
+        }),
+      );
+      expect(saves).toHaveLength(2);
+      // Replay in reversed (out-of-order) arrival: v3 (live card) first, then stale v2 (grid-only) -> live card MUST survive!
+      for (const idx of [1, 0]) {
+        const savedDoc = saves[idx]!;
+        const ackVersion: Partial<MJArtifactVersionEntity> = {
+          ...initialVersion,
+          ID: `ver-ack-${idx + 2}`,
+          VersionNumber: idx + 2,
+          Content: JSON.stringify(savedDoc, null, idx ? 2 : 0),
+        };
+        comp.artifactVersion = ackVersion as MJArtifactVersionEntity;
+      }
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1');
+
+      // Round 3 H1: Pending debounced grid save is canceled when a newer host commit occurs before flush
+      fixture.detectChanges();
+      gridBtn.click(); // ShowGrid: true (debounced, not flushed)
+      comp.OnStudioOperationRequested(
+        new DiagramStudioOperationEventArgs({
+          Kind: 'InsertLiveEntityRecord',
+          PageID: 'page-1',
+          LayerID: 'layer-1',
+          NodeID: 'live-card-h1-second',
+          Position: { X: 450, Y: 280 },
+          Label: 'Second Sponsor',
+          Binding: {
+            Kind: 'LiveEntityRecord',
+            EntityName: 'Sales Deals',
+            RecordID: '88888888-8888-4888-8888-888888888888',
+            TemplateSpec: { TitleField: 'DealName' },
+            RefreshMode: { Kind: 'manual' },
+          },
+        }),
+      );
+      const saveCountAfterSecondCard = saves.length;
+      comp.FlushPendingLocalCommit();
+      expect(saves).toHaveLength(saveCountAfterSecondCard);
+      expect(saves.at(-1)!.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+
+      // M1: Toggle grid AFTER inserting live card, then press Undo once -> reverts ONLY the grid toggle, preserving live-card-h1-second!
+      fixture.detectChanges();
+      gridBtn.click(); // ShowGrid: false
+      expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+
+      comp.OnUndo();
+      expect(comp.ActiveDocument?.ShowGrid).toBe(true);
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+
+      // Second Undo reverts the second live card insertion itself!
+      comp.OnUndo();
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).not.toContain('live-card-h1-second');
+
+      // Redo restores second live card first, then second Redo restores ShowGrid: false!
+      comp.OnRedo();
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+      expect(comp.ActiveDocument?.ShowGrid).toBe(true);
+      comp.OnRedo();
+      expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+
+      fixture.destroy();
+    } finally {
+      collabSpy.mockRestore();
+    }
+  });
+
+  it('auto-reconciles offline solo live cards on reconnect and preserves peer nodes across Undo (Round 3 H2 + Round 4 H2/M1)', () => {
+    const ydoc = new Y.Doc();
+    const initialDoc = createIcfDiagram();
+    PopulateDiagramCrdt(ydoc, initialDoc);
+    const undoManager = new Y.UndoManager(
+      [ydoc.getMap('nodes'), ydoc.getMap('edges'), ydoc.getMap('groups'), ydoc.getMap('annotations'), ydoc.getMap('diagramMeta')],
+      { trackedOrigins: new Set(['local']) },
+    );
+    const unavailable$ = new Subject<boolean>();
+    const status$ = new Subject<string>();
+    const contentChanged$ = new Subject<string>();
+
+    const wsSession = {
+      ArtifactID: 'art-r3-h2',
+      YDoc: ydoc,
+      Awareness: { getLocalState: () => ({}), setLocalStateField: vi.fn() },
+      CanMutateDocument: true,
+      HasCompletedInitialSync: true,
+      IsCurrentConnectionSynced: true,
+      LiveSyncUnavailable: false,
+      Status: 'connected',
+      get CanUndo() {
+        return undoManager.undoStack.length > 0;
+      },
+      get CanRedo() {
+        return undoManager.redoStack.length > 0;
+      },
+      IsDestroyed: false,
+      Transport: 'websocket' as const,
+      RoomKind: 'diagram' as const,
+      ContentChanged$: contentChanged$,
+      CollaboratorsChanged$: new Subject<CollaboratorPresence[]>(),
+      CanUndo$: new Subject<boolean>(),
+      CanRedo$: new Subject<boolean>(),
+      OnLiveSyncUnavailable$: unavailable$,
+      StatusChanged$: status$,
+      SuggestionsChanged$: new Subject<void>(),
+      CommentsInvalidated$: new Subject<unknown>(),
+      GetSharedSuggestionsRaw: () => new Map<string, string>(),
+      SetCanEdit: vi.fn(),
+      StopUndoCapture: () => undoManager.stopCapturing(),
+      Undo: () => Boolean(undoManager.undo()),
+      Redo: () => Boolean(undoManager.redo()),
+      CommitDiagramDocument: vi.fn((next: DiagramDocument, baseline?: DiagramDocument | null) => {
+        if (!baseline) return PopulateDiagramCrdt(ydoc, next, { Origin: 'local' });
+        const ops = BuildDiagramCrdtOpsFromDiff(baseline, next);
+        ApplyDiagramOperationsToCrdt(ydoc, ops, 'local');
+        return true;
+      }),
+      Connect: vi.fn(async () => undefined),
+      Destroy: vi.fn(),
+    };
+
+    TestBed.configureTestingModule({
+      declarations: [DiagramArtifactViewerComponent],
+      imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+      providers: [
+        { provide: DiagramCardService, useValue: { ResolveCards: vi.fn(async () => ({})), ClearCacheForProvider: vi.fn() } },
+        { provide: DocumentCollaborationService, useValue: { HasCollaborationBackend: () => true, CreateSession: () => wsSession } },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+    const comp = fixture.componentInstance;
+    const providerStub: Pick<IMetadataProvider, 'CurrentUser'> = {
+      CurrentUser: { ID: 'u1', Name: 'Claire' } as UserInfo,
+    };
+    comp.Provider = providerStub as IMetadataProvider;
+    comp.readonly = false;
+    comp.artifactVersion = {
+      ID: 'ver-r3-h2',
+      ArtifactID: 'art-r3-h2',
+      VersionNumber: 1,
+      Name: 'Solo Fallback Live Card',
+      Content: ExportDiagramToJson(initialDoc, false),
+    } as MJArtifactVersionEntity;
+    fixture.detectChanges();
+
+    // Round 5 H2: Live card inserted while connected -> peer adds node -> solo fallback -> undo -> reconnect MUST preserve peer node!
+    comp.OnStudioOperationRequested(
+      new DiagramStudioOperationEventArgs({
+        Kind: 'InsertLiveEntityRecord',
+        PageID: 'page-1',
+        LayerID: 'layer-1',
+        NodeID: 'live-card-connected',
+        Position: { X: 300, Y: 100 },
+        Label: 'Connected Sponsor',
+        Binding: {
+          Kind: 'LiveEntityRecord',
+          EntityName: 'Sales Deals',
+          RecordID: '77777777-7777-4777-8777-777777777777',
+          TemplateSpec: { TitleField: 'DealName' },
+          RefreshMode: { Kind: 'manual' },
+        },
+      }),
+    );
+    ApplyDiagramOperationsToCrdt(
+      ydoc,
+      [
+        {
+          Kind: 'upsert-node',
+          Node: { ...initialDoc.Nodes[0]!, ID: 'peer-before-drop', Label: 'Peer Before Drop', Ports: [] },
+        },
+      ],
+      'peer',
+    );
+    contentChanged$.next(ExportDiagramToJson({ ...comp.ActiveDocument!, Nodes: [...comp.ActiveDocument!.Nodes, { ...initialDoc.Nodes[0]!, ID: 'peer-before-drop', Label: 'Peer Before Drop', Ports: [] }] }, false));
+
+    // Drop into solo fallback (no remote collaborators)
+    wsSession.LiveSyncUnavailable = true;
+    wsSession.IsCurrentConnectionSynced = false;
+    unavailable$.next(true);
+    fixture.detectChanges();
+    expect(comp.IsSoloLocalFallback).toBe(true);
+    comp.OnUndo(); // must not replay stale snapshot deleting peer-before-drop
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer-before-drop');
+
+    // 1. Insert live card + toggle grid during solo fallback, and flush debounce offline
+    comp.OnStudioOperationRequested(
+      new DiagramStudioOperationEventArgs({
+        Kind: 'InsertLiveEntityRecord',
+        PageID: 'page-1',
+        LayerID: 'layer-1',
+        NodeID: 'live-card-solo',
+        Position: { X: 450, Y: 100 },
+        Label: 'Offline Sponsor',
+        Binding: {
+          Kind: 'LiveEntityRecord',
+          EntityName: 'Sales Deals',
+          RecordID: '99999999-9999-4999-8999-999999999999',
+          TemplateSpec: { TitleField: 'DealName' },
+          RefreshMode: { Kind: 'manual' },
+        },
+      }),
+    );
+    fixture.detectChanges();
+    const gridBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+    gridBtn.click(); // ShowGrid: false
+    comp.FlushPendingLocalCommit(); // debounce already fired offline
+
+    // Peer adds a node in the room while we were offline
+    ApplyDiagramOperationsToCrdt(
+      ydoc,
+      [
+        {
+          Kind: 'upsert-node',
+          Node: { ...initialDoc.Nodes[0]!, ID: 'peer', Label: 'Peer Node', Ports: [] },
+        },
+      ],
+      'peer',
+    );
+
+    // 2. Round 4 M1: Reconnect IMMEDIATELY reconciles offline edits + peer node WITHOUT needing another local edit!
+    wsSession.LiveSyncUnavailable = false;
+    wsSession.IsCurrentConnectionSynced = true;
+    wsSession.Status = 'connected';
+    unavailable$.next(false);
+    status$.next('connected');
+    fixture.detectChanges();
+
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-solo');
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer');
+    expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+
+    // 3. Round 4 H2: Subsequent grid click + two Undos MUST preserve 'peer'!
+    gridBtn.click(); // ShowGrid: true
+    expect(comp.ActiveDocument?.ShowGrid).toBe(true);
+    comp.OnUndo();
+    expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer');
+    comp.OnUndo();
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer-before-drop');
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer');
+    expect(comp.CanHostUndo).toBe(false);
+    fixture.destroy();
   });
 });

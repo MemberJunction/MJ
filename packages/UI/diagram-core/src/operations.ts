@@ -32,7 +32,7 @@ export type DiagramNewAnnotation = Omit<DiagramAnnotation, 'ID' | 'PageID' | 'La
 export type DiagramNewPage = Omit<DiagramPage, 'ID'> & { ID?: string };
 export type DiagramNewLayer = Omit<DiagramLayer, 'ID'> & { ID?: string };
 export type DiagramDocumentPatch = Partial<Pick<
-    DiagramDocument, 'Title' | 'Description' | 'Direction' | 'DefaultRouting' | 'GridSize' | 'Preset' | 'Theme' | 'SemanticModel' | 'Metadata'
+    DiagramDocument, 'Title' | 'Description' | 'Direction' | 'DefaultRouting' | 'GridSize' | 'ShowGrid' | 'Preset' | 'Theme' | 'SemanticModel' | 'Metadata'
 >>;
 
 export type DiagramOperation =
@@ -170,7 +170,7 @@ const GROUP_KEYS = new Set([
 const NOTE_KEYS = new Set(['Kind', 'Text', 'Position', 'Size', 'Anchor', 'Tone', 'Locked', 'Card', 'PageID', 'LayerID', 'ZIndex']);
 const PAGE_KEYS = new Set(['Name', 'Order', 'Size', 'BackgroundToken']);
 const LAYER_KEYS = new Set(['PageID', 'Name', 'Order', 'Visible', 'Locked']);
-const DOC_KEYS = new Set(['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Preset', 'Theme', 'SemanticModel', 'Metadata']);
+const DOC_KEYS = new Set(['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'ShowGrid', 'Preset', 'Theme', 'SemanticModel', 'Metadata']);
 
 function fail(code: DiagramOperationErrorCode, message: string): never { throw new OperationError(code, message); }
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
