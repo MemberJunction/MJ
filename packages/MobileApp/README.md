@@ -1,15 +1,18 @@
 # @memberjunction/mobile-app
 
 React Native (Expo SDK 54 / React Native 0.81.5 / React 19.1 / Expo Router 6) mobile
-companion to MemberJunction — built for **AI agent conversations**, **realtime voice**,
-**Data Explorer (browse & edit)**, **Dashboards & interactive components**, and **hosted
-MemberJunction applications**.
+companion to MemberJunction — built for **Unified Inbox, Calendar & Scheduling**,
+**AI agent conversations**, **realtime voice**, **Data Explorer (browse & edit)**,
+**Dashboards & interactive components**, and **hosted MemberJunction applications**.
 
 Every screen talks to a live MJAPI through the shared `@memberjunction/*` TypeScript core
 (`Metadata`, `RunView`, `RunQuery`, `GetEntityObject`, `GraphQLDataProvider`,
-`@memberjunction/conversations-runtime`, `@memberjunction/realtime-runtime`,
+`@memberjunction/inbox-core`, `@memberjunction/calendar-core`,
+`@memberjunction/conversations-runtime`, `@memberjunction/livekit-room-core`,
 `@memberjunction/markdown-core`, and `@memberjunction/ui-primitives-core`).
 
+- Developer guide: [`guides/MOBILE_APP_GUIDE.md`](../../guides/MOBILE_APP_GUIDE.md) ·
+  Hosting guide: [`guides/MOBILE_APP_HOSTING_GUIDE.md`](../../guides/MOBILE_APP_HOSTING_GUIDE.md)
 - Visual walkthrough: [`docs/VISUAL_TOUR.md`](docs/VISUAL_TOUR.md)
 - Deep dives: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) ·
   [`docs/SCREENS.md`](docs/SCREENS.md) · [`docs/RENDERING.md`](docs/RENDERING.md) ·
@@ -35,6 +38,38 @@ Every screen talks to a live MJAPI through the shared `@memberjunction/*` TypeSc
 │  MJAPI (default http://localhost:4000/graphql) → MJ Database         │
 └──────────────────────────────────────────────────────────────────────┘
 ```
+
+### Unified Inbox, Calendar & Scheduling Architecture
+
+Mobile Inbox (`src/inbox/`), Calendar (`src/calendar/`), and Scheduling (`src/scheduling/`)
+share a single clean 3-way top switcher (**Inbox | Calendar | Scheduling**) with zero redundant
+stacked navigation strips and reuse L0 headless engines directly (per [`guides/UI_LAYERING_GUIDE.md`](../../guides/UI_LAYERING_GUIDE.md)):
+
+- **Smart Calendar Window Caching (`@memberjunction/calendar-core` `CalendarWindowCache`):**
+  `MobileCalendarStore` owns an instance-scoped in-memory `CalendarWindowCache` scoped via
+  `BuildCalendarCacheScopeKey` (`UserID` + active `AccountIDs` + `CalendarSourceIDs`).
+  Navigating prev/next across **Agenda, Day, Week, and Month** views hits warm cached windows
+  immediately while debounced background prefetch (`ComputeAdjacentPrefetchWindows`) silently
+  warms neighboring windows. Mutations (`CreateEvent`, `UpdateEvent`, `CancelEvent`,
+  `RespondToEvent`) invalidate affected ranges via `InvalidateEvent`; explicit `Refresh()`
+  bypasses cache; screen unmount (`ClearWindowCache()`) and sign-out / user-switch (`Reset()`)
+  clear all cached windows cleanly.
+- **Crisp Short-Event Layout:** `LayoutTimedEventsForDay` positions timed blocks on the
+  60 px/hr Day & Week timeline; events `<= 35 min` (including 30-minute meetings) render on a
+  single crisp horizontal line (`Subject` + compact clock time) with zero vertical clipping.
+- **Cross-Device User Preferences (`UserInfoEngine.Instance` / `MJ: User Settings`):**
+  `src/data/services/mobile-inbox-user-settings.ts` hydrates and losslessly persists
+  `UnreadOnly`, `HasAttachmentsOnly`, `Density`, `ActiveView`, `CalendarViewMode`,
+  `HiddenCalendarSourceIDs`, and `SchedulingOpen` under canonical `INBOX_USER_SETTINGS_KEY`
+  (`Inbox/UserSettings`) using `ParseInboxUserSettings` and `SerializeInboxUserSettings` from
+  `@memberjunction/inbox-core` — syncing seamlessly with MJ Explorer without touching
+  `AsyncStorage` or `localStorage`.
+- **100% Live Mobile Scheduling (`src/scheduling/MobileSchedulingScreen.tsx`):**
+  Backed by live `Inbox.GetUnifiedAvailability` (`InboxGetUnifiedAvailabilityOperation`) for
+  connected calendar health + ranked open time slots and `RunView` over
+  `'MJ: Scheduling Event Types'` for 1-tap **Copy Link** (`expo-clipboard`) and native **Share**
+  (`/book/:profileSlug/:eventSlug`). Renders honest empty states whenever no calendars or
+  booking links exist (zero demo/mock fixtures in production).
 
 ### Hybrid Hermes + Sandboxed WebView Execution (ADR-3)
 
@@ -108,8 +143,9 @@ pnpm run start       # Expo Metro bundler
 pnpm run ios         # build + run on iOS Simulator
 pnpm run android     # build + run on Android Emulator
 pnpm run typecheck   # tsc --noEmit
-pnpm test            # Vitest unit suite (53 files, 589 tests)
+pnpm test            # Vitest unit suite (Inbox, Calendar, Scheduling, Auth, Explorer, Bundle Diet, ...)
 pnpm run lint        # expo lint
+pnpm run check:bundle-budget  # Verify exported Hermes .hbc bundles remain < 15 MB
 ```
 
 ### Headless Verification & Hermes Bundle-Size Gate
@@ -152,15 +188,18 @@ packages/MobileApp/
 └── src/
     ├── auth/                          # Auth0 PKCE, MSAL PKCE, biometric AppLockGate
     ├── boot/                          # BootGate shell wrapper
+    ├── calendar/                      # MobileCalendarScreen (Agenda/Day/Week/Month), CalendarWindowCache store, Event Sheet & Create Modal
     ├── chat/                          # MJComposer, mentions, slots, timeline
     ├── components/                    # RootErrorBoundary, MarkdownView, zero-dep highlight.ts, SVG charts, DashboardView, RecordForm
     ├── config/                        # env.ts (EXPO_PUBLIC_*), app-version.ts, metro-bundle-diet.cjs, metro-entity-transformer.cjs
     ├── dashboards/                    # Golden Layout + Card Grid config & widget part parser
-    ├── data/                          # Services, adapters, MMKV prefs, offline mutation queue
+    ├── data/                          # Services (inbox, calendar, scheduling, user-settings via UserInfoEngine), adapters, offline queue
     ├── hooks/                         # Data & device hooks (useConversations, useAgents, useExplorer, useOfflineQueue, usePushRegistration)
-    ├── host/                          # BaseMobileResource, MJ: Applications loader, generic & Data Explorer resources
+    ├── host/                          # BaseMobileResource, MJ: Applications loader, MJInbox & MJCalendar mobile plugins
+    ├── inbox/                         # MobileInboxScreen (3-way Inbox|Calendar|Scheduling), swipe rows, Today strip, Connected Records sheet
     ├── interactive/                   # Hybrid renderer: rn-primitives (10 RN primitives) + sandboxed P7 DomComponentHost WebView
     ├── providers/                     # MJProviderRoot + MMKVStorageProvider
+    ├── scheduling/                    # Live MobileSchedulingScreen & MobileSchedulingStore (Unified Availability + Booking Links)
     ├── telemetry/                     # Pluggable CrashTelemetry singleton & ICrashTelemetryAdapter (no-op default)
     ├── theme/tokens.ts                # Design tokens derived from @memberjunction/ui-primitives-core
     ├── updates/                       # MobileUpdateHostAdapter + UpdateBanner (expo-updates + SemVer gating)
@@ -203,7 +242,7 @@ When MJAPI serves a non-empty `GET /auth/providers` catalog, `ResolveLoginAuthOp
 | Suite | Command | Scope |
 |---|---|---|
 | TypeScript check | `pnpm run typecheck` | `tsc --noEmit` across `app/` and `src/` |
-| Unit tests | `pnpm test` | **53 files / 589 tests** (Vitest) covering config, bundle diet, telemetry, error boundary, auth, chat, dashboards, explorer, interactive DOM host, primitives, updates, voice, and preview script |
+| Unit tests | `pnpm test` | Vitest suite covering Inbox, `CalendarWindowCache`, `UserInfoEngine` prefs, live Scheduling, config, bundle diet, telemetry, error boundary, auth, chat, dashboards, explorer, interactive DOM host, primitives, updates, voice, and preview script |
 | Live integration | `pnpm run test:integration` | 9 `*.itest.ts` suites gated on `MJ_TEST_JWT` |
 | Maestro E2E | `.maestro/01`–`09` | Device/simulator flows |
 | Headless preview & bundle gate | `node scripts/verify-mobile-preview.mjs --json` | Config, Metro, RN primitives, and `.hbc` budget (`< 12 MB` target / `< 15 MB` gate) |

@@ -172,8 +172,10 @@ function makeEntityInfo(
     PrimaryKeys: resolvedPks,
     NameField: nameField,
     FieldLevelSecurityApplies: false,
+    get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
     GetUserPermisions: () => ({ CanRead: opts.CanRead ?? true, CanCreate: true, CanUpdate: true, CanDelete: true }),
     CheckPermissions: () => opts.CanRead ?? true,
+    get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
     GetDeniedReadFields: () => new Set<string>(),
   } as unknown as EntityInfo;
 }

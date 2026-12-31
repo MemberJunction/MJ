@@ -109,8 +109,13 @@ export class TaskGraphLiveFixture {
             ContextUser: ctx.User,
             Provider: ctx.Provider,
         });
-        if (result.ParentTaskID) this.createdParentIDs.push(result.ParentTaskID);
+        if (result.ParentTaskID) this.Track(result.ParentTaskID);
         return { ParentTaskID: result.ParentTaskID, ErrorMessage: result.Success ? undefined : result.ErrorMessage };
+    }
+
+    /** Takes over the teardown of a graph something else submitted, such as a Flow agent's run. */
+    public Track(parentID: string): void {
+        this.createdParentIDs.push(parentID);
     }
 
     /** Submits a graph, failing the check when submission refuses it. */

@@ -15,7 +15,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:read"
     },
     "primaryKey": {
       "ID": "3B57A778-276F-416A-AAE4-1B9BDC67FFD5"
@@ -41,7 +42,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "1FD64151-159B-4E13-9E3B-C1B907FAC693"
@@ -67,7 +69,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "D2C3B086-B796-44A1-A86F-5A103BB54EA9"
@@ -93,7 +96,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "D0737DC6-22E7-4610-8231-206EB13820D0"
@@ -119,7 +123,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "F2FB0A86-ED42-44E5-B5C9-78C560AD025E"
@@ -145,7 +150,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "CB17D0C6-56C3-4FD1-A422-443297E77B50"
@@ -171,7 +177,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "29A5E30C-4C16-411D-BB58-71D198796336"
@@ -197,7 +204,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "91B5A651-F916-4151-A317-0ED0BDE207C9"
@@ -223,7 +231,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:send"
     },
     "primaryKey": {
       "ID": "3E5447AC-CD10-4CE2-AD81-AD2319EDB8C6"
@@ -249,7 +258,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:read"
     },
     "primaryKey": {
       "ID": "24F714C3-0EE3-4FBB-B7AB-E511308FD54E"
@@ -275,7 +285,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:read"
     },
     "primaryKey": {
       "ID": "18F28CCD-9954-4E75-8776-B52E711248DD"
@@ -301,7 +312,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "communication:admin"
     },
     "primaryKey": {
       "ID": "AE1259B2-2E1E-4F55-B6BF-0D3979F48FD8"

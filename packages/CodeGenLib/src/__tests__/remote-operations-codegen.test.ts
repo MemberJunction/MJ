@@ -65,15 +65,29 @@ function makeOp(overrides: OpShape = {}): MJRemoteOperationEntity {
     } as unknown as MJRemoteOperationEntity;
 }
 
-/** Runs the generator over the given ops and returns the full text it would write to remote_operations.ts. */
-async function generate(ops: MJRemoteOperationEntity[]): Promise<string> {
+/** Runs the generator over the given ops and returns the client shell and optional server file text. */
+async function generateFiles(ops: MJRemoteOperationEntity[]): Promise<{ client: string; server?: string }> {
     vi.mocked(fs.writeFileSync).mockClear();
     const gen = new RemoteOperationGeneratorBase();
     const ok = await gen.generateRemoteOperations(ops, '/tmp/out');
     expect(ok).toBe(true);
     const calls = vi.mocked(fs.writeFileSync).mock.calls;
-    expect(calls.length).toBe(1);
-    return String(calls[0][1]);
+    const clientCall = calls.find((c) => String(c[0]).endsWith('remote_operations.ts'));
+    const serverCall = calls.find((c) => String(c[0]).endsWith('remote_operations.server.ts'));
+    expect(clientCall).toBeDefined();
+    return {
+        client: String(clientCall![1]),
+        server: serverCall ? String(serverCall[1]) : undefined,
+    };
+}
+
+/** Runs the generator over the given ops and returns the full text written to remote_operations.ts, asserting no generated server classes exist. */
+async function generate(ops: MJRemoteOperationEntity[]): Promise<string> {
+    const { client, server } = await generateFiles(ops);
+    expect(server).toBeDefined();
+    expect(server).toContain('export function LoadGeneratedRemoteOperationsServer(): void');
+    expect(server).not.toContain('@RegisterClass(');
+    return client;
 }
 
 describe('RemoteOperationGeneratorBase', () => {
@@ -120,36 +134,64 @@ describe('RemoteOperationGeneratorBase', () => {
         });
     });
 
-    describe('AI/Default rows → complete registered class', () => {
+    describe('AI/Default rows → browser-safe shell in remote_operations.ts + server body in remote_operations.server.ts', () => {
         const body = 'const x = 1;\nreturn { ok: true };';
-        it('emits @RegisterClass + InternalExecute body when Approved', async () => {
-            const out = await generate([
+        it('keeps remote_operations.ts client-safe and emits @RegisterClass + InternalExecute into remote_operations.server.ts when Approved', async () => {
+            const { client, server } = await generateFiles([
                 makeOp({ OperationKey: 'My.Op', GenerationType: 'AI', CodeApprovalStatus: 'Approved', Code: body }),
             ]);
-            expect(out).toContain('@RegisterClass(BaseRemotableOperation, "My.Op")');
-            expect(out).toContain('protected async InternalExecute(input: TestInput, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<TestOutput>');
-            expect(out).toContain('public readonly ContractFingerprint = "ro_fp_');
-            expect(out).toContain('return { ok: true };');
+            expect(client).toContain('export class MyOpOperation extends BaseRemotableOperation<TestInput, TestOutput>');
+            expect(client).toContain('public readonly ContractFingerprint = "ro_fp_');
+            expect(client).not.toContain('@RegisterClass(');
+            expect(client).not.toContain('InternalExecute');
+            expect(client).not.toContain('return { ok: true };');
+
+            expect(server).toBeDefined();
+            expect(server!).toContain('@RegisterClass(BaseRemotableOperation, "My.Op")');
+            expect(server!).toContain('export class MyOpServerOperation extends MyOpOperation');
+            expect(server!).toContain('protected async InternalExecute(input: TestInput, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<TestOutput>');
+            expect(server!).toContain('return { ok: true };');
         });
-        it('emits a shell (no body) when AI code is NOT approved', async () => {
+        it('emits only a client shell (no server file) when AI code is NOT approved', async () => {
             const out = await generate([
                 makeOp({ GenerationType: 'AI', CodeApprovalStatus: 'Pending', Code: body }),
             ]);
             expect(out).not.toContain('@RegisterClass(BaseRemotableOperation');
             expect(out).not.toContain('protected async InternalExecute');
         });
-        it('emits a shell when Approved but Code is empty', async () => {
+        it('emits only a client shell when Approved but Code is empty', async () => {
             const out = await generate([
                 makeOp({ GenerationType: 'AI', CodeApprovalStatus: 'Approved', Code: '   ' }),
             ]);
             expect(out).not.toContain('@RegisterClass(BaseRemotableOperation');
         });
-        it('treats Default like AI for body emission', async () => {
-            const out = await generate([
+        it('treats Default like AI for server body emission', async () => {
+            const { client, server } = await generateFiles([
                 makeOp({ GenerationType: 'Default', CodeApprovalStatus: 'Approved', Code: body }),
             ]);
-            expect(out).toContain('@RegisterClass');
-            expect(out).toContain('InternalExecute');
+            expect(client).not.toContain('@RegisterClass');
+            expect(server).toBeDefined();
+            expect(server!).toContain('@RegisterClass');
+            expect(server!).toContain('InternalExecute');
+        });
+        it('emits non-default governance Code Floor fields on generated shells', async () => {
+            const out = await generate([
+                makeOp({
+                    OperationKey: 'Portal.GetMe',
+                    ExposureTier: 'AuthenticatedExternal',
+                    SideEffectClass: 'Read',
+                    AllowedPrincipalClasses: 'UserJWT,APIKey',
+                    MaxCallsPerMinute: 120,
+                    MaxInputBytes: 4096,
+                    DefaultAuditLevel: 'Always',
+                } as unknown as OpShape),
+            ]);
+            expect(out).toContain('public readonly ExposureTier = "AuthenticatedExternal" as const;');
+            expect(out).toContain('public readonly SideEffectClass = "Read" as const;');
+            expect(out).toContain('public readonly AllowedPrincipalClasses = ["UserJWT","APIKey"] as const;');
+            expect(out).toContain('public readonly MaxCallsPerMinute = 120;');
+            expect(out).toContain('public readonly MaxInputBytes = 4096;');
+            expect(out).toContain('public readonly DefaultAuditLevel = "Always" as const;');
         });
     });
 
@@ -194,37 +236,72 @@ describe('RemoteOperationGeneratorBase', () => {
             expect(out).not.toContain('IMetadataProvider');
             expect(out).not.toContain('import { RegisterClass }');
         });
-        it('a file with a body imports the essentials + defaults from core, and RegisterClass from global', async () => {
+        it('server file with a body imports the essentials + defaults from core, RegisterClass from global, and shells from ./remote_operations while client stays minimal', async () => {
             expect(DEFAULT_REMOTE_OP_LIBRARY_ITEMS).toContain('RemoteOperationError');
-            const out = await generate([
+            const { client, server } = await generateFiles([
                 makeOp({ GenerationType: 'AI', CodeApprovalStatus: 'Approved', Code: 'return { ok: true };' }),
             ]);
-            const coreImport = out.split('\n').find((l) => l.includes('from "@memberjunction/core"')) ?? '';
+            expect(client).toContain('import { BaseRemotableOperation } from "@memberjunction/core";');
+            expect(client).not.toContain('IMetadataProvider');
+            expect(client).not.toContain('RegisterClass');
+
+            const coreImport = (server ?? '').split('\n').find((l) => l.includes('from "@memberjunction/core"')) ?? '';
             for (const item of ['BaseRemotableOperation', 'IMetadataProvider', 'RemoteOpServerContext', 'UserInfo', ...DEFAULT_REMOTE_OP_LIBRARY_ITEMS]) {
                 expect(coreImport).toContain(item);
             }
-            expect(out).toContain('import { RegisterClass } from "@memberjunction/global";');
+            expect(server!).toContain('import { RegisterClass } from "@memberjunction/global";');
+            expect(server!).toContain('from "./remote_operations.js";');
         });
-        it('aggregates + de-dups declared libraries across ops, excluding core duplicates', async () => {
-            const out = await generate([
+        it('aggregates + de-dups declared libraries in remote_operations.server.ts and keeps them out of remote_operations.ts', async () => {
+            const { client, server } = await generateFiles([
                 makeOp({ OperationKey: 'A.One', GenerationType: 'AI', CodeApprovalStatus: 'Approved', Code: 'return { ok: true };', LibrariesObject: [{ Library: '@memberjunction/ai-prompts', ItemsUsed: ['AIPromptRunner'] }] }),
                 makeOp({ OperationKey: 'A.Two', GenerationType: 'AI', CodeApprovalStatus: 'Approved', Code: 'return { ok: true };', LibrariesObject: [{ Library: '@memberjunction/ai-prompts', ItemsUsed: ['AIPromptParams', 'AIPromptRunner'] }] }),
             ]);
-            const promptImport = out.split('\n').find((l) => l.includes('@memberjunction/ai-prompts')) ?? '';
+            expect(client).not.toContain('@memberjunction/ai-prompts');
+            const promptImport = (server ?? '').split('\n').find((l) => l.includes('@memberjunction/ai-prompts')) ?? '';
             expect(promptImport).toBe('import { AIPromptParams, AIPromptRunner } from "@memberjunction/ai-prompts";');
-            // exactly one ai-prompts import line
-            expect(out.match(/@memberjunction\/ai-prompts/g)?.length).toBe(1);
+            expect(server!.match(/@memberjunction\/ai-prompts/g)?.length).toBe(1);
         });
     });
 
     describe('Status filter + determinism', () => {
-        it('skips non-Active rows', async () => {
-            const out = await generate([
-                makeOp({ OperationKey: 'Live.Op', Status: 'Active' }),
-                makeOp({ OperationKey: 'Dead.Op', Status: 'Disabled' }),
+        it('retains Manual shells for Disabled rows (protecting hand-authored subclasses) while skipping Disabled AI/Default rows', async () => {
+            const { client, server } = await generateFiles([
+                makeOp({ OperationKey: 'Live.Op', Status: 'Active', GenerationType: 'Manual' }),
+                makeOp({ OperationKey: 'Dead.Manual', Status: 'Disabled', GenerationType: 'Manual' }),
+                makeOp({
+                    OperationKey: 'Dead.AI',
+                    Status: 'Disabled',
+                    GenerationType: 'AI',
+                    CodeApprovalStatus: 'Approved',
+                    Code: 'return { ok: true };',
+                }),
             ]);
-            expect(out).toContain('LiveOpOperation');
-            expect(out).not.toContain('DeadOpOperation');
+            expect(client).toContain('LiveOpOperation');
+            expect(client).toContain('DeadManualOperation');
+            expect(client).not.toContain('DeadAIOperation');
+            expect(server).not.toContain('DeadAIServerOperation');
+            expect(server).not.toContain('@RegisterClass(');
+        });
+        it('imports helper types referenced in approved generated server bodies (AST helper-type resolution)', async () => {
+            const { client, server } = await generateFiles([
+                makeOp({
+                    OperationKey: 'Summary.Build',
+                    GenerationType: 'AI',
+                    CodeApprovalStatus: 'Approved',
+                    InputTypeName: 'SummaryInput',
+                    InputTypeDefinition: 'export interface SummaryInput { ids: string[]; }',
+                    OutputTypeName: 'SummaryOutput',
+                    OutputTypeDefinition:
+                        'export interface SummaryItem { id: string; count: number; }\nexport interface SummaryOutput { items: SummaryItem[]; }',
+                    Code: 'const item: SummaryItem = { id: input.ids[0] ?? "", count: 1 }; return { items: [item] };',
+                }),
+            ]);
+            expect(client).toContain('export interface SummaryItem');
+            expect(server).toBeDefined();
+            expect(server).toContain('SummaryItem');
+            expect(server).toContain('from "./remote_operations.js"');
+            expect(server).toContain('void SummaryBuildServerOperation;');
         });
         it('skips Manual operations whose custom Input/Output types are not declared in metadata', async () => {
             const out = await generate([

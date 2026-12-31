@@ -42,7 +42,7 @@ export function UserCanSeeQuerySources(user: UserInfo, entityIDs: Iterable<strin
         const entity = byID.get(NormalizeUUID(id));
         if (!entity) return false;
         if (!entity.GetUserPermisions(user)?.CanRead) return false;
-        if (entity.FieldLevelSecurityApplies && entity.GetDeniedReadFields(user).size > 0) return false;
+        if (entity.EffectiveReadFieldSecurityApplies && entity.GetEffectiveDeniedReadFields(user).size > 0) return false;
     }
     return true;
 }

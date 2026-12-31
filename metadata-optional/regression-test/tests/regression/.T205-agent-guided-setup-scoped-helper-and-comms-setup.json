@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T205 - Agent Guided Setup, Scoped Helper, and Comms Setup",
+    "Description": "Open My Agents -> Agents, click Guided Setup as the only action of that step, then on the next step advance to the Email step and confirm live availability validation displays. Close the wizard as the only action of that step, then click Setup Helper and confirm the scoped setup panel opens with the own-agents draft-only notice. Finally navigate to /app/communication/setup and confirm the 5-step Communications Setup screen loads cleanly. Pages can take 10-30s to load — wait, don't navigate away.",
+    "InputDefinition": "{\n  \"goal\": \"Open My Agents -> Agents, click Guided Setup as the only action of that step, then on the next step advance to the Email step and confirm live availability validation displays. Close the wizard as the only action of that step, then click Setup Helper and confirm the scoped setup panel opens with the own-agents draft-only notice. Finally navigate to /app/communication/setup and confirm the 5-step Communications Setup screen loads cleanly. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t205@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Guided Agent Setup modal opens and advances to Step 2 Email with availability feedback\",\n    \"Agent Setup Helper drawer opens showing the own-agents and draft-only security bar\",\n    \"Communications Setup displays all 5 steps (Notifications, Agent Email, Sender DKIM, Texting, Org Policies)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 20,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.3,
+          "config": {
+            "pattern": "^http://localhost:4200(?!/login|/callback)"
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.2,
+          "config": {
+            "maxSteps": 20
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "url-match": 0.3,
+        "step-count": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,my-agents,communication,agent-inboxes",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "438444AE-D0D2-475C-92CD-825601C2961F"
+  }
+}

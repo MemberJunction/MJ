@@ -202,12 +202,25 @@ describe('EntityDataGridComponent — Send Message is offered only when the enti
     });
 });
 
+/** Which mechanism withholds a column from the user: field-level security, or a declared column. */
+type DenialKind = 'field-security' | 'declared-column';
+
+function denyReadFields(entity: EntityInfo, denied: string[], kind: DenialKind): void {
+    if (kind === 'field-security') {
+        entity.EnableFieldLevelSecurity = true;
+        vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(denied));
+        return;
+    }
+    Object.defineProperty(entity, 'HasDeclaredColumns', { get: () => true, configurable: true });
+    vi.spyOn(entity, 'GetDeclaredColumnWithheldFields').mockReturnValue(new Set(denied));
+}
+
 describe('ViewWorkspaceComponent export columns when no renderer supplies them (Cards, Map, Timeline)', () => {
-    function makeWorkspace(entity: EntityInfo, gridState: ViewGridState | null, denied: string[] = []): ViewWorkspaceComponent {
+    function makeWorkspace(entity: EntityInfo, gridState: ViewGridState | null, denied: string[] = [], kind: DenialKind = 'field-security'): ViewWorkspaceComponent {
         const cdr = { detectChanges: () => {}, markForCheck: () => {} } as unknown as ChangeDetectorRef;
         const workspace = new ViewWorkspaceComponent(cdr);
         workspace.Provider = { CurrentUser: {} } as unknown as IMetadataProvider;
-        vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(denied));
+        denyReadFields(entity, denied, kind);
         (workspace as unknown as { _entity: EntityInfo })._entity = entity;
         workspace.CurrentGridState = gridState;
         return workspace;
@@ -264,20 +277,27 @@ describe('ViewWorkspaceComponent export columns when no renderer supplies them (
         }
     });
 
-    it('leaves out fields the user is denied read access to', () => {
+    it.each<DenialKind>(['field-security', 'declared-column'])('leaves out fields the user is denied read access to (%s)', (kind) => {
         const workspace = makeWorkspace(makeOrdersEntity(), {
             columnSettings: [
                 { ID: 'F2', Name: 'OrderNumber', orderIndex: 0 },
                 { ID: 'F5', Name: 'TotalAmount', orderIndex: 1 },
             ],
-        }, ['totalamount']);
+        }, ['totalamount'], kind);
 
         expect(exportColumns(workspace).map(c => c.name)).toEqual(['OrderNumber']);
     });
 
-    it('applies field security to the entity-field fallback too', () => {
-        const workspace = makeWorkspace(makeOrdersEntity(), null, ['customer']);
+    it.each<DenialKind>(['field-security', 'declared-column'])('applies field security to the entity-field fallback too (%s)', (kind) => {
+        const workspace = makeWorkspace(makeOrdersEntity(), null, ['customer'], kind);
 
         expect(exportColumns(workspace).map(c => c.name)).not.toContain('Customer');
+    });
+
+    it.each<DenialKind>(['field-security', 'declared-column'])('leaves a denied field out of the Just Ask default columns (%s)', (kind) => {
+        const workspace = makeWorkspace(makeOrdersEntity(), null, ['customer'], kind);
+
+        expect(workspace.CurrentJustAskColumns).toContain('OrderNumber');
+        expect(workspace.CurrentJustAskColumns).not.toContain('Customer');
     });
 });

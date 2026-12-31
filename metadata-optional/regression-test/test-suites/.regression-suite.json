@@ -3490,6 +3490,39 @@
         "primaryKey": {
           "ID": "ECF02BCF-9C49-4BFA-80A8-67F91BB5D36A"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T204 - Agent Inboxes Navigation And Simple My Agents Overview",
+          "Sequence": 235,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "BDB4545C-195A-4B73-A781-EA7E1D9EDDF4"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T205 - Agent Guided Setup, Scoped Helper, and Comms Setup",
+          "Sequence": 236,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F911AAF2-B024-420C-9E41-7D3DE9B43F3F"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T206 - Agent Inbox Rule Builder and Sample-Message Simulator",
+          "Sequence": 237,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1908D93A-0B27-4637-A843-C0828DADD02B"
+        }
       }
     ]
   },

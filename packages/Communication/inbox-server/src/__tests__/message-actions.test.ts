@@ -86,6 +86,7 @@ function makeEntityInfo(id: string, name: string, nameField = 'Name'): MockEntit
       { Name: 'TargetDisplayName', MaxLength: 255, GetUserFieldPermissions: () => ({ CanRead: true }) },
     ],
     FieldLevelSecurityApplies: false,
+    get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
     CheckPermissions: () => true,
     GetUserPermisions: () => ({
       CanRead: true,

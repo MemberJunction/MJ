@@ -6,6 +6,7 @@ import { MJEmptyStateComponent, MJAccordionModule } from '@memberjunction/ng-ui-
 import { FilterBuilderComponent } from './filter-builder/filter-builder.component';
 import { FilterGroupComponent } from './filter-group/filter-group.component';
 import { FilterRuleComponent } from './filter-rule/filter-rule.component';
+import { GenericFilterBuilderComponent } from './filter-builder/generic-filter-builder.component';
 
 /**
  * FilterBuilderModule
@@ -38,7 +39,8 @@ import { FilterRuleComponent } from './filter-rule/filter-rule.component';
   declarations: [
     FilterBuilderComponent,
     FilterGroupComponent,
-    FilterRuleComponent
+    FilterRuleComponent,
+    GenericFilterBuilderComponent
   ],
   imports: [
     CommonModule,
@@ -49,7 +51,8 @@ import { FilterRuleComponent } from './filter-rule/filter-rule.component';
   exports: [
     FilterBuilderComponent,
     FilterGroupComponent,
-    FilterRuleComponent
+    FilterRuleComponent,
+    GenericFilterBuilderComponent
   ]
 })
 export class FilterBuilderModule {}

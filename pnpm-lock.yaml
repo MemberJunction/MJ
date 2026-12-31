@@ -5434,6 +5434,9 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.8
         version: link:../../../Actions/Base
+      '@memberjunction/agent-ux-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/agent-ux-core
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.8
         version: link:../../../AI/CorePlus
@@ -6929,6 +6932,9 @@ importers:
       '@angular/platform-browser':
         specifier: ^21.2.22
         version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@memberjunction/agent-ux-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/agent-ux-core
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.8
         version: link:../../../AI/CorePlus
@@ -6941,6 +6947,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.8
         version: link:../../../MJCoreEntities
+      '@memberjunction/filter-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/filter-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../../../MJGlobal
@@ -9363,6 +9372,9 @@ importers:
       '@memberjunction/display-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/display-core
+      '@memberjunction/filter-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/filter-core
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.8
         version: link:../ui-components
@@ -13030,12 +13042,21 @@ importers:
       '@memberjunction/inbox-core':
         specifier: 6.3.0-edge.8
         version: link:../../UI/inbox-core
+      '@memberjunction/meeting-providers':
+        specifier: 6.3.0-edge.8
+        version: link:../../MeetingProviders
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.8
+        version: link:../notifications
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../../PIIProtection/Core
       '@memberjunction/scheduling-core':
         specifier: 6.3.0-edge.8
         version: link:../../UI/scheduling-core
+      '@memberjunction/scheduling-engine':
+        specifier: 6.3.0-edge.8
+        version: link:../../Scheduling/engine
       '@memberjunction/search-engine':
         specifier: 6.3.0-edge.8
         version: link:../../SearchEngine
@@ -13256,6 +13277,68 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/Communication/providers/signalwire:
+    dependencies:
+      '@memberjunction/communication-types':
+        specifier: 6.3.0-edge.8
+        version: link:../../base-types
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJCore
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJGlobal
+      dotenv:
+        specifier: ^17.2.4
+        version: 17.2.4
+      env-var:
+        specifier: ^7.4.1
+        version: 7.5.0
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/Communication/providers/telnyx:
+    dependencies:
+      '@memberjunction/communication-types':
+        specifier: 6.3.0-edge.8
+        version: link:../../base-types
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJCore
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJGlobal
+      dotenv:
+        specifier: ^17.2.4
+        version: 17.2.4
+      env-var:
+        specifier: ^7.4.1
+        version: 7.5.0
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
   packages/Communication/providers/twilio:
     dependencies:
@@ -15785,6 +15868,9 @@ importers:
       '@livekit/track-processors':
         specifier: ^0.7.2
         version: 0.7.2(@types/dom-mediacapture-transform@0.1.11)(livekit-client@2.19.2(@types/dom-mediacapture-record@1.0.22))
+      '@memberjunction/agent-ux-core':
+        specifier: 6.3.0-edge.8
+        version: link:../UI/agent-ux-core
       '@memberjunction/calendar-core':
         specifier: 6.3.0-edge.8
         version: link:../UI/calendar-core
@@ -15800,6 +15886,9 @@ importers:
       '@memberjunction/display-core':
         specifier: 6.3.0-edge.8
         version: link:../UI/display-core
+      '@memberjunction/filter-core':
+        specifier: 6.3.0-edge.8
+        version: link:../UI/filter-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal
@@ -16783,6 +16872,12 @@ importers:
         specifier: ^3.25.0
         version: 3.25.76
     devDependencies:
+      '@memberjunction/communication-signalwire':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/signalwire
+      '@memberjunction/communication-telnyx':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/telnyx
       '@memberjunction/conversations-runtime':
         specifier: 6.3.0-edge.8
         version: link:../ConversationsRuntime
@@ -18940,6 +19035,9 @@ importers:
       '@memberjunction/ai-agent-manager':
         specifier: 6.3.0-edge.8
         version: link:../AI/AgentManager/core
+      '@memberjunction/ai-agent-manager-actions':
+        specifier: 6.3.0-edge.8
+        version: link:../AI/AgentManager/actions
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.8
         version: link:../AI/Agents
@@ -19135,6 +19233,12 @@ importers:
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.8
         version: link:../Communication/providers/sendgrid
+      '@memberjunction/communication-signalwire':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/signalwire
+      '@memberjunction/communication-telnyx':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/telnyx
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.8
         version: link:../Communication/base-types
@@ -20713,6 +20817,59 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  packages/UI/agent-ux-core:
+    dependencies:
+      '@memberjunction/filter-core':
+        specifier: 6.3.0-edge.8
+        version: link:../filter-core
+    devDependencies:
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/agent-ux-react:
+    dependencies:
+      '@memberjunction/agent-ux-core':
+        specifier: 6.3.0-edge.8
+        version: link:../agent-ux-core
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.3(@types/react@19.2.13))(@types/react@19.2.13)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.13)
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
   packages/UI/artifacts-core:
     dependencies:
       '@memberjunction/diagram-core':
@@ -21107,6 +21264,55 @@ importers:
         version: 5.0.10
       typescript:
         specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/filter-core:
+    devDependencies:
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/filter-react:
+    dependencies:
+      '@memberjunction/filter-core':
+        specifier: 6.3.0-edge.8
+        version: link:../filter-core
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.3(@types/react@19.2.13))(@types/react@19.2.13)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.13)
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
         version: 5.9.3
       vitest:
         specifier: ^4.0.18

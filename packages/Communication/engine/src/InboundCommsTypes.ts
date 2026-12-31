@@ -224,6 +224,31 @@ export function ExtractTwilioMediaAttachments(
     return attachments;
 }
 
+/**
+ * Carrier-neutral MMS extraction for providers that normalize inbound media into `RawData.Media` as
+ * `{ Url, ContentType }` items (Telnyx, SignalWire, and any future BYO-carrier provider following that shape).
+ * Non-http(s) URLs and malformed items are skipped.
+ */
+export function ExtractNormalizedMediaAttachments(rawData: Record<string, unknown> | undefined): InboundCommsAttachment[] {
+    const media = rawData && typeof rawData === 'object' ? rawData['Media'] : undefined;
+    if (!Array.isArray(media)) {
+        return [];
+    }
+    const attachments: InboundCommsAttachment[] = [];
+    for (const item of media.slice(0, MAX_NORMALIZED_MEDIA_ITEMS)) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        const url = typeof record['Url'] === 'string' ? record['Url'].trim() : '';
+        if (!/^https?:\/\//i.test(url)) continue;
+        const contentType = typeof record['ContentType'] === 'string' && record['ContentType'].trim() ? record['ContentType'].trim() : 'application/octet-stream';
+        attachments.push({ Url: url, ContentType: contentType });
+    }
+    return attachments;
+}
+
+// Carrier MMS caps media per message (Twilio/SignalWire 10, Telnyx 10); a larger list is not a real MMS.
+const MAX_NORMALIZED_MEDIA_ITEMS = 10;
+
 function parseSendGridDkimEntries(dkimRaw: string): Array<{ domain: string; result: string }> {
     const trimmed = dkimRaw.trim().replace(/^\{|\}$/g, '').trim();
     if (!trimmed) {

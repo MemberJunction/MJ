@@ -261,3 +261,16 @@ export * from './artifact-tools/DiagramToolLibrary';
 export * from './artifact-tools/diagram-transfer-tools';
 export * from './artifact-tools/workflow-visual-tools';
 export * from './artifact-tools/MediaToolLibrary';
+
+export * from './AgentChannelSafetyGuard';
+export * from './operations/my-agents-setup-turn.operation';
+export * from './operations/comms-turnkey-setup.operations';
+export * from './helpers/AgentInboxOrgPolicyHelper';
+export * from './helpers/AgentPoliteDeclineService';
+export * from './operations/agent-inbox.operations';
+export * from './operations/agent-inbox-rules.operations';
+export { ShouldInjectAgentInboxDigest, InjectAgentInboxPromptDigest, StripPriorAgentInboxDigestMessages } from './helpers/prompt/AgentInboxDigestHelper';
+export * from './InboundCommsPolicyAndIsolationHelper';
+
+export * from './helpers/AgentCapabilityEnvelopeHelper';
+export { POLICY_APPROVAL_REQUIRED_RESULT_CODE } from './helpers/base-agent-types';

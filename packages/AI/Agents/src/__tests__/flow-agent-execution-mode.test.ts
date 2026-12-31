@@ -757,6 +757,42 @@ describe('Refused in-run startAtStep (#4624)', () => {
     });
 });
 
+describe('The starting payload of a dispatched run', () => {
+    const PAYLOAD = { lead: { name: 'Ada Lovelace' }, items: [1, 2] };
+
+    it('is the input of every starting step, and of no other', async () => {
+        const { agent } = makeAgent();
+
+        await agent.Execute(makeParams({ payload: PAYLOAD }));
+
+        const { tasks } = harness.submissions[0].Spec;
+        const starting = tasks.filter((task) => task.dependsOn.length === 0);
+        expect(starting.length).toBeGreaterThan(0);
+        expect(starting.map((task) => task.inputPayload)).toEqual(starting.map(() => PAYLOAD));
+        expect(tasks.filter((task) => task.dependsOn.length > 0 && task.inputPayload !== undefined)).toEqual([]);
+    });
+
+    it.each([['no payload', undefined], ['an empty one', {}]])('may be absent: %s dispatches as usual', async (_label, payload) => {
+        const { agent } = makeAgent();
+
+        const result = await agent.Execute(makeParams({ payload }));
+
+        expect(result.success).toBe(true);
+        expect(harness.submissions).toHaveLength(1);
+        expect(harness.submissions[0].Spec.tasks.filter((task) => task.inputPayload !== undefined)).toEqual([]);
+    });
+
+    it.each([['an array', [1, 2]], ['a string', 'Ada']])('is refused, not dropped, when it is %s', async (found, payload) => {
+        const { agent } = makeAgent();
+
+        const result = await agent.Execute(makeParams({ payload }));
+
+        expect(result.success).toBe(false);
+        expect(harness.run.ErrorMessage).toContain(`started with a payload that is ${found}`);
+        expect(harness.submissions).toHaveLength(0);
+    });
+});
+
 describe('skipSteps under dispatch (#4625)', () => {
     it("is refused, with the 'inRun' guidance, rather than ignored", async () => {
         const { agent } = makeAgent();

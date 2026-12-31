@@ -631,6 +631,7 @@ function createBindingTestHarness(options: HarnessOptions = {}): BindingTestHarn
       return {
         ...base,
         FieldLevelSecurityApplies: false,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         Fields: [],
         GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
         CheckPermissions: (_t: EntityPermissionType) => true,

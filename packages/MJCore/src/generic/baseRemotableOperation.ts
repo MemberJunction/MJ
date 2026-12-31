@@ -4,11 +4,22 @@ import { UserInfo } from "./securityInfo";
 import {
     IMetadataProvider,
     IRemoteOperationProvider,
+    RemoteOpAuditLevel,
+    RemoteOpChannel,
     RemoteOpExecMode,
+    RemoteOpExposureTier,
     RemoteOpInvokeOptions,
+    RemoteOpPrincipalClass,
     RemoteOpProgress,
     RemoteOpResult,
+    RemoteOpScopeRequirement,
+    RemoteOpSideEffectClass,
 } from "./interfaces";
+import {
+    IsExternalRemoteOpChannel,
+    PublicRemoteOperationError,
+    RedactRemoteOperationErrorMessage,
+} from "./remoteOperationGovernance";
 
 /**
  * Structured logical failure that a {@link BaseRemotableOperation.InternalExecute} or
@@ -130,6 +141,12 @@ export interface RemoteOpServerContext {
     sessionId?: string;
     /** SHA-256 hash of the caller's MJ API key when invoked via `mj_sk_*` API key / MCP. */
     apiKeyHash?: string;
+    /** Ingress channel that initiated this dispatch (`GraphQL`, `ExternalGraphQL`, `ExternalREST`, `InProcess`, `MCP`, `A2A`). */
+    Channel?: RemoteOpChannel;
+    /** Server-stamped principal authentication class for this invocation. */
+    AuthMethod?: RemoteOpPrincipalClass;
+    /** Abort signal cancelled automatically when the operation exceeds its governed `TimeoutMS`. */
+    Signal?: AbortSignal;
 }
 
 /**
@@ -159,13 +176,50 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
 
     /**
      * Optional API-key scope string (e.g. `recordprocess:execute`) enforced for API-key / MCP
-     * callers by the server resolver. `undefined` means no scope gate; interactive users remain
-     * bounded by their entity permissions. Informational here — the server applies it.
+     * callers by the central dispatcher. When unset, API-key callers fail closed onto the
+     * default `remoteop:execute` scope rather than skipping scope authorization.
      */
     public readonly RequiredScope?: string;
 
-    /** When true, the server only permits the system user to invoke this operation. */
+    /** When true, only the system user may invoke this operation. */
     public readonly RequiresSystemUser?: boolean;
+
+    /**
+     * Code-level exposure tier floor (`Code Floor ∩ Release Metadata ∩ Operator Override`).
+     * Defaults to `'Internal'` (fail-closed) so no operation is externally reachable unless
+     * explicitly opted in by BOTH code and release metadata.
+     */
+    public readonly ExposureTier: RemoteOpExposureTier = 'Internal';
+
+    /**
+     * Code-level side-effect classification (`Read`, `Write`, or `Admin`).
+     * Defaults to `'Write'` (fail-closed for HTTP `GET` and public anonymous restrictions).
+     */
+    public readonly SideEffectClass: RemoteOpSideEffectClass = 'Write';
+
+    /** Optional owning `MJ: Applications` ID for application-level governance. */
+    public readonly ApplicationID?: string;
+
+    /** Optional `MJ: Authorizations` ID enforced centrally via `AuthorizationEvaluator`. */
+    public readonly AuthorizationID?: string;
+
+    /** Optional code-level principal class allowlist intersected with metadata policy. */
+    public readonly AllowedPrincipalClasses?: ReadonlyArray<RemoteOpPrincipalClass>;
+
+    /** Optional code-level per-principal rate limit ceiling (calls per minute). */
+    public readonly MaxCallsPerMinute?: number;
+
+    /** Optional code-level maximum serialized input size in bytes. */
+    public readonly MaxInputBytes?: number;
+
+    /** Optional code-level execution timeout ceiling in milliseconds. */
+    public readonly TimeoutMS?: number;
+
+    /** Optional code-level concurrent execution limit. */
+    public readonly MaxConcurrency?: number;
+
+    /** Default audit-logging verbosity (`None`, `Errors`, or `Always`). */
+    public readonly DefaultAuditLevel?: RemoteOpAuditLevel;
 
     /**
      * When true, scope-limited sessions — anonymous magic-link guests and resource-scoped
@@ -194,10 +248,8 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
     }
 
     /**
-     * When `true`, {@link ExecuteRemoteOperationResolver} refuses scoped/anonymous Magic Link
-     * sessions (`IsMagicLinkAnonymous || MagicLinkScope`) before invoking this operation.
-     * Defaults to `false` so Open Apps visitor operations can execute over scoped Magic Links;
-     * artifact and other high-privilege operations override this to `true`.
+     * When `true`, refuses scoped/anonymous Magic Link sessions (`IsMagicLinkAnonymous || MagicLinkScope`)
+     * before invoking this operation. Prefer `AllowedPrincipalClasses` for new operations.
      */
     public get DisallowMagicLinkScope(): boolean {
         return false;
@@ -213,7 +265,7 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
     /**
      * Optional structural contract fingerprint emitted by CodeGen (or set by a hand-authored
      * operation). Automatically forwarded on {@link Execute} when the caller didn't override
-     * `options.contractFingerprint`, allowing the server resolver to detect stale client bundles.
+     * `options.contractFingerprint`, allowing the server dispatcher to detect stale client bundles.
      */
     public readonly ContractFingerprint?: string;
 
@@ -232,14 +284,33 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
     /**
      * Returns the resource identifiers checked against API-key scope authorization when
      * {@link RequiredScope} is set (default: `[this.OperationKey]`). Operations that target
-     * specific resources (artifacts, collections, etc.) override this to declare all authoritative
-     * scope resource IDs from the validated input rather than relying on heuristic field guessing.
+     * specific resources (artifacts, collections, entities, etc.) override this to declare all
+     * authoritative scope resource IDs from the input.
      */
     public GetScopeResourceIds(
         _input: TInput,
         _context?: { provider?: IMetadataProvider; user?: UserInfo },
     ): string[] | Promise<string[]> {
         return [this.OperationKey];
+    }
+
+    /**
+     * Returns the complete set of `(Scope, ResourceIds)` API-key scope requirements for one
+     * invocation. Operations that span multiple capability families (such as evaluating either
+     * a saved View or a saved SQL Query, or saving a multi-entity graph with creates/updates/deletes)
+     * override this so every required scope is enforced before `Authorize` and `InternalExecute`.
+     */
+    public async GetRequiredScopes(
+        input: TInput,
+        context?: { provider?: IMetadataProvider; user?: UserInfo },
+    ): Promise<RemoteOpScopeRequirement[]> {
+        if (!this.RequiredScope) {
+            return [];
+        }
+        const resourceIds = (await this.GetScopeResourceIds(input, context))
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0);
+        return [{ Scope: this.RequiredScope, ResourceIds: resourceIds }];
     }
 
     /**
@@ -331,16 +402,17 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
     }
 
     /**
-     * Server-side execution entry point, invoked **in-process** by a server provider / resolver
-     * after it has resolved this operation by key and applied the framework authorization gates
-     * (scope / system-user / entity permissions). It runs the per-operation {@link Authorize} hook
-     * and then {@link InternalExecute}, wrapping the outcome in a {@link RemoteOpResult}.
+     * Server-side execution entry point, invoked **in-process** by the central dispatcher
+     * after it has resolved this operation by key and applied the framework governance gates.
+     * Runs {@link Authorize} and {@link InternalExecute}, wrapping the outcome in a
+     * {@link RemoteOpResult} and redacting executed SQL / stack traces from error messages.
      *
      * @param input - The typed input payload.
      * @param context - The server execution context (provider, acting user, progress emitter, HTTP metadata).
      * @returns The wrapped result; logical failures are returned, not thrown.
      */
     public async ExecuteServer(input: TInput, context: RemoteOpServerContext): Promise<RemoteOpResult<TOutput>> {
+        const isExternal = IsExternalRemoteOpChannel(context.Channel);
         try {
             const authorized = await this.Authorize(input, context.user, context);
             if (!authorized) {
@@ -353,17 +425,24 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
             const output = await this.InternalExecute(input, context.provider, context.user, context);
             return { Success: true, ResultCode: 'SUCCESS', Output: output };
         } catch (e) {
+            if (e instanceof PublicRemoteOperationError) {
+                return {
+                    Success: false,
+                    ResultCode: e.ResultCode,
+                    ErrorMessage: RedactRemoteOperationErrorMessage(e, isExternal),
+                };
+            }
             if (e instanceof RemoteOperationError) {
                 return {
                     Success: false,
                     ResultCode: e.ResultCode,
-                    ErrorMessage: e.message,
+                    ErrorMessage: RedactRemoteOperationErrorMessage(e, isExternal),
                 };
             }
             return {
                 Success: false,
                 ResultCode: 'EXECUTION_ERROR',
-                ErrorMessage: e instanceof Error ? e.message : String(e),
+                ErrorMessage: RedactRemoteOperationErrorMessage(e, isExternal),
             };
         }
     }
@@ -389,7 +468,7 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
 
     /**
      * Per-operation authorization hook, composed with (and applied after) the framework gates that
-     * the server resolver runs. Returns true by default. Override to enforce operation-specific
+     * the central dispatcher runs. Returns true by default. Override to enforce operation-specific
      * rules against the input, acting user, and server transport context (e.g. `context.requestOrigin`).
      *
      * @param _input - The typed input payload.

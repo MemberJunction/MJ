@@ -2,22 +2,23 @@
   {
     "fields": {
       "Name": "Work Surface Poll",
-      "Description": "Periodic bounded polling of opted-in user work surfaces (Mail, Calendar, Slack, Microsoft Teams, Google Chat) and per-user attention pass execution. Shipped Disabled until an administrator enables it.",
+      "Description": "Periodic bounded polling of opted-in user work surfaces (Calendar meeting-prep, Slack, Google Chat, and any mail/Teams surface not currently covered by an active, healthy Unified Inbox account under an active Unified Inbox Background Sync job) and per-user attention pass execution. When SkipInboxCoveredSurfaces is true (default), MicrosoftMail, Gmail, and TeamsChat accounts actively covered by Unified Inbox Background Sync are skipped automatically to prevent duplicate polling. Shipped Disabled until an administrator enables it.",
       "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ScheduledJobWorkSurfacePoll",
       "CronExpression": "0 */15 * * * *",
       "Timezone": "UTC",
       "Status": "Disabled",
       "Configuration": {
         "MaxUsersPerRun": 50,
-        "MaxItemsPerSurface": 25
+        "MaxItemsPerSurface": 25,
+        "SkipInboxCoveredSurfaces": true
       }
     },
     "primaryKey": {
       "ID": "198D6C07-E14D-436F-BF17-F32EA029FDC3"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:04:45.036Z",
-      "checksum": "ce043ffa0e5c7f003b4c27df2e5746f83bd6a55d4defb85c983823c1d16ffcc5"
+      "lastModified": "2026-12-31T01:29:07.294Z",
+      "checksum": "7669ddec46bad60182e50ef843e81c83ae4678987607fa25225df7b529e0dc91"
     }
   }
 ]

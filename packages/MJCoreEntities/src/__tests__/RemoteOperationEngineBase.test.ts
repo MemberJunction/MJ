@@ -4,21 +4,26 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-vi.mock('@memberjunction/core', () => ({
-    // Minimal BaseEngine: a process-wide singleton with a no-op Load (we inject the cache directly).
-    BaseEngine: class MockBaseEngine {
-        private static _inst: unknown;
-        static getInstance<T>(): T {
-            const ctor = this as unknown as { _inst?: T; new (): T };
-            if (!ctor._inst) ctor._inst = new ctor();
-            return ctor._inst;
-        }
-        async Load(): Promise<void> {
-            /* no-op for unit tests */
-        }
-    },
-    RegisterForStartup: () => (target: unknown) => target,
-}));
+vi.mock('@memberjunction/core', async () => {
+    const actual = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
+    return {
+        ...actual,
+        // Minimal BaseEngine: a process-wide singleton with a no-op Load (we inject the cache directly).
+        BaseEngine: class MockBaseEngine {
+            private static _inst: unknown;
+            static getInstance<T>(): T {
+                const ctor = this as unknown as { _inst?: T; new (): T };
+                if (!ctor._inst) ctor._inst = new ctor();
+                return ctor._inst;
+            }
+            async Load(): Promise<void> {
+                /* no-op for unit tests */
+            }
+        },
+        RegisterForStartup: () => (target: unknown) => target,
+        RemoteOperationGovernanceRegistry: { Instance: { RegisterMetadataResolver: () => undefined } },
+    };
+});
 vi.mock('../generated/entity_subclasses', () => ({ MJRemoteOperationEntity: class {} }));
 
 import { RemoteOperationEngineBase } from '../engines/RemoteOperationEngineBase';

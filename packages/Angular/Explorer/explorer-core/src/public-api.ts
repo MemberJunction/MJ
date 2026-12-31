@@ -93,4 +93,20 @@ export * from './lib/public-guest/public-meeting-guest.component';
 // Guided Tours Host
 export * from './lib/tours/explorer-tour-host.service';
 export * from './lib/resource-wrappers/file-browser-resource.component';
+export {
+  BaseMeetingFollowUpTaskWriter,
+  CORE_MEETING_FOLLOW_UP_TASK_WRITER_KEY,
+  DEFAULT_MEETING_FOLLOW_UP_TASK_WRITER_LAZY_KEY,
+  CoreMeetingFollowUpTaskWriter,
+  ExecuteMeetProposedActionAsTask,
+  MEET_ACTION_TASK_TYPE_NAMES,
+  MEET_PROPOSAL_DECISIONS_SETTING_PREFIX,
+  MeetProposedActionLedger,
+  ResolveMeetingFollowUpTaskWriter,
+  ResolveMeetingFollowUpTaskWriterAsync,
+  type IBaseMeetingFollowUpTaskWriter,
+  type MeetActionExecutionResult,
+  type MeetingFollowUpTaskInput,
+  type MeetProposalSettingsStore,
+} from './lib/resource-wrappers/meet-ai-memory-operations';
 export * from './lib/shell/components/meet-floating-pip/meet-floating-pip.component';

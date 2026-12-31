@@ -226,18 +226,23 @@ describe('vwSQLColumnsAndEntityFields — generated columns report no default (#
 describe('spUpdateExistingEntityFieldsFromSchema — generated columns keep syncing type and nullability', () => {
     const body = section('-- 3. spUpdateExistingEntityFieldsFromSchema');
 
-    it('detects type/length/precision/scale/nullability changes for generated columns (not frozen with view-only virtual fields)', () => {
-        expect(body).toContain('OR ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (');
-        expect(body).toContain(`CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (ef."Type" <> sq."Type"`);
-        expect(body).toContain(`CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END`);
+    it('takes the shape of table, generated and declared columns, and freezes that of other view-only fields', () => {
+        expect(body).toContain('(sq."IsVirtual" = 0 OR sq."IsComputed" <> 0 OR ef."ID" = ANY (v_declared || v_copied))');
+        expect(body).toContain('(sq."IsVirtual" = 0 OR sq."IsComputed" <> 0 OR ef."ID" = ANY (v_declared))\n  ) shape(takes_type, takes_nullability)');
     });
 
-    it('updates Type/Length/Precision/Scale/AllowsNull for generated columns while keeping view-only virtual fields frozen', () => {
-        expect(body).toContain('"Type"          = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Type"       ELSE fr.new_type       END');
-        expect(body).toContain('"Length"        = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Length"     ELSE fr.new_length     END');
-        expect(body).toContain('"Precision"     = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Precision"  ELSE fr.new_precision  END');
-        expect(body).toContain('"Scale"         = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Scale"      ELSE fr.new_scale      END');
-        expect(body).toContain('"AllowsNull"    = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."AllowsNull" ELSE fr.new_allows_null END');
+    it('detects type/length/precision/scale/nullability changes of those fields only', () => {
+        expect(body).toContain('OR (shape.takes_type AND (');
+        expect(body).toContain('OR (shape.takes_nullability AND ef."AllowsNull" <> sq."AllowsNull")');
+        expect(body).toContain('CASE WHEN (shape.takes_type AND (ef."Type" <> sq."Type"');
+        expect(body).toContain(`CASE WHEN (shape.takes_nullability AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END`);
+    });
+
+    it('writes Type/Length/Precision/Scale/AllowsNull of those fields only', () => {
+        for (const [column, value] of [['Type', 'type'], ['Length', 'length'], ['Precision', 'precision'], ['Scale', 'scale']]) {
+            expect(body).toContain(`= CASE WHEN fr.takes_type THEN fr.new_${value} ELSE tgt."${column}" END`);
+        }
+        expect(body).toContain('= CASE WHEN fr.takes_nullability THEN fr.new_allows_null ELSE tgt."AllowsNull" END');
     });
 });
 

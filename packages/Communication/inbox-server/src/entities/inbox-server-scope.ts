@@ -23,7 +23,8 @@ import type {
 export type InboxServerGuardedEntityName =
   | 'MJ: Inbox Messages'
   | 'MJ: Inbox Entity Links'
-  | 'MJ: Inbox Threads';
+  | 'MJ: Inbox Threads'
+  | 'MJ: Inbox Accounts';
 
 /**
  * Unforgeable in-process scope frame minted strictly by `InboxService` when executing a

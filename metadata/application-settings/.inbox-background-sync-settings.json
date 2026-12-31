@@ -1,0 +1,47 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Inbox.BackgroundSyncDefaultIntervalMinutes",
+      "Value": "5",
+      "Comments": "Organization default interval (in minutes) between scheduled background sync runs for each active Unified Inbox account. Clamped server-side to [Inbox.BackgroundSyncMinIntervalMinutes, 1440]. Proposed default: 5 minutes."
+    },
+    "primaryKey": {
+      "ID": "889FB906-0CBA-4F7A-B65F-8CBB7E863569"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T00:24:48.458Z",
+      "checksum": "fd79046a8519b1d71b8f6faeeb2ba78e9092d6895fe91f38bd99bd3a1ad4b942"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Inbox.BackgroundSyncMinIntervalMinutes",
+      "Value": "1",
+      "Comments": "Administrator-enforced minimum allowed interval (in minutes) between scheduled background sync runs for any Unified Inbox account. Both Inbox.BackgroundSyncDefaultIntervalMinutes and per-account BackgroundSyncIntervalMinutes overrides are strictly clamped to >= this minimum."
+    },
+    "primaryKey": {
+      "ID": "5C058D43-451E-41B6-8920-C6A4BE1B29C5"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T00:24:48.463Z",
+      "checksum": "29855ea4ca2fb6ee7a2aef9b1e428bcdb98b82b514e844810ffadef5797bff03"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Inbox.BackgroundSyncAllowUserOverride",
+      "Value": "true",
+      "Comments": "Boolean organization governance switch controlling whether individual users may override BackgroundSyncIntervalMinutes on their own Unified Inbox accounts (subject to Inbox.BackgroundSyncMinIntervalMinutes). When false, all accounts strictly use Inbox.BackgroundSyncDefaultIntervalMinutes."
+    },
+    "primaryKey": {
+      "ID": "53DDBCD5-8396-4596-BF89-FC9345421FBF"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T00:24:48.466Z",
+      "checksum": "1c1d017697519fe403a9864f6bcc1691bac1ab5bff14062fcb354ed3b5a015dd"
+    }
+  }
+]

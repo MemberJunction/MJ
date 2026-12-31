@@ -1,7 +1,7 @@
 import '@angular/compiler';
 import { describe, it, expect, vi } from 'vitest';
 import { Subject } from 'rxjs';
-import { WorkspaceStateManager, CreateDefaultWorkspaceConfiguration } from '@memberjunction/ng-base-application';
+import { WorkspaceStateManager, CreateDefaultWorkspaceConfiguration, NOTETAKER_APPLICATION_ID, MEET_APPLICATION_ID } from '@memberjunction/ng-base-application';
 import type { NavItem } from '@memberjunction/ng-base-application';
 import { NavigationService, type BeforeNavigateEvent } from '@memberjunction/ng-shared';
 import type { AppShellContext } from './app-shell-region';
@@ -327,5 +327,360 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     const invalidate = Reflect.get(shell, 'invalidateChromeFlags') as () => void;
     invalidate.call(shell);
     expect(nav.ShiftClickOpensNewTab).toBe(false);
+  });
+
+  it('keeps a newer shell OnAppSwitch when an older chat OpenAppFromChat resolves afterward (R4 H1)', async () => {
+    const inbox = createApp('app-1', 'Inbox');
+    const data = createApp('app-2', 'Data Explorer');
+    const { nav, manager, appManager } = createNavigationService([data, inbox]);
+    const shell = createShell(nav, manager, appManager);
+
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    inbox.GetNavItems = async () => {
+      await gate;
+      return [NAV_ITEM];
+    };
+
+    const pending = nav.OpenAppFromChat({
+      AppNameOrID: 'Inbox',
+      NavItemName: NAV_ITEM.Label,
+    });
+
+    await shell.OnAppSwitch(data.ID);
+    release();
+
+    expect(await pending).toBe(false);
+    expect(appManager.GetActiveApp()).toBe(data);
+  });
+
+  it('aborts a suspended shell OnAppSwitch when a newer chat OpenAppFromChat completes first (R5 H1)', async () => {
+    const inbox = createApp('app-1', 'Inbox');
+    const data = createApp('app-2', 'Data Explorer');
+    const { nav, manager, appManager } = createNavigationService([inbox, data]);
+    const shell = createShell(nav, manager, appManager);
+
+    let releaseDataNavItems!: () => void;
+    const dataGate = new Promise<void>(resolve => { releaseDataNavItems = resolve; });
+    data.GetNavItems = async () => {
+      await dataGate;
+      return [NAV_ITEM];
+    };
+
+    // Start shell switch to Data Explorer; it suspends in GetNavItems()
+    const slowShellSwitch = shell.OnAppSwitch(data.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Newer chat OpenAppFromChat navigates to Inbox and completes first
+    expect(await nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: NAV_ITEM.Label })).toBe(true);
+    const inboxTabId = manager.GetActiveTabId();
+    expect(inboxTabId).toBeTruthy();
+
+    // Resuming the stale shell switch must NOT create/activate a Data Explorer tab or overwrite URL
+    const routerNavSpy = Reflect.get(shell, 'router') as { navigateByUrl: ReturnType<typeof vi.fn> };
+    routerNavSpy.navigateByUrl.mockClear();
+    releaseDataNavItems();
+    await slowShellSwitch;
+
+    expect(appManager.GetActiveApp()).toBe(inbox);
+    expect(manager.GetActiveTabId()).toBe(inboxTabId);
+    expect(manager.GetAppTabs(data.ID)).toHaveLength(0);
+    expect(routerNavSpy.navigateByUrl).not.toHaveBeenCalled();
+  });
+
+  it('keeps LoadingAppId owned by the newer OnAppSwitch when two switches to the same app overlap (R6 L2)', async () => {
+    const data = createApp('app-2', 'Data Explorer');
+    const { nav, manager, appManager } = createNavigationService([data]);
+    const shell = createShell(nav, manager, appManager);
+
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let callCount = 0;
+    data.GetNavItems = () => new Promise<NavItem[]>(resolve => {
+      callCount++;
+      if (callCount === 1) {
+        releaseFirst = () => resolve([NAV_ITEM]);
+      } else {
+        releaseSecond = () => resolve([NAV_ITEM]);
+      }
+    });
+
+    const first = shell.OnAppSwitch(data.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+    const second = shell.OnAppSwitch(data.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(shell.LoadingAppId).toBe(data.ID);
+    releaseFirst();
+    await first;
+    // Older switch's finally must NOT clear the newer switch's LoadingAppId
+    expect(shell.LoadingAppId).toBe(data.ID);
+
+    releaseSecond();
+    await second;
+    expect(shell.LoadingAppId).toBeNull();
+  });
+
+  it('shell recording/meet jumps, browser history sync, and overlapping null-default switches hold invariants (R7 H1/M3)', async () => {
+    // 1. H1: OnJumpToNotetakerRecording supersedes a suspended OpenAppFromChat
+    {
+      const rec = createApp(NOTETAKER_APPLICATION_ID, 'Notetaker');
+      const inbox = createApp('app-2', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([rec, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const tab = nav.OpenNavItem(rec.ID, NAV_ITEM, rec.GetColor(), { pinTab: true });
+      nav.OpenNavItem(rec.ID, SECOND_NAV_ITEM, rec.GetColor(), { forceNewTab: true });
+
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      await shell.OnJumpToNotetakerRecording();
+      release();
+
+      expect(await pending).toBe(false);
+      expect(manager.GetActiveTabId()).toBe(tab);
+    }
+
+    // 2. H1: OnReturnToMeetCall supersedes a suspended OpenAppFromChat
+    {
+      const meet = createApp(MEET_APPLICATION_ID, 'Meet');
+      const inbox = createApp('app-2', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([meet, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const meetTab = nav.OpenNavItem(meet.ID, NAV_ITEM, meet.GetColor(), { pinTab: true });
+      nav.OpenNavItem(meet.ID, SECOND_NAV_ITEM, meet.GetColor(), { forceNewTab: true });
+
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      await shell.OnReturnToMeetCall();
+      release();
+
+      expect(await pending).toBe(false);
+      expect(manager.GetActiveTabId()).toBe(meetTab);
+    }
+
+    // 3. H1: syncWorkspaceWithUrl (browser back/forward to another tab) supersedes a suspended OpenAppFromChat
+    {
+      const portal = createApp('app-1', 'Portal');
+      const inbox = createApp('app-2', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([portal, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const tabA = nav.OpenNavItem(portal.ID, NAV_ITEM, portal.GetColor(), { pinTab: true });
+      nav.OpenNavItem(portal.ID, SECOND_NAV_ITEM, portal.GetColor(), { forceNewTab: true });
+      Object.assign(shell, {
+        HasZeroApplicationGrants: false,
+        findTabForUrl: vi.fn(async () => manager.GetTab(tabA)),
+        extractQueryParamsFromUrl: vi.fn(() => ({})),
+        queryParamsEqual: vi.fn(() => true),
+      });
+
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      await syncWorkspaceWithUrl.call(shell, '/app/portal/overview', Date.now() + 1000);
+      release();
+
+      expect(await pending).toBe(false);
+      expect(manager.GetActiveTabId()).toBe(tabA);
+    }
+
+    // 4. M3: Two overlapping OnAppSwitch calls whose CreateDefaultTab() returns null keep Home active
+    {
+      const home = createApp('app-1', 'Home');
+      const data = createApp('app-2', 'Data Explorer');
+      const { nav, manager, appManager, setActiveAppSpy } = createNavigationService([home, data]);
+      const shell = createShell(nav, manager, appManager);
+      const resolvers: Array<() => void> = [];
+      data.CreateDefaultTab = () => new Promise(resolve => {
+        resolvers.push(() => resolve(null as unknown as Awaited<ReturnType<MockShellApp['CreateDefaultTab']>>));
+      });
+
+      const first = shell.OnAppSwitch(data.ID);
+      const second = shell.OnAppSwitch(data.ID);
+      await Promise.resolve();
+      for (const r of resolvers) {
+        r();
+      }
+      await Promise.all([first, second]);
+
+      expect(appManager.GetActiveApp()).toBe(home);
+      expect(setActiveAppSpy).not.toHaveBeenCalledWith(data.ID);
+    }
+  });
+
+  it('browser Back to dashboard-only app or async findTabForUrl supersedes chat, and shortcuts skip closed tabs (R8 H1/M1)', async () => {
+    // 1. H1a: Back to a dashboard-only app (no nav items, no existing tabs) supersedes suspended chat nav
+    {
+      const home = createApp('h', 'Home');
+      const solo = createApp('s', 'Solo', []);
+      const inbox = createApp('i', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([home, solo, inbox]);
+      const shell = createShell(nav, manager, appManager);
+      Object.assign(appManager, {
+        GetAppByPath: (p: string) => (p === 'solo' ? solo : undefined),
+      });
+      Object.assign(shell, { HasZeroApplicationGrants: false });
+      nav.OpenNavItem(home.ID, NAV_ITEM, home.GetColor());
+
+      let release!: () => void;
+      const gate = new Promise<void>(r => { release = r; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      await syncWorkspaceWithUrl.call(shell, '/app/solo', Date.now() + 1000);
+
+      expect(manager.GetTab(manager.GetActiveTabId()!)?.applicationId).toBe(solo.ID);
+      release();
+      expect(await pending).toBe(false);
+      expect(manager.GetTab(manager.GetActiveTabId()!)?.applicationId).toBe(solo.ID);
+    }
+
+    // 2. H1b: Async findTabForUrl cancels suspended chat nav BEFORE awaiting so chat cannot activate first
+    {
+      const portal = createApp('p', 'Portal');
+      const inbox = createApp('i', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([portal, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const tabA = nav.OpenNavItem(portal.ID, NAV_ITEM, portal.GetColor(), { pinTab: true });
+      nav.OpenNavItem(portal.ID, SECOND_NAV_ITEM, portal.GetColor(), { forceNewTab: true });
+
+      let releaseInbox!: () => void;
+      const inboxGate = new Promise<void>(r => { releaseInbox = r; });
+      inbox.GetNavItems = async () => {
+        await inboxGate;
+        return [NAV_ITEM];
+      };
+      let releaseFind!: () => void;
+      const findGate = new Promise<void>(r => { releaseFind = r; });
+      Object.assign(shell, {
+        HasZeroApplicationGrants: false,
+        findTabForUrl: vi.fn(async () => {
+          await findGate;
+          return manager.GetTab(tabA);
+        }),
+        extractQueryParamsFromUrl: vi.fn(() => ({})),
+        queryParamsEqual: vi.fn(() => true),
+      });
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      // Allow OpenAppFromChat to enter inbox.GetNavItems() before browser Back starts
+      await Promise.resolve();
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      const backPromise = syncWorkspaceWithUrl.call(shell, '/app/portal/overview', Date.now() + 1000);
+      await Promise.resolve();
+
+      // Release older chat navigation WHILE findTabForUrl is still suspended
+      releaseInbox();
+      expect(await pending).toBe(false);
+
+      releaseFind();
+      await backPromise;
+      expect(manager.GetActiveTabId()).toBe(tabA);
+    }
+
+    // 3. M1: Shortcut activation skips selecting a tab that was closed during SetActiveApp
+    {
+      const rec = createApp(NOTETAKER_APPLICATION_ID, 'Notetaker');
+      const home = createApp('h', 'Home');
+      const { nav, manager, appManager } = createNavigationService([home, rec]);
+      const shell = createShell(nav, manager, appManager);
+      const keepTab = nav.OpenNavItem(home.ID, NAV_ITEM, home.GetColor(), { pinTab: true });
+      const recTab = nav.OpenNavItem(rec.ID, SECOND_NAV_ITEM, rec.GetColor(), { forceNewTab: true });
+      manager.SetActiveTab(keepTab);
+
+      let releaseActivate!: () => void;
+      let blockedOnce = false;
+      const origSetActive = appManager.SetActiveApp as unknown as (id: string) => Promise<void>;
+      appManager.SetActiveApp = vi.fn(async (id: string) => {
+        if (!blockedOnce) {
+          blockedOnce = true;
+          await new Promise<void>(r => { releaseActivate = r; });
+        }
+        await origSetActive(id);
+      });
+
+      const jumpPromise = shell.OnJumpToNotetakerRecording();
+      await Promise.resolve();
+      // Close the captured Notetaker tab while SetActiveApp is suspended
+      manager.CloseTab(recTab);
+      releaseActivate();
+      await jumpPromise;
+
+      expect(manager.GetTab(manager.GetActiveTabId()!)).toBeDefined();
+      expect(manager.GetActiveTabId()).toBe(keepTab);
+      // M1 (R9): Closing the captured shortcut tab during activation restores Home as activeApp
+      expect(appManager.GetActiveApp()).toBe(home);
+    }
+
+    // 4. H1a (R9): Stale named route /app/:app/:navItem cannot reclaim focus after newer OpenAppFromChat
+    {
+      const portal = createApp('p', 'Portal');
+      const inbox = createApp('i', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([portal, inbox]);
+      const shell = createShell(nav, manager, appManager);
+      Object.assign(appManager, { GetAppByPath: (path: string) => (path === 'portal' ? portal : undefined) });
+      Object.assign(shell, { HasZeroApplicationGrants: false });
+
+      let releasePortalNav!: () => void;
+      portal.GetNavItems = () => new Promise<NavItem[]>(r => { releasePortalNav = () => r([NAV_ITEM]); });
+
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      const back = syncWorkspaceWithUrl.call(shell, '/app/portal/Overview', Date.now() + 1000);
+      await Promise.resolve();
+
+      expect(await nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' })).toBe(true);
+      releasePortalNav();
+      await back;
+      expect(manager.GetTab(manager.GetActiveTabId()!)?.applicationId).toBe(inbox.ID);
+    }
+
+    // 5. H1b (R9): Cancelled programmatic navigateByUrl clears pendingProgrammaticUrlSync so subsequent Back cancels pending nav
+    {
+      const { nav, manager, appManager } = createNavigationService();
+      const shell = createShell(nav, manager, appManager);
+      Object.assign(shell, {
+        HasZeroApplicationGrants: false,
+        tabService: { SuppressNextResolve: vi.fn(), ConsumeRecordUrlReplacement: vi.fn(() => false) },
+        router: { url: '/app/other', navigateByUrl: vi.fn(async () => false) },
+      });
+      Object.assign(appManager, { GetAppByPath: () => appManager.GetActiveApp() });
+
+      nav.OpenNavItem('app-1', NAV_ITEM, 'blue');
+      const syncUrlWithWorkspace = Reflect.get(shell, 'syncUrlWithWorkspace') as (cfg: unknown) => Promise<void>;
+      await syncUrlWithWorkspace.call(shell, manager.GetConfiguration()!);
+
+      const pending = nav.CancelPendingNavigation();
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      await syncWorkspaceWithUrl.call(shell, '/app/portal/overview', Date.now() + 1000);
+      expect(pending.IsStale()).toBe(true);
+    }
   });
 });

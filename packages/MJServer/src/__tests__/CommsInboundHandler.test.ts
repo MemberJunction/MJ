@@ -1,11 +1,28 @@
 import http from 'node:http';
 import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
+
+/**
+ * "Global" carrier verification keys, set as environment variables BEFORE the Telnyx / SignalWire providers load their
+ * config, so the env-fallback isolation tests can prove a per-credential route never authenticates against them.
+ * The Telnyx value is the Ed25519 public key for the fixed, test-only seed `GLOBAL_TELNYX_SEED_BYTE` (asserted below).
+ */
+const { GLOBAL_TELNYX_PUBLIC_KEY, GLOBAL_SIGNALWIRE_SIGNING_KEY } = vi.hoisted(() => {
+    const keys = {
+        GLOBAL_TELNYX_PUBLIC_KEY: '6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=',
+        GLOBAL_SIGNALWIRE_SIGNING_KEY: 'PSK-global-env-signing-key-test-only',
+    };
+    process.env.TELNYX_PUBLIC_KEY = keys.GLOBAL_TELNYX_PUBLIC_KEY;
+    process.env.SIGNALWIRE_SIGNING_KEY = keys.GLOBAL_SIGNALWIRE_SIGNING_KEY;
+    return keys;
+});
 import type { BaseCommunicationProvider, ParseNotificationResult } from '@memberjunction/communication-types';
 import type { CommsInboundWorkPayload } from '@memberjunction/communication-engine';
 import crypto from 'node:crypto';
 import { PostmarkProvider } from '@memberjunction/communication-postmark';
 import { SendGridProvider } from '@memberjunction/communication-sendgrid';
+import { TelnyxProvider } from '@memberjunction/communication-telnyx';
+import { SignalWireProvider } from '@memberjunction/communication-signalwire';
 import {
     ComputeClientStateHash,
     CreateCommsInboundHandler,
@@ -21,7 +38,8 @@ const EMAIL_TYPE_ID = 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E';
 async function withApp(
     resolveCtx: (providerKey: string, credentialId: string) => Promise<ResolvedInboundIngressContext | null>,
     enqueue: (items: CommsInboundWorkPayload[]) => Promise<void>,
-    fn: (baseUrl: string) => Promise<void>
+    fn: (baseUrl: string) => Promise<void>,
+    resolveRequestUrl?: () => string
 ): Promise<void> {
     const app = express();
     app.use(
@@ -29,6 +47,7 @@ async function withApp(
         CreateCommsInboundHandler({
             ResolveIngressContext: resolveCtx,
             EnqueueInbound: enqueue,
+            ...(resolveRequestUrl ? { ResolveRequestUrl: resolveRequestUrl } : {}),
         })
     );
     const server = http.createServer(app);
@@ -107,6 +126,53 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 expect(enqueued).toHaveLength(1);
                 expect(enqueued[0].Channel).toBe('SMS');
                 expect(enqueued[0].ProviderKey).toBe('twilio');
+            }
+        );
+    });
+
+    it.each(['telnyx', 'signalwire'])('BYO carrier %s: fails closed on a bad signature and files a subscription-less inbound as SMS', async (carrier) => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        let signatureValid = false;
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: makeFakeProvider({
+                    Success: true,
+                    SignatureValid: signatureValid,
+                    Notifications: [
+                        {
+                            Kind: 'message',
+                            ChangeType: 'created',
+                            MessageIDs: ['msg-1'],
+                            Identifier: '+15550001111',
+                            Message: { From: '+15559998888', To: '+15550001111', Body: 'Wake up' },
+                        },
+                    ],
+                }),
+                CredentialID: credentialId,
+                Credentials: {},
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                const request = () =>
+                    fetch(`${baseUrl}/comms/inbound/${carrier}/${CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: '{"data":{"event_type":"message.received"}}',
+                    });
+                expect((await request()).status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+
+                signatureValid = true;
+                expect((await request()).status).toBe(202);
+                expect(enqueued).toHaveLength(1);
+                expect(enqueued[0].Channel).toBe('SMS');
+                expect(enqueued[0].ProviderKey).toBe(carrier);
             }
         );
     });
@@ -762,5 +828,162 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
         } finally {
             await new Promise<void>((resolve) => server.close(() => resolve()));
         }
+    });
+});
+
+/** Ed25519 key pair from a fixed 32-byte seed (PKCS#8 DER prefix + seed), so a test-only key is reproducible. */
+function ed25519FromSeed(seedByte: number): { privateKey: crypto.KeyObject; publicKeyBase64: string } {
+    const pkcs8 = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, seedByte)]);
+    const privateKey = crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+    const spki = crypto.createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
+    return { privateKey, publicKeyBase64: spki.subarray(spki.length - 32).toString('base64') };
+}
+
+describe('CommsInboundHandler — real BYO carrier providers (Telnyx, SignalWire)', () => {
+    const GLOBAL_TELNYX_SEED_BYTE = 7;
+    const globalTelnyx = ed25519FromSeed(GLOBAL_TELNYX_SEED_BYTE);
+    const tenantTelnyx = ed25519FromSeed(9);
+    const SHARED_SECRET = 'tenant-shared-webhook-secret-77';
+    const SIGNALWIRE_URL = 'https://mj.example.com/comms/inbound/signalwire/' + CRED_ID;
+    const TENANT_SIGNALWIRE_KEY = 'PSK-tenant-signing-key-test-only';
+
+    function smsSubscription(): ResolvedInboundIngressContext['Subscriptions'][number] {
+        return { ID: SUB_ID, BaseMessageTypeID: SMS_TYPE_ID, ClientStateHash: ComputeClientStateHash(SHARED_SECRET), AddressOrMailbox: '+18005550100', Status: 'Active' };
+    }
+
+    function telnyxRequest(signWith: crypto.KeyObject, timestamp = String(Math.floor(Date.now() / 1000)), extraHeaders: Record<string, string> = {}): RequestInit {
+        const body = JSON.stringify({
+            data: { event_type: 'message.received', id: 'evt-1', payload: { id: 'tx-msg-1', from: { phone_number: '+14155550199' }, to: [{ phone_number: '+18005550100' }], text: 'hi' } },
+        });
+        const signature = crypto.sign(null, Buffer.from(`${timestamp}|${body}`), signWith).toString('base64');
+        return {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'telnyx-signature-ed25519': signature, 'telnyx-timestamp': timestamp, ...extraHeaders },
+            body,
+        };
+    }
+
+    function signalWireRequest(params: Record<string, string>, signingKey: string, extraHeaders: Record<string, string> = {}): RequestInit {
+        const body = new URLSearchParams(params).toString();
+        const data = SIGNALWIRE_URL + Object.keys(params).sort().map((k) => `${k}${params[k]}`).join('');
+        const signature = crypto.createHmac('sha1', signingKey).update(data).digest('base64');
+        return { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-signalwire-signature': signature, ...extraHeaders }, body };
+    }
+
+    const inboundSignalWire = { MessageSid: 'SM-sw-1', From: '+14155550199', To: '+18005550100', Body: 'hi', NumMedia: '0', SmsStatus: 'received' };
+
+    async function runAgainst(
+        provider: BaseCommunicationProvider,
+        credentials: Record<string, unknown> | null,
+        fn: (baseUrl: string, enqueued: CommsInboundWorkPayload[]) => Promise<void>
+    ): Promise<void> {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: provider,
+                CredentialID: credentialId,
+                Credentials: credentials,
+                Subscriptions: [smsSubscription()],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            (baseUrl) => fn(baseUrl, enqueued),
+            () => SIGNALWIRE_URL
+        );
+    }
+
+    it('test fixture: the env-var Telnyx key is the public half of the fixed test seed', () => {
+        expect(globalTelnyx.publicKeyBase64).toBe(GLOBAL_TELNYX_PUBLIC_KEY);
+    });
+
+    it('telnyx: a per-credential route never authenticates with the global TELNYX_PUBLIC_KEY (env fallback disabled)', async () => {
+        const telnyx = new TelnyxProvider();
+        const parseSpy = vi.spyOn(telnyx, 'ParseNotification');
+        for (const credentials of [{}, null]) {
+            await runAgainst(telnyx, credentials, async (baseUrl, enqueued) => {
+                const resp = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, telnyxRequest(globalTelnyx.privateKey));
+                expect(resp.status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+            });
+        }
+        expect(parseSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ disableEnvironmentFallback: true }));
+    });
+
+    it('telnyx: accepts a genuine signature from the credential key, and refuses shared-secret fallback on a forged or replayed one', async () => {
+        await runAgainst(new TelnyxProvider(), { publicKey: tenantTelnyx.publicKeyBase64 }, async (baseUrl, enqueued) => {
+            const secretHeaders = { 'x-mj-webhook-secret': SHARED_SECRET, authorization: `Bearer ${SHARED_SECRET}` };
+            const forged = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, telnyxRequest(globalTelnyx.privateKey, undefined, secretHeaders));
+            expect(forged.status).toBe(401);
+            const replayed = await fetch(
+                `${baseUrl}/comms/inbound/telnyx/${CRED_ID}`,
+                telnyxRequest(tenantTelnyx.privateKey, String(Math.floor(Date.now() / 1000) - 3600), secretHeaders)
+            );
+            expect(replayed.status).toBe(401);
+            expect(enqueued).toHaveLength(0);
+
+            const genuine = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, telnyxRequest(tenantTelnyx.privateKey));
+            expect(genuine.status).toBe(200);
+            expect(enqueued).toHaveLength(1);
+            expect(enqueued[0].ProviderKey).toBe('telnyx');
+            expect(enqueued[0].Channel).toBe('SMS');
+        });
+    });
+
+    it('telnyx: hostile pre-auth JSON shapes are rejected cleanly (401), never a 500', async () => {
+        await runAgainst(new TelnyxProvider(), { publicKey: tenantTelnyx.publicKeyBase64 }, async (baseUrl) => {
+            for (const payload of ['{"to":"x"}', '{"media":[null]}', '{"to":[null],"from":5}', 'null']) {
+                const resp = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: `{"data":{"event_type":"message.received","payload":${payload}}}`,
+                });
+                expect(resp.status).toBe(401);
+            }
+        });
+    });
+
+    it('signalwire: a per-credential route never authenticates with the global SIGNALWIRE_SIGNING_KEY (env fallback disabled)', async () => {
+        const signalWire = new SignalWireProvider();
+        const parseSpy = vi.spyOn(signalWire, 'ParseNotification');
+        for (const credentials of [{}, null]) {
+            await runAgainst(signalWire, credentials, async (baseUrl, enqueued) => {
+                const resp = await fetch(`${baseUrl}/comms/inbound/signalwire/${CRED_ID}`, signalWireRequest(inboundSignalWire, GLOBAL_SIGNALWIRE_SIGNING_KEY));
+                expect(resp.status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+            });
+        }
+        expect(parseSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ disableEnvironmentFallback: true }));
+    });
+
+    it('signalwire: accepts a genuine signature from the credential key, and refuses shared-secret fallback on a forged one', async () => {
+        await runAgainst(new SignalWireProvider(), { signingKey: TENANT_SIGNALWIRE_KEY }, async (baseUrl, enqueued) => {
+            const forged = await fetch(
+                `${baseUrl}/comms/inbound/signalwire/${CRED_ID}`,
+                signalWireRequest(inboundSignalWire, 'not-the-key', { 'x-mj-webhook-secret': SHARED_SECRET, authorization: `Basic ${Buffer.from(`mj:${SHARED_SECRET}`).toString('base64')}` })
+            );
+            expect(forged.status).toBe(401);
+            expect(enqueued).toHaveLength(0);
+
+            const genuine = await fetch(`${baseUrl}/comms/inbound/signalwire/${CRED_ID}`, signalWireRequest(inboundSignalWire, TENANT_SIGNALWIRE_KEY));
+            expect(genuine.status).toBe(200);
+            expect(enqueued).toHaveLength(1);
+            expect(enqueued[0].ProviderKey).toBe('signalwire');
+        });
+    });
+
+    it('signalwire: an unauthenticated NumMedia=9007199254740991 request is rejected promptly (no event-loop DoS)', async () => {
+        await runAgainst(new SignalWireProvider(), { signingKey: TENANT_SIGNALWIRE_KEY }, async (baseUrl) => {
+            const started = Date.now();
+            const resp = await fetch(`${baseUrl}/comms/inbound/signalwire/${CRED_ID}`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'NumMedia=9007199254740991',
+            });
+            expect(resp.status).toBe(401);
+            expect(Date.now() - started).toBeLessThan(2000);
+        });
     });
 });

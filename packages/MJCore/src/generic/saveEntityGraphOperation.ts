@@ -17,39 +17,46 @@
  * GraphQL type**. Under MemberJunction's publish-then-no-breaking-changes policy, adding nothing to
  * a published schema is worth a great deal.
  *
- * It is also the pattern the applications reached for on their own: `bizapps-orders` already ships
- * `Orders.SaveOrder`, a hand-written remote operation that hydrates a client draft and hands it to
- * `OrderEntityServer.Save()`. This generalises that.
- *
  * ## What happens server-side
  *
  * The operation rebuilds the root record through `provider.GetEntityObject()`, so it resolves to
- * whatever subclass is registered **on the server** — `OrderEntityServer`, not the shared
- * `OrderEntity`. Companions are deserialised onto it, and then plain `entity.Save()` runs, which
- * takes the ordinary local graph path inside a real transaction. Server-side business logic,
- * `PreSave` hooks, Record Changes, entity actions and events all run exactly as they would for a
- * save initiated on the server.
+ * whatever subclass is registered **on the server**. Companions are deserialised onto it, and then
+ * plain `entity.Save()` runs, which takes the ordinary local graph path inside a real transaction.
+ * Server-side business logic, `PreSave` hooks, Record Changes, entity actions and events all run
+ * exactly as they would for a save initiated on the server.
  *
  * ## Security
  *
- * This is the same API-key bypass surface that `TransactionGroupResolver` had to be patched for
- * (bug-register B1 / SEC1): a restricted key could otherwise perform writes by wrapping them in a
- * batch mutation whose scope ceiling was never consulted. {@link SaveEntityGraphOperation.Authorize}
- * therefore refuses any caller that cannot satisfy the per-record entity permissions, and the
- * server resolver applies the `entity:create` / `entity:update` scope gate before dispatch. Entity
- * permissions still enforce inside `Save()`; the API-key ceiling does not check itself.
+ * - **Hard-locked Internal:** `ExposureTier` returns `'Internal'` at the code floor so
+ *   `MJ.SaveEntityGraph` can never be exposed on external surfaces (`/graphql/ops`, `/api/v1/ops`),
+ *   regardless of database metadata or overrides.
+ * - **Per-entity API-key scopes:** {@link SaveEntityGraphOperation.GetRequiredScopes} inspects both
+ *   the root entity (`IsExistingRecord ? 'entity:update' : 'entity:create'`) and every companion
+ *   payload (creates, updates, and deletes across child collections and embedded records), requiring
+ *   the exact per-entity `entity:create` / `entity:update` / `entity:delete` scope for every entity
+ *   touched by the graph.
+ * - **No elevated write authority:** `GrantsServerWriteAuthority` returns `false`, so clients cannot
+ *   bypass `ServerOperationOnly` entity lifecycle policies.
+ * - **Entity permissions & FLS:** Every node's `Save()` enforces entity permissions and
+ *   `AssertClientInputWritableForUser` gates client-supplied fields.
  *
  * @module @memberjunction/core
  */
 
 import { RegisterClass, SerializeValidationErrors, type SerializedValidationError } from '@memberjunction/global';
 import { BaseRemotableOperation } from './baseRemotableOperation';
+import { PublicRemoteOperationError } from './remoteOperationGovernance';
 import type { RemoteOpServerContext } from './baseRemotableOperation';
 import { BaseEntity } from './baseEntity';
 import { CompositeKey, KeyValuePair } from './compositeKey';
 import { AssertClientInputWritableForUser } from './entityValueFieldSecurity';
 import type { EntityCompanionPayload } from './entityCompanion';
-import type { IMetadataProvider } from './interfaces';
+import type {
+    IMetadataProvider,
+    RemoteOpExposureTier,
+    RemoteOpScopeRequirement,
+    RemoteOpSideEffectClass,
+} from './interfaces';
 import type { WriteConstraintViolation } from './constraintViolationMessages';
 import { LogError } from './logging';
 import type { UserInfo } from './securityInfo';
@@ -85,16 +92,12 @@ export type SaveEntityGraphOutput = {
     /**
      * The refusal's structured errors when `Success` is false and validation is what refused —
      * `root.LatestResult.Errors` flattened by `SerializeValidationErrors`, one entry per offending
-     * field. `ErrorMessage` is the same refusal as prose; this is the version a form can paint from.
-     * A graph save reaches the client through the remote-operation transport, not `ResolverBase`, so
-     * without this field a `ValidateAsync()` refusal on an RRC / graph-saved entity would toast and
-     * never highlight — the parity the plain-save path gets from `extensions.validationErrors`.
+     * field.
      */
     ValidationErrors?: SerializedValidationError[];
     /**
      * The constraint the save broke, when `Success` is false because of a unique-key or
-     * foreign-key violation (`root.LatestResult.ConstraintViolation`), so the client's result
-     * carries it as a server-side save's does.
+     * foreign-key violation (`root.LatestResult.ConstraintViolation`).
      */
     ConstraintViolation?: WriteConstraintViolation | null;
     /**
@@ -105,20 +108,36 @@ export type SaveEntityGraphOutput = {
     /**
      * The companions re-serialised after the save, so the client can adopt server-assigned child
      * primary keys and computed values.
-     *
-     * Returning a result *graph* rather than a result *row* is easy to overlook and important: a
-     * client that only refreshed the header would be left holding children that look unsaved and
-     * would re-insert them on the next save.
      */
     Companions: EntityCompanionPayload[];
 };
+
+interface CompanionWireItemLike {
+    EntityName?: string | null;
+    IsNew?: boolean;
+    Companions?: EntityCompanionPayload[] | null;
+}
+
+interface CompanionWireLike {
+    EntityName?: string | null;
+    IsNew?: boolean;
+    Cleared?: boolean;
+    Items?: CompanionWireItemLike[];
+    Removed?: unknown[];
+    Companions?: EntityCompanionPayload[] | null;
+}
+
+interface CompanionDescriptorLike {
+    RelatedEntityName?: string;
+    OnRemove?: string;
+    OnClear?: string;
+}
 
 /**
  * Saves a parent record and its companion-contributed children atomically, server-side.
  *
  * Invoked automatically by `BaseEntity.Save()` when the entity has companion work to do and the
- * active provider cannot open a local transaction. Application code does not normally call this
- * directly — the point of the design is that `order.Save()` is the whole API on both tiers.
+ * active provider cannot open a local transaction.
  */
 @RegisterClass(BaseRemotableOperation, SAVE_ENTITY_GRAPH_OPERATION_KEY)
 export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityGraphInput, SaveEntityGraphOutput> {
@@ -126,12 +145,19 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
     public readonly OperationKey = SAVE_ENTITY_GRAPH_OPERATION_KEY;
 
     /**
-     * API-key scope required to invoke this operation.
-     *
-     * `entity:update` is the ceiling applied at the resolver; per-record Create vs Update
-     * permissions are enforced inside each node's own `Save()`.
+     * Default API-key scope fallback; authoritative per-entity create/update/delete scopes are
+     * returned by {@link GetRequiredScopes}.
      */
     public override readonly RequiredScope = 'entity:update';
+
+    /**
+     * Hard-locked to `'Internal'` at the code floor: generic multi-entity graph CRUD must never
+     * be published on external Remote Operation surfaces.
+     */
+    public override readonly ExposureTier = 'Internal' as const;
+
+    /** Graph mutations always write entity records. */
+    public override readonly SideEffectClass = 'Write' as const;
 
     /**
      * Generic client entity-graph CRUD MUST NOT grant `ServerOperationOnly` write authority —
@@ -143,20 +169,51 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
     }
 
     /**
-     * Validates the shape of the incoming payload.
-     *
-     * Deliberately **not** where entity permissions are checked. Two other layers already own that,
-     * and duplicating it here would need a provider this hook is not given:
-     *
-     * - The server resolver applies the API-key scope ceiling ({@link RequiredScope}) before
-     *   dispatch, closing the batch-mutation bypass that `TransactionGroupResolver` was patched for.
-     * - Every node's own `BaseEntity.Save()` calls `CheckPermissions()` for Create or Update as
-     *   appropriate, per record, against the acting user — including children the caller never
-     *   named explicitly.
-     *
-     * @param input - The graph payload.
-     * @param _user - The acting user.
-     * @returns True when the payload is well-formed enough to attempt.
+     * Declares exact per-entity `entity:create`, `entity:update`, and `entity:delete` API-key scope
+     * requirements for the root record and every companion child mutation in the graph.
+     */
+    public override async GetRequiredScopes(
+        input: SaveEntityGraphInput,
+        context?: { provider?: IMetadataProvider; user?: UserInfo },
+    ): Promise<RemoteOpScopeRequirement[]> {
+        const rootEntityName = input?.EntityName?.trim();
+        if (!rootEntityName) {
+            return [{ Scope: 'entity:update', ResourceIds: [] }];
+        }
+
+        const byScope = new Map<string, Set<string>>();
+        const recordScope = (scope: 'entity:create' | 'entity:update' | 'entity:delete', entityName: string): void => {
+            const trimmed = entityName.trim();
+            if (!trimmed) {
+                return;
+            }
+            const set = byScope.get(scope) ?? new Set<string>();
+            set.add(trimmed);
+            byScope.set(scope, set);
+        };
+
+        recordScope(input.IsExistingRecord ? 'entity:update' : 'entity:create', rootEntityName);
+
+        if (Array.isArray(input.Companions) && input.Companions.length > 0) {
+            await this.collectCompanionScopes(
+                rootEntityName,
+                input.Companions,
+                context?.provider,
+                context?.user,
+                recordScope,
+            );
+        }
+
+        return Array.from(byScope.entries()).map(([Scope, ids]) => ({
+            Scope,
+            ResourceIds: Array.from(ids),
+        }));
+    }
+
+    /**
+     * Validates the shape of the incoming payload. Per-entity API-key scopes are enforced by the
+     * central dispatcher via {@link GetRequiredScopes}, and entity/field permissions are enforced
+     * per node inside `BaseEntity.Save()` and `AssertClientInputWritableForUser`.
      */
     protected override async Authorize(input: SaveEntityGraphInput, _user: UserInfo): Promise<boolean> {
         return !!input?.EntityName && !!input.Fields;
@@ -164,12 +221,6 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
 
     /**
      * Rebuilds the graph server-side and saves it.
-     *
-     * @param input - The graph payload.
-     * @param provider - The provider to build entity objects from.
-     * @param user - The acting user.
-     * @param _context - The server execution context.
-     * @returns The post-save root fields and re-serialised companions.
      */
     protected override async InternalExecute(
         input: SaveEntityGraphInput,
@@ -201,16 +252,96 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
     }
 
     /**
+     * Walks serialized companion payloads recursively to collect `entity:create`, `entity:update`,
+     * and `entity:delete` requirements for every child entity referenced in the graph.
+     */
+    private async collectCompanionScopes(
+        ownerEntityName: string,
+        companions: ReadonlyArray<EntityCompanionPayload>,
+        provider: IMetadataProvider | undefined,
+        user: UserInfo | undefined,
+        recordScope: (scope: 'entity:create' | 'entity:update' | 'entity:delete', entityName: string) => void,
+    ): Promise<void> {
+        let ownerEntity: BaseEntity | null = null;
+        if (provider && user) {
+            // Propagate entity-factory failures rather than silently substituting ownerEntityName,
+            // which would evaluate scopes against the wrong entity.
+            ownerEntity = await provider.GetEntityObject<BaseEntity>(ownerEntityName, user);
+        }
+
+        for (const companionPayload of companions) {
+            if (!companionPayload?.Data || typeof companionPayload.Data !== 'object') {
+                continue;
+            }
+            const wire = companionPayload.Data as CompanionWireLike;
+            const companionObj = ownerEntity?.GetCompanion(companionPayload.Name) as CompanionDescriptorLike | undefined;
+            const declaredChildEntity = companionObj?.RelatedEntityName?.trim();
+
+            if (Array.isArray(wire.Items) || Array.isArray(wire.Removed)) {
+                for (const item of wire.Items ?? []) {
+                    const childEntityName = item?.EntityName?.trim() || declaredChildEntity;
+                    if (!childEntityName) {
+                        throw new PublicRemoteOperationError(
+                            'INVALID_INPUT',
+                            `Cannot determine target entity for companion '${companionPayload.Name}' on '${ownerEntityName}'.`,
+                        );
+                    }
+                    recordScope(item?.IsNew ? 'entity:create' : 'entity:update', childEntityName);
+                    if (Array.isArray(item?.Companions) && item.Companions.length > 0) {
+                        await this.collectCompanionScopes(childEntityName, item.Companions, provider, user, recordScope);
+                    }
+                }
+                if (Array.isArray(wire.Removed) && wire.Removed.length > 0) {
+                    const validOnRemove = companionObj?.OnRemove === 'delete' || companionObj?.OnRemove === 'orphan';
+                    if (ownerEntity && (!companionObj || !declaredChildEntity || !validOnRemove)) {
+                        throw new PublicRemoteOperationError(
+                            'INVALID_INPUT',
+                            `Authoritative companion descriptor '${companionPayload.Name}' with RelatedEntityName and OnRemove semantics is required on '${ownerEntityName}' to authorize child removals.`,
+                        );
+                    }
+                    const removedEntityName = declaredChildEntity || wire.Items?.[0]?.EntityName?.trim();
+                    if (!removedEntityName) {
+                        throw new PublicRemoteOperationError(
+                            'INVALID_INPUT',
+                            `Cannot determine target entity for removals in companion '${companionPayload.Name}' on '${ownerEntityName}'.`,
+                        );
+                    }
+                    const removeScope = companionObj?.OnRemove === 'orphan' ? 'entity:update' : 'entity:delete';
+                    recordScope(removeScope, removedEntityName);
+                }
+                continue;
+            }
+
+            if (wire.Cleared === true) {
+                const validOnClear = companionObj?.OnClear === 'delete' || companionObj?.OnClear === 'orphan';
+                if (ownerEntity && (!companionObj || !declaredChildEntity || !validOnClear)) {
+                    throw new PublicRemoteOperationError(
+                        'INVALID_INPUT',
+                        `Authoritative companion descriptor '${companionPayload.Name}' with RelatedEntityName and OnClear semantics is required on '${ownerEntityName}' to authorize clearing embedded companion.`,
+                    );
+                }
+            }
+            const embeddedEntityName = declaredChildEntity || wire.EntityName?.trim();
+            if (!embeddedEntityName) {
+                throw new PublicRemoteOperationError(
+                    'INVALID_INPUT',
+                    `Cannot determine target entity for embedded companion '${companionPayload.Name}' on '${ownerEntityName}'.`,
+                );
+            }
+            if (wire.Cleared === true) {
+                const clearScope = companionObj?.OnClear === 'orphan' ? 'entity:update' : 'entity:delete';
+                recordScope(clearScope, embeddedEntityName);
+            } else {
+                recordScope(wire.IsNew ? 'entity:create' : 'entity:update', embeddedEntityName);
+                if (Array.isArray(wire.Companions) && wire.Companions.length > 0) {
+                    await this.collectCompanionScopes(embeddedEntityName, wire.Companions, provider, user, recordScope);
+                }
+            }
+        }
+    }
+
+    /**
      * Reconstructs the root entity on the server, resolved to its server-side registered subclass.
-     *
-     * An existing record is loaded first so that unchanged fields keep their database values and
-     * the concurrency/old-value bookkeeping is correct; only then are the client's field values
-     * applied on top.
-     *
-     * @param input - The graph payload.
-     * @param provider - The provider to build the entity from.
-     * @param user - The acting user.
-     * @returns The rebuilt root, with companions deserialised onto it.
      */
     private async rebuildRoot(
         input: SaveEntityGraphInput,

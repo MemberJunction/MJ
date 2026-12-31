@@ -1,17 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SearchFusion, LabeledResultList } from '../generic/SearchFusion';
+import { SearchFusion, LabeledResultList, RRF_K } from '../generic/SearchFusion';
 import { SearchResultItem, SearchScoreBreakdown } from '../generic/search.types';
 
 // Mock the ComputeRRF function from @memberjunction/core.
 // Mirrors the real signature `(rankedLists, k?, weights?)` so the per-list
-// `weights` argument is honored — without it, weighted-fusion paths would tie
-// and fall back to insertion order, masking real weight-plumbing bugs. The
-// mock keys off each candidate's `Rank` excess property (test-double convention)
-// rather than array position, but the weighting math matches ComputeRRF.
+// `weights` and `k` arguments are honored — without them, weighted-fusion paths
+// would tie or mismatch `RRF_K`. The mock keys off each candidate's `Rank`
+// excess property (test-double convention) rather than array position, matching ComputeRRF math.
 vi.mock('@memberjunction/core', () => ({
     ComputeRRF: vi.fn((
         rankedLists: Array<Array<{ ID: string; Score: number; Rank: number }>>,
-        _k = 60,
+        k = 60,
         weights?: number[]
     ) => {
         const scores = new Map<string, number>();
@@ -20,8 +19,7 @@ vi.mock('@memberjunction/core', () => ({
             if (weight === 0) continue;
             for (const candidate of rankedLists[listIdx]) {
                 const existing = scores.get(candidate.ID) ?? 0;
-                // Simplified weighted RRF: weight * 1 / (60 + rank)
-                scores.set(candidate.ID, existing + weight * (1.0 / (60 + candidate.Rank)));
+                scores.set(candidate.ID, existing + weight * (1.0 / (k + candidate.Rank)));
             }
         }
         return Array.from(scores.entries())
@@ -84,13 +82,13 @@ describe('SearchFusion', () => {
 
             const result = fusion.Fuse(lists, 10);
 
-            // Single source: RRF over one list, divided by its maximum (1/61): rank r -> 61/(60+r).
+            // Single source: RRF over one list, divided by its maximum (1/(RRF_K+1)): rank r -> (RRF_K+1)/(RRF_K+r).
             // The provider's raw score stays in ScoreBreakdown.
             expect(result).toHaveLength(3);
             expect(result.map(r => r.RecordID)).toEqual(['1', '2', '3']);
             expect(result[0].Score).toBeCloseTo(1, 10);
-            expect(result[1].Score).toBeCloseTo(61 / 62, 10);
-            expect(result[2].Score).toBeCloseTo(61 / 63, 10);
+            expect(result[1].Score).toBeCloseTo((RRF_K + 1) / (RRF_K + 2), 10);
+            expect(result[2].Score).toBeCloseTo((RRF_K + 1) / (RRF_K + 3), 10);
         });
 
         it('should respect maxResults when single source has more results', () => {
@@ -344,23 +342,23 @@ describe('SearchFusion', () => {
             expect(fusion.Deduplicate(fused).map(r => r.RecordID)).toEqual(fused.map(r => r.RecordID));
         });
 
-        it('normalizes by the RRF maximum: a lane #1 found by one of two lanes scores 0.5', () => {
-            // Two equal-weight lanes returned results: max = 2/61. (1/61)/(2/61) = 0.5.
+        it('does not cap disjoint single-lane winners at 0.5: a lane #1 scores 1.0 when lanes do not overlap', () => {
+            // Two equal-weight disjoint lanes: observed max = 1/(RRF_K+1), so neither lane #1 is squashed to 50%.
             const scores = fuseAndDedup().map(r => r.Score);
-            expect(scores[0]).toBeCloseTo(0.5, 10);
-            expect(scores[1]).toBeCloseTo(0.5, 10); // tied RRF positions show the same score
+            expect(scores[0]).toBeCloseTo(1.0, 10);
+            expect(scores[1]).toBeCloseTo(1.0, 10); // tied RRF positions show the same score
             for (let i = 1; i < scores.length; i++) {
                 expect(scores[i]).toBeLessThanOrEqual(scores[i - 1]);
             }
         });
 
-        it('scores each result as RRF over the maximum, from ranks alone', () => {
+        it('scores each result as RRF over the observed maximum, from ranks alone', () => {
             const results = fuseAndDedup();
-            // v2 is rank 2 in the vector lane only: (1/62) / (2/61).
-            expect(results[2].Score).toBeCloseTo((1 / 62) / (2 / 61), 10);
+            // v2 is rank 2 in the vector lane only; observed max is 1/(RRF_K+1).
+            expect(results[2].Score).toBeCloseTo((RRF_K + 1) / (RRF_K + 2), 10);
         });
 
-        it('gives 1.0 to a result ranked #1 by every lane', () => {
+        it('gives 1.0 to a result ranked #1 by every lane and scales single-lane hits below it when overlap exists', () => {
             const fused = fusion.Fuse([
                 { Source: 'vector', Results: [makeResult({ EntityName: 'People', RecordID: 'both', Score: 0.7, SourceType: 'vector', ScoreBreakdown: { Vector: 0.7 } }), ...vectorLane()] },
                 { Source: 'entity', Results: [makeResult({ EntityName: 'People', RecordID: 'both', Score: 0.4, SourceType: 'entity', ScoreBreakdown: { Entity: 0.4 } })] },
@@ -368,24 +366,26 @@ describe('SearchFusion', () => {
             const results = fusion.Deduplicate(fused);
             expect(results[0].RecordID).toBe('both');
             expect(results[0].Score).toBeCloseTo(1, 10);
+            // v1 is rank 2 in vector only while 'both' was corroborated in both lanes (max = 2/(RRF_K+1)).
+            expect(results[1].Score).toBeCloseTo((1 / (RRF_K + 2)) / (2 / (RRF_K + 1)), 10);
         });
 
-        it('does not depend on raw score scales: halving every raw score changes nothing', () => {
+        it('does not depend on raw score scales for non-exact hits: halving every raw score changes nothing', () => {
             const half = (items: SearchResultItem[]) => items.map(r => ({ ...r, Score: r.Score / 2 }));
             const a = fusion.Deduplicate(fusion.Fuse([{ Source: 'vector', Results: vectorLane() }, { Source: 'entity', Results: keywordLane() }], 10));
             const b = fusion.Deduplicate(fusion.Fuse([{ Source: 'vector', Results: half(vectorLane()) }, { Source: 'entity', Results: half(keywordLane()) }], 10));
             expect(b.map(r => r.Score)).toEqual(a.map(r => r.Score));
         });
 
-        it('normalizes by the weighted maximum when lanes are weighted', () => {
+        it('normalizes by the weighted observed maximum when disjoint lanes are weighted', () => {
             const fused = fusion.Fuse([
                 { Source: 'vector', Results: vectorLane() },
                 { Source: 'entity', Results: keywordLane() },
             ], 10, { vector: 1, entity: 3 });
-            // max = (1 + 3)/61. The keyword #1 = 3/61 -> 0.75; the vector #1 = 1/61 -> 0.25.
+            // Disjoint lanes: maxObserved = 3/(RRF_K+1). Keyword #1 = 1.0; vector #1 = 1/3 (preserving 3:1 weight ratio).
             expect(fused[0].RecordID).toBe('exact');
-            expect(fused[0].Score).toBeCloseTo(0.75, 10);
-            expect(fused.find(r => r.RecordID === 'v1')?.Score).toBeCloseTo(0.25, 10);
+            expect(fused[0].Score).toBeCloseTo(1.0, 10);
+            expect(fused.find(r => r.RecordID === 'v1')?.Score).toBeCloseTo(1 / 3, 10);
         });
 
         it('leaves out empty lanes when computing the maximum', () => {
@@ -412,7 +412,7 @@ describe('SearchFusion', () => {
             const fused = fusion.Fuse([{ Source: 'vector', Results: vectorLane() }], 10);
             const results = fusion.Deduplicate(fused);
             expect(results.map(r => r.RecordID)).toEqual(['v1', 'v2', 'v3', 'v4']);
-            results.forEach((r, i) => expect(r.Score).toBeCloseTo(61 / (61 + i), 10));
+            results.forEach((r, i) => expect(r.Score).toBeCloseTo((RRF_K + 1) / (RRF_K + 1 + i), 10));
             expect(results.map(r => r.ScoreBreakdown.Vector)).toEqual([0.81, 0.80, 0.79, 0.78]);
         });
 
@@ -428,15 +428,99 @@ describe('SearchFusion', () => {
             expect(results.map(r => r.Score)).toEqual([0.9, 0.5, 0.2]);
         });
 
-        it('CrossScopeFusion also normalizes by the RRF maximum, non-increasing', () => {
+        it('CrossScopeFusion normalizes disjoint scopes without a 50% cap, non-increasing', () => {
             const map = new Map<string, SearchResultItem[]>();
             map.set('scope-a', vectorLane());
             map.set('scope-b', keywordLane());
             const scores = fusion.CrossScopeFusion(map, 10).map(r => r.Score);
-            expect(scores[0]).toBeCloseTo(0.5, 10);
+            expect(scores[0]).toBeCloseTo(1.0, 10);
             for (let i = 1; i < scores.length; i++) {
                 expect(scores[i]).toBeLessThanOrEqual(scores[i - 1]);
             }
+        });
+
+        it('promotes exact lexical matches (>= 0.95) to #1 with 0.95–1.00 relevance even against semantic or multi-lane non-exact hits', () => {
+            const vector = [
+                makeResult({ EntityName: 'AI Models', RecordID: 'claude', Score: 0.82, SourceType: 'vector', ScoreBreakdown: { Vector: 0.82 } }),
+                makeResult({ EntityName: 'Docs', RecordID: 'shared', Score: 0.78, SourceType: 'vector', ScoreBreakdown: { Vector: 0.78 } }),
+            ];
+            const entity = [
+                makeResult({ EntityName: 'People', RecordID: 'henri', Score: 0.98, SourceType: 'entity', ScoreBreakdown: { Entity: 0.98 } }),
+                makeResult({ EntityName: 'Docs', RecordID: 'shared', Score: 0.45, SourceType: 'entity', ScoreBreakdown: { Entity: 0.45 } }),
+            ];
+
+            const fused = fusion.Fuse([
+                { Source: 'vector', Results: vector },
+                { Source: 'entity', Results: entity },
+            ], 10);
+
+            // Exact lexical match ranks #1 with 0.98 (never squashed to 50% even though 'shared' appeared in both lanes!)
+            expect(fused[0].RecordID).toBe('henri');
+            expect(fused[0].Score).toBeGreaterThanOrEqual(0.95);
+            expect(fused[0].Score).toBeLessThanOrEqual(1.0);
+            // Non-exact results remain strictly below the exact tier (<= 0.84)
+            for (const other of fused.slice(1)) {
+                expect(other.Score).toBeLessThanOrEqual(0.84);
+            }
+        });
+
+        it('uses a tuned RRF_K in [20, 30] for meaningful rank score spread', () => {
+            expect(RRF_K).toBeGreaterThanOrEqual(20);
+            expect(RRF_K).toBeLessThanOrEqual(30);
+            const items = Array.from({ length: 15 }, (_, i) =>
+                makeResult({ EntityName: 'Docs', RecordID: `d-${i}`, Score: 0.8 - i * 0.01 })
+            );
+            const fused = fusion.Fuse([{ Source: 'vector', Results: items }], 15);
+            // Meaningful separation between #1 (1.0) and #15 (< 0.70)
+            expect(fused[0].Score).toBeCloseTo(1.0, 6);
+            expect(fused[14].Score).toBeLessThan(0.70);
+        });
+
+        it('does NOT misclassify rank-based FullText 1.0 hits as exact lexical matches (Opus Finding #1)', () => {
+            // Base FullTextSearch emits Score = 1.0 / (rank + 1) per entity, so every entity's first
+            // full-text hit carries FullText = 1.0 regardless of match quality. Only Entity >= 0.95
+            // represents an exact lexical title match.
+            const fullText = [
+                makeResult({ EntityName: 'Notes', RecordID: 'n1', Score: 1.0, SourceType: 'fulltext', ScoreBreakdown: { FullText: 1.0 } }),
+                makeResult({ EntityName: 'Tasks', RecordID: 't1', Score: 1.0, SourceType: 'fulltext', ScoreBreakdown: { FullText: 1.0 } }),
+            ];
+            const entity = [
+                makeResult({ EntityName: 'People', RecordID: 'henri', Score: 0.98, SourceType: 'entity', ScoreBreakdown: { Entity: 0.98 } }),
+            ];
+
+            const fused = fusion.Fuse([
+                { Source: 'fulltext', Results: fullText },
+                { Source: 'entity', Results: entity },
+            ], 10);
+
+            expect(fused[0].RecordID).toBe('henri');
+            expect(fused[0].Score).toBeGreaterThanOrEqual(0.95);
+            expect(fused.find(r => r.RecordID === 'n1')?.Score).toBeLessThanOrEqual(0.84);
+            expect(fused.find(r => r.RecordID === 't1')?.Score).toBeLessThanOrEqual(0.84);
+        });
+
+        it('does NOT merge ScoreBreakdown or promote items from a zero-weighted lane (Opus Finding #5)', () => {
+            const vector = [
+                makeResult({ EntityName: 'People', RecordID: 'v1', Score: 0.85, SourceType: 'vector', ScoreBreakdown: { Vector: 0.85 } }),
+                makeResult({ EntityName: 'People', RecordID: 'v2', Score: 0.80, SourceType: 'vector', ScoreBreakdown: { Vector: 0.80 } }),
+            ];
+            const entity = [
+                // Exact match in entity lane, but caller explicitly disabled entity lane via weight 0
+                makeResult({ EntityName: 'People', RecordID: 'v2', Score: 0.98, SourceType: 'entity', ScoreBreakdown: { Entity: 0.98 } }),
+            ];
+
+            const fused = fusion.Fuse(
+                [
+                    { Source: 'vector', Results: vector },
+                    { Source: 'entity', Results: entity },
+                ],
+                10,
+                { vector: 1, entity: 0 }
+            );
+
+            // Vector order preserved; disabled entity lane must not leak Entity breakdown or promote v2 above v1
+            expect(fused.map(r => r.RecordID)).toEqual(['v1', 'v2']);
+            expect(fused.find(r => r.RecordID === 'v2')?.ScoreBreakdown.Entity).toBeUndefined();
         });
     });
 
@@ -458,30 +542,31 @@ describe('SearchFusion', () => {
             expect(a).toHaveLength(1);
             expect(a[0].Score).toBeCloseTo(1, 10); // #1 in both lanes
             // b moves up to rank 2 in the vector lane once the duplicate is removed.
-            expect(fused.find(r => r.RecordID === 'b')?.Score).toBeCloseTo((1 / 62) / (2 / 61), 10);
+            expect(fused.find(r => r.RecordID === 'b')?.Score).toBeCloseTo((1 / (RRF_K + 2)) / (2 / (RRF_K + 1)), 10);
             for (const r of fused) expect(r.Score).toBeLessThanOrEqual(1);
         });
 
         it('treats the same RecordID in different entities as different results', () => {
             // Integer keys collide across entities (Accounts:1 vs Contacts:1); they must not merge.
+            // Disjoint lanes: each lane's #1 scores 1.0 (not squashed to 50%).
             const fused = fusion.Fuse([
                 { Source: 'vector', Results: [hit('Accounts', '1', 'vector')] },
                 { Source: 'entity', Results: [hit('Contacts', '1', 'entity', 0.59)] },
             ], 10);
             expect(fused).toHaveLength(2);
             expect(fused.map(r => r.EntityName).sort()).toEqual(['Accounts', 'Contacts']);
-            for (const r of fused) expect(r.Score).toBeCloseTo(0.5, 10);
+            for (const r of fused) expect(r.Score).toBeCloseTo(1.0, 10);
         });
 
         it('computes the maximum from the non-empty lanes when an empty lane is also passed', () => {
-            // Two lanes returned results, a third returned nothing: max = 2/61, not 3/61.
+            // Two disjoint non-empty lanes and an empty third lane: neither lane #1 is capped below 1.0.
             const fused = fusion.Fuse([
                 { Source: 'vector', Results: [hit('People', 'v1', 'vector')] },
                 { Source: 'entity', Results: [hit('People', 'k1', 'entity', 0.59)] },
                 { Source: 'fulltext', Results: [] },
             ], 10);
             expect(fused).toHaveLength(2);
-            for (const r of fused) expect(r.Score).toBeCloseTo(0.5, 10);
+            for (const r of fused) expect(r.Score).toBeCloseTo(1.0, 10);
         });
 
         it('keeps every Score within [0, 1] for a mixed set with duplicates and collisions', () => {
@@ -520,10 +605,10 @@ describe('SearchFusion', () => {
             expect(ids[4]).toBe('a3');
         });
 
-        it('treats each sub-lane as a lane for the maximum', () => {
-            // Two sub-lanes, each #1 found by one of them: (1/61) / (2/61) = 0.5.
+        it('treats each disjoint sub-lane as an independent lane without capping at 0.5', () => {
+            // Two disjoint sub-lanes: each #1 scores 1.0 (never artificially capped at 50%).
             const fused = fusion.Fuse([{ Source: 'vector', Results: [vec('a1', 0.6, 'm:A'), vec('b1', 0.9, 'm:B')] }], 10);
-            for (const r of fused) expect(r.Score).toBeCloseTo(0.5, 10);
+            for (const r of fused) expect(r.Score).toBeCloseTo(1.0, 10);
         });
 
         it('leaves a list without sub-lane tags as one lane', () => {
@@ -541,7 +626,7 @@ describe('SearchFusion', () => {
             const ids = fused.map(r => r.RecordID);
             expect(ids.slice(0, 2).sort()).toEqual(['a1', 'x1']); // each lane's #1 ties
             expect(ids[2]).toBe('a2');
-            for (const r of fused.slice(0, 2)) expect(r.Score).toBeCloseTo(0.5, 10); // two lanes
+            for (const r of fused.slice(0, 2)) expect(r.Score).toBeCloseTo(1.0, 10);
         });
 
         it('gives sub-lanes the weight of their source', () => {
@@ -549,10 +634,10 @@ describe('SearchFusion', () => {
                 { Source: 'vector', Results: [vec('a1', 0.6, 'm:A'), vec('b1', 0.9, 'm:B')] },
                 { Source: 'entity', Results: [makeResult({ EntityName: 'E', RecordID: 'k1', Score: 0.59, SourceType: 'entity', ScoreBreakdown: { Entity: 0.59 } })] },
             ], 10, { vector: 1, entity: 2 });
-            // max = (1 + 1 + 2) / 61. The keyword #1 = 2/61 -> 0.5; each model's #1 = 1/61 -> 0.25.
+            // Disjoint lanes: maxObserved = 2/(RRF_K+1). Keyword #1 = 1.0; each vector sub-lane #1 = 0.5.
             expect(fused[0].RecordID).toBe('k1');
-            expect(fused[0].Score).toBeCloseTo(0.5, 10);
-            expect(fused.find(r => r.RecordID === 'a1')?.Score).toBeCloseTo(0.25, 10);
+            expect(fused[0].Score).toBeCloseTo(1.0, 10);
+            expect(fused.find(r => r.RecordID === 'a1')?.Score).toBeCloseTo(0.5, 10);
         });
     });
 

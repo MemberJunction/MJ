@@ -421,6 +421,7 @@ describe('AutotagEntity', () => {
                 PrimaryKeys: [{ Name: 'OrderID' }, { Name: 'LineNo' }],
                 Fields: [{ Name: 'OrderID', IsNameField: false }, { Name: 'LineNo', IsNameField: false }, { Name: 'Product', IsNameField: true, Sequence: 1 }],
                 NameField: undefined,
+                GetRecordNameDerivedFieldNames: () => new Set<string>(),
             };
             Object.defineProperty(provider, 'ProviderToUse', {
                 configurable: true,

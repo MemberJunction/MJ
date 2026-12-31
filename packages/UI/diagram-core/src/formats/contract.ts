@@ -604,6 +604,7 @@ export function CollectUnemittedDocumentAndPageFieldLosses(
     if (!options.SupportsDescription && doc.Description?.trim()) droppedDoc.push('Description');
     if (!options.SupportsDirection && doc.Direction === 'vertical') droppedDoc.push('Direction');
     if (doc.GridSize !== undefined) droppedDoc.push('GridSize');
+    if (doc.ShowGrid !== undefined) droppedDoc.push('ShowGrid');
     if (doc.Preset !== undefined) droppedDoc.push('Preset');
     if (doc.Theme !== undefined) droppedDoc.push('Theme');
     if (hasNonEmptyRecord(doc.Metadata)) droppedDoc.push('Metadata');

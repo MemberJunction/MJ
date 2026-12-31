@@ -1,0 +1,65 @@
+[
+  {
+    "fields": {
+      "Name": "External Portal",
+      "Description": "Thin, externally-safe Remote Operations for external portals and session bootstrap."
+    },
+    "primaryKey": {
+      "ID": "D6AE748B-0790-461F-BCEC-127B6EB26BFB"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Core Platform",
+      "Description": "Framework-level Remote Operations managed by MemberJunction core."
+    },
+    "primaryKey": {
+      "ID": "9D0E3ADF-420C-43EF-9F34-FDF19637EE39"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in",
+      "Description": "Remote Operations backing the Microsoft Excel add-in integration."
+    },
+    "primaryKey": {
+      "ID": "629074C9-9878-4B11-A5A8-6E77119D363C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "System Health",
+      "Description": "Live system health probes and observability telemetry operations."
+    },
+    "primaryKey": {
+      "ID": "49BA1511-2AE9-45BC-A7A3-8721604F85E9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Limits",
+      "Description": "Execution budget diagnostics and paused-run governance controls."
+    },
+    "primaryKey": {
+      "ID": "5A9E1F1B-88C9-4955-9B13-0B3016FE5CEB"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker",
+      "Description": "Meeting audio capture, transcription, and enhanced note operations."
+    },
+    "primaryKey": {
+      "ID": "041E9B73-F5BA-46B8-8C3B-0DE6E5D02856"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Work Surfaces",
+      "Description": "Connected account and work surface preference lifecycle operations."
+    },
+    "primaryKey": {
+      "ID": "79D377E1-DA91-4006-87B4-1E8A978667A9"
+    }
+  }
+]

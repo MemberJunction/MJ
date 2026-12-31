@@ -25,6 +25,7 @@ import { AIAgentManagementService } from './ai-agent-management.service';
 const AGENT_TYPES = [
   { ID: 't-standard', Name: 'Standard' },
   { ID: 't-loop', Name: 'Loop' },
+  { ID: 't-flow', Name: 'Flow' },
 ];
 
 /**
@@ -130,6 +131,14 @@ describe('CreateSubAgentDialogComponent (DOM)', () => {
     expect(emptyStates.length).toBe(2);
     expect(fixture.nativeElement.textContent).toContain('No prompts added yet');
     expect(fixture.nativeElement.textContent).toContain('No actions added yet');
+  });
+
+  it('keeps a new Flow out of the chat picker, and leaves other types open to both', async () => {
+    const { fixture, getLastEntity } = await render();
+    fixture.componentInstance.subAgentForm.patchValue({ name: 'Nightly sync', typeID: 't-flow' });
+    expect(getLastEntity()!['InvocationMode']).toBe('Sub-Agent');
+    fixture.componentInstance.subAgentForm.patchValue({ typeID: 't-loop' });
+    expect(getLastEntity()!['InvocationMode']).toBe('Any');
   });
 
   it('emits null via result and fires DialogClose on Cancel', async () => {

@@ -24,9 +24,10 @@ import {
     FusionWeightsByProvider,
     SearchResultScopeAttribution,
 } from './search.types';
+import { EXACT_LEXICAL_MATCH_THRESHOLD, IsExactLexicalMatch } from './UserEntityAffinity';
 
 /** The RRF smoothing constant: a result at rank r in a list contributes weight / (RRF_K + r). */
-export const RRF_K = 60;
+export const RRF_K = 25; // Tuned from 60 to 25 for meaningful score spread across top search results
 
 /**
  * Apply `MinScore` to one lane's results, before fusion.
@@ -169,12 +170,19 @@ function applyScopeAttribution(item: SearchResultItem, attributions: SearchResul
  * using Reciprocal Rank Fusion.
  */
 export class SearchFusion {
+    /** Ceiling for non-exact items when an exact lexical match (>= 0.95) is present in the fused set. */
+    private static readonly NON_EXACT_CEILING_WHEN_EXACT_PRESENT = 0.84; // Ensures even +10% affinity boost (0.84 * 1.10 = 0.924) never beats an exact match
+
+    /** Tie-break bonus when an exact lexical match is also corroborated by another search lane. */
+    private static readonly EXACT_MULTI_LANE_CORROBORATION_BONUS = 0.02; // Keeps multi-lane corroborated exact hits slightly ahead of single-lane exact hits up to 1.00
+
     /**
      * Fuse multiple ranked result lists using RRF, deduplicate, and return
      * the top results up to maxResults.
      *
-     * `Score` on every returned item is the RRF score divided by its maximum (see
-     * `normalizeByRRFMax`), in [0, 1], including when only one source has results.
+     * `Score` on every returned item is normalized into `[0, 1]` using the highest observed
+     * RRF score across the fused set (so disjoint single-lane winners are not artificially
+     * capped at 50%), with exact lexical matches (`>= 0.95`) promoted to `#1` at `0.95–1.00`.
      * Each provider's raw score stays in `ScoreBreakdown`.
      *
      * @param lists - Labeled result lists from each search source
@@ -211,13 +219,13 @@ export class SearchFusion {
         if (nonEmpty.length === 0) return [];
 
         // Single source: RRF over one list is just its rank order, so Score = 1/(k+r) divided by
-        // its maximum 1/(k+1), i.e. (k+1)/(k+r). The same scale as the multi-source path, so a
-        // MinScore-free client sees one meaning of Score; the raw score stays in ScoreBreakdown.
+        // its maximum 1/(k+1), i.e. (k+1)/(k+r). Exact lexical matches still take precedence.
         if (nonEmpty.length === 1) {
-            return nonEmpty[0].Results.slice(0, maxResults).map((r, i) => ({
+            const singleScored = nonEmpty[0].Results.map((r, i) => ({
                 ...r,
                 Score: (RRF_K + 1) / (RRF_K + i + 1),
             }));
+            return this.promoteExactLexicalMatches(singleScored).slice(0, maxResults);
         }
 
         // Multiple sources: apply RRF with optional weights
@@ -267,12 +275,13 @@ export class SearchFusion {
         const fused = this.computeWeightedRRF(rankedLists, weights);
         const resultMap = this.mergeCrossScopeContributors(entries, weights);
 
-        const ranked = fused.slice(0, maxResults).map(candidate => {
+        const ranked = fused.map(candidate => {
             const item = resultMap.get(candidate.ID);
             if (item) return { ...item, Score: candidate.Score };
             return this.createFallbackItem(candidate);
         });
-        return this.normalizeByRRFMax(ranked, weights);
+        const normalized = this.normalizeByRRFMax(ranked, weights);
+        return this.promoteExactLexicalMatches(normalized).slice(0, maxResults);
     }
 
     /**
@@ -288,6 +297,7 @@ export class SearchFusion {
         const contributorsByKey = new Map<string, Array<{ Item: SearchResultItem; Contribution: number; ScopeOrder: number }>>();
         entries.forEach(([scopeID, list], scopeIdx) => {
             const weight = weights[scopeIdx] ?? 1;
+            if (weight <= 0) return;
             list.forEach((raw, rankIdx) => {
                 const item = ensureScopeAttribution(raw, scopeID);
                 const key = `${item.EntityName}::${item.RecordID}`;
@@ -411,11 +421,12 @@ export class SearchFusion {
         });
         const fused = this.computeWeightedRRF(rankedLists, weights);
 
-        // Build a lookup from the result key to the full item. When the same record appears in
-        // several provider lists, merge their `ScoreBreakdown`s so the multi-provider evidence
-        // isn't lost.
+        // Build a lookup from the result key to the full item. Skip zero-weight lists so a
+        // caller-disabled lane (FusionWeightsOverride = 0) never leaks ScoreBreakdown evidence
+        // or triggers exact-match promotion on items surfaced by active lanes.
         const resultMap = new Map<string, SearchResultItem>();
-        for (const list of dedupedLists) {
+        dedupedLists.forEach((list, listIdx) => {
+            if ((weights[listIdx] ?? 1) <= 0) return;
             for (const r of list) {
                 const key = keyOf(r);
                 const existing = resultMap.get(key);
@@ -429,10 +440,11 @@ export class SearchFusion {
                     });
                 }
             }
-        }
+        });
 
-        // Map fused candidates back to full result items
-        const ranked = fused.slice(0, maxResults).map(candidate => {
+        // Map fused candidates back to full result items, normalize, and promote exact lexical
+        // matches BEFORE truncating to maxResults so an exact match is never cut off by noisy lanes.
+        const ranked = fused.map(candidate => {
             const item = resultMap.get(candidate.ID);
             if (item) {
                 return { ...item, Score: candidate.Score };
@@ -440,7 +452,8 @@ export class SearchFusion {
             // Fallback (shouldn't happen in practice)
             return this.createFallbackItem(candidate);
         });
-        return this.normalizeByRRFMax(ranked, weights);
+        const normalized = this.normalizeByRRFMax(ranked, weights);
+        return this.promoteExactLexicalMatches(normalized).slice(0, maxResults);
     }
 
     /**
@@ -482,22 +495,80 @@ export class SearchFusion {
     }
 
     /**
-     * Divide each fused RRF score by the largest RRF score possible for these lists.
+     * Normalize fused RRF scores into `[0, 1]` using the highest RRF score actually achieved
+     * across the fused results (floored by the single strongest lane's rank-1 score).
      *
-     * A result ranked #1 by every list scores Σ weight / (k + 1); that is the maximum, so the
-     * normalized Score is in [0, 1] and 1.0 means "every list that returned results ranked it
-     * first". The mapping is a constant divisor, so order (and ties) are unchanged, it uses ranks
-     * only (no provider's raw scale leaks in), and it means the same thing on every query. RRF is
-     * not a calibrated relevance or confidence, so this is not either; thresholds belong on a
-     * lane's own score before fusion (see `SearchEngine` MinScore).
+     * Dividing by the theoretical all-lanes sum (`Σ weight / (k + 1)`) previously hard-capped
+     * single-lane winners at `1 / N_lanes` (e.g. `50%` for 2 lanes) whenever lanes covered
+     * disjoint entity sets (e.g. unvectorized `People` in Database lane vs vectorized `AI Models`
+     * in Semantic lane). Normalizing by the observed maximum preserves:
+     *  - exact RRF ordering, ties, and weighted ratios (constant positive divisor)
+     *  - `[0, 1]` bounds on every item
+     *  - multi-lane corroboration superiority (`both` = 1.0, single-lane #1 = 0.5 when overlap exists)
+     *  - unpenalized `[0, 1]` range when lanes are disjoint (single-lane #1 = 1.0, never squashed to 50%)
      *
      * @param ranked - Results in fused order, `Score` holding the raw RRF value.
      * @param weights - The per-list weights passed to RRF; zero-weight lists can't contribute.
      */
     private normalizeByRRFMax(ranked: SearchResultItem[], weights: number[]): SearchResultItem[] {
-        const maxPossible = weights.filter(w => w > 0).reduce((sum, w) => sum + w, 0) / (RRF_K + 1);
-        if (maxPossible <= 0) return ranked;
-        return ranked.map(r => ({ ...r, Score: r.Score / maxPossible }));
+        if (ranked.length === 0) return ranked;
+        const positiveWeights = weights.filter(w => w > 0);
+        if (positiveWeights.length === 0) return ranked;
+
+        let maxObserved = 0;
+        for (const item of ranked) {
+            if (item.Score > maxObserved) {
+                maxObserved = item.Score;
+            }
+        }
+        const maxSingleLane = Math.max(...positiveWeights) / (RRF_K + 1);
+        const normalizer = Math.max(maxObserved, maxSingleLane);
+        if (normalizer <= 0) return ranked;
+        return ranked.map(r => ({ ...r, Score: Math.min(1, r.Score / normalizer) }));
+    }
+
+    /**
+     * Promote exact entity lexical matches (`ScoreBreakdown.Entity >= 0.95`) so they always rank
+     * `#1` with `0.95–1.00` relevance and are never squashed to 50% or outranked by partial
+     * multi-lane or semantic hits.
+     *
+     * When no exact lexical match is present, returns `ranked` unchanged.
+     */
+    private promoteExactLexicalMatches(ranked: SearchResultItem[]): SearchResultItem[] {
+        if (ranked.length === 0 || !ranked.some(r => IsExactLexicalMatch(r))) {
+            return ranked;
+        }
+
+        const promoted = ranked.map((item, index) => {
+            if (IsExactLexicalMatch(item)) {
+                const lexicalScore = item.ScoreBreakdown?.Entity ?? 0;
+                const corroborated = this.countEvidenceLanes(item.ScoreBreakdown) > 1;
+                const bonus = corroborated ? SearchFusion.EXACT_MULTI_LANE_CORROBORATION_BONUS : 0;
+                const exactScore = Math.min(1, Math.max(EXACT_LEXICAL_MATCH_THRESHOLD, lexicalScore) + bonus);
+                return { item: { ...item, Score: exactScore }, index };
+            }
+            const scaledScore = Math.min(
+                SearchFusion.NON_EXACT_CEILING_WHEN_EXACT_PRESENT,
+                item.Score * SearchFusion.NON_EXACT_CEILING_WHEN_EXACT_PRESENT
+            );
+            return { item: { ...item, Score: scaledScore }, index };
+        });
+
+        promoted.sort((a, b) => (b.item.Score - a.item.Score) || (a.index - b.index));
+        return promoted.map(entry => entry.item);
+    }
+
+    /** Count how many distinct search lanes recorded positive evidence in a score breakdown. */
+    private countEvidenceLanes(breakdown: SearchScoreBreakdown | undefined): number {
+        if (!breakdown) return 0;
+        let count = 0;
+        if (typeof breakdown.Vector === 'number' && breakdown.Vector > 0) count++;
+        if (typeof breakdown.FullText === 'number' && breakdown.FullText > 0) count++;
+        if (typeof breakdown.Entity === 'number' && breakdown.Entity > 0) count++;
+        if (typeof breakdown.Storage === 'number' && breakdown.Storage > 0) count++;
+        if (typeof breakdown.Tag === 'number' && breakdown.Tag > 0) count++;
+        if (typeof breakdown.Graph === 'number' && breakdown.Graph > 0) count++;
+        return count;
     }
 
     /**

@@ -4,5 +4,10 @@ export interface InboxSyncAccountOutput {
   AccountID: string;
   SyncedThreads: number;
   SyncedMessages: number;
+  AlreadyInProgress?: boolean;
+  HealthStatus?: string;
+  RetryAfterSeconds?: number;
+  ReauthNotified?: boolean;
+  NextBackgroundSyncAt?: string | null;
   ErrorMessage?: string;
 }

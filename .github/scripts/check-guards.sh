@@ -36,7 +36,8 @@ pnpm --filter @memberjunction/global exec vitest run \
   src/__tests__/PlatformStringCompliance.test.ts \
   src/__tests__/StaticNumericLiteralCompliance.test.ts \
   src/__tests__/RawSqlPoolCompliance.test.ts \
-  src/__tests__/PromptRunWriterCompliance.test.ts || status=1
+  src/__tests__/PromptRunWriterCompliance.test.ts \
+  src/__tests__/RemoteOperationSurfaceCompliance.test.ts || status=1
 
 # MJCore's own config: the shared one finds no project from inside MJCore, and MJCore's config
 # does not exclude this scanner.
@@ -84,6 +85,9 @@ node .github/scripts/sweep-limits-literals.mjs --check-standards || status=1
 # GraphPermissionProvider seam guard: ensures production code resolves via GetGraphPermissionProvider().
 node .github/scripts/check-graph-permission-provider-seam.mjs || status=1
 
+# Orphaned *.check.mjs integration check guard: ensures every check file is registered in test-harnesses/integration.mjs and wired in CI.
+node .github/scripts/check-unwired-integration-checks.mjs || status=1
+
 if [ "$status" -ne 0 ]; then
   echo ""
   echo "check:guards failed. The rules behind each scanner:"
@@ -105,6 +109,7 @@ if [ "$status" -ne 0 ]; then
   echo "  shipped Entity Document unfit   -> give it an index, or its own type (metadata/entity-document-types); see .github/scripts/check-entity-documents.mjs"
   echo "  regression suite parity         -> metadata-optional/regression-test/README.md (Adding a New Test)"
   echo "  direct GraphPermissionProvider  -> use GetGraphPermissionProvider() from @memberjunction/core-entities"
+  echo "  orphaned *.check.mjs file       -> register in test-harnesses/integration.mjs CHECK_REGISTRY (.github/scripts/check-unwired-integration-checks.mjs)"
 fi
 
 exit "$status"

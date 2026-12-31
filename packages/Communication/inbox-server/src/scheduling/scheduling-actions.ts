@@ -185,6 +185,7 @@ export class FindMutualMeetingTimesAction extends BaseSchedulingAgentAction {
             ConsentedPolicyRevision: 1,
             RequiredPolicyRevision: 1,
             FallbackTimeZone: timeZone,
+            AllowLiveFreeBusyFallback: true,
             ContextUser: params.ContextUser,
           }),
         );

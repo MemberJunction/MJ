@@ -49,8 +49,8 @@ export class EntitySchemaAdapter {
 
     const perms = user ? entity.GetUserPermisions(user) : undefined;
     const deniedRead =
-      user && entity.FieldLevelSecurityApplies
-        ? normalizeFieldNameSet(entity.GetDeniedReadFields(user))
+      user && entity.EffectiveReadFieldSecurityApplies
+        ? normalizeFieldNameSet(entity.GetEffectiveDeniedReadFields(user))
         : new Set<string>();
     const deniedUpdate =
       user && entity.FieldLevelSecurityApplies

@@ -103,14 +103,16 @@ describeIfPG('PG CodeGen sprocs — integration', () => {
     });
 
     describe('signature existence', () => {
+        // The heal routines take the excluded schemas, then (where they are scoped) entity IDs, the
+        // included schemas, and for the prune the protected field names.
         it.each([
             ['spGetPrimaryKeyForTable', 'character varying, character varying'],
-            ['spSetDefaultColumnWidthWhereNeeded', 'text'],
+            ['spSetDefaultColumnWidthWhereNeeded', 'text, text'],
             ['spUpdateEntityFieldRelatedEntityNameFieldMap', 'uuid, character varying'],
-            ['spUpdateExistingEntitiesFromSchema', 'text'],
-            ['spUpdateExistingEntityFieldsFromSchema', 'text'],
-            ['spUpdateSchemaInfoFromDatabase', 'text'],
-            ['spDeleteUnneededEntityFields', 'text'],
+            ['spUpdateExistingEntitiesFromSchema', 'text, text'],
+            ['spUpdateExistingEntityFieldsFromSchema', 'text, text, text'],
+            ['spUpdateSchemaInfoFromDatabase', 'text, text'],
+            ['spDeleteUnneededEntityFields', 'text, text, text, text'],
         ])('%s exists with argument signature "%s"', async (name, expectedArgs) => {
             const res = await client.query(
                 `SELECT pg_get_function_identity_arguments(p.oid) AS args

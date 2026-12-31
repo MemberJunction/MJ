@@ -134,6 +134,8 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
                               [applicationScope]="'Application'" [applicationId]="ApplicationID" [appContext]="ChatAppContext"
                               (conversationCreated)="OnChatConversationCreated($event)"
                               (pendingMessageConsumed)="OnChatPendingMessageConsumed()"
+                              (OpenEntityRecord)="OnChatOpenEntityRecord($event)"
+                              (OpenApp)="OnChatOpenApp($event)"
                               (navigationRequest)="OnNavigationRequest($event)">
                             </mj-conversation-chat-area>
                           } @else { <div class="ps-copilot-empty"><mj-loading text="Connecting…" size="small"></mj-loading></div> }
@@ -460,6 +462,14 @@ export class PSStudioResourceComponent extends PSResourceBase {
     } else if (req.appName) {
       void this.navigationService.SwitchToApp(req.appName, req.navItemName, req.queryParams);
     }
+  }
+
+  public OnChatOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
+    this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, { Provider: this.ProviderToUse });
+  }
+
+  public OnChatOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+    void this.navigationService.OpenAppFromChat(event);
   }
 
   /** Chat-area created its backing conversation on the first send — capture it + leave new-mode so the thread renders. */

@@ -6,7 +6,7 @@ import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { IMetadataProvider, RunView, RunViewParams } from '@memberjunction/core';
 import { MJAIAgentTypeEntity, MJAIAgentPromptEntity, MJAIAgentActionEntity, MJActionEntity } from '@memberjunction/core-entities';
-import { MJAIAgentEntityExtended, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { DefaultInvocationModeForAgentType, MJAIAgentEntityExtended, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AgentChoicePage, PickerFields, PickerRow } from './agent-choice-page';
@@ -351,6 +351,10 @@ export class CreateAgentPanelComponent<Mode extends PickerMode = 'entity_object'
         this.agentEntity.Name = v.name;
         this.agentEntity.Description = v.description || '';
         this.agentEntity.TypeID = v.typeId;
+        // This form has no control for the mode, so it follows the chosen type.
+        this.agentEntity.InvocationMode = DefaultInvocationModeForAgentType(
+            this.AgentTypes.find(type => UUIDsEqual(type.ID, v.typeId))?.Name
+        );
         this.agentEntity.Status = v.status;
         this.agentEntity.ExecutionMode = v.executionMode;
         this.agentEntity.Set('Purpose', v.purpose || '');
