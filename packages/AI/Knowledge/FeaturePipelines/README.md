@@ -156,3 +156,18 @@ Every cache call carries a `FeatureValueCacheScope`: the pipeline (or the whole 
 its version hash, the constraint hash, and the pin's `aiModelID` and `parametersHash`, plus the caller's provider. `Store` refreshes an existing row for the key in place,
 expired or not. A hit records its hit count unless `recordHit` is false; a hit count that cannot be saved is logged and
 does not fail the lookup.
+
+## Spec validation and constraint rendering
+
+`src/spec/data-feature-spec.ts` provides pure validation, constraint expansion, and prompt constraint-block formatting
+with zero database or `@memberjunction/core` runtime dependencies:
+
+- `ValidateSpec(spec, entityInfo?, fieldResolver?)` validates top-level spec metadata (`Name`, `PromptID`,
+  `PipelineType`, `Context.RecordAsUserMessage`, `Escalation`, `Activation`, `Unattended`), caching `KeyFields`, and
+  each output's target, confidence settings, and constraint bounds into structured `SpecValidationIssue[]` entries.
+- `ResolveConstraint(output, field?)` resolves explicit output constraints or derives implicit `enum`/`boolean`
+  constraints from field metadata into a `ResolvedConstraint`.
+- `RenderConstraintBlock(outputs, resolvedConstraints?)` formats the deterministic constraint section injected into
+  prompt templates and builder previews.
+- `ConstraintPromptTemplate` checks whether a prompt template renders `{{ ConstraintBlock }}` / `{{ constraints }}`
+  when required by an LLM pipeline with constrained outputs.
