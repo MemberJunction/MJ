@@ -72,6 +72,19 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000; // Standard 24-hour day in milliseconds
  * (Remote Operations + `RunView` / `GetEntityObject`), with zero demo or ICF fixtures.
  * Strictly Router-free and Explorer-free.
  */
+function IsSimpleEmail(value: string): boolean {
+  if (!value || /\s/.test(value)) {
+    return false;
+  }
+  const atIndex = value.indexOf('@');
+  if (atIndex <= 0 || atIndex !== value.lastIndexOf('@')) {
+    return false;
+  }
+  const domain = value.slice(atIndex + 1);
+  const dotIndex = domain.lastIndexOf('.');
+  return dotIndex > 0 && dotIndex < domain.length - 1;
+}
+
 @Component({
   standalone: true,
   selector: 'mj-inbox-scheduling-panel',
@@ -880,7 +893,7 @@ export class MJInboxSchedulingPanelComponent
     }
     const inviteeEmail = this.DispatchInviteeEmail.trim() || this.SelectedColleagues[0]?.Email || '';
     const inviteeName = this.DispatchInviteeName.trim() || this.SelectedColleagues[0]?.Name || inviteeEmail;
-    if (!inviteeEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inviteeEmail)) {
+    if (!IsSimpleEmail(inviteeEmail)) {
       this.Notification.emit({
         Message: 'Enter a valid invitee email or select a colleague before scheduling.',
         Style: 'warning',

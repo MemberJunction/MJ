@@ -108,13 +108,19 @@ export function ComputeDisplayInitials(nameOrEmail: string): string {
 
 /** Sanitizes free text into a BookingEdgeRouter-compatible lowercase URL slug. */
 export function SanitizeBookingSlug(raw: string): string {
-  const cleaned = raw
+  const collapsed = raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
-  return cleaned;
+    .replace(/[^a-z0-9]+/g, '-');
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 45) {
+    start++;
+  }
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) {
+    end--;
+  }
+  return collapsed.slice(start, end).slice(0, 64);
 }
 
 /** Derives a default profile slug from the signed-in user's email or display name. */
