@@ -325,7 +325,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "Description": "ISO-8601 timestamp to schedule the post"
+            "Description": "ISO-8601 timestamp for scheduled publishing; include a timezone offset (for example 2027-03-15T10:00:00Z or 2027-03-15T10:00:00-05:00) because values without an offset are interpreted in the server timezone"
           },
           "primaryKey": {
             "ID": "25EF0E55-B8C6-4077-849B-E53F047BF5F2"
@@ -340,7 +340,10 @@
             "IsArray": false,
             "IsRequired": false,
             "Description": "Publish immediately using shareNow mode",
-            "DefaultValue": "false"
+            "DefaultValue": "false",
+            "ValueSchema": {
+              "type": "boolean"
+            }
           },
           "primaryKey": {
             "ID": "06D40C81-8D04-4467-BF6C-7C8EB9CB584F"
@@ -355,7 +358,10 @@
             "IsArray": false,
             "IsRequired": false,
             "Description": "Insert at the top of the queue using shareNext mode",
-            "DefaultValue": "false"
+            "DefaultValue": "false",
+            "ValueSchema": {
+              "type": "boolean"
+            }
           },
           "primaryKey": {
             "ID": "AE6C6C39-662F-4267-BD7F-8034E4630522"
@@ -434,6 +440,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:57.811Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -750,6 +759,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:57.960Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1077,6 +1089,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.095Z",
             "checksum": "9b94de919e48c1fbe666fa6b85ef377d29fde605dd12b6dcf0cee890d632aab2"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1092,6 +1107,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.096Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1107,6 +1125,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.097Z",
             "checksum": "a6adf71801cbde8fde6f094460f049675d3de9db9be21cca03752b56011991b3"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1122,6 +1143,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.098Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1312,7 +1336,10 @@
             "IsArray": false,
             "IsRequired": false,
             "Description": "Maximum number of pending posts to retrieve",
-            "DefaultValue": "20"
+            "DefaultValue": "20",
+            "ValueSchema": {
+              "type": "integer"
+            }
           },
           "primaryKey": {
             "ID": "CC93922C-CFA4-4035-AF99-19FD3B6D79C9"
@@ -1390,6 +1417,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.216Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1665,6 +1695,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.351Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1975,7 +2008,10 @@
             "IsArray": false,
             "IsRequired": false,
             "Description": "Maximum number of sent posts to retrieve",
-            "DefaultValue": "20"
+            "DefaultValue": "20",
+            "ValueSchema": {
+              "type": "integer"
+            }
           },
           "primaryKey": {
             "ID": "A9F8B15F-00D9-4925-8934-C9A4F9ED7B95"
@@ -2081,6 +2117,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.486Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -2391,6 +2430,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.627Z",
             "checksum": "9b29480c1f04faeb6e91c1f132cd53bfd74367b3b26e580fb95309abfd2f34ed"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -2406,6 +2448,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.628Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -2421,6 +2466,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.629Z",
             "checksum": "a6adf71801cbde8fde6f094460f049675d3de9db9be21cca03752b56011991b3"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -2436,6 +2484,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.630Z",
             "checksum": "a8137c94a7a2296c81e78e628b21470290b3d1fc82c6f18cdd2bdee7dacaaef6"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -2590,7 +2641,10 @@
             "IsArray": false,
             "Description": "Maximum number of results",
             "IsRequired": false,
-            "DefaultValue": "100"
+            "DefaultValue": "100",
+            "ValueSchema": {
+              "type": "integer"
+            }
           },
           "primaryKey": {
             "ID": "4CF74995-A66B-4213-BE6B-C085E35B003B"
@@ -2715,7 +2769,10 @@
             "IsArray": false,
             "IsRequired": false,
             "Description": "Offset into matching results",
-            "DefaultValue": "0"
+            "DefaultValue": "0",
+            "ValueSchema": {
+              "type": "integer"
+            }
           },
           "primaryKey": {
             "ID": "626F80A5-420E-4FB2-9B50-2886EF14BB72"
@@ -2765,6 +2822,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.767Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {

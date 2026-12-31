@@ -376,10 +376,35 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     return this._credentialAccessToken ?? super.getAccessToken();
   }
 
-  /** Set an output parameter value by name. */
+  /**
+   * Set an output parameter value by name, pushing a new `Type: 'Output'` entry when the caller
+   * (such as an AI agent) supplied only input parameters. Mirrors `connected-account-health-workflow.actions.ts`.
+   */
   protected setOutputParam(params: ActionParam[], name: string, value: unknown): void {
     const param = params.find((p) => p.Name === name);
-    if (param) param.Value = value;
+    if (param) {
+      param.Value = value;
+      if (param.Type === 'Input') {
+        param.Type = 'Both';
+      }
+    } else {
+      params.push({ Name: name, Value: value, Type: 'Output' });
+    }
+  }
+
+  /**
+   * Read a boolean input parameter, accepting both native booleans and string booleans (`'true'`/`'false'`)
+   * from model/UI callers.
+   */
+  protected getBoolParam(params: ActionParam[], name: string): boolean {
+    const raw = this.getParamValue(params, name);
+    if (typeof raw === 'boolean') return raw;
+    if (typeof raw === 'string') {
+      const lower = raw.trim().toLowerCase();
+      if (lower === 'true' || lower === '1') return true;
+      if (lower === 'false' || lower === '0') return false;
+    }
+    return false;
   }
 
   /**
@@ -469,6 +494,7 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
               'Content-Type': 'application/json',
             },
             Timeout: 30000,
+            ...(this._abortSignal ? { Signal: this._abortSignal } : {}),
           },
         );
 
@@ -505,7 +531,8 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
 
   /**
    * Waits for a 429 retry window while honoring `RunActionParams.AbortSignal` so timed-out or
-   * cancelled actions return `TIMEOUT` immediately instead of waking and double-posting.
+   * cancelled actions stop waiting and return `TIMEOUT` immediately. Note: if a mutation is
+   * aborted while already in flight, its server-side outcome on Buffer is ambiguous.
    */
   private async waitForRateLimitOrAbort(seconds: number): Promise<void> {
     const signal = this._abortSignal;
@@ -841,8 +868,16 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     if (error instanceof BufferGraphQLError) {
       return this.mapGraphQLErrorCode(error);
     }
-    if (IsHttpError(error) && error.Status) {
-      return this.mapHttpStatusCode(error.Status, error.Data);
+    if (IsHttpError(error)) {
+      if (error.IsTimeout || error.IsCancelled) {
+        return 'TIMEOUT';
+      }
+      if (error.Status) {
+        return this.mapHttpStatusCode(error.Status, error.Data);
+      }
+    }
+    if (error instanceof Error && error.name === 'AbortError') {
+      return 'TIMEOUT';
     }
     return 'PLATFORM_ERROR';
   }

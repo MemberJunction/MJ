@@ -43,7 +43,14 @@ vi.mock('@memberjunction/actions-base', () => ({
 import * as BufferActionExports from '../providers/buffer/actions/index';
 
 interface MetadataParamRecord {
-  fields?: { Name?: string; Type?: string; ValueType?: string; IsRequired?: boolean };
+  fields?: {
+    Name?: string;
+    Type?: string;
+    ValueType?: string;
+    IsRequired?: boolean;
+    IsArray?: boolean;
+    ValueSchema?: { type?: string };
+  };
   primaryKey?: { ID?: string };
   deleteRecord?: { delete?: boolean; deletedAt?: string };
 }
@@ -51,6 +58,7 @@ interface MetadataParamRecord {
 interface MetadataResultCodeRecord {
   fields?: { ResultCode?: string; IsSuccess?: boolean };
   primaryKey?: { ID?: string };
+  deleteRecord?: { delete?: boolean; deletedAt?: string };
 }
 
 interface MetadataActionRecord {
@@ -83,6 +91,35 @@ const OBJECT_PARAM_NAMES = new Set([
   'Analytics',
 ]);
 
+const ARRAY_PARAM_NAMES = new Set([
+  'ChannelIDs',
+  'ImageURLs',
+  'VideoURLs',
+  'PostIDs',
+  'Hashtags',
+  'CreatedPosts',
+  'Posts',
+  'Channels',
+]);
+
+const REQUIRED_PARAMS_BY_DRIVER: Record<string, ReadonlySet<string>> = {
+  BufferCreatePostAction: new Set(['CompanyIntegrationID', 'ChannelIDs']),
+  BufferDeletePostAction: new Set(['CompanyIntegrationID', 'PostID']),
+  BufferGetChannelsAction: new Set(['CompanyIntegrationID']),
+  BufferGetPendingPostsAction: new Set(['CompanyIntegrationID']),
+  BufferGetSentPostsAction: new Set(['CompanyIntegrationID']),
+  BufferSearchPostsAction: new Set(['CompanyIntegrationID']),
+  BufferGetAnalyticsAction: new Set(['CompanyIntegrationID']),
+  BufferReorderQueueAction: new Set(['CompanyIntegrationID']),
+};
+
+const EXPECTED_VALUE_SCHEMA_TYPE: Record<string, string> = {
+  PostNow: 'boolean',
+  AddToTop: 'boolean',
+  Limit: 'integer',
+  Offset: 'integer',
+};
+
 const COMMON_GQL_CODES = [
   'SUCCESS',
   'MISSING_PARAM',
@@ -95,7 +132,7 @@ const COMMON_GQL_CODES = [
   'PLATFORM_ERROR',
 ];
 
-const REQUIRED_RESULT_CODES_BY_DRIVER: Record<string, string[]> = {
+const EXPECTED_RESULT_CODES_BY_DRIVER: Record<string, string[]> = {
   BufferCreatePostAction: [...COMMON_GQL_CODES, 'INVALID_MEDIA', 'CREATE_FAILED'],
   BufferDeletePostAction: [...COMMON_GQL_CODES, 'DELETE_FAILED'],
   BufferGetChannelsAction: [...COMMON_GQL_CODES],
@@ -120,7 +157,7 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
     expect(getProfiles?.fields?.DriverClass).toBe('BufferGetChannelsAction');
   });
 
-  it('matches every active MJ: Action Params name, Type, IsRequired, and ValueType 1-to-1 and commits no deletedAt timestamps', () => {
+  it('matches every active MJ: Action Params name, Type, IsRequired, IsArray, ValueType, and ValueSchema 1-to-1 and commits no deletedAt timestamps', () => {
     for (const actionRec of bufferActions) {
       const driverClass = actionRec.fields?.DriverClass ?? '';
       const Ctor = BUFFER_CLASSES[driverClass];
@@ -128,6 +165,8 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
 
       const instance = new Ctor();
       const expected = instance.Params.map((p) => `${p.Type}:${p.Name}`).sort();
+      const requiredSet = REQUIRED_PARAMS_BY_DRIVER[driverClass];
+      expect(requiredSet, `Missing required param spec for ${driverClass}`).toBeDefined();
 
       const paramRows = actionRec.relatedEntities?.['MJ: Action Params'] ?? [];
       for (const p of paramRows) {
@@ -136,13 +175,19 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
           continue;
         }
         const pName = p.fields?.Name ?? '';
-        // CompanyIntegrationID is mandatory in BufferBaseAction.ensureAuthenticated on all 8 actions
-        if (pName === 'CompanyIntegrationID') {
-          expect(p.fields?.IsRequired, `CompanyIntegrationID must be IsRequired: true on ${actionRec.fields?.Name}`).toBe(true);
-        }
-        // Object/object-array params use Simple Object; primitives/string arrays use Scalar; never Other
+        const expectedRequired = requiredSet.has(pName);
+        expect(p.fields?.IsRequired, `IsRequired mismatch on ${actionRec.fields?.Name} -> ${pName}`).toBe(expectedRequired);
+
+        const expectedIsArray = ARRAY_PARAM_NAMES.has(pName);
+        expect(p.fields?.IsArray, `IsArray mismatch on ${actionRec.fields?.Name} -> ${pName}`).toBe(expectedIsArray);
+
         const expectedValueType = OBJECT_PARAM_NAMES.has(pName) ? 'Simple Object' : 'Scalar';
         expect(p.fields?.ValueType, `ValueType mismatch on ${actionRec.fields?.Name} -> ${pName}`).toBe(expectedValueType);
+
+        const expectedSchemaType = EXPECTED_VALUE_SCHEMA_TYPE[pName];
+        if (expectedSchemaType) {
+          expect(p.fields?.ValueSchema?.type, `ValueSchema.type mismatch on ${actionRec.fields?.Name} -> ${pName}`).toBe(expectedSchemaType);
+        }
       }
 
       const active = paramRows
@@ -154,18 +199,27 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
     }
   });
 
-  it('declares every ResultCode returned by each Buffer action (including RATE_LIMIT and TIMEOUT)', () => {
+  it('matches active MJ: Action Result Codes bidirectionally (exact set) and commits no deletedAt timestamps', () => {
     for (const actionRec of bufferActions) {
       const driverClass = actionRec.fields?.DriverClass ?? '';
-      const requiredCodes = REQUIRED_RESULT_CODES_BY_DRIVER[driverClass];
-      expect(requiredCodes, `Missing expected result code list for ${driverClass}`).toBeDefined();
+      const expectedCodes = EXPECTED_RESULT_CODES_BY_DRIVER[driverClass];
+      expect(expectedCodes, `Missing expected result code list for ${driverClass}`).toBeDefined();
 
-      const declared = new Set(
-        (actionRec.relatedEntities?.['MJ: Action Result Codes'] ?? []).map((rc) => rc.fields?.ResultCode),
-      );
-      for (const code of requiredCodes) {
-        expect(declared.has(code), `Missing ResultCode '${code}' on ${actionRec.fields?.Name} (${driverClass})`).toBe(true);
+      const rcRows = actionRec.relatedEntities?.['MJ: Action Result Codes'] ?? [];
+      for (const rc of rcRows) {
+        if (rc.deleteRecord?.delete) {
+          expect(rc.deleteRecord.deletedAt, `Never commit deletedAt on ${actionRec.fields?.Name} -> ${rc.fields?.ResultCode}`).toBeUndefined();
+        }
       }
+
+      const activeDeclared = rcRows
+        .filter((rc) => !rc.deleteRecord?.delete)
+        .map((rc) => rc.fields?.ResultCode ?? '')
+        .sort();
+
+      expect(activeDeclared, `ResultCode mismatch on ${actionRec.fields?.Name} (${driverClass})`).toEqual(
+        [...expectedCodes].sort(),
+      );
     }
   });
 });

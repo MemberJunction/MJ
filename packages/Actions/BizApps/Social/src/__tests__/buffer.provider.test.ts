@@ -30,8 +30,12 @@ vi.mock('@memberjunction/network-utils', () => ({
     Status = 0;
     Data: unknown = undefined;
     Headers: Record<string, string> = {};
+    IsTimeout = false;
+    IsCancelled = false;
   },
-  IsHttpError: vi.fn((e: unknown) => typeof e === 'object' && e !== null && 'Status' in e),
+  IsHttpError: vi.fn(
+    (e: unknown) => typeof e === 'object' && e !== null && ('Status' in e || 'IsTimeout' in e || 'IsCancelled' in e),
+  ),
   ...http.standalone,
 }));
 
@@ -163,8 +167,16 @@ function mockGraphQL(routes: Array<{ match: string; data: unknown }>): void {
   });
 }
 
-function graphQLCalls(): Array<{ url: string; body: GraphQLBody }> {
-  return http.standalone.HttpPost.mock.calls.map((call) => ({ url: call[0] as string, body: call[1] as GraphQLBody }));
+function graphQLCalls(): Array<{
+  url: string;
+  body: GraphQLBody;
+  options?: { Headers?: Record<string, string>; Timeout?: number; Signal?: AbortSignal };
+}> {
+  return http.standalone.HttpPost.mock.calls.map((call) => ({
+    url: call[0] as string,
+    body: call[1] as GraphQLBody,
+    options: call[2] as { Headers?: Record<string, string>; Timeout?: number; Signal?: AbortSignal } | undefined,
+  }));
 }
 
 function makeBufferPost(overrides: Partial<BufferPost> = {}): BufferPost {
@@ -205,18 +217,18 @@ describe('BufferCreatePostAction', () => {
     action = new BufferCreatePostAction();
   });
 
-  it('should fail with PLATFORM_ERROR when ChannelIDs is missing', async () => {
+  it('should fail with MISSING_PARAM when ChannelIDs is missing', async () => {
     const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1', Content: 'Hi' }));
     expect(result.Success).toBe(false);
-    expect(result.ResultCode).toBe('PLATFORM_ERROR');
-    expect(result.Message).toBe('Failed to create Buffer post: ChannelIDs array is required with at least one channel');
+    expect(result.ResultCode).toBe('MISSING_PARAM');
+    expect(result.Message).toBe('ChannelIDs array is required with at least one channel');
   });
 
-  it('should fail when no content or media is provided', async () => {
+  it('should fail with MISSING_PARAM when no content or media is provided', async () => {
     const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'] }));
     expect(result.Success).toBe(false);
-    expect(result.ResultCode).toBe('PLATFORM_ERROR');
-    expect(result.Message).toBe('Failed to create Buffer post: Content, ImageURLs, VideoURLs, or MediaLink is required');
+    expect(result.ResultCode).toBe('MISSING_PARAM');
+    expect(result.Message).toBe('Content, ImageURLs, VideoURLs, or MediaLink is required');
   });
 
   it('should fail with MISSING_PARAM when CompanyIntegrationID is missing', async () => {
@@ -408,11 +420,11 @@ describe('BufferDeletePostAction', () => {
     action = new BufferDeletePostAction();
   });
 
-  it('should fail when PostID is missing', async () => {
+  it('should fail with MISSING_PARAM when PostID is missing', async () => {
     const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }));
     expect(result.Success).toBe(false);
-    expect(result.ResultCode).toBe('PLATFORM_ERROR');
-    expect(result.Message).toBe('Failed to delete post: PostID is required');
+    expect(result.ResultCode).toBe('MISSING_PARAM');
+    expect(result.Message).toBe('PostID is required');
   });
 
   it('should send the deletePost mutation with the postId input', async () => {
@@ -657,7 +669,7 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     expect(http.standalone.HttpPost).not.toHaveBeenCalled();
   });
 
-  it('aborts a 429 retry sleep immediately on AbortSignal and returns TIMEOUT without double-posting', async () => {
+  it('aborts a 429 retry sleep immediately on AbortSignal and returns TIMEOUT', async () => {
     const action = new BufferCreatePostAction();
     const controller = new AbortController();
     const err429 = new Error('Too Many Requests') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
@@ -674,7 +686,7 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
 
     const pending = run(
       action,
-      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'No double post' }, ['CreatedPosts', 'Summary']),
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Stop retry' }, ['CreatedPosts', 'Summary']),
       controller.signal,
     );
     await new Promise((r) => setTimeout(r, 15));
@@ -684,6 +696,29 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     expect(result.Success).toBe(false);
     expect(result.ResultCode).toBe('TIMEOUT');
     expect(http.standalone.HttpPost).toHaveBeenCalledTimes(1);
+    expect(graphQLCalls()[0].options?.Signal).toBe(controller.signal);
+    expect(graphQLCalls()[0].options?.Headers?.Authorization).toBe('Bearer test-access-token');
+  });
+
+  it('forwards AbortSignal to HttpPost and maps in-flight cancellation to TIMEOUT', async () => {
+    const action = new BufferCreatePostAction();
+    const controller = new AbortController();
+    const cancelledErr = new Error('Request cancelled') as Error & { IsCancelled: boolean; IsTimeout: boolean; Status: number };
+    cancelledErr.IsCancelled = true;
+    cancelledErr.IsTimeout = false;
+    cancelledErr.Status = 0;
+
+    http.standalone.HttpPost.mockRejectedValue(cancelledErr);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Cancelled in flight' }),
+      controller.signal,
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('TIMEOUT');
+    expect(graphQLCalls()[0].options?.Signal).toBe(controller.signal);
   });
 
   it('returns RATE_LIMIT (not CREATE_FAILED) from BufferCreatePostAction when all channels exhaust 429 retries', async () => {
@@ -705,5 +740,75 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     expect(result.Success).toBe(false);
     expect(result.ResultCode).toBe('RATE_LIMIT');
     expect(http.standalone.HttpPost).toHaveBeenCalledTimes(4); // 1 initial + 3 retries
+  });
+
+  it('returns the shared mapped error code (e.g., INVALID_TOKEN) from BufferCreatePostAction when all channels fail with it', async () => {
+    const action = new BufferCreatePostAction();
+    const err401 = new Error('Unauthorized') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
+    err401.Status = 401;
+    err401.Headers = {};
+    err401.Data = { message: 'Invalid access token' };
+
+    http.standalone.HttpPost.mockRejectedValue(err401);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1', 'ch-2'], Content: 'Revoked token' }),
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('INVALID_TOKEN');
+  });
+
+  it('honors string boolean values for PostNow and AddToTop (agent/model inputs)', async () => {
+    const action = new BufferCreatePostAction();
+    mockGraphQL([{ match: 'createPost', data: { createPost: { post: makeBufferPost() } } }]);
+
+    const nowResult = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Now', PostNow: 'true' }),
+    );
+    expect(nowResult.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNow');
+
+    http.standalone.HttpPost.mockClear();
+    const topResult = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Top', AddToTop: 'true' }),
+    );
+    expect(topResult.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNext');
+  });
+
+  it('populates output params even when the caller (e.g., an agent) passes inputs only', async () => {
+    const action = new BufferGetChannelsAction();
+    mockGraphQL([
+      { match: 'organizations', data: { account: { organizations: [{ id: 'org-1', name: 'Org' }] } } },
+      {
+        match: 'channels',
+        data: {
+          channels: [
+            {
+              id: 'ch-1',
+              name: 'Main LinkedIn',
+              displayName: 'Main LinkedIn',
+              service: 'linkedin',
+              avatar: null,
+              isQueuePaused: false,
+            },
+          ],
+        },
+      },
+    ]);
+
+    // Caller supplies ONLY input params — no pre-populated Output entries in Params
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }));
+
+    expect(result.Success).toBe(true);
+    expect(graphQLCalls()[0].options?.Headers?.Authorization).toBe('Bearer test-access-token');
+    const channels = outParam(result, 'Channels') as Array<{ id: string }>;
+    expect(channels).toHaveLength(1);
+    expect(channels[0].id).toBe('ch-1');
+    expect(outParam(result, 'Summary')).toBeDefined();
   });
 });

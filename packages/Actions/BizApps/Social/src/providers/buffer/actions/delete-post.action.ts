@@ -16,7 +16,14 @@ export class BufferDeletePostAction extends BufferBaseAction {
       if (authError) return authError;
 
       const postId = this.getParamValue(Params, 'PostID') as string | null;
-      if (!postId) throw new Error('PostID is required');
+      if (!postId) {
+        return {
+          Success: false,
+          ResultCode: 'MISSING_PARAM',
+          Message: 'PostID is required',
+          Params,
+        };
+      }
 
       const success = await this.deleteBufferPost(postId);
 

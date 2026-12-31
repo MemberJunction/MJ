@@ -99,7 +99,7 @@ flowchart LR
         TKA[TikTok Display API v2]
         YTA[YouTube Data API v3]
         HSA[HootSuite API v1]
-        BFA[Buffer API v1]
+        BFA[Buffer GraphQL API]
     end
 
     subgraph MJ["MJ Infrastructure"]
@@ -446,7 +446,7 @@ const result = await engine.RunAction('BufferCreatePostAction', [
     { Name: 'CompanyIntegrationID', Value: 'integration-uuid' },
     { Name: 'ChannelIDs', Value: ['twitter-channel-id', 'linkedin-channel-id'] },
     { Name: 'Content', Value: 'Big announcement coming soon!' },
-    { Name: 'ScheduledTime', Value: '2026-03-15T10:00:00Z' },
+    { Name: 'ScheduledTime', Value: '2027-03-15T10:00:00Z' },
     { Name: 'SchedulingType', Value: 'automatic' }
 ], contextUser);
 ```
@@ -499,7 +499,7 @@ src/
       hootsuite-base.action.ts      # HootSuiteBaseAction (Platform API v1)
       actions/                      # 8 HootSuite actions
     buffer/
-      buffer-base.action.ts         # BufferBaseAction (Buffer API v1)
+      buffer-base.action.ts         # BufferBaseAction (Buffer GraphQL API)
       actions/                      # 8 Buffer actions
 ```
 

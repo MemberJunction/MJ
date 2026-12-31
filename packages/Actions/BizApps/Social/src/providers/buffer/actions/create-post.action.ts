@@ -122,14 +122,26 @@ export class BufferCreatePostAction extends BufferBaseAction {
       const mediaLink = this.getParamValue(Params, 'MediaLink') as string | null;
       const mediaDescription = this.getParamValue(Params, 'MediaDescription') as string | null;
       const scheduledTime = this.getParamValue(Params, 'ScheduledTime') as string | null;
-      const postNow = this.getParamValue(Params, 'PostNow') === true;
-      const addToTop = this.getParamValue(Params, 'AddToTop') === true;
+      const postNow = this.getBoolParam(Params, 'PostNow');
+      const addToTop = this.getBoolParam(Params, 'AddToTop');
       const schedulingType = parseSchedulingType(this.getParamValue(Params, 'SchedulingType'));
       const platformMetadata = parsePlatformMetadata(this.getParamValue(Params, 'PlatformMetadata'));
 
-      if (!channelIds?.length) throw new Error('ChannelIDs array is required with at least one channel');
+      if (!channelIds?.length) {
+        return {
+          Success: false,
+          ResultCode: 'MISSING_PARAM',
+          Message: 'ChannelIDs array is required with at least one channel',
+          Params,
+        };
+      }
       if (!content && !imageUrls?.length && !videoUrls?.length && !mediaLink) {
-        throw new Error('Content, ImageURLs, VideoURLs, or MediaLink is required');
+        return {
+          Success: false,
+          ResultCode: 'MISSING_PARAM',
+          Message: 'Content, ImageURLs, VideoURLs, or MediaLink is required',
+          Params,
+        };
       }
 
       const authError = await this.ensureAuthenticated(params);
@@ -176,10 +188,11 @@ export class BufferCreatePostAction extends BufferBaseAction {
 
       if (succeeded.length === 0) {
         const mappedCodes = new Set(rejectedReasons.map((reason) => this.mapBufferError(reason)));
+        const singleCode = mappedCodes.size === 1 ? [...mappedCodes][0] : undefined;
         const resultCode = mappedCodes.has('TIMEOUT')
           ? 'TIMEOUT'
-          : mappedCodes.size === 1 && mappedCodes.has('RATE_LIMIT')
-            ? 'RATE_LIMIT'
+          : singleCode && singleCode !== 'PLATFORM_ERROR'
+            ? singleCode
             : 'CREATE_FAILED';
         return { Success: false, ResultCode: resultCode, Message: `Failed to create posts: ${failed.join('; ')}`, Params };
       }
