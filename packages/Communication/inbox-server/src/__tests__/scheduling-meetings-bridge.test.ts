@@ -2321,14 +2321,20 @@ describe('Scheduling → CalendarEventLink + MJMeetProvider + Post-Booking Hooks
         Save: vi.fn(async () => true),
       };
 
+      const flsCheckedPrincipals: string[] = [];
+      let permsMode: 'deny-ui' | 'null-error' = 'deny-ui';
       const uiRoleBookingEntity = {
         ID: BOOKING_ENTITY_ID,
         Name: 'MJ: Scheduling Bookings',
         FieldLevelSecurityApplies: true,
         // Mirrors shipped .unified-scheduling-entities.json: UI role has CanRead=false on MJ: Scheduling Bookings
-        GetUserPermisions: (u: UserInfo) => ({ CanRead: u.Type === 'System' || u.Type === 'Owner' }),
-        // Organizer FLS denies InviteeEmail but allows Title/StartAt/etc.
-        IsFieldReadableByUser: (field: string) => field !== 'InviteeEmail',
+        GetUserPermisions: (u: UserInfo) =>
+          permsMode === 'null-error' ? null : { CanRead: u.Type === 'System' || u.Type === 'Owner' },
+        // Organizer FLS denies InviteeEmail but allows Title/StartAt/etc., verifying principal identity!
+        IsFieldReadableByUser: (field: string, u: UserInfo) => {
+          flsCheckedPrincipals.push(u.ID);
+          return field !== 'InviteeEmail';
+        },
       } as unknown as EntityInfo;
 
       const provider = {
@@ -2392,8 +2398,50 @@ describe('Scheduling → CalendarEventLink + MJMeetProvider + Post-Booking Hooks
       expect(createdEvents).toHaveLength(1);
       expect(createdEvents[0]!.BookingID).toBe(BOOKING_ID);
       expect(createdEvents[0]!.OrganizerUserID).toBe(HOST_USER_ID);
-      // Organizer FLS denied InviteeEmail -> Attendees MUST be empty (redacted)!
+      // Organizer FLS denied InviteeEmail and was evaluated strictly against HOST_USER_ID (not System)!
       expect(createdEvents[0]!.Attendees).toEqual([]);
+      expect(flsCheckedPrincipals.length).toBeGreaterThan(0);
+      expect(flsCheckedPrincipals.every((id) => id === HOST_USER_ID)).toBe(true);
+
+      // R11-M1: GetUserPermisions() returning null MUST fail closed (never elevate to server-mediated path)!
+      createdEvents.length = 0;
+      permsMode = 'null-error';
+      await svc.DispatchDirectBooking(
+        {
+          Title: 'Null Perms Fail Closed',
+          StartAtIso: bookingStart.toISOString(),
+          DurationMinutes: 30,
+          InviteeName: 'Jane Doe',
+          InviteeEmail: 'jane@acme.example',
+          AnchorTimeZone: 'UTC',
+          LocationMode: 'Custom',
+          Origin: 'AgentAction',
+        },
+        makeUser(HOST_USER_ID, 'Claire', { type: 'User' }),
+      );
+      expect(createdEvents).toHaveLength(0);
+
+      // R11-L1: Mismatched persisted OrganizerUserID MUST fail closed (never dispatch hook for another host's booking)!
+      permsMode = 'deny-ui';
+      const origLoad = persistedBooking['Load'] as () => Promise<boolean>;
+      persistedBooking['Load'] = vi.fn(async () => {
+        persistedBooking['OrganizerUserID'] = OTHER_HOST_ID;
+        return origLoad();
+      });
+      await svc.DispatchDirectBooking(
+        {
+          Title: 'Mismatched Owner Fail Closed',
+          StartAtIso: bookingStart.toISOString(),
+          DurationMinutes: 30,
+          InviteeName: 'Jane Doe',
+          InviteeEmail: 'jane@acme.example',
+          AnchorTimeZone: 'UTC',
+          LocationMode: 'Custom',
+          Origin: 'AgentAction',
+        },
+        makeUser(HOST_USER_ID, 'Claire', { type: 'User' }),
+      );
+      expect(createdEvents).toHaveLength(0);
     });
   });
 });

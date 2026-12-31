@@ -2232,10 +2232,15 @@ export class BookingTransactionService {
   ): Promise<{ Booking: MJSchedulingBookingEntity; RedactFieldForOrganizer: (fieldName: string) => boolean } | null> {
     try {
       const bookingEntity = this.provider.EntityByName('MJ: Scheduling Bookings');
-      const hasDirectEntityRead =
-        !bookingEntity ||
-        typeof bookingEntity.GetUserPermisions !== 'function' ||
-        bookingEntity.GetUserPermisions(organizerPrincipal)?.CanRead === true;
+      let hasDirectEntityRead = true;
+      if (bookingEntity && typeof bookingEntity.GetUserPermisions === 'function') {
+        const perms = bookingEntity.GetUserPermisions(organizerPrincipal);
+        if (!perms) {
+          // Fail closed when permission evaluation fails (null) — reserve server-mediated read strictly for explicit CanRead===false.
+          return null;
+        }
+        hasDirectEntityRead = perms.CanRead === true;
+      }
 
       if (hasDirectEntityRead) {
         const scoped = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
@@ -2267,7 +2272,7 @@ export class BookingTransactionService {
       }
       const redactField = (fieldName: string): boolean =>
         Boolean(
-          bookingEntity.FieldLevelSecurityApplies &&
+          bookingEntity?.FieldLevelSecurityApplies &&
             typeof bookingEntity.IsFieldReadableByUser === 'function' &&
             !bookingEntity.IsFieldReadableByUser(fieldName, organizerPrincipal),
         );
