@@ -323,12 +323,17 @@ export function QuoteUnquotedJsonObjectKeys(jsonText: string): string {
 function parseWikiAppNavInner(inner: string): AppNavChipPayload | null {
     const parts = inner.split('|');
     const head = parts[0]?.trim() ?? '';
-    const prefixMatch = /^app\s*:\s*(.+)$/i.exec(head);
-    if (!prefixMatch) {
+    const colonIdx = head.indexOf(':');
+    if (colonIdx < 3 || head.slice(0, colonIdx).trim().toLowerCase() !== 'app') {
         return null;
     }
 
-    const appNameOrId = sanitizeIdentifier(prefixMatch[1]);
+    const rawAppTarget = head.slice(colonIdx + 1).trim();
+    if (!rawAppTarget) {
+        return null;
+    }
+
+    const appNameOrId = sanitizeIdentifier(rawAppTarget);
     if (!appNameOrId) {
         return null;
     }
