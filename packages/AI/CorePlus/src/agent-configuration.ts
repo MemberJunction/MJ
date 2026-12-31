@@ -208,6 +208,32 @@ export function IsLegacyAIAgentTypeConfigSqlDefault<K extends keyof LegacyAIAgen
     return value === LEGACY_AI_AGENT_TYPE_CONFIG_SQL_DEFAULTS[fieldName];
 }
 
+function parseInstantiationFromAgentConfig(
+    configuration: IAgentConfiguration | string | null | undefined
+): IAgentInstantiationConfig | null {
+    const parsedConfig =
+        typeof configuration === 'string'
+            ? ParseAgentConfiguration(configuration)
+            : configuration && IsPlainObject(configuration)
+                ? configuration
+                : null;
+    return parsedConfig?.instantiation
+        ? ParseAgentInstantiationConfig(JSON.stringify({ instantiation: parsedConfig.instantiation }))
+        : null;
+}
+
+function parseInstantiationFromTypeConfig(
+    typeConfiguration: AgentConfigJsonObject | string | null | undefined
+): IAgentInstantiationConfig | null {
+    if (typeof typeConfiguration === 'string') {
+        return ParseAgentInstantiationConfig(typeConfiguration);
+    }
+    if (typeConfiguration && IsPlainObject(typeConfiguration)) {
+        return ParseAgentInstantiationConfig(JSON.stringify(typeConfiguration));
+    }
+    return null;
+}
+
 /**
  * Resolves canonical agent instantiation config (`IAgentConfiguration.instantiation`) with
  * fallback to legacy `TypeConfiguration.instantiation` (canonical keys take precedence per key).
@@ -216,25 +242,9 @@ export function ResolveAgentInstantiationConfig(
     configuration: IAgentConfiguration | string | null | undefined,
     typeConfiguration?: AgentConfigJsonObject | string | null | undefined
 ): IAgentInstantiationConfig | null {
-    const parsedConfig =
-        typeof configuration === 'string'
-            ? ParseAgentConfiguration(configuration)
-            : configuration && IsPlainObject(configuration)
-                ? configuration
-                : null;
-    const fromConfig = parsedConfig?.instantiation
-        ? ParseAgentInstantiationConfig(JSON.stringify({ instantiation: parsedConfig.instantiation }))
-        : null;
-    const fromTypeConfig =
-        typeof typeConfiguration === 'string'
-            ? ParseAgentInstantiationConfig(typeConfiguration)
-            : typeConfiguration && IsPlainObject(typeConfiguration)
-                ? ParseAgentInstantiationConfig(JSON.stringify(typeConfiguration))
-                : null;
+    const fromConfig = parseInstantiationFromAgentConfig(configuration);
+    const fromTypeConfig = parseInstantiationFromTypeConfig(typeConfiguration);
 
-    if (!fromConfig && !fromTypeConfig) {
-        return null;
-    }
     if (!fromConfig) {
         return fromTypeConfig;
     }
@@ -247,6 +257,26 @@ export function ResolveAgentInstantiationConfig(
     };
 }
 
+function validateRawJsonObjectColumn(
+    colName: 'RerankerConfiguration' | 'ScopeConfig',
+    raw: string | null | undefined,
+    errors: string[]
+): void {
+    if (raw === undefined || raw === null || raw.trim().length === 0) {
+        return;
+    }
+    const parsed = parseJsonWithError(raw);
+    if (parsed.errorMessage !== undefined) {
+        errors.push(`${colName} is not valid JSON: ${parsed.errorMessage}`);
+        return;
+    }
+    if (!IsPlainObject(parsed.value)) {
+        errors.push(`${colName} must be a JSON object or null.`);
+        return;
+    }
+    collectForbiddenKeys(parsed.value, colName, errors);
+}
+
 /**
  * Validates ONLY the caller-dirty legacy `AIAgent` column subset (including raw JSON object columns
  * `RerankerConfiguration` and `ScopeConfig`, plus mapped `IAgentConfiguration` range/enum checks)
@@ -256,29 +286,10 @@ export function ValidateLegacyAgentConfigFields(
     dirtyValues: Partial<LegacyAIAgentConfigColumns>
 ): string[] {
     const errors: string[] = [];
-    const validateRawJsonObjectColumn = (colName: 'RerankerConfiguration' | 'ScopeConfig', raw: string | null | undefined): void => {
-        if (raw === undefined || raw === null || raw.trim().length === 0) {
-            return;
+    for (const colName of ['RerankerConfiguration', 'ScopeConfig'] as const) {
+        if (Object.prototype.hasOwnProperty.call(dirtyValues, colName)) {
+            validateRawJsonObjectColumn(colName, dirtyValues[colName], errors);
         }
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(raw);
-        } catch (error) {
-            errors.push(`${colName} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
-            return;
-        }
-        if (!IsPlainObject(parsed)) {
-            errors.push(`${colName} must be a JSON object or null.`);
-            return;
-        }
-        collectForbiddenKeys(parsed, colName, errors);
-    };
-
-    if (Object.prototype.hasOwnProperty.call(dirtyValues, 'RerankerConfiguration')) {
-        validateRawJsonObjectColumn('RerankerConfiguration', dirtyValues.RerankerConfiguration);
-    }
-    if (Object.prototype.hasOwnProperty.call(dirtyValues, 'ScopeConfig')) {
-        validateRawJsonObjectColumn('ScopeConfig', dirtyValues.ScopeConfig);
     }
 
     const patch = BuildAgentConfigurationFromLegacyFields(dirtyValues);
@@ -302,6 +313,19 @@ export function ValidateLegacyAgentTypeConfigFields(
     return ValidateAgentConfigurationJson(JSON.stringify(patch), 'DefaultAgentConfiguration');
 }
 
+type ConfigSectionName =
+    | 'execution'
+    | 'contextWindow'
+    | 'memory'
+    | 'payload'
+    | 'subAgentExecution'
+    | 'attachments'
+    | 'artifacts'
+    | 'scope'
+    | 'skills'
+    | 'clientTools'
+    | 'recording';
+
 const OBJECT_SECTION_KEYS: ReadonlyArray<keyof IAgentConfiguration> = [
     'execution',
     'contextWindow',
@@ -319,26 +343,33 @@ const OBJECT_SECTION_KEYS: ReadonlyArray<keyof IAgentConfiguration> = [
     'UserPolicySettingsSchema',
 ];
 
-function parseJsonStringArray(raw: string | null | undefined): string[] | null {
+function tryParseNonEmptyJson(raw: string | null | undefined): unknown | undefined {
     if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return null;
+        return undefined;
     }
     try {
-        const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-            return parsed.filter((v): v is string => typeof v === 'string');
-        }
+        return JSON.parse(raw) as unknown;
     } catch {
-        // Malformed legacy JSON must return null (never comma-split into bogus path tokens)
-        // so callers and sub-agent payload path resolvers preserve fail-open ['*'] semantics.
-        return null;
+        return undefined;
     }
-    return null;
 }
 
-function assignLegacyJsonStringArray<K extends 'downstreamPaths' | 'upstreamPaths' | 'selfReadPaths' | 'selfWritePaths'>(
-    target: NonNullable<IAgentConfiguration['payload']>,
-    key: K,
+function parseJsonWithError(raw: string): { value?: unknown; errorMessage?: string } {
+    try {
+        return { value: JSON.parse(raw) as unknown };
+    } catch (error) {
+        return { errorMessage: error instanceof Error ? error.message : String(error) };
+    }
+}
+
+function parseJsonStringArray(raw: string | null | undefined): string[] | null {
+    const parsed = tryParseNonEmptyJson(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : null;
+}
+
+function assignLegacyJsonStringArrayToRecord(
+    target: Record<string, unknown>,
+    key: string,
     raw: string | null | undefined
 ): void {
     if (raw === undefined) {
@@ -355,36 +386,28 @@ function assignLegacyJsonStringArray<K extends 'downstreamPaths' | 'upstreamPath
 }
 
 function parseJsonRecord(raw: string | null | undefined): { [key: string]: unknown } | null {
-    if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return null;
-    }
-    try {
-        const parsed: unknown = JSON.parse(raw);
-        if (IsPlainObject(parsed)) {
-            return { ...(parsed as { [key: string]: unknown }) };
-        }
-    } catch {
-        return null;
-    }
-    return null;
+    const parsed = tryParseNonEmptyJson(raw);
+    return IsPlainObject(parsed) ? { ...parsed } : null;
 }
 
 const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizePlainRecord(rec: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(rec)) {
+        if (!FORBIDDEN_CONFIG_KEYS.has(key)) {
+            out[key] = sanitizePlainValue(rec[key]);
+        }
+    }
+    return out;
+}
 
 function sanitizePlainValue(val: unknown): unknown {
     if (Array.isArray(val)) {
         return val.map((item) => sanitizePlainValue(item));
     }
     if (IsPlainObject(val)) {
-        const rec = val as Record<string, unknown>;
-        const out: Record<string, unknown> = {};
-        for (const key of Object.keys(rec)) {
-            if (FORBIDDEN_CONFIG_KEYS.has(key)) {
-                continue;
-            }
-            out[key] = sanitizePlainValue(rec[key]);
-        }
-        return out;
+        return sanitizePlainRecord(val);
     }
     return val;
 }
@@ -397,13 +420,12 @@ function collectForbiddenKeys(val: unknown, pathPrefix: string, errors: string[]
         return;
     }
     if (IsPlainObject(val)) {
-        const rec = val as Record<string, unknown>;
-        for (const key of Object.getOwnPropertyNames(rec)) {
+        for (const key of Object.getOwnPropertyNames(val)) {
             if (FORBIDDEN_CONFIG_KEYS.has(key)) {
                 errors.push(`${pathPrefix}.${key} is a forbidden prototype-pollution key.`);
                 continue;
             }
-            collectForbiddenKeys(rec[key], `${pathPrefix}.${key}`, errors);
+            collectForbiddenKeys(val[key], `${pathPrefix}.${key}`, errors);
         }
     }
 }
@@ -414,19 +436,14 @@ function collectForbiddenKeys(val: unknown, pathPrefix: string, errors: string[]
  * Returns `null` when absent, empty, invalid JSON, or not a plain JSON object.
  */
 export function ParseAgentConfiguration(json: string | null | undefined): IAgentConfiguration | null {
-    if (typeof json !== 'string' || json.trim().length === 0) {
-        return null;
-    }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(json);
-    } catch {
-        return null;
-    }
+    const parsed = tryParseNonEmptyJson(json);
     if (!IsPlainObject(parsed)) {
         return null;
     }
-    const copy: IAgentConfiguration = sanitizePlainValue(parsed) as IAgentConfiguration;
+    const copy: IAgentConfiguration = Object.assign<IAgentConfiguration, Record<string, unknown>>(
+        {},
+        sanitizePlainRecord(parsed)
+    );
     for (const key of OBJECT_SECTION_KEYS) {
         const val = copy[key];
         if (val !== undefined && val !== null && !IsPlainObject(val)) {
@@ -439,34 +456,23 @@ export function ParseAgentConfiguration(json: string | null | undefined): IAgent
     return copy;
 }
 
-function mergePlainRecords(
-    base: { [key: string]: unknown },
-    override: { [key: string]: unknown }
-): { [key: string]: unknown } {
-    const out: { [key: string]: unknown } = {};
-    for (const key of Object.keys(base)) {
-        if (FORBIDDEN_CONFIG_KEYS.has(key)) {
-            continue;
+function mergePlainRecords(base: object, override: object): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    const baseEntries: ReadonlyArray<[string, unknown]> = Object.entries(base);
+    for (const [key, val] of baseEntries) {
+        if (!FORBIDDEN_CONFIG_KEYS.has(key)) {
+            out[key] = val;
         }
-        out[key] = base[key];
     }
-    for (const key of Object.keys(override)) {
-        if (FORBIDDEN_CONFIG_KEYS.has(key)) {
-            continue;
-        }
-        const overVal = override[key];
-        if (overVal === undefined) {
+    const overEntries: ReadonlyArray<[string, unknown]> = Object.entries(override);
+    for (const [key, overVal] of overEntries) {
+        if (FORBIDDEN_CONFIG_KEYS.has(key) || overVal === undefined) {
             continue;
         }
         const baseVal = Object.prototype.hasOwnProperty.call(out, key) ? out[key] : undefined;
-        if (IsPlainObject(baseVal) && IsPlainObject(overVal)) {
-            out[key] = mergePlainRecords(
-                baseVal as { [key: string]: unknown },
-                overVal as { [key: string]: unknown }
-            );
-        } else {
-            out[key] = overVal;
-        }
+        out[key] = IsPlainObject(baseVal) && IsPlainObject(overVal)
+            ? mergePlainRecords(baseVal, overVal)
+            : overVal;
     }
     return out;
 }
@@ -480,9 +486,141 @@ export function DeepMergeAgentConfigurations(
     base: IAgentConfiguration | null | undefined,
     override: IAgentConfiguration | null | undefined
 ): IAgentConfiguration {
-    const baseObj = base ? (base as unknown as { [key: string]: unknown }) : {};
-    const overObj = override ? (override as unknown as { [key: string]: unknown }) : {};
-    return mergePlainRecords(baseObj, overObj) as unknown as IAgentConfiguration;
+    const merged = mergePlainRecords(base ?? {}, override ?? {});
+    return Object.assign<IAgentConfiguration, Record<string, unknown>>({}, merged);
+}
+
+type LegacyFieldSyncKind =
+    | 'boolean'
+    | 'nonNullEnum'
+    | 'nonNullNumber'
+    | 'nullableNumber'
+    | 'nullableString'
+    | 'jsonRecord'
+    | 'nonNullJsonStringArray'
+    | 'nullableJsonStringArray';
+
+interface LegacyFieldSpecBase {
+    readonly section: ConfigSectionName;
+    readonly jsonKey: string;
+    readonly kind: LegacyFieldSyncKind;
+    readonly narrowOnly?: boolean;
+}
+
+interface LegacyFieldSpec<TLegacy extends object> extends LegacyFieldSpecBase {
+    readonly col: keyof TLegacy;
+    readonly dbDefault: TLegacy[keyof TLegacy];
+}
+
+const AGENT_LEGACY_FIELD_SPECS: ReadonlyArray<LegacyFieldSpec<LegacyAIAgentConfigColumns>> = [
+    // execution
+    { col: 'ModelSelectionMode', section: 'execution', jsonKey: 'modelSelectionMode', kind: 'nonNullEnum', dbDefault: 'Agent Type' },
+    { col: 'DefaultPromptEffortLevel', section: 'execution', jsonKey: 'defaultPromptEffortLevel', kind: 'nullableNumber', dbDefault: null },
+    { col: 'ChatHandlingOption', section: 'execution', jsonKey: 'chatHandlingOption', kind: 'nullableString', dbDefault: null },
+    { col: 'SupportsPlanMode', section: 'execution', jsonKey: 'supportsPlanMode', kind: 'boolean', dbDefault: true, narrowOnly: true },
+    { col: 'RequirePlanMode', section: 'execution', jsonKey: 'requirePlanMode', kind: 'boolean', dbDefault: false, narrowOnly: true },
+    { col: 'DeclareActionsAsNativeTools', section: 'execution', jsonKey: 'declareActionsAsNativeTools', kind: 'boolean', dbDefault: true },
+    // contextWindow
+    { col: 'EnableContextCompression', section: 'contextWindow', jsonKey: 'enableCompression', kind: 'boolean', dbDefault: false },
+    { col: 'ContextCompressionMessageThreshold', section: 'contextWindow', jsonKey: 'compressionMessageThreshold', kind: 'nullableNumber', dbDefault: null },
+    { col: 'ContextCompressionPromptID', section: 'contextWindow', jsonKey: 'compressionPromptID', kind: 'nullableString', dbDefault: null },
+    { col: 'ContextCompressionMessageRetentionCount', section: 'contextWindow', jsonKey: 'compressionMessageRetentionCount', kind: 'nullableNumber', dbDefault: null },
+    { col: 'ContextWindowMaxTokens', section: 'contextWindow', jsonKey: 'maxTokens', kind: 'nullableNumber', dbDefault: null },
+    { col: 'CompactionTriggerPercent', section: 'contextWindow', jsonKey: 'compactionTriggerPercent', kind: 'nullableNumber', dbDefault: null },
+    { col: 'CompactionTargetPercent', section: 'contextWindow', jsonKey: 'compactionTargetPercent', kind: 'nullableNumber', dbDefault: null },
+    { col: 'ConversationSummaryPromptID', section: 'contextWindow', jsonKey: 'summaryPromptID', kind: 'nullableString', dbDefault: null },
+    // memory
+    { col: 'InjectNotes', section: 'memory', jsonKey: 'injectNotes', kind: 'boolean', dbDefault: true },
+    { col: 'MaxNotesToInject', section: 'memory', jsonKey: 'maxNotesToInject', kind: 'nonNullNumber', dbDefault: 5 },
+    { col: 'NoteInjectionStrategy', section: 'memory', jsonKey: 'noteInjectionStrategy', kind: 'nonNullEnum', dbDefault: 'Relevant' },
+    { col: 'InjectExamples', section: 'memory', jsonKey: 'injectExamples', kind: 'boolean', dbDefault: false },
+    { col: 'MaxExamplesToInject', section: 'memory', jsonKey: 'maxExamplesToInject', kind: 'nonNullNumber', dbDefault: 3 },
+    { col: 'ExampleInjectionStrategy', section: 'memory', jsonKey: 'exampleInjectionStrategy', kind: 'nonNullEnum', dbDefault: 'Semantic' },
+    { col: 'NoteRetentionDays', section: 'memory', jsonKey: 'noteRetentionDays', kind: 'nullableNumber', dbDefault: 90 },
+    { col: 'ExampleRetentionDays', section: 'memory', jsonKey: 'exampleRetentionDays', kind: 'nullableNumber', dbDefault: 180 },
+    { col: 'AutoArchiveEnabled', section: 'memory', jsonKey: 'autoArchiveEnabled', kind: 'boolean', dbDefault: true },
+    { col: 'AllowMemoryWrite', section: 'memory', jsonKey: 'allowMemoryWrite', kind: 'boolean', dbDefault: true, narrowOnly: true },
+    { col: 'RerankerConfiguration', section: 'memory', jsonKey: 'reranker', kind: 'jsonRecord', dbDefault: null },
+    // payload
+    { col: 'PayloadDownstreamPaths', section: 'payload', jsonKey: 'downstreamPaths', kind: 'nonNullJsonStringArray', dbDefault: '["*"]' },
+    { col: 'PayloadUpstreamPaths', section: 'payload', jsonKey: 'upstreamPaths', kind: 'nonNullJsonStringArray', dbDefault: '["*"]' },
+    { col: 'PayloadSelfReadPaths', section: 'payload', jsonKey: 'selfReadPaths', kind: 'nullableJsonStringArray', dbDefault: null },
+    { col: 'PayloadSelfWritePaths', section: 'payload', jsonKey: 'selfWritePaths', kind: 'nullableJsonStringArray', dbDefault: null },
+    { col: 'PayloadScope', section: 'payload', jsonKey: 'scope', kind: 'nullableString', dbDefault: null },
+    { col: 'StartingPayloadValidation', section: 'payload', jsonKey: 'startingValidationSchema', kind: 'nullableString', dbDefault: null },
+    { col: 'StartingPayloadValidationMode', section: 'payload', jsonKey: 'startingValidationMode', kind: 'nonNullEnum', dbDefault: 'Fail' },
+    { col: 'FinalPayloadValidation', section: 'payload', jsonKey: 'finalValidationSchema', kind: 'nullableString', dbDefault: null },
+    { col: 'FinalPayloadValidationMode', section: 'payload', jsonKey: 'finalValidationMode', kind: 'nonNullEnum', dbDefault: 'Retry' },
+    { col: 'FinalPayloadValidationMaxRetries', section: 'payload', jsonKey: 'finalValidationMaxRetries', kind: 'nonNullNumber', dbDefault: 3 },
+    // subAgentExecution
+    { col: 'ExecutionMode', section: 'subAgentExecution', jsonKey: 'mode', kind: 'nonNullEnum', dbDefault: 'Sequential' },
+    { col: 'MinExecutionsPerRun', section: 'subAgentExecution', jsonKey: 'minExecutionsPerRun', kind: 'nullableNumber', dbDefault: null },
+    { col: 'MaxExecutionsPerRun', section: 'subAgentExecution', jsonKey: 'maxExecutionsPerRun', kind: 'nullableNumber', dbDefault: null },
+    { col: 'MaxSubAgentConsultRounds', section: 'subAgentExecution', jsonKey: 'maxConsultRounds', kind: 'nullableNumber', dbDefault: null },
+    // attachments
+    { col: 'MessageMode', section: 'attachments', jsonKey: 'messageMode', kind: 'nonNullEnum', dbDefault: 'None' },
+    { col: 'MaxMessages', section: 'attachments', jsonKey: 'maxMessages', kind: 'nullableNumber', dbDefault: null },
+    { col: 'AttachmentRootPath', section: 'attachments', jsonKey: 'rootPath', kind: 'nullableString', dbDefault: null },
+    { col: 'InlineStorageThresholdBytes', section: 'attachments', jsonKey: 'inlineStorageThresholdBytes', kind: 'nullableNumber', dbDefault: null },
+    { col: 'AcceptUnregisteredFiles', section: 'attachments', jsonKey: 'acceptUnregisteredFiles', kind: 'boolean', dbDefault: false, narrowOnly: true },
+    // artifacts
+    { col: 'ArtifactCreationMode', section: 'artifacts', jsonKey: 'creationMode', kind: 'nonNullEnum', dbDefault: 'Always' },
+    { col: 'DefaultArtifactTypeID', section: 'artifacts', jsonKey: 'defaultArtifactTypeID', kind: 'nullableString', dbDefault: null },
+    // scope
+    { col: 'SearchScopeAccess', section: 'scope', jsonKey: 'searchScopeAccess', kind: 'nonNullEnum', dbDefault: 'None', narrowOnly: true },
+    { col: 'ScopeConfig', section: 'scope', jsonKey: 'secondaryScopeConfig', kind: 'jsonRecord', dbDefault: null },
+    // skills
+    { col: 'SkillActivationMode', section: 'skills', jsonKey: 'activationMode', kind: 'nonNullEnum', dbDefault: 'RequestedOnly', narrowOnly: true },
+    // clientTools
+    { col: 'AllowEphemeralClientTools', section: 'clientTools', jsonKey: 'allowEphemeral', kind: 'boolean', dbDefault: true, narrowOnly: true },
+    // recording
+    { col: 'RecordingDefault', section: 'recording', jsonKey: 'defaultMode', kind: 'nullableString', dbDefault: null },
+];
+
+const AGENT_TYPE_LEGACY_FIELD_SPECS: ReadonlyArray<LegacyFieldSpec<LegacyAIAgentTypeConfigColumns>> = [
+    { col: 'ContextCompressionMessageThreshold', section: 'contextWindow', jsonKey: 'compressionMessageThreshold', kind: 'nullableNumber', dbDefault: null },
+    { col: 'ContextCompressionPromptID', section: 'contextWindow', jsonKey: 'compressionPromptID', kind: 'nullableString', dbDefault: null },
+    { col: 'ContextCompressionMessageRetentionCount', section: 'contextWindow', jsonKey: 'compressionMessageRetentionCount', kind: 'nullableNumber', dbDefault: null },
+    { col: 'ContextWindowMaxTokens', section: 'contextWindow', jsonKey: 'maxTokens', kind: 'nullableNumber', dbDefault: null },
+    { col: 'CompactionTriggerPercent', section: 'contextWindow', jsonKey: 'compactionTriggerPercent', kind: 'nonNullNumber', dbDefault: 75 },
+    { col: 'CompactionTargetPercent', section: 'contextWindow', jsonKey: 'compactionTargetPercent', kind: 'nonNullNumber', dbDefault: 30 },
+    { col: 'ConversationSummaryPromptID', section: 'contextWindow', jsonKey: 'summaryPromptID', kind: 'nullableString', dbDefault: null },
+];
+
+function applyLegacyValueToSection(
+    sectionObj: Record<string, unknown>,
+    spec: LegacyFieldSpecBase,
+    legacyVal: unknown
+): void {
+    const strOrNull: string | null = typeof legacyVal === 'string' ? legacyVal : null;
+    if (spec.kind === 'jsonRecord') {
+        sectionObj[spec.jsonKey] = parseJsonRecord(strOrNull);
+        return;
+    }
+    if (spec.kind === 'nonNullJsonStringArray' || spec.kind === 'nullableJsonStringArray') {
+        assignLegacyJsonStringArrayToRecord(sectionObj, spec.jsonKey, strOrNull);
+        return;
+    }
+    sectionObj[spec.jsonKey] = legacyVal;
+}
+
+function buildConfigurationFromLegacyFieldsCore<TLegacy extends object>(
+    row: Partial<TLegacy>,
+    specs: ReadonlyArray<LegacyFieldSpec<TLegacy>>
+): IAgentConfiguration {
+    const cfg: Record<string, Record<string, unknown>> = {};
+    for (const spec of specs) {
+        const legacyVal = row[spec.col];
+        if (legacyVal === undefined) {
+            continue;
+        }
+        const sectionObj = cfg[spec.section] ?? {};
+        applyLegacyValueToSection(sectionObj, spec, legacyVal);
+        if (Object.keys(sectionObj).length > 0) {
+            cfg[spec.section] = sectionObj;
+        }
+    }
+    return Object.assign<IAgentConfiguration, Record<string, Record<string, unknown>>>({}, cfg);
 }
 
 /**
@@ -492,91 +630,7 @@ export function DeepMergeAgentConfigurations(
 export function BuildAgentConfigurationFromLegacyFields(
     row: Partial<LegacyAIAgentConfigColumns>
 ): IAgentConfiguration {
-    const cfg: IAgentConfiguration = {};
-
-    const execution: NonNullable<IAgentConfiguration['execution']> = {};
-    if (row.ModelSelectionMode !== undefined) execution.modelSelectionMode = row.ModelSelectionMode;
-    if (row.DefaultPromptEffortLevel !== undefined) execution.defaultPromptEffortLevel = row.DefaultPromptEffortLevel;
-    if (row.ChatHandlingOption !== undefined) execution.chatHandlingOption = row.ChatHandlingOption;
-    if (row.SupportsPlanMode !== undefined) execution.supportsPlanMode = row.SupportsPlanMode;
-    if (row.RequirePlanMode !== undefined) execution.requirePlanMode = row.RequirePlanMode;
-    if (row.DeclareActionsAsNativeTools !== undefined) execution.declareActionsAsNativeTools = row.DeclareActionsAsNativeTools;
-    if (Object.keys(execution).length > 0) cfg.execution = execution;
-
-    const contextWindow: NonNullable<IAgentConfiguration['contextWindow']> = {};
-    if (row.EnableContextCompression !== undefined) contextWindow.enableCompression = row.EnableContextCompression;
-    if (row.ContextCompressionMessageThreshold !== undefined) contextWindow.compressionMessageThreshold = row.ContextCompressionMessageThreshold;
-    if (row.ContextCompressionPromptID !== undefined) contextWindow.compressionPromptID = row.ContextCompressionPromptID;
-    if (row.ContextCompressionMessageRetentionCount !== undefined) contextWindow.compressionMessageRetentionCount = row.ContextCompressionMessageRetentionCount;
-    if (row.ContextWindowMaxTokens !== undefined) contextWindow.maxTokens = row.ContextWindowMaxTokens;
-    if (row.CompactionTriggerPercent !== undefined) contextWindow.compactionTriggerPercent = row.CompactionTriggerPercent;
-    if (row.CompactionTargetPercent !== undefined) contextWindow.compactionTargetPercent = row.CompactionTargetPercent;
-    if (row.ConversationSummaryPromptID !== undefined) contextWindow.summaryPromptID = row.ConversationSummaryPromptID;
-    if (Object.keys(contextWindow).length > 0) cfg.contextWindow = contextWindow;
-
-    const memory: NonNullable<IAgentConfiguration['memory']> = {};
-    if (row.InjectNotes !== undefined) memory.injectNotes = row.InjectNotes;
-    if (row.MaxNotesToInject !== undefined) memory.maxNotesToInject = row.MaxNotesToInject;
-    if (row.NoteInjectionStrategy !== undefined) memory.noteInjectionStrategy = row.NoteInjectionStrategy;
-    if (row.InjectExamples !== undefined) memory.injectExamples = row.InjectExamples;
-    if (row.MaxExamplesToInject !== undefined) memory.maxExamplesToInject = row.MaxExamplesToInject;
-    if (row.ExampleInjectionStrategy !== undefined) memory.exampleInjectionStrategy = row.ExampleInjectionStrategy;
-    if (row.NoteRetentionDays !== undefined) memory.noteRetentionDays = row.NoteRetentionDays;
-    if (row.ExampleRetentionDays !== undefined) memory.exampleRetentionDays = row.ExampleRetentionDays;
-    if (row.AutoArchiveEnabled !== undefined) memory.autoArchiveEnabled = row.AutoArchiveEnabled;
-    if (row.AllowMemoryWrite !== undefined) memory.allowMemoryWrite = row.AllowMemoryWrite;
-    if (row.RerankerConfiguration !== undefined) memory.reranker = parseJsonRecord(row.RerankerConfiguration);
-    if (Object.keys(memory).length > 0) cfg.memory = memory;
-
-    const payload: NonNullable<IAgentConfiguration['payload']> = {};
-    assignLegacyJsonStringArray(payload, 'downstreamPaths', row.PayloadDownstreamPaths);
-    assignLegacyJsonStringArray(payload, 'upstreamPaths', row.PayloadUpstreamPaths);
-    assignLegacyJsonStringArray(payload, 'selfReadPaths', row.PayloadSelfReadPaths);
-    assignLegacyJsonStringArray(payload, 'selfWritePaths', row.PayloadSelfWritePaths);
-    if (row.PayloadScope !== undefined) payload.scope = row.PayloadScope;
-    if (row.StartingPayloadValidation !== undefined) payload.startingValidationSchema = row.StartingPayloadValidation;
-    if (row.StartingPayloadValidationMode !== undefined) payload.startingValidationMode = row.StartingPayloadValidationMode;
-    if (row.FinalPayloadValidation !== undefined) payload.finalValidationSchema = row.FinalPayloadValidation;
-    if (row.FinalPayloadValidationMode !== undefined) payload.finalValidationMode = row.FinalPayloadValidationMode;
-    if (row.FinalPayloadValidationMaxRetries !== undefined) payload.finalValidationMaxRetries = row.FinalPayloadValidationMaxRetries;
-    if (Object.keys(payload).length > 0) cfg.payload = payload;
-
-    const subAgentExecution: NonNullable<IAgentConfiguration['subAgentExecution']> = {};
-    if (row.ExecutionMode !== undefined) subAgentExecution.mode = row.ExecutionMode;
-    if (row.MinExecutionsPerRun !== undefined) subAgentExecution.minExecutionsPerRun = row.MinExecutionsPerRun;
-    if (row.MaxExecutionsPerRun !== undefined) subAgentExecution.maxExecutionsPerRun = row.MaxExecutionsPerRun;
-    if (row.MaxSubAgentConsultRounds !== undefined) subAgentExecution.maxConsultRounds = row.MaxSubAgentConsultRounds;
-    if (Object.keys(subAgentExecution).length > 0) cfg.subAgentExecution = subAgentExecution;
-
-    const attachments: NonNullable<IAgentConfiguration['attachments']> = {};
-    if (row.MessageMode !== undefined) attachments.messageMode = row.MessageMode;
-    if (row.MaxMessages !== undefined) attachments.maxMessages = row.MaxMessages;
-    if (row.AttachmentRootPath !== undefined) attachments.rootPath = row.AttachmentRootPath;
-    if (row.InlineStorageThresholdBytes !== undefined) attachments.inlineStorageThresholdBytes = row.InlineStorageThresholdBytes;
-    if (row.AcceptUnregisteredFiles !== undefined) attachments.acceptUnregisteredFiles = row.AcceptUnregisteredFiles;
-    if (Object.keys(attachments).length > 0) cfg.attachments = attachments;
-
-    const artifacts: NonNullable<IAgentConfiguration['artifacts']> = {};
-    if (row.ArtifactCreationMode !== undefined) artifacts.creationMode = row.ArtifactCreationMode;
-    if (row.DefaultArtifactTypeID !== undefined) artifacts.defaultArtifactTypeID = row.DefaultArtifactTypeID;
-    if (Object.keys(artifacts).length > 0) cfg.artifacts = artifacts;
-
-    const scope: NonNullable<IAgentConfiguration['scope']> = {};
-    if (row.SearchScopeAccess !== undefined) scope.searchScopeAccess = row.SearchScopeAccess;
-    if (row.ScopeConfig !== undefined) scope.secondaryScopeConfig = parseJsonRecord(row.ScopeConfig);
-    if (Object.keys(scope).length > 0) cfg.scope = scope;
-
-    if (row.SkillActivationMode !== undefined) {
-        cfg.skills = { activationMode: row.SkillActivationMode };
-    }
-    if (row.AllowEphemeralClientTools !== undefined) {
-        cfg.clientTools = { allowEphemeral: row.AllowEphemeralClientTools };
-    }
-    if (row.RecordingDefault !== undefined) {
-        cfg.recording = { defaultMode: row.RecordingDefault };
-    }
-
-    return cfg;
+    return buildConfigurationFromLegacyFieldsCore(row, AGENT_LEGACY_FIELD_SPECS);
 }
 
 /**
@@ -607,15 +661,7 @@ export function AgentConfigurationHasLegacyField<K extends keyof LegacyAIAgentCo
 export function BuildAgentTypeConfigurationFromLegacyFields(
     row: Partial<LegacyAIAgentTypeConfigColumns>
 ): IAgentConfiguration {
-    const contextWindow: NonNullable<IAgentConfiguration['contextWindow']> = {};
-    if (row.ContextCompressionMessageThreshold !== undefined) contextWindow.compressionMessageThreshold = row.ContextCompressionMessageThreshold;
-    if (row.ContextCompressionPromptID !== undefined) contextWindow.compressionPromptID = row.ContextCompressionPromptID;
-    if (row.ContextCompressionMessageRetentionCount !== undefined) contextWindow.compressionMessageRetentionCount = row.ContextCompressionMessageRetentionCount;
-    if (row.ContextWindowMaxTokens !== undefined) contextWindow.maxTokens = row.ContextWindowMaxTokens;
-    if (row.CompactionTriggerPercent !== undefined) contextWindow.compactionTriggerPercent = row.CompactionTriggerPercent;
-    if (row.CompactionTargetPercent !== undefined) contextWindow.compactionTargetPercent = row.CompactionTargetPercent;
-    if (row.ConversationSummaryPromptID !== undefined) contextWindow.summaryPromptID = row.ConversationSummaryPromptID;
-    return Object.keys(contextWindow).length > 0 ? { contextWindow } : {};
+    return buildConfigurationFromLegacyFieldsCore(row, AGENT_TYPE_LEGACY_FIELD_SPECS);
 }
 
 /**
@@ -630,31 +676,345 @@ export interface BidirectionalConfigSyncResult<TLegacy extends object> {
     LegacyColumnUpdates: Partial<TLegacy>;
 }
 
-/**
- * Validates raw `IAgentConfiguration` JSON syntax, forbidden prototype-pollution keys, root shape,
- * section shapes, enum value lists, string arrays, and numeric range bounds.
- * Returns an array of human-readable error strings (empty when absent or valid).
- */
-export function ValidateAgentConfigurationJson(
-    json: string | null | undefined,
-    fieldLabel: string = 'Configuration'
-): string[] {
-    if (json === null || json === undefined || json.trim().length === 0) {
-        return [];
-    }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(json);
-    } catch (error) {
-        return [`${fieldLabel} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`];
-    }
-    if (!IsPlainObject(parsed)) {
-        return [`${fieldLabel} must be a JSON object.`];
-    }
-    const errors: string[] = [];
-    collectForbiddenKeys(parsed, fieldLabel, errors);
+type FieldValidationRule =
+    | { readonly key: string; readonly kind: 'bool' }
+    | { readonly key: string; readonly kind: 'str' }
+    | { readonly key: string; readonly kind: 'strArray' }
+    | { readonly key: string; readonly kind: 'plainObj' }
+    | { readonly key: string; readonly kind: 'enum'; readonly allowed: readonly string[] }
+    | { readonly key: string; readonly kind: 'num'; readonly min?: number; readonly max?: number; readonly integer?: boolean };
 
-    const obj = parsed as { [key: string]: unknown };
+interface SectionValidationSpec {
+    readonly section: ConfigSectionName | 'instantiation';
+    readonly rules: ReadonlyArray<FieldValidationRule>;
+}
+
+interface ValidationIssueContext {
+    readonly fieldLabel: string;
+    readonly section: string;
+    readonly errors: string[];
+}
+
+const SECTION_VALIDATION_SPECS: ReadonlyArray<SectionValidationSpec> = [
+    {
+        section: 'execution',
+        rules: [
+            { key: 'modelSelectionMode', kind: 'enum', allowed: ['Agent', 'Agent Type'] },
+            { key: 'defaultPromptEffortLevel', kind: 'num', min: 0, max: 100, integer: true },
+            { key: 'chatHandlingOption', kind: 'enum', allowed: ['Consult', 'Failed', 'Retry', 'Success'] },
+            { key: 'supportsPlanMode', kind: 'bool' },
+            { key: 'requirePlanMode', kind: 'bool' },
+            { key: 'declareActionsAsNativeTools', kind: 'bool' },
+        ],
+    },
+    {
+        section: 'contextWindow',
+        rules: [
+            { key: 'enableCompression', kind: 'bool' },
+            { key: 'compressionMessageThreshold', kind: 'num', min: 1, integer: true },
+            { key: 'compressionPromptID', kind: 'str' },
+            { key: 'compressionMessageRetentionCount', kind: 'num', min: 0, integer: true },
+            { key: 'maxTokens', kind: 'num', min: 1, integer: true },
+            { key: 'compactionTriggerPercent', kind: 'num', min: 0, max: 100 },
+            { key: 'compactionTargetPercent', kind: 'num', min: 0, max: 100 },
+            { key: 'summaryPromptID', kind: 'str' },
+        ],
+    },
+    {
+        section: 'memory',
+        rules: [
+            { key: 'injectNotes', kind: 'bool' },
+            { key: 'maxNotesToInject', kind: 'num', min: 0, integer: true },
+            { key: 'noteInjectionStrategy', kind: 'enum', allowed: ['All', 'Recent', 'Relevant'] },
+            { key: 'injectExamples', kind: 'bool' },
+            { key: 'maxExamplesToInject', kind: 'num', min: 0, integer: true },
+            { key: 'exampleInjectionStrategy', kind: 'enum', allowed: ['Rated', 'Recent', 'Semantic'] },
+            { key: 'noteRetentionDays', kind: 'num', min: 0, integer: true },
+            { key: 'exampleRetentionDays', kind: 'num', min: 0, integer: true },
+            { key: 'autoArchiveEnabled', kind: 'bool' },
+            { key: 'allowMemoryWrite', kind: 'bool' },
+            { key: 'reranker', kind: 'plainObj' },
+        ],
+    },
+    {
+        section: 'payload',
+        rules: [
+            { key: 'downstreamPaths', kind: 'strArray' },
+            { key: 'upstreamPaths', kind: 'strArray' },
+            { key: 'selfReadPaths', kind: 'strArray' },
+            { key: 'selfWritePaths', kind: 'strArray' },
+            { key: 'scope', kind: 'str' },
+            { key: 'startingValidationSchema', kind: 'str' },
+            { key: 'startingValidationMode', kind: 'enum', allowed: ['Fail', 'Warn'] },
+            { key: 'finalValidationSchema', kind: 'str' },
+            { key: 'finalValidationMode', kind: 'enum', allowed: ['Fail', 'Retry', 'Warn'] },
+            { key: 'finalValidationMaxRetries', kind: 'num', min: 0, integer: true },
+        ],
+    },
+    {
+        section: 'subAgentExecution',
+        rules: [
+            { key: 'mode', kind: 'enum', allowed: ['Parallel', 'Sequential'] },
+            { key: 'minExecutionsPerRun', kind: 'num', min: 0, integer: true },
+            { key: 'maxExecutionsPerRun', kind: 'num', min: 1, integer: true },
+            { key: 'maxConsultRounds', kind: 'num', min: 0, integer: true },
+        ],
+    },
+    {
+        section: 'attachments',
+        rules: [
+            { key: 'messageMode', kind: 'enum', allowed: ['All', 'Bookend', 'Latest', 'None'] },
+            { key: 'maxMessages', kind: 'num', min: 0, integer: true },
+            { key: 'rootPath', kind: 'str' },
+            { key: 'inlineStorageThresholdBytes', kind: 'num', min: 0, integer: true },
+            { key: 'acceptUnregisteredFiles', kind: 'bool' },
+        ],
+    },
+    {
+        section: 'artifacts',
+        rules: [
+            { key: 'creationMode', kind: 'enum', allowed: ['Always', 'Never', 'System Only'] },
+            { key: 'defaultArtifactTypeID', kind: 'str' },
+        ],
+    },
+    {
+        section: 'scope',
+        rules: [
+            { key: 'searchScopeAccess', kind: 'enum', allowed: ['All', 'Assigned', 'None'] },
+            { key: 'secondaryScopeConfig', kind: 'plainObj' },
+        ],
+    },
+    {
+        section: 'skills',
+        rules: [{ key: 'activationMode', kind: 'enum', allowed: ['Auto', 'RequestedOnly'] }],
+    },
+    {
+        section: 'clientTools',
+        rules: [{ key: 'allowEphemeral', kind: 'bool' }],
+    },
+    {
+        section: 'recording',
+        rules: [{ key: 'defaultMode', kind: 'enum', allowed: ['Audio', 'AudioVideo', 'None'] }],
+    },
+    {
+        section: 'instantiation',
+        rules: [
+            { key: 'suggestedNames', kind: 'strArray' },
+            { key: 'suggestedIcons', kind: 'strArray' },
+            { key: 'suggestedPersonaNames', kind: 'strArray' },
+            { key: 'maxInstancesPerUser', kind: 'num', min: 1, integer: true },
+            { key: 'onboardingGreeting', kind: 'str' },
+        ],
+    },
+];
+
+function fieldPathPrefix(ctx: ValidationIssueContext, key: string): string {
+    return `${ctx.fieldLabel}.${ctx.section}.${key}`;
+}
+
+function validateNumberField(
+    ctx: ValidationIssueContext,
+    val: unknown,
+    rule: Extract<FieldValidationRule, { kind: 'num' }>
+): void {
+    const path = fieldPathPrefix(ctx, rule.key);
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+        ctx.errors.push(`${path} must be a finite number or null.`);
+        return;
+    }
+    if (rule.integer && !Number.isInteger(val)) {
+        ctx.errors.push(`${path} must be an integer (got ${val}).`);
+    }
+    if (rule.min !== undefined && val < rule.min) {
+        ctx.errors.push(`${path} must be >= ${rule.min} (got ${val}).`);
+    }
+    if (rule.max !== undefined && val > rule.max) {
+        ctx.errors.push(`${path} must be <= ${rule.max} (got ${val}).`);
+    }
+}
+
+function validatePrimitiveField(
+    ctx: ValidationIssueContext,
+    val: unknown,
+    key: string,
+    expectedType: 'boolean' | 'string'
+): void {
+    if (typeof val !== expectedType) {
+        ctx.errors.push(`${fieldPathPrefix(ctx, key)} must be a ${expectedType} or null.`);
+    }
+}
+
+function validateEnumField(
+    ctx: ValidationIssueContext,
+    val: unknown,
+    key: string,
+    allowed: readonly string[]
+): void {
+    if (typeof val !== 'string' || !allowed.includes(val)) {
+        ctx.errors.push(
+            `${fieldPathPrefix(ctx, key)} must be one of [${allowed.join(', ')}] or null (got '${String(val)}').`
+        );
+    }
+}
+
+function validateStringArrayField(ctx: ValidationIssueContext, val: unknown, key: string): void {
+    if (!Array.isArray(val) || !val.every((item) => typeof item === 'string')) {
+        ctx.errors.push(`${fieldPathPrefix(ctx, key)} must be an array of strings or null.`);
+    }
+}
+
+function validatePlainObjectField(ctx: ValidationIssueContext, val: unknown, key: string): void {
+    if (!IsPlainObject(val)) {
+        ctx.errors.push(`${fieldPathPrefix(ctx, key)} must be a JSON object or null.`);
+    }
+}
+
+function dispatchFieldValidation(ctx: ValidationIssueContext, val: unknown, rule: FieldValidationRule): void {
+    switch (rule.kind) {
+        case 'num':
+            validateNumberField(ctx, val, rule);
+            return;
+        case 'bool':
+            validatePrimitiveField(ctx, val, rule.key, 'boolean');
+            return;
+        case 'str':
+            validatePrimitiveField(ctx, val, rule.key, 'string');
+            return;
+        case 'enum':
+            validateEnumField(ctx, val, rule.key, rule.allowed);
+            return;
+        case 'strArray':
+            validateStringArrayField(ctx, val, rule.key);
+            return;
+        case 'plainObj':
+            validatePlainObjectField(ctx, val, rule.key);
+            return;
+    }
+}
+
+function validateSectionFields(
+    spec: SectionValidationSpec,
+    sectionObj: { [key: string]: unknown },
+    fieldLabel: string,
+    errors: string[]
+): void {
+    const ctx: ValidationIssueContext = { fieldLabel, section: spec.section, errors };
+    for (const rule of spec.rules) {
+        const val = sectionObj[rule.key];
+        if (val !== undefined && val !== null) {
+            dispatchFieldValidation(ctx, val, rule);
+        }
+    }
+}
+
+function validateHelperPluginSeam(seamVal: unknown, itemPath: string, errors: string[]): void {
+    if (typeof seamVal !== 'string' || seamVal.trim().length === 0) {
+        errors.push(`${itemPath}.seam must be a non-empty string.`);
+        return;
+    }
+    if (IsForbiddenMetadataHelperSeam(seamVal)) {
+        errors.push(
+            `${itemPath}.seam '${seamVal}' is code-only and cannot be configured via metadata helperPlugins.`
+        );
+        return;
+    }
+    if (!VALID_AGENT_HELPER_SEAMS.has(seamVal.trim())) {
+        errors.push(
+            `${itemPath}.seam '${seamVal}' is not a valid helper seam. ` +
+            `Valid seams: ${Array.from(VALID_AGENT_HELPER_SEAMS).join(', ')}.`
+        );
+    }
+}
+
+function validateSingleHelperPlugin(
+    rec: { [key: string]: unknown },
+    itemPath: string,
+    errors: string[]
+): void {
+    validateHelperPluginSeam(rec.seam, itemPath, errors);
+    if (typeof rec.driverClass !== 'string' || rec.driverClass.trim().length === 0) {
+        errors.push(`${itemPath}.driverClass must be a non-empty string.`);
+    }
+    if (rec.priority !== undefined && rec.priority !== null && (typeof rec.priority !== 'number' || !Number.isFinite(rec.priority))) {
+        errors.push(`${itemPath}.priority must be a finite number.`);
+    }
+}
+
+function validateSinglePersonalityPreset(
+    pr: { [key: string]: unknown },
+    itemPath: string,
+    errors: string[]
+): void {
+    if (typeof pr.label !== 'string' || typeof pr.tone !== 'string' || typeof pr.speakingStyle !== 'string') {
+        errors.push(`${itemPath} must have string label, tone, and speakingStyle.`);
+    }
+    if (pr.description !== undefined && typeof pr.description !== 'string') {
+        errors.push(`${itemPath}.description must be a string.`);
+    }
+}
+
+interface ObjectArrayValidationRule {
+    readonly pathLabel: string;
+    readonly notArraySuffix: string;
+    readonly validateItem: (rec: { [key: string]: unknown }, itemPath: string, errors: string[]) => void;
+}
+
+function validateObjectArrayField(
+    raw: unknown,
+    rule: ObjectArrayValidationRule,
+    errors: string[]
+): void {
+    if (raw === undefined || raw === null) {
+        return;
+    }
+    if (!Array.isArray(raw)) {
+        errors.push(`${rule.pathLabel} ${rule.notArraySuffix}`);
+        return;
+    }
+    for (let i = 0; i < raw.length; i++) {
+        const entry = raw[i];
+        const itemPath = `${rule.pathLabel}[${i}]`;
+        if (!IsPlainObject(entry)) {
+            errors.push(`${itemPath} must be an object.`);
+            continue;
+        }
+        rule.validateItem(entry, itemPath, errors);
+    }
+}
+
+interface CrossFieldOrderSpec {
+    readonly section: 'contextWindow' | 'subAgentExecution';
+    readonly lowKey: string;
+    readonly highKey: string;
+    readonly comparator: '<' | '<=';
+}
+
+const CROSS_FIELD_ORDER_SPECS: ReadonlyArray<CrossFieldOrderSpec> = [
+    { section: 'contextWindow', lowKey: 'compactionTargetPercent', highKey: 'compactionTriggerPercent', comparator: '<' },
+    { section: 'subAgentExecution', lowKey: 'minExecutionsPerRun', highKey: 'maxExecutionsPerRun', comparator: '<=' },
+];
+
+function validateCrossFieldConstraints(obj: { [key: string]: unknown }, fieldLabel: string, errors: string[]): void {
+    for (const spec of CROSS_FIELD_ORDER_SPECS) {
+        const sec = obj[spec.section];
+        if (!IsPlainObject(sec)) {
+            continue;
+        }
+        const low = sec[spec.lowKey];
+        const high = sec[spec.highKey];
+        if (typeof low !== 'number' || typeof high !== 'number' || !Number.isFinite(low) || !Number.isFinite(high)) {
+            continue;
+        }
+        const violated = spec.comparator === '<' ? low >= high : low > high;
+        if (violated) {
+            errors.push(
+                `${fieldLabel}.${spec.section}.${spec.lowKey} (${low}) must be ${spec.comparator} ${spec.highKey} (${high}).`
+            );
+        }
+    }
+}
+
+function validateTopLevelShapes(obj: { [key: string]: unknown }, fieldLabel: string, errors: string[]): void {
     const allowWidenVal = Object.prototype.hasOwnProperty.call(obj, 'allowWidenFromBase')
         ? obj.allowWidenFromBase
         : undefined;
@@ -667,230 +1027,58 @@ export function ValidateAgentConfigurationJson(
             errors.push(`${fieldLabel}.${String(key)} must be a JSON object or null.`);
         }
     }
-    const helperPluginsVal = Object.prototype.hasOwnProperty.call(obj, 'helperPlugins') ? obj.helperPlugins : undefined;
-    if (helperPluginsVal !== undefined && helperPluginsVal !== null) {
-        if (!Array.isArray(helperPluginsVal)) {
-            errors.push(`${fieldLabel}.helperPlugins must be an array or null.`);
-        } else {
-            for (let i = 0; i < helperPluginsVal.length; i++) {
-                const entry = helperPluginsVal[i];
-                if (!IsPlainObject(entry)) {
-                    errors.push(`${fieldLabel}.helperPlugins[${i}] must be an object.`);
-                    continue;
-                }
-                const rec = entry as { [key: string]: unknown };
-                if (typeof rec.seam !== 'string' || rec.seam.trim().length === 0) {
-                    errors.push(`${fieldLabel}.helperPlugins[${i}].seam must be a non-empty string.`);
-                } else if (IsForbiddenMetadataHelperSeam(rec.seam)) {
-                    errors.push(
-                        `${fieldLabel}.helperPlugins[${i}].seam '${rec.seam}' is code-only and cannot be configured via metadata helperPlugins.`
-                    );
-                } else if (!VALID_AGENT_HELPER_SEAMS.has(rec.seam.trim())) {
-                    errors.push(
-                        `${fieldLabel}.helperPlugins[${i}].seam '${rec.seam}' is not a valid helper seam. ` +
-                        `Valid seams: ${Array.from(VALID_AGENT_HELPER_SEAMS).join(', ')}.`
-                    );
-                }
-                if (typeof rec.driverClass !== 'string' || rec.driverClass.trim().length === 0) {
-                    errors.push(`${fieldLabel}.helperPlugins[${i}].driverClass must be a non-empty string.`);
-                }
-                if (rec.priority !== undefined && rec.priority !== null && (typeof rec.priority !== 'number' || !Number.isFinite(rec.priority))) {
-                    errors.push(`${fieldLabel}.helperPlugins[${i}].priority must be a finite number.`);
-                }
-            }
-        }
-    }
+}
 
-    const checkNum = (
-        section: string,
-        key: string,
-        val: unknown,
-        min?: number,
-        max?: number,
-        integer: boolean = false
-    ): void => {
-        if (val === undefined || val === null) {
-            return;
-        }
-        if (typeof val !== 'number' || !Number.isFinite(val)) {
-            errors.push(`${fieldLabel}.${section}.${key} must be a finite number or null.`);
-            return;
-        }
-        if (integer && !Number.isInteger(val)) {
-            errors.push(`${fieldLabel}.${section}.${key} must be an integer (got ${val}).`);
-        }
-        if (min !== undefined && val < min) {
-            errors.push(`${fieldLabel}.${section}.${key} must be >= ${min} (got ${val}).`);
-        }
-        if (max !== undefined && val > max) {
-            errors.push(`${fieldLabel}.${section}.${key} must be <= ${max} (got ${val}).`);
-        }
-    };
-    const checkBool = (section: string, key: string, val: unknown): void => {
-        if (val !== undefined && val !== null && typeof val !== 'boolean') {
-            errors.push(`${fieldLabel}.${section}.${key} must be a boolean or null.`);
-        }
-    };
-    const checkStr = (section: string, key: string, val: unknown): void => {
-        if (val !== undefined && val !== null && typeof val !== 'string') {
-            errors.push(`${fieldLabel}.${section}.${key} must be a string or null.`);
-        }
-    };
-    const checkEnum = (section: string, key: string, val: unknown, allowed: readonly string[]): void => {
-        if (val === undefined || val === null) {
-            return;
-        }
-        if (typeof val !== 'string' || !allowed.includes(val)) {
-            errors.push(`${fieldLabel}.${section}.${key} must be one of [${allowed.join(', ')}] or null (got '${String(val)}').`);
-        }
-    };
-    const checkStrArray = (section: string, key: string, val: unknown): void => {
-        if (val === undefined || val === null) {
-            return;
-        }
-        if (!Array.isArray(val) || !val.every((item) => typeof item === 'string')) {
-            errors.push(`${fieldLabel}.${section}.${key} must be an array of strings or null.`);
-        }
-    };
-    const checkPlainObj = (section: string, key: string, val: unknown): void => {
-        if (val !== undefined && val !== null && !IsPlainObject(val)) {
-            errors.push(`${fieldLabel}.${section}.${key} must be a JSON object or null.`);
-        }
-    };
+/**
+ * Validates raw `IAgentConfiguration` JSON syntax, forbidden prototype-pollution keys, root shape,
+ * section shapes, enum value lists, string arrays, and numeric range bounds.
+ * Returns an array of human-readable error strings (empty when absent or valid).
+ */
+export function ValidateAgentConfigurationJson(
+    json: string | null | undefined,
+    fieldLabel: string = 'Configuration'
+): string[] {
+    if (json === null || json === undefined || json.trim().length === 0) {
+        return [];
+    }
+    const parsed = parseJsonWithError(json);
+    if (parsed.errorMessage !== undefined) {
+        return [`${fieldLabel} is not valid JSON: ${parsed.errorMessage}`];
+    }
+    if (!IsPlainObject(parsed.value)) {
+        return [`${fieldLabel} must be a JSON object.`];
+    }
+    const errors: string[] = [];
+    collectForbiddenKeys(parsed.value, fieldLabel, errors);
 
-    if (IsPlainObject(obj.execution)) {
-        const ex = obj.execution as { [key: string]: unknown };
-        checkEnum('execution', 'modelSelectionMode', ex.modelSelectionMode, ['Agent', 'Agent Type']);
-        checkNum('execution', 'defaultPromptEffortLevel', ex.defaultPromptEffortLevel, 0, 100, true);
-        checkEnum('execution', 'chatHandlingOption', ex.chatHandlingOption, ['Consult', 'Failed', 'Retry', 'Success']);
-        checkBool('execution', 'supportsPlanMode', ex.supportsPlanMode);
-        checkBool('execution', 'requirePlanMode', ex.requirePlanMode);
-        checkBool('execution', 'declareActionsAsNativeTools', ex.declareActionsAsNativeTools);
-    }
-    if (IsPlainObject(obj.contextWindow)) {
-        const cw = obj.contextWindow as { [key: string]: unknown };
-        checkBool('contextWindow', 'enableCompression', cw.enableCompression);
-        checkNum('contextWindow', 'compressionMessageThreshold', cw.compressionMessageThreshold, 1, undefined, true);
-        checkStr('contextWindow', 'compressionPromptID', cw.compressionPromptID);
-        checkNum('contextWindow', 'compressionMessageRetentionCount', cw.compressionMessageRetentionCount, 0, undefined, true);
-        checkNum('contextWindow', 'maxTokens', cw.maxTokens, 1, undefined, true);
-        checkNum('contextWindow', 'compactionTriggerPercent', cw.compactionTriggerPercent, 0, 100);
-        checkNum('contextWindow', 'compactionTargetPercent', cw.compactionTargetPercent, 0, 100);
-        if (
-            typeof cw.compactionTargetPercent === 'number' &&
-            typeof cw.compactionTriggerPercent === 'number' &&
-            Number.isFinite(cw.compactionTargetPercent) &&
-            Number.isFinite(cw.compactionTriggerPercent) &&
-            cw.compactionTargetPercent >= cw.compactionTriggerPercent
-        ) {
-            errors.push(
-                `${fieldLabel}.contextWindow.compactionTargetPercent (${cw.compactionTargetPercent}) must be < compactionTriggerPercent (${cw.compactionTriggerPercent}).`
-            );
+    const obj = parsed.value;
+    validateTopLevelShapes(obj, fieldLabel, errors);
+    validateObjectArrayField(
+        Object.prototype.hasOwnProperty.call(obj, 'helperPlugins') ? obj.helperPlugins : undefined,
+        {
+            pathLabel: `${fieldLabel}.helperPlugins`,
+            notArraySuffix: 'must be an array or null.',
+            validateItem: validateSingleHelperPlugin,
+        },
+        errors
+    );
+    for (const spec of SECTION_VALIDATION_SPECS) {
+        const sectionVal = obj[spec.section];
+        if (IsPlainObject(sectionVal)) {
+            validateSectionFields(spec, sectionVal, fieldLabel, errors);
         }
-        checkStr('contextWindow', 'summaryPromptID', cw.summaryPromptID);
     }
-    if (IsPlainObject(obj.memory)) {
-        const mem = obj.memory as { [key: string]: unknown };
-        checkBool('memory', 'injectNotes', mem.injectNotes);
-        checkNum('memory', 'maxNotesToInject', mem.maxNotesToInject, 0, undefined, true);
-        checkEnum('memory', 'noteInjectionStrategy', mem.noteInjectionStrategy, ['All', 'Recent', 'Relevant']);
-        checkBool('memory', 'injectExamples', mem.injectExamples);
-        checkNum('memory', 'maxExamplesToInject', mem.maxExamplesToInject, 0, undefined, true);
-        checkEnum('memory', 'exampleInjectionStrategy', mem.exampleInjectionStrategy, ['Rated', 'Recent', 'Semantic']);
-        checkNum('memory', 'noteRetentionDays', mem.noteRetentionDays, 0, undefined, true);
-        checkNum('memory', 'exampleRetentionDays', mem.exampleRetentionDays, 0, undefined, true);
-        checkBool('memory', 'autoArchiveEnabled', mem.autoArchiveEnabled);
-        checkBool('memory', 'allowMemoryWrite', mem.allowMemoryWrite);
-        checkPlainObj('memory', 'reranker', mem.reranker);
-    }
-    if (IsPlainObject(obj.payload)) {
-        const pl = obj.payload as { [key: string]: unknown };
-        checkStrArray('payload', 'downstreamPaths', pl.downstreamPaths);
-        checkStrArray('payload', 'upstreamPaths', pl.upstreamPaths);
-        checkStrArray('payload', 'selfReadPaths', pl.selfReadPaths);
-        checkStrArray('payload', 'selfWritePaths', pl.selfWritePaths);
-        checkStr('payload', 'scope', pl.scope);
-        checkStr('payload', 'startingValidationSchema', pl.startingValidationSchema);
-        checkEnum('payload', 'startingValidationMode', pl.startingValidationMode, ['Fail', 'Warn']);
-        checkStr('payload', 'finalValidationSchema', pl.finalValidationSchema);
-        checkEnum('payload', 'finalValidationMode', pl.finalValidationMode, ['Fail', 'Retry', 'Warn']);
-        checkNum('payload', 'finalValidationMaxRetries', pl.finalValidationMaxRetries, 0, undefined, true);
-    }
-    if (IsPlainObject(obj.subAgentExecution)) {
-        const sub = obj.subAgentExecution as { [key: string]: unknown };
-        checkEnum('subAgentExecution', 'mode', sub.mode, ['Parallel', 'Sequential']);
-        checkNum('subAgentExecution', 'minExecutionsPerRun', sub.minExecutionsPerRun, 0, undefined, true);
-        checkNum('subAgentExecution', 'maxExecutionsPerRun', sub.maxExecutionsPerRun, 1, undefined, true);
-        if (
-            typeof sub.minExecutionsPerRun === 'number' &&
-            typeof sub.maxExecutionsPerRun === 'number' &&
-            Number.isFinite(sub.minExecutionsPerRun) &&
-            Number.isFinite(sub.maxExecutionsPerRun) &&
-            sub.minExecutionsPerRun > sub.maxExecutionsPerRun
-        ) {
-            errors.push(
-                `${fieldLabel}.subAgentExecution.minExecutionsPerRun (${sub.minExecutionsPerRun}) must be <= maxExecutionsPerRun (${sub.maxExecutionsPerRun}).`
-            );
-        }
-        checkNum('subAgentExecution', 'maxConsultRounds', sub.maxConsultRounds, 0, undefined, true);
-    }
-    if (IsPlainObject(obj.attachments)) {
-        const att = obj.attachments as { [key: string]: unknown };
-        checkEnum('attachments', 'messageMode', att.messageMode, ['All', 'Bookend', 'Latest', 'None']);
-        checkNum('attachments', 'maxMessages', att.maxMessages, 0, undefined, true);
-        checkStr('attachments', 'rootPath', att.rootPath);
-        checkNum('attachments', 'inlineStorageThresholdBytes', att.inlineStorageThresholdBytes, 0, undefined, true);
-        checkBool('attachments', 'acceptUnregisteredFiles', att.acceptUnregisteredFiles);
-    }
-    if (IsPlainObject(obj.artifacts)) {
-        const art = obj.artifacts as { [key: string]: unknown };
-        checkEnum('artifacts', 'creationMode', art.creationMode, ['Always', 'Never', 'System Only']);
-        checkStr('artifacts', 'defaultArtifactTypeID', art.defaultArtifactTypeID);
-    }
-    if (IsPlainObject(obj.scope)) {
-        const sc = obj.scope as { [key: string]: unknown };
-        checkEnum('scope', 'searchScopeAccess', sc.searchScopeAccess, ['All', 'Assigned', 'None']);
-        checkPlainObj('scope', 'secondaryScopeConfig', sc.secondaryScopeConfig);
-    }
-    if (IsPlainObject(obj.skills)) {
-        const sk = obj.skills as { [key: string]: unknown };
-        checkEnum('skills', 'activationMode', sk.activationMode, ['Auto', 'RequestedOnly']);
-    }
-    if (IsPlainObject(obj.clientTools)) {
-        const ct = obj.clientTools as { [key: string]: unknown };
-        checkBool('clientTools', 'allowEphemeral', ct.allowEphemeral);
-    }
-    if (IsPlainObject(obj.recording)) {
-        const rec = obj.recording as { [key: string]: unknown };
-        checkEnum('recording', 'defaultMode', rec.defaultMode, ['Audio', 'AudioVideo', 'None']);
-    }
+    validateCrossFieldConstraints(obj, fieldLabel, errors);
     if (IsPlainObject(obj.instantiation)) {
-        const inst = obj.instantiation as { [key: string]: unknown };
-        checkStrArray('instantiation', 'suggestedNames', inst.suggestedNames);
-        checkStrArray('instantiation', 'suggestedIcons', inst.suggestedIcons);
-        checkStrArray('instantiation', 'suggestedPersonaNames', inst.suggestedPersonaNames);
-        checkNum('instantiation', 'maxInstancesPerUser', inst.maxInstancesPerUser, 1, undefined, true);
-        checkStr('instantiation', 'onboardingGreeting', inst.onboardingGreeting);
-        if (inst.personalityPresets !== undefined && inst.personalityPresets !== null) {
-            if (!Array.isArray(inst.personalityPresets)) {
-                errors.push(`${fieldLabel}.instantiation.personalityPresets must be an array.`);
-            } else {
-                for (let i = 0; i < inst.personalityPresets.length; i++) {
-                    const p = inst.personalityPresets[i];
-                    if (!IsPlainObject(p)) {
-                        errors.push(`${fieldLabel}.instantiation.personalityPresets[${i}] must be an object.`);
-                        continue;
-                    }
-                    const pr = p as { [key: string]: unknown };
-                    if (typeof pr.label !== 'string' || typeof pr.tone !== 'string' || typeof pr.speakingStyle !== 'string') {
-                        errors.push(`${fieldLabel}.instantiation.personalityPresets[${i}] must have string label, tone, and speakingStyle.`);
-                    }
-                    if (pr.description !== undefined && typeof pr.description !== 'string') {
-                        errors.push(`${fieldLabel}.instantiation.personalityPresets[${i}].description must be a string.`);
-                    }
-                }
-            }
-        }
+        validateObjectArrayField(
+            obj.instantiation.personalityPresets,
+            {
+                pathLabel: `${fieldLabel}.instantiation.personalityPresets`,
+                notArraySuffix: 'must be an array.',
+                validateItem: validateSinglePersonalityPreset,
+            },
+            errors
+        );
     }
     if (IsPlainObject(obj.UserPolicySettingsSchema)) {
         errors.push(
@@ -901,6 +1089,175 @@ export function ValidateAgentConfigurationJson(
         );
     }
     return errors;
+}
+
+const serializeOptionalJson = (val: unknown): { matched: boolean; value?: unknown } =>
+    val !== undefined ? { matched: true, value: val ? JSON.stringify(val) : null } : { matched: false };
+
+const LEGACY_VALUE_EXTRACTORS: Record<LegacyFieldSyncKind, (val: unknown) => { matched: boolean; value?: unknown }> = {
+    boolean: (val) => (typeof val === 'boolean' ? { matched: true, value: val } : { matched: false }),
+    nonNullEnum: (val) => (val != null ? { matched: true, value: val } : { matched: false }),
+    nonNullNumber: (val) => (typeof val === 'number' ? { matched: true, value: val } : { matched: false }),
+    nullableNumber: (val) => (val === null || typeof val === 'number' ? { matched: true, value: val } : { matched: false }),
+    nullableString: (val) => (val === null || typeof val === 'string' ? { matched: true, value: val } : { matched: false }),
+    jsonRecord: serializeOptionalJson,
+    nullableJsonStringArray: serializeOptionalJson,
+    nonNullJsonStringArray: (val) => (Array.isArray(val) ? { matched: true, value: JSON.stringify(val) } : { matched: false }),
+};
+
+function getSectionFieldValue(
+    config: IAgentConfiguration | null,
+    section: ConfigSectionName,
+    jsonKey: string
+): unknown {
+    if (!config) {
+        return undefined;
+    }
+    const sectionObj: unknown = config[section];
+    if (!IsPlainObject(sectionObj)) {
+        return undefined;
+    }
+    return Object.prototype.hasOwnProperty.call(sectionObj, jsonKey) ? sectionObj[jsonKey] : undefined;
+}
+
+function shouldResetLegacyColumn<TLegacy extends object>(
+    spec: LegacyFieldSpec<TLegacy>,
+    nextVal: unknown,
+    prevVal: unknown,
+    resetOnExplicitNullWithoutPrior: boolean
+): boolean {
+    const hadPriorJsonKey = prevVal !== undefined && prevVal !== null;
+    if (spec.narrowOnly || !resetOnExplicitNullWithoutPrior) {
+        return (nextVal === null || nextVal === undefined) && hadPriorJsonKey;
+    }
+    return nextVal === null || (nextVal === undefined && hadPriorJsonKey);
+}
+
+interface ApplyJsonToLegacyArgs<TLegacy extends object> {
+    readonly parsedConfig: IAgentConfiguration | null;
+    readonly prevConfig: IAgentConfiguration | null;
+    readonly specs: ReadonlyArray<LegacyFieldSpec<TLegacy>>;
+    readonly dirtyLegacyFields: ReadonlySet<keyof TLegacy>;
+    readonly resetOnExplicitNullWithoutPrior: boolean;
+    readonly legacyUpdates: Partial<TLegacy>;
+}
+
+function applyConfigJsonToLegacyUpdates<TLegacy extends object>(args: ApplyJsonToLegacyArgs<TLegacy>): void {
+    const { parsedConfig, prevConfig, specs, dirtyLegacyFields, resetOnExplicitNullWithoutPrior, legacyUpdates } = args;
+    for (const spec of specs) {
+        if (dirtyLegacyFields.has(spec.col)) {
+            continue;
+        }
+        const nextVal = getSectionFieldValue(parsedConfig, spec.section, spec.jsonKey);
+        const extracted = LEGACY_VALUE_EXTRACTORS[spec.kind](nextVal);
+        if (extracted.matched) {
+            legacyUpdates[spec.col] = extracted.value as TLegacy[keyof TLegacy];
+            continue;
+        }
+        const prevVal = getSectionFieldValue(prevConfig, spec.section, spec.jsonKey);
+        if (shouldResetLegacyColumn(spec, nextVal, prevVal, resetOnExplicitNullWithoutPrior)) {
+            legacyUpdates[spec.col] = spec.dbDefault;
+        }
+    }
+}
+
+interface SyncConfigCoreArgs<TLegacy extends object> {
+    readonly isNewRecord: boolean;
+    readonly configurationJson: string | null | undefined;
+    readonly previousConfigurationJson: string | null | undefined;
+    readonly configurationDirty: boolean;
+    readonly legacyValues: Partial<TLegacy>;
+    readonly dirtyLegacyFields: ReadonlySet<keyof TLegacy>;
+    readonly specs: ReadonlyArray<LegacyFieldSpec<TLegacy>>;
+    readonly resetOnExplicitNullWithoutPrior: boolean;
+    readonly buildFromLegacy: (row: Partial<TLegacy>) => IAgentConfiguration;
+}
+
+interface ApplyDirtyLegacyArgs<TLegacy extends object> {
+    readonly parsedConfig: IAgentConfiguration | null;
+    readonly configurationJson: string | null | undefined;
+    readonly legacyValues: Partial<TLegacy>;
+    readonly dirtyLegacyFields: ReadonlySet<keyof TLegacy>;
+    readonly buildFromLegacy: (row: Partial<TLegacy>) => IAgentConfiguration;
+}
+
+function applyDirtyLegacyToConfiguration<TLegacy extends object>(
+    args: ApplyDirtyLegacyArgs<TLegacy>
+): { configurationJson: string | null; shouldUpdate: boolean } {
+    const dirtySubset: Partial<TLegacy> = {};
+    for (const key of args.dirtyLegacyFields) {
+        if (args.legacyValues[key] !== undefined) {
+            dirtySubset[key] = args.legacyValues[key];
+        }
+    }
+    const patchFromLegacy = args.buildFromLegacy(dirtySubset);
+    const merged = DeepMergeAgentConfigurations(args.parsedConfig ?? {}, patchFromLegacy);
+    const serialized = Object.keys(merged).length > 0 ? JSON.stringify(merged) : null;
+    return {
+        configurationJson: serialized,
+        shouldUpdate: serialized !== (args.configurationJson ?? null),
+    };
+}
+
+function syncLegacyColumnsAndConfigCore<TLegacy extends object>(
+    args: SyncConfigCoreArgs<TLegacy>
+): BidirectionalConfigSyncResult<TLegacy> {
+    const {
+        isNewRecord,
+        configurationJson,
+        previousConfigurationJson,
+        configurationDirty,
+        legacyValues,
+        dirtyLegacyFields,
+        specs,
+        resetOnExplicitNullWithoutPrior,
+        buildFromLegacy,
+    } = args;
+    const hasRawJson = typeof configurationJson === 'string' && configurationJson.trim().length > 0;
+    const parsedConfig = ParseAgentConfiguration(configurationJson);
+    const prevConfig = ParseAgentConfiguration(previousConfigurationJson);
+    const legacyUpdates: Partial<TLegacy> = {};
+
+    // Never destroy non-empty malformed JSON on a legacy-column edit; ValidateAsync rejects it cleanly.
+    if (hasRawJson && !parsedConfig) {
+        return {
+            ConfigurationJson: configurationJson ?? null,
+            ShouldUpdateConfiguration: false,
+            LegacyColumnUpdates: legacyUpdates,
+        };
+    }
+
+    if (configurationDirty || isNewRecord) {
+        applyConfigJsonToLegacyUpdates({
+            parsedConfig,
+            prevConfig,
+            specs,
+            dirtyLegacyFields,
+            resetOnExplicitNullWithoutPrior,
+            legacyUpdates,
+        });
+    }
+
+    if (dirtyLegacyFields.size > 0) {
+        const updated = applyDirtyLegacyToConfiguration({
+            parsedConfig,
+            configurationJson,
+            legacyValues,
+            dirtyLegacyFields,
+            buildFromLegacy,
+        });
+        return {
+            ConfigurationJson: updated.configurationJson,
+            ShouldUpdateConfiguration: updated.shouldUpdate,
+            LegacyColumnUpdates: legacyUpdates,
+        };
+    }
+
+    return {
+        ConfigurationJson: configurationJson ?? null,
+        ShouldUpdateConfiguration: false,
+        LegacyColumnUpdates: legacyUpdates,
+    };
 }
 
 /**
@@ -924,249 +1281,17 @@ export function SyncAgentLegacyColumnsAndConfiguration(args: {
     LegacyValues: Partial<LegacyAIAgentConfigColumns>;
     DirtyLegacyFields: ReadonlySet<keyof LegacyAIAgentConfigColumns>;
 }): BidirectionalConfigSyncResult<LegacyAIAgentConfigColumns> {
-    const { IsNewRecord, ConfigurationJson, PreviousConfigurationJson, ConfigurationDirty, LegacyValues, DirtyLegacyFields } = args;
-    const hasRawJson = typeof ConfigurationJson === 'string' && ConfigurationJson.trim().length > 0;
-    const parsedConfig = ParseAgentConfiguration(ConfigurationJson);
-    const prevConfig = ParseAgentConfiguration(PreviousConfigurationJson);
-    const legacyUpdates: Partial<LegacyAIAgentConfigColumns> = {};
-
-    // Never destroy non-empty malformed JSON on a legacy-column edit; ValidateAsync rejects it cleanly.
-    if (hasRawJson && !parsedConfig) {
-        return {
-            ConfigurationJson: ConfigurationJson ?? null,
-            ShouldUpdateConfiguration: false,
-            LegacyColumnUpdates: legacyUpdates,
-        };
-    }
-
-    // Direction 1: Configuration JSON -> non-dirty legacy columns
-    if (ConfigurationDirty || IsNewRecord) {
-        const setLegacy = <K extends keyof LegacyAIAgentConfigColumns>(
-            key: K,
-            value: LegacyAIAgentConfigColumns[K] | undefined
-        ): void => {
-            if (value !== undefined && !DirtyLegacyFields.has(key)) {
-                legacyUpdates[key] = value;
-            }
-        };
-
-        // Narrow-only security columns MUST NOT be loosened by an explicit JSON `null` when the
-        // previous JSON never configured that key (protects SQL-tightened columns like RequirePlanMode=true).
-        // Non-security columns reset to their DB default on explicit `null` or removal relative to PreviousConfigurationJson.
-        const NARROW_ONLY_LEGACY_KEYS = new Set<keyof LegacyAIAgentConfigColumns>([
-            'RequirePlanMode',
-            'SupportsPlanMode',
-            'AllowMemoryWrite',
-            'AcceptUnregisteredFiles',
-            'SearchScopeAccess',
-            'SkillActivationMode',
-            'AllowEphemeralClientTools',
-        ]);
-        const resetIfCleared = <K extends keyof LegacyAIAgentConfigColumns>(
-            key: K,
-            nextVal: unknown,
-            prevVal: unknown,
-            dbDefault: LegacyAIAgentConfigColumns[K]
-        ): void => {
-            const hadPriorJsonKey = prevVal !== undefined && prevVal !== null;
-            if (NARROW_ONLY_LEGACY_KEYS.has(key)) {
-                if ((nextVal === null || nextVal === undefined) && hadPriorJsonKey) {
-                    setLegacy(key, dbDefault);
-                }
-                return;
-            }
-            if (nextVal === null || (nextVal === undefined && hadPriorJsonKey)) {
-                setLegacy(key, dbDefault);
-            }
-        };
-
-        const ex = parsedConfig?.execution;
-        const pEx = prevConfig?.execution;
-        if (ex?.modelSelectionMode != null) setLegacy('ModelSelectionMode', ex.modelSelectionMode);
-        else resetIfCleared('ModelSelectionMode', ex?.modelSelectionMode, pEx?.modelSelectionMode, 'Agent Type');
-        if (ex?.defaultPromptEffortLevel === null || typeof ex?.defaultPromptEffortLevel === 'number') {
-            setLegacy('DefaultPromptEffortLevel', ex.defaultPromptEffortLevel);
-        } else resetIfCleared('DefaultPromptEffortLevel', ex?.defaultPromptEffortLevel, pEx?.defaultPromptEffortLevel, null);
-        if (ex?.chatHandlingOption === null || typeof ex?.chatHandlingOption === 'string') {
-            setLegacy('ChatHandlingOption', ex.chatHandlingOption);
-        } else resetIfCleared('ChatHandlingOption', ex?.chatHandlingOption, pEx?.chatHandlingOption, null);
-        if (typeof ex?.supportsPlanMode === 'boolean') setLegacy('SupportsPlanMode', ex.supportsPlanMode);
-        else resetIfCleared('SupportsPlanMode', ex?.supportsPlanMode, pEx?.supportsPlanMode, true);
-        if (typeof ex?.requirePlanMode === 'boolean') setLegacy('RequirePlanMode', ex.requirePlanMode);
-        else resetIfCleared('RequirePlanMode', ex?.requirePlanMode, pEx?.requirePlanMode, false);
-        if (typeof ex?.declareActionsAsNativeTools === 'boolean') setLegacy('DeclareActionsAsNativeTools', ex.declareActionsAsNativeTools);
-        else resetIfCleared('DeclareActionsAsNativeTools', ex?.declareActionsAsNativeTools, pEx?.declareActionsAsNativeTools, true);
-
-        const cw = parsedConfig?.contextWindow;
-        const pCw = prevConfig?.contextWindow;
-        if (typeof cw?.enableCompression === 'boolean') setLegacy('EnableContextCompression', cw.enableCompression);
-        else resetIfCleared('EnableContextCompression', cw?.enableCompression, pCw?.enableCompression, false);
-        if (cw?.compressionMessageThreshold === null || typeof cw?.compressionMessageThreshold === 'number') {
-            setLegacy('ContextCompressionMessageThreshold', cw.compressionMessageThreshold);
-        } else resetIfCleared('ContextCompressionMessageThreshold', cw?.compressionMessageThreshold, pCw?.compressionMessageThreshold, null);
-        if (cw?.compressionPromptID === null || typeof cw?.compressionPromptID === 'string') {
-            setLegacy('ContextCompressionPromptID', cw.compressionPromptID);
-        } else resetIfCleared('ContextCompressionPromptID', cw?.compressionPromptID, pCw?.compressionPromptID, null);
-        if (cw?.compressionMessageRetentionCount === null || typeof cw?.compressionMessageRetentionCount === 'number') {
-            setLegacy('ContextCompressionMessageRetentionCount', cw.compressionMessageRetentionCount);
-        } else resetIfCleared('ContextCompressionMessageRetentionCount', cw?.compressionMessageRetentionCount, pCw?.compressionMessageRetentionCount, null);
-        if (cw?.maxTokens === null || typeof cw?.maxTokens === 'number') {
-            setLegacy('ContextWindowMaxTokens', cw.maxTokens);
-        } else resetIfCleared('ContextWindowMaxTokens', cw?.maxTokens, pCw?.maxTokens, null);
-        if (cw?.compactionTriggerPercent === null || typeof cw?.compactionTriggerPercent === 'number') {
-            setLegacy('CompactionTriggerPercent', cw.compactionTriggerPercent);
-        } else resetIfCleared('CompactionTriggerPercent', cw?.compactionTriggerPercent, pCw?.compactionTriggerPercent, null);
-        if (cw?.compactionTargetPercent === null || typeof cw?.compactionTargetPercent === 'number') {
-            setLegacy('CompactionTargetPercent', cw.compactionTargetPercent);
-        } else resetIfCleared('CompactionTargetPercent', cw?.compactionTargetPercent, pCw?.compactionTargetPercent, null);
-        if (cw?.summaryPromptID === null || typeof cw?.summaryPromptID === 'string') {
-            setLegacy('ConversationSummaryPromptID', cw.summaryPromptID);
-        } else resetIfCleared('ConversationSummaryPromptID', cw?.summaryPromptID, pCw?.summaryPromptID, null);
-
-        const mem = parsedConfig?.memory;
-        const pMem = prevConfig?.memory;
-        if (typeof mem?.injectNotes === 'boolean') setLegacy('InjectNotes', mem.injectNotes);
-        else resetIfCleared('InjectNotes', mem?.injectNotes, pMem?.injectNotes, true);
-        if (typeof mem?.maxNotesToInject === 'number') {
-            setLegacy('MaxNotesToInject', mem.maxNotesToInject);
-        } else resetIfCleared('MaxNotesToInject', mem?.maxNotesToInject, pMem?.maxNotesToInject, 5);
-        if (mem?.noteInjectionStrategy != null) setLegacy('NoteInjectionStrategy', mem.noteInjectionStrategy);
-        else resetIfCleared('NoteInjectionStrategy', mem?.noteInjectionStrategy, pMem?.noteInjectionStrategy, 'Relevant');
-        if (typeof mem?.injectExamples === 'boolean') setLegacy('InjectExamples', mem.injectExamples);
-        else resetIfCleared('InjectExamples', mem?.injectExamples, pMem?.injectExamples, false);
-        if (typeof mem?.maxExamplesToInject === 'number') {
-            setLegacy('MaxExamplesToInject', mem.maxExamplesToInject);
-        } else resetIfCleared('MaxExamplesToInject', mem?.maxExamplesToInject, pMem?.maxExamplesToInject, 3);
-        if (mem?.exampleInjectionStrategy != null) setLegacy('ExampleInjectionStrategy', mem.exampleInjectionStrategy);
-        else resetIfCleared('ExampleInjectionStrategy', mem?.exampleInjectionStrategy, pMem?.exampleInjectionStrategy, 'Semantic');
-        if (mem?.noteRetentionDays === null || typeof mem?.noteRetentionDays === 'number') {
-            setLegacy('NoteRetentionDays', mem.noteRetentionDays);
-        } else resetIfCleared('NoteRetentionDays', mem?.noteRetentionDays, pMem?.noteRetentionDays, 90);
-        if (mem?.exampleRetentionDays === null || typeof mem?.exampleRetentionDays === 'number') {
-            setLegacy('ExampleRetentionDays', mem.exampleRetentionDays);
-        } else resetIfCleared('ExampleRetentionDays', mem?.exampleRetentionDays, pMem?.exampleRetentionDays, 180);
-        if (typeof mem?.autoArchiveEnabled === 'boolean') setLegacy('AutoArchiveEnabled', mem.autoArchiveEnabled);
-        else resetIfCleared('AutoArchiveEnabled', mem?.autoArchiveEnabled, pMem?.autoArchiveEnabled, true);
-        if (typeof mem?.allowMemoryWrite === 'boolean') setLegacy('AllowMemoryWrite', mem.allowMemoryWrite);
-        else resetIfCleared('AllowMemoryWrite', mem?.allowMemoryWrite, pMem?.allowMemoryWrite, true);
-        if (mem?.reranker !== undefined) {
-            setLegacy('RerankerConfiguration', mem.reranker ? JSON.stringify(mem.reranker) : null);
-        } else resetIfCleared('RerankerConfiguration', mem?.reranker, pMem?.reranker, null);
-
-        const pl = parsedConfig?.payload;
-        const pPl = prevConfig?.payload;
-        if (Array.isArray(pl?.downstreamPaths)) {
-            setLegacy('PayloadDownstreamPaths', JSON.stringify(pl.downstreamPaths));
-        } else resetIfCleared('PayloadDownstreamPaths', pl?.downstreamPaths, pPl?.downstreamPaths, '["*"]');
-        if (Array.isArray(pl?.upstreamPaths)) {
-            setLegacy('PayloadUpstreamPaths', JSON.stringify(pl.upstreamPaths));
-        } else resetIfCleared('PayloadUpstreamPaths', pl?.upstreamPaths, pPl?.upstreamPaths, '["*"]');
-        if (pl?.selfReadPaths !== undefined) {
-            setLegacy('PayloadSelfReadPaths', pl.selfReadPaths ? JSON.stringify(pl.selfReadPaths) : null);
-        } else resetIfCleared('PayloadSelfReadPaths', pl?.selfReadPaths, pPl?.selfReadPaths, null);
-        if (pl?.selfWritePaths !== undefined) {
-            setLegacy('PayloadSelfWritePaths', pl.selfWritePaths ? JSON.stringify(pl.selfWritePaths) : null);
-        } else resetIfCleared('PayloadSelfWritePaths', pl?.selfWritePaths, pPl?.selfWritePaths, null);
-        if (pl?.scope === null || typeof pl?.scope === 'string') setLegacy('PayloadScope', pl.scope);
-        else resetIfCleared('PayloadScope', pl?.scope, pPl?.scope, null);
-        if (pl?.startingValidationSchema === null || typeof pl?.startingValidationSchema === 'string') {
-            setLegacy('StartingPayloadValidation', pl.startingValidationSchema);
-        } else resetIfCleared('StartingPayloadValidation', pl?.startingValidationSchema, pPl?.startingValidationSchema, null);
-        if (pl?.startingValidationMode != null) setLegacy('StartingPayloadValidationMode', pl.startingValidationMode);
-        else resetIfCleared('StartingPayloadValidationMode', pl?.startingValidationMode, pPl?.startingValidationMode, 'Fail');
-        if (pl?.finalValidationSchema === null || typeof pl?.finalValidationSchema === 'string') {
-            setLegacy('FinalPayloadValidation', pl.finalValidationSchema);
-        } else resetIfCleared('FinalPayloadValidation', pl?.finalValidationSchema, pPl?.finalValidationSchema, null);
-        if (pl?.finalValidationMode != null) setLegacy('FinalPayloadValidationMode', pl.finalValidationMode);
-        else resetIfCleared('FinalPayloadValidationMode', pl?.finalValidationMode, pPl?.finalValidationMode, 'Retry');
-        if (typeof pl?.finalValidationMaxRetries === 'number') {
-            setLegacy('FinalPayloadValidationMaxRetries', pl.finalValidationMaxRetries);
-        } else resetIfCleared('FinalPayloadValidationMaxRetries', pl?.finalValidationMaxRetries, pPl?.finalValidationMaxRetries, 3);
-
-        const sub = parsedConfig?.subAgentExecution;
-        const pSub = prevConfig?.subAgentExecution;
-        if (sub?.mode != null) setLegacy('ExecutionMode', sub.mode);
-        else resetIfCleared('ExecutionMode', sub?.mode, pSub?.mode, 'Sequential');
-        if (sub?.minExecutionsPerRun === null || typeof sub?.minExecutionsPerRun === 'number') {
-            setLegacy('MinExecutionsPerRun', sub.minExecutionsPerRun);
-        } else resetIfCleared('MinExecutionsPerRun', sub?.minExecutionsPerRun, pSub?.minExecutionsPerRun, null);
-        if (sub?.maxExecutionsPerRun === null || typeof sub?.maxExecutionsPerRun === 'number') {
-            setLegacy('MaxExecutionsPerRun', sub.maxExecutionsPerRun);
-        } else resetIfCleared('MaxExecutionsPerRun', sub?.maxExecutionsPerRun, pSub?.maxExecutionsPerRun, null);
-        if (sub?.maxConsultRounds === null || typeof sub?.maxConsultRounds === 'number') {
-            setLegacy('MaxSubAgentConsultRounds', sub.maxConsultRounds);
-        } else resetIfCleared('MaxSubAgentConsultRounds', sub?.maxConsultRounds, pSub?.maxConsultRounds, null);
-
-        const att = parsedConfig?.attachments;
-        const pAtt = prevConfig?.attachments;
-        if (att?.messageMode != null) setLegacy('MessageMode', att.messageMode);
-        else resetIfCleared('MessageMode', att?.messageMode, pAtt?.messageMode, 'None');
-        if (att?.maxMessages === null || typeof att?.maxMessages === 'number') {
-            setLegacy('MaxMessages', att.maxMessages);
-        } else resetIfCleared('MaxMessages', att?.maxMessages, pAtt?.maxMessages, null);
-        if (att?.rootPath === null || typeof att?.rootPath === 'string') {
-            setLegacy('AttachmentRootPath', att.rootPath);
-        } else resetIfCleared('AttachmentRootPath', att?.rootPath, pAtt?.rootPath, null);
-        if (att?.inlineStorageThresholdBytes === null || typeof att?.inlineStorageThresholdBytes === 'number') {
-            setLegacy('InlineStorageThresholdBytes', att.inlineStorageThresholdBytes);
-        } else resetIfCleared('InlineStorageThresholdBytes', att?.inlineStorageThresholdBytes, pAtt?.inlineStorageThresholdBytes, null);
-        if (typeof att?.acceptUnregisteredFiles === 'boolean') setLegacy('AcceptUnregisteredFiles', att.acceptUnregisteredFiles);
-        else resetIfCleared('AcceptUnregisteredFiles', att?.acceptUnregisteredFiles, pAtt?.acceptUnregisteredFiles, false);
-
-        const art = parsedConfig?.artifacts;
-        const pArt = prevConfig?.artifacts;
-        if (art?.creationMode != null) setLegacy('ArtifactCreationMode', art.creationMode);
-        else resetIfCleared('ArtifactCreationMode', art?.creationMode, pArt?.creationMode, 'Always');
-        if (art?.defaultArtifactTypeID === null || typeof art?.defaultArtifactTypeID === 'string') {
-            setLegacy('DefaultArtifactTypeID', art.defaultArtifactTypeID);
-        } else resetIfCleared('DefaultArtifactTypeID', art?.defaultArtifactTypeID, pArt?.defaultArtifactTypeID, null);
-
-        const sc = parsedConfig?.scope;
-        const pSc = prevConfig?.scope;
-        if (sc?.searchScopeAccess != null) setLegacy('SearchScopeAccess', sc.searchScopeAccess);
-        else resetIfCleared('SearchScopeAccess', sc?.searchScopeAccess, pSc?.searchScopeAccess, 'None');
-        if (sc?.secondaryScopeConfig !== undefined) {
-            setLegacy('ScopeConfig', sc.secondaryScopeConfig ? JSON.stringify(sc.secondaryScopeConfig) : null);
-        } else resetIfCleared('ScopeConfig', sc?.secondaryScopeConfig, pSc?.secondaryScopeConfig, null);
-
-        if (parsedConfig?.skills?.activationMode != null) {
-            setLegacy('SkillActivationMode', parsedConfig.skills.activationMode);
-        } else resetIfCleared('SkillActivationMode', parsedConfig?.skills?.activationMode, prevConfig?.skills?.activationMode, 'RequestedOnly');
-
-        if (typeof parsedConfig?.clientTools?.allowEphemeral === 'boolean') {
-            setLegacy('AllowEphemeralClientTools', parsedConfig.clientTools.allowEphemeral);
-        } else resetIfCleared('AllowEphemeralClientTools', parsedConfig?.clientTools?.allowEphemeral, prevConfig?.clientTools?.allowEphemeral, true);
-
-        if (parsedConfig?.recording && (parsedConfig.recording.defaultMode === null || typeof parsedConfig.recording.defaultMode === 'string')) {
-            setLegacy('RecordingDefault', parsedConfig.recording.defaultMode);
-        } else resetIfCleared('RecordingDefault', parsedConfig?.recording?.defaultMode, prevConfig?.recording?.defaultMode, null);
-    }
-
-    // Direction 2: Dirty legacy columns -> Configuration JSON
-    // Only caller-dirty legacy fields are written into Configuration so untouched DB defaults
-    // on newly created rows never shadow parent/category/type inheritance.
-    if (DirtyLegacyFields.size > 0) {
-        const dirtySubset: Partial<LegacyAIAgentConfigColumns> = {};
-        for (const key of DirtyLegacyFields) {
-            if (LegacyValues[key] !== undefined) {
-                (dirtySubset as Record<string, unknown>)[key] = LegacyValues[key];
-            }
-        }
-        const patchFromLegacy = BuildAgentConfigurationFromLegacyFields(dirtySubset);
-        const merged = DeepMergeAgentConfigurations(parsedConfig ?? {}, patchFromLegacy);
-        const serialized = Object.keys(merged).length > 0 ? JSON.stringify(merged) : null;
-        return {
-            ConfigurationJson: serialized,
-            ShouldUpdateConfiguration: serialized !== (ConfigurationJson ?? null),
-            LegacyColumnUpdates: legacyUpdates,
-        };
-    }
-
-    return {
-        ConfigurationJson: ConfigurationJson ?? null,
-        ShouldUpdateConfiguration: false,
-        LegacyColumnUpdates: legacyUpdates,
-    };
+    return syncLegacyColumnsAndConfigCore({
+        isNewRecord: args.IsNewRecord,
+        configurationJson: args.ConfigurationJson,
+        previousConfigurationJson: args.PreviousConfigurationJson,
+        configurationDirty: args.ConfigurationDirty,
+        legacyValues: args.LegacyValues,
+        dirtyLegacyFields: args.DirtyLegacyFields,
+        specs: AGENT_LEGACY_FIELD_SPECS,
+        resetOnExplicitNullWithoutPrior: true,
+        buildFromLegacy: BuildAgentConfigurationFromLegacyFields,
+    });
 }
 
 /**
@@ -1181,93 +1306,15 @@ export function SyncAgentTypeLegacyColumnsAndConfiguration(args: {
     LegacyValues: Partial<LegacyAIAgentTypeConfigColumns>;
     DirtyLegacyFields: ReadonlySet<keyof LegacyAIAgentTypeConfigColumns>;
 }): BidirectionalConfigSyncResult<LegacyAIAgentTypeConfigColumns> {
-    const {
-        IsNewRecord,
-        DefaultAgentConfigurationJson,
-        PreviousDefaultAgentConfigurationJson,
-        DefaultAgentConfigurationDirty,
-        LegacyValues,
-        DirtyLegacyFields,
-    } = args;
-    const hasRawJson = typeof DefaultAgentConfigurationJson === 'string' && DefaultAgentConfigurationJson.trim().length > 0;
-    const parsedConfig = ParseAgentConfiguration(DefaultAgentConfigurationJson);
-    const prevConfig = ParseAgentConfiguration(PreviousDefaultAgentConfigurationJson);
-    const legacyUpdates: Partial<LegacyAIAgentTypeConfigColumns> = {};
-
-    if (hasRawJson && !parsedConfig) {
-        return {
-            ConfigurationJson: DefaultAgentConfigurationJson ?? null,
-            ShouldUpdateConfiguration: false,
-            LegacyColumnUpdates: legacyUpdates,
-        };
-    }
-
-    // Direction 1: DefaultAgentConfiguration JSON -> non-dirty legacy columns (including reset on removal)
-    if (DefaultAgentConfigurationDirty || IsNewRecord) {
-        const cw = parsedConfig?.contextWindow;
-        const pCw = prevConfig?.contextWindow;
-        const setLegacy = <K extends keyof LegacyAIAgentTypeConfigColumns>(
-            key: K,
-            value: LegacyAIAgentTypeConfigColumns[K] | undefined
-        ): void => {
-            if (value !== undefined && !DirtyLegacyFields.has(key)) {
-                legacyUpdates[key] = value;
-            }
-        };
-        const resetIfCleared = <K extends keyof LegacyAIAgentTypeConfigColumns>(
-            key: K,
-            nextVal: unknown,
-            prevVal: unknown,
-            dbDefault: LegacyAIAgentTypeConfigColumns[K]
-        ): void => {
-            if ((nextVal === null || nextVal === undefined) && prevVal !== undefined && prevVal !== null) {
-                setLegacy(key, dbDefault);
-            }
-        };
-        if (cw?.compressionMessageThreshold === null || typeof cw?.compressionMessageThreshold === 'number') {
-            setLegacy('ContextCompressionMessageThreshold', cw.compressionMessageThreshold);
-        } else resetIfCleared('ContextCompressionMessageThreshold', cw?.compressionMessageThreshold, pCw?.compressionMessageThreshold, null);
-        if (cw?.compressionPromptID === null || typeof cw?.compressionPromptID === 'string') {
-            setLegacy('ContextCompressionPromptID', cw.compressionPromptID);
-        } else resetIfCleared('ContextCompressionPromptID', cw?.compressionPromptID, pCw?.compressionPromptID, null);
-        if (cw?.compressionMessageRetentionCount === null || typeof cw?.compressionMessageRetentionCount === 'number') {
-            setLegacy('ContextCompressionMessageRetentionCount', cw.compressionMessageRetentionCount);
-        } else resetIfCleared('ContextCompressionMessageRetentionCount', cw?.compressionMessageRetentionCount, pCw?.compressionMessageRetentionCount, null);
-        if (cw?.maxTokens === null || typeof cw?.maxTokens === 'number') {
-            setLegacy('ContextWindowMaxTokens', cw.maxTokens);
-        } else resetIfCleared('ContextWindowMaxTokens', cw?.maxTokens, pCw?.maxTokens, null);
-        if (typeof cw?.compactionTriggerPercent === 'number') {
-            setLegacy('CompactionTriggerPercent', cw.compactionTriggerPercent);
-        } else resetIfCleared('CompactionTriggerPercent', cw?.compactionTriggerPercent, pCw?.compactionTriggerPercent, 75);
-        if (typeof cw?.compactionTargetPercent === 'number') {
-            setLegacy('CompactionTargetPercent', cw.compactionTargetPercent);
-        } else resetIfCleared('CompactionTargetPercent', cw?.compactionTargetPercent, pCw?.compactionTargetPercent, 30);
-        if (cw?.summaryPromptID === null || typeof cw?.summaryPromptID === 'string') {
-            setLegacy('ConversationSummaryPromptID', cw.summaryPromptID);
-        } else resetIfCleared('ConversationSummaryPromptID', cw?.summaryPromptID, pCw?.summaryPromptID, null);
-    }
-
-    // Direction 2: Dirty legacy columns -> DefaultAgentConfiguration JSON
-    if (DirtyLegacyFields.size > 0) {
-        const dirtySubset: Partial<LegacyAIAgentTypeConfigColumns> = {};
-        for (const key of DirtyLegacyFields) {
-            if (LegacyValues[key] !== undefined) {
-                (dirtySubset as Record<string, unknown>)[key] = LegacyValues[key];
-            }
-        }
-        const patchFromLegacy = BuildAgentTypeConfigurationFromLegacyFields(dirtySubset);
-        const merged = DeepMergeAgentConfigurations(parsedConfig ?? {}, patchFromLegacy);
-        const serialized = Object.keys(merged).length > 0 ? JSON.stringify(merged) : null;
-        return {
-            ConfigurationJson: serialized,
-            ShouldUpdateConfiguration: serialized !== (DefaultAgentConfigurationJson ?? null),
-            LegacyColumnUpdates: legacyUpdates,
-        };
-    }
-
-    return {
-        ConfigurationJson: DefaultAgentConfigurationJson ?? null,
-        ShouldUpdateConfiguration: false,
-        LegacyColumnUpdates: legacyUpdates,
-    };
+    return syncLegacyColumnsAndConfigCore({
+        isNewRecord: args.IsNewRecord,
+        configurationJson: args.DefaultAgentConfigurationJson,
+        previousConfigurationJson: args.PreviousDefaultAgentConfigurationJson,
+        configurationDirty: args.DefaultAgentConfigurationDirty,
+        legacyValues: args.LegacyValues,
+        dirtyLegacyFields: args.DirtyLegacyFields,
+        specs: AGENT_TYPE_LEGACY_FIELD_SPECS,
+        resetOnExplicitNullWithoutPrior: false,
+        buildFromLegacy: BuildAgentTypeConfigurationFromLegacyFields,
+    });
 }

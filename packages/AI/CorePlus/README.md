@@ -331,11 +331,15 @@ Provider mappings:
 | Export | Purpose |
 | --- | --- |
 | `IAgentConfiguration` | Strongly-typed 14-section configuration bag (`execution`, `contextWindow`, `memory`, `payload`, `subAgentExecution`, `attachments`, `artifacts`, `scope`, `skills`, `clientTools`, `recording`, `helperPlugins`, `instantiation`, `promptDefaults`). |
-| `ParseAgentConfiguration` | Tolerant, non-throwing JSON parser validating section types (`IsPlainObject` / `Array.isArray`). |
+| `ParseAgentConfiguration` | Tolerant, non-throwing JSON parser stripping prototype-pollution keys and validating section types (`IsPlainObject` / `Array.isArray`). |
 | `DeepMergeAgentConfigurations` | Non-mutating recursive deep merge across AgentType → Category chain → `BaseAgentID` chain → Agent instance. |
+| `ValidateAgentConfigurationJson` / `ValidateLegacyAgentConfigFields` / `ValidateLegacyAgentTypeConfigFields` | Validates configuration JSON syntax, prototype-pollution safety, section shapes, enum/range/array bounds, cross-field constraints, `helperPlugins` seam rules, and dirty legacy column patches. |
+| `ResolveAgentInstantiationConfig` | Resolves `IAgentConfiguration.instantiation` with per-key fallback to legacy `TypeConfiguration.instantiation`. |
 | `BuildAgentConfigurationFromLegacyFields` / `BuildAgentTypeConfigurationFromLegacyFields` | Extracts an `IAgentConfiguration` snapshot from deprecated legacy columns for dual-read fallback. |
-| `SyncAgentLegacyColumnsAndConfiguration` / `SyncAgentTypeLegacyColumnsAndConfiguration` | Pure bidirectional dirty-field sync core invoked by `MJAIAgentEntityServer.Save()` and `MJAIAgentTypeEntityServer.Save()`. |
-| `LegacyAIAgentConfigColumns` / `LegacyAIAgentTypeConfigColumns` | Exact `Pick<>` types enumerating the 49 + 7 legacy columns kept in sync during `v6.x`. |
+| `SyncAgentLegacyColumnsAndConfiguration` / `SyncAgentTypeLegacyColumnsAndConfiguration` / `BidirectionalConfigSyncResult` | Pure bidirectional dirty-field sync core invoked by `MJAIAgentEntityServer.Save()` and `MJAIAgentTypeEntityServer.Save()`. |
+| `LEGACY_AI_AGENT_CONFIG_SQL_DEFAULTS` / `IsLegacyAIAgentConfigSqlDefault` | Exact SQL column defaults for the 51 `AIAgent` legacy config columns and helper checking SQL bit/default equivalence on create. |
+| `LEGACY_AI_AGENT_TYPE_CONFIG_SQL_DEFAULTS` / `IsLegacyAIAgentTypeConfigSqlDefault` | Exact SQL column defaults for the 7 `AIAgentType` context-window legacy columns and default-check helper. |
+| `LegacyAIAgentConfigColumns` / `LegacyAIAgentTypeConfigColumns` | Exact `Pick<>` types enumerating the 49 + 2 FK mirror `AIAgent` columns and 7 `AIAgentType` legacy columns kept in sync during `v6.x`. |
 
 ### Instantiation, Per-Agent `helperPlugins` Security & Policy Inheritance
 
@@ -371,15 +375,3 @@ Canonical guides:
 - [Agent Harness Guide](../../../guides/AGENT_HARNESS_GUIDE.md)
 - [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md)
 - [Building AI Agents Guide](../../../guides/BUILDING_AI_AGENTS_GUIDE.md)
-
-## Pluggable Actionable Commands & Wire Protocol Helpers
-
-`src/ui-commands.ts` defines both built-in actionable commands (including `RequestBindingCommand` with `type: 'request:binding'`) and the open `CustomActionableCommand` plugin contract (`type: '<domain>:<action>'`).
-
-Use the exported code-level parsing and inspection helpers for server services, CLI tools, and GraphQL clients:
-- `ParseActionableCommands(raw)` / `SerializeActionableCommands(commands)`
-- `GetActionableCommandsByType(commands, type)` / `FindActionableCommand(commands, type)`
-- `ExtractActionableCommandsFromAgentResult(agentResult)`
-- Type guards: `IsRequestBindingCommand`, `IsOpenResourceCommand`, `IsOpenURLCommand`, `IsInvokeUICommand`, `IsBuiltInActionableCommand`, `IsCustomActionableCommand`
-
-See [`guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md`](../../../guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md) for full usage and security invariants.
