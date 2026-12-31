@@ -327,21 +327,21 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
         ResolverFile: 'RSUResolver.ts',
         OperationField: 'RunRuntimeSchemaUpdate',
         Query: 'mutation($input: RSUPipelineInputGQL!) { RunRuntimeSchemaUpdate(input: $input) { Success ErrorMessage } }',
-        Variables: { input: { MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu`, AffectedTables: [] } },
+        Variables: { input: { MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu`, AffectedTables: [], SkipGitCommit: true, SkipRestart: true } },
     },
     {
         Label: 'RSUResolver.RunRuntimeSchemaUpdateBatch',
         ResolverFile: 'RSUResolver.ts',
         OperationField: 'RunRuntimeSchemaUpdateBatch',
         Query: 'mutation($inputs: [RSUPipelineInputGQL!]!) { RunRuntimeSchemaUpdateBatch(inputs: $inputs) { SuccessCount FailureCount TotalCount } }',
-        Variables: { inputs: [{ MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu_batch`, AffectedTables: [] }] },
+        Variables: { inputs: [{ MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu_batch`, AffectedTables: [], SkipGitCommit: true, SkipRestart: true }] },
     },
     {
         Label: 'RSUResolver.PreviewRuntimeSchemaUpdate',
         ResolverFile: 'RSUResolver.ts',
         OperationField: 'PreviewRuntimeSchemaUpdate',
         Query: 'mutation($input: RSUPipelineInputGQL!) { PreviewRuntimeSchemaUpdate(input: $input) { WouldExecute ValidationErrors } }',
-        Variables: { input: { MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu_preview`, AffectedTables: [] } },
+        Variables: { input: { MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu_preview`, AffectedTables: [], SkipGitCommit: true, SkipRestart: true } },
     },
     // IntegrationDiscoveryResolver @RequireSystemUser() operations (Wave 4 R3 burn-down)
     {
@@ -369,7 +369,7 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
         Label: 'IntegrationDiscoveryResolver.IntegrationCreateConnection',
         ResolverFile: 'IntegrationDiscoveryResolver.ts',
         OperationField: 'IntegrationCreateConnection',
-        Query: 'mutation($input: CreateConnectionInput!) { IntegrationCreateConnection(input: $input) { Success Message } }',
+        Query: 'mutation($input: CreateConnectionInput!) { IntegrationCreateConnection(input: $input, testConnection: false, runSchemaRefresh: false) { Success Message } }',
         Variables: {
             input: {
                 IntegrationID: PEN_IT_UUIDS.NonexistentRecordID,
@@ -391,21 +391,21 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
         Label: 'IntegrationDiscoveryResolver.IntegrationApplySchema',
         ResolverFile: 'IntegrationDiscoveryResolver.ts',
         OperationField: 'IntegrationApplySchema',
-        Query: 'mutation($cid: String!, $objs: [SchemaPreviewObjectInput!]!) { IntegrationApplySchema(companyIntegrationID: $cid, objects: $objs) { Success Message } }',
+        Query: 'mutation($cid: String!, $objs: [SchemaPreviewObjectInput!]!) { IntegrationApplySchema(companyIntegrationID: $cid, objects: $objs, skipGitCommit: true, skipRestart: true) { Success Message } }',
         Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID, objs: [] },
     },
     {
         Label: 'IntegrationDiscoveryResolver.IntegrationApplySchemaBatch',
         ResolverFile: 'IntegrationDiscoveryResolver.ts',
         OperationField: 'IntegrationApplySchemaBatch',
-        Query: 'mutation($items: [ApplySchemaBatchItemInput!]!) { IntegrationApplySchemaBatch(items: $items) { Success Message } }',
+        Query: 'mutation($items: [ApplySchemaBatchItemInput!]!) { IntegrationApplySchemaBatch(items: $items, skipGitCommit: true, skipRestart: true) { Success Message } }',
         Variables: { items: [] },
     },
     {
         Label: 'IntegrationDiscoveryResolver.IntegrationApplyAll',
         ResolverFile: 'IntegrationDiscoveryResolver.ts',
         OperationField: 'IntegrationApplyAll',
-        Query: 'mutation($input: ApplyAllInput!) { IntegrationApplyAll(input: $input) { Success Message } }',
+        Query: 'mutation($input: ApplyAllInput!) { IntegrationApplyAll(input: $input, skipGitCommit: true, skipRestart: true) { Success Message } }',
         Variables: { input: { CompanyIntegrationID: PEN_IT_UUIDS.NonexistentRecordID, SourceObjects: [] } },
     },
     {
@@ -439,14 +439,14 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
         Label: 'IntegrationDiscoveryResolver.IntegrationApplyAllBatch',
         ResolverFile: 'IntegrationDiscoveryResolver.ts',
         OperationField: 'IntegrationApplyAllBatch',
-        Query: 'mutation($input: ApplyAllBatchInput!) { IntegrationApplyAllBatch(input: $input) { Success Message } }',
+        Query: 'mutation($input: ApplyAllBatchInput!) { IntegrationApplyAllBatch(input: $input, skipGitCommit: true, skipRestart: true) { Success Message } }',
         Variables: { input: { Connectors: [] } },
     },
     {
         Label: 'IntegrationDiscoveryResolver.IntegrationSchemaEvolution',
         ResolverFile: 'IntegrationDiscoveryResolver.ts',
         OperationField: 'IntegrationSchemaEvolution',
-        Query: 'mutation($cid: String!) { IntegrationSchemaEvolution(companyIntegrationID: $cid) { Success Message } }',
+        Query: 'mutation($cid: String!) { IntegrationSchemaEvolution(companyIntegrationID: $cid, skipGitCommit: true, skipRestart: true) { Success Message } }',
         Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID },
     },
 ];
