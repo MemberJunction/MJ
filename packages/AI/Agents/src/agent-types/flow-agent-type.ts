@@ -34,9 +34,10 @@ import {
     FindDispatcherOnlyFlowSteps,
     FormatFlowCompileErrors,
     ResolveFlowExecutionMode,
+    SeedStartingSteps,
 } from './flow-graph-executor';
 import { BaseAgentType, type AgentTypeExecutionRouting } from './base-agent-type';
-import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, AgentPayloadChangeRequest, AgentAction, ExecuteAgentParams, AgentConfiguration, ForEachOperation, WhileOperation, type LoopBodyActionStep } from '@memberjunction/ai-core-plus';
+import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, AgentPayloadChangeRequest, AgentAction, ExecuteAgentParams, AgentConfiguration, ForEachOperation, WhileOperation, ToPromptTemplateValue, type LoopBodyActionStep } from '@memberjunction/ai-core-plus';
 import { SanitizeToolName } from '../native-tools/action-tool-builder';
 import { LogError, LogStatus, LogStatusEx, IsVerboseLoggingEnabled, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
@@ -86,6 +87,11 @@ type FlowDecisionOutcome =
     | { Status: 'Complete'; Answers: Record<string, AgentDecisionAnswerSummary> }
     | { Status: 'Failed'; ErrorMessage: string }
     | { Status: 'Skipped' };
+
+/** Whether a payload can be handed to a workflow's steps, which read their inputs by name. No payload counts. */
+function isNamedValues(payload: unknown): payload is Record<string, unknown> | null | undefined {
+    return payload == null || (typeof payload === 'object' && !Array.isArray(payload));
+}
 
 /**
  * Where a Flow agent's steps execute.
@@ -557,11 +563,15 @@ export class FlowAgentType extends BaseAgentType {
             prompt.data = {};
         }
         
-        // Inject standard payload
-        prompt.data[BaseAgentType.CURRENT_PAYLOAD_PLACEHOLDER] = payload || {};
+        // The same names and shape TaskGraphPromptRunner gives a dispatched step, so a template reads
+        // its data the same way however the flow was started: by field, or whole as JSON.
+        const templatePayload = ToPromptTemplateValue(payload || {});
+        prompt.data[BaseAgentType.CURRENT_PAYLOAD_PLACEHOLDER] = templatePayload;
         if (prompt.data.payload === undefined) {
-            prompt.data.payload = payload || {};
+            prompt.data.payload = templatePayload;
         }
+        // Only an in-run flow has a user message. A dispatched one is started with data, so a template
+        // that must work both ways reads the payload.
         if (prompt.data.userMessage === undefined && Array.isArray(prompt.conversationMessages)) {
             const lastUserContent = ConversationMessageResolver.Resolve(
                 'conversation.user.last.content',
@@ -576,12 +586,12 @@ export class FlowAgentType extends BaseAgentType {
         if (agentInfo.agentRunId) {
             const flowState = agentState as FlowExecutionState;
             if (agentState) {
-                prompt.data.flowContext = {
+                prompt.data.flowContext = ToPromptTemplateValue({
                     currentStepId: flowState.currentStepId,
                     completedSteps: Array.from(flowState.completedStepIds),
                     executionPath: flowState.executionPath,
                     stepCount: flowState.completedStepIds.size
-                };
+                });
             }
         }
     }
@@ -1723,6 +1733,11 @@ export class FlowAgentType extends BaseAgentType {
      * starting step or a loop in it is something the user can fix in the editor, so the message
      * names the step and the problem rather than reporting an internal error.
      *
+     * **The run's payload is the starting steps' input** ({@link SeedStartingSteps}). The dispatcher
+     * runs from the Task rows alone, so a payload left on this run would reach no step: the workflow
+     * would complete having worked on nothing, which is what a scheduled workflow's starting payload
+     * used to do.
+     *
      * @private
      */
     private determineInitialStepForDispatch<P>(
@@ -1759,6 +1774,15 @@ export class FlowAgentType extends BaseAgentType {
             return this.createNextStep('Failed', { errorMessage: prepared.ErrorMessage });
         }
 
+        if (!isNamedValues(payload)) {
+            return this.createNextStep('Failed', {
+                errorMessage:
+                    `Workflow '${params.agent.Name}' was started with a payload that is ` +
+                    `${Array.isArray(payload) ? 'an array' : `a ${typeof payload}`}. Its steps read their inputs by ` +
+                    `name, so the payload must be an object, such as { "items": [...] }.`
+            });
+        }
+
         this.logCompiledGraph(params.agent.Name, prepared.Spec.tasks.length, prepared.Excluded);
 
         // 'Tasks' is not in the BaseAgentNextStep step union — it is non-terminal in the same sense
@@ -1767,7 +1791,7 @@ export class FlowAgentType extends BaseAgentType {
         return {
             step: 'Tasks' as BaseAgentNextStep<P>['step'],
             terminate: false,
-            taskGraph: { spec: prepared.Spec, folded: false },
+            taskGraph: { spec: SeedStartingSteps(prepared.Spec, { ...payload }), folded: false },
             previousPayload: payload,
             newPayload: payload
         };

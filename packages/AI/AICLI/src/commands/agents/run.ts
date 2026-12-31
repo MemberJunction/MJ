@@ -5,6 +5,7 @@ import ora from 'ora-classic';
 import { AgentService } from '../../services/AgentService';
 import { ConversationService } from '../../services/ConversationService';
 import { ValidationService } from '../../services/ValidationService';
+import { ReadAgentPayload } from '../../lib/agent-payload';
 import { OutputFormatter } from '../../lib/output-formatter';
 import { CloseMJProvider } from '../../lib/mj-provider';
 
@@ -15,6 +16,7 @@ export default class AgentsRun extends Command {
     '<%= config.bin %> <%= command.id %> -a "Demo Loop Agent" -p "Hello world"',
     '<%= config.bin %> <%= command.id %> -a "Demo Loop Agent" --chat',
     '<%= config.bin %> <%= command.id %> -a "Demo Loop Agent" -p "Get weather" --verbose',
+    `<%= config.bin %> <%= command.id %> -a "My Flow Agent" --payload '{"topic":"Q3 results"}'`,
     '<%= config.bin %> <%= command.id %> --output=json',
   ];
 
@@ -33,6 +35,14 @@ export default class AgentsRun extends Command {
       char: 'f',
       description: 'Path to a file containing the prompt text to send to the agent',
       exclusive: ['prompt']
+    }),
+    payload: Flags.string({
+      description: 'JSON object the run starts with. This is how a Flow agent gets its inputs; no prompt is needed',
+      exclusive: ['payload-file', 'chat']
+    }),
+    'payload-file': Flags.string({
+      description: 'Path to a file containing the JSON payload',
+      exclusive: ['payload', 'chat']
     }),
     chat: Flags.boolean({
       char: 'c',
@@ -64,13 +74,14 @@ export default class AgentsRun extends Command {
       const resolvedPrompt = flags['prompt-file']
         ? fs.readFileSync(flags['prompt-file'], 'utf-8').trim()
         : flags.prompt;
+      const payload = ReadAgentPayload({ Json: flags.payload, FilePath: flags['payload-file'] });
 
       // Validate inputs
       const validator = new ValidationService();
       const outputFormat = validator.validateOutputFormat(flags.output);
       const timeout = validator.validateTimeout(flags.timeout);
       
-      await validator.validateAgentInput(flags.agent, resolvedPrompt, flags.chat);
+      await validator.ValidateAgentInput(flags.agent, resolvedPrompt, flags.chat, payload !== undefined);
 
       // Show available agents if none specified
       if (!flags.agent) {
@@ -106,6 +117,9 @@ export default class AgentsRun extends Command {
         if (resolvedPrompt) {
           this.log(chalk.dim(`Prompt: ${resolvedPrompt.substring(0, 100)}${resolvedPrompt.length > 100 ? '...' : ''}`));
         }
+        if (payload) {
+          this.log(chalk.dim(`Payload fields: ${Object.keys(payload).join(', ') || '(none)'}`));
+        }
         this.log(chalk.dim(`Mode: ${flags.chat ? 'Interactive chat' : 'Single execution'}`));
         this.log(chalk.dim(`Timeout: ${timeout}ms`));
         return;
@@ -121,9 +135,9 @@ export default class AgentsRun extends Command {
         return;
       }
 
-      // Execute agent with single prompt
-      if (!resolvedPrompt) {
-        this.error('Prompt is required for non-interactive mode. Use --chat for interactive mode or provide --prompt or --prompt-file.');
+      // Execute agent once, with a prompt, a payload or both
+      if (!resolvedPrompt && !payload) {
+        this.error('Prompt or payload is required for non-interactive mode. Use --chat for interactive mode, or provide --prompt, --prompt-file, --payload or --payload-file.');
       }
 
       spinner.start(`Executing agent: ${flags.agent}...`);
@@ -131,9 +145,10 @@ export default class AgentsRun extends Command {
       const agentService = new AgentService();
       await agentService.initialize();
       
-      const result = await agentService.executeAgent(flags.agent, resolvedPrompt, {
+      const result = await agentService.executeAgent(flags.agent, resolvedPrompt ?? '', {
         verbose: flags.verbose,
-        timeout: timeout
+        timeout: timeout,
+        Payload: payload
       });
 
       spinner.stop();

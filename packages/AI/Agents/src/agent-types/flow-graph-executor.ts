@@ -36,6 +36,27 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { GetProviderScopedActions, GetProviderScopedAIEngine } from '../learning/CanonLearningPromptUtils';
 import type { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
 
+/**
+ * The graph with the payload a flow was started with as the input of each of its starting steps.
+ *
+ * A dispatched step sees its own `inputPayload` merged with what the steps before it produced, and
+ * hands all of it on, so a value given to the starting steps reaches every step, as the one payload
+ * an in-run flow carries does. The definition is not changed by it: `flow-definition-digest` leaves
+ * `inputPayload` out. A flow run as a step of another flow (`child-flow.ts`) and one started for an
+ * enrolled record (`WorkflowEnrollmentGraphStarter`) are given their input the same way.
+ */
+export function SeedStartingSteps(spec: TaskGraphSpec, payload: Record<string, unknown>): TaskGraphSpec {
+    if (Object.keys(payload).length === 0) {
+        return spec;
+    }
+    return {
+        ...spec,
+        tasks: spec.tasks.map((task) =>
+            task.dependsOn.length > 0 ? task : { ...task, inputPayload: { ...payload, ...task.inputPayload } }
+        ),
+    };
+}
+
 /** Projects a step entity onto the compiler's input shape. */
 function toCompilerStep(step: MJAIAgentStepEntity): FlowCompilerStep {
     return {

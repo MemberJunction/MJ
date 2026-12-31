@@ -252,7 +252,7 @@
       "Status": "Active",
       "StartingPayloadValidationMode": "Fail",
       "IconClass": "fa-solid fa-code-branch",
-      "InvocationMode": "Any",
+      "InvocationMode": "Sub-Agent",
       "Actions": [
         {
           "ActionID": "billing-action-guid",

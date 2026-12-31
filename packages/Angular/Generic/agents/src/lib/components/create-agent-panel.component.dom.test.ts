@@ -16,7 +16,7 @@ import { CreateAgentSlideInComponent } from './create-agent-slidein.component';
 
 const engine = vi.hoisted(() => ({
   Config: vi.fn().mockResolvedValue(undefined),
-  AgentTypes: [{ ID: 'type-id', Name: 'Test Type' }]
+  AgentTypes: [{ ID: 'type-id', Name: 'Test Type' }, { ID: 'flow-type-id', Name: 'Flow' }]
 }));
 vi.mock('@memberjunction/ai-engine-base', () => ({
   AIEngineBase: { GetProviderInstance: vi.fn((provider: IMetadataProvider) => ({
@@ -118,6 +118,16 @@ describe('CreateAgentPanelComponent (DOM)', () => {
     await settle(f);
     f.componentInstance.OnAdvancedConfigExpandedChange(true);
     expect(f.componentInstance.ShowAdvancedConfig).toBe(true);
+  });
+
+  it('keeps a new Flow out of the chat picker, and follows the type if it is changed back', async () => {
+    const { provider, agent } = dataSource();
+    const f = render(provider);
+    await settle(f);
+    f.componentInstance.Form.patchValue({ name: 'Nightly sync', typeId: 'flow-type-id' });
+    expect(agent).toMatchObject({ TypeID: 'flow-type-id', InvocationMode: 'Sub-Agent' });
+    f.componentInstance.Form.patchValue({ typeId: 'type-id' });
+    expect(agent).toMatchObject({ TypeID: 'type-id', InvocationMode: 'Any' });
   });
 
   it('emits Cancelled when the Cancel button is clicked', async () => {
