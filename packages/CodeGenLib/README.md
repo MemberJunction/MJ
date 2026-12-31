@@ -1417,7 +1417,7 @@ Both statements go to the CodeGen_Run capture, so a migration replays them with 
 
 ### Default Entity Permissions (and Per-Schema Overrides)
 
-When CodeGen creates a new table-backed or virtual entity, it seeds `EntityPermission` rows from `newEntityDefaults.PermissionDefaults`. Out of the box the `UI` role is **read-only** (`CanRead: true`, `CanCreate: false`, `CanUpdate: false`, `CanDelete: false`), while `Developer` and `Integration` receive full CRUD access. This conservative global default protects core/system schemas (`${mj_core_schema}`) and any schema that has not opted into broader access.
+When CodeGen creates a new table-backed or virtual entity, it seeds `EntityPermission` rows from `newEntityDefaults.PermissionDefaults`. Out of the box, `Developer` and `Integration` receive full CRUD access while the `UI` role is **not** auto-granted read access on newly created entities. This conservative global default protects core/system schemas (`${mj_core_schema}`) and any schema that has not explicitly opted into end-user UI exposure.
 
 To give an application schema its own baseline without widening core/system entities, configure `newEntityDefaults.PermissionDefaultsBySchema` in `mj.config.cjs` (matched case-insensitively; supports the `${mj_core_schema}` placeholder):
 

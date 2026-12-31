@@ -1,6 +1,7 @@
 import express from 'express';
+import { SafeValidationErrors } from '../apolloServer/formatError.js';
 import {
-    BaseEntity, CompositeKey, EntityDeleteOptions, EntityInfo,
+    IsClientSafeRefusal, ResolvePublicOperationError, BaseEntity, CompositeKey, EntityDeleteOptions, EntityInfo,
     EntityPermissionType, EntityRecordNameResult, EntitySaveOptions, IMetadataProvider, LogError, Metadata,
     RunView, RunViewParams, StripServerOnlyRunViewParams, UserInfo
 } from '@memberjunction/core';
@@ -8,6 +9,20 @@ import { EntityCRUDHandler } from './EntityCRUDHandler.js';
 import { ViewOperationsHandler } from './ViewOperationsHandler.js';
 import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import { RecordNameAccess } from '../generic/RecordNameAccess.js';
+
+function operationMessage<T>(error: T): string {
+    return ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message;
+}
+
+function writeFailure(result: { error?: string; validationErrors?: readonly unknown[]; details?: { Errors?: readonly unknown[] } }) {
+    const validationErrors = SafeValidationErrors(result.validationErrors ?? result.details?.Errors);
+    return validationErrors.length ? { error: 'Validation failed', validationErrors } : { error: resultMessage(result, 'Other') };
+}
+
+function resultMessage(result: { error?: string }, operation: 'View' | 'Other'): string {
+    if (result.error && IsClientSafeRefusal(result)) return result.error;
+    return ResolvePublicOperationError({ Operation: operation }).Message;
+}
 
 /**
  * Configuration options for RESTEndpointHandler
@@ -281,7 +296,7 @@ export class RESTEndpointHandler {
                 );
                 next();
             } catch (error) {
-                res.status(403).json({ error: error instanceof Error ? error.message : 'Forbidden' });
+                res.status(403).json({ error: 'Access denied.' });
             }
         };
     }
@@ -302,7 +317,7 @@ export class RESTEndpointHandler {
             return;
         }
 
-        res.status(500).json({ error: err.message || 'Internal server error' });
+        res.status(500).json({ error: operationMessage(err) });
     }
 
     /**
@@ -326,7 +341,7 @@ export class RESTEndpointHandler {
             });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -354,7 +369,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -375,11 +390,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.entity);
             } else {
-                res.status(result.error.includes('not found') ? 404 : 400).json({ error: result.error });
+                res.status(result.error?.includes('not found') ? 404 : 400).json({ error: resultMessage(result, 'Other') });
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -398,14 +413,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.status(201).json(result.entity);
             } else {
-                res.status(400).json({ 
-                    error: result.error,
-                    details: result.details
-                });
+                res.status(400).json(writeFailure(result));
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -425,14 +437,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.entity);
             } else {
-                res.status(result.error.includes('not found') ? 404 : 400).json({ 
-                    error: result.error,
-                    details: result.details
-                });
+                res.status(result.error?.includes('not found') ? 404 : 400).json(writeFailure(result));
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -458,11 +467,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.status(204).send();
             } else {
-                res.status(result.error.includes('not found') ? 404 : 400).json({ error: result.error });
+                res.status(result.error?.includes('not found') ? 404 : 400).json(writeFailure(result));
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -490,7 +499,7 @@ export class RESTEndpointHandler {
             res.json(changes);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -518,7 +527,7 @@ export class RESTEndpointHandler {
             res.json(dependencies);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -557,7 +566,7 @@ export class RESTEndpointHandler {
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -614,11 +623,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.result);
             } else {
-                res.status(400).json({ error: result.error });
+                res.status(400).json({ error: resultMessage(result, 'View') });
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -655,11 +664,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.results);
             } else {
-                res.status(400).json({ error: result.error });
+                res.status(400).json({ error: resultMessage(result, 'View') });
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -682,7 +691,7 @@ export class RESTEndpointHandler {
             res.json({ entityName });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -721,7 +730,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -765,7 +774,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -785,7 +794,7 @@ export class RESTEndpointHandler {
             res.json(views);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -813,7 +822,7 @@ export class RESTEndpointHandler {
             res.json({ isFavorite });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -841,7 +850,7 @@ export class RESTEndpointHandler {
             res.status(204).send();
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -869,7 +878,7 @@ export class RESTEndpointHandler {
             res.status(204).send();
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -882,7 +891,7 @@ export class RESTEndpointHandler {
             res.status(501).json({ error: 'Not implemented' });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -895,7 +904,7 @@ export class RESTEndpointHandler {
             res.status(501).json({ error: 'Not implemented' });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 

@@ -154,3 +154,8 @@ describe('RunStandards', () => {
         expect(ExitCodeFor(error)).toBe(1);
     });
 });
+
+it('adopts permission metadata as a warning in version 6.3', () => {
+    const result = Adopt({ RepoRoot: repo, Version: '6.3.0' });
+    expect(result.Config.Checks['permission-metadata'].Severity).toBe('warn');
+});

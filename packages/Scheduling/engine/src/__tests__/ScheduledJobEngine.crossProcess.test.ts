@@ -8,6 +8,8 @@
  * - Single-process / non-Redis graceful fallback and transient subscribe retry
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const owner = vi.hoisted(() => ({ ID: 'a1111111-1111-4111-8111-111111111111', IsActive: true }));
 import { Subject } from 'rxjs';
 
 vi.mock('os', () => ({
@@ -165,7 +167,7 @@ vi.mock('@memberjunction/core', () => ({
         protected async OnExternalCacheChange(): Promise<void> {}
         public get ProviderToUse() { return fakeProvider; }
         public get RunViewProviderToUse() { return fakeProvider; }
-        public get ContextUser() { return { ID: 'sys-1' }; }
+        public get ContextUser() { return owner; }
         static getInstance<T>(): T {
             const ctor = this as unknown as { __instance?: T } & (new () => T);
             if (!ctor.__instance) {
@@ -174,7 +176,7 @@ vi.mock('@memberjunction/core', () => ({
             return ctor.__instance;
         }
     },
-    UserInfo: class UserInfo { ID = 'sys-1'; },
+    UserInfo: class UserInfo { ID = owner.ID; IsActive = owner.IsActive; },
     RLSSessionContext: {
         Instance: {
             RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
@@ -236,6 +238,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     }
     return {
         BaseSingleton,
+        IsValidUUID: actual.IsValidUUID,
         ToEpochMs: actual.ToEpochMs,
         UUIDSet: actual.UUIDSet,
         UUIDMap: actual.UUIDMap,
@@ -278,6 +281,7 @@ type JobRow = {
     ID: string;
     Name: string;
     Status: string;
+    OwnerUserID: string;
     JobTypeID: string;
     CronExpression: string;
     Timezone: string;
@@ -300,6 +304,7 @@ function makeJob(id: string, overrides: Partial<JobRow> = {}): JobRow {
         ID: id,
         Name: `Job-${id}`,
         Status: 'Active',
+        OwnerUserID: owner.ID,
         JobTypeID: 'type-1',
         CronExpression: '0 0 * * * *',
         Timezone: 'UTC',

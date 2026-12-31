@@ -28,6 +28,7 @@ import {
     ProjectRowsToFields,
     ProjectEntityValueRowsForUser,
     FieldSecurityError,
+    ResolvePublicOperationError,
     MarkClientSafeRefusal,
     IsClientSafeRefusal,
     FieldSecuritySQLGate,
@@ -166,7 +167,7 @@ import { FindProjectionStars } from './fieldSecurity/projectionStars.js';
 import { UndescribedColumnNames, WithheldColumnNames, WithholdColumns } from './fieldSecurity/queryColumnSecurity.js';
 // QueryCompositionEngine is now owned by RenderPipeline
 import { RenderPipeline, type RenderResult } from './renderPipeline.js';
-import { SafetyGate } from './composition/safetyGate.js';
+import { IsQuerySafetyError, SafetyGate } from './composition/safetyGate.js';
 import { CRUDSprocType, UseJsonArgShape } from './crudSprocFieldRules.js';
 import { SaveCoercedValue, SaveCallBinding, SaveSQLFragment, SaveReturnContext } from './saveTypes.js';
 import {
@@ -203,6 +204,7 @@ import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
 import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference, type ResolveStatementEntitiesOptions } from './clientClauseScreen.js';
+import { GetEnforcedReadLimits, GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
 import { IsSystemUser } from './systemUser.js';
 import { UserCache } from './UserCache.js';
 import {
@@ -947,13 +949,49 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * share identical stamping settings over a shared pool).
      */
     public CopyRLSSessionStampingConfigFrom(source: GenericDatabaseProvider): void {
-        const configChanged =
+        const configChanged = this.EnableRLSSessionStamping !== source.EnableRLSSessionStamping ||
             this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig) !==
             this.rlsRolloutConfigSignature(source.RLSEnforcementRolloutConfig);
         this.EnableRLSSessionStamping = source.EnableRLSSessionStamping;
         this.LogUnstampedRLSStatements = source.LogUnstampedRLSStatements;
         this.OnUnstampedRLSStatement = source.OnUnstampedRLSStatement;
         this.RLSEnforcementRolloutConfig = source.RLSEnforcementRolloutConfig;
+        if (configChanged) this.clearPoolVerification();
+        this.lastValidatedRLSSignature = configChanged ? null : source.lastValidatedRLSSignature;
+    }
+
+    private verificationPool?: object;
+
+    /** Replacing a physical connection pool invalidates even an otherwise identical rollout. */
+    protected BindVerificationPool(pool: object): void {
+        if (pool !== this.verificationPool) {
+            this.clearPoolVerification();
+            this.verificationPool = pool;
+        }
+    }
+
+    public UsesVerificationPool(pool: object): boolean {
+        return this.verificationPool === pool;
+    }
+
+    private clearPoolVerification(): void {
+        this._lastRLSEnforcementHealthReport = null;
+        this._verifiedNativeReadEntities = new Set<string>();
+        this._verifiedNativeReadEntitiesRef = null;
+        this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
+        this._verifiedNativeOpsByEntityRef = null;
+        this._rlsDriftEntities = new Map<string, string>();
+    }
+
+    /** Evidence is valid only for the same physical login, endpoint and stamping policy. */
+    public ReusePoolVerificationFrom(source: GenericDatabaseProvider): boolean {
+        if (!this.verificationPool || this.verificationPool !== source.verificationPool ||
+            !source.LastRLSEnforcementHealthReport ||
+            this.EnableRLSSessionStamping !== source.EnableRLSSessionStamping ||
+            this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig) !==
+            this.rlsRolloutConfigSignature(source.RLSEnforcementRolloutConfig)) {
+            return false;
+        }
         this._lastRLSEnforcementHealthReport = source._lastRLSEnforcementHealthReport;
         this._verifiedNativeReadEntities = new Set<string>(source._verifiedNativeReadEntities);
         this._verifiedNativeReadEntitiesRef = source._verifiedNativeReadEntitiesRef;
@@ -964,7 +1002,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this._verifiedNativeOpsByEntity = clonedOps;
         this._verifiedNativeOpsByEntityRef = source._verifiedNativeOpsByEntityRef;
         this._rlsDriftEntities = new Map<string, string>(source._rlsDriftEntities);
-        this.lastValidatedRLSSignature = configChanged ? null : source.lastValidatedRLSSignature;
+        return true;
     }
 
     /**
@@ -987,11 +1025,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Preserve lastValidatedRLSSignature when callers (e.g. SQLServerDataProvider.Config on
             // Refresh) re-apply the identical RLSEnforcementRolloutConfig after super.Config().
             this.lastValidatedRLSSignature = null;
-            this._lastRLSEnforcementHealthReport = null;
-            this._verifiedNativeReadEntities = new Set<string>();
-            this._verifiedNativeReadEntitiesRef = null;
-            this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
-            this._verifiedNativeOpsByEntityRef = null;
+            this.clearPoolVerification();
         }
     }
 
@@ -4967,11 +5001,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const effectiveAbvName = this.resolveEffectiveAbvNameFromParams(params, viewEntity);
         if (effectiveAbvName) {
             if (IsMaterializedDataSource(params?.DataSource)) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `AlternateBaseView '${effectiveAbvName}' on entity '${entityInfo.Name}' cannot be combined with DataSource: 'Materialized'.`
-                );
+                ));
             }
-            const resolution = ResolveAlternateBaseView({
+            const resolution = GenericDatabaseProvider.resolveAlternateView({
                 entity: entityInfo,
                 alternateBaseViewName: effectiveAbvName,
                 suppressDeprecationWarning,
@@ -5035,6 +5069,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return row.ViewName?.trim() || `materialized_vw${entityInfo.CodeName}`;
     }
 
+    private static resolveAlternateView(options: Parameters<typeof ResolveAlternateBaseView>[0]) {
+        try {
+            return ResolveAlternateBaseView(options);
+        } catch (error) {
+            if (error instanceof Error && /^AlternateBaseView '[^'\n]+' (?:is not registered on entity|on entity '[^'\n]+' is disabled)/.test(error.message)) {
+                throw MarkClientSafeRefusal(error);
+            }
+            throw error;
+        }
+    }
+
     /**
      * Resolves both the effective `{ schemaName, viewName }` for a RunView call, honoring:
      * 1. Explicit `params.AlternateBaseView` (including `""` to force `BaseView` over a saved view pin)
@@ -5068,11 +5113,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const effectiveAbvName = this.resolveEffectiveAbvNameFromParams(params, resolvedViewEntity);
         if (effectiveAbvName) {
             if (IsMaterializedDataSource(params?.DataSource)) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `AlternateBaseView '${effectiveAbvName}' on entity '${entityInfo.Name}' cannot be combined with DataSource: 'Materialized'.`
-                );
+                ));
             }
-            const resolution = ResolveAlternateBaseView({
+            const resolution = GenericDatabaseProvider.resolveAlternateView({
                 entity: entityInfo,
                 alternateBaseViewName: effectiveAbvName,
                 contextUser,
@@ -5324,7 +5369,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected AssertClauseBalanced(clause: string, label: string, options?: BalancedFragmentOptions): void {
         const check = IsBalancedSQLFragment(clause, this.Dialect, options);
         if (!check.IsBalanced) {
-            throw new Error(`Invalid ${label}: ${check.Reason}`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: ${check.Reason}`));
         }
     }
 
@@ -5373,7 +5418,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             if (typeof scalar === 'number') {
                 if (!Number.isFinite(scalar)) {
-                    throw new Error(`Invalid RunView parameter '@${paramName}': numeric parameter values must be finite numbers.`);
+                    throw MarkClientSafeRefusal(new Error(`Invalid RunView parameter '@${paramName}': numeric parameter values must be finite numbers.`));
                 }
                 const index = targetParams.length;
                 const placeholder = this.Dialect.Binding.ParameterPlaceholder(index);
@@ -5383,7 +5428,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             if (scalar instanceof Date) {
                 if (Number.isNaN(scalar.getTime())) {
-                    throw new Error(`Invalid RunView parameter '@${paramName}': Date parameter value is invalid.`);
+                    throw MarkClientSafeRefusal(new Error(`Invalid RunView parameter '@${paramName}': Date parameter value is invalid.`));
                 }
                 const index = targetParams.length;
                 const placeholder = this.Dialect.Binding.ParameterPlaceholder(index);
@@ -5391,7 +5436,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 targetParams.push(new NamedQueryParameter(driverName, scalar));
                 return placeholder;
             }
-            throw new Error(`Invalid RunView parameter '@${paramName}': unsupported value type '${typeof scalar}'.`);
+            throw MarkClientSafeRefusal(new Error(`Invalid RunView parameter '@${paramName}': unsupported value type '${typeof scalar}'.`));
         };
 
         for (let i = 0; i < tokens.length; i++) {
@@ -5408,7 +5453,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (!match) continue;
             const paramName = match[1];
             if (!normalizedParams.has(paramName)) {
-                throw new Error(`RunView ExtraFilter references parameter '@${paramName}', but no value was provided in RunViewParams.Parameters.`);
+                throw MarkClientSafeRefusal(new Error(`RunView ExtraFilter references parameter '@${paramName}', but no value was provided in RunViewParams.Parameters.`));
             }
 
             let replacement = boundPlaceholdersByParam.get(paramName);
@@ -5416,7 +5461,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const rawValue = normalizedParams.get(paramName)!;
                 if (Array.isArray(rawValue)) {
                     if (rawValue.length === 0) {
-                        throw new Error(`RunView parameter '@${paramName}' cannot be an empty array.`);
+                        throw MarkClientSafeRefusal(new Error(`RunView parameter '@${paramName}' cannot be an empty array.`));
                     }
                     const itemPlaceholders = rawValue.map((item: RunViewParameterScalar) => bindScalar(paramName, item));
                     replacement = itemPlaceholders.join(', ');
@@ -5786,6 +5831,81 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return GenericDatabaseProvider._inFlightRunViews.size;
     }
 
+    /** Guard the final payload, including cache hits and post-read hook replacements. */
+    public override async RunView<T = RunViewResult['Results'][number]>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
+        try {
+            const limits = GetOrCreateReadLimits();
+            if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
+            const result = await super.RunView<T>(params, contextUser);
+            return this.checkViewResult(limits, params, contextUser, result);
+        } catch (error) {
+            if (!(error instanceof ReadLimitError)) throw error;
+            return ReadLimits.ViewFailure<T>(error);
+        }
+    }
+
+    public override async RunViews<T = RunViewResult['Results'][number]>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
+        try {
+            const limits = GetOrCreateReadLimits();
+            if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(params.length);
+            const results = await super.RunViews<T>(params, contextUser);
+            return results.map((result, i) => this.checkViewResult(limits, params[i], contextUser, result));
+        } catch (error) {
+            if (!(error instanceof ReadLimitError)) throw error;
+            return params.map(() => ReadLimits.ViewFailure<T>(error));
+        }
+    }
+
+    private checkViewResult<T>(limits: ReadLimits, params: RunViewParams, user: UserInfo | undefined, result: RunViewResult<T>): RunViewResult<T> {
+        if (!result.Success) return result;
+        if (IsSystemUser(user)) return result;
+        try {
+            const max = limits.ViewRows(params, user, this.resolveEntityInfoForCacheCheck(params)?.UserViewMaxRows);
+            const { Results, ...metadata } = result;
+            limits.Charge(Results, max, metadata);
+            return result;
+        } catch (error) {
+            if (!(error instanceof ReadLimitError)) throw error;
+            return ReadLimits.ViewFailure<T>(error);
+        }
+    }
+
+    public override async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+        try {
+            const limits = GetOrCreateReadLimits();
+            if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
+            const result = await super.RunQuery(params, contextUser);
+            return this.checkQueryResult(limits, params, result, contextUser);
+        } catch (error) {
+            if (!(error instanceof ReadLimitError)) throw error;
+            return ReadLimits.QueryFailure(params, error);
+        }
+    }
+
+    public override async RunQueries(params: RunQueryParams[], contextUser?: UserInfo): Promise<RunQueryResult[]> {
+        try {
+            const limits = GetOrCreateReadLimits();
+            if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(params.length);
+            const results = await super.RunQueries(params, contextUser);
+            return results.map((result, i) => this.checkQueryResult(limits, params[i], result, contextUser));
+        } catch (error) {
+            if (!(error instanceof ReadLimitError)) throw error;
+            return params.map(p => ReadLimits.QueryFailure(p, error));
+        }
+    }
+
+    private checkQueryResult(limits: ReadLimits, params: RunQueryParams, result: RunQueryResult, user?: UserInfo): RunQueryResult {
+        if (!result.Success || IsSystemUser(user)) return result;
+        try {
+            const { Results, ...metadata } = result;
+            limits.Charge(Results, limits.QueryRows(params.MaxRows), metadata);
+            return result;
+        } catch (error) {
+            if (!(error instanceof ReadLimitError)) throw error;
+            return ReadLimits.QueryFailure(params, error);
+        }
+    }
+
     /**
      * Shared InternalRunView implementation.
      * Handles: view resolution, permissions, field selection, WHERE clause building
@@ -5878,6 +5998,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 `exRun:${params.ExcludeUserViewRunID ?? ''}`,
                 `exAll:${params.ExcludeDataFromAllPriorViewRuns ? '1' : '0'}`,
                 `ovEx:${params.OverrideExcludeFilter ?? ''}`,
+                `system:${IsSystemUser(contextUser)}`,
+                `limit:${GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo?.UserViewMaxRows)}`,
                 `igMax:${params.IgnoreMaxRows ? '1' : '0'}`,
                 `max:${params.MaxRows ?? ''}`,
                 `start:${params.StartRow ?? ''}`,
@@ -6012,7 +6134,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (!params) return null as unknown as RunViewResult<T>;
 
             const user = contextUser ?? this.CurrentUser;
-            if (!user) throw new Error('User not found in metadata and no contextUser provided to RunView()');
+            if (!user) throw MarkClientSafeRefusal(new Error('User not found in metadata and no contextUser provided to RunView()'));
 
             // ── View / Entity resolution ──
             let viewEntity: MJUserViewEntityExtended | null = null;
@@ -6021,7 +6143,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             viewEntity = await this.LoadRunViewEntity(params, contextUser);
 
             if (!viewEntity) {
-                if (!params.EntityName || params.EntityName.length === 0) throw new Error('EntityName is required when ViewID or ViewName is not provided');
+                if (!params.EntityName || params.EntityName.length === 0) throw MarkClientSafeRefusal(new Error('EntityName is required when ViewID or ViewName is not provided'));
                 entityInfo = this.EntityByName(params.EntityName) ?? null;
                 if (!entityInfo) throw new Error(`Entity ${params.EntityName} not found in metadata`);
             } else {
@@ -6047,13 +6169,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.IsPostRunViewProtectedEntity(entityInfo.Name) &&
                 !this.isSystemCaller(user)
             ) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Access denied: aggregate queries are not allowed on PostRunView-protected entity '${entityInfo.Name}' because PostRunView hooks cannot filter SQL aggregates.`
-                );
+                ));
             }
 
             // A stored view's properties: refused here (Success:false, naming the property) before any SQL runs.
             const propertyFilter = this.BuildViewPropertyFilter(viewEntity, entityInfo, params, user);
+
+            const limits = GetOrCreateReadLimits();
+            const rowLimit = limits.ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
+            // Complete reads (IgnoreMaxRows without explicit MaxRows) probe beyond the deployment ceiling.
+            const hasExplicitOrEntityPageCap =
+                (params.MaxRows != null && params.MaxRows > 0) ||
+                (params.IgnoreMaxRows !== true && (
+                    Boolean(params.AfterKey) ||
+                    (entityInfo.UserViewMaxRows != null && entityInfo.UserViewMaxRows > 0)
+                ));
+            const fetchRows = rowLimit === Infinity
+                ? 0
+                : (hasExplicitOrEntityPageCap ? rowLimit : ReadLimits.FetchRows(rowLimit));
 
             // ── External data source dispatch ──
             // Entities backed by an external data source are proxied live through a
@@ -6075,7 +6210,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const externalParams = await this.mergeExternalViewParams(params, viewEntity, user, entityInfo);
                 this.assertExternalClausesRespectFieldSecurity(entityInfo, externalParams, user);
                 const externalRouter = this.resolveExternalReadRouterOrThrow(`Entity '${entityInfo.Name}'`);
-                const externalResult = await externalRouter.RunViewExternal<T>(entityInfo, externalParams, user, this);
+                const request = Number.isFinite(rowLimit) ? { ...externalParams, MaxRows: fetchRows, IgnoreMaxRows: false } : externalParams;
+                const externalResult = await externalRouter.RunViewExternal<T>(entityInfo, request, user, this);
+                if (!externalResult.Success) return IsClientSafeRefusal(externalResult) ? externalResult : ReadLimits.ViewFailure<T>(new Error());
+                limits.AssertRows(externalResult.Results.length, rowLimit);
                 // Apply the same row post-processing MJ-DB reads get (field decryption + datetime
                 // normalization). Without this, an Encrypt-flagged external field surfaces as ciphertext.
                 if (externalResult.Success && externalResult.Results && externalResult.Results.length > 0) {
@@ -6126,26 +6264,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // usingPagination is the OFFSET-based path; keyset uses TOP/LIMIT semantics like a
             // non-paginated query, so we never set usingPagination=true when AfterKey is present.
             const usingPagination = !usingKeyset && !!(params.MaxRows && params.MaxRows > 0 && params.StartRow !== undefined && params.StartRow >= 0);
-            let topSQL = '';
-            let maxRowsForQuery = 0;
-            if (params.IgnoreMaxRows === true) {
-                // no limit
-            } else if (usingPagination) {
-                // pagination — no TOP, will add OFFSET/FETCH or LIMIT/OFFSET later
-                maxRowsForQuery = params.MaxRows!;
-            } else if (usingKeyset) {
-                // Keyset uses TOP/LIMIT like a non-paginated query — bounded by MaxRows.
-                // MaxRows is required for keyset to make sense (otherwise return whole table).
-                const keysetMaxRows = params.MaxRows && params.MaxRows > 0 ? params.MaxRows : (entityInfo.UserViewMaxRows && entityInfo.UserViewMaxRows > 0 ? entityInfo.UserViewMaxRows : 1000);
-                topSQL = this.BuildTopClause(keysetMaxRows);
-                maxRowsForQuery = keysetMaxRows;
-            } else if (params.MaxRows && params.MaxRows > 0) {
-                topSQL = this.BuildTopClause(params.MaxRows);
-                maxRowsForQuery = params.MaxRows;
-            } else if (entityInfo.UserViewMaxRows && entityInfo.UserViewMaxRows > 0) {
-                topSQL = this.BuildTopClause(entityInfo.UserViewMaxRows);
-                maxRowsForQuery = entityInfo.UserViewMaxRows;
-            }
+            const maxRowsForQuery = Number.isFinite(fetchRows) ? fetchRows : 0;
+            const topSQL = (!usingPagination || !entityInfo.PrimaryKeys.length) && maxRowsForQuery ? this.BuildTopClause(maxRowsForQuery) : '';
 
             // ── Field selection ──
             const fields: string = this.getRunTimeViewFieldString(params, viewEntity, user);
@@ -6226,7 +6346,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.AssertClausesRespectFieldSecurityForEntity(entityInfo, [renderedWhere], user);
                 const isCustomWhereClause = !!viewEntity.CustomWhereClause; // truthy — the DB may hand back true or 1
                 if (!isCustomWhereClause && !this.ValidateUserProvidedSQLClause(renderedWhere)) {
-                    throw new Error(`Invalid view WhereClause for view '${viewEntity.Name ?? viewEntity.ID}': contains one or more forbidden keywords`);
+                    throw MarkClientSafeRefusal(new Error(`Invalid view WhereClause for view '${viewEntity.Name ?? viewEntity.ID}': contains one or more forbidden keywords`));
                 }
                 // The filter builder saves WhereClauses in SQL Server syntax (`[Field] LIKE ...`), so the
                 // rendered clause gets the same platform rewrite as ExtraFilter. Without it PostgreSQL
@@ -6248,7 +6368,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // 2. ExtraFilter
             if (extraFilter.length > 0) {
                 if (!this.ValidateUserProvidedSQLClause(extraFilter))
-                    throw new Error(FormatInvalidSQLClauseError('ExtraFilter', extraFilter));
+                    throw MarkClientSafeRefusal(new Error('Invalid ExtraFilter: contains one or more forbidden keywords'));
                 whereSQL = bHasWhere ? `${whereSQL} AND (${extraFilter})` : `(${extraFilter})`;
                 bHasWhere = true;
             }
@@ -6304,7 +6424,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (params.ExcludeDataFromAllPriorViewRuns === true) {
                     // SECURITY: the view ID is interpolated; a loaded view's ID is always a GUID.
                     if (!IsValidUUID(String(viewEntity?.ID ?? '')))
-                        throw new Error(`ExcludeDataFromAllPriorViewRuns requires a saved view with a GUID ID`);
+                        throw MarkClientSafeRefusal(new Error(`ExcludeDataFromAllPriorViewRuns requires a saved view with a GUID ID`));
                     sExcludeSQL += ` UserViewID='${viewEntity?.ID}')`;
                 }
                 else {
@@ -6316,7 +6436,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     // view WHERE clause. It is only ever a UserViewRun.ID (a GUID), so reject
                     // anything that is not a well-formed GUID before it reaches the query.
                     if (!/^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/.test(excludeUserViewRunID))
-                        throw new Error(`Invalid ExcludeUserViewRunID: must be a GUID`);
+                        throw MarkClientSafeRefusal(new Error(`Invalid ExcludeUserViewRunID: must be a GUID`));
                     sExcludeSQL += ` UserViewRunID='${excludeUserViewRunID}')`;
                 }
 
@@ -6443,7 +6563,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 rawOrderBy = `${keysetPkColumnName} ${keysetDirection}`;
             } else {
                 rawOrderBy = params.OrderBy ? (params.OrderBy as string) : (viewEntity ? viewEntity.OrderByClause ?? '' : '');
-                if (rawOrderBy.trim().length === 0 && maxRowsForQuery > 0 && entityInfo.PrimaryKeys.length > 0) {
+                // An overflow probe never serves a partial page. Avoid introducing a sort on a complete read.
+                const needsPageOrder = (params.MaxRows ?? 0) > 0 || (entityInfo.UserViewMaxRows ?? 0) > 0;
+                if (rawOrderBy.trim().length === 0 && needsPageOrder && maxRowsForQuery > 0 && entityInfo.PrimaryKeys.length > 0) {
                     // ── DETERMINISM FALLBACK ──
                     // A row-LIMITED query with no ORDER BY returns an ARBITRARY subset: `TOP N` /
                     // `LIMIT N` without an ordering is undefined by definition, and the engine is
@@ -6541,7 +6663,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 sqlQueryKeys.push('data');
             }
 
-            const maxRowsUsed = params.MaxRows || entityInfo.UserViewMaxRows;
+            const maxRowsUsed = maxRowsForQuery;
             // SkipTotalRowCount is an explicit caller opt-out of the count (see RunViewParams);
             // count_only still counts — that result IS the count, the flag cannot mean anything there.
             const skipCount = params.SkipTotalRowCount === true && params.ResultType !== 'count_only';
@@ -6589,6 +6711,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             // ── Process data rows ──
             let retData = (resultMap['data'] as Record<string, unknown>[]) || [];
+            limits.AssertRows(retData.length, rowLimit);
             if (retData.length > 0 && params.ResultType !== 'count_only') {
                 retData = await this.PostProcessRows(retData, entityInfo, user, {
                     preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
@@ -6668,12 +6791,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 AggregateExecutionTime: aggregateExecutionTime,
             } as RunViewResult<T>;
         } catch (e) {
-            // Re-throw infrastructure errors (connection timeout, pool closed, etc.)
-            // so callers can distinguish "database is unreachable" from "query returned
-            // no results." Only query-level errors are safe to return as { Success: false }.
-            if (this.isConnectionError(e)) {
-                throw e;
-            }
             // A field-security refusal throws, as the provider's pre-cache gate does, and a
             // restricted caller's "no such column" becomes the same refusal — so a denied column
             // and a missing one look identical however the request reached this point.
@@ -6682,19 +6799,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 throw fieldSecurityError;
             }
 
-            const exceptionStopTime = new Date();
             LogError(e);
-            const failed = {
-                RowCount: 0,
-                TotalRowCount: 0,
-                Results: [],
-                UserViewRunID: '',
-                ExecutionTime: exceptionStopTime.getTime() - startTime.getTime(),
-                Success: false,
-                ErrorMessage: e instanceof Error ? e.message : String(e),
-            } as RunViewResult<T>;
-            // A read-permission refusal keeps its mark, so a client transport keeps its message.
-            return IsClientSafeRefusal(e) ? MarkClientSafeRefusal(failed) : failed;
+            const failed = ReadLimits.ViewFailure<T>(e instanceof Error ? e : new Error());
+            failed.ExecutionTime = Date.now() - startTime.getTime();
+            return failed;
         }
     }
 
@@ -6768,7 +6876,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const declared: UserViewProperty[] = viewEntity?.PropertiesObject ?? [];
         const sent = params.Properties !== undefined || params.ServerProperties !== undefined;
         if (!viewEntity) {
-            if (sent) throw new Error('Properties apply only to a stored view: run it by ViewID, ViewName or ViewEntity.');
+            if (sent) throw MarkClientSafeRefusal(new Error('Properties apply only to a stored view: run it by ViewID, ViewName or ViewEntity.'));
             return null;
         }
         if (declared.length === 0 && !sent) {
@@ -6776,9 +6884,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const definitionErrors = ValidateUserViewProperties(declared, entityInfo.Fields.map(f => f.Name));
         if (definitionErrors.length > 0) {
-            throw new Error(`View '${viewEntity.Name ?? viewEntity.ID}' has invalid properties: ${definitionErrors.join(' ')}`);
+            throw MarkClientSafeRefusal(new Error(`View '${viewEntity.Name ?? viewEntity.ID}' has invalid properties: ${definitionErrors.join(' ')}`));
         }
-        const values = ResolveViewPropertyValues(declared, params.Properties, params.ServerProperties, { User: user, TimeZone: params.TimeZone });
+        let values: ViewPropertyValues;
+        try {
+            values = ResolveViewPropertyValues(declared, params.Properties, params.ServerProperties, { User: user, TimeZone: params.TimeZone });
+        } catch (error) {
+            // The default evaluator may include an underlying exception. Only pass through input validation.
+            if (error instanceof Error && /^(?:Unknown view property "|View property "[^"]+" (?:is set by the server|is required|takes one value|needs a ))/.test(error.message)) {
+                throw MarkClientSafeRefusal(error);
+            }
+            throw error;
+        }
         this.assertViewPropertyFieldsReadable(declared, values, entityInfo, user);
         return { Declared: declared, Values: values };
     }
@@ -6794,7 +6911,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const filter = BuildViewPropertyFilter(resolved.Declared, resolved.Values, entityInfo.Fields.map(f => f.Name), this.Dialect);
         if (filter.length > 0 && !this.ValidateUserProvidedSQLClause(filter)) {
-            throw new Error(`Invalid view property filter: contains one or more forbidden keywords`);
+            throw MarkClientSafeRefusal(new Error(`Invalid view property filter: contains one or more forbidden keywords`));
         }
         return filter;
     }
@@ -6957,7 +7074,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * security gate applies per view), but their COUNT queries are executed as ONE
      * `UNION ALL` statement — one database round trip for, e.g., every related-section
      * badge on a form. A view that fails keeps its own `Success:false` result; a connection
-     * failure is thrown, as on the per-view path.
+     * failure stops retries and is redacted on the per-view path.
      */
     protected async RunCoalescedCountBatch<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
         const batch = new CountOnlyBatchCoalescer(
@@ -7013,7 +7130,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if ('SQL' in screened) {
                 items.push(`${screened.SQL} AS ${this.QuoteIdentifier(`Agg_${items.length}`)}`);
             } else {
-                validationErrors.push({ expression: agg.expression, alias: agg.alias || agg.expression, value: null, error: screened.Error });
+                validationErrors.push(MarkClientSafeRefusal({ expression: agg.expression, alias: agg.alias || agg.expression, value: null, error: screened.Error }));
             }
         }
         if (items.length === 0) return { aggregateSQL: null, validationErrors };
@@ -7745,6 +7862,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     public async GetRunViewsDatabaseStatus(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewDatabaseStatus[]> {
         const user = contextUser || this.CurrentUser;
+        if (!IsSystemUser(contextUser)) GetOrCreateReadLimits().ChargeBatchItems(params.length);
         const statuses: RunViewDatabaseStatus[] = params.map(() => ({ Success: false, ErrorMessage: 'not checked' }));
         if (!user) {
             return statuses.map(() => ({ Success: false, ErrorMessage: 'No user context available' }));
@@ -7755,7 +7873,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const status = results.get(index);
             statuses[index] = status?.success
                 ? { Success: true, RowCount: status.rowCount ?? 0, MaxUpdatedAt: status.maxUpdatedAt }
-                : { Success: false, ErrorMessage: status?.errorMessage ?? 'no status returned' };
+                : { Success: false, ErrorMessage: ResolvePublicOperationError({ Operation: 'View' }).Message };
         }
         return statuses;
     }
@@ -7787,7 +7905,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     queryParameters: queryParameters.length > 0 ? queryParameters : undefined,
                 });
             } catch (e) {
-                statuses[index] = { Success: false, ErrorMessage: e instanceof Error ? e.message : String(e) };
+                statuses[index] = ReadLimits.ViewFailure(e instanceof Error ? e : new Error());
             }
         }
         return items;
@@ -7822,9 +7940,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private assertRecordAccessIndexEntityReadAllowed(entityInfo: EntityInfo, user: UserInfo): void {
         if (ClientClauseScreen.IsRecordAccessIndexEntity(entityInfo.Name) && !this.isSystemCaller(user)) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Access denied: ${entityInfo.Name} is an internal server-only entity and cannot be read directly via RunView by non-system callers.`,
-            );
+            ));
         }
     }
 
@@ -7837,6 +7955,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         } catch (e) {
             return e instanceof Error ? e : new Error(String(e));
         }
+    }
+
+    private static cacheViewFailure<T>(viewIndex: number, error: unknown): RunViewWithCacheCheckResult<T> {
+        const failure = ResolvePublicOperationError({ Operation: 'View', Error: error instanceof Error ? error : undefined });
+        return MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex, status: 'error', errorMessage: failure.Message });
     }
 
     /**
@@ -7856,6 +7979,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return { success: false, results: [], errorMessage: 'No user context available' };
             }
 
+            const limits = GetOrCreateReadLimits();
+            if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(params.length);
             // ── Superset/projection contract (same as the ProviderBase pipeline) ──
             // For every cache-eligible item: widen Fields to ALL entity fields so any
             // cache write stores every column the user's permission class may read (the
@@ -7940,8 +8065,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // no cache consult, no currency check, no execution.
                 if (gateRejectedByIndex.has(i)) {
                     const gateError = gateRejectedByIndex.get(i);
-                    const rejected: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: gateError instanceof Error ? gateError.message : String(gateError) };
-                    errorResults.push(gateError instanceof Error && gateError.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(rejected) : rejected);
+                    errorResults.push(GenericDatabaseProvider.cacheViewFailure<T>(i, gateError));
                     continue;
                 }
                 const entityInfo = this.resolveEntityInfoForCacheCheck(item.params);
@@ -7962,11 +8086,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         this.IsPostRunViewProtectedEntity(entityInfo.Name) &&
                         !this.isSystemCaller(user)
                     ) {
-                        errorResults.push({
+                        errorResults.push(MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({
                             viewIndex: i,
                             status: 'error',
                             errorMessage: `Access denied: aggregate queries are not allowed on PostRunView-protected entity '${entityInfo.Name}' because PostRunView hooks cannot filter SQL aggregates.`,
-                        });
+                        }));
                         continue;
                     }
                 }
@@ -8102,8 +8226,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             fingerprint,
                         });
                     } catch (e) {
-                        const failed: RunViewWithCacheCheckResult<T> = { viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
-                        errorResults.push(e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed);
+                        errorResults.push(GenericDatabaseProvider.cacheViewFailure<T>(index, e));
                     }
                 }
 
@@ -8310,10 +8433,35 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const totalDBQueries = noCacheStatusNeedsDB.length + staleItemsNoTracking.length + differentialItems.length;
             LogStatusEx({ message: `  📊 [SmartCache] Batch [${entities}] — ${currentResults.length} current, ${serverCacheStaleItems.length + noCacheStatusServedFromCache.length} served-from-cache, ${differentialItems.length} differential, ${totalDBQueries} full-query, ${errorResults.length} errors (server cache: ${totalServerCacheHits}/${totalChecked} hits)`, verboseOnly: true });
 
-            return { success: true, results: allResults };
+            const results = allResults.map((item): RunViewWithCacheCheckResult<T> => {
+                if (item.status === 'error') {
+                    if (IsClientSafeRefusal(item)) return item;
+                    return { viewIndex: item.viewIndex, status: 'error', errorMessage: ResolvePublicOperationError({ Operation: 'View' }).Message };
+                }
+                try {
+                    const request = params[item.viewIndex].params;
+                    const max = limits.ViewRows(request, contextUser, this.resolveEntityInfoForCacheCheck(request)?.UserViewMaxRows);
+                    if (item.status === 'current' || item.status === 'differential') {
+                        limits.AssertRows(item.rowCount ?? params[item.viewIndex].cacheStatus?.rowCount ?? 0, max);
+                    }
+                    const { results, differentialData, ...metadata } = item;
+                    if (!IsSystemUser(contextUser)) limits.Charge(results ?? differentialData?.updatedRows ?? [], max, {
+                        ...metadata, deletedRecordIDs: differentialData?.deletedRecordIDs,
+                    });
+                    return item;
+                } catch (error) {
+                    if (!(error instanceof ReadLimitError)) throw error;
+                    return MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({
+                        viewIndex: item.viewIndex, status: 'error',
+                        errorMessage: ResolvePublicOperationError({ Operation: 'View', Error: error }).Message,
+                    });
+                }
+            });
+            return { success: true, results };
         } catch (e) {
             LogError(e);
-            return { success: false, results: [], errorMessage: e instanceof Error ? e.message : String(e) };
+            const failure = ResolvePublicOperationError({ Operation: 'View', Error: e instanceof Error ? e : undefined });
+            return MarkClientSafeRefusal({ success: false, results: [], errorMessage: failure.Message });
         }
     }
 
@@ -8338,7 +8486,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this.AssertClausesRespectFieldSecurityForEntity(entityInfo, [extraFilter], user);
         if (extraFilter.length > 0) {
             if (!this.ValidateUserProvidedSQLClause(extraFilter))
-                throw new Error(`Invalid Extra Filter: ${extraFilter}`);
+                throw MarkClientSafeRefusal(new Error('Invalid ExtraFilter: contains one or more forbidden keywords'));
             whereSQL = `(${extraFilter})`;
             bHasWhere = true;
         }
@@ -8521,7 +8669,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             throw e;
         }
         if (!result.Success) {
-            return { viewIndex, status: 'error', errorMessage: result.ErrorMessage || 'Unknown error executing view' };
+            const failure: RunViewWithCacheCheckResult<T> = { viewIndex, status: 'error', errorMessage: result.ErrorMessage };
+            return IsClientSafeRefusal(result) ? MarkClientSafeRefusal(failure) : failure;
         }
         const maxUpdatedAt = this.extractMaxUpdatedAt(result.Results);
         // aggregateResults must ride along (B40): InternalRunView computed them, the contract
@@ -9014,8 +9163,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
             }
             const since = clientMaxUpdatedDate.toISOString();
-            const updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, since, whereSQL, contextUser, queryParameters);
-            const deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, since, contextUser);
+            let updatedRows: T[];
+            let deletedRecordIDs: string[];
+            try {
+                updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, since, whereSQL, contextUser, queryParameters);
+                const rowLimit = GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
+                deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, since, contextUser, rowLimit);
+            } catch (diffErr) {
+                if (diffErr instanceof ReadLimitError) {
+                    LogStatus(`Differential skipped for ${entityInfo.Name}: delta exceeded read limit. Falling back to full refresh.`);
+                    return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+                }
+                throw diffErr;
+            }
 
             // Validation: detect hidden deletes not tracked in RecordChanges
             const newInserts = updatedRows.filter(row => {
@@ -9060,8 +9220,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
-            const failed: RunViewWithCacheCheckResult<T> = { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
-            return e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed;
+            return GenericDatabaseProvider.cacheViewFailure<T>(viewIndex, e);
         }
     }
 
@@ -9084,16 +9243,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         entityID: string,
         sinceTimestamp: string,
         contextUser?: UserInfo,
+        rowLimit = GetOrCreateReadLimits().ViewRows({}, contextUser),
     ): Promise<string[]> {
-        try {
-            const since = this.toSQLTimestamp(sinceTimestamp);
-            const sql = `SELECT DISTINCT ${this.QuoteIdentifier('RecordID')} FROM ${this.QuoteSchemaAndView(this.MJCoreSchemaName, 'vwRecordChanges')} WHERE ${this.QuoteIdentifier('EntityID')} = '${entityID}' AND ${this.QuoteIdentifier('Type')} = 'Delete' AND (${this.QuoteIdentifier('ChangedAt')} > '${since}')`;
-            const results = await this.ExecuteSQL<Record<string, unknown>>(sql, undefined, undefined, contextUser);
-            return results.map(r => String(r['RecordID']));
-        } catch (e) {
-            LogError(e);
-            return [];
-        }
+        const since = this.toSQLTimestamp(sinceTimestamp);
+        const top = Number.isFinite(rowLimit) ? this.BuildTopClause(rowLimit + 1) : '';
+        const limit = Number.isFinite(rowLimit) ? this.BuildNonPaginatedLimitSQL(rowLimit + 1) : '';
+        const sql = `SELECT DISTINCT ${top} ${this.QuoteIdentifier('RecordID')} FROM ${this.QuoteSchemaAndView(this.MJCoreSchemaName, 'vwRecordChanges')} ` +
+            `WHERE ${this.QuoteIdentifier('EntityID')} = '${EscapeSQLString(entityID)}' AND ${this.QuoteIdentifier('Type')} = 'Delete' ` +
+            `AND (${this.QuoteIdentifier('ChangedAt')} > '${since}') ${limit}`;
+        const results = await this.ExecuteSQL<Record<string, unknown>>(sql, undefined, undefined, contextUser);
+        GetOrCreateReadLimits().AssertRows(results.length, rowLimit);
+        return results.map(r => String(r['RecordID']));
     }
 
     /**
@@ -9109,40 +9269,40 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         queryParameters?: RowFilterBoundParameter[],
     ): Promise<T[]> {
-        try {
-            const timestampFilter = `(${this.QuoteIdentifier('__mj_UpdatedAt')} > '${this.toSQLTimestamp(sinceTimestamp)}')`;
-            const combinedWhere = whereSQL
-                ? `(${whereSQL}) AND ${timestampFilter}`
-                : timestampFilter;
+        const timestampFilter = `(${this.QuoteIdentifier('__mj_UpdatedAt')} > '${this.toSQLTimestamp(sinceTimestamp)}')`;
+        const combinedWhere = whereSQL
+            ? `(${whereSQL}) AND ${timestampFilter}`
+            : timestampFilter;
 
-            const fields = params.Fields && params.Fields.length > 0
-                ? params.Fields.map(f => this.QuoteIdentifier(f)).join(', ')
-                : '*';
+        const fields = params.Fields && params.Fields.length > 0
+            ? params.Fields.map(f => this.QuoteIdentifier(f)).join(', ')
+            : '*';
 
-            const effectiveTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, params, contextUser);
-            let sql = `SELECT ${fields} FROM ${this.QuoteSchemaAndView(effectiveTarget.schemaName, effectiveTarget.viewName)} WHERE ${combinedWhere}`;
+        const effectiveTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, params, contextUser);
+        const limits = GetOrCreateReadLimits();
+        const rowLimit = limits.ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
+        const top = Number.isFinite(rowLimit) ? this.BuildTopClause(rowLimit + 1) : '';
+        let sql = `SELECT ${top} ${fields} FROM ${this.QuoteSchemaAndView(effectiveTarget.schemaName, effectiveTarget.viewName)} WHERE ${combinedWhere}`;
 
-            const orderBy = this.TransformExternalSQLClause((params.OrderBy as string) || '', entityInfo);
-            if (orderBy.length > 0) {
-                if (!this.ValidateUserProvidedSQLClause(orderBy))
-                    throw new Error(`Invalid OrderBy clause: ${orderBy}`);
-                this.AssertClauseFragmentIsSingleStatement(orderBy, 'OrderBy');
-                sql += ` ORDER BY ${orderBy}`;
-            }
-
-            const boundParams = queryParameters && queryParameters.length > 0 ? queryParameters : undefined;
-            const rawRows = await this.ExecuteSQL<Record<string, unknown>>(sql, boundParams, undefined, contextUser);
-            const processed = await this.PostProcessRows(
-                rawRows,
-                entityInfo,
-                (contextUser ?? this.CurrentUser) as UserInfo,
-                { preserveRestrictedApiCiphertext: true },
-            );
-            return processed as unknown as T[];
-        } catch (e) {
-            LogError(e);
-            return [];
+        const orderBy = this.TransformExternalSQLClause((params.OrderBy as string) || '', entityInfo);
+        if (orderBy.length > 0) {
+            if (!this.ValidateUserProvidedSQLClause(orderBy))
+                throw new Error(`Invalid OrderBy clause: ${orderBy}`);
+            this.AssertClauseFragmentIsSingleStatement(orderBy, 'OrderBy');
+            sql += ` ORDER BY ${orderBy}`;
         }
+
+        const boundParams = queryParameters && queryParameters.length > 0 ? queryParameters : undefined;
+        if (Number.isFinite(rowLimit)) sql += ' ' + this.BuildNonPaginatedLimitSQL(rowLimit + 1);
+        const rawRows = await this.ExecuteSQL<Record<string, unknown>>(sql, boundParams, undefined, contextUser);
+        limits.AssertRows(rawRows.length, rowLimit);
+        const processed = await this.PostProcessRows(
+            rawRows,
+            entityInfo,
+            (contextUser ?? this.CurrentUser) as UserInfo,
+            { preserveRestrictedApiCiphertext: true },
+        );
+        return processed as unknown as T[];
     }
 
     /**************************************************************************/
@@ -9165,6 +9325,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return { success: false, results: [], errorMessage: 'No user context available' };
             }
 
+            const limits = GetOrCreateReadLimits();
+            if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(params.length);
             const itemsNeedingCacheCheck: Array<{ index: number; item: RunQueryWithCacheCheckParams; query: MJQueryEntityExtended }> = [];
             const itemsWithoutCacheCheck: Array<{ index: number; item: RunQueryWithCacheCheckParams }> = [];
             const itemsWithoutValidationSQL: Array<{ index: number; item: RunQueryWithCacheCheckParams; query: MJQueryEntityExtended }> = [];
@@ -9176,15 +9338,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const item = params[i];
                 const query = this.resolveQuery(item.params);
                 if (!query) {
-                    errorResults.push({ queryIndex: i, queryId: item.params.QueryID || '', status: 'error', errorMessage: GenericDatabaseProvider.QueryUnavailableMessage(GenericDatabaseProvider.RequestedQueryLabel(item.params)) });
+                    errorResults.push(MarkClientSafeRefusal<RunQueryWithCacheCheckResult<T>>({ queryIndex: i, queryId: item.params.QueryID || '', status: 'error', errorMessage: GenericDatabaseProvider.QueryUnavailableMessage(GenericDatabaseProvider.RequestedQueryLabel(item.params)) }));
                     continue;
                 }
 
                 const definition = this.QueryDefinitionSignatureFor(query);
                 const runCheck = this.authorizeCacheCheckedQuery(query, item, definition, user);
                 if (!runCheck.canRun) {
-                    const errorMessage = runCheck.renderError ?? this.queryRunRefusalMessage(GenericDatabaseProvider.RequestedQueryLabel(item.params));
-                    errorResults.push({ queryIndex: i, queryId: query.ID, status: 'error', errorMessage });
+                    const errorMessage = runCheck.renderError
+                        ?? this.queryRunRefusalMessage(GenericDatabaseProvider.RequestedQueryLabel(item.params));
+                    errorResults.push(MarkClientSafeRefusal<RunQueryWithCacheCheckResult<T>>({
+                        queryIndex: i, queryId: query.ID, status: 'error', errorMessage,
+                    }));
                     continue;
                 }
 
@@ -9261,10 +9426,32 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     : { ...result, definitionHash: definitionHashes.get(result.queryIndex) });
             allResults.sort((a, b) => a.queryIndex - b.queryIndex);
 
-            return { success: true, results: allResults };
+            const results = allResults.map((item): RunQueryWithCacheCheckResult<T> => {
+                if (item.status === 'error') {
+                    if (IsClientSafeRefusal(item)) return item;
+                    return { queryIndex: item.queryIndex, queryId: item.queryId, status: 'error', errorMessage: ResolvePublicOperationError({ Operation: 'Query' }).Message };
+                }
+                try {
+                    const max = limits.QueryRows(params[item.queryIndex].params.MaxRows, contextUser);
+                    if (item.status === 'current' && !params[item.queryIndex].params.MaxRows) {
+                        limits.AssertRows(params[item.queryIndex].cacheStatus?.rowCount ?? 0, max);
+                    }
+                    const { results, ...metadata } = item;
+                    if (!IsSystemUser(contextUser)) limits.Charge(results ?? [], max, metadata);
+                    return item;
+                } catch (error) {
+                    if (!(error instanceof ReadLimitError)) throw error;
+                    return MarkClientSafeRefusal<RunQueryWithCacheCheckResult<T>>({
+                        queryIndex: item.queryIndex, queryId: item.queryId, status: 'error',
+                        errorMessage: ResolvePublicOperationError({ Operation: 'Query', Error: error }).Message,
+                    });
+                }
+            });
+            return { success: true, results };
         } catch (e) {
             LogError(e);
-            return { success: false, results: [], errorMessage: e instanceof Error ? e.message : String(e) };
+            const failure = ResolvePublicOperationError({ Operation: 'Query', Error: e instanceof Error ? e : undefined });
+            return MarkClientSafeRefusal({ success: false, results: [], errorMessage: failure.Message });
         }
     }
 
@@ -9547,7 +9734,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private requireQueryExecutionUser(contextUser?: UserInfo): UserInfo {
         const user = this.resolveQueryExecutionUser(contextUser);
         if (!user) {
-            throw new Error('User not found in metadata and no contextUser provided to RunQuery()');
+            throw MarkClientSafeRefusal(new Error('User not found in metadata and no contextUser provided to RunQuery()'));
         }
         return user;
     }
@@ -9564,9 +9751,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (user) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
             }
-            throw new Error(
-                `Query '${requestedLabel}' exceeds the maximum of ${maxRows} rows permitted for filtered MJ: Record Changes queries. Narrow the query filters and try again.`,
-            );
+            throw MarkClientSafeRefusal(new Error(`This query allows a maximum of ${maxRows} rows. Narrow the filter and try again.`));
         }
     }
 
@@ -9879,12 +10064,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!rowFilter) {
             // Fail closed: MJ: Record Changes is PostRunView-protected but no query row filter is registered.
             this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
-            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
         const evaluation = await rowFilter(rows, renderedSQL, user, this);
         if (!evaluation.Allowed) {
             this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
-            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
         return evaluation.Rows;
     }
@@ -9893,7 +10078,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const user = this.requireQueryExecutionUser(contextUser);
         if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
             this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
-            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
         if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
             const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
@@ -9902,19 +10087,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     deniedEntities: [],
                     unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
                 });
-                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
             }
             const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
             if (systemOnlyEntities.length > 0) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
-                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
             }
         }
         if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
             const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
             if (protectedEntities.length > 0) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
-                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
             }
         }
         if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
@@ -9931,7 +10116,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     unrecognizedRelationRefusal:
                         "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
                 });
-                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
             }
         }
         const result = query.UserCanRun(user);
@@ -9939,7 +10124,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // This gate, not the rendered-SQL one, is where a role-list denial lands: it
             // short-circuits before any SQL is rendered.
             this.logQueryRunRefusal(query, user, result);
-            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
 
         if (query.Status !== 'Approved') {
@@ -9961,7 +10146,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected async ValidateQueryApprovalAsync(query: MJQueryEntityExtended, render: RenderResult, contextUser?: UserInfo): Promise<void> {
         if (RenderPipeline.HasCompositionTokens(query.GetPlatformSQL(this.PlatformKey)) && !render.HasCompositions) {
-            throw new Error(`Query '${query.Name}' (ID: ${query.ID}) composes other queries, which requires a context user so every composed query's approval can be verified.`);
+            throw MarkClientSafeRefusal(new Error(`Query '${query.Name}' (ID: ${query.ID}) composes other queries, which requires a context user so every composed query's approval can be verified.`));
         }
         const engine = QueryEngine.Instance;
         const depsByQueryID = GroupByUUID(engine.Dependencies, d => d.QueryID);
@@ -9981,13 +10166,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         for (const cte of render.CTEs) {
             const found = queriesByID.Get(cte.QueryID);
             if (!found) {
-                throw new Error(`Query '${cte.QueryName || cte.QueryID}' composed by '${query.Name}' is not a saved query in QueryEngine, so its approval cannot be verified.`);
+                throw MarkClientSafeRefusal(new Error(`Query '${cte.QueryName || cte.QueryID}' composed by '${query.Name}' is not a saved query in QueryEngine, so its approval cannot be verified.`));
             }
         }
         for (const depID of composedIDs) {
             const found = queriesByID.Get(depID);
             if (!found) {
-                throw new Error(`Query dependency (ID: ${depID}) composed by '${query.Name}' is not found in QueryEngine, so its approval cannot be verified.`);
+                throw MarkClientSafeRefusal(new Error(`Query dependency (ID: ${depID}) composed by '${query.Name}' is not found in QueryEngine, so its approval cannot be verified.`));
             }
             toVerify.push(found);
         }
@@ -9997,12 +10182,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 Provider: this,
                 RecordMissingFingerprint: true,
                 ContextUser: readUser,
+            }).catch(error => {
+                LogError(error);
+                throw MarkClientSafeRefusal(new Error(`The approval of query '${q.Name}' (ID: ${q.ID}) cannot be verified.`));
             });
             if (state !== 'Current') {
                 const reason = state === 'NotApproved'
                     ? `its status is '${q.Status}'`
                     : 'its definition changed after it was approved (or it was approved before approvals were fingerprinted)';
-                throw new Error(`Query '${q.Name}' (ID: ${q.ID}) is not approved in its current form: ${reason}. The run requires an approved query.`);
+                throw MarkClientSafeRefusal(new Error(`Query '${q.Name}' (ID: ${q.ID}) is not approved in its current form: ${reason}. The run requires an approved query.`));
             }
         }
     }
@@ -10042,7 +10230,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const user = this.requireQueryExecutionUser(contextUser);
         const result = this.checkRenderedQuery(query, renderedSQL, user);
         if (!result.canRun) {
-            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
         return { NeedsColumnFiltering: result.needsColumnFiltering === true };
     }
@@ -10405,7 +10593,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 try {
                     sqlToCheck = this.processQueryParameters(query, parameters, user).finalSQL;
                 } catch (e) {
-                    return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
+                    return { canRun: false, deniedEntities: [], renderError: ResolvePublicOperationError({ Operation: 'Query', Error: e instanceof Error ? e : undefined }).Message };
                 }
             }
             const serverOnlyViolation = FieldSecuritySQLGate.FindServerOnlyFieldViolation(sqlToCheck, {
@@ -10444,7 +10632,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         try {
             renderedSQL = this.processQueryParameters(query, parameters, user).finalSQL;
         } catch (e) {
-            return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
+            return { canRun: false, deniedEntities: [], renderError: ResolvePublicOperationError({ Operation: 'Query', Error: e instanceof Error ? e : undefined }).Message };
         }
         return this.checkRenderedQuery(query, renderedSQL, user, logRefusal);
     }
@@ -10547,12 +10735,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<RunQueryWithCacheCheckResult<T>> {
         const result = await this.InternalRunQuery(params, contextUser);
         if (!result.Success) {
-            return {
+            const failure: RunQueryWithCacheCheckResult<T> = {
                 queryIndex,
                 queryId: queryId || result.QueryID || '',
                 status: 'error',
-                errorMessage: result.ErrorMessage || 'Unknown error executing query',
+                errorMessage: result.ErrorMessage,
             };
+            return IsClientSafeRefusal(result) ? MarkClientSafeRefusal(failure) : failure;
         }
         // Stamp the response with the VALIDATION SQL's status when available.
         // Extracting maxUpdatedAt from result rows is meaningless for aggregate
@@ -10985,7 +11174,44 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         });
     }
 
+    private static renderReadQuery(...args: Parameters<typeof RenderPipeline.Run>): RenderResult {
+        try {
+            return RenderPipeline.Run(...args);
+        } catch (error) {
+            if (error instanceof Error && !IsClientSafeRefusal(error)) {
+                if (/^(?:Referenced query not found: "[^"\n]+"|Parameter validation failed: |Unknown parameter: '[^'\n]+'|Required parameter '[^'\n]+' is missing)/.test(error.message)) {
+                    throw MarkClientSafeRefusal(error);
+                }
+                const boolIdx = error.message.indexOf('Invalid boolean: ');
+                if (boolIdx >= 0) {
+                    const marker = '(expected true, false, 1 or 0)';
+                    const markerIdx = error.message.indexOf(marker, boolIdx);
+                    const lineEnd = error.message.indexOf('\n', boolIdx);
+                    if (markerIdx > boolIdx && (lineEnd < 0 || markerIdx < lineEnd)) {
+                        throw MarkClientSafeRefusal(new Error(error.message.slice(boolIdx, markerIdx + marker.length)));
+                    }
+                }
+            }
+            throw error;
+        }
+    }
+
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+        // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+        const limits = params.SQL ? GetEnforcedReadLimits() : GetOrCreateReadLimits();
+        try {
+            const max = limits.QueryRows(params.MaxRows, contextUser);
+            const result = await this.executeReadQuery(params, contextUser, limits);
+            // Public single, batch and cache-check paths charge the final payload exactly once.
+            if (result.Success) limits.AssertRows(result.Results.length, max);
+            return result;
+        } catch (error) {
+            if (!(error instanceof ReadLimitError)) LogError(error);
+            return ReadLimits.QueryFailure(params, error instanceof Error ? error : undefined);
+        }
+    }
+
+    private async executeReadQuery(params: RunQueryParams, contextUser: UserInfo | undefined, limits: ReadLimits): Promise<RunQueryResult> {
         const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         // Route ad-hoc SQL queries to dedicated handler
         if (params.SQL) {
@@ -11001,7 +11227,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ErrorMessage: 'Ad-hoc SQL has no approved query definition and cannot run when RequireApproved is set.',
                 };
             }
-            return this.ExecuteAdhocQuery(params, effectiveContextUser);
+            return this.ExecuteAdhocQuery(params, effectiveContextUser, limits);
         }
 
         let finalSQL: string | undefined;
@@ -11027,7 +11253,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // columns, chosen by the database's description of the statement. An external source's
             // statement cannot be described here, so such a run is refused.
             if (authorization.NeedsColumnFiltering && query.ExternalDataSourceID) {
-                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
             }
             const columnFilter = authorization.NeedsColumnFiltering ? await this.queryColumnFilter(query, finalSQL, requestedLabel, effectiveContextUser) : null;
             const cacheSlot = this.isQueryResultCacheEnabled
@@ -11083,16 +11309,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         const rcMaxRows = isFilteredRecordChangesQuery
                             ? GenericDatabaseProvider.ResolveRecordChangesQueryMaxRows()
                             : null;
-                        const matExecSQL =
-                            rcMaxRows != null
-                                ? QueryPagingEngine.WrapWithMaxRows(
-                                      materializedSQL,
-                                      rcMaxRows + 1,
-                                      this.PlatformKey as DatabasePlatform,
-                                  )
-                                : materializedSQL;
+                        const ceiling = Math.min(rcMaxRows ?? Infinity, limits.QueryRows(undefined, contextUser));
+                        // One extra row distinguishes an exact fit from an incomplete result.
+                        const matExecSQL = Number.isFinite(ceiling) ? QueryPagingEngine.WrapWithMaxRows(materializedSQL, ceiling + 1, this.PlatformKey as DatabasePlatform) : materializedSQL;
                         const timing = await this.executeQueryWithTiming(matExecSQL, effectiveContextUser, matPlan.parameters);
                         matExecutionTime = timing.executionTime;
+                        limits.AssertRows(timing.result.length, limits.QueryRows(undefined, contextUser));
                         if (rcMaxRows != null) {
                             this.enforceRecordChangesRowCeiling(timing.result, rcMaxRows, requestedLabel, query, effectiveContextUser);
                         }
@@ -11130,7 +11352,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     };
                 } catch (matErr) {
                     // A connection error is fatal for the live path too — let the outer handler surface it.
-                    if (this.isConnectionError(matErr)) throw matErr;
+                    if (matErr instanceof ReadLimitError || IsClientSafeRefusal(matErr) || this.isConnectionError(matErr)) throw matErr;
                     // Any other materialized-read failure (e.g. the wrapper view was rebuilt/dropped between the
                     // freshness check and execution, or a column/grant mismatch) FALLS BACK to the live query.
                     // Serving live is always correct, so a materialized-read failure must never fail a request
@@ -11168,7 +11390,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // The paging wrapper may order by output position (`ORDER BY 1` on PostgreSQL); a page ordered
                 // by a column the caller is denied would reveal how its values rank, so such a run is refused.
                 if (columnFilter && columnFilter.Columns.length > 0 && columnFilter.Withheld.has(columnFilter.Columns[0].Name)) {
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                    throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
                 }
                 // Check paged cache before executing SQL
                 const pagedCacheHit = cacheSlot
@@ -11213,6 +11435,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ? await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key)
                     : null;
                 if (cachedResult) {
+                    limits.AssertRows(cachedResult.Results.length, limits.QueryRows(undefined, contextUser));
                     if (rcMaxRows != null) {
                         this.enforceRecordChangesRowCeiling(cachedResult.Results, rcMaxRows, requestedLabel, query, effectiveContextUser);
                     }
@@ -11240,17 +11463,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // so TotalRowCount reflects the exact visible row count across the entire result (Findings 443 & 471).
                 // Finding 506 / D38: bound non-exempt MJ: Record Changes full-memory loads by fetching limit + 1
                 // rows and refusing (never truncating) when the result exceeds the configured ceiling.
-                const fullExecSQL =
-                    rcMaxRows != null
-                        ? QueryPagingEngine.WrapWithMaxRows(
-                              finalSQL,
-                              rcMaxRows + 1,
-                              this.PlatformKey as DatabasePlatform,
-                          )
-                        : finalSQL;
+                const ceiling = Math.min(rcMaxRows ?? Infinity, limits.QueryRows(undefined, contextUser));
+                // One extra row distinguishes an exact fit from an incomplete result.
+                const fullExecSQL = Number.isFinite(ceiling) ? QueryPagingEngine.WrapWithMaxRows(finalSQL, ceiling + 1, this.PlatformKey as DatabasePlatform) : finalSQL;
                 const timing = await this.executeQueryWithTiming(fullExecSQL, effectiveContextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
+                limits.AssertRows(fullResult.length, limits.QueryRows(undefined, contextUser));
                 if (rcMaxRows != null) {
                     this.enforceRecordChangesRowCeiling(fullResult, rcMaxRows, requestedLabel, query, effectiveContextUser);
                 }
@@ -11303,23 +11522,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 CacheHit: false
             };
         } catch (e) {
-            if (this.isConnectionError(e)) {
-                throw e;
-            }
-
             LogError(e);
-            const errorMessage = e instanceof Error ? e.message : String(e);
-            return {
-                Success: false,
-                QueryID: params.QueryID ?? '',
-                QueryName: params.QueryName ?? '',
-                Results: [],
-                RowCount: 0,
-                TotalRowCount: 0,
-                ExecutionTime: 0,
-                ErrorMessage: errorMessage,
-                RenderedSQL: finalSQL,
-            };
+            return ReadLimits.QueryFailure(params, e instanceof Error ? e : undefined);
         }
     }
 
@@ -11352,7 +11556,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private async queryColumnFilter(query: MJQueryEntityExtended, renderedSQL: string, requestedLabel: string, contextUser?: UserInfo): Promise<QueryColumnFilter> {
         const user = this.resolveQueryExecutionUser(contextUser);
         if (!user) {
-            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
         const key = StatementMemo.KeyOf(renderedSQL, this.Dialect.Key);
         let columns = GenericDatabaseProvider.describedStatementMemo.Get(key);
@@ -11360,7 +11564,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const described = await this.DescribeStatement(renderedSQL, user);
             if (!described.Success) {
                 LogStatusEx({ message: `RunQuery: query '${query.Name}' refused for user '${user.Email}': its columns could not be described for field-level security (${described.Diagnostics.join('; ')}).`, verboseOnly: true });
-                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
             }
             columns = described.Columns;
             GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
@@ -11401,27 +11605,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Executes an ad-hoc SQL query directly, with security validation.
      * SQL must be a SELECT or WITH (CTE) statement — mutations are rejected.
      */
-    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo, limits?: ReadLimits): Promise<RunQueryResult> {
         try {
             const validator = SQLExpressionValidator.Instance;
             const validation = validator.ValidateFullQuery(params.SQL!, this.PlatformKey);
             const statementCheck = IsReadOnlyQuery(params.SQL!, this.Dialect);
             if (!validation.valid || !statementCheck.IsReadOnly) {
-                return {
-                    Success: false,
-                    QueryID: '',
-                    QueryName: 'Ad-Hoc Query',
-                    Results: [],
-                    RowCount: 0,
-                    TotalRowCount: 0,
-                    ExecutionTime: 0,
-                    ErrorMessage: !validation.valid
-                        ? validation.error || 'SQL validation failed'
-                        : `Ad-hoc SQL must be a single read query: ${statementCheck.Reason}.`,
-                };
+                const reason = !validation.valid
+                    ? (validation.error || 'SQL validation failed')
+                    : `Ad-hoc SQL must be a single read query: ${statementCheck.Reason}.`;
+                return ReadLimits.QueryFailure({ QueryName: 'Ad-Hoc Query' }, MarkClientSafeRefusal(new Error(reason)));
             }
 
-            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser);
+            const effectiveLimits = limits ?? GetEnforcedReadLimits();
+            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser, effectiveLimits);
 
             return {
                 Success: true,
@@ -11435,17 +11632,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
-            const errorMessage = e instanceof Error ? e.message : String(e);
-            return {
-                Success: false,
-                QueryID: '',
-                QueryName: 'Ad-Hoc Query',
-                Results: [],
-                RowCount: 0,
-                TotalRowCount: 0,
-                ExecutionTime: 0,
-                ErrorMessage: `Ad-hoc query execution failed: ${errorMessage}`,
-            };
+            if (IsQuerySafetyError(e)) {
+                return ReadLimits.QueryFailure(
+                    { QueryName: 'Ad-Hoc Query' },
+                    MarkClientSafeRefusal(new Error(`Ad-hoc query execution failed: ${e.message}`)),
+                );
+            }
+            return ReadLimits.QueryFailure({ QueryName: 'Ad-Hoc Query' }, e instanceof Error ? e : undefined);
         }
     }
 
@@ -11459,25 +11652,30 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private async runAdhocSQL(
         params: RunQueryParams,
         contextUser?: UserInfo,
+        limits: ReadLimits = GetEnforcedReadLimits(),
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
         const syntheticAdhocQuery = { ID: 'adhoc', Name: 'Ad-Hoc Query', QueryEntities: [] } as unknown as MJQueryEntityExtended;
         const preRenderTouchesRC =
             !IsSystemUser(contextUser) && this.queryTouchesRecordChanges(syntheticAdhocQuery, params.SQL ?? '');
         const usePaging = !preRenderTouchesRC && QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
-        const rendered = RenderPipeline.Run(params.SQL!, {
+        const maxRows = limits.QueryRows(undefined, contextUser);
+        const rendered = GenericDatabaseProvider.renderReadQuery(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
             ContextUser: contextUser,
             RequireReadStatement: true,
             ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
             Entities: this.Entities,
             SkipRelationAllowList: contextUser ? IsSystemUser(contextUser) : false,
-            ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } } : {}),
+            ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } }
+                // One extra row lets the caller distinguish overflow from a complete read.
+                : Number.isFinite(maxRows) ? { MaxRows: maxRows + 1 } : {}),
         });
         this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
+            limits.AssertRows(result.length, maxRows);
             const filteredResult = await this.filterRecordChangeQueryRowsIfNeeded(
                 syntheticAdhocQuery,
                 rendered.Trace.AfterTemplates,
@@ -11517,7 +11715,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected AssertAdhocReadAllowed(sql: string, contextUser?: UserInfo): void {
         if (!contextUser) {
-            throw new Error('Invalid ad-hoc SQL: no acting user was passed — refusing');
+            throw MarkClientSafeRefusal(new Error('Invalid ad-hoc SQL: no acting user was passed — refusing'));
         }
         if (IsSystemUser(contextUser)) {
             return;
@@ -11574,7 +11772,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const query = this.resolveQuery(params);
         if (!query) {
             // Worded exactly as a refusal (QueryUnavailableMessage), so neither confirms the query exists.
-            throw new Error(GenericDatabaseProvider.QueryUnavailableMessage(GenericDatabaseProvider.RequestedQueryLabel(params)));
+            throw MarkClientSafeRefusal(new Error(GenericDatabaseProvider.QueryUnavailableMessage(GenericDatabaseProvider.RequestedQueryLabel(params))));
         }
 
         this.ValidateQueryForExecution(query, contextUser, GenericDatabaseProvider.RequestedQueryLabel(params));
@@ -11600,7 +11798,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         dialectKey?: string,
     ): { finalSQL: string; appliedParameters: Record<string, string>; renderResult: RenderResult } {
         const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
-        const result = RenderPipeline.Run(
+        const result = GenericDatabaseProvider.renderReadQuery(
             query.GetPlatformSQL(this.PlatformKey),
             {
                 Platform: this.PlatformKey as DatabasePlatform,
@@ -11725,9 +11923,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const externalResult = await router.RunQueryExternal(externalDataSourceID, query.ID, query.Name, finalSQL, params, contextUser, this);
         const checked = this.warnIfExternalQueryFieldsMissing(query, externalResult);
         if (!checked.Success) {
-            return checked;
+            return IsClientSafeRefusal(checked) ? checked : ReadLimits.QueryFailure(params);
         }
 
+        const limits = GetOrCreateReadLimits();
+        limits.AssertRows(checked.Results.length, limits.QueryRows(undefined, contextUser));
         // The external router returns the FULL result set (drivers don't apply Query paging), so honor
         // StartRow/MaxRows here in-memory — otherwise every "page" returned the entire set (StartRow was
         // silently ignored). The fingerprint already varies by __startRow/__maxRows, so we cache the
@@ -11802,7 +12002,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         let finalSQL: string | undefined;
         try {
-            const resolved = this.resolveSpecParameters(spec, effectiveContextUser);
+            // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+            const limits = GetEnforcedReadLimits();
+            if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
+            const max = limits.QueryRows(spec.MaxRows, contextUser);
+            const resolved = this.resolveSpecParameters({ ...spec, MaxRows: Number.isFinite(max) ? ReadLimits.FetchRows(max, spec.MaxRows) : undefined }, effectiveContextUser);
             finalSQL = resolved.finalSQL;
             // Checked on this rendering, the one that runs: a check a caller made on its own
             // rendering of the same input is not proof of what this one reads.
@@ -11811,6 +12015,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Execute
             const { result, executionTime } = await this.executeQueryWithTiming(finalSQL, effectiveContextUser, undefined, CALLER_SQL_OPTIONS);
 
+            if (!IsSystemUser(contextUser)) limits.Charge(result ?? [], max);
             return {
                 Success: true,
                 QueryID: '',
@@ -11825,18 +12030,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
-            const errorMessage = e instanceof Error ? e.message : String(e);
-            return {
-                Success: false,
-                QueryID: '',
-                QueryName: '',
-                Results: [],
-                RowCount: 0,
-                TotalRowCount: 0,
-                ExecutionTime: 0,
-                ErrorMessage: errorMessage,
-                RenderedSQL: finalSQL,
-            };
+            return ReadLimits.QueryFailure({}, e instanceof Error ? e : undefined);
         }
     }
 
@@ -11854,7 +12048,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // while RenderContext expects MJQueryParameterEntity[] (core-entities).
         // Both share the structural shape the processor needs (Name, DataType, IsRequired).
         const paramDefs = spec.ParameterDefinitions as MJQueryParameterEntity[] | undefined;
-        const result = RenderPipeline.Run(
+        const result = GenericDatabaseProvider.renderReadQuery(
             spec.SQL,
             {
                 Platform: this.PlatformKey as DatabasePlatform,

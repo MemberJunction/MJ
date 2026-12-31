@@ -93,6 +93,7 @@ vi.mock('@memberjunction/global', () => ({
 vi.mock('@memberjunction/templates-base-types', () => ({
     TemplateRenderResult: class { Success = false; Output: string | null = null; Message?: string = undefined; },
     TemplateEngineBase: class {
+        ProviderToUse = { EntityByName: () => ({ GetUserPermisions: () => ({ CanRead: true }) }) };
         // TemplateEngineServer now composes this via `TemplateEngineBase.Instance` (cached singleton).
         private static _inst: unknown;
         static get Instance() { return (this._inst ??= new (this as never)()); }
@@ -174,6 +175,45 @@ describe('TemplateEngineServer — a render with an {% AIPrompt %} tag always se
         });
         engine = new (TemplateEngineServer as unknown as new () => TemplateEngineServer)();
         await engine.Config(false, ALICE);
+    });
+
+    it.each(['AIModel=""', 'AllowFormatting=42', 'Other=true', '"positional"', 'AIModel="a", aimodel="b"'])(
+        'rejects malformed arguments before requesting a model (%s)', async args => {
+            mockCreateInstance.mockClear();
+            const result = await settleOrHang(engine.RenderTemplateSimple(
+                '{% AIPrompt ' + args + ' %}Hello{% endAIPrompt %}', {}, { ContextUser: ALICE }));
+            expect(result).toMatchObject({ Success: false });
+            expect(mockCreateInstance).not.toHaveBeenCalled();
+        });
+
+    it('shares prompt reservations and preserves the tag after setup in both environments', async () => {
+        const tag = '{% AIPrompt AIModel="' + GPT.Name + '" %}Hi{% endAIPrompt %}';
+        engine.SetupNunjucks();
+        for (const autoescape of [true, false]) {
+            mockCreateInstance.mockClear();
+            const options = { ContextUser: ALICE, autoescape, Limits: { MaxPromptCalls: 1 } };
+            const result = await engine.RenderTemplateSimple(tag + tag, {}, options);
+            expect(result.Message).toMatch(/prompt limit/);
+            expect(mockCreateInstance).toHaveBeenCalledTimes(1);
+            expect((await engine.RenderTemplateSimple(tag, {}, options)).Output).toBe('Hi Ada');
+        }
+    });
+
+    it('settles a stalled model at the deadline and ignores a late result', async () => {
+        let finish: () => void;
+        const late = new Promise<void>(resolve => { finish = resolve; });
+        const chat = vi.fn(async () => {
+            await late;
+            return { success: true, data: { choices: [{ message: { content: 'late' } }] } };
+        });
+        mockCreateInstance.mockReturnValue({ ChatCompletion: chat });
+        const tag = '{% AIPrompt AIModel="' + GPT.Name + '" %}Hi{% endAIPrompt %}';
+        const result = await engine.RenderTemplateSimple(tag, {}, { ContextUser: ALICE, Limits: { TimeoutMs: 50 } });
+        expect(result.Message).toMatch(/deadline/);
+        finish!();
+        await late;
+        expect(result.Success).toBe(false);
+        expect(chat).toHaveBeenCalledTimes(1);
     });
 
     it('renders the reply into the output', async () => {

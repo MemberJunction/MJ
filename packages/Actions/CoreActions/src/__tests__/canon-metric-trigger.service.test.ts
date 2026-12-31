@@ -9,6 +9,9 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+    EntityInfo,
+    EntityUserPermissionInfo,
+    Metadata,
     RunView,
     WellKnownUserSource,
     type IMetadataProvider,
@@ -24,6 +27,8 @@ import {
     type MJGraphEntity,
     type MJGraphMetricTriggerEntity,
 } from '@memberjunction/core-entities';
+import type { RunActionParams } from '@memberjunction/actions-base';
+import { GetEntityListAction } from '../custom/data/get-entity-list.action.js';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { NotificationEngine } from '@memberjunction/notifications';
 import {
@@ -1000,4 +1005,26 @@ describe('EvaluateCanonMetricTriggersForGraph (Slice 4)', () => {
             saveFailHarness.cleanup();
         }
     });
+});
+
+it('limits the metric trigger catalog action to entities readable by the configured runner', async () => {
+    const runner = { ID: USER_RUN_AS_ID, IsActive: true } as UserInfo;
+    const catalog = ['Visible', 'Restricted'].map(Name => {
+        const entity = new EntityInfo({ ID: Name, Name, SchemaName: 'Example', Fields: [] });
+        vi.spyOn(entity, 'GetUserPermisions').mockImplementation(user =>
+            Object.assign(new EntityUserPermissionInfo(), { CanRead: user === runner && Name === 'Visible' }));
+        return entity;
+    });
+    const entities = vi.spyOn(Metadata.prototype, 'Entities', 'get').mockReturnValue(catalog);
+    try {
+        const result = await new GetEntityListAction().Run({
+            ContextUser: runner, Action: {} as RunActionParams['Action'], Params: [], Filters: [],
+        });
+        expect(GetEntityListAction.AuthorizesCaller).toBe(true);
+        expect(result.Success).toBe(true);
+        expect(result.Message).toContain('Visible');
+        expect(result.Message).not.toContain('Restricted');
+    } finally {
+        entities.mockRestore();
+    }
 });

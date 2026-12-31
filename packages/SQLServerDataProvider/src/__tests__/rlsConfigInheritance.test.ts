@@ -81,3 +81,40 @@ describe('SQLServerDataProvider.Config RLS session-stamping inheritance', () => 
     expect(optOut.RLSEnforcementRolloutConfig).toEqual({ Mode: 'off' });
   });
 });
+
+class ProbeProvider extends SQLServerDataProvider {
+    public Bind(pool: object): void {
+        this.BindVerificationPool(pool);
+    }
+
+    public RecordHealth(): void {
+        this._lastRLSEnforcementHealthReport = {
+            Status: 'healthy', Mode: 'sensitive', ActivePolicyCount: 1, MissingEntities: [],
+            UnexpectedPolicyTables: [], DriftedEntities: [], LoginName: 'reader', LoginExempt: false,
+            UnstampedProbeRan: true, UnstampedProbePassed: true, UnstampedProbeStatus: 'passed',
+            Errors: [], Warnings: [],
+        };
+    }
+}
+
+it('shares verification only on the certified pool with matching rollout', () => {
+    const parent = new ProbeProvider();
+    const child = new ProbeProvider();
+    const pool = {};
+    parent.Bind(pool);
+    parent.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+    parent.RecordHealth();
+    child.Bind({});
+    child.CopyRLSSessionStampingConfigFrom(parent);
+    expect(child.EnableRLSSessionStamping).toBe(true);
+    expect(child.LastRLSEnforcementHealthReport).toBeNull();
+    expect(child.ReusePoolVerificationFrom(parent)).toBe(false);
+    child.Bind(pool);
+    expect(child.ReusePoolVerificationFrom(parent)).toBe(true);
+    expect(child.LastRLSEnforcementHealthReport).toBe(parent.LastRLSEnforcementHealthReport);
+    child.Bind({});
+    expect(child.LastRLSEnforcementHealthReport).toBeNull();
+    child.Bind(pool);
+    child.ConfigureRLSEnforcementRollout({ Mode: 'off' });
+    expect(child.ReusePoolVerificationFrom(parent)).toBe(false);
+});

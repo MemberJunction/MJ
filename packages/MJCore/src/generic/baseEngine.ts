@@ -20,6 +20,7 @@ import { DatabaseProviderBase } from "./databaseProviderBase";
 import { TransformSimpleObjectToEntityObject, CanonicalPrimaryKeyValue } from "./util";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { RLSSessionContext } from "./rlsSessionIdentity";
+import { ServerOperationScopeManager } from "./entityLifecyclePolicy";
 import { CompositeFilter } from "./filters/compositeFilter";
 import { RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor } from "./filters/filter.types";
 
@@ -3391,7 +3392,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         try {
             const p = this.RunViewProviderToUse;
             const rv = new RunView(p);
-            result = await rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser);
+            result = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(
+                () => rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser)
+            );
         } finally {
             changesDuringRead = this.endDatabaseRead(config, readStartedAt, generation, result?.Success === true);
         }
@@ -3606,7 +3609,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 const p = this.RunViewProviderToUse;
                 const rv = new RunView(p);
                 const viewConfigs = configs.map(c => this.BuildRunViewParamsForConfig(c, bypassCache));
-                results = await rv.RunViews(viewConfigs, contextUser);
+                results = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(
+                    () => rv.RunViews(viewConfigs, contextUser)
+                );
             } finally {
                 changesDuringRead = configs.map((c, i) =>
                     this.endDatabaseRead(c, readsStartedAt[i], generations[i], results?.[i]?.Success === true));

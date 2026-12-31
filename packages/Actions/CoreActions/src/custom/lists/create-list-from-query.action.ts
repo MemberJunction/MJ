@@ -1,6 +1,7 @@
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { LogError } from '@memberjunction/core';
+import { GetInternalQueryFailureMessage } from '@memberjunction/generic-database-provider';
 import { RegisterClass } from '@memberjunction/global';
 import { type CheckedCallerSQL, ListFromQuery, type ListFromQueryOutcome, type ListFromQueryRequest } from '@memberjunction/lists';
 
@@ -129,7 +130,11 @@ function checkedSQL(params: RunActionParams, run: AdhocSQLRun): CheckedCallerSQL
     SQL: run.SQL,
     Run: async (maxRows) => {
       const result = await run.Provider.RunQuery({ SQL: run.SQL, MaxRows: maxRows, TimeoutSeconds: run.TimeoutSeconds }, params.ContextUser);
-      return { Success: result.Success, Results: (result.Results ?? []) as Record<string, unknown>[], ErrorMessage: result.ErrorMessage };
+      return {
+        Success: result.Success,
+        Results: (result.Results ?? []) as Record<string, unknown>[],
+        ErrorMessage: GetInternalQueryFailureMessage(result) ?? result.ErrorMessage,
+      };
     },
     IsColumnHidden: (column) => keyFieldMasked(column, run.DeniedFieldPatterns),
   };

@@ -51,6 +51,7 @@ export * from "./generic/documentNumberingEngine";
 export * from "./generic/crossEntityPolicyEngine";
 export * from "./generic/appCapabilityRegistry";
 export * from "./generic/entityInfo";
+export * from "./generic/PublicOperationError";
 export * from "./generic/alternateBaseViews";
 export * from "./generic/geoFields";
 export * from "./generic/listMembershipFilter";

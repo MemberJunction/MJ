@@ -22,6 +22,7 @@ import { BaseFileStorageAction } from "./base-file-storage.action";
  */
 @RegisterClass(BaseAction, "File Storage: Get Download URL")
 export class GetDownloadUrlAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /**
      * Generate a pre-authenticated download URL

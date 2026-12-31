@@ -22,6 +22,7 @@ import { BaseFileStorageAction } from "./base-file-storage.action";
  */
 @RegisterClass(BaseAction, "File Storage: Get Object")
 export class GetObjectAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /**
      * Download file content from storage
