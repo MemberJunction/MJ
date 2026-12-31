@@ -827,4 +827,66 @@ describe('NavigationService — BaseEntityRecordOpener registry & SwitchToAppByN
       expect(manager.GetAppTabs(INBOX_APP_ID)).toHaveLength(0);
     }
   });
+
+  it('guards ReturnToRecordSource exact-tab activation, SwitchToAppHome tab targeting, and external abort propagation (R7 M1/L3/L5)', async () => {
+    // 1. M1: ReturnToRecordSource exact-tab path does not activate a tab whose app failed to activate
+    {
+      const { service, manager, appManager } = createHarness();
+      const inboxTab = manager.OpenTab({
+        ApplicationId: INBOX_APP_ID,
+        Title: 'Inbox',
+        Configuration: { resourceType: 'Custom', driverClass: 'InboxDashboardResource', navItemName: 'Inbox' },
+        IsPinned: true,
+      }, 'var(--mj-brand-primary)');
+      const homeTab = service.OpenView('v-home', 'Home View', { forceNewTab: true });
+      await appManager.SetActiveApp(HOME_APP_ID);
+
+      // Simulate org-disable rejection on SetActiveApp(INBOX_APP_ID)
+      const origSetActive = appManager.SetActiveApp;
+      appManager.SetActiveApp = vi.fn(async (id: string) => {
+        if (id === INBOX_APP_ID) return;
+        await origSetActive(id);
+      });
+
+      await service.ReturnToRecordSource({
+        sourceAppId: INBOX_APP_ID,
+        sourceTabId: inboxTab,
+        sourceNavItemName: 'Inbox',
+      });
+      expect(manager.GetActiveTabId()).toBe(homeTab);
+    }
+
+    // 2. L3: Aborting an external AbortSignal while SetActiveApp is suspended calls CancelPendingAppSwitch
+    {
+      const { service, appManager } = createHarness();
+      const cancelPendingSpy = vi.fn();
+      (appManager as unknown as { CancelPendingAppSwitch: ReturnType<typeof vi.fn> }).CancelPendingAppSwitch = cancelPendingSpy;
+      let releaseActivate!: () => void;
+      appManager.SetActiveApp = vi.fn(() => new Promise<void>(resolve => { releaseActivate = resolve; }));
+
+      const externalAbort = new AbortController();
+      const switched = service.SwitchToApp(INBOX_APP_ID, 'Inbox', undefined, {
+        CancelSignal: externalAbort.signal,
+        RequireNavItemMatch: true,
+      });
+      await flushMicrotasks();
+
+      cancelPendingSpy.mockClear();
+      externalAbort.abort();
+      expect(cancelPendingSpy).toHaveBeenCalledTimes(1);
+      releaseActivate();
+      expect(await switched).toBe(false);
+    }
+
+    // 3. L5: SwitchToAppHome clears params strictly on its resolved destination tab, never another tab
+    {
+      const { service, manager } = createHarness();
+      const otherTab = service.OpenView('v-other', 'Other Tab', { forceNewTab: true, pinTab: true });
+      manager.UpdateTabConfiguration(otherTab, { queryParams: { filter: 'keep-me' } });
+      const notifySpy = vi.spyOn(service, 'NotifyQueryParamsChanged');
+      await service.SwitchToAppHome(INBOX_APP_ID);
+      expect(manager.GetTab(otherTab)?.configuration?.['queryParams']).toEqual({ filter: 'keep-me' });
+      expect(notifySpy).not.toHaveBeenCalledWith(otherTab, expect.anything(), expect.anything());
+    }
+  });
 });

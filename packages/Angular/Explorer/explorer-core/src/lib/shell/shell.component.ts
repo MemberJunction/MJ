@@ -610,10 +610,21 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       (t) => UUIDsEqual(t.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(t.configuration),
     );
     if (existingNotetakerTab) {
+      const navHandle = this.navigationService?.CancelPendingNavigation?.();
       if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID)) {
         await this.appManager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+        const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+        if (
+          navHandle?.IsStale() ||
+          !this.appManager.GetAppById(NOTETAKER_APPLICATION_ID) ||
+          (typeof this.appManager.GetActiveApp === 'function' && (!activeAfter || !UUIDsEqual(activeAfter.ID, NOTETAKER_APPLICATION_ID)))
+        ) {
+          return;
+        }
       }
-      this.workspaceManager.SetActiveTab(existingNotetakerTab.id);
+      if (!navHandle?.IsStale()) {
+        this.workspaceManager.SetActiveTab(existingNotetakerTab.id);
+      }
       return;
     }
     await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
@@ -723,12 +734,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public async OnReturnToMeetCall(): Promise<void> {
     const existingTab = this.findMeetCallTab();
     if (existingTab) {
+      const navHandle = this.navigationService?.CancelPendingNavigation?.();
       if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
         await this.appManager.SetActiveApp(existingTab.applicationId);
+        const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+        if (
+          navHandle?.IsStale() ||
+          !this.appManager.GetAppById(existingTab.applicationId) ||
+          (typeof this.appManager.GetActiveApp === 'function' && (!activeAfter || !UUIDsEqual(activeAfter.ID, existingTab.applicationId)))
+        ) {
+          return;
+        }
       }
-      this.workspaceManager.SetActiveTab(existingTab.id);
-      // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
-      await this.meetActiveSession?.ReturnToCall();
+      if (!navHandle?.IsStale()) {
+        this.workspaceManager.SetActiveTab(existingTab.id);
+        // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
+        await this.meetActiveSession?.ReturnToCall();
+      }
       return;
     }
     await this.OnAppSwitch(MEET_APPLICATION_ID);
@@ -2607,6 +2629,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.urlBasedNavigation = false;
         }
       }
+      // Browser history/deep-link navigation to a different tab supersedes any in-flight async navigation
+      this.navigationService?.CancelPendingNavigation?.();
       // Activate the matching tab
       this.workspaceManager.SetActiveTab(matchingTab.id);
       return true;
@@ -2616,6 +2640,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const isBareAppOnlyUrl = /^\/app\/[^\/]+$/.test(url.split('?')[0]) && Object.keys(urlParams).length === 0;
       const tabParams = (matchingTab.configuration?.['queryParams'] || {}) as Record<string, string>;
       if (!isBareAppOnlyUrl && !this.queryParamsEqual(urlParams, tabParams)) {
+        // Genuine back/forward query-param change supersedes any in-flight async navigation
+        this.navigationService?.CancelPendingNavigation?.();
         // URL is source of truth during back/forward — update tab config to match.
         this.urlBasedNavigation = true;
         try {
@@ -4191,6 +4217,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.cdr.detectChanges();
 
     try {
+      // Preflight default tab BEFORE SetActiveApp when the destination app has no open tabs yet so
+      // a null CreateDefaultTab() (even under overlapping switches) never leaves activeApp pointing
+      // at an app with no visible tab.
+      let preflightDefaultTab: Awaited<ReturnType<BaseApplication['CreateDefaultTab']>> | undefined;
+      if (this.workspaceManager.GetAppTabs(appId).length === 0) {
+        preflightDefaultTab = await app.CreateDefaultTab();
+        if (!preflightDefaultTab || isStaleSwitch() || !this.appManager.GetAppById(appId)) {
+          return;
+        }
+      }
+
       await this.appManager.SetActiveApp(appId);
       const activeAfterSwitch = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
       if (
@@ -4212,8 +4249,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const appTabs = this.workspaceManager.GetAppTabs(appId);
 
       if (appTabs.length === 0) {
-        // No tabs - create default tab (will trigger URL sync via workspace config subscription)
-        const defaultTab = await app.CreateDefaultTab();
+        // No tabs - create default tab (reusing preflight result when already resolved)
+        const defaultTab = preflightDefaultTab !== undefined ? preflightDefaultTab : await app.CreateDefaultTab();
         if (isStaleSwitch() || !this.appManager.GetAppById(appId)) {
           return;
         }

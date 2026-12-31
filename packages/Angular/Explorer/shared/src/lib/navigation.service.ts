@@ -294,11 +294,15 @@ export class NavigationService implements OnDestroy {
 
   /**
    * Invalidates any in-flight async navigation operation (and any pending app switch) when the
-   * user directly selects an existing workspace tab, preventing a suspended opener or app switch
-   * from resuming afterward and stealing focus back.
+   * user directly selects an existing workspace tab, invokes a shell shortcut, or navigates via
+   * browser history, preventing a suspended opener or app switch from resuming afterward and
+   * stealing focus back. Returns a staleness handle for callers that await app activation.
    */
-  public CancelPendingNavigation(): void {
-    this.beginNavigationOperation();
+  public CancelPendingNavigation(): { IsStale: () => boolean } {
+    const op = this.beginNavigationOperation();
+    return {
+      IsStale: () => this.isOperationStale(op),
+    };
   }
 
   /**
@@ -1416,30 +1420,11 @@ export class NavigationService implements OnDestroy {
       return false;
     }
     const home = navItems.find(i => i.isDefault) ?? navItems[0];
-    const switched = await this.SwitchToApp(appId, home?.Label, undefined, {
+    return this.SwitchToApp(appId, home?.Label, {}, {
       CancelSignal: op.AbortController.signal,
+      ReplaceQueryParams: true,
+      ForceQueryParamDelivery: true,
     });
-    if (!switched || this.isOperationStale(op)) {
-      return false;
-    }
-    const tabId = this.workspaceManager.GetActiveTabId();
-    if (!tabId) {
-      return true;
-    }
-    const tab = this.workspaceManager.GetTab(tabId);
-    const current = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
-    const clear: Record<string, string | null> = {};
-    for (const key of Object.keys(current)) {
-      clear[key] = null;
-    }
-    if (Object.keys(clear).length > 0) {
-      this.applyQueryParamsToTab(tabId, clear);
-      if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(tabId, appId)) {
-        return false;
-      }
-    }
-    this.NotifyQueryParamsChanged(tabId, {}, true);
-    return !this.isOperationStale(op);
   }
 
   /**
@@ -1573,7 +1558,11 @@ export class NavigationService implements OnDestroy {
         // app the moment the tab activates (activation alone would also
         // flip it, but explicit sequencing avoids a visible two-step).
         await this.appManager.SetActiveApp(sourceTab.applicationId);
-        if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(sourceTab.id, sourceTab.applicationId)) {
+        if (
+          this.isOperationStale(op) ||
+          !this.didAppActivate(sourceTab.applicationId) ||
+          !this.verifyDestinationTabOwnership(sourceTab.id, sourceTab.applicationId)
+        ) {
           return;
         }
         this.workspaceManager.SetActiveTab(sourceTab.id);
@@ -2320,7 +2309,8 @@ export class NavigationService implements OnDestroy {
    */
   private forceDeliverQueryParams(
     targetTabId: string,
-    queryParams: Record<string, string | null>
+    queryParams: Record<string, string | null>,
+    allowEmpty: boolean = false
   ): void {
     const nonNullParams: Record<string, string> = {};
     for (const [key, value] of Object.entries(queryParams)) {
@@ -2328,7 +2318,7 @@ export class NavigationService implements OnDestroy {
         nonNullParams[key] = value;
       }
     }
-    if (Object.keys(nonNullParams).length > 0) {
+    if (allowEmpty || Object.keys(nonNullParams).length > 0) {
       this.NotifyQueryParamsChanged(targetTabId, nonNullParams, true);
     }
   }
@@ -2346,13 +2336,43 @@ export class NavigationService implements OnDestroy {
       ? this.operationsBySignal?.get(switchOptions.CancelSignal)
       : this.runningOpenerOp;
     const op = inheritedOp ?? this.beginNavigationOperation(switchOptions?.CancelSignal);
-    if (inheritedOp && switchOptions?.CancelSignal && switchOptions.CancelSignal !== inheritedOp.AbortController.signal) {
-      op.ExternalSignal = switchOptions.CancelSignal;
+    const externalSignal =
+      switchOptions?.CancelSignal && switchOptions.CancelSignal !== op.AbortController.signal
+        ? switchOptions.CancelSignal
+        : undefined;
+    if (externalSignal) {
+      op.ExternalSignal = externalSignal;
     }
     if (this.isOperationStale(op)) {
       return false;
     }
 
+    const onExternalAbort = (): void => {
+      op.AbortController.abort();
+      if (this.activeNavOp === op) {
+        this.appManager?.CancelPendingAppSwitch?.();
+      }
+    };
+    if (externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    try {
+      return await this.executeSwitchToApp(op, appId, navItemName, queryParams, switchOptions);
+    } finally {
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  }
+
+  private async executeSwitchToApp(
+    op: NavigationOperation,
+    appId: string,
+    navItemName?: string,
+    queryParams?: Record<string, string | null>,
+    switchOptions?: SwitchToAppOptions
+  ): Promise<boolean> {
     // Resolved before BeforeNavigate$/SetActiveApp, so the app the nav item moved from never activates
     // and BeforeNavigate$ fires once for the real destination.
     const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
@@ -2428,6 +2448,9 @@ export class NavigationService implements OnDestroy {
     }
 
     const replaceQueryParams = switchOptions?.ReplaceQueryParams === true;
+    const shouldApplyQueryParams = Boolean(
+      queryParams && (Object.keys(queryParams).length > 0 || replaceQueryParams)
+    );
 
     // If a specific nav item is requested
     if (navItemName) {
@@ -2472,13 +2495,13 @@ export class NavigationService implements OnDestroy {
 
         // Apply the requested query params strictly to the verified destination tab —
         // synchronously, so they're present before a cached resource component reattaches.
-        if (queryParams && Object.keys(queryParams).length > 0) {
+        if (shouldApplyQueryParams && queryParams) {
           this.applyQueryParamsToTab(targetTabId, queryParams, replaceQueryParams);
           if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(targetTabId, appId)) {
             return false;
           }
           if (switchOptions?.ForceQueryParamDelivery) {
-            this.forceDeliverQueryParams(targetTabId, queryParams);
+            this.forceDeliverQueryParams(targetTabId, queryParams, replaceQueryParams);
           }
         }
         return !this.isOperationStale(op);
@@ -2524,13 +2547,13 @@ export class NavigationService implements OnDestroy {
     }
 
     // Apply requested query params strictly to the verified destination tab of `appId`.
-    if (queryParams && Object.keys(queryParams).length > 0 && targetTabId) {
+    if (shouldApplyQueryParams && queryParams && targetTabId) {
       this.applyQueryParamsToTab(targetTabId, queryParams, replaceQueryParams);
       if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(targetTabId, appId)) {
         return false;
       }
       if (switchOptions?.ForceQueryParamDelivery) {
-        this.forceDeliverQueryParams(targetTabId, queryParams);
+        this.forceDeliverQueryParams(targetTabId, queryParams, replaceQueryParams);
       }
     }
     return !this.isOperationStale(op);

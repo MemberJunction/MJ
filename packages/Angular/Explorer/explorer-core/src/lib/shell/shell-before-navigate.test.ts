@@ -1,7 +1,7 @@
 import '@angular/compiler';
 import { describe, it, expect, vi } from 'vitest';
 import { Subject } from 'rxjs';
-import { WorkspaceStateManager, CreateDefaultWorkspaceConfiguration } from '@memberjunction/ng-base-application';
+import { WorkspaceStateManager, CreateDefaultWorkspaceConfiguration, NOTETAKER_APPLICATION_ID, MEET_APPLICATION_ID } from '@memberjunction/ng-base-application';
 import type { NavItem } from '@memberjunction/ng-base-application';
 import { NavigationService, type BeforeNavigateEvent } from '@memberjunction/ng-shared';
 import type { AppShellContext } from './app-shell-region';
@@ -408,7 +408,9 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
 
     const first = shell.OnAppSwitch(data.ID);
     await Promise.resolve();
+    await Promise.resolve();
     const second = shell.OnAppSwitch(data.ID);
+    await Promise.resolve();
     await Promise.resolve();
 
     expect(shell.LoadingAppId).toBe(data.ID);
@@ -420,5 +422,112 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     releaseSecond();
     await second;
     expect(shell.LoadingAppId).toBeNull();
+  });
+
+  it('shell recording/meet jumps, browser history sync, and overlapping null-default switches hold invariants (R7 H1/M3)', async () => {
+    // 1. H1: OnJumpToNotetakerRecording supersedes a suspended OpenAppFromChat
+    {
+      const rec = createApp(NOTETAKER_APPLICATION_ID, 'Notetaker');
+      const inbox = createApp('app-2', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([rec, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const tab = nav.OpenNavItem(rec.ID, NAV_ITEM, rec.GetColor(), { pinTab: true });
+      nav.OpenNavItem(rec.ID, SECOND_NAV_ITEM, rec.GetColor(), { forceNewTab: true });
+
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      await shell.OnJumpToNotetakerRecording();
+      release();
+
+      expect(await pending).toBe(false);
+      expect(manager.GetActiveTabId()).toBe(tab);
+    }
+
+    // 2. H1: OnReturnToMeetCall supersedes a suspended OpenAppFromChat
+    {
+      const meet = createApp(MEET_APPLICATION_ID, 'Meet');
+      const inbox = createApp('app-2', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([meet, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const meetTab = nav.OpenNavItem(meet.ID, NAV_ITEM, meet.GetColor(), { pinTab: true });
+      nav.OpenNavItem(meet.ID, SECOND_NAV_ITEM, meet.GetColor(), { forceNewTab: true });
+
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      await shell.OnReturnToMeetCall();
+      release();
+
+      expect(await pending).toBe(false);
+      expect(manager.GetActiveTabId()).toBe(meetTab);
+    }
+
+    // 3. H1: syncWorkspaceWithUrl (browser back/forward to another tab) supersedes a suspended OpenAppFromChat
+    {
+      const portal = createApp('app-1', 'Portal');
+      const inbox = createApp('app-2', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([portal, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const tabA = nav.OpenNavItem(portal.ID, NAV_ITEM, portal.GetColor(), { pinTab: true });
+      nav.OpenNavItem(portal.ID, SECOND_NAV_ITEM, portal.GetColor(), { forceNewTab: true });
+      Object.assign(shell, {
+        HasZeroApplicationGrants: false,
+        findTabForUrl: vi.fn(async () => manager.GetTab(tabA)),
+        extractQueryParamsFromUrl: vi.fn(() => ({})),
+        queryParamsEqual: vi.fn(() => true),
+      });
+
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      await syncWorkspaceWithUrl.call(shell, '/app/portal/overview', Date.now() + 1000);
+      release();
+
+      expect(await pending).toBe(false);
+      expect(manager.GetActiveTabId()).toBe(tabA);
+    }
+
+    // 4. M3: Two overlapping OnAppSwitch calls whose CreateDefaultTab() returns null keep Home active
+    {
+      const home = createApp('app-1', 'Home');
+      const data = createApp('app-2', 'Data Explorer');
+      const { nav, manager, appManager, setActiveAppSpy } = createNavigationService([home, data]);
+      const shell = createShell(nav, manager, appManager);
+      const resolvers: Array<() => void> = [];
+      data.CreateDefaultTab = () => new Promise(resolve => {
+        resolvers.push(() => resolve(null as unknown as Awaited<ReturnType<MockShellApp['CreateDefaultTab']>>));
+      });
+
+      const first = shell.OnAppSwitch(data.ID);
+      const second = shell.OnAppSwitch(data.ID);
+      await Promise.resolve();
+      for (const r of resolvers) {
+        r();
+      }
+      await Promise.all([first, second]);
+
+      expect(appManager.GetActiveApp()).toBe(home);
+      expect(setActiveAppSpy).not.toHaveBeenCalledWith(data.ID);
+    }
   });
 });

@@ -363,4 +363,16 @@ describe('App Navigation Chips — parsing, sanitization & plain-text conversion
         expect(parsed.Citations).toHaveLength(1);
         expect(parsed.Citations[0].DisplayName).toBe('Ada');
     });
+
+    it('does not let a literal backtick inside a valid app-chip parameter corrupt subsequent Markdown code ranges (R7 L6)', () => {
+        const line =
+            'Jump @{type:"app", app:"Inbox", params:{"q":"a`b"}, label:"Search"} then see [[MJ: Users|u-1|Ada]] and example `[[MJ: Users|u-2|CodeOnly]]`.';
+        const tokens = ConversationUtility.ParseSpecialContent(line);
+        expect(tokens).toHaveLength(1);
+        expect((tokens[0].content as MentionContent).params).toEqual({ q: 'a`b' });
+
+        const parsed = ParseMessageCitations(line);
+        expect(parsed.Citations).toHaveLength(1);
+        expect(parsed.Citations[0].DisplayName).toBe('Ada');
+    });
 });
