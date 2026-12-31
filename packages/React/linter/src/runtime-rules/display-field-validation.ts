@@ -536,15 +536,15 @@ function collectSpecRowBindings(
       // const rows: EntityRow_Deals[] = ...
       if (t.isIdentifier(id) && t.isTSTypeAnnotation(id.typeAnnotation)) {
         const kind = classifySpecRowTypeNode(id.typeAnnotation.typeAnnotation);
-        const bindingId = path.scope.getBinding(id.name)?.identifier;
-        if (kind && bindingId) rowBindings.set(bindingId, kind);
+        const binding = path.scope.getBinding(id.name);
+        if (kind && binding && binding.constant) rowBindings.set(binding.identifier, kind);
       }
 
       // const res = await utilities.rv.RunView(...)
       if (t.isIdentifier(id) && init) {
         const fetchKind = classifyDataFetchCall(init, declaredEntityNamesLower);
-        const bindingId = path.scope.getBinding(id.name)?.identifier;
-        if (fetchKind && bindingId) resultBindings.set(bindingId, fetchKind);
+        const binding = path.scope.getBinding(id.name);
+        if (fetchKind && binding && binding.constant) resultBindings.set(binding.identifier, fetchKind);
       }
 
       // const [resA, resB] = await utilities.rv.RunViews([cfgA, cfgB])
@@ -599,8 +599,8 @@ function collectSpecRowBindings(
     Traverse(ast, {
       VariableDeclarator(path: NodePath<t.VariableDeclarator>) {
         if (!t.isIdentifier(path.node.id) || !path.node.init) return;
-        const bindingId = path.scope.getBinding(path.node.id.name)?.identifier;
-        if (!bindingId || rowBindings.has(bindingId)) return;
+        const binding = path.scope.getBinding(path.node.id.name);
+        if (!binding || !binding.constant || rowBindings.has(binding.identifier)) return;
         const kind = classifySpecRowExpression(
           path.node.init,
           path.scope,
@@ -609,7 +609,7 @@ function collectSpecRowBindings(
           declaredEntityNamesLower,
         );
         if (kind) {
-          rowBindings.set(bindingId, kind);
+          rowBindings.set(binding.identifier, kind);
           changed = true;
         }
       },

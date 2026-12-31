@@ -501,7 +501,7 @@ function splitTopLevelTypeArgs(input: string, delimiter: string): string[] {
 }
 
 function fallbackScalarForContext(context: PropertyTypeTranslationContext): string {
-  return context === 'dependency-prop' || context === 'event-param' ? 'MJRunViewCellValue' : 'MJJsonValue';
+  return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
 }
 
 function fallbackObjectForContext(context: PropertyTypeTranslationContext): string {
@@ -621,6 +621,9 @@ function translateTsTypeNode(
     if (node.operator === ts.SyntaxKind.ReadonlyKeyword) {
       const inner = translateTsTypeNode(node.type, sf, typeDefNameMap, context);
       return inner ? `readonly ${inner}` : null;
+    }
+    if (node.operator === ts.SyntaxKind.KeyOfKeyword) {
+      return fallbackScalarForContext(context);
     }
     return null;
   }

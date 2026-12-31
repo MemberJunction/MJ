@@ -1033,4 +1033,74 @@ describe('MJ#8314 — New Rules (N1, N3) & Runtime Rule Hardening', () => {
     expect(check.diagnostics).toEqual([]);
     expect(check.passed).toBe(true);
   });
+
+  it('type translator: child event params with any or unknown type names resolve to MJJsonValue and keyof preserves enclosing object arrays', () => {
+    const formFieldDep: ComponentSpec = {
+      name: 'FormFieldStub',
+      title: 'Form Field Stub',
+      description: 'Child component emitting an any-typed value and taking a keyof column descriptor',
+      type: 'form',
+      language: 'tsx',
+      location: 'embedded',
+      functionalRequirements: 'Emits change events',
+      technicalDesign: 'Calls onChange',
+      exampleUsage: '<FormFieldStub columns={[]} onChange={() => {}} />',
+      properties: [
+        { name: 'columns', type: '{ field: keyof Deal; label: string }[]', required: true, description: 'Column specs' },
+      ],
+      events: [
+        {
+          name: 'change',
+          description: 'Value changed',
+          parameters: [
+            { name: 'value', type: 'any', description: 'New field value' },
+            { name: 'filter', type: 'CustomFilter', description: 'Undeclared type fallback' },
+          ],
+        },
+      ],
+      code: 'function FormFieldStub() { return <div />; }',
+    };
+
+    const spec = makeTsxSpec(
+      `
+        function DealsBoard({ components, callbacks, onSaveUserSettings }: DealsBoardProps) {
+          const [draft, setDraft] = useState<Record<string, MJJsonValue>>({});
+          const handleExplicit = (value: MJJsonValue, filter: MJJsonValue) => {
+            setDraft((prev) => ({ ...prev, Stage: value, LastFilter: filter }));
+            onSaveUserSettings?.({ Stage: value });
+            callbacks.NotifyEvent?.('field-changed', { value, filter });
+          };
+          return (
+            <components.FormFieldStub
+              columns={[{ field: 'Stage', label: 'Stage' }]}
+              onChange={(value, filter) => {
+                setDraft((prev) => ({ ...prev, Stage: value }));
+                handleExplicit(value, filter);
+              }}
+            />
+          );
+        }
+      `,
+      {
+        dependencies: [formFieldDep],
+      },
+    );
+
+    const check = TypeCheckTsxComponentSpec(spec);
+    expect(check.diagnostics).toEqual([]);
+    expect(check.passed).toBe(true);
+  });
+
+  it('display-field-validation: ignores reassigned let variables that are reshaped to computed rows', async () => {
+    const code = `
+      function DealsBoard({ displays }: DealsBoardProps) {
+        const [deals] = useState<EntityRow_Deals[]>([]);
+        let rows = deals;
+        rows = deals.map((d) => ({ ...d, Bucket: 'Large' }));
+        return <displays.KanbanBoard Data={rows} Config={{ groupByField: 'Bucket' }} />;
+      }
+    `;
+    const lint = await ComponentLinter.LintComponent(code, 'DealsBoard', makeTsxSpec(code), true);
+    expect(lint.violations.filter((v) => v.rule === 'display-field-validation')).toEqual([]);
+  });
 });
