@@ -213,7 +213,7 @@
     "6.2": {
       "status": "certified",
       "certifiedBuild": "6.2.2",
-      "newest": "6.2.8",
+      "newest": "6.2.9",
       "candidateDate": "2026-11-04",
       "certifiedDate": "2026-11-23",
       "supportEnds": "2027-03-23",
@@ -244,6 +244,9 @@
           "dbImpact": "metadata"
         },
         "6.2.8": {
+          "dbImpact": "metadata"
+        },
+        "6.2.9": {
           "dbImpact": "metadata"
         }
       },
