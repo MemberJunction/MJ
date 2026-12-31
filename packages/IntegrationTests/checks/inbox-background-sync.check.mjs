@@ -208,7 +208,7 @@ async function main() {
 
     const rv = RunView.FromMetadataProvider(provider);
 
-    // 0. R2-M03: Inspect persistent org-wide job read-only (NEVER mutate it!), and verify it ships Disabled.
+    // 0. R2-M03: Inspect persistent org-wide job read-only (NEVER mutate it!), and verify it ships Active.
     const jobRes = await rv.RunView(
       {
         EntityName: 'MJ: Scheduled Jobs',
@@ -219,7 +219,7 @@ async function main() {
     );
     assert.equal(jobRes.Success && jobRes.Results.length === 1, true, 'Unified Inbox Background Sync job must exist');
     const persistedJob = jobRes.Results[0];
-    assert.equal(persistedJob.Status, 'Disabled', 'Persistent org-wide Unified Inbox Background Sync job must ship Disabled');
+    assert.equal(persistedJob.Status, 'Active', 'Persistent org-wide Unified Inbox Background Sync job must ship Active');
 
     // Lookup OutlookGraph and TeamsDelegatedChat channel types
     const chRes = await rv.RunView(
@@ -331,19 +331,36 @@ async function main() {
       `R2-M03: Failed to create temporary fixture job: ${tempFixtureJob.LatestResult?.CompleteMessage}`,
     );
 
-    // R2-H08: Verify account-targeted job coverage matches fixtureAccountIds and does NOT cover unrelated accounts!
+    // R2-H08: Verify org-wide Active job covers inbound accounts globally AND account-targeted fixture job predicate covers only fixtureAccountIds!
     const liveCoverage = await ResolveActiveInboxBackgroundSyncCoverage(provider, systemUser);
-    assert.equal(liveCoverage.Status, 'active', 'Temporary fixture job must produce active coverage');
+    assert.equal(liveCoverage.Status, 'active', 'Active org-wide & fixture jobs must produce active coverage');
     assert.equal(
       IsInboxAccountCoveredByBackgroundSync(aliceOutlook.ID, 'OutlookGraph', liveCoverage),
       true,
-      'R2-H08: Fixture Outlook account must be covered by fixture-scoped job',
+      'R2-H08: Fixture Outlook account must be covered by active background sync coverage',
     );
     const unrelatedAccountId = crypto.randomUUID();
     assert.equal(
       IsInboxAccountCoveredByBackgroundSync(unrelatedAccountId, 'OutlookGraph', liveCoverage),
+      true,
+      'Org-wide Active Unified Inbox Background Sync job must cover inbound-capable Outlook accounts globally',
+    );
+    const fixturePredicates = (liveCoverage.JobPredicates ?? []).filter((p) => UUIDsEqual(p.JobID, tempFixtureJob.ID));
+    assert.equal(fixturePredicates.length, 1, 'R2-H08: Account-targeted fixture job must produce a distinct coverage predicate');
+    const fixtureOnlyCoverage = {
+      Status: 'active',
+      AllowedDriverClasses: new Set(),
+      JobPredicates: fixturePredicates,
+    };
+    assert.equal(
+      IsInboxAccountCoveredByBackgroundSync(aliceOutlook.ID, 'OutlookGraph', fixtureOnlyCoverage),
+      true,
+      'R2-H08: Fixture Outlook account must be covered by fixture-scoped job predicate',
+    );
+    assert.equal(
+      IsInboxAccountCoveredByBackgroundSync(unrelatedAccountId, 'OutlookGraph', fixtureOnlyCoverage),
       false,
-      'R2-H08: Unrelated Outlook account must NOT be advertised as covered by account-targeted job',
+      'R2-H08: Unrelated Outlook account must NOT be advertised as covered by account-targeted job predicate',
     );
 
     // =========================================================================
