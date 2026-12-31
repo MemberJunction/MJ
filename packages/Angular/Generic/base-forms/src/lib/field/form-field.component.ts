@@ -3845,12 +3845,12 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // ExtendedType is null → auto-detect, but only on eligible long-text fields.
     if (!this.IsRichTextEligible) return 'plain';
 
-    // Auto-detected fields holding in-app link tokens stay plain so they render as chips (the
-    // Markdown / HTML renderers would show raw tokens) — matching the plain chip editor they were
-    // written in.
-    if (this.InlineLinks !== 'off' && this.HasInlineLinkTokens) return 'plain';
-
-    return this.detectFormat();
+    // Auto-detected *Markdown* holding in-app link tokens stays plain so it renders as chips (the
+    // Markdown renderer would show raw tokens) — matching the plain chip editor it was written in.
+    // Detected HTML stays HTML (sanitized renderer / HTML editor); detection ignores token labels.
+    const detected = this.detectFormat();
+    if (detected === 'markdown' && this.InlineLinks !== 'off' && this.HasInlineLinkTokens) return 'plain';
+    return detected;
   }
 
   /** Backing snapshot for {@link EditRichTextMode}; null until first computed for the session. */

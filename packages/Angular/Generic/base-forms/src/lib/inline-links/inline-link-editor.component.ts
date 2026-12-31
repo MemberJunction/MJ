@@ -135,6 +135,10 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     private pickerFromAt = false;
     private outsideListener: ((e: MouseEvent) => void) | null = null;
     private anchorSource: (() => AnchorRect) | null = null;
+    private insideClickMouseUp: (() => void) | null = null;
+    private insideClickTimer: ReturnType<typeof setTimeout> | null = null;
+    private swallowNextSurfaceClick = false;
+    private destroyed = false;
 
     @ViewChild('surface', { static: true }) SurfaceRef!: ElementRef<HTMLDivElement>;
 
@@ -246,6 +250,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     }
 
     ngOnDestroy(): void {
+        this.destroyed = true;
         this.detachOutsideListener();
         this.previewService?.RequestClose(this.previewSourceId, 0);
     }
@@ -358,6 +363,11 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     }
 
     public OnSurfaceClick(event: MouseEvent): void {
+        if (this.swallowNextSurfaceClick) {
+            this.swallowNextSurfaceClick = false; // that click only dismissed the picker
+            event.preventDefault();
+            return;
+        }
         const target = event.target as Node | null;
         const chip = ClosestEditorChip(target, this.surface);
         if (!chip) {
@@ -594,7 +604,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
 
     /** Dismiss after a click back inside the surface, keeping the caret where the user clicked. */
     private cancelAfterInsideClick(): void {
-        if (!this.PickerOpen) {
+        if (this.destroyed || !this.PickerOpen) {
             return;
         }
         const clicked = GetSourceSelection(this.surface)?.End ?? null;
@@ -618,18 +628,49 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
             if (target?.closest?.('mj-inline-link-picker') || (ownToggle && ownToggle.contains(target))) {
                 return; // inside the picker, or the toolbar toggle (its click handles open/close)
             }
+            if (target && ClosestEditorChip(target, this.surface)) {
+                // A chip (× / Ctrl+click) while the picker is open: this click only dismisses the
+                // picker — acting on the chip with a pending insert offset would corrupt the text.
+                this.swallowNextSurfaceClick = true;
+                this.doc.addEventListener('mouseup', () => setTimeout(() => (this.swallowNextSurfaceClick = false)), { once: true });
+                this.OnPickerCancelled(true);
+                return;
+            }
             if (target && this.surface.contains(target)) {
                 // Clicked back into our own text: let the browser place the caret first, then
                 // dismiss (re-rendering during mousedown would detach the clicked node).
-                this.doc.addEventListener('mouseup', () => setTimeout(() => this.cancelAfterInsideClick()), { once: true });
+                this.clearInsideClick();
+                this.insideClickMouseUp = () => {
+                    this.insideClickMouseUp = null;
+                    this.insideClickTimer = setTimeout(() => {
+                        this.insideClickTimer = null;
+                        this.cancelAfterInsideClick();
+                    });
+                };
+                this.doc.addEventListener('mouseup', this.insideClickMouseUp, { once: true });
                 return;
             }
+            // Focus already left for the clicked element (it moved into our picker first, which
+            // suppressed the blur) — report the editor blur now.
             this.OnPickerCancelled(false);
+            this.EditorBlurred.emit();
         };
         this.doc.addEventListener('mousedown', this.outsideListener, true);
     }
 
+    private clearInsideClick(): void {
+        if (this.insideClickMouseUp) {
+            this.doc.removeEventListener('mouseup', this.insideClickMouseUp);
+            this.insideClickMouseUp = null;
+        }
+        if (this.insideClickTimer) {
+            clearTimeout(this.insideClickTimer);
+            this.insideClickTimer = null;
+        }
+    }
+
     private detachOutsideListener(): void {
+        this.clearInsideClick();
         if (this.outsideListener) {
             this.doc.removeEventListener('mousedown', this.outsideListener, true);
             this.outsideListener = null;

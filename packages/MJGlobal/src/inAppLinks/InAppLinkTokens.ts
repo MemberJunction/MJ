@@ -391,13 +391,15 @@ function dropConflicting(items: readonly Candidate[], blockers: readonly Candida
  * 1. an `@{...}` span fully inside a `[[app:...]]` token is dropped (it is part of the label);
  * 2. a `[[Entity|ID]]` record token overlapping any remaining `@{...}` span (chip or form /
  *    attachment blocker) is dropped — structured tokens beat wiki record citations;
+ *    `@{...}` spans that start inside markdown code never block a citation (Chat skips them first);
  * 3. among what remains, the outer / earlier span wins.
  */
-function resolveOverlaps(input: Candidate[]): Candidate[] {
+function resolveOverlaps(input: Candidate[], codeRanges: readonly TextRange[]): Candidate[] {
     const bySource = (source: Candidate['Source']): Candidate[] => input.filter(c => c.Source === source);
     const wikiApps = bySource('wiki-app');
     const json = dropConflicting(bySource('json'), wikiApps, (app, j) => j.Start >= app.Start && j.End <= app.End);
-    const records = dropConflicting(bySource('wiki-record'), json, (j, r) => j.Start < r.End && r.Start < j.End);
+    const recordBlockers = json.filter(j => !IsIndexInCodeRange(j.Start, codeRanges));
+    const records = dropConflicting(bySource('wiki-record'), recordBlockers, (j, r) => j.Start < r.End && r.Start < j.End);
     const candidates = [...wikiApps, ...json, ...records];
     candidates.sort((a, b) => a.Start - b.Start || b.End - a.End);
     const kept: Candidate[] = [];
@@ -457,7 +459,7 @@ export function ParseInAppLinkTokens(text: string | null | undefined, options?: 
     const live = candidates.filter(c => !(c.Token?.Kind === 'app' && c.Source === 'json' && IsIndexInCodeRange(c.Start, codeRanges)));
     const kinds = options?.Kinds ? new Set<InAppLinkTokenKind>(options.Kinds) : null;
     const drafts: TokenDraft[] = [];
-    for (const c of resolveOverlaps(live)) {
+    for (const c of resolveOverlaps(live, codeRanges)) {
         if (!c.Token) {
             continue;
         }

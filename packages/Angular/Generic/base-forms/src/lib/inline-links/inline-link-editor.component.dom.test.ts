@@ -354,6 +354,43 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         expect(GetSourceSelection(surface)).toEqual({ Start: 6, End: 6 });
     });
 
+    it('with the picker open, a click on a chip × only dismisses the picker (no stale-offset edit)', async () => {
+        const { surface, emitted, keydown, cmp } = render(`x ${REC} y`);
+        PlaceCaretAtSourceOffset(surface, 0);
+        keydown('@');
+        await new Promise(r => setTimeout(r, 0));
+        const remove = surface.querySelector('.mj-ilink-chip__remove') as HTMLElement;
+        remove.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        expect(cmp.PickerOpen).toBe(false);
+        expect(emitted).toEqual([`@x ${REC} y`]); // the held-back @ restored at its own offset
+        surface.dispatchEvent(new MouseEvent('click', { bubbles: true })); // the click that follows
+        document.dispatchEvent(new MouseEvent('mouseup'));
+        await new Promise(r => setTimeout(r, 0));
+        expect(emitted).toEqual([`@x ${REC} y`]); // chip untouched
+    });
+
+    it('an outside click while the picker holds focus reports EditorBlurred', () => {
+        const { surface, keydown, cmp } = render('hi ');
+        const blurs: number[] = [];
+        cmp.EditorBlurred.subscribe(() => blurs.push(1));
+        PlaceCaretAtSourceOffset(surface, 3);
+        keydown('@');
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        expect(cmp.PickerOpen).toBe(false);
+        expect(blurs).toHaveLength(1);
+    });
+
+    it('a pending inside-click dismissal is dropped when the editor is destroyed', async () => {
+        const { fixture, surface, keydown, emitted } = render('ab ');
+        PlaceCaretAtSourceOffset(surface, 3);
+        keydown('@');
+        surface.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        fixture.destroy();
+        document.dispatchEvent(new MouseEvent('mouseup'));
+        await new Promise(r => setTimeout(r, 0));
+        expect(emitted).toEqual([]);
+    });
+
     it('a token typed as text hydrates into a chip; backticks around a chip turn it back into text', () => {
         const { surface, emitted } = render('see ');
         (surface.firstChild as Text).data = `see ${REC}`;

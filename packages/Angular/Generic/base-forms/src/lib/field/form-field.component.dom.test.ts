@@ -1526,9 +1526,18 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
   });
 
   it('an auto-detected field with Markdown around chips still renders the chips (not raw tokens)', () => {
-    const { f } = renderLinks(`## Notes\n\n- **bold** item\n\nSee ${REC} and [docs](https://x.example)`);
+    const md = `## Notes\n\n- **bold** item\n\nSee ${REC} and [docs](https://x.example)`;
+    const f = render({ Record: makeWidget({ TemplateText: md }), FieldName: 'TemplateText', Type: 'textarea', Provider: linkProvider() });
+    expect(f.componentInstance.RichTextMode).toBe('plain');
     expect(query(f, 'mj-markdown')).toBeNull();
     expect(queryAll(f, '.mj-ilink-chip')).toHaveLength(1);
+  });
+
+  it('auto-detected HTML with a token keeps the sanitized HTML renderer', () => {
+    const html = `<div><p>Hello <b>team</b></p><p>See ${REC}</p></div>`;
+    const f = render({ Record: makeWidget({ TemplateText: html }), FieldName: 'TemplateText', Type: 'textarea', Provider: linkProvider() });
+    expect(f.componentInstance.RichTextMode).toBe('html');
+    expect(query(f, 'mj-inline-link-text')).toBeNull();
   });
 
   it('code fields never chipify tokens', () => {

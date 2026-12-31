@@ -87,6 +87,19 @@ describe('inline-link editor DOM controller (L1)', () => {
         expect(IsCanonicalEditorContent(wrapped)).toBe(false);
     });
 
+    it('an untagged trailing <br> directly under the root <div> after text is a real newline', () => {
+        const root = surface('hello');
+        root.appendChild(document.createElement('br'));
+        expect(SerializeEditorNodes(root)).toBe('hello\n');
+    });
+
+    it('a chip at the wrong offset (same raw token elsewhere in the text) is non-canonical', () => {
+        const root = surface(REC);
+        root.insertBefore(document.createTextNode('`'), root.firstChild);
+        root.appendChild(document.createTextNode('` ' + REC));
+        expect(IsCanonicalEditorContent(root)).toBe(false);
+    });
+
     it('unknown (dragged / cloned) chips are non-canonical', () => {
         const root = surface(`a ${REC}`);
         const known = new Set(Array.from(root.querySelectorAll<HTMLElement>(`[${CHIP_TOKEN_ATTR}]`)));

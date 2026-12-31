@@ -141,6 +141,13 @@ describe('ParseInAppLinkTokens — token recognition (Chat syntax parity)', () =
         expect(t.RecordID).toBe('42');
     });
 
+    it('in-code non-app @{...} spans never block an enclosing wiki citation', () => {
+        for (const inner of ['@{"type":"record","entityName":"Contacts","ID":"2"}', '@{"type":"agent","id":"1","name":"Bob"}', '@{"_mode":"attachment","id":"1","type":"Image","mimeType":"image/png"}']) {
+            const r = ParseInAppLinkTokens(`@{ broken\n[[Accounts|1|See \`${inner}\`]]`);
+            expect(r.Tokens.map(t => t.EntityName)).toEqual(['Accounts']);
+        }
+    });
+
     it('in-code app tokens never occupy a range (a wiki citation around them survives)', () => {
         const r = ParseInAppLinkTokens('@{ broken\n[[Accounts|1|Use `@{type:"app", app:"Inbox"}` here]]');
         expect(r.Tokens.map(t => t.EntityName)).toEqual(['Accounts']);

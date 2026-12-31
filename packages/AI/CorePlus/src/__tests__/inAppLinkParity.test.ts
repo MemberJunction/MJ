@@ -82,6 +82,18 @@ describe('In-app link parity: @memberjunction/global ⇔ Chat (ConversationUtili
         expect(ParseInAppLinkTokens(text).RenderedText).toBe(ConversationUtility.ToPlainText(text));
     });
 
+    it('in-code @{...} spans after an unclosed @{ never block an enclosing wiki citation (ParseMessageCitations)', () => {
+        for (const text of [
+            '@{ broken\n[[Accounts|1|See `@{"type":"record","entityName":"Contacts","ID":"2"}`]]',
+            '@{ broken\n[[Accounts|1|See `@{"type":"agent","id":"1","name":"Bob"}`]]',
+            '@{ broken\n[[Accounts|1|See `@{"_mode":"attachment","id":"1","type":"Image","mimeType":"image/png"}`]]',
+        ]) {
+            const chat = ParseMessageCitations(text).Occurrences.map(o => ({ Start: o.StartIndex, End: o.EndIndex, Entity: o.Citation.EntityName }));
+            const shared = ParseInAppLinkTokens(text).Tokens.map(t => ({ Start: t.SourceStart, End: t.SourceEnd, Entity: t.EntityName }));
+            expect(shared, text).toEqual(chat);
+        }
+    });
+
     it('CreateRecordLink delegates to the shared serializer (byte-identical)', () => {
         expect(ConversationUtility.CreateRecordLink('Accounts', ' Acme ', { ID: 'a1', type: 'x' }))
             .toBe(SerializeRecordLinkToken('Accounts', ' Acme ', { ID: 'a1', type: 'x' }));

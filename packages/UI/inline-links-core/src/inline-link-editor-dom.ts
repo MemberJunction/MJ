@@ -155,11 +155,12 @@ function isTaggedPlaceholder(el: Element): boolean {
  *   it follows nothing / a line break.
  * Fragments (cloned ranges) never qualify: their last `<br>` is cut mid-document and is real.
  */
-function isPlaceholderBreak(index: number, count: number, parent: Node, before: string): boolean {
+function isPlaceholderBreak(index: number, count: number, parent: Node, before: string, isRoot: boolean): boolean {
     if (index !== count - 1 || parent.nodeType !== 1) {
         return false;
     }
-    return BLOCK_TAGS.has((parent as Element).tagName) || before === '' || before.endsWith('\n');
+    // The editor root is itself a <div>: only *nested* blocks get the line-terminator rule.
+    return (!isRoot && BLOCK_TAGS.has((parent as Element).tagName)) || before === '' || before.endsWith('\n');
 }
 
 /**
@@ -167,7 +168,7 @@ function isPlaceholderBreak(index: number, count: number, parent: Node, before: 
  * block elements (`<div>`, `<p>`, `<li>`) are lines: a block starts on a new line, and whatever
  * follows a block starts on the next one — so `hi<div><br></div><div>bye</div>` is `hi\n\nbye`.
  */
-export function SerializeEditorNodes(parent: Node): string {
+export function SerializeEditorNodes(parent: Node, isRoot = true): string {
     let out = '';
     let afterBlock = false;
     const breakAfterBlock = (): void => {
@@ -200,17 +201,17 @@ export function SerializeEditorNodes(parent: Node): string {
                 return;
             }
             breakAfterBlock();
-            out += isPlaceholderBreak(index, children.length, parent, out) ? '' : '\n';
+            out += isPlaceholderBreak(index, children.length, parent, out, isRoot) ? '' : '\n';
         } else if (BLOCK_TAGS.has(el.tagName)) {
             if (afterBlock) {
                 breakAfterBlock();
             } else if (out.length > 0 && !out.endsWith('\n')) {
                 out += '\n';
             }
-            out += SerializeEditorNodes(el);
+            out += SerializeEditorNodes(el, false);
             afterBlock = true;
         } else {
-            const inner = SerializeEditorNodes(el);
+            const inner = SerializeEditorNodes(el, false);
             if (inner.length > 0) {
                 breakAfterBlock();
                 out += inner;
@@ -233,9 +234,23 @@ export function IsCanonicalEditorContent(root: HTMLElement, isKnownChip: (el: HT
     // Chips must be exactly the tokens the text parses to: a token typed / pasted as text, or a
     // chip whose token stopped parsing (e.g. wrapped in backticks), means the DOM and the atomic
     // edit model disagree — re-render.
-    const chipTokens = nodes.filter(IsEditorChip).map(n => n.getAttribute(CHIP_TOKEN_ATTR) ?? '');
-    const parsedTokens = ParseInAppLinkTokens(serialized).Tokens.map(t => t.RawToken);
-    if (chipTokens.length !== parsedTokens.length || chipTokens.some((raw, i) => raw !== parsedTokens[i])) {
+    // …and each chip must sit exactly at its parsed token's source offset.
+    const parsed = ParseInAppLinkTokens(serialized).Tokens;
+    let offset = 0;
+    let chipIndex = 0;
+    for (const n of nodes) {
+        if (n.nodeType === 3) {
+            offset += (n.nodeValue ?? '').length;
+        } else if (IsEditorChip(n)) {
+            const raw = n.getAttribute(CHIP_TOKEN_ATTR) ?? '';
+            const token = parsed[chipIndex++];
+            if (!token || token.RawToken !== raw || token.SourceStart !== offset) {
+                return false;
+            }
+            offset += raw.length;
+        }
+    }
+    if (chipIndex !== parsed.length) {
         return false;
     }
     const last = nodes[nodes.length - 1];
