@@ -339,7 +339,7 @@ export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySc
         * * Description: Unique identifier for the agent channel policy rule.`),
     AgentUserPolicyCommunicationChannelID: z.string().describe(`
         * * Field Name: AgentUserPolicyCommunicationChannelID
-        * * Display Name: Agent User Policy Communication Channel
+        * * Display Name: Agent User Policy Communication Channel ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
         * * Description: Foreign key to the parent agent user policy communication channel.`),
@@ -372,7 +372,7 @@ export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySc
         * * Description: Allowlisted CompositeFilter JSON predicate evaluated against server-computed Sender.*, Thread.*, and Message.* attributes.`),
     AllowedActionIDsJSON: z.string().nullable().describe(`
         * * Field Name: AllowedActionIDsJSON
-        * * Display Name: Allowed Action IDs JSON
+        * * Display Name: Allowed Action I Ds JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions.`),
     AllowedSubAgentIDsJSON: z.string().nullable().describe(`
@@ -518,7 +518,7 @@ export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySc
         * * Description: Cumulative count of metered turns, replies, or polite declines recorded in this window.`),
     SpendUSD: z.number().describe(`
         * * Field Name: SpendUSD
-        * * Display Name: Spend (USD)
+        * * Display Name: Spend USD
         * * SQL Data Type: decimal(12, 6)
         * * Default Value: 0
         * * Description: Cumulative AI spend in USD recorded in this window.`),
@@ -15055,10 +15055,6 @@ export const MJCalendarAvailabilityAccountSchema = /* @__PURE__ */ deferredEntit
         * * Field Name: OwnerUser
         * * Display Name: Owner User
         * * SQL Data Type: nvarchar(100)`),
-    InboxAccount: z.string().nullable().describe(`
-        * * Field Name: InboxAccount
-        * * Display Name: Inbox Account
-        * * SQL Data Type: nvarchar(200)`),
   });
 });
 
@@ -34333,7 +34329,7 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: nvarchar(200)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
-        * * Display Name: Agent Name
+        * * Display Name: Agent
         * * SQL Data Type: nvarchar(255)`),
   });
 });
@@ -34728,10 +34724,6 @@ export const MJInboxEntityLinkSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
-    Message: z.string().nullable().describe(`
-        * * Field Name: Message
-        * * Display Name: Message
-        * * SQL Data Type: nvarchar(500)`),
     ResolvedForUser: z.string().nullable().describe(`
         * * Field Name: ResolvedForUser
         * * Display Name: Resolved For User
@@ -35260,10 +35252,6 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Rule Evaluation JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling.`),
-    Account: z.string().nullable().describe(`
-        * * Field Name: Account
-        * * Display Name: Account
-        * * SQL Data Type: nvarchar(200)`),
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
@@ -35619,10 +35607,6 @@ export const MJInboxThreadSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
-    Account: z.string().nullable().describe(`
-        * * Field Name: Account
-        * * Display Name: Account
-        * * SQL Data Type: nvarchar(200)`),
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
