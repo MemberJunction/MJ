@@ -9,6 +9,7 @@ import { IsFixedWidthStringSQLType } from "@memberjunction/sql-dialect"
 import { LogError } from "./logging"
 import { CompositeKey } from "./compositeKey"
 import { WarningManager, SafeJSONParse, UUIDsEqual } from "@memberjunction/global"
+import { IsProtectedEncryptedField } from "./protectedEncryptedFields"
 
 /**
  * Valid values for EntityField.ExtendedType.
@@ -797,6 +798,8 @@ export class EntityFieldInfo extends BaseInfo {
      * - Behavior depends on SendEncryptedValue
      * - Use for secrets like API keys that should never leave the server
      *
+     * Always false for the fields {@link IsProtectedEncryptedField} names, whatever the row says.
+     *
      * @default false (secure by default)
      */
     AllowDecryptInAPI: boolean = false;
@@ -1127,6 +1130,23 @@ export class EntityFieldInfo extends BaseInfo {
     }
 
     /**
+     * Holds a protected secret's flags at their safe values, whatever the row says: neither its
+     * plaintext nor its ciphertext goes to a client. `Encrypt` stays on while the field has a key,
+     * so clearing that flag alone cannot expose the field either; a field that was never set up for
+     * encryption is left as it is, because turning it on without a key would refuse every save.
+     */
+    public LockProtectedEncryptionFlags(entityName: string | null | undefined): void {
+        if (!IsProtectedEncryptedField(entityName, this.Name)) {
+            return;
+        }
+        this.AllowDecryptInAPI = false;
+        this.SendEncryptedValue = false;
+        if (this.EncryptionKeyID) {
+            this.Encrypt = true;
+        }
+    }
+
+    /**
      * Returns true if the field has a default value set
      */
     get HasDefaultValue(): boolean {
@@ -1268,6 +1288,7 @@ export class EntityFieldInfo extends BaseInfo {
         super();
         if (initData) {
             this.copyInitData(initData);
+            this.LockProtectedEncryptionFlags(this.Entity);
 
             // Lazy-construct EntityFieldValueInfo objects — stash raw data now,
             // construct typed instances on first access via the getter.
@@ -2673,7 +2694,9 @@ export class EntityInfo extends BaseInfo {
             const ef = initData.EntityFields || initData._Fields || initData.Fields;
             if (ef) {
                 for (let j = 0; j < ef.length; j++) {
-                    this._Fields.push(new EntityFieldInfo(ef[j]));
+                    const field = new EntityFieldInfo(ef[j]);
+                    field.LockProtectedEncryptionFlags(this.Name); // a row built without the `Entity` view column
+                    this._Fields.push(field);
                 }
             }
 

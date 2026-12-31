@@ -958,7 +958,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (64 classes)
+// @memberjunction/core-entities-server (65 classes)
 import {
     MJAIAgentActionEntityServer,
     MJAIAgentCoAgentEntityServer,
@@ -1002,6 +1002,7 @@ import {
     MJEntityActionInvocationEntityServer,
     MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
+    MJEntityFieldEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -1941,6 +1942,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJEntityActionInvocationEntityServer,
     MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
+    MJEntityFieldEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -1999,11 +2001,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
-    DeleteDirectoryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
     DirectoryExistsAction,
@@ -2127,7 +2129,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 908;
+export const CLASS_REGISTRATIONS_COUNT = 909;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

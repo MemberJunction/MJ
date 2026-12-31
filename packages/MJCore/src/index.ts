@@ -32,6 +32,7 @@ export * from "./generic/systemUserLookup";
 export * from "./generic/unboundedServerRead";
 export * from "./generic/recordChangePayloadMask";
 export * from "./generic/entityValueFieldSecurity";
+export * from "./generic/protectedEncryptedFields";
 export * from "./generic/transactionGroup";
 export * from "./generic/util";
 export * from "./generic/logging";

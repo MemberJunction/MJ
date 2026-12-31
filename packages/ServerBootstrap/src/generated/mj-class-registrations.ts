@@ -1208,7 +1208,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (64 classes)
+// @memberjunction/core-entities-server (65 classes)
 import {
     MJAIAgentActionEntityServer,
     MJAIAgentCoAgentEntityServer,
@@ -1252,6 +1252,7 @@ import {
     MJEntityActionInvocationEntityServer,
     MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
+    MJEntityFieldEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -2333,6 +2334,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJEntityActionInvocationEntityServer,
     MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
+    MJEntityFieldEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -2485,11 +2487,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ShareListAction,
     SlackWebhookAction,
     SummarizeContentAction,
-    SyncMCPToolsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    SyncMCPToolsAction,
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -2532,7 +2534,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1026;
+export const CLASS_REGISTRATIONS_COUNT = 1027;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
