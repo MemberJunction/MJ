@@ -18,9 +18,10 @@
 # js-rest used to be everything outside the security-critical packages. That set grew from
 # 3,656 script files (43 MB) on 5 September 2026 to 9,173 (143 MB) on 30 December, and the
 # full scan grew with it: about 9 minutes in September, 14-17 in mid-November, 31-34 in
-# mid-December, 50-58 on 29 December, and then over the 60-minute timeout. No single query
-# was responsible; nearly all the data-flow queries slowed down together. A scan that times
-# out uploads no results, so next stopped getting any for this code.
+# mid-December, 50-58 on 29 December, and then over the 60-minute timeout. Nearly all the
+# data-flow queries slowed down together. One of them, js/polynomial-redos, was also still
+# running in each of the ten timed-out scans examined. A scan that times out uploads no
+# results, so next stopped getting any for this code.
 #
 # The remainder is now three analyses, which run in parallel:
 #   js-ui     packages/UI and packages/Angular/Generic, whose components wrap it
@@ -33,8 +34,14 @@
 # to limit what is lost. Two groupings were tried and rejected on 30 December:
 #   - packages/UI and packages/Angular in different jobs: fast, but alerts in packages/UI
 #     code that had not changed disappeared.
-#   - packages/UI and all of packages/Angular in one job: still running after 45 minutes,
-#     although neither took more than 11 minutes in separate jobs.
+#   - packages/UI and all of packages/Angular in one job: 104 of the 105 queries finished
+#     within 9 minutes, but js/polynomial-redos was still running after 45.
+#
+# If a job times out again, look for that query in its log first: "Starting evaluation of
+# .../PolynomialReDoS.ql" with no matching "Evaluation done" line.
+#
+# Full scan of the current grouping, 30 December 2026, run 52874467551, CodeQL 2.27.7:
+#   js-core 9m25s, js-ui 9m08s, js-apps 10m12s, js-rest 14m07s
 #
 # When one of them passes about 30 minutes on a full scan, move packages between them or
 # split again. Do not raise the timeout.
