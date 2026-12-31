@@ -92,7 +92,8 @@ export const TS_UTILITY_SKIPPED_RULES: ReadonlySet<string> = new Set([
 
 /**
  * Post-6.2 lint rules skipped when `options.Target === 'legacy'` so that 6.2-era
- * components produce the exact same pass/fail results as under the MJ 6.2 linter.
+ * components match MJ 6.2 lint rules. (Note: `noisy-settings-updates` and
+ * `no-window-access` remain enabled with their current stricter checks.)
  */
 export const LEGACY_SKIPPED_RULES: ReadonlySet<string> = new Set([
   'no-unsafe-eval-or-dom',

@@ -1,9 +1,21 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UserInfo } from '@memberjunction/core';
-import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import {
+  Metadata,
+  RunQuery,
+  RunView,
+  UserInfo,
+  type EntityInfo,
+  type IMetadataProvider,
+  type QueryInfo,
+  type RunQueryResult,
+  type RunViewResult,
+} from '@memberjunction/core';
+import { UserViewEngine, type MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { AIEngine } from '@memberjunction/aiengine';
+import type { ComponentSpec, ComponentUtilities } from '@memberjunction/interactive-component-types';
 import { ComponentLinter } from '@memberjunction/react-linter';
 import { BrowserManager } from '../../lib/browser-context';
 import { ComponentRunner } from '../../lib/component-runner';
@@ -293,5 +305,144 @@ describe('MJ#8313 — Target mode defaults & option wiring (unit)', () => {
       { Target: 'legacy' },
     );
     expect(badLegacyLint.hasErrors).toBe(true);
+  });
+
+  it('binds contextUser on server-style Metadata.Provider (no CurrentUser) when building local views and queries utilities', async () => {
+    const dealEntity = {
+      ID: '11111111-1111-1111-1111-111111111111',
+      Name: 'Deals',
+      DisplayName: 'Deals',
+      Fields: [
+        { Name: 'ID', DisplayName: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, DefaultInView: true, Sequence: 1 },
+        { Name: 'Name', DisplayName: 'Name', Type: 'nvarchar', IsNameField: true, DefaultInView: true, Sequence: 2 },
+      ],
+      PrimaryKeys: [
+        { Name: 'ID', DisplayName: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, DefaultInView: true, Sequence: 1 },
+      ],
+      GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
+      GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
+    } as unknown as EntityInfo;
+
+    const savedQuery = {
+      ID: '22222222-2222-2222-2222-222222222222',
+      Name: 'Pipeline Summary',
+      CategoryPath: '/Sales',
+      Status: 'Approved',
+      SQL: 'SELECT ID, Name FROM vwDeals',
+      Fields: [],
+      Parameters: [],
+      UserHasRunPermissions: vi.fn().mockReturnValue(true),
+    } as unknown as QueryInfo;
+
+    const savedView = {
+      ID: '33333333-3333-3333-3333-333333333333',
+      Name: 'Active Deals',
+      EntityID: dealEntity.ID,
+      Entity: 'Deals',
+      UserCanView: true,
+      WhereClause: '1=1',
+      GridState: null,
+      FilterState: null,
+      SortState: null,
+      DisplayState: null,
+    } as unknown as MJUserViewEntityExtended;
+
+    // Server provider intentionally has CurrentUser === undefined (user is passed per request via contextUser)
+    const serverProvider = {
+      CurrentUser: undefined,
+      Entities: [dealEntity],
+      Queries: [savedQuery],
+      EntityByName: (name: string) => (name.toLowerCase() === 'deals' ? dealEntity : undefined),
+      GetEntityObject: vi.fn(),
+    } as unknown as IMetadataProvider;
+
+    const providerSpy = vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(serverProvider);
+    const aiConfigSpy = vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(true);
+    const viewEngineConfigSpy = vi.spyOn(UserViewEngine.Instance, 'Config').mockResolvedValue(true);
+    const allViewsSpy = vi.spyOn(UserViewEngine.Instance, 'AllViews', 'get').mockReturnValue([savedView]);
+    const accessibleViewsSpy = vi
+      .spyOn(UserViewEngine.Instance, 'GetAccessibleViewsForEntity')
+      .mockReturnValue([savedView]);
+
+    const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (_params, ctxUser) => {
+      if (!ctxUser) {
+        return {
+          Success: false,
+          Results: [],
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: 1,
+          ErrorMessage: 'User not found in metadata and no contextUser provided to RunView()',
+        } as unknown as RunViewResult;
+      }
+      return {
+        Success: true,
+        Results: [{ ID: 'd-1', Name: 'Acme Expansion' }],
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 2,
+        ErrorMessage: '',
+      } as unknown as RunViewResult;
+    });
+
+    const runQuerySpy = vi.spyOn(RunQuery.prototype, 'RunQuery').mockImplementation(async (_params, ctxUser) => {
+      if (!ctxUser) {
+        return {
+          Success: false,
+          Results: [],
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: 1,
+          ErrorMessage: 'User not found in metadata and no contextUser provided to RunQuery()',
+        } as unknown as RunQueryResult;
+      }
+      return {
+        Success: true,
+        Results: [{ Stage: 'Negotiation', Total: 50000 }],
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 2,
+        ErrorMessage: '',
+      } as unknown as RunQueryResult;
+    });
+
+    try {
+      const runner = new ComponentRunner({ Target: 'displays' });
+      const buildLocal = (
+        runner as unknown as {
+          buildLocalMJUtilities: (user: UserInfo, target?: 'legacy' | 'displays') => Promise<ComponentUtilities>;
+        }
+      ).buildLocalMJUtilities.bind(runner);
+
+      const utilities = await buildLocal(TEST_USER, 'displays');
+      expect(utilities.views).toBeDefined();
+      expect(utilities.queries).toBeDefined();
+
+      // 1. views.ListViewsForEntity authenticates as TEST_USER (not undefined)
+      const viewsList = await utilities.views!.ListViewsForEntity('Deals');
+      expect(viewsList).toHaveLength(1);
+      expect(viewsList[0].Name).toBe('Active Deals');
+      expect(viewEngineConfigSpy).toHaveBeenCalledWith(false, TEST_USER);
+
+      // 2. views.ExecuteView forwards TEST_USER to RunView
+      const execView = await utilities.views!.ExecuteView({ entityName: 'Deals', viewName: 'Active Deals' });
+      expect(execView.RunViewResult.Success).toBe(true);
+      expect(execView.RunViewResult.Results).toEqual([{ ID: 'd-1', Name: 'Acme Expansion' }]);
+      expect(runViewSpy).toHaveBeenCalledWith(expect.anything(), TEST_USER);
+
+      // 3. queries.ExecuteQuery forwards TEST_USER to RunQuery
+      const execQuery = await utilities.queries!.ExecuteQuery({ queryName: 'Pipeline Summary', categoryPath: '/Sales' });
+      expect(execQuery.RunQueryResult.Success).toBe(true);
+      expect(execQuery.RunQueryResult.Results).toEqual([{ Stage: 'Negotiation', Total: 50000 }]);
+      expect(runQuerySpy).toHaveBeenCalledWith(expect.anything(), TEST_USER);
+    } finally {
+      providerSpy.mockRestore();
+      aiConfigSpy.mockRestore();
+      viewEngineConfigSpy.mockRestore();
+      allViewsSpy.mockRestore();
+      accessibleViewsSpy.mockRestore();
+      runViewSpy.mockRestore();
+      runQuerySpy.mockRestore();
+    }
   });
 });

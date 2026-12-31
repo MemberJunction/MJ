@@ -753,6 +753,10 @@ describe.skipIf(!RUN)('MJ#8313 — Target modes end-to-end in Playwright Chromiu
 
       for (let i = 1; i <= 18; i++) {
         expect(result.html).toContain(`data-testid="disp-${i}-`);
+        // Verify each display actually rendered non-empty widget markup inside its wrapper (not an empty stub)
+        const match = new RegExp(`data-testid="disp-${i}-[^"]*"[^>]*>([\\s\\S]*?)(?=data-testid="disp-${i + 1}-|</div></div>)`).exec(result.html);
+        expect(match, `disp-${i} wrapper not found`).not.toBeNull();
+        expect(match![1].trim().length, `disp-${i} rendered empty content`).toBeGreaterThan(20);
       }
       // Verify live data actually rendered inside widgets and viewers
       expect(result.html).toContain('Acme Enterprise Expansion');

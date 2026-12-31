@@ -3135,12 +3135,28 @@ export class ComponentRunner {
     };
     if (target === 'displays') {
       try {
+        const provider = Metadata.Provider; // global-provider-ok: test/demo harness, single-provider context
+        // Server providers leave `CurrentUser` unset because the caller supplies `contextUser` per request.
+        // Bind `contextUser` onto a Proxy view of the provider so in-realm viewing/querying transports
+        // authenticate every RunView/RunQuery/UserViewEngine call as `contextUser`.
+        const userBoundProvider =
+          provider && contextUser
+            ? new Proxy(provider, {
+                get(targetProvider, prop) {
+                  if (prop === 'CurrentUser') {
+                    return contextUser;
+                  }
+                  const value = Reflect.get(targetProvider, prop, targetProvider);
+                  return typeof value === 'function' ? value.bind(targetProvider) : value;
+                },
+              })
+            : provider;
         baseUtilities.views = CreateViewingUtilities(
-          CreateInRealmViewingTransport(Metadata.Provider, rv), // global-provider-ok: test/demo harness, single-provider context
+          CreateInRealmViewingTransport(userBoundProvider, rv),
           contextUser,
         );
         baseUtilities.queries = CreateQueryingUtilities(
-          CreateInRealmQueryingTransport(Metadata.Provider, rq), // global-provider-ok: test/demo harness, single-provider context
+          CreateInRealmQueryingTransport(userBoundProvider, rq),
         );
       } catch {
         // Provider may not be initialized in DB-less runs; fall back to rv/rq wrappers in exposeMJUtilities.

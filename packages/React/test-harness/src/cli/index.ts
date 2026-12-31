@@ -36,7 +36,11 @@ program
     const spinner = ora('Initializing test harness...').start();
     
     try {
-      const target = options.target === 'legacy' ? 'legacy' : 'displays';
+      if (options.target !== 'legacy' && options.target !== 'displays') {
+        spinner.fail(chalk.red(`Invalid --target value "${String(options.target)}". Expected "legacy" or "displays".`));
+        process.exit(1);
+      }
+      const target: 'legacy' | 'displays' = options.target;
       // Parse props if provided
       let props = {};
       if (options.props) {
