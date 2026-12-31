@@ -1,7 +1,6 @@
 import {
     BaseEntity,
     CompositeKey,
-    EncryptedFieldNamesIncludingInherited,
     EntityInfo,
     IMetadataProvider,
     Metadata,
@@ -10,7 +9,7 @@ import {
     LogError,
     LogStatus,
 } from '@memberjunction/core';
-import { ENCRYPTED_SENTINEL, UUIDsEqual } from '@memberjunction/global';
+import { IsEncryptedSentinel, UUIDsEqual } from '@memberjunction/global';
 import {
     MJVersionLabelEntity,
     MJVersionLabelItemEntityType,
@@ -381,27 +380,26 @@ export class RestoreEngine {
         return await md.GetEntityObject<BaseEntity>(entityInfo.Name, contextUser);
     }
 
+    /**
+     * Names of the writable fields whose snapshot value is the encrypted-field placeholder.
+     * Checked whatever the field's current Encrypt setting is: encryption may have been turned off
+     * after the snapshot was taken, and the placeholder must still never be written as data.
+     */
     private findMaskedEncryptedFields(
         snapshotData: Record<string, unknown>,
         entityInfo: EntityInfo,
     ): string[] {
-        const encryptedNames = EncryptedFieldNamesIncludingInherited(entityInfo);
-        if (encryptedNames.size === 0) return [];
-        const masked: string[] = [];
-        for (const field of entityInfo.Fields) {
-            if (field.ReadOnly || field.IsPrimaryKey || field.Name.startsWith('__mj_')) continue;
-            if (!encryptedNames.has(field.Name.trim().toLowerCase())) continue;
-            if (snapshotData[field.Name] === ENCRYPTED_SENTINEL) {
-                masked.push(field.Name);
-            }
-        }
-        return masked;
+        return entityInfo.Fields
+            .filter(field => !field.ReadOnly && !field.IsPrimaryKey && !field.Name.startsWith('__mj_'))
+            .filter(field => IsPlaceholderValue(snapshotData[field.Name]))
+            .map(field => field.Name);
     }
 
     /**
      * Apply snapshot data to an entity, setting each field from the snapshot.
-     * Skips own or IS-A inherited encrypted fields whose snapshot value is `ENCRYPTED_SENTINEL`
-     * so live secrets are never overwritten with the sentinel string.
+     * Skips any field whose snapshot value is the encrypted-field placeholder (whatever the field's
+     * current Encrypt setting is) so the current value is never overwritten with the placeholder.
+     * A value in its stored encrypted form is written back as-is.
      */
     private applySnapshotToEntity(
         entity: BaseEntity,
@@ -410,7 +408,6 @@ export class RestoreEngine {
     ): { anyChanged: boolean; fieldsNotRestored: string[] } {
         let anyChanged = false;
         const fieldsNotRestored: string[] = [];
-        const encryptedNames = EncryptedFieldNamesIncludingInherited(entityInfo);
 
         for (const field of entityInfo.Fields) {
             // Skip read-only, primary key, and system fields
@@ -421,7 +418,7 @@ export class RestoreEngine {
             const snapshotValue = snapshotData[field.Name];
             if (snapshotValue === undefined) continue;
 
-            if (encryptedNames.has(field.Name.trim().toLowerCase()) && snapshotValue === ENCRYPTED_SENTINEL) {
+            if (IsPlaceholderValue(snapshotValue)) {
                 fieldsNotRestored.push(field.Name);
                 continue;
             }
@@ -558,12 +555,9 @@ export class RestoreEngine {
             restore.Status = status;
             restore.EndedAt = new Date();
 
-            if (failedCount > 0) {
-                const errorItems = details
-                    .filter(d => d.Status === 'Failed')
-                    .map(d => `${d.EntityName}/${d.RecordID}: ${d.ErrorMessage ?? 'Unknown'}`)
-                    .join('\n');
-                restore.ErrorLog = errorItems;
+            const errorLog = BuildRestoreErrorLog(failedCount, details);
+            if (errorLog) {
+                restore.ErrorLog = errorLog;
             }
 
             await restore.Save();
@@ -613,6 +607,29 @@ export class RestoreEngine {
             Details: [],
         };
     }
+}
+
+/** True when a snapshot value is the encrypted-field placeholder rather than real data. */
+function IsPlaceholderValue(value: unknown): boolean {
+    return typeof value === 'string' && IsEncryptedSentinel(value);
+}
+
+/**
+ * Build the audit record's ErrorLog text: one line per failed item, followed by one line per item
+ * that carries a warning (for example encrypted fields left unchanged). Returns null when there is
+ * nothing to record.
+ */
+function BuildRestoreErrorLog(failedCount: number, details: RestoreItemResult[]): string | null {
+    const failedLines = failedCount > 0
+        ? details
+            .filter(d => d.Status === 'Failed')
+            .map(d => `${d.EntityName}/${d.RecordID}: ${d.ErrorMessage ?? 'Save failed with no message'}`)
+        : [];
+    const warningLines = details
+        .filter(d => d.Warning)
+        .map(d => `Warning: ${d.EntityName}/${d.RecordID}: ${d.Warning}`);
+    const lines = [...failedLines, ...warningLines];
+    return lines.length > 0 ? lines.join('\n') : null;
 }
 
 /**

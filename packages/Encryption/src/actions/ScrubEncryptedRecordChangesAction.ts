@@ -1,9 +1,15 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { Metadata, WellKnownUserSource } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { RecordChangeEncryptionScrubber } from '../RecordChangeEncryptionScrubber';
+import { DEFAULT_SCRUB_BATCH_SIZE, RecordChangeEncryptionScrubber, type RecordChangeScrubResult } from '../RecordChangeEncryptionScrubber';
 
-const DEFAULT_BATCH_SIZE = 200; // Default keyset page size for ScrubEncryptedRecordChangesAction
+function describeResult(result: RecordChangeScrubResult): string {
+    const failedIds = result.FailedRecordChangeIDs.length > 0
+        ? ` Failed record change IDs: ${result.FailedRecordChangeIDs.join(', ')}.`
+        : '';
+    const counts = `Scanned ${result.RowsScanned} row(s), needing scrub: ${result.RowsNeedingScrub}, scrubbed: ${result.RowsScrubbed}, failed: ${result.RowsFailed} (DryRun=${result.DryRun}).`;
+    return `${result.ErrorMessage ? `${result.ErrorMessage} ` : ''}${counts}${failedIds}`;
+}
 
 @RegisterClass(Object, 'Scrub Encrypted Record Changes')
 export class ScrubEncryptedRecordChangesAction {
@@ -22,22 +28,21 @@ export class ScrubEncryptedRecordChangesAction {
         const entityNameParam = params.Params.find((p) => p.Name.trim().toLowerCase() === 'entityname')?.Value;
 
         const dryRun = dryRunParam === undefined || dryRunParam === null ? true : String(dryRunParam).toLowerCase() !== 'false';
-        const batchSize = batchSizeParam != null ? Number(batchSizeParam) : DEFAULT_BATCH_SIZE;
+        const batchSize = batchSizeParam != null ? Number(batchSizeParam) : DEFAULT_SCRUB_BATCH_SIZE;
         const entityName = typeof entityNameParam === 'string' && entityNameParam.trim().length > 0 ? entityNameParam.trim() : undefined;
 
         const scrubber = new RecordChangeEncryptionScrubber();
         const provider = Metadata.Provider; // global-provider-ok: action executes on server default provider
         const result = await scrubber.Scrub(provider, {
             DryRun: dryRun,
-            BatchSize: Number.isFinite(batchSize) ? batchSize : DEFAULT_BATCH_SIZE,
+            BatchSize: Number.isFinite(batchSize) ? batchSize : DEFAULT_SCRUB_BATCH_SIZE,
             EntityName: entityName,
         });
 
         return {
             Success: result.Success,
             ResultCode: result.Success ? 'SUCCESS' : 'FAILED',
-            Message: result.ErrorMessage ??
-                `Scanned ${result.RowsScanned} row(s), needing scrub: ${result.RowsNeedingScrub}, scrubbed: ${result.RowsScrubbed}, failed: ${result.RowsFailed} (DryRun=${result.DryRun}).`,
+            Message: describeResult(result),
         };
     }
 }

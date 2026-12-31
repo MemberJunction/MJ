@@ -15,7 +15,7 @@ import { ApplyCallerSafeWriteFailure } from "./constraintViolationMessages";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
-import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString, ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, IsEncryptedSentinel } from "@memberjunction/global";
+import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
@@ -25,6 +25,7 @@ import { RLSSessionContext } from "./rlsSessionIdentity";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import {
     EncryptedFieldNamesIncludingInherited,
+    IsRecordChangeValueEmptyOrMasked,
     MaskEncryptedFieldsInRecordSnapshot,
 } from "./recordChangeEncryptedFields";
 import { EntityRecordNameLookup } from "./entityRecordNameLookup";
@@ -1077,9 +1078,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         return changes;
     }
 
-    /** The value an encrypted field carries in a Record Change: the sentinel (null and undefined pass through). */
+    /** The value an encrypted field carries in a Record Change: the sentinel (null, undefined and '' pass through). */
     private maskEncryptedValue(value: unknown): unknown {
-        return value === null || value === undefined ? value : ENCRYPTED_SENTINEL;
+        return IsRecordChangeValueEmptyOrMasked(value) ? value : ENCRYPTED_SENTINEL;
     }
 
     /**
@@ -1089,11 +1090,6 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      */
     protected MaskEncryptedFieldsInSnapshot(data: Record<string, unknown> | null, entityInfo: EntityInfo): Record<string, unknown> | null {
         return MaskEncryptedFieldsInRecordSnapshot(data, entityInfo);
-    }
-
-    /** True for a value in the stored encrypted format (the sentinel is not ciphertext). */
-    private isCiphertext(value: unknown): boolean {
-        return typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER) && !IsEncryptedSentinel(value);
     }
 
     /** The diff entry for a binary field: its size, never its base64 (null and undefined pass through). */

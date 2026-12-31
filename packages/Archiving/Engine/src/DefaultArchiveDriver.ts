@@ -485,6 +485,18 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
         const parentRecordId = context.Record.PrimaryKey.Values();
 
         for (const [entityName, entityRecords] of byEntity) {
+            let records: CascadeBatchRecord[];
+            try {
+                records = await this.buildCascadeBatchRecords(entityRecords, context);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                return {
+                    Success: false,
+                    StoragePath: null,
+                    BytesArchived: 0,
+                    ErrorMessage: `Failed to batch-archive ${entityRecords.length} ${entityName} record(s): ${message}`,
+                };
+            }
             const batchDocument = {
                 archiveVersion: 1,
                 batchType: 'cascade-delete',
@@ -493,14 +505,7 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
                 entityName: entityName,
                 archivedAt: versionStamp.toISOString(),
                 recordCount: entityRecords.length,
-                records: entityRecords.map(r => ({
-                    recordId: r.PrimaryKey.Values(),
-                    primaryKey: r.PrimaryKey.KeyValuePairs.map(kv => ({
-                        FieldName: kv.FieldName,
-                        Value: String(kv.Value),
-                    })),
-                    fullRecord: r.GetAll(),
-                })),
+                records,
             };
 
             const sanitizedEntity = entityName.replace(/[^a-zA-Z0-9]/g, '_');
@@ -524,6 +529,34 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
         }
 
         return { Success: true, StoragePath: null, BytesArchived: 0 };
+    }
+
+    /**
+     * Builds the per-record entries of a cascade batch document. Each record's own and IS-A
+     * inherited encrypted fields are written in their stored encrypted form; throws (failing the
+     * archive) when that cannot be produced.
+     */
+    private async buildCascadeBatchRecords(
+        entityRecords: BaseEntity[],
+        context: ArchiveRecordContext
+    ): Promise<CascadeBatchRecord[]> {
+        const records: CascadeBatchRecord[] = [];
+        for (const r of entityRecords) {
+            const fullRecord: Record<string, unknown> = r.GetAll();
+            const encryptedFields = EncryptedFieldsIncludingInherited(r.EntityInfo);
+            if (encryptedFields.length > 0) {
+                await this.EncryptArchiveFieldMap(fullRecord, encryptedFields, context);
+            }
+            records.push({
+                recordId: r.PrimaryKey.Values(),
+                primaryKey: r.PrimaryKey.KeyValuePairs.map(kv => ({
+                    FieldName: kv.FieldName,
+                    Value: String(kv.Value),
+                })),
+                fullRecord,
+            });
+        }
+        return records;
     }
 
     /**
@@ -625,4 +658,11 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
         LogStatus(`Restored ${restoredFields.length} fields for ${entityName} record ${document.recordId}`);
         return restoredFields;
     }
+}
+
+/** One record's entry in a cascade batch archive document. */
+interface CascadeBatchRecord {
+    recordId: string;
+    primaryKey: Array<{ FieldName: string; Value: string }>;
+    fullRecord: Record<string, unknown>;
 }

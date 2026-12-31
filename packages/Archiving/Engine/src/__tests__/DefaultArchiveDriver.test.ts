@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DefaultArchiveDriver } from '../DefaultArchiveDriver';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import {
     ArchiveRecordContext,
     ArchiveFieldConfiguration,
@@ -58,6 +59,8 @@ vi.mock('@memberjunction/core', () => {
 
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (_target: unknown) => {},
+    ENCRYPTED_SENTINEL: '[!ENCRYPTED$]',
+    IsEncryptedSentinel: (v: string | null | undefined) => v === '[!ENCRYPTED$]',
 }));
 
 // ---- Helper factories ----
@@ -65,6 +68,8 @@ vi.mock('@memberjunction/global', () => ({
 interface MockFieldInfo {
     Name: string;
     AllowsNull: boolean;
+    Encrypt?: boolean;
+    EncryptionKeyID?: string;
 }
 
 interface MockBaseEntity {
@@ -574,6 +579,73 @@ describe('DefaultArchiveDriver', () => {
             expect(parentWriteOrder).toBeLessThan(batchWriteOrder);
             expect(batchWriteOrder).toBeLessThan(childDeleteOrder);
             expect(childDeleteOrder).toBeLessThan(parentDeleteOrder);
+        });
+    });
+
+    describe('encrypted fields', () => {
+        const KEY_ID = '11111111-1111-1111-1111-111111111111';
+        const ENCRYPTED_FIELD = { Name: 'ApiKey', AllowsNull: true, Encrypt: true, EncryptionKeyID: KEY_ID };
+
+        /** A HardDelete parent with one dependent whose entity has an encrypted ApiKey field. */
+        function cascadeWithEncryptedChild(childApiKey: string) {
+            const child = createDeletableRecord('child-1', 'child-entity-id', []);
+            child.EntityInfo.Name = 'Child Entity';
+            child.EntityInfo.Fields = [...child.EntityInfo.Fields, ENCRYPTED_FIELD];
+            child.GetAll.mockReturnValue({ ID: 'child-1', Name: 'Child', ApiKey: childApiKey });
+            mockChildRunViewResult = { Success: true, Results: [child] };
+            const parent = createDeletableRecord('record-1', 'entity-id-1', [
+                { Type: 'One To Many', RelatedEntityID: 'child-entity-id', RelatedEntity: 'Child Entity', RelatedEntityJoinField: 'ParentID' },
+            ]);
+            parent.Get.mockReturnValue('value');
+            const storageDriver = createMockStorageDriver();
+            const context = createArchiveContext({ record: parent, storageDriver, storageMode: 'Store', mode: 'HardDelete' });
+            return { child, parent, storageDriver, context };
+        }
+
+        it('writes a dependent record\'s encrypted field in its stored encrypted form in the cascade batch', async () => {
+            const { storageDriver, context } = cascadeWithEncryptedChild('child-decrypted-value');
+            // The shared mock embeds its input in the output; return an opaque stored form here.
+            vi.mocked(EncryptionEngine.Instance.Encrypt).mockResolvedValueOnce('$ENC$k1$iv$opaque');
+
+            const result = await driver.ArchiveRecord(context);
+
+            expect(result.Success).toBe(true);
+            const [, batchBuffer] = storageDriver.PutObject.mock.calls[1] as [string, Buffer, string];
+            const batchJson = batchBuffer.toString('utf8');
+            expect(batchJson).not.toContain('child-decrypted-value');
+            const batch = JSON.parse(batchJson) as { records: Array<{ fullRecord: Record<string, unknown> }> };
+            expect(String(batch.records[0].fullRecord['ApiKey'])).toMatch(/^\$ENC\$/);
+            expect(batch.records[0].fullRecord['Name']).toBe('Child');
+        });
+
+        it('fails the archive and deletes nothing when a dependent record\'s encrypted field cannot be encrypted', async () => {
+            const { child, parent, storageDriver, context } = cascadeWithEncryptedChild('child-decrypted-value');
+            vi.mocked(EncryptionEngine.Instance.Encrypt).mockRejectedValueOnce(new Error('key unavailable'));
+
+            const result = await driver.ArchiveRecord(context);
+
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain('key unavailable');
+            expect(storageDriver.PutObject).toHaveBeenCalledTimes(1); // parent document only
+            expect(child.Delete).not.toHaveBeenCalled();
+            expect(parent.Delete).not.toHaveBeenCalled();
+        });
+
+        it('fails the archive instead of storing the placeholder for an encrypted field', async () => {
+            const record = createMockRecord();
+            record.EntityInfo.Fields = [...record.EntityInfo.Fields, ENCRYPTED_FIELD];
+            record.Get.mockImplementation((field: string) => (field === 'ApiKey' ? '[!ENCRYPTED$]' : 'Some text'));
+            const storageDriver = createMockStorageDriver();
+            const fieldConfig = createFieldConfig({ Fields: [{ FieldName: 'Description', IsActive: true }, { FieldName: 'ApiKey', IsActive: true }] });
+            const context = createArchiveContext({ record, storageDriver, fieldConfig });
+
+            const result = await driver.ArchiveRecord(context);
+
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain('ApiKey');
+            expect(storageDriver.PutObject).not.toHaveBeenCalled();
+            expect(record.Set).not.toHaveBeenCalled();
+            expect(record.Save).not.toHaveBeenCalled();
         });
     });
 

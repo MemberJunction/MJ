@@ -14,12 +14,17 @@
 "@memberjunction/version-history": patch
 ---
 
-Prevent encrypted field plaintext leakage across IS-A change history, synthetic snapshots, archiving, external change detection, and restore paths, and add a standalone scrub CLI and action:
+Consistent handling of encrypted fields in record change history, snapshots, restores and archives:
 
-- Add shared own + IS-A inherited encrypted field helpers (`EncryptedFieldsIncludingInherited`, `EncryptedFieldNamesIncludingInherited`, `IsStoredCiphertextValue`, `MaskEncryptedFieldsInRecordSnapshot`, `MaskEncryptedFieldsInChanges`) in `@memberjunction/core` and wire them into `DatabaseProviderBase.DiffObjects`, `MaskEncryptedFieldsInSnapshot`, and `GenericDatabaseProvider` delete snapshots.
-- Add fail-closed `Create` payload validation and masking to `MJRecordChangeEntityServer.Save`, plus custom key marker preservation and `Snapshot` description scrubbing on update.
-- Mask synthetic snapshots in `VersionHistory.SnapshotBuilder` and `PredictiveStudio.RecordHistory`; update `RestoreEngine` to skip `ENCRYPTED_SENTINEL` on encrypted fields and return `FieldsNotRestored` + `Warning` (including in `DryRun` mode).
-- Encrypt own and inherited encrypted fields at rest in `BaseArchiveDriver.BuildArchiveDocument` (failing closed on encryption error) and decrypt ciphertext / skip `ENCRYPTED_SENTINEL` on `DefaultArchiveDriver.RestoreRecord`.
-- Update `ExternalChangeDetectorEngine.DetermineRecordChanges` to avoid false positives on `ENCRYPTED_SENTINEL`/ciphertext and mask `FieldChange` values.
-- Add `RecordChangeEncryptionScrubber` (with IS-A descendant expansion), `ScrubEncryptedRecordChangesAction` (Owner/System gated), `EnableFieldEncryptionAction` Step 5 delegation, and `mj encrypt scrub-record-changes` CLI command.
-- Guard Angular single-field and preview restore UIs (`@memberjunction/ng-base-forms`, `@memberjunction/ng-record-changes`) against overwriting secrets with `ENCRYPTED_SENTINEL` or raw `$ENC$` ciphertext.
+- One shared rule for encrypted (`Encrypt = true`) fields, including fields inherited through IS-A, in `MJ: Record Changes` (`FullRecordJSON`, `ChangesJSON`, `ChangesDescription`) on create, update and delete. Values are stored in their stored encrypted form or as the `[!ENCRYPTED$]` placeholder. Empty values are left as they are.
+- Version label snapshots store encrypted fields in their stored encrypted form, so labels can restore them. Restores never write the placeholder, whatever the field's current setting is, and list skipped fields in the result and in the restore audit record.
+- The record changes and form restore UIs skip only the placeholder; values in their stored encrypted form are restored.
+- Archive documents, including cascade batches of dependent records, store encrypted fields in their stored encrypted form. Archiving fails instead of storing the placeholder.
+- External change detection decrypts inherited encrypted fields before comparing, and logs the entity and field name when a value can't be decrypted.
+- New `mj encrypt scrub-record-changes` command (dry run by default, `--commit` to apply) and a matching action bring existing history rows in line. Rows that can't be read are reported as failed with their IDs. Enabling encryption on a field runs the same step, and works with keys stored in environment variables.
+
+Upgrade notes:
+
+- `BaseArchiveDriver.BuildArchiveDocument` is now async. Custom archive drivers that call it must `await` it.
+- Archive files and version label snapshots written by earlier versions keep their original content; the scrub command covers `MJ: Record Changes` only.
+- `mj encrypt scrub-record-changes --commit` can't be undone. Take a database backup first.
