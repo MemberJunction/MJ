@@ -292,6 +292,7 @@
 /* ── Event Pills & Multi-Day Span Indicators ──────────────────────────────── */
 
 .mj-cal-event {
+  container: mj-cal-event-pill / inline-size;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -308,6 +309,33 @@
   text-align: left;
   cursor: pointer;
   transition: background-color var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-cal-event.mj-cal-event--short {
+  gap: 6px;
+  padding: 2px 8px;
+}
+
+.mj-cal-event.mj-cal-event--short .mj-cal-event-label {
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.mj-cal-event.mj-cal-event--compact {
+  gap: 4px;
+  padding: 3px 8px;
+  line-height: 1.25;
+}
+
+.mj-cal-event.mj-cal-event--compact .mj-cal-event-label {
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+@container mj-cal-event-pill (max-width: 140px) {
+  .mj-cal-event.mj-cal-event--short .mj-cal-event-time {
+    display: none;
+  }
 }
 
 .mj-cal-event:hover {
@@ -446,7 +474,7 @@
 }
 
 .mj-cal-time-ruler > .mj-cal-hour-label {
-  height: 44px;
+  height: 64px;
   padding: 4px 8px 0 0;
   font-size: 11px;
   color: var(--mj-text-muted);
@@ -476,7 +504,7 @@
 }
 
 .mj-cal-hour-slot {
-  min-height: 44px;
+  min-height: 64px;
   padding: 3px 4px;
   display: flex;
   flex-direction: column;
@@ -573,44 +601,143 @@
 /* Unified Inbox User Calendars — 100% semantic --mj-* tokens + color-mix(), Light & Dark native parity. */
 /* Calendar source slot tokens are defined once in ./calendar-tokens.css */
 
-  /* Topbar Inbox / Calendar mode switcher & My Day chip */
+  /* Topbar Inbox / Calendar / Scheduling Option C morphing mode switcher & My Day chip */
   .mj-cal-mode-switch {
+    position: relative;
+    isolation: isolate;
+    anchor-scope: --mj-inbox-active-pill;
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    padding: 2px;
-    border-radius: 8px;
+    padding: 3px;
+    border-radius: 11px;
     background: var(--mj-bg-surface-sunken);
     border: 1px solid var(--mj-border-default);
-    margin-left: 12px;
+  }
+
+  .mj-cal-mode-switch::before {
+    content: '';
+    position: absolute;
+    position-anchor: --mj-inbox-active-pill;
+    inset-block: anchor(self-start) anchor(self-end);
+    inset-inline: anchor(self-start) anchor(self-end);
+    border-radius: 8px;
+    background: var(--mj-brand-primary);
+    box-shadow:
+      0 2px 8px color-mix(in srgb, var(--mj-brand-primary) 34%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--mj-brand-on-primary) 22%, transparent);
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mj-cal-mode-switch::before {
+      transition: inset 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .mj-cal-mode-switch::before {
+      background: Highlight;
+      border: 2px solid HighlightText;
+    }
   }
 
   .mj-cal-mode-btn {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
+    gap: 7px;
+    height: 31px;
+    padding: 0 13px;
     border: 0;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
     color: var(--mj-text-secondary);
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
   }
 
-  .mj-cal-mode-btn:hover {
+  .mj-cal-mode-btn:hover:not([aria-current='page']) {
     color: var(--mj-text-primary);
     background: var(--mj-bg-surface-hover);
   }
 
+  .mj-cal-mode-btn[aria-current='page'],
   .mj-cal-mode-btn[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
-    color: var(--mj-brand-primary);
-    font-weight: 600;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mj-brand-primary) 28%, transparent);
+    anchor-name: --mj-inbox-active-pill;
+    color: var(--mj-brand-on-primary);
+    font-weight: 650;
+  }
+
+  @supports not ((position-anchor: --mj-inbox-active-pill) and (anchor-scope: --mj-inbox-active-pill)) {
+    .mj-cal-mode-switch::before {
+      content: none;
+    }
+
+    .mj-cal-mode-btn[aria-current='page'],
+    .mj-cal-mode-btn[aria-pressed='true'] {
+      background: var(--mj-brand-primary);
+      box-shadow:
+        0 2px 8px color-mix(in srgb, var(--mj-brand-primary) 34%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--mj-brand-on-primary) 22%, transparent);
+    }
+  }
+
+  .mj-cal-mode-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-secondary);
+    border: 1px solid var(--mj-border-default);
+  }
+
+  .mj-cal-mode-count[hidden] {
+    display: none;
+  }
+
+  .mj-cal-mode-btn[aria-current='page'] .mj-cal-mode-count,
+  .mj-cal-mode-btn[aria-pressed='true'] .mj-cal-mode-count {
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-primary);
+    border-color: transparent;
+  }
+
+  @media (max-width: 640px) {
+    .mj-cal-mode-switch {
+      max-width: 100%;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .mj-cal-mode-btn {
+      padding: 0 9px;
+      gap: 5px;
+      font-size: 12px;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .mj-cal-mode-btn {
+      padding: 0 8px;
+      height: 29px;
+    }
+
+    .mj-cal-mode-btn:not([aria-current='page']) .mj-cal-mode-label {
+      display: none;
+    }
   }
 
   .mj-cal-myday-toggle {
@@ -1172,11 +1299,12 @@
     background: var(--mj-status-error);
   }
 
-  /* Timed Event Cards */
+  /* Timed Event Cards — Adaptive Density (short <= 40m, compact 41-59m, standard >= 60m) */
   .mj-cal-event-card {
+    container: mj-cal-event-card / inline-size;
     position: absolute;
     z-index: 2;
-    padding: 3px 6px;
+    padding: 5px 8px;
     border-radius: 7px;
     border: 1px solid color-mix(in srgb, var(--mj-cal-card-accent, var(--mj-brand-primary)) 36%, var(--mj-border-default));
     border-left: 3px solid var(--mj-cal-card-accent, var(--mj-brand-primary));
@@ -1187,9 +1315,22 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     box-sizing: border-box;
     transition: box-shadow 120ms ease, transform 120ms ease;
+  }
+
+  .mj-cal-event-card.mj-cal-event--compact {
+    padding: 3px 8px;
+    gap: 1px;
+    justify-content: center;
+  }
+
+  .mj-cal-event-card.mj-cal-event--short {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
   }
 
   .mj-cal-event-card[data-slot='brand'] { --mj-cal-card-accent: var(--mj-cal-slot-brand); }
@@ -1215,11 +1356,16 @@
   .mj-cal-event-title {
     font-size: 11.5px;
     font-weight: 650;
-    line-height: 1.2;
+    line-height: 1.25;
     color: var(--mj-text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .mj-cal-event-card.mj-cal-event--short .mj-cal-event-title {
+    flex: 1 1 48px;
+    min-width: 0;
   }
 
   .mj-cal-event-meta {
@@ -1227,8 +1373,37 @@
     align-items: center;
     gap: 5px;
     font-size: 11px;
+    line-height: 1.2;
     color: var(--mj-text-secondary);
     overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .mj-cal-event-card.mj-cal-event--short .mj-cal-event-meta {
+    flex: 0 1 auto;
+    min-width: 0;
+    opacity: 0.85;
+  }
+
+  @container mj-cal-event-card (max-width: 140px) {
+    .mj-cal-event-card.mj-cal-event--short .mj-cal-event-time-inline {
+      display: none;
+    }
+  }
+
+  @container mj-cal-event-card (max-width: 110px) {
+    .mj-cal-event-card.mj-cal-event--short .mj-cal-rsvp-pending,
+    .mj-cal-event-card.mj-cal-event--short .mj-cal-conflict-tag {
+      display: none;
+    }
+  }
+
+  .mj-cal-event-location {
+    font-size: 10.5px;
+    line-height: 1.2;
+    color: var(--mj-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 

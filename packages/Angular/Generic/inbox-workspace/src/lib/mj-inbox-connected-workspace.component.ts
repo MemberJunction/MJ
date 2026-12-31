@@ -98,85 +98,7 @@ import {
     'data-mj-ui-name': 'mj-inbox-connected-workspace',
     style: 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;',
   },
-  styles: [
-    `
-      .mj-inbox-mode-strip {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 6px 14px;
-        border-bottom: 1px solid var(--mj-border-default);
-        background: var(--mj-bg-surface);
-        flex: 0 0 auto;
-      }
-      .mj-inbox-mode-pills {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-      }
-      .mj-inbox-mode-pill {
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--mj-text-secondary);
-        font-size: 12px;
-        font-weight: 600;
-        padding: 5px 12px;
-        border-radius: 8px;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .mj-inbox-mode-pill.active {
-        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-        border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
-        color: var(--mj-brand-primary);
-      }
-      .mj-inbox-workspace-body {
-        flex: 1 1 auto;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-      }
-    `,
-  ],
   template: `
-    <div class="mj-inbox-mode-strip" data-mj-inbox-mode-strip="true">
-      <div class="mj-inbox-mode-pills" role="tablist" aria-label="Unified Inbox mode">
-        <button
-          type="button"
-          role="tab"
-          class="mj-inbox-mode-pill"
-          [class.active]="!SchedulingOpen"
-          [attr.aria-selected]="!SchedulingOpen"
-          (click)="SetSchedulingOpen(false)"
-        >
-          <i class="fa-solid fa-inbox" aria-hidden="true"></i>
-          Messages
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="mj-inbox-mode-pill"
-          [class.active]="SchedulingOpen"
-          [attr.aria-selected]="SchedulingOpen"
-          (click)="SetSchedulingOpen(true)"
-        >
-          <i class="fa-solid fa-calendar-week" aria-hidden="true"></i>
-          Scheduling &amp; Booking
-        </button>
-      </div>
-    </div>
-    <div class="mj-inbox-workspace-body">
-    @if (SchedulingOpen) {
-      <mj-inbox-scheduling-panel
-        [Provider]="ProviderToUse"
-        [ActiveSubView]="SchedulingSubView"
-        (SubViewChanged)="OnSchedulingSubViewChanged($event)"
-        (Notification)="Notification.emit($event)"
-      />
-    } @else {
     <mj-inbox-workspace
       #workspace
       [LayoutPrefs]="LayoutPrefs"
@@ -185,6 +107,8 @@ import {
       [CurrentUserAddress]="CurrentUserEmail"
       [CurrentUserID]="CurrentUserID"
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
+      [ShowSchedulingTab]="true"
+      [SchedulingActive]="SchedulingOpen"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
       (ConnectAccountRequested)="OpenConnectAccountDialog()"
@@ -192,9 +116,17 @@ import {
       (MultiSelectChanged)="MultiSelectChanged.emit($event)"
       (BeforeBulkThreadAction)="BeforeBulkThreadAction.emit($event)"
       (AfterBulkThreadAction)="AfterBulkThreadAction.emit($event)"
-    />
-    }
-    </div>
+    >
+      @if (SchedulingOpen) {
+        <mj-inbox-scheduling-panel
+          mjInboxSchedulingContent
+          [Provider]="ProviderToUse"
+          [ActiveSubView]="SchedulingSubView"
+          (SubViewChanged)="OnSchedulingSubViewChanged($event)"
+          (Notification)="Notification.emit($event)"
+        />
+      }
+    </mj-inbox-workspace>
     <mj-connect-account-dialog
       [Visible]="ConnectAccountDialogVisible"
       [Provider]="ProviderToUse"
@@ -249,6 +181,7 @@ export class MJInboxConnectedWorkspaceComponent
   private slotContributionsThreadID: string | null | undefined = undefined;
   private viewQuerySeq = 0;
   private loadedRowCount = 0;
+  private lastNonCalendarView: InboxViewKey = 'inbox';
   private readonly outboxThreadByMessageId = new UUIDMap<string>();
   private readonly discardedThreadIds = new UUIDSet();
   private readonly readStateGuardByThread = new UUIDMap<{
@@ -311,7 +244,7 @@ export class MJInboxConnectedWorkspaceComponent
   public set InitialView(value: InboxViewKey) {
     if (value === this.initialView) return;
     this.initialView = value;
-    this.activeView = value;
+    this.setActiveView(value);
     if (this.isLoaded) {
       this.ApplyNavigationState({ View: value });
     }
@@ -356,7 +289,20 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
-  @Input() public SchedulingOpen = false;
+  private schedulingOpen = false;
+
+  @Input()
+  public set SchedulingOpen(value: boolean) {
+    const next = Boolean(value);
+    if (next === this.schedulingOpen) return;
+    this.schedulingOpen = next;
+    this.workspaceComp?.UpdateSchedulingActive(next);
+    this.cdr.markForCheck();
+  }
+  public get SchedulingOpen(): boolean {
+    return this.schedulingOpen;
+  }
+
   @Input() public SchedulingSubView: InboxSchedulingSubView = 'team';
   /** Flags indicating which navigation parameters came explicitly from URL deep links (so they override saved prefs). */
   @Input() public ExplicitQueryParams: {
@@ -365,27 +311,145 @@ export class MJInboxConnectedWorkspaceComponent
     Thread?: boolean;
     Scheduling?: boolean;
   } | null = null;
-  @Output() public readonly SchedulingModeChanged = new EventEmitter<{ Open: boolean; SubView: InboxSchedulingSubView }>();
+  @Output() public readonly SchedulingModeChanged = new EventEmitter<{
+    Open: boolean;
+    SubView: InboxSchedulingSubView;
+    TargetView?: InboxViewKey;
+    TargetChannelID?: string | null;
+    TargetThreadID?: string | null;
+  }>();
 
-  public SetSchedulingOpen(open: boolean): void {
-    if (this.SchedulingOpen === open) return;
-    this.SchedulingOpen = open;
-    if (!open && this.isLoaded) {
-      this.WorkspaceData = {
-        ...this.WorkspaceData,
-        InitialView: this.activeView,
-        InitialUserViewID: this.activeView === 'calendar' ? null : this.activeUserViewID,
-        InitialChannelID: this.activeChannelID,
-        InitialThreadID: this.activeView === 'calendar' ? null : this.activeSelectedThreadID,
-      };
+  /** Synchronize host-driven Scheduling state (deep link / popstate) without emitting redundant events or overwriting prefs. */
+  public SyncSchedulingStateFromHost(open: boolean, subView: InboxSchedulingSubView): void {
+    const nextOpen = Boolean(open);
+    const changed = nextOpen !== this.schedulingOpen || subView !== this.SchedulingSubView;
+    this.schedulingOpen = nextOpen;
+    this.SchedulingSubView = subView;
+    this.workspaceComp?.UpdateSchedulingActive(nextOpen);
+    if (changed) {
+      this.cdr.markForCheck();
     }
-    this.SchedulingModeChanged.emit({ Open: open, SubView: this.SchedulingSubView });
+  }
+
+  public SetSchedulingOpen(open: boolean, targetView?: InboxViewKey): void {
+    const prevView = this.activeView;
+    const prevUserViewID = this.activeUserViewID;
+    const capturedSubView = this.SchedulingSubView;
+    const resolvedTargetView = !open ? (targetView ?? this.activeView) : undefined;
+    const viewChanged = Boolean(resolvedTargetView && resolvedTargetView !== prevView);
+    if (this.schedulingOpen === open && !viewChanged) return;
+    this.schedulingOpen = open;
+    this.workspaceComp?.UpdateSchedulingActive(open);
+
+    // Note: UpdateSchedulingActive(false) may already have restored the underlying view via
+    // applyInboxViewTransition -> OnViewStateChanged -> loadThreadsForActiveView; capture
+    // post-sync state so we avoid issuing a duplicate thread request (Astra R6-M4).
+    const viewAfterSync = this.activeView;
+    const userViewAfterSync = this.activeUserViewID;
+
+    let needsInboxLoad = false;
+    let restoredSelectedThreadId: string | null = null;
+    if (!open && resolvedTargetView) {
+      const liveStream = this.workspaceComp?.GetStreamState();
+      this.setActiveView(resolvedTargetView);
+      this.initialView = resolvedTargetView;
+      if (resolvedTargetView === 'calendar') {
+        this.activeUserViewID = null;
+        this.activeSelectedThreadID = null;
+        this.initialThreadID = null;
+      } else {
+        this.activeUserViewID = this.isLoaded
+          ? (liveStream?.ActiveUserViewID ?? this.activeUserViewID)
+          : this.activeUserViewID;
+        restoredSelectedThreadId = this.isLoaded
+          ? (liveStream?.SelectedThreadID ?? this.activeSelectedThreadID ?? this.initialThreadID)
+          : (this.activeSelectedThreadID ?? this.initialThreadID);
+        this.activeSelectedThreadID = restoredSelectedThreadId;
+        this.initialThreadID = restoredSelectedThreadId;
+        const alreadyLoadedBySync =
+          viewAfterSync === resolvedTargetView &&
+          UUIDsEqual(userViewAfterSync, this.activeUserViewID) &&
+          (prevView === 'calendar' || prevView !== resolvedTargetView);
+        needsInboxLoad =
+          this.isLoaded &&
+          !alreadyLoadedBySync &&
+          (prevView === 'calendar' ||
+            prevView !== resolvedTargetView ||
+            !UUIDsEqual(this.activeUserViewID, prevUserViewID));
+      }
+      const liveView = liveStream?.ActiveView;
+      if (this.isLoaded && liveView && liveView !== resolvedTargetView) {
+        this.workspaceComp?.ApplyNavigationState({
+          View: resolvedTargetView,
+          ChannelTypeID: this.activeChannelID,
+          SelectedThreadID: resolvedTargetView === 'calendar' ? null : restoredSelectedThreadId,
+        });
+      }
+    }
+
+    // Persist preferences using capturedSubView BEFORE emitting SchedulingModeChanged so a
+    // synchronous URL echo from the host cannot reset SchedulingSubView before save (Astra M1).
     this.saveLayoutPrefsToUserSettings({
       ...this.LayoutPrefs,
       SchedulingOpen: open,
-      SchedulingSubView: this.SchedulingSubView,
+      SchedulingSubView: capturedSubView,
+      ...(resolvedTargetView ? { ActiveView: resolvedTargetView } : {}),
     });
+
+    // If cold hydration is still in flight when exiting Scheduling, explicitly buffer the user's
+    // target view even if it equals the pre-hydration default ('inbox') so saved preferences
+    // (e.g. ActiveView='calendar') cannot overwrite the explicit exit intent (Astra R5-M4).
+    if (this.isHydratingSettings && !open && resolvedTargetView) {
+      this.pendingLayoutDeltaBeforeHydration = {
+        ...(this.pendingLayoutDeltaBeforeHydration ?? {}),
+        SchedulingOpen: false,
+        ActiveView: resolvedTargetView,
+        ...(resolvedTargetView === 'calendar' ? { ActiveUserViewID: null } : {}),
+      };
+    }
+
+    this.SchedulingModeChanged.emit({
+      Open: open,
+      SubView: capturedSubView,
+      ...(resolvedTargetView
+        ? {
+            TargetView: resolvedTargetView,
+            TargetChannelID: this.activeChannelID,
+            TargetThreadID: resolvedTargetView === 'calendar' ? null : restoredSelectedThreadId,
+          }
+        : {}),
+    });
+
+    if (needsInboxLoad) {
+      if (this.activeUserViewID) {
+        void this.loadThreadsForUserView(this.activeUserViewID);
+      } else {
+        void this.loadThreadsForActiveView(false);
+      }
+    }
+    if (!open && this.isLoaded && resolvedTargetView && resolvedTargetView !== 'calendar' && restoredSelectedThreadId) {
+      void this.ensureThreadHydratedAndSlotsLoaded(restoredSelectedThreadId, false);
+    }
+
     this.cdr.markForCheck();
+  }
+
+  private setActiveView(view: InboxViewKey): void {
+    this.activeView = view;
+    if (view !== 'calendar') {
+      this.lastNonCalendarView = view;
+    }
+  }
+
+  private resolveInboxTargetViewOnSchedulingExit(): InboxViewKey {
+    if (!this.isLoaded) {
+      return this.activeView !== 'calendar' ? this.activeView : this.lastNonCalendarView;
+    }
+    const liveView = this.workspaceComp?.GetStreamState()?.ActiveView;
+    if (liveView && liveView !== 'calendar') {
+      return liveView;
+    }
+    return this.activeView !== 'calendar' ? this.activeView : this.lastNonCalendarView;
   }
 
   public OnSchedulingSubViewChanged(subView: InboxSchedulingSubView): void {
@@ -880,10 +944,20 @@ export class MJInboxConnectedWorkspaceComponent
   private applyHydratedNavigationPreferences(settings: InboxUserSettings): void {
     const explicit = this.ExplicitQueryParams;
     const pending = this.pendingLayoutDeltaBeforeHydration;
-    const hasExplicitView = Boolean(explicit?.View) || (explicit == null && this.initialView !== 'inbox');
+    // Distinguish a locally initiated Scheduling click (plus its ?view=scheduling URL echo)
+    // from a genuine explicit non-scheduling deep link like ?view=snoozed (Astra R3-H1).
+    const isLocalSchedulingEcho =
+      pending?.SchedulingOpen === true &&
+      Boolean(explicit?.Scheduling) &&
+      this.initialView === 'inbox';
+    const hasExplicitView =
+      (!isLocalSchedulingEcho && Boolean(explicit?.View)) ||
+      (explicit == null && this.initialView !== 'inbox');
     const hasExplicitChannel = Boolean(explicit?.Channel) || (explicit == null && this.initialChannelID !== null);
     const hasExplicitThread = Boolean(explicit?.Thread) || (explicit == null && this.initialThreadID !== null);
-    const hasExplicitScheduling = Boolean(explicit?.Scheduling) || (explicit == null && this.SchedulingOpen);
+    const hasExplicitScheduling =
+      pending?.SchedulingOpen === undefined &&
+      (Boolean(explicit?.Scheduling) || (explicit == null && this.SchedulingOpen));
     const hasAnyExplicitNav =
       hasExplicitView || hasExplicitChannel || hasExplicitThread || hasExplicitScheduling;
 
@@ -892,7 +966,7 @@ export class MJInboxConnectedWorkspaceComponent
       const prevSchedulingSubView = this.SchedulingSubView;
       if (pending?.ActiveView === undefined) {
         this.initialView = settings.Stream.ActiveView;
-        this.activeView = settings.Stream.ActiveView;
+        this.setActiveView(settings.Stream.ActiveView);
       }
       if (pending?.SchedulingOpen === undefined) {
         this.SchedulingOpen = settings.Calendar.SchedulingOpen;
@@ -921,6 +995,20 @@ export class MJInboxConnectedWorkspaceComponent
     if (pending?.HasAttachmentsOnly === undefined) {
       this.activeHasAttachmentsOnly =
         this.activeView === 'attachments' ? false : Boolean(settings.Stream.HasAttachmentsOnly);
+    }
+    // Push hydrated underlying stream view/channel into the mounted controller whenever Scheduling
+    // is active during cold hydration so exiting Scheduling preserves the hydrated channel & view (Astra R3-H1/H2).
+    if (this.SchedulingOpen && (!hasExplicitView || !hasExplicitChannel)) {
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        InitialView: this.activeView,
+        InitialUserViewID: this.activeView === 'calendar' ? null : this.activeUserViewID,
+        InitialChannelID: this.activeChannelID,
+      };
+      this.workspaceComp?.ApplyNavigationState({
+        View: this.activeView,
+        ChannelTypeID: this.activeChannelID,
+      });
     }
   }
 
@@ -982,6 +1070,10 @@ export class MJInboxConnectedWorkspaceComponent
         }
         if (!normalized.HasAttachmentsOnly) {
           bufferedDelta.HasAttachmentsOnly = false;
+        }
+        // Explicitly switching to Inbox/Calendar during cold hydration overrides any persisted SchedulingOpen=true (Astra H3).
+        if (!normalized.SchedulingOpen) {
+          bufferedDelta.SchedulingOpen = false;
         }
       }
       this.pendingLayoutDeltaBeforeHydration = {
@@ -1454,7 +1546,7 @@ export class MJInboxConnectedWorkspaceComponent
 
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
-      this.activeView = this.initialView;
+      this.setActiveView(this.initialView);
       this.activeChannelID = this.initialChannelID;
       const requestedView = this.activeView;
       const requestedChannelID = this.activeChannelID;
@@ -1692,7 +1784,7 @@ export class MJInboxConnectedWorkspaceComponent
     ) {
       this.activeUserViewID = null;
     }
-    this.activeView = nextView;
+    this.setActiveView(nextView);
     this.activeChannelID = nextChannel;
     this.initialView = nextView;
     this.initialChannelID = nextChannel;
@@ -1776,7 +1868,7 @@ export class MJInboxConnectedWorkspaceComponent
     const userViewChanged = !UUIDsEqual(liveUserViewID, this.activeUserViewID);
     const viewOrChannelChanged = baseViewOrChannelChanged || userViewChanged;
     const threadChanged = !UUIDsEqual(args.SelectedThreadID, this.activeSelectedThreadID);
-    this.activeView = args.View;
+    this.setActiveView(args.View);
     this.activeUserViewID = liveUserViewID;
     this.activeChannelID = args.ChannelID;
     this.activeHasAttachmentsOnly = nextHasAttachmentsOnly;
@@ -3642,6 +3734,17 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnConnectAccountRequested: () => this.OpenConnectAccountDialog(),
+      OnSchedulingActiveChange: (active, targetMode) => {
+        if (active) {
+          this.SetSchedulingOpen(true);
+          return;
+        }
+        const resolvedTarget: InboxViewKey =
+          targetMode === 'calendar'
+            ? 'calendar'
+            : this.resolveInboxTargetViewOnSchedulingExit();
+        this.SetSchedulingOpen(false, resolvedTarget);
+      },
       // Intentionally omit OnRegisterDownstreamPlugin so the Channel Registry hides the unpersisted registration tab (F-16).
     };
   }
