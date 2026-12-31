@@ -1,5 +1,5 @@
 import { Arg, Ctx, Field, InputType, ObjectType, Query, Mutation, Resolver } from 'type-graphql';
-import { UserInfo, LogError } from '@memberjunction/core';
+import { UserInfo, LogError, Metadata } from '@memberjunction/core';
 import { UUIDsEqual, MJLruCache } from '@memberjunction/global';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { MJComponentRegistryEntity, ComponentMetadataEngine } from '@memberjunction/core-entities';
@@ -15,9 +15,11 @@ import {
     ComponentFeedbackParams as SDKComponentFeedbackParams,
     ComponentFeedbackResponse as SDKComponentFeedbackResponse
 } from '@memberjunction/component-registry-client-sdk';
-import { AppContext } from '../types.js';
+import { AppContext, UserPayload } from '../types.js';
 import { configInfo } from '../config.js';
-import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 
 /**
  * GraphQL types for Component Registry operations
@@ -225,7 +227,7 @@ export class ComponentRegistryExtendedResolver extends ResolverBase {
             }
 
             // Check user permissions (use registry ID for permission check)
-            await this.checkUserAccess(user, registry.ID);
+            await this.checkUserAccess(user, registry.Name, userPayload, true);
 
             // Initialize component engine
             await this.componentEngine.Config(false, user);
@@ -330,7 +332,7 @@ export class ComponentRegistryExtendedResolver extends ResolverBase {
             
             // If a specific registry is specified, use only that one
             if (params.registryId) {
-                await this.checkUserAccess(user, params.registryId);
+                await this.checkUserAccess(user, params.registryId, userPayload, false);
                 
                 // Get registry and create client on-demand
                 const registry = await this.getRegistry(params.registryId, user);
@@ -363,7 +365,7 @@ export class ComponentRegistryExtendedResolver extends ResolverBase {
             
             for (const registry of activeRegistries) {
                 try {
-                    await this.checkUserAccess(user, registry.ID);
+                    await this.checkUserAccess(user, registry.Name, userPayload, false);
                     
                     const client = await this.createClientForRegistry(registry, user);
                     const result = await client.searchComponents({
@@ -420,7 +422,7 @@ export class ComponentRegistryExtendedResolver extends ResolverBase {
                 throw new Error(`Registry not found: ${registryName}`);
             }
             
-            await this.checkUserAccess(user, registry.ID);
+            await this.checkUserAccess(user, registry.Name, userPayload, false);
             
             // Create client on-demand
             const client = await this.createClientForRegistry(registry, user);
@@ -434,13 +436,29 @@ export class ComponentRegistryExtendedResolver extends ResolverBase {
     }
     
     /**
-     * Check if user has access to a registry
+     * Check if user has access to a registry (API-key scope + entity Read permission).
      */
-    private async checkUserAccess(userInfo: UserInfo | undefined, registryId: string): Promise<void> {
-        // TODO: Implement actual permission checking
-        // For now, just ensure user is authenticated
+    private async checkUserAccess(
+        userInfo: UserInfo | undefined,
+        registryResource: string,
+        userPayload?: UserPayload,
+        allowScopeLimitedGuest = false
+    ): Promise<void> {
         if (!userInfo) {
             throw new Error('User must be authenticated to access component registries');
+        }
+        if (userPayload) {
+            await this.CheckAPIKeyScopeAuthorization('component_registry:read', registryResource, userPayload);
+            if (userPayload.isSystemUser) {
+                return;
+            }
+        }
+        if (allowScopeLimitedGuest && IsScopeLimitedPrincipal(userInfo)) {
+            return;
+        }
+        const registryEntity = Metadata.Provider.EntityByName('MJ: Component Registries'); // global-provider-ok: ComponentRegistryExtendedResolver resolves entity metadata via the server default provider
+        if (registryEntity && !registryEntity.GetUserPermisions(userInfo).CanRead) {
+            throw new Error('Component registry does not exist or you do not have access to it');
         }
     }
     
@@ -509,12 +527,14 @@ export class ComponentRegistryExtendedResolver extends ResolverBase {
      * for components from any source registry (Skip, MJ Central, etc.)
      */
     @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => ComponentFeedbackResponse)
     async SendComponentFeedback(
         @Arg('feedback') feedback: ComponentFeedbackInput,
         @Ctx() { userPayload }: AppContext
     ): Promise<ComponentFeedbackResponse> {
         try {
+            AssertNotImpersonationSession(userPayload, 'SendComponentFeedback');
             // Get user from cache
             const user = this.GetUserFromPayload(userPayload);
             if (!user) {
@@ -542,7 +562,7 @@ export class ComponentRegistryExtendedResolver extends ResolverBase {
             }
 
             // Check user permissions
-            await this.checkUserAccess(user, registry.ID);
+            await this.checkUserAccess(user, registry.Name, userPayload, false);
 
             // Create client using the same pattern as GetRegistryComponent
             // This respects REGISTRY_URI_OVERRIDE_* and REGISTRY_API_KEY_* environment variables

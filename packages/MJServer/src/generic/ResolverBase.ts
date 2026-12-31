@@ -180,7 +180,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: user routines',
   'mj: files',
   'mj: scheduled jobs',
-  'mj: api keys',
+  'mj: magic link invites',
 ]);
 
 interface ActiveEntitySessionListener {

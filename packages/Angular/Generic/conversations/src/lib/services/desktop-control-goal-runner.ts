@@ -330,9 +330,12 @@ export async function RunDesktopControlGoal(
     const axCatalog = renderedZoom
       ? ''
       : buildAccessibilityCatalogFromResponse(obs.AccessibilityTreeRes, displayRect);
-    const roundOverrideModelId = loopState.EscalateNextRound
-      ? resolveOverrideModelId([ESCALATION_MODEL_NAME])
-      : overrideModelId;
+    const canUpdatePrompts = Boolean(
+      options.Provider.EntityByName('MJ: AI Prompts')?.GetUserPermisions(options.Provider.CurrentUser).CanUpdate
+    );
+    const roundOverrideModelId = canUpdatePrompts
+      ? (loopState.EscalateNextRound ? resolveOverrideModelId([ESCALATION_MODEL_NAME]) : overrideModelId)
+      : undefined;
     const roundEffortLevel = loopState.EscalateNextRound ? ESCALATION_EFFORT_LEVEL : effortLevel;
     loopState.EscalateNextRound = false;
 

@@ -18,7 +18,7 @@
  * @module @memberjunction/task-graph
  */
 import { RegisterClass } from '@memberjunction/global';
-import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, BaseRemotableOperation, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, BaseRemotableOperation, IMetadataProvider, IsAnonymousUserIdentity, IsOwnerOrSystemUser, LogError, RunView, UserInfo, type RemoteOpServerContext } from '@memberjunction/core';
 import {
     WorkflowDraftOperation,
     type WorkflowDraftInput,
@@ -53,6 +53,23 @@ export const MAX_AGENTS_OFFERED = CODE_FALLBACK_LIMITS.Tuning.MaxAgentsOfferedIn
 /** `Workflow.Draft` — draft a workflow's steps from a description. Persists nothing. */
 @RegisterClass(BaseRemotableOperation, 'Workflow.Draft')
 export class WorkflowDraftServerOperation extends WorkflowDraftOperation {
+    protected override async Authorize(
+        _input: WorkflowDraftInput,
+        user: UserInfo,
+        context?: RemoteOpServerContext,
+    ): Promise<boolean> {
+        if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user)) {
+            return false;
+        }
+        if (IsOwnerOrSystemUser(user)) {
+            return true;
+        }
+        const provider = context?.provider;
+        const canCreateAgents = Boolean(provider?.EntityByName('MJ: AI Agents')?.GetUserPermisions(user).CanCreate);
+        const canCreateArtifacts = Boolean(provider?.EntityByName('MJ: Artifacts')?.GetUserPermisions(user).CanCreate);
+        return canCreateAgents || canCreateArtifacts;
+    }
+
     protected async InternalExecute(
         input: WorkflowDraftInput,
         provider: IMetadataProvider,

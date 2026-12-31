@@ -1,6 +1,6 @@
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import {
   BaseRemotableOperation,
   ProjectEntityValueRowsForUser,
@@ -2083,6 +2083,13 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
 > {
   public readonly OperationKey = 'Inbox.NotifySpaceGrantRevoked';
 
+  protected override async Authorize(
+    _input: InboxNotifySpaceGrantRevokedInput,
+    user: UserInfo,
+  ): Promise<boolean> {
+    return Boolean(user && user.ID && user.IsActive !== false && user.Type !== 'Guest');
+  }
+
   protected override async InternalExecute(
     input: InboxNotifySpaceGrantRevokedInput,
     provider: IMetadataProvider,
@@ -2091,6 +2098,22 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
     // Client-triggered revocation ONLY invalidates the authenticated caller's own caches and
     // Personal Graph inferred evidence — never allowing an unverified client RPC to delete
     // shared vectors needed by other authorized readers (R1-H18).
+    if (input?.AccountID && user.Type !== 'Owner') {
+      const rv = RunView.FromMetadataProvider(provider);
+      const acctRes = await rv.RunView<{ ID: string; UserID?: string }>(
+        {
+          EntityName: 'MJ: User Connected Accounts',
+          ExtraFilter: `ID = '${EscapeSQLString(input.AccountID)}'`,
+          Fields: ['ID', 'UserID'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (!acctRes.Success || !acctRes.Results || acctRes.Results.length === 0) {
+        throw new Error('Connected account does not exist or you do not have access to it');
+      }
+    }
     return getSharedInboxService().HandleSpaceGrantRevoked(provider, user, {
       ...input,
       AllowGlobalVectorDelete: false,
