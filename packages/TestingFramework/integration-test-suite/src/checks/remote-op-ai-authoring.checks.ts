@@ -68,11 +68,15 @@ export const RemoteOpAiAuthoringChecks: NamedCheck[] = [
             const dir = mkdtempSync(join(tmpdir(), 'mj-ro4-'));
             const ok = await new RemoteOperationGeneratorBase().generateRemoteOperations([Op], dir);
             Assert(ok, 'emitter returned false');
-            const text = readFileSync(join(dir, 'remote_operations.ts'), 'utf8');
-            Assert(text.includes(`@RegisterClass(BaseRemotableOperation, "${OP_KEY}")`), 'class is registered under the op key');
-            Assert(text.includes('export class TestAIAuthoredCountOperation extends BaseRemotableOperation<AIAuthoredCountInput, AIAuthoredCountOutput>'), 'typed class emitted');
-            Assert(text.includes('protected async InternalExecute(input: AIAuthoredCountInput, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<AIAuthoredCountOutput>'), 'InternalExecute body emitted');
-            Assert(text.includes('export interface AIAuthoredCountInput'), 'input type definition emitted');
+            const clientText = readFileSync(join(dir, 'remote_operations.ts'), 'utf8');
+            Assert(!clientText.includes('@RegisterClass('), 'client remote_operations.ts must remain browser-safe (no @RegisterClass)');
+            Assert(!clientText.includes('InternalExecute'), 'client remote_operations.ts must never embed server bodies');
+            Assert(clientText.includes('export class TestAIAuthoredCountOperation extends BaseRemotableOperation<AIAuthoredCountInput, AIAuthoredCountOutput>'), 'typed shell class emitted');
+            Assert(clientText.includes('export interface AIAuthoredCountInput'), 'input type definition emitted');
+            const serverText = readFileSync(join(dir, 'remote_operations.server.ts'), 'utf8');
+            Assert(serverText.includes(`@RegisterClass(BaseRemotableOperation, "${OP_KEY}")`), 'class is registered under the op key in remote_operations.server.ts');
+            Assert(serverText.includes('export class TestAIAuthoredCountServerOperation extends TestAIAuthoredCountOperation'), 'server subclass emitted');
+            Assert(serverText.includes('protected async InternalExecute(input: AIAuthoredCountInput, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<AIAuthoredCountOutput>'), 'InternalExecute body emitted in remote_operations.server.ts');
             console.log('      → emitted a complete @RegisterClass class with the model-authored InternalExecute body');
         }
     }

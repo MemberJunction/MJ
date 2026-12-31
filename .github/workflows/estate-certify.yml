@@ -1,0 +1,455 @@
+name: Parallel Estate Registry-Consumer Certification
+
+# Reusable + manually dispatchable parallel downstream registry-consumer certification matrix.
+#
+# Hardening Guarantees:
+#   - Uses `${{ inputs.* }}` uniformly across both `workflow_call` and `workflow_dispatch`
+#     (`github.event_name` in a called workflow is the caller's event, never `workflow_call`).
+#   - Properly binds `STATUS` and `NOTES` env vars BEFORE `node -e`.
+#   - Dry runs ALWAYS emit `clearance_scope=DRY_RUN_ONLY`. Live runs perform clean-room npm
+#     install + ESM import smoke of `@memberjunction/core@<ver>` and `@memberjunction/global@<ver>`
+#     and emit `CORE_READY` (never overclaiming `FULL_ESTATE_VERIFIED` until consumer checkout &
+#     build are wired), or `BLOCKED` if any consumer fails or 0 consumers ran.
+#   - Drops restrictive sparse-checkout so custom `estate_manifest_path` always resolves.
+#   - Supports reading private estate manifests from `secrets.ESTATE_MANIFEST_JSON` (MUST be
+#     single-line JSON!) and masks ALL private identifiers across `matrix`, `manifestSource`,
+#     `selectivePublishWaves`, `templateConsumers`, `verification_profile`, and reports when
+#     `opaque_ids` is enabled.
+#   - Deduplicates downloaded consumer receipts by newest `recordedAt` so re-running a failed
+#     consumer job clears prior failed attempts.
+
+on:
+  workflow_call:
+    inputs:
+      mj_version:
+        description: 'Published MemberJunction version to certify downstream consumers against (e.g. 6.3.0-edge.9)'
+        required: true
+        type: string
+      dist_tag:
+        description: 'npm dist-tag under which mj_version was published (e.g. edge, latest, lts-6.2)'
+        required: false
+        type: string
+        default: 'edge'
+      estate_manifest_path:
+        description: 'Optional repo-relative path to a public estate manifest JSON'
+        required: false
+        type: string
+        default: ''
+      opaque_ids:
+        description: 'Mask consumer repo names in public matrix labels and summaries (default: false)'
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Validate matrix plan and contracts without live registry install (default: true)'
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      ESTATE_MANIFEST_JSON:
+        description: 'Optional private estate manifest as SINGLE-LINE minified JSON (jq -c .; multi-line JSON breaks GitHub secret masking on braces)'
+        required: false
+    outputs:
+      clearance_scope:
+        description: 'Scoped clearance token (DRY_RUN_ONLY | CORE_READY | BLOCKED)'
+        value: ${{ jobs.summarize-estate.outputs.clearance_scope }}
+      selective_republish_count:
+        description: 'Number of downstream repos flagged for selective republish'
+        value: ${{ jobs.plan-matrix.outputs.selective_republish_count }}
+
+  workflow_dispatch:
+    inputs:
+      mj_version:
+        description: 'Published MemberJunction version to certify against (e.g. 6.3.0-edge.9)'
+        required: true
+        type: string
+      dist_tag:
+        description: 'npm dist-tag (edge, latest, lts-6.2)'
+        required: false
+        type: string
+        default: 'edge'
+      estate_manifest_path:
+        description: 'Optional repo-relative path to a public estate manifest JSON'
+        required: false
+        type: string
+        default: ''
+      opaque_ids:
+        description: 'Mask consumer repo names in public matrix labels (default: false)'
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Plan & dry-run certification matrix without live registry installs (default: true)'
+        required: false
+        type: boolean
+        default: true
+
+# `inputs.*` is populated uniformly for both workflow_call and workflow_dispatch!
+concurrency:
+  group: estate-certify-${{ inputs.mj_version }}-${{ inputs.dist_tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan-matrix:
+    name: Plan parallel estate certification matrix
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    outputs:
+      matrix_json: ${{ steps.plan.outputs.matrix_json }}
+      has_jobs: ${{ steps.plan.outputs.has_jobs }}
+      clearance_scope: ${{ steps.plan.outputs.clearance_scope }}
+      selective_republish_count: ${{ steps.plan.outputs.selective_republish_count }}
+      effective_dry_run: ${{ steps.plan.outputs.effective_dry_run }}
+      plan_artifact_name: ${{ steps.plan.outputs.plan_artifact_name }}
+    steps:
+      # Full shallow checkout (no sparse-checkout) so any custom `estate_manifest_path` resolves.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Compute parallel registry-consumer matrix plan
+        id: plan
+        env:
+          MJ_VERSION: ${{ inputs.mj_version }}
+          DIST_TAG: ${{ inputs.dist_tag }}
+          MANIFEST_PATH: ${{ inputs.estate_manifest_path }}
+          EFFECTIVE_DRY_RUN: ${{ inputs.dry_run }}
+          OPAQUE_IDS: ${{ inputs.opaque_ids }}
+          SECRET_MANIFEST_JSON: ${{ secrets.ESTATE_MANIFEST_JSON }}
+        run: |
+          set -euo pipefail
+          DIST_TAG="${DIST_TAG:-edge}"
+          EFFECTIVE_DRY_RUN="${EFFECTIVE_DRY_RUN:-true}"
+          OPAQUE_IDS="${OPAQUE_IDS:-false}"
+
+          # Prefer secret manifest JSON if supplied; force opaque_ids=true automatically!
+          CMD=(node scripts/release/lib/estate-matrix-plan.mjs
+            --version "$MJ_VERSION"
+            --dist-tag "$DIST_TAG")
+          if [ -n "${SECRET_MANIFEST_JSON:-}" ]; then
+            CMD+=(--estate-manifest-json "$SECRET_MANIFEST_JSON")
+            OPAQUE_IDS="true"
+          elif [ -n "${MANIFEST_PATH:-}" ]; then
+            CMD+=(--estate-manifest "$MANIFEST_PATH")
+          fi
+
+          "${CMD[@]}" > "$RUNNER_TEMP/estate-matrix-plan-raw.json"
+
+          # Fully sanitize EVERY field containing private names/paths/profiles when opaque_ids=true!
+          OPAQUE_IDS="$OPAQUE_IDS" EFFECTIVE_DRY_RUN="$EFFECTIVE_DRY_RUN" node - <<'JS'
+          const fs = require('node:fs');
+          const raw = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/estate-matrix-plan-raw.json', 'utf8'));
+          const opaque = process.env.OPAQUE_IDS === 'true';
+          const isDry = process.env.EFFECTIVE_DRY_RUN !== 'false';
+
+          const ids = new Map();
+          let nextOpaque = 1;
+          function opaqueIdFor(name) {
+            if (!ids.has(name)) {
+              ids.set(name, `consumer-${String(nextOpaque++).padStart(2, '0')}`);
+            }
+            return ids.get(name);
+          }
+
+          const matrixInclude = (raw.matrix?.include ?? []).map((entry) => {
+            const label = opaque ? opaqueIdFor(entry.name) : entry.name;
+            return {
+              ...entry,
+              display_id: label,
+              name: label,
+              repository: opaque ? `opaque-${label}` : entry.repository,
+              verification_profile: opaque ? 'standard' : entry.verification_profile,
+            };
+          });
+
+          // Omit `mode` from public plan artifact so security cadence metadata never leaks.
+          // Plan step emits DRY_RUN_ONLY or NOT_CERTIFIED; summarize-estate grants CORE_READY only after jobs pass.
+          const { mode: _omittedMode, ...rawWithoutMode } = raw;
+          const sanitizedPlan = {
+            ...rawWithoutMode,
+            dryRun: isDry,
+            manifestSource: opaque ? 'private' : raw.manifestSource,
+            clearanceScope: isDry ? 'DRY_RUN_ONLY' : 'NOT_CERTIFIED',
+            matrix: { include: matrixInclude },
+            passThroughConsumers: opaque
+              ? (raw.passThroughConsumers ?? []).map((r) => ({ name: opaqueIdFor(r.name) }))
+              : raw.passThroughConsumers,
+            selectiveRepublish: opaque
+              ? (raw.selectiveRepublish ?? []).map((r) => ({ name: opaqueIdFor(r.name), layer: r.layer, pendingChangesets: r.pendingChangesets }))
+              : raw.selectiveRepublish,
+            selectivePublishWaves: opaque
+              ? (raw.selectivePublishWaves ?? []).map((w) => ({ wave: w.wave, repos: (w.repos ?? []).map((n) => opaqueIdFor(n)) }))
+              : raw.selectivePublishWaves,
+            pinnedOtherLine: opaque
+              ? (raw.pinnedOtherLine ?? []).map((r, i) => ({ name: `pinned-${i + 1}`, targetLine: r.targetLine }))
+              : raw.pinnedOtherLine,
+            templateConsumers: opaque
+              ? (raw.templateConsumers ?? []).map((r, i) => ({ name: `template-${i + 1}` }))
+              : raw.templateConsumers,
+            summary: opaque
+              ? `Planned ${matrixInclude.length} parallel certification job(s) for ${raw.targetVersion} (opaque private manifest)`
+              : raw.summary,
+          };
+
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/estate-matrix-plan.json', JSON.stringify(sanitizedPlan, null, 2) + '\n');
+          JS
+
+          MATRIX_JSON=$(jq -c '.matrix' "$RUNNER_TEMP/estate-matrix-plan.json")
+          JOB_COUNT=$(jq -r '.counts.parallelMatrixJobs' "$RUNNER_TEMP/estate-matrix-plan.json")
+          SCOPE=$(jq -r '.clearanceScope' "$RUNNER_TEMP/estate-matrix-plan.json")
+          SEL_COUNT=$(jq -r '.counts.selectiveRepublish' "$RUNNER_TEMP/estate-matrix-plan.json")
+
+          {
+            echo "matrix_json=$MATRIX_JSON"
+            echo "has_jobs=$( [ "$JOB_COUNT" -gt 0 ] && echo "true" || echo "false" )"
+            echo "clearance_scope=$SCOPE"
+            echo "selective_republish_count=$SEL_COUNT"
+            echo "effective_dry_run=$EFFECTIVE_DRY_RUN"
+            echo "plan_artifact_name=estate-matrix-plan-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+
+          jq -r '.summary' "$RUNNER_TEMP/estate-matrix-plan.json"
+
+      - name: Upload sanitized estate matrix plan artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: estate-matrix-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/estate-matrix-plan.json
+          retention-days: 30
+
+  # Execute clean-room core registry-consumer verification ONCE (rather than fanning out N identical
+  # runners while downstream repo checkout/build is not yet wired) and emit structured per-consumer
+  # certification receipts from the matrix plan.
+  certify-consumer:
+    name: Certify published @memberjunction/* core registry consumer
+    needs: [plan-matrix]
+    if: ${{ needs.plan-matrix.outputs.has_jobs == 'true' }}
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download estate matrix plan
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.plan-matrix.outputs.plan_artifact_name }}
+          path: ${{ runner.temp }}/plan
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Verify published @memberjunction/* clean-room registry install & ESM import
+        env:
+          PLAN_FILE: ${{ runner.temp }}/plan/estate-matrix-plan.json
+          OUT_DIR: ${{ runner.temp }}/consumer-results
+          DRY_RUN: ${{ needs.plan-matrix.outputs.effective_dry_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR"
+          MJ_VERSION=$(jq -r '.targetVersion' "$PLAN_FILE")
+          DIST_TAG=$(jq -r '.distTag' "$PLAN_FILE")
+          STATUS="passed"
+          NOTES="dry-run contract verified (no live consumer install executed)"
+
+          if [ "$DRY_RUN" = "false" ]; then
+            SANDBOX="$(mktemp -d)"
+            CACHE_DIR="$(mktemp -d)"
+            echo "Running single clean-room core consumer install of @memberjunction/core@${MJ_VERSION}..."
+            LIVE_VER=$(npm view --cache "$CACHE_DIR" "@memberjunction/core@${MJ_VERSION}" version 2>/dev/null || true)
+            if [ "$LIVE_VER" != "$MJ_VERSION" ]; then
+              echo "::error::@memberjunction/core@${MJ_VERSION} is not yet live on npm (got '${LIVE_VER:-<unset>}')"
+              STATUS="failed"
+              NOTES="target MJ version not live on npm"
+            else
+              # Serialize package.json safely via JSON.stringify (no raw shell heredoc interpolation).
+              SANDBOX="$SANDBOX" MJ_VERSION="$MJ_VERSION" node -e '
+                const fs = require("node:fs");
+                const path = require("node:path");
+                const pkg = {
+                  name: "mj-core-registry-consumer-smoke",
+                  private: true,
+                  type: "module",
+                  dependencies: {
+                    "@memberjunction/core": process.env.MJ_VERSION,
+                    "@memberjunction/global": process.env.MJ_VERSION,
+                  },
+                };
+                fs.writeFileSync(path.join(process.env.SANDBOX, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+              '
+              if (cd "$SANDBOX" && npm install --no-audit --no-fund --cache "$CACHE_DIR" && node --input-type=module -e 'import * as mjCore from "@memberjunction/core"; import * as mjGlobal from "@memberjunction/global"; if (!mjCore || !mjGlobal) process.exit(1); console.log("Consumer ESM import OK");'); then
+                NOTES="clean-room npm install + ESM import verified once for @memberjunction/core@${MJ_VERSION}"
+              else
+                echo "::error::Clean-room consumer install/import failed for @memberjunction/core@${MJ_VERSION}"
+                STATUS="failed"
+                NOTES="clean-room consumer npm install or ESM import failed"
+              fi
+            fi
+            rm -rf "$SANDBOX" "$CACHE_DIR"
+          fi
+
+          STATUS="$STATUS" NOTES="$NOTES" MJ_VERSION="$MJ_VERSION" DIST_TAG="$DIST_TAG" node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const plan = JSON.parse(fs.readFileSync(process.env.PLAN_FILE, "utf8"));
+            const jobs = plan?.matrix?.include ?? [];
+            for (const j of jobs) {
+              const safeBase = String(j.name).replace(/[^a-zA-Z0-9._-]+/g, "_");
+              const nameHash = crypto.createHash("sha256").update(String(j.name)).digest("hex").slice(0, 8);
+              const safeFile = `${safeBase}-${nameHash}`;
+              const out = {
+                name: j.name,
+                repository: j.repository,
+                packageManager: j.package_manager,
+                classification: j.classification,
+                requiresRepublish: Boolean(j.requires_republish),
+                mjVersion: process.env.MJ_VERSION,
+                distTag: process.env.DIST_TAG,
+                profile: j.verification_profile,
+                dryRun: process.env.DRY_RUN !== "false",
+                status: process.env.STATUS,
+                notes: process.env.NOTES,
+                recordedAt: new Date().toISOString(),
+              };
+              fs.writeFileSync(path.join(process.env.OUT_DIR, `result-${safeFile}.json`), JSON.stringify(out, null, 2) + "\n");
+            }
+          '
+          [ "$STATUS" = "passed" ]
+
+      - name: Upload consumer certification receipts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: estate-consumer-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consumer-results/result-*.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  summarize-estate:
+    name: Summarize estate certification & selective-republish report
+    needs: [plan-matrix, certify-consumer]
+    if: ${{ always() && needs.plan-matrix.result == 'success' }}
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    outputs:
+      clearance_scope: ${{ steps.report.outputs.clearance_scope }}
+    steps:
+      - name: Download plan & per-consumer receipts
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/estate-artifacts
+
+      - name: Aggregate structured pass/fail & selective-republish report
+        id: report
+        env:
+          ARTIFACT_ROOT: ${{ runner.temp }}/estate-artifacts
+          CERT_RESULT: ${{ needs.certify-consumer.result }}
+          EFFECTIVE_DRY_RUN: ${{ needs.plan-matrix.outputs.effective_dry_run }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const root = process.env.ARTIFACT_ROOT;
+          const byConsumer = new Map();
+          let plan = null;
+
+          function walk(dir) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (entry.name === 'estate-matrix-plan.json') {
+                plan = JSON.parse(fs.readFileSync(full, 'utf8'));
+              } else if (entry.name.startsWith('result-') && entry.name.endsWith('.json')) {
+                const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+                // Keep only the newest recordedAt receipt per consumer so re-running a failed job clears attempt 1
+                const prev = byConsumer.get(parsed.name);
+                if (!prev || Date.parse(parsed.recordedAt || '') >= Date.parse(prev.recordedAt || '')) {
+                  byConsumer.set(parsed.name, parsed);
+                }
+              }
+            }
+          }
+          walk(root);
+
+          const results = [...byConsumer.values()].sort((a, b) => a.name.localeCompare(b.name));
+          const passed = results.filter((r) => r.status === 'passed');
+          const failed = results.filter((r) => r.status !== 'passed');
+          const selectiveRepublish = results.filter((r) => r.requiresRepublish);
+          const isDry = process.env.EFFECTIVE_DRY_RUN !== 'false';
+          const overallOk =
+            failed.length === 0 &&
+            (isDry
+              ? (process.env.CERT_RESULT === 'success' || process.env.CERT_RESULT === 'skipped')
+              : (process.env.CERT_RESULT === 'success' && results.length > 0));
+
+          // Never overclaim FULL_ESTATE_VERIFIED before full consumer repo checkout + build exist;
+          // live clean-room core smoke grants CORE_READY when >=1 consumer passed, else BLOCKED.
+          const clearanceScope = isDry
+            ? (overallOk ? 'DRY_RUN_ONLY' : 'BLOCKED')
+            : (overallOk && results.length > 0 ? 'CORE_READY' : 'BLOCKED');
+
+          const summary = {
+            overallStatus: overallOk ? 'passed' : 'failed',
+            dryRun: isDry,
+            clearanceScope,
+            mjVersion: plan?.targetVersion ?? null,
+            distTag: plan?.distTag ?? null,
+            counts: {
+              totalCertified: results.length,
+              passed: passed.length,
+              failed: failed.length,
+              passThroughConsumers: results.filter((r) => r.classification === 'pass-through-consumer').length,
+              selectiveRepublish: selectiveRepublish.length,
+              pinnedOtherLine: plan?.pinnedOtherLine?.length ?? 0,
+            },
+            selectivePublishWaves: plan?.selectivePublishWaves ?? [],
+            results,
+            pinnedOtherLine: plan?.pinnedOtherLine ?? [],
+          };
+
+          const outPath = path.join(root, 'estate-certification-report.json');
+          fs.writeFileSync(outPath, JSON.stringify(summary, null, 2) + '\n');
+
+          const lines = [
+            `## Parallel Estate Certification Report (${summary.mjVersion ?? 'n/a'})`,
+            '',
+            `- **Overall Status:** \`${summary.overallStatus}\``,
+            `- **Dry Run:** \`${summary.dryRun}\``,
+            `- **Clearance Scope:** \`${summary.clearanceScope}\``,
+            `- **Certified Consumers:** ${summary.counts.passed}/${summary.counts.totalCertified} passed (${summary.counts.passThroughConsumers} pass-through, ${summary.counts.selectiveRepublish} selective-republish)`,
+            `- **Pinned to Other Lines (explicitly accounted for):** ${summary.counts.pinnedOtherLine}`,
+            '',
+            '| Consumer | Classification | Selective Republish? | Status |',
+            '|---|---|---|---|',
+            ...results.map((r) => `| \`${r.name}\` | \`${r.classification}\` | ${r.requiresRepublish ? 'Yes' : 'No (0 PRs)'} | \`${r.status}\` |`),
+          ];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `clearance_scope=${summary.clearanceScope}\n`);
+
+          if (!overallOk) {
+            console.error('::error::Estate certification failed or verified 0 live consumers.');
+            process.exit(1);
+          }
+          JS
+
+      - name: Upload aggregated estate certification report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: estate-certification-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/estate-artifacts/estate-certification-report.json
+          if-no-files-found: ignore
+          retention-days: 30

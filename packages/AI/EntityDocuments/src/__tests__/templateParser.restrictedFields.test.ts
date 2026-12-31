@@ -4,7 +4,7 @@
  * `Relationship()` loads, and not through a placeholder resolved earlier from a wider record.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJEntityDocumentEntity } from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { EntityDocumentTemplateParserBase } from '../generic/EntityDocumentTemplateParserBase';
@@ -39,7 +39,7 @@ function reviewField(name: string, hrOnly: boolean): Record<string, unknown> {
 
 /**
  * The related entity "Reviews": the `hrOnly` fields are readable by HR only. `deniedForUser` is what
- * the render user is denied, standing in for `GetDeniedReadFields`.
+ * the render user is denied, standing in for `GetEffectiveDeniedReadFields`.
  */
 function reviewsEntity(deniedForUser: string[], hrOnly: string[]): Record<string, unknown> {
   return {
@@ -48,21 +48,49 @@ function reviewsEntity(deniedForUser: string[], hrOnly: string[]): Record<string
     PrimaryKeys: [{ Name: 'ID' }],
     RelatedEntities: [],
     FieldLevelSecurityApplies: true,
+    EffectiveReadFieldSecurityApplies: true,
+    HasDeclaredColumns: false,
     EnableFieldLevelSecurity: true,
     ParentID: null,
     Permissions: [
       { RoleID: HR_ROLE, CanRead: true, IsDeny: false },
       { RoleID: STAFF_ROLE, CanRead: true, IsDeny: false },
     ],
-    Fields: ['ID', 'EmployeeID', 'Title', 'ManagerNotes'].map((name) => reviewField(name, hrOnly.includes(name))),
-    GetDeniedReadFields: () => new Set(deniedForUser.map((n) => n.toLowerCase())),
+    Fields: ['ID', 'EmployeeID', 'Title', 'ManagerNotes', 'RecordName'].map((name) => reviewField(name, hrOnly.includes(name))),
+    GetEffectiveDeniedReadFields: () => new Set(deniedForUser.map((n) => n.toLowerCase())),
   };
+}
+
+/**
+ * Real metadata for "Reviews" whose `RecordName` is a declared column read from the parent
+ * "Employees" row, so the real declared-column graph decides what the document may hold.
+ */
+function reviewsWithDeclaredColumn(): EntityInfo {
+  const entities: EntityInfo[] = [];
+  const provider = {
+    Entities: entities,
+    EntityByName: (name: string) => entities.find((e) => e.Name === name),
+    EntityByID: (id: string) => entities.find((e) => e.ID === id),
+    RowLevelSecurityFilters: [],
+  } as unknown as IMetadataProvider;
+  const record = JSON.stringify({ DeclaredColumn: { DeclaredIn: 'Metadata', Sources: [{ Entity: 'Employees', Field: 'Name' }] } });
+  const field = (Name: string, extra: Record<string, unknown> = {}) => ({ ID: `f-${Name}`, Name, CodeName: Name, Type: 'nvarchar', ...extra });
+  entities.push(
+    new EntityInfo({ ID: ENTITY_ID, Name: 'Employees', Permissions: [], Fields: [field('ID', { IsPrimaryKey: true }), field('Name')] }, provider),
+    new EntityInfo({
+      ID: CHILD_ENTITY_ID, Name: 'Reviews', Permissions: [],
+      Fields: [field('ID', { IsPrimaryKey: true }), field('EmployeeID'), field('Title'), field('ManagerNotes'), field('RecordName', { IsVirtual: true, Configuration: record })],
+    }, provider),
+  );
+  return entities[1];
 }
 
 class RestrictedRelationshipParser extends EntityDocumentTemplateParser {
   public RelatedRows: Array<Record<string, unknown>> = [];
   public DeniedForUser: string[] = [];
   public HrOnlyFields: string[] = ['ManagerNotes'];
+  /** Replaces the Reviews double, for a case that needs real metadata. */
+  public ReviewsMetadata: EntityInfo | null = null;
   public ChildDocumentText = '';
 
   protected override get ProviderToUse(): IMetadataProvider {
@@ -75,7 +103,7 @@ class RestrictedRelationshipParser extends EntityDocumentTemplateParser {
           PrimaryKeys: [{ Name: 'ID' }],
           RelatedEntities: [{ RelatedEntity: 'Reviews', RelatedEntityID: CHILD_ENTITY_ID, RelatedEntityJoinField: 'EmployeeID' }],
         },
-        reviewsEntity(self.DeniedForUser, self.HrOnlyFields),
+        self.ReviewsMetadata ?? reviewsEntity(self.DeniedForUser, self.HrOnlyFields),
       ],
       GetEntityObject: async () => ({
         InnerLoad: async () => true,
@@ -152,6 +180,17 @@ describe('Relationship() keeps restricted related fields out of the document', (
 
     expect(rendered).toContain('Review Q3 For emp-1 Notes ');
     expect(rendered).not.toContain('PIP-CONFIDENTIAL');
+  });
+
+  it('drops a declared column for every render user, whatever the user may read', async () => {
+    const parser = new RestrictedRelationshipParser();
+    parser.RelatedRows = [{ ...REVIEW_ROW, RecordName: 'SECRET-TEMPLATE-NAME' }];
+    parser.ReviewsMetadata = reviewsWithDeclaredColumn();
+
+    const rendered = await parser.Rel({ ID: 'hr-admin', UserRoles: [] } as unknown as UserInfo, '');
+
+    expect(rendered).toContain('Q3');
+    expect(rendered).not.toContain('SECRET-TEMPLATE-NAME');
   });
 
   it('never modifies the rows the provider returned', async () => {

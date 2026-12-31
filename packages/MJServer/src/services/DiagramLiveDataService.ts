@@ -6,7 +6,7 @@
  * Security invariants:
  * - Every read executes strictly under the caller's `provider` + `contextUser`.
  * - Enforces entity `CanRead`, row-level security via `RunView`/`RunQuery`, and field-level
- *   security via `GetDeniedReadFields` + `ProjectEntityValueRowsForUser` BEFORE formatting.
+ *   security via `GetEffectiveDeniedReadFields` + `ProjectEntityValueRowsForUser` BEFORE formatting.
  * - Rejects filter, ordering, and grouping clauses referencing any denied field.
  * - Never returns raw DB rows or denied field values; denied display slots become `{ Kind: 'restricted' }`.
  * - Ephemeral projection cache is WeakMap-scoped per `IMetadataProvider` and keyed by
@@ -109,7 +109,7 @@ export class DiagramLiveDataService extends BaseSingleton<DiagramLiveDataService
 
     /**
      * Resolves an authorized `ErdMetadataSnapshot` for the viewing user under `provider`,
-     * excluding inaccessible entities, `GetDeniedReadFields` columns, and any FK touching
+     * excluding inaccessible entities, `GetEffectiveDeniedReadFields` columns, and any FK touching
      * an inaccessible entity or denied key column.
      */
     public ResolveErdMetadataSnapshot(
@@ -591,10 +591,10 @@ export class DiagramLiveDataService extends BaseSingleton<DiagramLiveDataService
 // ---------------------------------------------------------------------------
 
 function collectDeniedFieldsLower(entityInfo: EntityInfo, user: UserInfo): Set<string> {
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return new Set<string>();
     }
-    return new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
+    return new Set(Array.from(entityInfo.GetEffectiveDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
 }
 
 function projectRowsForViewer(
@@ -603,7 +603,7 @@ function projectRowsForViewer(
     rows: readonly Record<string, unknown>[],
     user: UserInfo,
 ): Record<string, unknown>[] {
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return [...rows];
     }
     // fls-guard: enforce per-viewer field projection on simple rows prior to formatting

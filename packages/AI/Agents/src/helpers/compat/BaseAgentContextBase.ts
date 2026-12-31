@@ -1,3 +1,4 @@
+import { IntersectCapabilityEnvelopes } from '@memberjunction/ai-core-plus';
 /**
  * @fileoverview Abstract live `AgentRunContext` binding base extended by `BaseAgent`.
  *
@@ -567,6 +568,18 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             set EffectiveActions(v) { self._effectiveActions = v; },
             get EffectiveCatalogComputed() { return self._effectiveCatalogComputed; },
             set EffectiveCatalogComputed(v) { self._effectiveCatalogComputed = v; },
+            get ActiveCapabilityEnvelope() { return self._activeCapabilityEnvelope; },
+            set ActiveCapabilityEnvelope(v) {
+                const incoming = v ?? null;
+                if (self._activeCapabilityEnvelope) {
+                    self._activeCapabilityEnvelope = incoming
+                        ? IntersectCapabilityEnvelopes(self._activeCapabilityEnvelope, incoming)
+                        : self._activeCapabilityEnvelope;
+                } else {
+                    self._activeCapabilityEnvelope = incoming;
+                }
+            },
+            ResetCapabilityEnvelopeForNewRun() { self._activeCapabilityEnvelope = null; },
             get ActiveToolPolicy() { return self._activeToolPolicy; },
             set ActiveToolPolicy(v) { self._activeToolPolicy = v; },
             get DynamicActionLimits() { return self._dynamicActionLimits; },

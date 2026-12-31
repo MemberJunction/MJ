@@ -327,6 +327,230 @@ export const MJAIAgentCategorySchema = /* @__PURE__ */ deferredEntitySchema(() =
 export type MJAIAgentCategoryEntityType = z.infer<typeof MJAIAgentCategorySchema>;
 
 /**
+ * zod schema definition for the entity MJ: AI Agent Channel Policy Rules
+ */
+export const MJAIAgentChannelPolicyRuleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Unique identifier for the agent channel policy rule.`),
+    AgentUserPolicyCommunicationChannelID: z.string().describe(`
+        * * Field Name: AgentUserPolicyCommunicationChannelID
+        * * Display Name: Agent User Policy Communication Channel ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
+        * * Description: Foreign key to the parent agent user policy communication channel.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-readable name describing this channel policy rule.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional plain-English explanation of when this rule matches and what it permits.`),
+    RuleOrder: z.number().describe(`
+        * * Field Name: RuleOrder
+        * * Display Name: Rule Order
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Deterministic sort order used when displaying and evaluating channel policy rules.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, this rule participates in channel policy evaluation; inactive rules are ignored.`),
+    FilterJSON: z.string().describe(`
+        * * Field Name: FilterJSON
+        * * Display Name: Filter JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Allowlisted CompositeFilter JSON predicate evaluated against server-computed Sender.*, Thread.*, and Message.* attributes.`),
+    AllowedActionIDsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedActionIDsJSON
+        * * Display Name: Allowed Action I Ds JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions.`),
+    AllowedSubAgentIDsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedSubAgentIDsJSON
+        * * Display Name: Allowed Sub Agent I Ds JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents.`),
+    AllowedSkillIDsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedSkillIDsJSON
+        * * Display Name: Allowed Skill I Ds JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills.`),
+    BoundActionParamsJSON: z.string().nullable().describe(`
+        * * Field Name: BoundActionParamsJSON
+        * * Display Name: Bound Action Params JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions.`),
+    RequiresApproval: z.boolean().describe(`
+        * * Field Name: RequiresApproval
+        * * Display Name: Requires Approval
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, side-effect actions and external replies require explicit owner approval before executing.`),
+    AllowExternalSend: z.boolean().describe(`
+        * * Field Name: AllowExternalSend
+        * * Display Name: Allow External Send
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, permits external outbound delivery without manual approval when also permitted by org policy.`),
+    MaxAgentTurnsPerThread: z.number().describe(`
+        * * Field Name: MaxAgentTurnsPerThread
+        * * Display Name: Max Agent Turns Per Thread
+        * * SQL Data Type: int
+        * * Default Value: 3
+        * * Description: Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts.`),
+    MaxRepliesPerThreadPerHour: z.number().describe(`
+        * * Field Name: MaxRepliesPerThreadPerHour
+        * * Display Name: Max Replies Per Thread Per Hour
+        * * SQL Data Type: int
+        * * Default Value: 5
+        * * Description: Maximum outbound replies permitted on a single thread within any rolling one-hour window.`),
+    DailySpendCapUSD: z.number().nullable().describe(`
+        * * Field Name: DailySpendCapUSD
+        * * Display Name: Daily Spend Cap USD
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional daily AI spend ceiling in USD for runs matched under this rule.`),
+    PerSenderDailySpendCapUSD: z.number().nullable().describe(`
+        * * Field Name: PerSenderDailySpendCapUSD
+        * * Display Name: Per Sender Daily Spend Cap USD
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional per-sender daily AI spend ceiling in USD to contain inbound floods.`),
+    IsolationMode: z.union([z.literal('CleanContext'), z.literal('HomeThread')]).describe(`
+        * * Field Name: IsolationMode
+        * * Display Name: Isolation Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: CleanContext
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CleanContext
+    *   * HomeThread
+        * * Description: Context isolation mode enforced for matching runs (CleanContext omits Home Thread, memory notes, Canon, and data sources; HomeThread is permitted only for private owner runs).`),
+    PresetKey: z.string().nullable().describe(`
+        * * Field Name: PresetKey
+        * * Display Name: Preset Key
+        * * SQL Data Type: nvarchar(60)
+        * * Description: Optional starter preset identifier linking this rule to a ready-made plain-English template.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJAIAgentChannelPolicyRuleEntityType = z.infer<typeof MJAIAgentChannelPolicyRuleSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent Channel Rate Ledgers
+ */
+export const MJAIAgentChannelRateLedgerSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Unique identifier for the channel rate ledger bucket row.`),
+    AgentID: z.string().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: Foreign key to the AI Agent whose channel activity is metered in this ledger row.`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Foreign key to the owning User for this agent channel ledger bucket.`),
+    ChannelKey: z.string().describe(`
+        * * Field Name: ChannelKey
+        * * Display Name: Channel Key
+        * * SQL Data Type: nvarchar(40)
+        * * Description: Communication channel key (for example email or sms) scoped to this rate bucket.`),
+    BucketType: z.union([z.literal('AgentDailySpend'), z.literal('OrgDailySpend'), z.literal('PoliteDeclineDaily'), z.literal('SenderDailySpend'), z.literal('ThreadAgentTurns'), z.literal('ThreadHourlyReplies')]).describe(`
+        * * Field Name: BucketType
+        * * Display Name: Bucket Type
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AgentDailySpend
+    *   * OrgDailySpend
+    *   * PoliteDeclineDaily
+    *   * SenderDailySpend
+    *   * ThreadAgentTurns
+    *   * ThreadHourlyReplies
+        * * Description: Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily).`),
+    BucketKey: z.string().describe(`
+        * * Field Name: BucketKey
+        * * Display Name: Bucket Key
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID).`),
+    WindowStart: z.date().describe(`
+        * * Field Name: WindowStart
+        * * Display Name: Window Start
+        * * SQL Data Type: datetimeoffset
+        * * Description: Inclusive UTC start timestamp of this fixed rate or spend window.`),
+    WindowEnd: z.date().describe(`
+        * * Field Name: WindowEnd
+        * * Display Name: Window End
+        * * SQL Data Type: datetimeoffset
+        * * Description: Exclusive UTC end timestamp of this fixed rate or spend window.`),
+    EventCount: z.number().describe(`
+        * * Field Name: EventCount
+        * * Display Name: Event Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Cumulative count of metered turns, replies, or polite declines recorded in this window.`),
+    SpendUSD: z.number().describe(`
+        * * Field Name: SpendUSD
+        * * Display Name: Spend USD
+        * * SQL Data Type: decimal(12, 6)
+        * * Default Value: 0
+        * * Description: Cumulative AI spend in USD recorded in this window.`),
+    AlertSentAt: z.date().nullable().describe(`
+        * * Field Name: AlertSentAt
+        * * Display Name: Alert Sent At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJAIAgentChannelRateLedgerEntityType = z.infer<typeof MJAIAgentChannelRateLedgerSchema>;
+
+/**
  * zod schema definition for the entity MJ: AI Agent Channels
  */
 export const MJAIAgentChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -2687,6 +2911,11 @@ export const MJAIAgentPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: Persona
         * * Display Name: Persona Name
         * * SQL Data Type: nvarchar(100)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(358)
+        * * Description: The agent's name, then the persona's name.`),
   });
 });
 
@@ -4104,6 +4333,11 @@ each time the agent processes a prompt step.`),
         * * Display Name: Total Thinking Tokens Used
         * * SQL Data Type: int
         * * Description: Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately.`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, taint, and isolation mode across resume, skill activation, and sub-agent delegation.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -4890,6 +5124,11 @@ export const MJAIAgentSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: Skill
         * * Display Name: Skill Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(513)
+        * * Description: The agent's name, then the skill's name.`),
   });
 });
 
@@ -7600,6 +7839,11 @@ export const MJAIModelPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: Persona
         * * Display Name: Persona
         * * SQL Data Type: nvarchar(100)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(153)
+        * * Description: The model's name, then the persona's name.`),
   });
 });
 
@@ -9848,6 +10092,11 @@ export const MJAISkillActionSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Action
         * * Display Name: Action
         * * SQL Data Type: nvarchar(425)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(683)
+        * * Description: The skill's name, then the action's name.`),
   });
 });
 
@@ -11318,6 +11567,10 @@ export const MJActionExecutionLogSchema = /* @__PURE__ */ deferredEntitySchema((
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     EntityActionInvocationType: z.string().nullable().describe(`
         * * Field Name: EntityActionInvocationType
         * * Display Name: Invocation Type
@@ -12106,6 +12359,10 @@ export const MJAgentChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)`),
   });
 });
 
@@ -12346,6 +12603,11 @@ export const MJApplicationRoleSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(153)
+        * * Description: The application's name, then the role's name.`),
   });
 });
 
@@ -15673,6 +15935,10 @@ export const MJCommentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)`),
     CommentType: z.string().nullable().describe(`
         * * Field Name: CommentType
         * * Display Name: Comment Type Name
@@ -23044,6 +23310,11 @@ export const MJConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier
         * * Description: Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, and realtime direct actions for all runs executed inside this conversation.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -26741,6 +27012,10 @@ export const MJEntityActionFilterSchema = /* @__PURE__ */ deferredEntitySchema((
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     ActionFilter: z.string().nullable().describe(`
         * * Field Name: ActionFilter
         * * Display Name: Action Filter Name
@@ -26837,10 +27112,19 @@ export const MJEntityActionInvocationSchema = /* @__PURE__ */ deferredEntitySche
         * * Display Name: Runtime UX Driver Class
         * * SQL Data Type: nvarchar(255)
         * * Description: Optional class name of a registered runtime-UX driver component (a BaseEntityActionRuntimeUX subclass resolved via MJGlobal.ClassFactory) that owns this invocation's interaction — parameter collection, dry-run preview, confirmation, and progress. NULL invokes the action directly with no custom UX. This lets any action opt into a richer, reusable runtime experience while the grid/toolbar stays operation-agnostic.`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     InvocationType: z.string().nullable().describe(`
         * * Field Name: InvocationType
         * * Display Name: Invocation Type Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(941)
+        * * Description: The entity action's name, then the invocation type's name.`),
   });
 });
 
@@ -26903,6 +27187,10 @@ export const MJEntityActionParamSchema = /* @__PURE__ */ deferredEntitySchema(()
         * * Display Name: Log Value
         * * SQL Data Type: bit
         * * Description: Optional per-binding override of ActionParam.LogValue. NULL (the default) inherits the parameter definition. Set to 0 when this particular binding passes something sensitive through a parameter that is ordinarily safe to log - a message body through a generic Text parameter, for instance. Cannot re-enable logging for a value type the hard rule suppresses.`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     ActionParam: z.string().nullable().describe(`
         * * Field Name: ActionParam
         * * Display Name: Action Parameter Name
@@ -27003,6 +27291,11 @@ export const MJEntityActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: ScopeEntity
         * * Display Name: Scope Entity Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(683)
+        * * Description: The entity's name, then the action's name.`),
   });
 });
 
@@ -27572,10 +27865,19 @@ export const MJEntityFieldPermissionSchema = /* @__PURE__ */ deferredEntitySchem
         * * Field Name: EntityField
         * * Display Name: Entity Field
         * * SQL Data Type: nvarchar(255)`),
+    EntityFieldEntity: z.string().nullable().describe(`
+        * * Field Name: EntityFieldEntity
+        * * Display Name: Entity Field Entity
+        * * SQL Data Type: nvarchar(255)`),
     Role: z.string().nullable().describe(`
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(564)
+        * * Description: The field as Entity.Field, then the role's name.`),
   });
 });
 
@@ -30973,6 +31275,10 @@ export const MJFieldSuggestionSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)`),
     AIPromptRun: z.string().nullable().describe(`
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run Details
@@ -33957,6 +34263,80 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
         * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).`),
+    SyncLeaseOwner: z.string().nullable().describe(`
+        * * Field Name: SyncLeaseOwner
+        * * Display Name: Sync Lease Owner
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle).`),
+    SyncLeaseExpiresAt: z.date().nullable().describe(`
+        * * Field Name: SyncLeaseExpiresAt
+        * * Display Name: Sync Lease Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover.`),
+    LastBackgroundSyncAt: z.date().nullable().describe(`
+        * * Field Name: LastBackgroundSyncAt
+        * * Display Name: Last Background Sync At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent scheduled background sync attempt for this account.`),
+    NextBackgroundSyncAt: z.date().nullable().describe(`
+        * * Field Name: NextBackgroundSyncAt
+        * * Display Name: Next Background Sync At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required).`),
+    ConsecutiveSyncErrors: z.number().describe(`
+        * * Field Name: ConsecutiveSyncErrors
+        * * Display Name: Consecutive Sync Errors
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication.`),
+    ReauthNotifiedAt: z.date().nullable().describe(`
+        * * Field Name: ReauthNotifiedAt
+        * * Display Name: Reauth Notified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync.`),
+    ReauthNotificationPending: z.boolean().describe(`
+        * * Field Name: ReauthNotificationPending
+        * * Display Name: Reauth Notification Pending
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated.`),
+    LastReauthEpisodeConnectedAt: z.date().nullable().describe(`
+        * * Field Name: LastReauthEpisodeConnectedAt
+        * * Display Name: Last Reauth Episode Connected At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets.`),
+    ReauthEpisodeID: z.string().nullable().describe(`
+        * * Field Name: ReauthEpisodeID
+        * * Display Name: Reauth Episode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy).`),
+    ReauthNotificationClaimExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ReauthNotificationClaimExpiresAt
+        * * Display Name: Reauth Notification Claim Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode.`),
+    SyncConfigRevision: z.number().describe(`
+        * * Field Name: SyncConfigRevision
+        * * Display Name: Sync Config Revision
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits.`),
+    CursorResetRevision: z.number().describe(`
+        * * Field Name: CursorResetRevision
+        * * Display Name: Cursor Reset Revision
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset.`),
+    ProviderRetryAfterUntil: z.date().nullable().describe(`
+        * * Field Name: ProviderRetryAfterUntil
+        * * Display Name: Provider Retry After Until
+        * * SQL Data Type: datetimeoffset
+        * * Description: Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits.`),
+    BackgroundSyncIntervalMinutes: z.number().nullable().describe(`
+        * * Field Name: BackgroundSyncIntervalMinutes
+        * * Display Name: Background Sync Interval Minutes
+        * * SQL Data Type: int
+        * * Description: Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes).`),
     ChannelType: z.string().nullable().describe(`
         * * Field Name: ChannelType
         * * Display Name: Channel Type
@@ -49101,6 +49481,86 @@ export const MJRemoteOperationSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: Array<MJRemoteOperationEntity_RemoteOperationLibrary>
         * * Description: JSON array of the libraries the generated body imports: [{ "Library": "@memberjunction/ai-prompts", "ItemsUsed": ["AIPromptRunner"] }, ...]. Bound to the RemoteOperationLibrary JSONType via metadata sync so CodeGen emits a typed LibrariesObject accessor; CodeGen uses it to emit the imports at the top of the generated remote_operations.ts. NULL/empty = only the default always-available libraries are imported.`),
+    ExposureTier: z.union([z.literal('AuthenticatedExternal'), z.literal('Internal'), z.literal('PublicAnonymous')]).describe(`
+        * * Field Name: ExposureTier
+        * * Display Name: Exposure Tier
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Internal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+        * * Description: Publication exposure tier for this Remote Operation: Internal (staff/server only), AuthenticatedExternal (authenticated external surfaces), or PublicAnonymous (publicly callable on external surfaces). Effective policy is Code Floor intersect Release Metadata intersect Operator Override.`),
+    ApplicationID: z.string().nullable().describe(`
+        * * Field Name: ApplicationID
+        * * Display Name: Application ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+        * * Description: Optional foreign key to Application for application-level Remote Operation governance and scoping.`),
+    AuthorizationID: z.string().nullable().describe(`
+        * * Field Name: AuthorizationID
+        * * Display Name: Authorization ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Authorizations (vwAuthorizations.ID)
+        * * Description: Optional foreign key to Authorization evaluated centrally via AuthorizationEvaluator before invoking this Remote Operation.`),
+    AllowedPrincipalClasses: z.string().nullable().describe(`
+        * * Field Name: AllowedPrincipalClasses
+        * * Display Name: Allowed Principal Classes
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Optional comma-delimited allowlist of principal authentication classes permitted to invoke this operation (UserJWT, APIKey, MagicLink, PublicAnonymous, System). NULL inherits tier defaults.`),
+    SideEffectClass: z.union([z.literal('Admin'), z.literal('Read'), z.literal('Write')]).describe(`
+        * * Field Name: SideEffectClass
+        * * Display Name: Side Effect Class
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Write
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin
+    *   * Read
+    *   * Write
+        * * Description: Coarse side-effect classification: Read, Write, or Admin. Drives HTTP GET eligibility (Read + PublicAnonymous only) and public exposure invariants.`),
+    MaxCallsPerMinute: z.number().nullable().describe(`
+        * * Field Name: MaxCallsPerMinute
+        * * Display Name: Max Calls Per Minute
+        * * SQL Data Type: int
+        * * Description: Optional per-principal sliding-window rate limit (maximum calls per minute) enforced centrally in the Remote Operation dispatcher.`),
+    MaxInputBytes: z.number().nullable().describe(`
+        * * Field Name: MaxInputBytes
+        * * Display Name: Max Input Bytes
+        * * SQL Data Type: int
+        * * Description: Optional maximum serialized input payload size in bytes enforced before scope resolution and handler execution.`),
+    DefaultAuditLevel: z.union([z.literal('Always'), z.literal('Errors'), z.literal('None')]).describe(`
+        * * Field Name: DefaultAuditLevel
+        * * Display Name: Default Audit Level
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Errors
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Always
+    *   * Errors
+    *   * None
+        * * Description: Default audit-logging verbosity for invocations of this operation: None, Errors (log failures only), or Always (log every invocation).`),
+    OperatorExposureOverride: z.union([z.literal('AuthenticatedExternal'), z.literal('Internal'), z.literal('PublicAnonymous')]).nullable().describe(`
+        * * Field Name: OperatorExposureOverride
+        * * Display Name: Operator Exposure Override
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+        * * Description: Sync-exempt operator exposure ceiling override (Internal, AuthenticatedExternal, or PublicAnonymous). Can only demote below Code Floor and Release Metadata; preserved across metadata sync.`),
+    OperatorIsInvokableOverride: z.boolean().nullable().describe(`
+        * * Field Name: OperatorIsInvokableOverride
+        * * Display Name: Operator Is Invokable Override
+        * * SQL Data Type: bit
+        * * Description: Sync-exempt operator emergency kill-switch. When 0, invocation is refused across all channels even when Status is Active; preserved across metadata sync.`),
+    OperatorMaxCallsPerMinuteOverride: z.number().nullable().describe(`
+        * * Field Name: OperatorMaxCallsPerMinuteOverride
+        * * Display Name: Operator Max Calls Per Minute Override
+        * * SQL Data Type: int
+        * * Description: Sync-exempt operator rate-limit ceiling override (maximum calls per minute). Tightens below MaxCallsPerMinute when lower; preserved across metadata sync.`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -49108,6 +49568,14 @@ export const MJRemoteOperationSchema = /* @__PURE__ */ deferredEntitySchema(() =
     CodeApprovedByUser: z.string().nullable().describe(`
         * * Field Name: CodeApprovedByUser
         * * Display Name: Code Approved By User
+        * * SQL Data Type: nvarchar(100)`),
+    Application: z.string().nullable().describe(`
+        * * Field Name: Application
+        * * Display Name: Application
+        * * SQL Data Type: nvarchar(100)`),
+    Authorization: z.string().nullable().describe(`
+        * * Field Name: Authorization
+        * * Display Name: Authorization
         * * SQL Data Type: nvarchar(100)`),
   });
 });
@@ -55376,6 +55844,11 @@ export const MJTaskDependencySchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: DependsOnTask
         * * Display Name: Depends On Task Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(513)
+        * * Description: The task's name, then the name of the task it depends on.`),
   });
 });
 
@@ -57063,6 +57536,11 @@ export const MJTestSuiteTestSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Test
         * * Display Name: Test
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(513)
+        * * Description: The suite's name, then the test's name.`),
   });
 });
 
@@ -60281,6 +60759,11 @@ export const MJUserRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(153)
+        * * Description: The user's name, then the role's name.`),
   });
 });
 

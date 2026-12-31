@@ -9,7 +9,7 @@ import {
   ShapeCacheInvalidationEvent,
 } from '../generic/CacheInvalidationResolver.js';
 import { EntityInfo, IMetadataProvider, Metadata } from '@memberjunction/core';
-import { EMPLOYEES_ENTITY_ID, EmployeeEntity, EncryptedNotesEntityInit, ManagerEntityInit } from './fieldSecurityFixtures.js';
+import { DeclaredNotesEntityInit, EMPLOYEES_ENTITY_ID, EmployeeEntity, EncryptedNotesEntityInit, ManagerEntityInit } from './fieldSecurityFixtures.js';
 
 /**
  * The cache-invalidation subscription is delivered to every connected client with no per-user
@@ -88,6 +88,13 @@ describe('MayBroadcastRecordData: entities under field-level security', () => {
   it('still allows the same entity with field security off', () => {
     ConfigureRecordDataBroadcast(['Employees']);
     expect(MayBroadcastRecordData('Employees', EmployeeEntity(false))).toBe(true);
+  });
+
+  it('refuses an entity with a declared column, which some reader can be denied, though its own field security is off', () => {
+    ConfigureRecordDataBroadcast(['*', 'Employees']);
+    const declared = new EntityInfo(DeclaredNotesEntityInit());
+    expect(declared.FieldLevelSecurityApplies).toBe(false);
+    expect(MayBroadcastRecordData('Employees', declared)).toBe(false);
   });
 
   it("REGRESSION: refuses MJ: Record Changes under '*', with or without its metadata", () => {

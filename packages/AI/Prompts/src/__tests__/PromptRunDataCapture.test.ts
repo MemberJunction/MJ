@@ -123,6 +123,22 @@ describe('BuildStoredPromptRunMessages', () => {
         expect(stored.dataShape).toBeUndefined();
     });
 
+    it('drops the payload under its other name too, in both the values and the shape', () => {
+        const payload = { big: true };
+        const flowStepData = { payload, user: 'u', _CURRENT_PAYLOAD: payload };
+        const full = BuildStoredPromptRunMessages({ Mode: 'Full', Data: flowStepData, Messages: messages, GetReferencedVariables: unused });
+        expect(full.data).toEqual({ user: 'u' });
+        const none = BuildStoredPromptRunMessages({ Mode: 'None', Data: flowStepData, Messages: messages, GetReferencedVariables: unused });
+        expect(Object.keys(none.dataShape!.data!.keys)).toEqual(['user']);
+    });
+
+    it("keeps an input that is only named 'payload'", () => {
+        const stored = BuildStoredPromptRunMessages({
+            Mode: 'Full', Data: { payload: { mine: 1 }, _CURRENT_PAYLOAD: { big: true } }, Messages: messages, GetReferencedVariables: unused,
+        });
+        expect(stored.data).toEqual({ payload: { mine: 1 } });
+    });
+
     it('Referenced: keeps only the referenced keys', () => {
         const stored = BuildStoredPromptRunMessages({
             Mode: 'Referenced', Data: data, TemplateData: templateData, Messages: messages,

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as actualChatTypes from '../../../../Core/src/generic/chat.types';
 
 // Hoisted mock variables
@@ -47,6 +47,21 @@ vi.mock('@memberjunction/ai', () => {
         constructor(apiKey: string) {
             this._apiKey = apiKey;
         }
+        protected get apiKey(): string {
+            return this._apiKey;
+        }
+        public get AdditionalSettings(): Record<string, unknown> {
+            return this._additionalSettings;
+        }
+        public SetAdditionalSettings(settings: Record<string, unknown>): void {
+            this._additionalSettings = { ...this._additionalSettings, ...settings };
+            this.OnAdditionalSettingsChanged();
+        }
+        public ClearAdditionalSettings(): void {
+            this._additionalSettings = {};
+            this.OnAdditionalSettingsChanged();
+        }
+        protected OnAdditionalSettingsChanged(): void {}
         protected get CustomFetch() {
             return mockCustomFetch();
         }
@@ -1586,5 +1601,82 @@ describe('AnthropicLLM — native tool calling', () => {
             const second = internals.finalizeStreamingResponse('plain', null, null);
             expect(second.data.usage.thinkingTokens).toBeUndefined();
         });
+    });
+});
+
+describe('AnthropicLLM — keys not scoped to a workspace', () => {
+    // Anthropic rejects a key that is not scoped to a workspace unless every request names one:
+    // "This API key is not scoped to a workspace, so this request must include the
+    // anthropic-workspace-id header". The driver sends it when a workspace is configured.
+    const HEADER = 'anthropic-workspace-id';
+
+    beforeEach(() => {
+        MockAnthropic.mockClear();
+        vi.stubEnv('ANTHROPIC_WORKSPACE_ID', '');
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    it('sends no workspace header when none is configured', () => {
+        new AnthropicLLM('test-api-key');
+        expect(MockAnthropic).toHaveBeenCalledWith({ apiKey: 'test-api-key' });
+    });
+
+    it('names the workspace from ANTHROPIC_WORKSPACE_ID on every request', () => {
+        vi.stubEnv('ANTHROPIC_WORKSPACE_ID', ' wrkspc_01 ');
+        new AnthropicLLM('test-api-key');
+        expect(MockAnthropic).toHaveBeenCalledWith({
+            apiKey: 'test-api-key',
+            defaultHeaders: { [HEADER]: 'wrkspc_01' },
+        });
+    });
+
+    it('takes a workspaceId setting over the environment, and rebuilds the client with it', () => {
+        vi.stubEnv('ANTHROPIC_WORKSPACE_ID', 'wrkspc_env');
+        const llm = new AnthropicLLM('test-api-key');
+        const before = llm.AnthropicClient;
+
+        llm.SetAdditionalSettings({ workspaceId: 'wrkspc_setting' });
+
+        expect(MockAnthropic).toHaveBeenLastCalledWith({
+            apiKey: 'test-api-key',
+            defaultHeaders: { [HEADER]: 'wrkspc_setting' },
+        });
+        expect(llm.AnthropicClient).not.toBe(before);
+    });
+
+    it('goes back to the environment when the settings are cleared or name no workspace', () => {
+        vi.stubEnv('ANTHROPIC_WORKSPACE_ID', 'wrkspc_env');
+        const llm = new AnthropicLLM('test-api-key');
+
+        llm.SetAdditionalSettings({ workspaceId: 'wrkspc_setting' });
+        llm.SetAdditionalSettings({ workspaceId: '  ' });
+        expect(MockAnthropic).toHaveBeenLastCalledWith(
+            expect.objectContaining({ defaultHeaders: { [HEADER]: 'wrkspc_env' } }),
+        );
+
+        llm.SetAdditionalSettings({ workspaceId: 'wrkspc_setting' });
+        llm.ClearAdditionalSettings();
+        expect(MockAnthropic).toHaveBeenLastCalledWith(
+            expect.objectContaining({ defaultHeaders: { [HEADER]: 'wrkspc_env' } }),
+        );
+    });
+
+    it('keeps a custom transport when it adds the header', () => {
+        const customFetch = vi.fn(async () => new Response());
+        mockCustomFetch.mockReturnValue(customFetch);
+        try {
+            const llm = new AnthropicLLM('test-api-key');
+            llm.SetAdditionalSettings({ workspaceId: 'wrkspc_01' });
+            expect(MockAnthropic).toHaveBeenLastCalledWith({
+                apiKey: 'test-api-key',
+                fetch: expect.any(Function),
+                defaultHeaders: { [HEADER]: 'wrkspc_01' },
+            });
+        } finally {
+            mockCustomFetch.mockReturnValue(undefined);
+        }
     });
 });

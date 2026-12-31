@@ -158,6 +158,12 @@ describe('MCP bearer token email verification', () => {
     expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
   });
 
+  it.each([null, '', '   '])('accepts a token with email_verified=%j in default mode', async (value) => {
+    const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: value })), gateConfig);
+    expect(result.authenticated).toBe(true);
+    expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+  });
+
   it('accepts a token with preferred_username and no email_verified claim in default mode', async () => {
     const result = await AuthenticateRequest(bearerRequest(signToken({ preferred_username: OWNER_EMAIL })), gateConfig);
     expect(result.authenticated).toBe(true);
@@ -218,6 +224,27 @@ describe('MCP bearer token email verification', () => {
       const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, xms_edov: true })), gateConfig);
       expect(result.authenticated).toBe(true);
       expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+
+    it.each([null, '', '   '])('refuses a token with email_verified=%j and looks up no user', async (value) => {
+      await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: value }), 'missing a verified email claim');
+    });
+
+    it.each([
+      { email_verified: null },
+      { email_verified: '   ' },
+      { xms_edov: null },
+      { email_verified: '', xms_edov: '' },
+    ])('allows a token with blank claims %j when the provider is listed in verifiedEmailOptionalProviders', async (claims) => {
+      mockConfigInfo.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, ...claims })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+
+    it('still needs the email claim when a listed provider sends a blank email_verified', async () => {
+      mockConfigInfo.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
+      await expectRefused(signToken({ preferred_username: OWNER_EMAIL, email_verified: null }), 'Missing email claim');
     });
 
     it('allows a token without email_verified when the provider is listed in verifiedEmailOptionalProviders', async () => {

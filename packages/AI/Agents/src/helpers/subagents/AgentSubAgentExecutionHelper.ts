@@ -13,11 +13,9 @@ import {
     type AgentPayloadChangeRequest,
     type AgentSubAgentRequest,
     type BaseAgentNextStep,
-    type ExecuteAgentParams,
-    type ExecuteAgentResult,
+    type ExecuteAgentParams, type ExecuteAgentResult,
     type MJAIAgentEntityExtended,
-    type MJAIAgentRunEntityExtended,
-    type MJAIAgentRunStepEntityExtended,
+    type MJAIAgentRunEntityExtended, type MJAIAgentRunStepEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -33,7 +31,7 @@ import type { SubAgentConsultRecord } from '../../sub-agent-consult';
 import { FindActiveAgentRelationship } from '../../agent-relationship-lookup';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
-import type { AgentRunContext } from '../AgentRunContext';
+import type { AgentRunContext } from '../AgentRunContext'; import { CheckSubAgentCapabilityEnvelope } from '../AgentCapabilityEnvelopeHelper';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
 import {
     IsPriorSubAgentContextMessage,
@@ -200,6 +198,8 @@ export class AgentSubAgentExecutionHelper {
         stepCount: number = 0
     ): Promise<ExecuteAgentResult<SR>> {
         try {
+            const capRefusal = CheckSubAgentCapabilityEnvelope<SR>(ctx, params, subAgent, payload); if (capRefusal) return capRefusal;
+            const activeCapEnv = ctx.ActiveCapabilityEnvelope ?? params.CapabilityEnvelope ?? null;
             const preSubAgentBudgetCheck = ctx.Hooks.CheckTreeBudgetLimit(params);
             if (preSubAgentBudgetCheck.exceeded) {
                 const reason = preSubAgentBudgetCheck.reason ?? 'Workflow budget exceeded before sub-agent execution';
@@ -345,6 +345,7 @@ export class AgentSubAgentExecutionHelper {
                     actionChanges: subAgentActionChanges,
                     subAgentChanges: subAgentSubAgentChanges,
                     boundActionParams: params.boundActionParams,
+                    ...(activeCapEnv ? { CapabilityEnvelope: activeCapEnv } : {}),
                     PrimaryScopeEntityName: params.PrimaryScopeEntityName,
                     PrimaryScopeRecordID: params.PrimaryScopeRecordID,
                     companyId: params.companyId,

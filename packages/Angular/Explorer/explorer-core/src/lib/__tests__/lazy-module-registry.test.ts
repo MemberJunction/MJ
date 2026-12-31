@@ -217,4 +217,21 @@ describe('LazyModuleRegistry', () => {
       'BaseResourceComponent::FeaturePipelinesResource',
     ]);
   });
+
+  it('normalizes compound keys consistently across Has, HasUnloaded, LoadExact, and Load (H4, M1)', async () => {
+    let openerLoads = 0;
+    const inboxChunk = makeChunk('@memberjunction/ng-dashboards/module', async () => { openerLoads++; });
+    registry.Register('BaseEntityRecordOpener::MJ: Inbox Threads', inboxChunk);
+
+    expect(registry.Has('  baseentityrecordopener::mj: inbox threads  ')).toBe(true);
+    expect(registry.HasUnloaded('  baseentityrecordopener::mj: inbox threads  ')).toBe(true);
+
+    expect(await registry.LoadExact('  baseentityrecordopener::mj: inbox threads  ')).toBe(true);
+    expect(openerLoads).toBe(1);
+    expect(registry.HasUnloaded('BaseEntityRecordOpener::MJ: Inbox Threads')).toBe(false);
+
+    // Case-insensitive Load also resolves the canonical chunk without re-loading
+    expect(await registry.Load('baseentityrecordopener::mj: inbox threads')).toBe(true);
+    expect(openerLoads).toBe(1);
+  });
 });

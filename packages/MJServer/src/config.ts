@@ -9,6 +9,7 @@ import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
 import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
 import { ClientVersionPolicyConfigSchema } from './clientVersionPolicyConfigUnits.js';
+import { ExternalOpsSurfaceConfigSchema } from './externalOpsConfigUnits.js';
 import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
@@ -239,11 +240,17 @@ const componentRegistrySchema = z.object({
 /**
  * Unified notification delivery (#5983). Each names a configured Communication Provider; unset falls back to the
  * NOTIFICATION_EMAIL_PROVIDER / NOTIFICATION_SMS_PROVIDER environment variables, then SendGrid / Twilio.
+ *
+ * SMS is bring-your-own-carrier: `smsProviders` is an ordered fallback chain (e.g. `['Telnyx', 'Twilio']`) that takes
+ * precedence over the single `smsProvider` (env: NOTIFICATION_SMS_PROVIDERS, comma-separated). `smsMessageType` names
+ * the provider message type to send as (env: NOTIFICATION_SMS_MESSAGE_TYPE, default 'Standard SMS').
  */
 const notificationsSchema = z.object({
   emailProvider: z.string().optional(),
   emailSenderId: z.string().optional(),
   smsProvider: z.string().optional(),
+  smsProviders: z.array(z.string()).optional(),
+  smsMessageType: z.string().optional(),
   pushProvider: z.string().optional(),
 }).passthrough();
 
@@ -1438,6 +1445,7 @@ const configInfoSchema = z.object({
   realtime: realtimeSchema.optional().default({}),
   engagementBeacon: EngagementBeaconSchema.optional().default({}),
   clientVersionPolicy: ClientVersionPolicyConfigSchema.optional().default({}),
+  externalOpsSurface: ExternalOpsSurfaceConfigSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),

@@ -399,6 +399,16 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     }
 
     /**
+     * The payload a workflow run starts with: what is in the starting-payload box, or an empty one.
+     * Empty rather than absent, because a run given none picks up the previous run's payload, and a
+     * workflow started again is a new run, not the next turn of a conversation. An agent's run is one,
+     * so it gets `undefined`.
+     */
+    private workflowRunPayload(): Record<string, unknown> | undefined {
+        return this.EffectiveMode === 'workflow' ? this.workflowStartingData ?? {} : undefined;
+    }
+
+    /**
      * Starts the workflow.
      *
      * Deliberately not routed through the chat send path: there is no message, and pushing an empty
@@ -2205,8 +2215,9 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             if (this.subAgentHistory.length > 0) {
                 dataContext._subAgentHistory = this.subAgentHistory;
             }
-            // A workflow's starting payload rides in the same data context every other run uses, so
-            // a step's input mapping reaches it the ordinary way: `data.<key>`.
+            // A workflow's starting payload is the run's payload (below), which its steps read as
+            // `payload.<key>`. It rides in the data context too, for workflows written to read
+            // `data.<key>` when that was the only way this dialog could reach them.
             if (this.workflowStartingData) {
                 Object.assign(dataContext, this.workflowStartingData);
             }
@@ -2219,6 +2230,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 agent: this.entity as MJAIAgentEntityExtended,
                 conversationMessages: this.ConversationMessages, 
                 data: Object.keys(dataContext).length > 0 ? dataContext : undefined, 
+                payload: this.workflowRunPayload(),
                 lastRunId: this.lastAgentRunId || undefined,
                 autoPopulateLastRunPayload: this.lastAgentRunId ? true : false,
                 configurationId: this.AgentConfigurationId || undefined,

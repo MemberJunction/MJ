@@ -70,7 +70,14 @@ export class CalendarPlacementEngine {
       if (end && e && e.getTime() > s.getTime()) {
         lastDay = end.DateOnly ? StartOfDay(e) : StartOfDay(new Date(e.getTime() - 1));
       }
-      items.push({ Record: rec, Start: s, FirstDay: firstDay, LastDay: lastDay, AllDay: start.DateOnly });
+      items.push({
+        Record: rec,
+        Start: s,
+        ...(e && e.getTime() > s.getTime() ? { End: e } : {}),
+        FirstDay: firstDay,
+        LastDay: lastDay,
+        AllDay: start.DateOnly,
+      });
     }
     return items;
   }

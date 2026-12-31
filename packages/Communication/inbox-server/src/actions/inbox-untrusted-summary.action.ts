@@ -23,6 +23,11 @@ import {
     type IMetadataProvider,
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+    ParseUntrustedTrustRatingFromRuleEvaluation,
+    type UntrustedMessageTrustRating,
+    type UntrustedTrustRatingReasonCode,
+} from '../ai/inbox-untrusted-trust-rater.js';
 
 const DEFAULT_SUMMARY_LIMIT = 25; // Default cap on itemized untrusted fact rows returned per call
 const MAX_SUMMARY_LIMIT = 100; // Hard upper bound on itemized untrusted fact rows per call
@@ -36,6 +41,8 @@ export interface UntrustedInboxMessageFact {
     ReceivedAtISO: string | null;
     TrustState: 'Untrusted' | 'Quarantined';
     SanitizerStatus: 'Clean' | 'Sanitized' | 'Flagged' | 'Held';
+    TrustRating: UntrustedMessageTrustRating;
+    RatingReasonCode: UntrustedTrustRatingReasonCode | null;
 }
 
 /** Facts-only summary returned by `BuildUntrustedInboxFactsSummary`. */
@@ -84,6 +91,7 @@ export function BuildUntrustedInboxFactsSummary(
         ReceivedAt?: Date | string | null;
         TrustState?: string | null;
         SanitizerStatus?: string | null;
+        RuleEvaluationJSON?: string | null;
     }>,
     limit: number = DEFAULT_SUMMARY_LIMIT
 ): UntrustedInboxFactsSummary {
@@ -116,6 +124,7 @@ export function BuildUntrustedInboxFactsSummary(
                     : typeof row.ReceivedAt === 'string' && row.ReceivedAt.trim().length > 0
                       ? row.ReceivedAt.trim()
                       : null;
+            const parsedRating = ParseUntrustedTrustRatingFromRuleEvaluation(row.RuleEvaluationJSON);
             items.push({
                 MessageID: row.ID,
                 ThreadID: row.ThreadID,
@@ -123,6 +132,8 @@ export function BuildUntrustedInboxFactsSummary(
                 ReceivedAtISO: receivedIso,
                 TrustState: trustState,
                 SanitizerStatus: sanitizerStatus,
+                TrustRating: parsedRating.TrustRating,
+                RatingReasonCode: parsedRating.RatingReasonCode,
             });
         }
     }
@@ -213,7 +224,7 @@ export class GetUntrustedInboxSummaryAction extends BaseAction {
                 EntityName: 'MJ: Inbox Messages',
                 ExtraFilter: `AccountID='${EscapeSQLString(account.ID)}' AND OwnerUserID='${EscapeSQLString(contextUser.ID)}' AND TrustState IN ('Untrusted', 'Quarantined')`,
                 OrderBy: 'ReceivedAt DESC',
-                Fields: ['ID', 'ThreadID', 'SenderAddress', 'ReceivedAt', 'TrustState', 'SanitizerStatus'],
+                Fields: ['ID', 'ThreadID', 'SenderAddress', 'ReceivedAt', 'TrustState', 'SanitizerStatus', 'RuleEvaluationJSON'],
                 MaxRows: MAX_SUMMARY_LIMIT,
                 ResultType: 'simple',
             },

@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
-import type { BaseEntity, EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import {
+  AuthorizationInfo,
+  AuthorizationRoleInfo,
+  type BaseEntity,
+  type EntityInfo,
+  type IMetadataProvider,
+  type UserInfo,
+} from '@memberjunction/core';
+import { MANAGE_FORM_AUTHORIZATION } from '../panel-manager/manage-form-authorization';
 import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
 import { MjFormToolbarComponent } from './form-toolbar.component';
 import { DEFAULT_TOOLBAR_CONFIG } from '../types/toolbar-config';
@@ -709,6 +717,158 @@ describe('MjFormToolbarComponent (DOM)', () => {
 
       resetBtn!.click();
       expect(resets.length).toBe(1);
+    });
+
+    const ROLE_DEV = 'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+    const ROLE_UI = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E';
+    const makeManageFormProvider = (opts: {
+      authorized: boolean;
+      owner?: boolean;
+      isActive?: boolean;
+      missingAuth?: boolean;
+    }): IMetadataProvider => {
+      const authId = 'AA5E5902-D546-464C-8AD4-D35B8065782E';
+      const user = {
+        ID: 'USER-1',
+        Type: opts.owner ? 'Owner' : 'User',
+        UserRoles: [{ RoleID: opts.authorized ? ROLE_DEV : ROLE_UI }],
+      } as unknown as UserInfo;
+      const authorizations: AuthorizationInfo[] = [];
+      const authorizationRoles: AuthorizationRoleInfo[] = opts.missingAuth
+        ? []
+        : [
+            new AuthorizationRoleInfo({
+              AuthorizationID: authId,
+              RoleID: ROLE_DEV,
+              Type: 'Allow',
+            }),
+          ];
+      const provider = {
+        CurrentUser: user,
+        Authorizations: authorizations,
+        AuthorizationRoles: authorizationRoles,
+      } as unknown as IMetadataProvider;
+      if (!opts.missingAuth) {
+        authorizations.push(
+          new AuthorizationInfo(
+            {
+              ID: authId,
+              Name: MANAGE_FORM_AUTHORIZATION,
+              IsActive: opts.isActive ?? true,
+              ParentID: null,
+            },
+            provider,
+          ),
+        );
+      }
+      return provider;
+    };
+
+    it('renders divider + Advanced... at the bottom of View menu for authorized user and closes View + emits ManageFormRequested on click', () => {
+      const f = render({
+        ShowManageForm: true,
+        Provider: makeManageFormProvider({ authorized: true }),
+      });
+      document.body.appendChild(f.nativeElement);
+      const requested = capture(f.componentInstance.ManageFormRequested);
+
+      // No standalone "Manage this form" toolbar button
+      expect(btn(f, '[data-form-toolbar-action="manage-form-panels"]')).toBeNull();
+      expect((f.nativeElement as HTMLElement).textContent).not.toContain('Manage this form');
+
+      openView(f);
+      const menu = query(f, '.mj-forms-menu--right') as HTMLElement;
+      expect(menu).not.toBeNull();
+
+      const advancedBtn = btn(f, 'button[data-view-action="manage-form"]');
+      expect(advancedBtn).not.toBeNull();
+      expect(advancedBtn!.textContent?.trim()).toBe('Advanced...');
+      expect(advancedBtn!.querySelector('i.fa-layer-group')).not.toBeNull();
+
+      // Preceded by divider and positioned at the very bottom of the View menu
+      const sep = advancedBtn!.previousElementSibling as HTMLElement | null;
+      expect(sep?.classList.contains('mj-forms-menu-sep')).toBe(true);
+      expect(sep?.getAttribute('data-view-separator')).toBe('manage-form');
+      expect(menu.lastElementChild).toBe(advancedBtn);
+
+      advancedBtn!.click();
+      f.detectChanges();
+      expect(f.componentInstance.ViewMenuOpen).toBe(false);
+      expect(requested.length).toBe(1);
+      expect(document.activeElement).toBe(btn(f, '[data-menu-trigger="view"]'));
+      f.nativeElement.remove();
+    });
+
+    it('hides both Advanced... and the trailing divider for an unauthorized user', () => {
+      const f = render({
+        ShowManageForm: true,
+        Provider: makeManageFormProvider({ authorized: false }),
+      });
+      openView(f);
+      const menu = query(f, '.mj-forms-menu--right') as HTMLElement;
+      expect(menu).not.toBeNull();
+      expect(btn(f, 'button[data-view-action="manage-form"]')).toBeNull();
+      expect(query(f, '[data-view-separator="manage-form"]')).toBeNull();
+      // Never end the View menu on a divider bar
+      expect(menu.lastElementChild?.classList.contains('mj-forms-menu-sep')).toBe(false);
+    });
+
+    it('hides both Advanced... and the trailing divider when ShowManageForm is false even for an authorized user', () => {
+      const f = render({
+        ShowManageForm: false,
+        Provider: makeManageFormProvider({ authorized: true }),
+      });
+      openView(f);
+      const menu = query(f, '.mj-forms-menu--right') as HTMLElement;
+      expect(menu).not.toBeNull();
+      expect(btn(f, 'button[data-view-action="manage-form"]')).toBeNull();
+      expect(query(f, '[data-view-separator="manage-form"]')).toBeNull();
+      expect(menu.lastElementChild?.classList.contains('mj-forms-menu-sep')).toBe(false);
+    });
+
+    it('fails closed when the Forms: Manage Form authorization row is missing', () => {
+      const f = render({
+        ShowManageForm: true,
+        Provider: makeManageFormProvider({ authorized: true, missingAuth: true }),
+      });
+      openView(f);
+      const menu = query(f, '.mj-forms-menu--right') as HTMLElement;
+      expect(btn(f, 'button[data-view-action="manage-form"]')).toBeNull();
+      expect(query(f, '[data-view-separator="manage-form"]')).toBeNull();
+      expect(menu.lastElementChild?.classList.contains('mj-forms-menu-sep')).toBe(false);
+    });
+
+    it('fails closed when the Forms: Manage Form authorization row is inactive', () => {
+      const f = render({
+        ShowManageForm: true,
+        Provider: makeManageFormProvider({ authorized: true, isActive: false }),
+      });
+      openView(f);
+      const menu = query(f, '.mj-forms-menu--right') as HTMLElement;
+      expect(btn(f, 'button[data-view-action="manage-form"]')).toBeNull();
+      expect(query(f, '[data-view-separator="manage-form"]')).toBeNull();
+      expect(menu.lastElementChild?.classList.contains('mj-forms-menu-sep')).toBe(false);
+    });
+
+    it('omits a leading divider when Advanced... is the only item inside the View menu', () => {
+      const f = render({
+        ChromeLayout: 'left-nav',
+        ShowManageForm: true,
+        Provider: makeManageFormProvider({ authorized: true, owner: true }),
+        Config: {
+          ...DEFAULT_TOOLBAR_CONFIG,
+          ShowSectionFilter: false,
+          ShowSectionManager: false,
+          ShowWidthToggle: false,
+          ShowFormVariantPicker: false,
+        },
+      });
+      expect(btn(f, 'button[title="Sections and layout"]')).not.toBeNull();
+      openView(f);
+      const menu = query(f, '.mj-forms-menu--right') as HTMLElement;
+      expect(btn(f, 'button[data-view-action="manage-form"]')).not.toBeNull();
+      expect(query(f, '[data-view-separator="manage-form"]')).toBeNull();
+      expect(menu.firstElementChild?.classList.contains('mj-forms-menu-sep')).toBe(false);
     });
   });
 

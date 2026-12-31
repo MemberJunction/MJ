@@ -214,6 +214,8 @@ function createWorld({ platformKey, rowFilters = [STEP_PLACED_RLS_FILTER], refus
         for (const field of ['ID', 'EventType', 'PrincipalEntityID', 'PrincipalRecordID', 'SourceEntityID', 'SourceRecordID', 'VisitorID', 'IsMachineEvent']) {
             Object.defineProperty(engagement, field, { value: state[field] ?? null, enumerable: true });
         }
+        // Every BaseEngine subscriber keys the event by its entity name, as it does for a real entity.
+        Object.defineProperty(engagement, 'EntityInfo', { value: { Name: 'MJ: Engagement Events' } });
         const event = new BaseEntityEvent();
         event.type = 'save';
         event.saveSubType = 'create';
@@ -290,6 +292,7 @@ function createWorld({ platformKey, rowFilters = [STEP_PLACED_RLS_FILTER], refus
                 return perms;
             },
             GetDeniedReadFields: () => new Set(),
+            GetEffectiveDeniedReadFields: () => new Set(),
             // The API-key layer of EntityInfo.GetEffectiveRowFilterWhereClause: every binding for this
             // entity + permission AND-composed; a binding whose filter is not in metadata matches nothing.
             GetEffectiveRowFilterWhereClause: (user, type = 'Read') => (user?.APIKeyRowFilters ?? [])

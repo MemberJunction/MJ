@@ -960,4 +960,198 @@ describe('DiagramStudioComponent (L2A Angular)', () => {
         expect(fixture.nativeElement.textContent).toContain('[Restricted by FLS]');
         fixture.destroy();
     });
+
+    it('renders unique 16x16 SVG shape icons for every palette stencil & annotation with zero Sticky Note/Callout duplicates', () => {
+        const fixture = TestBed.createComponent(DiagramStudioComponent);
+        const comp = fixture.componentInstance;
+        const baseDoc = createIcfStudioDoc();
+        comp.Document = {
+            ...baseDoc,
+            Nodes: baseDoc.Nodes.filter((n) => !n.Card),
+            Edges: [],
+        };
+        comp.ApplyContainerWidth(1440);
+        fixture.detectChanges();
+
+        const el = fixture.nativeElement as HTMLElement;
+        const palette = el.querySelector<HTMLElement>('[data-testid="diagram-stencil-palette"]')!;
+        expect(palette).not.toBeNull();
+
+        // Zero generic fa-shapes fallback icons remain inside the palette
+        expect(palette.querySelectorAll('.fa-shapes')).toHaveLength(0);
+
+        const stencilButtons = Array.from(palette.querySelectorAll<HTMLButtonElement>('button[data-stencil-kind]'));
+        const annotationButtons = Array.from(palette.querySelectorAll<HTMLButtonElement>('button[data-annotation-kind]'));
+        expect(stencilButtons.length).toBeGreaterThanOrEqual(14);
+        expect(annotationButtons.map((b) => b.dataset['annotationKind'])).toEqual(['sticky', 'callout', 'label']);
+
+        // Sticky Note & Callout must NOT be duplicated under Stencils
+        const stencilKinds = stencilButtons.map((b) => b.dataset['stencilKind']);
+        expect(stencilKinds).not.toContain('sticky');
+        expect(stencilKinds).not.toContain('callout');
+
+        const allLabels = [...stencilButtons, ...annotationButtons].map((b) => b.textContent?.trim() ?? '');
+        expect(allLabels.filter((l) => l === 'Sticky Note')).toHaveLength(1);
+        expect(allLabels.filter((l) => l === 'Callout')).toHaveLength(1);
+
+        // Every single stencil + annotation renders its own unique 16x16 SVG silhouette
+        const svgSignatures = new Set<string>();
+        for (const btn of [...stencilButtons, ...annotationButtons]) {
+            const svg = btn.querySelector<SVGSVGElement>('svg.mj-ds__stencil-icon');
+            expect(svg).not.toBeNull();
+            expect(svg!.getAttribute('viewBox')).toBe('0 0 16 16');
+            const sig = Array.from(svg!.children)
+                .map((child) =>
+                    `${child.tagName.toLowerCase()}:${Array.from(child.attributes)
+                        .sort((a, b) => a.name.localeCompare(b.name))
+                        .map((a) => `${a.name}=${a.value}`)
+                        .join(',')}`,
+                )
+                .join('|');
+            expect(sig.length).toBeGreaterThan(0);
+            svgSignatures.add(sig);
+        }
+        expect(svgSignatures.size).toBe(stencilButtons.length + annotationButtons.length);
+
+        fixture.destroy();
+    });
+
+    it('toggles per-document canvas grid from toolbar & inspector, emits update_document, and stays independent across documents', () => {
+        const fixture = TestBed.createComponent(DiagramStudioComponent);
+        const comp = fixture.componentInstance;
+        const docA = createIcfStudioDoc();
+        comp.Document = docA;
+        comp.ApplyContainerWidth(1440);
+        fixture.detectChanges();
+
+        const el = fixture.nativeElement as HTMLElement;
+        const stage = el.querySelector<HTMLElement>('.mj-diagram-stage')!;
+        const toggleBtn = el.querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+        expect(toggleBtn).not.toBeNull();
+        expect(comp.ShowGrid).toBe(true);
+        expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(toggleBtn.title).toBe('Hide grid');
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(true);
+
+        const emitted: DiagramStudioOperationsEvent[] = [];
+        comp.OperationsRequested.subscribe((evt) => {
+            emitted.push(evt);
+            if (evt.ProposedDocument) {
+                comp.Document = evt.ProposedDocument;
+                fixture.detectChanges();
+            }
+        });
+
+        // Clicking toolbar Grid toggle persists ShowGrid: false via update_document and hides grid immediately
+        toggleBtn.click();
+        fixture.detectChanges();
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0].Operations).toEqual([{ Type: 'update_document', Changes: { ShowGrid: false } }]);
+        expect(comp.ShowGrid).toBe(false);
+        expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(toggleBtn.title).toBe('Show grid');
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(false);
+
+        const savedDocA = emitted[0].ProposedDocument!;
+        expect(savedDocA.ShowGrid).toBe(false);
+
+        // Switching to a second document with legacy omitted ShowGrid restores grid ON independently
+        const docB: DiagramDocument = { ...createIcfStudioDoc(), ID: 'icf-studio-doc-b', Title: 'Second Diagram' };
+        comp.Document = docB;
+        fixture.detectChanges();
+        expect(comp.ShowGrid).toBe(true);
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(true);
+
+        // Reloading Doc A restores its persisted ShowGrid: false state
+        comp.Document = savedDocA;
+        fixture.detectChanges();
+        expect(comp.ShowGrid).toBe(false);
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(false);
+
+        // Inspector Canvas Grid dropdown also emits update_document to turn grid back ON
+        const gridSelect = el.querySelector<HTMLSelectElement>('[data-testid="inspector-doc-show-grid"]')!;
+        expect(gridSelect).not.toBeNull();
+        expect(gridSelect.value).toBe('off');
+        gridSelect.value = 'on';
+        gridSelect.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+        expect(emitted).toHaveLength(2);
+        expect(emitted[1].Operations).toEqual([{ Type: 'update_document', Changes: { ShowGrid: true } }]);
+        expect(comp.ShowGrid).toBe(true);
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(true);
+
+        fixture.destroy();
+    });
+
+    it('handles controlled doc switch/null clear (H2), double toggle without listener (M1), read-only/edit mode sync (M2), custom sticky stencil (M8), and compact aria-pressed (L2/L3)', () => {
+        const fixture = TestBed.createComponent(DiagramStudioComponent);
+        const comp = fixture.componentInstance;
+        const baseDoc = createIcfStudioDoc();
+        const plainDoc: DiagramDocument = { ...baseDoc, Nodes: baseDoc.Nodes.filter((n) => !n.Card), Edges: [] };
+        comp.Document = plainDoc;
+        comp.ApplyContainerWidth(1440);
+        fixture.detectChanges();
+
+        const el = fixture.nativeElement as HTMLElement;
+        const toggleBtn = el.querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+        expect(toggleBtn.getAttribute('aria-label')).toBe('Grid');
+
+        // M1: Without OperationsRequested subscriber, clicking Grid twice toggles OFF then back ON cleanly
+        toggleBtn.click();
+        fixture.detectChanges();
+        expect(comp.ShowGrid).toBe(false);
+        toggleBtn.click();
+        fixture.detectChanges();
+        expect(comp.ShowGrid).toBe(true);
+
+        // M2: ReadOnly hides grid locally (inspector agrees) and returning to edit mode restores persisted state
+        comp.ReadOnly = true;
+        fixture.detectChanges();
+        toggleBtn.click();
+        fixture.detectChanges();
+        expect(comp.ShowGrid).toBe(false);
+        const inspectorGrid = el.querySelector<HTMLSelectElement>('[data-testid="inspector-doc-show-grid"]')!;
+        expect(inspectorGrid.value).toBe('off');
+        comp.ReadOnly = false;
+        fixture.detectChanges();
+        expect(comp.ShowGrid).toBe(true);
+        expect(inspectorGrid.value).toBe('on');
+
+        // M8 & Round 2 M4: Custom sticky stencils (without ID or with custom ID/size) are preserved in PaletteStencils
+        comp.Stencils = [
+            { Kind: 'sticky', Label: 'Risk', DefaultLabel: 'Risk Note', DefaultSize: { Width: 180, Height: 100 } },
+            { ID: 'special', Kind: 'sticky', Label: 'Sticky Note', DefaultLabel: 'Review Note', DefaultSize: { Width: 400, Height: 200 } },
+        ];
+        fixture.detectChanges();
+        expect(comp.PaletteStencils).toHaveLength(2);
+
+        // Round 2 L1: Inspector select resets to authoritative state when a controlled host declines the operation
+        const declineSub = comp.OperationsRequested.subscribe(() => {
+            /* intentionally decline by not updating comp.Document */
+        });
+        inspectorGrid.value = 'off';
+        inspectorGrid.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+        expect(inspectorGrid.value).toBe('on');
+        declineSub.unsubscribe();
+
+        // L2: Compact width overflow menu grid button exposes aria-pressed cleanly
+        comp.ApplyContainerWidth(460);
+        comp.ToggleOverlay('overflow');
+        fixture.detectChanges();
+        const compactGridBtn = el.querySelector<HTMLButtonElement>('[data-testid="studio-overflow-grid-toggle"]')!;
+        expect(compactGridBtn).not.toBeNull();
+        expect(compactGridBtn.getAttribute('aria-pressed')).toBe('true');
+
+        // H2: Listener synchronously clearing Document to null does not throw
+        comp.ApplyContainerWidth(1440);
+        fixture.detectChanges();
+        const sub = comp.OperationsRequested.subscribe(() => {
+            comp.Document = null;
+        });
+        expect(() => comp.ToggleGrid()).not.toThrow();
+        sub.unsubscribe();
+
+        fixture.destroy();
+    });
 });

@@ -168,6 +168,30 @@
             "lastModified": "2026-12-29T23:38:17.786Z",
             "checksum": "c0f2b06457c2357163f4a29be343667138c3db1b7d4f78ecb45d184c18409b8f"
           }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Inbox Briefing Summary",
+            "Role": "Briefing"
+          },
+          "primaryKey": {
+            "ID": "D544A9CF-4FBC-4D3B-8076-C2401776C106"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:44.623Z",
+            "checksum": "85190d936c0b817e5ca296990ba424e57e33be92720e8f6da972ff12ddeda637"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Agent Inbox Briefing",
+            "Role": "Briefing"
+          },
+          "primaryKey": {
+            "ID": "6F1AD92D-2146-499E-9A07-BF738CDF415A"
+          }
         }
       ],
       "MJ: AI Skill Permissions": [
@@ -191,8 +215,8 @@
       "ID": "E6FA8D3D-2A57-4AD5-B91A-63BA1A0BACA2"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:17.624Z",
-      "checksum": "ea1d836506af49a5b59b61e8d4d63b4abe81f6d302adb9221c6617a35133d7c5"
+      "lastModified": "2026-12-31T00:24:44.612Z",
+      "checksum": "1a7fc90f9db32fc174c1144bc09d0ded2d100b4c51a1dd9f7a6bf12befdcf8ab"
     }
   }
 ]

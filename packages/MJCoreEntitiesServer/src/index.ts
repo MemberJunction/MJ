@@ -268,6 +268,8 @@ import { RegisterUserConnectedAccountBindingReadSecurityHook } from './custom/MJ
 import { RegisterUserWorkSurfacePreferenceReadSecurityHook } from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
 import { RegisterWorkActivityReadSecurityHook } from './custom/MJWorkActivityEntityServer.server';
 import { LoadWorkSurfaceRemoteOperations } from './custom/workSurfaceRemoteOperations';
+import { LoadExternalPortalRemoteOperations } from './custom/operations/ExternalPortalOperations.server';
+import { LoadGeneratedRemoteOperationsServer } from '@memberjunction/core-entities/remote-operations-server';
 
 // Register all 9 artifact/collection PostRunView-protected entities at module load so
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
@@ -284,9 +286,14 @@ RegisterUserConnectedAccountBindingReadSecurityHook();
 RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
 LoadWorkSurfaceRemoteOperations();
+LoadExternalPortalRemoteOperations();
+LoadGeneratedRemoteOperationsServer();
 export * from './custom/MJRecordArtifactEntityServer.server';
 export * from './custom/MJAIAgentPermissionEntityServer.server';
 export * from './custom/MJMCPServerConnectionPermissionEntityServer.server';
 export * from './custom/MJFileStorageAccountPermissionEntityServer.server';
 export * from './custom/MJMCPServerConnectionEntityServer.server';
 export * from './custom/MJFileStorageAccountEntityServer.server';
+export * from './custom/MJAIAgentChannelPolicyRuleEntityServer.server';
+export * from './custom/operations/ExternalPortalOperations.server';
+export { LoadGeneratedRemoteOperationsServer } from '@memberjunction/core-entities/remote-operations-server';

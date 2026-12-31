@@ -108,6 +108,7 @@ flowchart TD
    | `Markdown Document` | `text/markdown` | `MarkdownArtifactViewerPlugin` | `DocumentToolLibrary` |
    | `Presentation` | `application/vnd.mj.presentation+json` | `SlideDeckArtifactViewerPlugin` | `SlideDeckToolLibrary` |
    | `Excel Spreadsheet` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | `SpreadsheetArtifactViewerPlugin` | `SpreadsheetToolLibrary` |
+   | `Diagram` | `application/vnd.mj.diagram+json` | `DiagramArtifactViewerPlugin` | `DiagramToolLibrary` |
    | `Whiteboard` | `application/json` | `WhiteboardArtifactViewerPlugin` | `WhiteboardToolLibrary` |
 
 ---
@@ -496,14 +497,40 @@ Library transfer supports Microsoft OpenXML (`.docx`, `.xlsx`, `.pptx`) and Open
 
 ## 15. MJ Diagrams & Unified Workflow Studio (4th Office Pillar)
 
-**MJ Diagrams** completes the four core collaborative office pillars (**MJ Docs · MJ Sheets · MJ Slides · MJ Diagrams**) while unifying **Workflow Studio** on the same authoring engine with strict model separation and **zero database schema migrations**:
+**MJ Diagrams** completes MemberJunction's four core collaborative office pillars (**MJ Docs · MJ Sheets · MJ Slides · MJ Diagrams**) while unifying **Workflow Studio** on the same L0/L1 authoring engine (`@memberjunction/diagram-core`) with strict model separation, full **Angular + React 19 parity**, and **zero database schema migrations**. For the complete walkthrough and developer reference, see the dedicated **[MJ Diagrams Guide](MJ_DIAGRAMS_GUIDE.md)**.
 
-- **Artifact Type Hierarchy (`metadata/artifact-types/.artifact-types.json`)**: `JSON -> Diagram (application/vnd.mj.diagram+json, DiagramArtifactViewerPlugin, DiagramToolLibrary) -> Workflow (WorkflowArtifactViewerPlugin, WorkflowToolLibrary)`. Leaf precedence always resolves the exact driver before walking parents; guest access stays closed for both `Diagram` and `Workflow`.
-- **Leaf Room Isolation (`RoomKind: 'diagram'` & `'workflow'`)**: `ArtifactCollaborationServer` enforces exclusive allowed roots (`diagramMeta`, `pages`, `layers`, `nodes`, `edges`, `groups`, `annotations` for Diagrams; `workflowDraft` with the five lifted optional visual maps `VisualNodesByID`, `VisualEdgesByID`, `VisualGroupsByID`, `VisualAnnotationsByID`, `VisualSettings` for Workflows). `MaterializeDiagram` deterministically repairs concurrent deletes/cycles without client-side repair writes; compaction runs only under the single-winner lease.
-- **Typed Tool Classification & Opt-In Inheritance**: Every `ArtifactToolDefinition` declares required `Mutates: boolean` and `Permission` (`read | edit | comment | propose | resolve-thread | create-draft`). `GovernedArtifactService` and `ArtifactToolManager` resolve tools through one immutable leaf-keyed dispatch table: `Diagram` exposes `JSON`'s four read-only `json_*` tools; `Workflow` exposes only safe visual inspection/export tools via `ProjectWorkflowToDiagram({ SafeLabelsOnly: true })` and restricts all draft and visual mutations to authenticated `Agent Manager` with edit rights.
-- **Frozen Embed FLS Masking (`ProjectDiagramForFreeze`)**: Diagrams and Workflows embed cleanly in MJ Docs (`DocumentBlockSpec.Kind='Artifact'`), MJ Sheets (`EmbeddedArtifacts`), and MJ Slides (`SlideRegionSpec.Kind='mj-block'`). Before HMAC-SHA256 signing, `DocumentLiveBlockEngine.FreezeBlock` projects both leaves into a closed concrete scene with all data cards masked as `"Restricted card"` and all Workflow prompts/mappings/conditions/annotations stripped — preventing cross-viewer leakage in shared host documents.
-- **Library Four-Pillar Workspace & Connected-Drive Transfer**: Library Create surfaces **MJ Docs, MJ Sheets, MJ Slides, and MJ Diagrams** together, supports `pageId`/`elementId` deep-link navigation round-trips, enforces internal-only sharing for Diagrams/Workflows, and converts `.vsdx`/`.drawio`/`.lucid`/Mermaid/SVG via `DiagramTransferEngine` with explicit fidelity/loss reporting.
-- **Shipped MJ Core Flows**: All 15 shipped MJ Core Flow agents (C1–C8 Core Workflows plus demo/template flows) carry validated TB `TypeConfiguration.diagram` overlays with shaded phase zones, decision diamonds, right-margin callout notes, crisp 2–5 word connector pills, and 100% compiler execution equivalence. See [Diagram Core Guide](DIAGRAM_CORE_GUIDE.md) and [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md).
+### 15.1 Sovereign JSON + Yjs CRDT Storage inside `MJ: Artifacts`
+
+- **Artifact Type Hierarchy (`metadata/artifact-types/.artifact-types.json`)**: `JSON -> Diagram (application/vnd.mj.diagram+json, DiagramArtifactViewerPlugin, DiagramToolLibrary) -> Workflow (WorkflowArtifactViewerPlugin, WorkflowToolLibrary)`. Leaf precedence resolves the exact driver before walking parents; anonymous guest sharing stays closed for both `Diagram` and `Workflow`.
+- **Leaf Room Isolation (`RoomKind: 'diagram'` & `'workflow'`)**: `ArtifactCollaborationServer` persists live edits inside API-locked `MJ: Artifact Working States` with exclusive allowed keyed `Y.Map` roots (`diagramMeta`, `pages`, `layers`, `nodes`, `edges`, `groups`, `annotations` for Diagrams; `workflowDraft` with the five lifted optional visual maps `VisualNodesByID`, `VisualEdgesByID`, `VisualGroupsByID`, `VisualAnnotationsByID`, `VisualSettings` for Workflows). `MaterializeDiagram` deterministically repairs concurrent deletes/cycles without client-side repair writes, scoped `Y.UndoManager` isolates per-user undo, and compaction runs under a single-writer lease into immutable `MJ: Artifact Versions` with full **RBAC, Collection ACL, FLS/RLS, and `MJ: Record Changes` / `MJ: Audit Logs`** governance.
+- **Frozen Embed FLS Masking (`ProjectDiagramForFreeze`)**: Diagrams and Workflows embed cleanly in MJ Docs (`DocumentBlockSpec.Kind='Artifact'`), MJ Sheets (`EmbeddedArtifacts`), MJ Slides (`SlideRegionSpec.Kind='mj-block'`), and MJ Whiteboard (`WhiteboardArtifactItem`). Before HMAC-SHA256 signing, `DocumentLiveBlockEngine.FreezeBlock` projects both leaves into a closed concrete scene with all live data cards masked as `"Restricted card"` and all Workflow prompts/mappings/conditions/annotations stripped — preventing cross-viewer leakage in shared host documents.
+
+### 15.2 Distinct Geometric Stencils, Per-Document Canvas Grid & Review Modes
+
+- **Rich Geometric Stencil Library**: Dedicated shapes (`start-end` stadium pill, `process`, `decision` diamond, `subprocess` double-border, `data`, `database` cylinder, `document` wavy card, `actor`, `manual-operation`, `note`, `lifeline`, `table`, `swimlane`, `group`, `sticky`, `callout`, `page-reference`, `card`) paired with A\* obstacle-avoiding orthogonal routing (`ComputeOrthogonalRoute`), Web Worker Dagre auto-layout, multi-page tabs, layers, minimap, and semantic `--mj-*` Light/Dark tokens.
+- **Per-Document Canvas Grid Toggle**: Toggle the background dot grid from the Studio toolbar **`Grid`** button or Inspector **`Canvas Grid: Visible | Hidden`** setting, persisted per document alongside snap-to-grid and magnetic alignment guides.
+- **Edit / Suggest / Clean Preview Modes (`DiagramStudioViewMode`)**: Switch seamlessly between full authoring (**Edit**), non-destructive visual proposals & anchored comments (**Suggest**), and uncluttered stakeholder presentation (**Clean Preview**), plus Git-style visual version diffing (`diff`).
+
+![MJ Diagrams Studio in Dark Mode showing distinct geometric stencils on an Order Fulfillment Pipeline, Canvas Grid Visible, Edit/Suggest/Clean Preview modes, + Add Live Data, and Inspector panel](./images/mj-diagrams/01-order-fulfillment-stencils-grid-on-dark.webp)
+
+![MJ Diagrams Studio in Dark Mode with the per-document Canvas Grid toggled to Hidden cleanly in the toolbar and Inspector](./images/mj-diagrams/02-order-fulfillment-grid-off-dark.webp)
+
+![MJ Diagrams Studio in Light Mode rendering the ICF World Cheese Cup 2026 End-to-End Operations and Judging Flow across 4 swimlanes with linked artifact callouts and offline collaboration sync protection](./images/mj-diagrams/03-icf-cheese-cup-studio-light.webp)
+
+### 15.3 Live Data-Bound Diagrams (`+ Add Live Data`, Editable ERDs & Live FLS Org Charts)
+
+- **Editable Custom ERDs (`Preset: 'erd'`)**: Promote any live schema view from **Entity Admin**, **Database Designer**, or an **Entity Form ERD** into a decoupled Library Diagram without ever mutating SQL tables or foreign keys. **`+ Add from Schema / Entities`** auto-wires authorized crow's-foot FKs with **Incremental Layout Protection** (`ComputeIncrementalErdLayout`, 0px drift on pinned cards/zones/notes), while `DiffErdSchemaDrift` surfaces non-blocking schema drift banners with undoable refresh.
+- **Live FLS-Enforced Org Charts & Data Groups (`+ Add Live Data`)**: Two-layer architecture combining a transient viewer-scoped **Layer 1 Live Data Layer** (resolved via `ResolveDiagramLiveBinding` → `DiagramLiveDataService` with strict viewer **RLS**, server-enforced **FLS** `Restricted` masks, anti-oracle filter/order/cluster guards, per-user cache isolation, and **`Live (RunView)` ↔ `Frozen Snapshot`** switching) with a durable **Layer 2 User Decoration Layer** keyed by `EntityName::RecordID` (preserving user pins, shaded zones, callouts, and dotted-line informal relationships across reorgs). See [Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md).
+
+![ICF Core Domain Editable ERD in Dark Mode with + Add from Schema / Entities picker, Incremental Layout Protection, shaded schema zones, crow-foot FKs, and non-blocking schema drift banner](./images/mj-diagrams/04-icf-editable-erd-studio-dark.webp)
+
+![ICF Leadership and Standards Committee Live Org Chart in Dark Mode showing Live Data RLS Active, FLS Guard Active with server-masked Phone Restricted fields, Two-Layer Binding sidebar, and dotted-line relationships](./images/mj-diagrams/05-icf-live-org-chart-fls-dark.webp)
+
+### 15.4 AI-Native Two-Way Diagramming, L0/L1 Parity & Unified Workflow Studio
+
+- **Typed `DiagramToolLibrary` & Two-Way AI Collaboration**: Every `ArtifactToolDefinition` declares required `Mutates: boolean` and `Permission`. Agents inspect (`get_full`, `get_diagram_summary`, `list_elements`, `validate_diagram`), edit atomically or in `batch` (`expectedRevisionHash`), propose visual suggestions (`propose_suggestion`), respond to `@Agent` comments (`InvokeAgentInCommentThread`), and co-edit in Realtime `ArtifactWorkspace`. `Workflow` exposes only safe visual inspection/export tools via `ProjectWorkflowToDiagram({ SafeLabelsOnly: true })` and restricts draft/visual mutations to authenticated editors.
+- **L0/L1 (`@memberjunction/diagram-core`) Angular + React 19 Parity**: Angular (`<mj-diagram-studio>` in `@memberjunction/ng-diagram-studio`) and React 19 (`<MJDiagramStudio />` in `@memberjunction/diagram-react`) share the exact same L0 scene/routing/reconciliation engine and L1 `MJDiagramCanvasController` DOM/SVG canvas.
+- **Library Four-Pillar Workspace, Multi-Format Transfer & Shipped Core Flows**: Library Create surfaces **MJ Docs, MJ Sheets, MJ Slides, and MJ Diagrams** together, supports `pageId`/`elementId` deep-link navigation, converts `.vsdx`/`.drawio`/`.lucid`/5 Mermaid dialects/SVG via `DiagramTransferEngine`, and powers all 15 shipped MJ Core Flow agents (C1–C8 Core Workflows plus templates) with validated TB `TypeConfiguration.diagram` overlays. See [MJ Diagrams Guide](MJ_DIAGRAMS_GUIDE.md), [Diagram Core Guide](DIAGRAM_CORE_GUIDE.md), and [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md).
 
 ---
 
@@ -523,7 +550,9 @@ See the complete **[MJ Media Studio Guide](MJ_MEDIA_STUDIO_GUIDE.md)** for full 
 
 ## Related Guides & Package References
 
+- [MJ Diagrams Guide](MJ_DIAGRAMS_GUIDE.md) — Featured guide to sovereign `MJ: Artifacts` JSON + CRDT diagrams, geometric stencils, per-document Canvas Grid, Edit/Suggest/Clean Preview modes, Live Data-Bound ERDs & FLS Org Charts, AI-native two-way diagramming, and L0/L1 Angular + React 19 parity
 - [Diagram Core (`@memberjunction/diagram-core`) Guide](DIAGRAM_CORE_GUIDE.md) — L0/L1/L2A/L3A diagramming engine, multi-format codecs, scene/PDF/PNG renderers, and Studio integration
+- [Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md) — Feature A (Editable ERDs), Feature B (Live FLS-Enforced Org Charts & Data Groups), and React 19 parity
 - [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md) — Unified Workflow Studio authoring, decorative annotation palette, and Shipped Workflow Visual Quality SOP
 - [MJ Docs, Comments, and Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — End-to-end doc authoring, comments, notes, and delegation contract
 - [Anchored Conversations and Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Inline/anchored threads and `@User`/`@Agent` mention tokens

@@ -381,6 +381,26 @@ export interface InboxAccountModel {
   AccountScope: 'Personal' | 'OrgShared' | 'NativeVirtual';
   HealthStatus: InboxAccountHealth;
   LastSyncedAt?: string | null;
+  /** Timestamp of the most recent scheduled background sync attempt for this account. */
+  LastBackgroundSyncAt?: string | null;
+  /** Next scheduled UTC timestamp when background sync will evaluate this account. */
+  NextBackgroundSyncAt?: string | null;
+  /** Sanitized diagnostic error from the most recent failed sync attempt, if any. */
+  LastSyncError?: string | null;
+  /** Count of consecutive failed sync attempts driving exponential backoff. */
+  ConsecutiveSyncErrors?: number;
+  /** Timestamp when the owner was notified of a required re-authentication. */
+  ReauthNotifiedAt?: string | null;
+  /** Optional per-account background sync interval override in minutes (null = org default). */
+  BackgroundSyncIntervalMinutes?: number | null;
+  /** Organization default background sync interval in minutes (Inbox.BackgroundSyncDefaultIntervalMinutes). */
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  /** Admin-enforced minimum background sync interval in minutes (Inbox.BackgroundSyncMinIntervalMinutes). */
+  BackgroundSyncMinIntervalMinutes?: number;
+  /** Whether organization policy allows users to override per-account background sync intervals. */
+  BackgroundSyncAllowUserOverride?: boolean;
+  /** Whether the server-side Unified Inbox Background Sync scheduled job is currently Active. */
+  BackgroundSyncJobEnabled?: boolean;
   IsActive: boolean;
   /** Optional display group label override configured via `SyncPolicyJSON.GroupLabel` / `DisplayName`. */
   GroupLabel?: string | null;
@@ -398,6 +418,10 @@ export interface InboxAccountModel {
   ReactionCapabilities?: InboxReactionCapabilities;
   /** Optional per-channel reaction capabilities for multi-source accounts. */
   ReactionCapabilitiesByChannel?: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
+  /** When non-null, this Inbox account is owned by an AI Agent and appears in the dedicated Agent Inboxes rail section. */
+  AgentID?: string | null;
+  /** Display name of the owning AI Agent (projected from `MJ: Inbox Accounts.Agent`). */
+  AgentName?: string | null;
 }
 
 /** Result returned by host `OnSyncAccount` callback (`Inbox.SyncAccount`). */
@@ -406,6 +430,16 @@ export interface InboxSyncAccountResult {
   AccountID: string;
   SyncedThreads: number;
   SyncedMessages: number;
+  /** True when another worker or tab already held the atomic DB sync lease for this account. */
+  AlreadyInProgress?: boolean;
+  /** Updated account health status after the sync attempt. */
+  HealthStatus?: InboxAccountHealth;
+  /** Optional provider Retry-After delay in seconds when HTTP 429 throttled. */
+  RetryAfterSeconds?: number;
+  /** True when a once-only reauth notification was dispatched for this failure. */
+  ReauthNotified?: boolean;
+  /** Next scheduled background sync timestamp after this attempt. */
+  NextBackgroundSyncAt?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -456,6 +490,8 @@ export interface InboxUpdateAccountSyncPolicyRequest {
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
+  /** Optional per-account background sync interval override in minutes (null restores org default). */
+  BackgroundSyncIntervalMinutes?: number | null;
 }
 
 /** Result returned by host `OnUpdateAccountSyncPolicy` callback (`Inbox.UpdateAccountSyncPolicy`). */
@@ -468,6 +504,10 @@ export interface InboxUpdateAccountSyncPolicyResult {
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
   MaxSyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
   ErrorMessage?: string | null;
 }
 
@@ -590,6 +630,11 @@ export const INBOX_AUTO_MARK_READ_DELAY_PRESETS: ReadonlyArray<number> = Object.
 export const DEFAULT_INBOX_SYNC_LOOKBACK_DAYS = 30; // balances fast onboarding sync with a full month of context
 /** Standard preset lookback windows (days) offered per account in Account & Sync settings. */
 export const INBOX_SYNC_LOOKBACK_PRESET_DAYS: ReadonlyArray<number> = Object.freeze([7, 30, 90, 365]);
+
+/** Default org background sync interval in minutes when unset in application settings. */
+export const DEFAULT_INBOX_BACKGROUND_SYNC_INTERVAL_MINUTES = 5; // 5-minute default cadence across connected Inbox accounts
+/** Preset per-account background sync intervals (minutes) offered when org policy allows user overrides. */
+export const INBOX_BACKGROUND_SYNC_INTERVAL_PRESET_MINUTES: ReadonlyArray<number> = [1, 5, 10, 15, 30, 60];
 
 /** Default width of the slide-in side-by-side Document Preview Pane in pixels. */
 export const DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX = 480; // balanced side-by-side document reading width alongside the thread
@@ -1745,6 +1790,18 @@ export interface InboxMessageModel extends InboxRecordSources {
   Reactions?: InboxMessageReactionModel[];
   /** Normalized provider-agnostic meeting invite metadata (`MetadataJSON.meetingInvite`). */
   MeetingInvite?: InboxMeetingInviteModel | null;
+  /** Sender/content trust classification set by the inbound security gate (`MJ: Inbox Messages.TrustState`). */
+  TrustState?: 'Trusted' | 'Untrusted' | 'Quarantined' | null;
+  /** Inbound sanitizer outcome (`MJ: Inbox Messages.SanitizerStatus`). */
+  SanitizerStatus?: 'Clean' | 'Sanitized' | 'Flagged' | 'Held' | null;
+  /** JSON summary of stripped/flagged elements from the inbound sanitizer. */
+  SanitizerSummaryJSON?: string | null;
+  /** Timestamp when the owning AI Agent finished handling this message (kept separate from human `IsRead`). */
+  AgentHandledAt?: string | null;
+  /** AI Agent Run ID that handled this message (`MJ: Inbox Messages.AgentHandledByRunID`). */
+  AgentHandledByRunID?: string | null;
+  /** JSON record of which channel policy rule matched and what decision was taken. */
+  RuleEvaluationJSON?: string | null;
 }
 
 /** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
@@ -2415,6 +2472,7 @@ export interface InboxWorkspaceData {
   InitialView?: InboxViewKey;
   InitialUserViewID?: string | null;
   InitialChannelID?: string | null;
+  InitialAccountID?: string | null;
   InitialThreadID?: string | null;
   IsLoading?: boolean;
   /** Thread ID currently fetching full messages over the network (never set for cached hits). */

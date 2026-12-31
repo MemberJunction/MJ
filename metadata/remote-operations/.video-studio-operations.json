@@ -15,7 +15,8 @@
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
-      "Status": "Active"
+      "Status": "Active",
+      "RequiredScope": "health:read"
     },
     "primaryKey": {
       "ID": "717D8596-C0CF-4413-B793-82AD54791DBE"

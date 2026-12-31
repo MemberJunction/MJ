@@ -49,6 +49,13 @@
         "Icon": "fa-solid fa-shield-halved",
         "ResourceType": "Custom",
         "DriverClass": "CommunicationComplianceAdminResource"
+      },
+      {
+        "Label": "Setup",
+        "Description": "Guided organization setup for M365 notifications, SendGrid agent email, DKIM verification, Twilio SMS, and org-wide agent policies",
+        "Icon": "fa-solid fa-wand-magic-sparkles",
+        "ResourceType": "Custom",
+        "DriverClass": "CommunicationsTurnkeySetupResource"
       }
     ]
   },

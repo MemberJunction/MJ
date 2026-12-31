@@ -281,6 +281,9 @@ describe('BaseAgent async AIAgentRun persistence & tree roll-up', () => {
         const provider = {
             RunView: vi.fn(async (params: { EntityName: string }) => {
                 runViewCalls.push(params.EntityName);
+                if (params.EntityName === "MJ: Conversations") {
+                    return { Success: true, Results: [{ ID: CONV_ID, CapabilityEnvelopeJSON: null }] };
+                }
                 return { Success: true, Results: [] };
             }),
             GetEntityObject: vi.fn(async (entityName: string) => {
@@ -406,7 +409,11 @@ describe('BaseAgent async AIAgentRun persistence & tree roll-up', () => {
 
     it('fails fast when root AIAgentRun initial INSERT returns false (root durability guarantee)', async () => {
         const provider = {
-            RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+            RunView: vi.fn(async (params?: { EntityName?: string }) => (
+                params?.EntityName === "MJ: Conversations"
+                    ? { Success: true, Results: [{ ID: CONV_ID, CapabilityEnvelopeJSON: null }] }
+                    : { Success: true, Results: [] }
+            )),
             GetEntityObject: vi.fn(async (entityName: string) => {
                 if (entityName === 'MJ: AI Agent Runs') {
                     return {

@@ -54,3 +54,4 @@ export {
     BuildMentionResourceUrl
 } from './mentionNotificationHandler';
 export * from './scoped-notification-config-resolver';
+export * from './sms-provider-resolution';

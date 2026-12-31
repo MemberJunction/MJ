@@ -79,6 +79,64 @@ export class LazyModuleRegistry {
   private pendingLoads = new Map<string, Promise<void>>();
 
   /**
+   * Resolves a compound key (`BaseClassName::Key`) against `this.registry` using
+   * exact match first, then trimmed case-insensitive comparison.
+   */
+  private findExactCompoundKey(compoundKey: string): string | undefined {
+    if (!compoundKey) {
+      return undefined;
+    }
+    if (this.registry.has(compoundKey)) {
+      return compoundKey;
+    }
+    const lowerTarget = compoundKey.trim().toLowerCase();
+    for (const key of this.registry.keys()) {
+      if (key.trim().toLowerCase() === lowerTarget) {
+        return key;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Synchronously returns `true` when an explicit (non-wildcard) lazy chunk mapping is
+   * registered for `compoundKey` (exact or case-insensitive `BaseClassName::Key` match).
+   */
+  public Has(compoundKey: string): boolean {
+    return this.findExactCompoundKey(compoundKey) !== undefined;
+  }
+
+  /**
+   * Synchronously returns `true` when an explicit lazy chunk is registered for `compoundKey`
+   * AND that chunk has not finished loading yet.
+   */
+  public HasUnloaded(compoundKey: string): boolean {
+    const canonical = this.findExactCompoundKey(compoundKey);
+    if (!canonical) {
+      return false;
+    }
+    const chunk = this.registry.get(canonical);
+    return !!chunk && !this.loadedChunks.has(chunk.chunkId);
+  }
+
+  /**
+   * Loads the explicit lazy chunk registered for `compoundKey` (normalized case-insensitively),
+   * independent of whether `ClassFactory` already holds a lower-priority eager registration.
+   */
+  public async LoadExact(compoundKey: string): Promise<boolean> {
+    const canonical = this.findExactCompoundKey(compoundKey);
+    if (!canonical) {
+      return false;
+    }
+    const chunk = this.registry.get(canonical);
+    if (!chunk) {
+      return false;
+    }
+    await this.loadChunk(chunk);
+    return true;
+  }
+
+  /**
    * Register a single compound key with the chunk that provides it.
    * @param compoundKey Format: "BaseClassName::Key" (e.g., "BaseResourceComponent::HomeDashboard")
    * @param chunk The chunk descriptor (stable id + dynamic import)
@@ -225,9 +283,9 @@ export class LazyModuleRegistry {
    * @param compoundKey Format: "BaseClassName::Key" (e.g., "BaseResourceComponent::HomeDashboard")
    */
   async Load(compoundKey: string): Promise<boolean> {
-    // Primary: exact compound key. Correct and precise when the runtime base-class name
-    // happens to match the generated config.
-    const exact = this.registry.get(compoundKey);
+    // Primary: canonical exact compound key (trimmed, case-insensitive).
+    const canonicalKey = this.findExactCompoundKey(compoundKey);
+    const exact = canonicalKey ? this.registry.get(canonicalKey) : undefined;
     if (exact) {
       await this.loadChunk(exact);
       return true;

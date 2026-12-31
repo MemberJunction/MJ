@@ -276,6 +276,11 @@ export class MessageResult {
      */
     public ComplianceBlocked?: boolean;
     /**
+     * True when the message failed local processing (template rendering, etc.) before any provider was contacted.
+     * The same message would fail on every provider, so callers with a provider fallback chain should stop.
+     */
+    public ProcessingFailed?: boolean;
+    /**
      * True when this result was produced by a dry-run send (`Message.DryRun` was true): the
      * provider ran its full preflight + payload construction and reported success WITHOUT
      * contacting its external service. Absent/false for real sends.

@@ -58,16 +58,18 @@ export class WorkflowDraftServerOperation extends WorkflowDraftOperation {
         user: UserInfo,
         context?: RemoteOpServerContext,
     ): Promise<boolean> {
-        if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user)) {
+        if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user) || user.MagicLinkScope) {
             return false;
         }
         if (IsOwnerOrSystemUser(user)) {
             return true;
         }
-        const provider = context?.provider;
-        const canCreateAgents = Boolean(provider?.EntityByName('MJ: AI Agents')?.GetUserPermisions(user).CanCreate);
-        const canCreateArtifacts = Boolean(provider?.EntityByName('MJ: Artifacts')?.GetUserPermisions(user).CanCreate);
-        return canCreateAgents || canCreateArtifacts;
+        const agentEntity = context?.provider?.EntityByName?.('MJ: AI Agents');
+        if (!agentEntity) {
+            return false;
+        }
+        const perms = agentEntity.GetUserPermisions(user);
+        return Boolean(perms.CanCreate || perms.CanUpdate);
     }
 
     protected async InternalExecute(

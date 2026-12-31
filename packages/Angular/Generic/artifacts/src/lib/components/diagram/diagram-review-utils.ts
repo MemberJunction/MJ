@@ -318,7 +318,10 @@ export function ComputeDiagramSuggestionTargetHash(doc: DiagramDocument, record:
                 case 'set-meta': {
                     const metaRec = ExtractDiagramMetaRecord(canon);
                     const snap: Record<string, unknown> = { ID: canon.ID };
-                    for (const f of DIAGRAM_META_MUTABLE_KEYS) snap[f] = metaRec[f] ?? null;
+                    for (const f of DIAGRAM_META_MUTABLE_KEYS) {
+                        if ((f === 'ShowGrid' || f === 'InitialViewport') && metaRec[f] === undefined) continue;
+                        snap[f] = metaRec[f] ?? null;
+                    }
                     targets['meta'] = snap;
                     break;
                 }

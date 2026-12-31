@@ -1296,6 +1296,8 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     async Dispose(): Promise<void> {
+        // A refresh armed by a recent metadata write must not run against the closed connection.
+        await this.StopBackgroundMetadataRefreshes();
         await this._connectionManager.Close();
     }
 
@@ -2218,6 +2220,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             default:
                 return ` ILIKE '%${escapedTerm}%'`;
         }
+    }
+
+    /**
+     * Also accepts a declared column of no recorded length, and a foreign-key name that copies one.
+     * Their expressions return `text` on PostgreSQL however short the values are, so the length does
+     * not mark a large column here, as it does for a stored one.
+     */
+    protected override isTextSearchableType(field: EntityFieldInfo): boolean {
+        if (super.isTextSearchableType(field)) return true;
+        return field.Length === -1 && field.Type?.toLowerCase() === 'nvarchar' && field.DeclaredColumnRecord.Kind === 'Valid';
     }
 
     /**

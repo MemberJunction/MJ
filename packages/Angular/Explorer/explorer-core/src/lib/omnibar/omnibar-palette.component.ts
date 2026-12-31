@@ -21,7 +21,6 @@ import {
 import { OmnibarSearchProvider } from './providers/omnibar-search.provider';
 import { OmnibarSemanticIndexService } from './omnibar-semantic-index.service';
 import { LoadOmnibarProviders } from './index';
-import { IsInboxSearchEntity, TryOpenInboxSearchResult } from '../utils/inbox-search-navigation';
 
 /** One rendered result row: the suggestion + presentation extras. */
 interface OmnibarRow {
@@ -437,12 +436,15 @@ export class OmnibarPaletteComponent implements OnDestroy {
         }
         switch (nav.kind) {
             case 'record': {
-                if (IsInboxSearchEntity(nav.entityName)) {
-                    void this.openRecordOrInboxThread(nav.entityName, nav.recordId, nav.rawMetadata);
-                } else {
-                    const entityInfo = this.search.Provider.EntityByName(nav.entityName);
-                    this.navigation.OpenEntityRecord(nav.entityName, CompositeKey.FromURLSegment(entityInfo, nav.recordId));
-                }
+                const entityInfo = this.search.Provider.EntityByName(nav.entityName);
+                this.navigation.OpenEntityRecord(
+                    nav.entityName,
+                    CompositeKey.FromURLSegment(entityInfo, nav.recordId),
+                    {
+                        Provider: this.search.Provider,
+                        ...(nav.rawMetadata ? { SearchResultMetadata: nav.rawMetadata } : {}),
+                    }
+                );
                 break;
             }
             case 'entity-list':
@@ -490,23 +492,6 @@ export class OmnibarPaletteComponent implements OnDestroy {
         const opts = this.SelectedScopeIDs.length > 0 ? { scopeIDs: [...this.SelectedScopeIDs] } : undefined;
         this.navigation.OpenSearch(query, opts);
         this.Close();
-    }
-
-    /** Route Inbox thread/message hits into Unified Inbox; all other entities open as records. */
-    private async openRecordOrInboxThread(entityName: string, recordId: string, rawMetadata?: string): Promise<void> {
-        const handled = await TryOpenInboxSearchResult({
-            EntityName: entityName,
-            RecordID: recordId,
-            RawMetadata: rawMetadata,
-            Navigation: this.navigation,
-            AppManager: this.appManager,
-            Provider: this.search.Provider,
-        });
-        if (handled) {
-            return;
-        }
-        const entityInfo = this.search.Provider.EntityByName(entityName);
-        this.navigation.OpenEntityRecord(entityName, CompositeKey.FromURLSegment(entityInfo, recordId));
     }
 
     /** '@' selection: switch to the Chat app pre-addressed to the agent. */
