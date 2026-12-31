@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { RunView, RunViewParams } from "@memberjunction/core";
+import { RunView, RunViewParams, Metadata, ProjectEntityValueRowsForUser } from "@memberjunction/core";
 
 /**
  * Generic action for retrieving multiple records from any entity with filtering and sorting capabilities.
@@ -117,7 +117,10 @@ export class GetRecordsAction extends BaseAction {
                 };
             }
 
-            const records = result.Results || [];
+            // In-process reads carry decrypted values, so the rows get the API's encrypted-field rule here.
+            const md = params.Provider ?? new Metadata();
+            const rawRecords = result.Results || [];
+            const records = ProjectEntityValueRowsForUser(md, md.EntityByName(entityName), rawRecords, params.ContextUser) ?? rawRecords;
             const totalCount = result.TotalRowCount || records.length;
 
             // Build success message

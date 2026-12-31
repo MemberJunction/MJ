@@ -83,7 +83,7 @@ export class DeleteRecordAction extends BaseRecordMutationAction {
 
             // Store the record data before deletion
             // fls-guard: loaded as params.ContextUser; width follows its user
-            const deletedRecordData = entity.GetAll();
+            const deletedRecordData = this.projectForCaller(entity.GetAll(), entityInfo!, params);
 
             // Delete the record
             const deleteResult = await entity.Delete();

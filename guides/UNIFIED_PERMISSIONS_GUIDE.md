@@ -228,6 +228,8 @@ The records that define access are written only by an **Owner** (a user whose `M
 
 Turning `EnableFieldLevelSecurity` on or off for an entity is Owner-only too: switching it on writes per-field rules, and switching it off stops every rule applying.
 
+A field's encryption settings on `MJ: Entity Fields` (`Encrypt`, `EncryptionKeyID`, `AllowDecryptInAPI`, `SendEncryptedValue`) are Owner-only as well, because they decide whether API callers can read its plaintext. For the secrets listed in `packages/MJCore/src/generic/protectedEncryptedFields.ts` nobody can open them up, Owners included: the save is refused, and the server ignores such a row if one is written directly in SQL.
+
 It is the same rule as `MJ: Roles`. An Owner still needs `CanCreate`/`CanUpdate`/`CanDelete` on these entities through one of their roles.
 
 **Where it is enforced.** In the server entity classes, so it holds on every write path that goes through entity objects, including GraphQL, REST, actions, metadata sync and server code, and a `ReplayOnly` save is held to it too. Raw SQL (migrations, CodeGen) is unaffected. Metadata sync and CodeGen run as the system user, which is an Owner. Cloning an Application copies its Application Roles, and cloning an Action copies its Action Authorizations, so both clone configurations require an Owner, as the Roles one already does.

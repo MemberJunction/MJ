@@ -274,7 +274,9 @@ The encryption system provides secure-by-default API responses controlled by two
 |---|---|---|
 | `true` | N/A | Decrypted plaintext |
 | `false` | `true` | Encrypted ciphertext (`$ENC$...`) |
-| `false` | `false` | `NULL` (most secure, **default**) |
+| `false` | `false` | The placeholder `[!ENCRYPTED$]` (most secure, **default**) |
+
+Core secrets such as `MJ: Credentials.Values` always behave as the last row, whatever their flags say: `IsProtectedEncryptedField` in `@memberjunction/core` names them, and no setting makes an API return them. Server-side code still reads them decrypted.
 
 ## Key Source Providers
 
@@ -555,7 +557,7 @@ The encryption infrastructure uses three metadata entities plus extensions to En
    - Random IVs for each encryption operation prevent pattern analysis
 
 3. **API Security**
-   - Default: encrypted fields return `null` to API clients
+   - Default: API clients get the placeholder `[!ENCRYPTED$]` in place of an encrypted value
    - Explicitly enable `AllowDecryptInAPI` only when needed
    - Use `SendEncryptedValue` for client-side decryption scenarios
 
@@ -583,10 +585,10 @@ The encryption infrastructure uses three metadata entities plus extensions to En
 - The data may be corrupted
 - Auth tag mismatch indicates the data was tampered with or the wrong key was used
 
-### API returns null for encrypted fields
+### API returns `[!ENCRYPTED$]` for encrypted fields
 - Check the `AllowDecryptInAPI` flag on the EntityField
 - The default is `false` for security
-- Set to `true` if API clients need plaintext
+- Set to `true` if API clients need plaintext. This has no effect on protected core secrets (see [`protectedEncryptedFields.ts`](../MJCore/src/generic/protectedEncryptedFields.ts))
 
 ## Dependencies
 

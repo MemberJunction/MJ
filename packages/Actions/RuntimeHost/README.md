@@ -115,6 +115,7 @@ Each handler checks:
 1. Caller's `RuntimeActionConfiguration.permissions` allowlist (or `allowAny*` flags)
 2. The context's `abortSignal` (for cancellation)
 3. User context is threaded through so MJ row-level security still applies
+4. Records and view rows are projected for that user: a field they may not read is left out, and an encrypted field the API may not decrypt arrives as `[!ENCRYPTED$]`. Saving that placeholder back leaves the stored value unchanged
 
 On permission denial, handlers throw; the sandbox re-throws inside the user's code as a runtime error.
 
