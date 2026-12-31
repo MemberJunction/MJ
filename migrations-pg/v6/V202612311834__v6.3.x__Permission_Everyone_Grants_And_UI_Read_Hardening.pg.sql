@@ -3709,7 +3709,7 @@ SELECT DISTINCT
   "w"."PinnedAgentID",
   'Role',
   "w"."GuestRoleID",
-  NULL,
+  NULL::UUID,
   TRUE,
   TRUE,
   FALSE,
