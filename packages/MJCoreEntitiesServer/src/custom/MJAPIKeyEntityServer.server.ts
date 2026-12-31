@@ -29,11 +29,8 @@ export class MJAPIKeyEntityServer extends MJAPIKeyEntity {
         try {
             return await super.Save({ ...options, SkipAsyncValidation: false });
         } finally {
-            if (!this.IsSaved) {
-                ConsumeServerMintedCredential(this);
-            } else {
-                ConsumeServerMintedCredential(this);
-            }
+            // The minted-credential marker is single-use whether the save succeeded or not.
+            ConsumeServerMintedCredential(this);
         }
     }
 

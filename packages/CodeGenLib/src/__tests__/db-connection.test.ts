@@ -9,6 +9,7 @@
  * {@link MSSQLConnection} which caches the resolved config and pool.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type * as ConfigModule from '@memberjunction/config';
 
 // Mock heavy/global deps so importing `config.ts` doesn't try to do real I/O.
 // `cosmiconfig` is the one that actually fails without a mock — it would
@@ -23,7 +24,9 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     resolveDbPlatformFromEnv: vi.fn().mockReturnValue('sqlserver'),
 }));
 
-vi.mock('@memberjunction/config', () => ({
+vi.mock('@memberjunction/config', async (importOriginal) => ({
+    // The real strict parser, so config schemas built at import time parse as they do in production.
+    StrictBoolean: (await importOriginal<typeof ConfigModule>()).StrictBoolean,
     mergeConfigs: vi.fn((...configs: unknown[]) => Object.assign({}, ...configs)),
     parseBooleanEnv: vi.fn(() => false),
 }));

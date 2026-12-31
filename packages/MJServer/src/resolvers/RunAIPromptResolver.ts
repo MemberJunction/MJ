@@ -158,6 +158,46 @@ interface SimplePromptModelChoice {
     APIName: string;
 }
 
+/** The caller-supplied `RunAIPrompt` arguments that change how a stored prompt runs. */
+export interface PromptOverrideArguments {
+    SystemPromptOverride?: string | null;
+    SkipValidation?: boolean | null;
+    OmitResultAndMessagesInRunLog?: boolean | null;
+    OverrideModelId?: string | null;
+    OverrideVendorId?: string | null;
+    ConfigurationId?: string | null;
+    ResponseFormat?: string | null;
+    ConversationMessages?: Array<{ role?: string; content?: unknown }>;
+}
+
+/**
+ * Whether a `RunAIPrompt` call changes the stored prompt's configuration or instructions, which
+ * requires Update permission on `MJ: AI Prompts`.
+ *
+ * `systemPromptOverride` counts whenever it is present, including the empty string: the prompt
+ * runner applies any non-null override, so `''` replaces the stored system instructions with
+ * nothing. The model, vendor, configuration and response-format arguments only take effect when
+ * non-empty, so an empty value for those is not an override.
+ */
+export function HasPromptMutatingOverride(args: PromptOverrideArguments): boolean {
+    const hasPrivilegedMessageRole = Boolean(
+        args.ConversationMessages?.some((m) => {
+            const role = typeof m?.role === 'string' ? m.role.trim().toLowerCase() : '';
+            return role === 'system' || role === 'developer';
+        })
+    );
+    return (
+        args.SystemPromptOverride != null ||
+        args.SkipValidation === true ||
+        args.OmitResultAndMessagesInRunLog === true ||
+        Boolean(args.OverrideModelId) ||
+        Boolean(args.OverrideVendorId) ||
+        Boolean(args.ConfigurationId) ||
+        Boolean(args.ResponseFormat) ||
+        hasPrivilegedMessageRole
+    );
+}
+
 @RefuseScopeLimitedPrincipals()
 @RefuseImpersonationSessions()
 @Resolver()
@@ -285,21 +325,16 @@ export class RunAIPromptResolver extends ResolverBase {
                 }
 
                 // Override gate: require Update permission on MJ: AI Prompts when mutating prompt configuration or system instructions
-                const hasPrivilegedMessageRole = Boolean(
-                    parsedConversationMessages?.some((m) => {
-                        const role = typeof m?.role === 'string' ? m.role.trim().toLowerCase() : '';
-                        return role === 'system' || role === 'developer';
-                    })
-                );
-                const hasPromptMutatingOverride =
-                    Boolean(systemPromptOverride) ||
-                    skipValidation === true ||
-                    omitResultAndMessagesInRunLog === true ||
-                    Boolean(overrideModelId) ||
-                    Boolean(overrideVendorId) ||
-                    Boolean(configurationId) ||
-                    Boolean(responseFormat) ||
-                    hasPrivilegedMessageRole;
+                const hasPromptMutatingOverride = HasPromptMutatingOverride({
+                    SystemPromptOverride: systemPromptOverride,
+                    SkipValidation: skipValidation,
+                    OmitResultAndMessagesInRunLog: omitResultAndMessagesInRunLog,
+                    OverrideModelId: overrideModelId,
+                    OverrideVendorId: overrideVendorId,
+                    ConfigurationId: configurationId,
+                    ResponseFormat: responseFormat,
+                    ConversationMessages: parsedConversationMessages,
+                });
 
                 if (hasPromptMutatingOverride) {
                     const canUpdatePrompt = promptEntity.EntityInfo.CheckPermissions(currentUser, EntityPermissionType.Update, false);

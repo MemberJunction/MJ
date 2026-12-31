@@ -193,7 +193,10 @@ describe('RunDesktopControlGoal', () => {
     expect(firstQuery).toContain('RunAIPrompt(');
     expect(firstVars['promptId']).toBe('resolved-planner-uuid');
     expect(firstVars['effortLevel']).toBe('minimal');
-    expect(firstVars['responseFormat']).toBe('JSON');
+    expect(firstVars).not.toHaveProperty('responseFormat');
+    expect(firstVars).not.toHaveProperty('omitResultAndMessagesInRunLog');
+    expect(firstQuery).not.toContain('responseFormat');
+    expect(firstQuery).not.toContain('omitResultAndMessagesInRunLog');
     expect(firstVars['overrideModelId']).toBeUndefined();
 
     // Verify multimodal screenshot attachment rides inside ChatMessage.content blocks
@@ -244,6 +247,71 @@ describe('RunDesktopControlGoal', () => {
     expect(result.Success).toBe(true);
     const vars = executeGql.mock.calls[0][1] as Record<string, unknown>;
     expect(vars['overrideModelId']).toBe('model-h2');
+  });
+
+  it('omits the model override and warns once when the current user may not choose the planner model', async () => {
+    aiEngineState.Models = [
+      { ID: 'model-h2', Name: 'Gemini 4 Hydrogen', APIName: 'gemini-4-hydrogen', IsActive: true },
+    ];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const executeGql = vi
+        .fn()
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini 3.5 Flash-Lite',
+            parsedResult: JSON.stringify({ action: 'click', x: 500, y: 250, summary: 'Open pane.' }),
+          },
+        })
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini 3.5 Flash-Lite',
+            parsedResult: JSON.stringify({ action: 'done', summary: 'Complete.' }),
+          },
+        });
+      const canOverride = vi.fn().mockReturnValue(false);
+
+      const result = await RunDesktopControlGoal({
+        Goal: 'Verify screen',
+        Bridge: createBridge('active'),
+        Provider: { ExecuteGQL: executeGql, CanOverridePromptModel: canOverride },
+        PreferredModels: ['Gemini 4 Hydrogen'],
+      });
+
+      expect(result.Success).toBe(true);
+      expect(executeGql).toHaveBeenCalledTimes(2);
+      for (const call of executeGql.mock.calls) {
+        expect(call[1] as Record<string, unknown>).not.toHaveProperty('overrideModelId');
+      }
+      const overrideWarnings = warnSpy.mock.calls.filter((args) => String(args[0]).includes('requested planner model was not used'));
+      expect(overrideWarnings).toHaveLength(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('sends the model override when the current user may choose the planner model', async () => {
+    aiEngineState.Models = [
+      { ID: 'model-h2', Name: 'Gemini 4 Hydrogen', APIName: 'gemini-4-hydrogen', IsActive: true },
+    ];
+    const executeGql = vi.fn().mockResolvedValueOnce({
+      RunAIPrompt: {
+        success: true,
+        modelName: 'Gemini 4 Hydrogen',
+        parsedResult: JSON.stringify({ action: 'done', summary: 'Already complete.' }),
+      },
+    });
+
+    await RunDesktopControlGoal({
+      Goal: 'Verify screen',
+      Bridge: createBridge('active'),
+      Provider: { ExecuteGQL: executeGql, CanOverridePromptModel: () => true },
+      PreferredModels: ['Gemini 4 Hydrogen'],
+    });
+
+    expect((executeGql.mock.calls[0][1] as Record<string, unknown>)['overrideModelId']).toBe('model-h2');
   });
 
   it('falls back cleanly to legacy RunAIPrompt query when an older server rejects effortLevel/modelName', async () => {

@@ -18,6 +18,6 @@ describe('Read failure construction', () => {
         expect(ReadLimits.QueryFailure({}, refusal).ErrorMessage).toBe(refusal.message);
         const failure = ReadLimits.ViewFailure(new ReadLimitError());
         expect(IsClientSafeRefusal({ ...failure })).toBe(true);
-        expect(failure.ErrorMessage).toBe('Resource limit exceeded.');
+        expect(failure.ErrorMessage).toBe('Read limit exceeded: view result exceeded the configured-row limit (MaxViewRows). Request a smaller page.');
     });
 });

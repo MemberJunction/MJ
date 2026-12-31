@@ -87,4 +87,20 @@ describe('EntityOperations identity', () => {
     expect(mockRunView).toHaveBeenCalledTimes(1);
     expect(mockRunView.mock.calls[0][1]).toBe(cachedUsers[1]);
   });
+
+  it.each([
+    ['inactive', 'inactive@example.com'],
+    ['the built-in System user', 'not.set@nowhere.com'],
+  ])('refuses every operation when the configured user is %s', async (_label, email) => {
+    settings.userEmail = email;
+    const ops = makeOps();
+    for (const operation of ['get', 'create', 'update', 'delete', 'query']) {
+      const result = await ops.ProcessOperation(operation, 'Contacts', { ID: '1' });
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toMatch(/inactive or a built-in System\/Anonymous principal/);
+    }
+    expect(mockRunView).not.toHaveBeenCalled();
+    expect(mockGetEntityObject).not.toHaveBeenCalled();
+  });
 });
+

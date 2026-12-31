@@ -57,17 +57,13 @@ const RUN_AI_PROMPT_MUTATION = `
     $promptId: String!,
     $messages: String,
     $overrideModelId: String,
-    $responseFormat: String,
-    $effortLevel: String,
-    $omitResultAndMessagesInRunLog: Boolean
+    $effortLevel: String
   ) {
     RunAIPrompt(
       promptId: $promptId,
       messages: $messages,
       overrideModelId: $overrideModelId,
-      responseFormat: $responseFormat,
-      effortLevel: $effortLevel,
-      omitResultAndMessagesInRunLog: $omitResultAndMessagesInRunLog
+      effortLevel: $effortLevel
     ) {
       success
       output
@@ -84,14 +80,12 @@ const RUN_AI_PROMPT_LEGACY_MUTATION = `
   mutation RunDesktopControlVisionPlannerLegacy(
     $promptId: String!,
     $messages: String,
-    $overrideModelId: String,
-    $responseFormat: String
+    $overrideModelId: String
   ) {
     RunAIPrompt(
       promptId: $promptId,
       messages: $messages,
-      overrideModelId: $overrideModelId,
-      responseFormat: $responseFormat
+      overrideModelId: $overrideModelId
     ) {
       success
       output
@@ -152,6 +146,13 @@ interface DragTargetCoords {
 /** Narrow GraphQL execution contract satisfied structurally by `GraphQLDataProvider`. */
 export interface DesktopGoalPromptProvider {
   ExecuteGQL<T>(query: string, variables?: Record<string, unknown>): Promise<T>;
+  /**
+   * Reports whether the current user may choose the planner model for a single call. The server
+   * accepts a per-call model override only from users who can update `MJ: AI Prompts`, so when this
+   * returns `false` the runner omits the override and the prompt's configured model is used.
+   * When the method is not implemented the override is sent and the server decides.
+   */
+  CanOverridePromptModel?(): boolean;
 }
 
 /** Type guard checking whether a metadata provider exposes `ExecuteGQL`. */
@@ -243,6 +244,8 @@ interface GoalLoopState {
   LastModelName: string | null;
   LastActiveWindow: Record<string, unknown> | undefined;
   StepsExecuted: number;
+  /** Set once the runner has warned that a requested model override was omitted for this goal. */
+  ModelOverrideOmittedWarned: boolean;
 }
 
 /** Executes the observe -> plan -> act -> verify loop (unbounded by default; guarded by lease TTL, mouse takeover, AbortSignal, and repeat detection). */
@@ -261,6 +264,7 @@ export async function RunDesktopControlGoal(
   const visualGuidance = options.VisualGuidance?.trim() || undefined;
   const promptId = await ResolveDesktopVisionPlannerPromptId(options.PromptId);
   const overrideModelId = resolveOverrideModelId(options.PreferredModels);
+  const canOverrideModel = options.Provider.CanOverridePromptModel?.() ?? true;
   const frameProcessor = options.FrameProcessor ?? CreateDefaultFrameProcessor();
   const loopState = createInitialLoopState();
 
@@ -330,12 +334,8 @@ export async function RunDesktopControlGoal(
     const axCatalog = renderedZoom
       ? ''
       : buildAccessibilityCatalogFromResponse(obs.AccessibilityTreeRes, displayRect);
-    const canUpdatePrompts = Boolean(
-      options.Provider.EntityByName('MJ: AI Prompts')?.GetUserPermisions(options.Provider.CurrentUser).CanUpdate
-    );
-    const roundOverrideModelId = canUpdatePrompts
-      ? (loopState.EscalateNextRound ? resolveOverrideModelId([ESCALATION_MODEL_NAME]) : overrideModelId)
-      : undefined;
+    const requestedModelId = loopState.EscalateNextRound ? resolveOverrideModelId([ESCALATION_MODEL_NAME]) : overrideModelId;
+    const roundOverrideModelId = applyModelOverridePermission(requestedModelId, canOverrideModel, loopState);
     const roundEffortLevel = loopState.EscalateNextRound ? ESCALATION_EFFORT_LEVEL : effortLevel;
     loopState.EscalateNextRound = false;
 
@@ -452,6 +452,7 @@ function createInitialLoopState(): GoalLoopState {
     LastModelName: null,
     LastActiveWindow: undefined,
     StepsExecuted: 0,
+    ModelOverrideOmittedWarned: false,
   };
 }
 
@@ -1454,6 +1455,29 @@ export async function ResolveDesktopVisionPlannerPromptId(explicitPromptId?: str
   return DESKTOP_CONTROL_VISION_PLANNER_PROMPT_ID;
 }
 
+/**
+ * Returns the model override to send for a round. When the current user may not choose the model,
+ * the override is omitted so the call runs on the prompt's configured model, and a single console
+ * warning per goal records that the requested model was not used.
+ */
+function applyModelOverridePermission(
+  requestedModelId: string | undefined,
+  canOverrideModel: boolean,
+  loopState: GoalLoopState
+): string | undefined {
+  if (!requestedModelId || canOverrideModel) {
+    return requestedModelId;
+  }
+  if (!loopState.ModelOverrideOmittedWarned) {
+    loopState.ModelOverrideOmittedWarned = true;
+    console.warn(
+      '[DesktopControl] The requested planner model was not used: choosing a model per call requires Update permission on MJ: AI Prompts. ' +
+        "Running with the prompt's configured model instead."
+    );
+  }
+  return undefined;
+}
+
 function resolveOverrideModelId(preferredModels?: readonly string[]): string | undefined {
   if (!preferredModels || preferredModels.length === 0) {
     return undefined;
@@ -1483,7 +1507,7 @@ function resolveOverrideModelId(preferredModels?: readonly string[]): string | u
 function isUnsupportedPromptSchemaExtension(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
-    (message.includes('Unknown argument') && (message.includes('"effortLevel"') || message.includes('"omitResultAndMessagesInRunLog"'))) ||
+    (message.includes('Unknown argument') && message.includes('"effortLevel"')) ||
     (message.includes('Cannot query field') && message.includes('"modelName"'))
   );
 }
@@ -1512,9 +1536,7 @@ async function executeVisionPlannerPrompt(
     promptId: string;
     messages: string;
     overrideModelId?: string;
-    responseFormat: string;
     effortLevel: string;
-    omitResultAndMessagesInRunLog?: boolean;
   }
 ): Promise<RunAIPromptGqlResponse> {
   try {
@@ -1523,7 +1545,7 @@ async function executeVisionPlannerPrompt(
     if (!isUnsupportedPromptSchemaExtension(error)) {
       throw error;
     }
-    const { effortLevel: _omitted, omitResultAndMessagesInRunLog: _omittedLog, ...legacyVariables } = variables;
+    const { effortLevel: _omitted, ...legacyVariables } = variables;
     return provider.ExecuteGQL<RunAIPromptGqlResponse>(RUN_AI_PROMPT_LEGACY_MUTATION, legacyVariables);
   }
 }
@@ -1577,13 +1599,13 @@ async function requestNextActions(params: {
     },
   ];
 
+  // The prompt's own metadata sets a JSON response format, and the server keeps this prompt's
+  // messages and result out of the run log, so neither is sent as a per-call override.
   const response = await executeVisionPlannerPrompt(params.provider, {
     promptId: params.promptId,
     messages: JSON.stringify(messages),
     ...(params.overrideModelId ? { overrideModelId: params.overrideModelId } : {}),
-    responseFormat: 'JSON',
     effortLevel: params.effortLevel,
-    omitResultAndMessagesInRunLog: true,
   });
   const payload = response?.RunAIPrompt;
   const modelName = extractModelNameFromPayload(payload);

@@ -724,17 +724,16 @@ async function handleRefreshTokenGrant(
     // Exchange refresh token with upstream provider
     const upstreamTokens = await refreshUpstreamToken(refresh_token, config);
 
-    // Always re-validate the upstream user on refresh; never fall back to passing through
-    // raw upstream tokens when validation fails (deactivated user, unverified email, system/anon).
+    // Re-check the upstream user on every refresh. See isRefreshRefused for when this ends the grant.
     const userValidation = await validateUpstreamUser(upstreamTokens, config);
-    if (!userValidation.valid || !userValidation.user) {
+    if (isRefreshRefused(userValidation, jwtIssuer !== undefined)) {
       console.warn(`OAuth Proxy: User validation failed during refresh: ${userValidation.error ?? 'User validation failed'}`);
       sendTokenError(res, 'invalid_grant', userValidation.error ?? 'User validation failed');
       return;
     }
 
     // If JWT issuer is configured, issue a new proxy JWT for the validated user
-    if (jwtIssuer) {
+    if (jwtIssuer && userValidation.user) {
       const { user } = userValidation;
       const scopes = upstreamTokens.scope?.split(' ') ?? ['openid', 'profile', 'email'];
 
@@ -879,6 +878,13 @@ async function refreshUpstreamToken(
 interface UserValidationResult {
   valid: boolean;
   error?: string;
+  /**
+   * True when the token named a user who must not sign in: the email address is not acceptable
+   * as verified, or the MemberJunction user is inactive or a built-in System/Anonymous principal.
+   * False or absent when the token could not identify anyone (no decodable token, no email claim)
+   * or no MemberJunction user has the address.
+   */
+  refused?: boolean;
   user?: {
     mjUserId: string;
     email: string;
@@ -941,8 +947,26 @@ async function screenUpstreamEmail(
 }
 
 /**
+ * Decides whether a refresh_token grant ends with `invalid_grant` after re-checking the user.
+ *
+ * With JWT signing on, the proxy signs a token for a specific MemberJunction user, so the refresh
+ * is refused unless that user was found and allowed. In pass-through mode the upstream token is
+ * returned unchanged and every MCP request still resolves and checks its user (active, not a
+ * built-in principal) from that token, so the refresh is refused only when the token identifies a
+ * user who must not sign in; an upstream token that cannot be decoded (for example an opaque
+ * access token with no ID token) does not by itself end the grant.
+ */
+function isRefreshRefused(validation: UserValidationResult, signsProxyTokens: boolean): boolean {
+  if (signsProxyTokens) {
+    return !validation.valid || !validation.user;
+  }
+  return validation.refused === true;
+}
+
+/**
  * Validates user from upstream tokens by extracting email and looking up MJ user.
- * This is only called when JWT signing is enabled.
+ * Called on the authorization callback when JWT signing is enabled, and on every refresh_token
+ * grant in both modes (see {@link isRefreshRefused} for how a refresh uses the result).
  */
 async function validateUpstreamUser(
   upstreamTokens: TokenResponse,
@@ -965,7 +989,7 @@ async function validateUpstreamUser(
 
     const screened = await screenUpstreamEmail(decoded, config);
     if (screened.error) {
-      return { valid: false, error: screened.error };
+      return { valid: false, refused: true, error: screened.error };
     }
     const email = screened.email;
 
@@ -979,10 +1003,14 @@ async function validateUpstreamUser(
     const upstreamProvider = config.upstream.providerName ?? 'upstream';
 
     // Look up MemberJunction user by email
-    const mjUser = await lookupMJUser(email);
-    if (!mjUser) {
+    const lookup = await lookupMJUser(email);
+    if (lookup.status === 'refused') {
+      return { valid: false, refused: true, error: 'User is not allowed to sign in' };
+    }
+    if (lookup.status === 'not_found') {
       return { valid: false, error: `User not found in MemberJunction: ${email}` };
     }
+    const mjUser = lookup.user;
 
     return {
       valid: true,
@@ -999,22 +1027,31 @@ async function validateUpstreamUser(
   }
 }
 
+/** Outcome of looking up the MemberJunction user for an upstream email address. */
+type MJUserLookupResult =
+  | { status: 'found'; user: { ID: string; Email: string } }
+  | { status: 'refused' }
+  | { status: 'not_found' };
+
 /**
  * Looks up a MemberJunction user by email.
  * Uses the MJServer auth provider infrastructure if available.
  */
-async function lookupMJUser(email: string): Promise<{ ID: string; Email: string } | null> {
+async function lookupMJUser(email: string): Promise<MJUserLookupResult> {
   try {
     // Try to use the MJServer verifyUserRecord function
     const { verifyUserRecord } = await LoadMJServerModule();
     const user = await verifyUserRecord(email);
-    if (!user || !user.IsActive || IsSystemUserIdentity(user) || IsAnonymousUserIdentity(user)) {
-      return null;
+    if (!user) {
+      return { status: 'not_found' };
     }
-    return { ID: user.ID, Email: user.Email };
+    if (!user.IsActive || IsSystemUserIdentity(user) || IsAnonymousUserIdentity(user)) {
+      return { status: 'refused' };
+    }
+    return { status: 'found', user: { ID: user.ID, Email: user.Email } };
   } catch (error) {
     console.error('OAuth Proxy: Failed to lookup user:', error);
-    return null;
+    return { status: 'not_found' };
   }
 }
 

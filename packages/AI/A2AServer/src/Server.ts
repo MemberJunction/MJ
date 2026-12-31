@@ -1,4 +1,4 @@
-import { IsAnonymousUserIdentity, IsSystemUserIdentity, ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RLSSessionContext, UserInfo } from "@memberjunction/core";
+import { ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RLSSessionContext, UserInfo } from "@memberjunction/core";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { DiscoverMJConfig, LoadDynamicPackages } from "@memberjunction/dynamic-packages";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -15,6 +15,7 @@ import { ShutdownRegistry } from "@memberjunction/global";
 import { CreateA2ATaskStore, DurableEntityA2ATaskStore, RESUBSCRIBE_STALE_AFTER_MS, TERMINAL_STATUSES, Task, TaskStatus, Message, Artifact } from "./TaskStore.js";
 import { AgentCard, AgentCardAgentCapability, AgentCardEntityCapability, BuildAgentCard, ResolveAgentCardIdentity } from "./AgentCard.js";
 import { CreateTaskOperations } from "./TaskOperations.js";
+import { ResolveA2ARequestUser } from "./A2APrincipal.js";
 import { HandleTaskSend, TASK_NOT_FOUND_MESSAGE, TASK_NOT_SAVED_MESSAGE, type TaskSendOutcome, type TaskSendRequest } from "./TaskSend.js";
 
 // A2A Server Configuration
@@ -182,14 +183,10 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
             return;
         }
 
-        // Hydrate from UserCache so UserRoles are populated for permission/RLS evaluation,
-        // and refuse inactive, System, or Anonymous principals on user API keys.
-        const hydratedUser = UserCache.Instance.UserByID(validationResult.User.ID) ?? validationResult.User;
-        if (
-            !hydratedUser.IsActive ||
-            IsSystemUserIdentity(hydratedUser) ||
-            IsAnonymousUserIdentity(hydratedUser)
-        ) {
+        // Run as the cached user (roles populated for permission/RLS evaluation); inactive, System
+        // and Anonymous principals cannot act through user API keys.
+        const hydratedUser = ResolveA2ARequestUser(validationResult.User, (id) => UserCache.Instance.UserByID(id));
+        if (!hydratedUser) {
             LogStatus(`A2A Server: Refused API key for disallowed or inactive principal from ${requestContext.ipAddress}`);
             res.status(401).json({
                 error: {

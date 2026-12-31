@@ -16,7 +16,7 @@
  * The parser, the code generator, the runtime module and the `Environment` prototype are shared by every
  * nunjucks environment in the process, so the guard covers all of them, including templates loaded
  * through `include` and `import`.
- * @module @memberjunction/templates
+ * @module @memberjunction/nunjucks-sandbox
  */
 import nunjucks from 'nunjucks';
 import { IsInheritedMemberName } from './InheritedMemberNames.js';
