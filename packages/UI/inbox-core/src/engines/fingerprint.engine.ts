@@ -102,14 +102,28 @@ function projectAttachments(
 
 function projectReactions(
   reactions: ReadonlyArray<InboxMessageReactionModel> | undefined,
-): ReadonlyArray<readonly [string, string, number, boolean, ReadonlyArray<readonly [string, string]>]> {
+): ReadonlyArray<
+  readonly [
+    string,
+    string,
+    number,
+    boolean,
+    ReadonlyArray<readonly [string, string, string, boolean, string]>,
+  ]
+> {
   if (!reactions || reactions.length === 0) return [];
   return reactions.map((r) => [
     r.Emoji,
     r.ReactionType,
     r.Count,
     Boolean(r.ReactedByMe),
-    (r.Users ?? []).map((u) => [normalizeIdKey(u.ID), u.Name ?? '']),
+    (r.Users ?? []).map((u) => [
+      normalizeIdKey(u.ID),
+      u.Name ?? '',
+      u.Email ?? '',
+      Boolean(u.IsSelf),
+      u.ReactedAt ?? '',
+    ]),
   ]);
 }
 

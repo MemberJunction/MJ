@@ -43,6 +43,12 @@ function stripOuterColons(value: string): string {
   return trimmed.slice(start, end);
 }
 
+/** Resolved Slack user profile descriptor for enriching synced reaction rosters. */
+export interface SlackReactionUserProfile {
+  Name: string;
+  Email?: string;
+}
+
 /**
  * Parse Slack Web API `message.reactions[]` entries into canonical MJ {@link InboxMessageReaction}
  * buckets using {@link SlackShortcodeToEmoji}.
@@ -50,7 +56,7 @@ function stripOuterColons(value: string): string {
 export function ParseSlackReactions(
   rawReactions: ReadonlyArray<SlackRawReaction> | null | undefined,
   selfSlackUserId?: string | null,
-  displayNamesByUserId?: ReadonlyMap<string, string>,
+  displayNamesByUserId?: ReadonlyMap<string, string | SlackReactionUserProfile>,
 ): InboxMessageReaction[] {
   if (!Array.isArray(rawReactions) || rawReactions.length === 0) {
     return [];
@@ -63,10 +69,21 @@ export function ParseSlackReactions(
     if (!name) continue;
     const emoji = SlackShortcodeToEmoji(name);
     const rawUsers = Array.isArray(raw.users) ? raw.users.filter((u): u is string => typeof u === 'string' && u.trim().length > 0) : [];
-    const users = rawUsers.map((uid) => ({
-      ID: uid,
-      Name: displayNamesByUserId?.get(uid) ?? uid,
-    }));
+    const users = rawUsers.map((uid) => {
+      const profile = displayNamesByUserId?.get(uid);
+      const resolvedName =
+        typeof profile === 'string'
+          ? profile.trim() || uid
+          : profile?.Name?.trim() || uid;
+      const resolvedEmail = typeof profile === 'object' && profile?.Email?.trim() ? profile.Email.trim() : undefined;
+      const isSelf = selfLower.length > 0 && uid.trim().toLowerCase() === selfLower;
+      return {
+        ID: uid,
+        Name: resolvedName,
+        ...(resolvedEmail ? { Email: resolvedEmail } : {}),
+        ...(isSelf ? { IsSelf: true } : {}),
+      };
+    });
     const count = typeof raw.count === 'number' && raw.count > 0 ? raw.count : users.length;
     if (count <= 0) continue;
     const reactedByMe =

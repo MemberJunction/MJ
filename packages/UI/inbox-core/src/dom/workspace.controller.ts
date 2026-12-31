@@ -926,6 +926,7 @@ export class MJInboxWorkspaceController {
         ReloadIfVisible: true,
       });
     }
+    this.threadDetailCtrl?.Update({ CurrentUserID: userId });
   }
 
   /** Clear all in-memory calendar window cache entries and invalidate in-flight calendar loads cleanly. */
@@ -2426,6 +2427,7 @@ export class MJInboxWorkspaceController {
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
       LoadingThread: isLoadingSelectedThread,
+      CurrentUserID: this.currentUserID,
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       AgentAccountName: selectedAccountAgentName,

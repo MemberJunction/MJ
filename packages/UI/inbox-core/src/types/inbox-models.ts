@@ -1481,6 +1481,12 @@ export interface InboxParticipantModel {
 export interface InboxMessageReactionUserModel {
   ID?: string;
   Name: string;
+  /** Optional email address or handle for secondary display and avatar lookup. */
+  Email?: string;
+  /** Stable self-identity flag indicating the current viewer/user. */
+  IsSelf?: boolean;
+  /** Optional ISO-8601 timestamp when this reaction was added. */
+  ReactedAt?: string;
 }
 
 /** Video conferencing provider inferred from a meeting join URL. */
