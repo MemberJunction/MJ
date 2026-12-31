@@ -69,7 +69,7 @@ export class AgentActionExecutionHelper {
         const policy = ctx.ActionPolicyHelper;
         const skipBreaker = options?.skipCircuitBreaker === true;
 
-        const capRefusal = CheckActionCapabilityEnvelope(ctx, params, actionEntity, contextUser); if (capRefusal) return capRefusal;
+        const capRefusal = CheckActionCapabilityEnvelope(ctx, params, actionEntity, contextUser, action); if (capRefusal) return capRefusal;
         const binding = policy.ApplyActionBindings(ctx, params, action, actionEntity, options);
         if (binding.Refusal) {
             return policy.RefuseBoundAction(ctx, params, action, actionEntity, binding.Refusal, options);

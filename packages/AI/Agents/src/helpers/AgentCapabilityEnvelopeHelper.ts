@@ -16,20 +16,26 @@ import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
  * @module @memberjunction/ai-agents
  */
 import {
+    type AgentAction,
     type AgentCapabilityEnvelope,
     CAPABILITY_ENVELOPE_DENIED,
     type ExecuteAgentParams,
     type ExecuteAgentResult,
     IntersectCapabilityEnvelopes,
     IsActionAllowedByCapabilityEnvelope,
+    IsDirectExternalSendActionName,
+    IsDraftForApprovalActionName,
     IsSubAgentAllowedByCapabilityEnvelope,
     MergeEnvelopeBoundActionParams,
     ParseCapabilityEnvelopeJSON,
     type MJAIAgentEntityExtended,
 } from '@memberjunction/ai-core-plus';
-import type { ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+
+import { type ActionResult, IsReadOnlyAction, type MJActionEntityExtended } from '@memberjunction/actions-base';
+import { UUIDSet } from '@memberjunction/global';
 import type { AgentRunContext } from './AgentRunContext';
+import { POLICY_APPROVAL_REQUIRED_RESULT_CODE } from './base-agent-types';
 
 export interface CapabilityEnvelopeCarrier {
     CapabilityEnvelopeJSON?: string | null;
@@ -126,28 +132,90 @@ export function IsCleanContextEnvelope(ctx: AgentRunContext, params: ExecuteAgen
     return env?.IsolationMode === 'CleanContext';
 }
 
-/** Enforces the active `CapabilityEnvelope` before executing a single action. */
+function actionHasExplicitApprovedRequestId(action?: AgentAction): boolean {
+    const rawParams = action?.params;
+    if (!rawParams || typeof rawParams !== 'object') {
+        return false;
+    }
+    for (const [key, value] of Object.entries(rawParams)) {
+        if (key.trim().toLowerCase() === 'approvedrequestid' && typeof value === 'string') {
+            return IsValidUUID(value.trim());
+        }
+    }
+    return false;
+}
+
+/** Enforces the active `CapabilityEnvelope` (allowlist, DraftForApproval, AllowExternalSend, RequiresApproval) before executing a single action. */
 export function CheckActionCapabilityEnvelope(
     ctx: AgentRunContext,
     params: ExecuteAgentParams,
     actionEntity: MJActionEntityExtended,
-    contextUser?: UserInfo
+    contextUser?: UserInfo,
+    action?: AgentAction
 ): ActionResult | null {
     const activeCapEnv = ctx.ActiveCapabilityEnvelope ?? params.CapabilityEnvelope ?? null;
-    if (activeCapEnv && !IsActionAllowedByCapabilityEnvelope(activeCapEnv, actionEntity.ID, actionEntity.Name)) {
-        return {
-            Success: false,
-            ResultCode: CAPABILITY_ENVELOPE_DENIED,
-            Message: `Action '${actionEntity.Name}' is not permitted by this run's CapabilityEnvelope.`,
-            Params: [],
-            RunParams: {
-                Action: actionEntity,
-                ContextUser: contextUser ?? params.contextUser,
-                Params: [],
-                Filters: [],
-            },
-        };
+    if (!activeCapEnv) {
+        return null;
     }
+
+    const refuse = (resultCode: string, message: string): ActionResult => ({
+        Success: false,
+        ResultCode: resultCode,
+        Message: message,
+        Params: [],
+        RunParams: {
+            Action: actionEntity,
+            ContextUser: contextUser ?? params.contextUser,
+            Params: [],
+            Filters: [],
+        },
+    });
+
+    if (!IsActionAllowedByCapabilityEnvelope(activeCapEnv, actionEntity.ID, actionEntity.Name)) {
+        return refuse(
+            CAPABILITY_ENVELOPE_DENIED,
+            `Action '${actionEntity.Name}' is not permitted by this run's CapabilityEnvelope.`
+        );
+    }
+
+    const normalizedName = (actionEntity.Name || action?.name || '').trim().toLowerCase();
+    const isExplicitlyAllowedById = new UUIDSet(activeCapEnv.AllowedActionIDs).Has(actionEntity.ID);
+    const hasApprovedRequestId = actionHasExplicitApprovedRequestId(action);
+    const isDraftOnlyMode =
+        activeCapEnv.AllowDraftForApproval === true &&
+        IsDraftForApprovalActionName(normalizedName) &&
+        (normalizedName === 'draft inbox reply' || !hasApprovedRequestId);
+
+    // Draft-for-approval carve-out NEVER permits invoking Reply To Inbound Message with an ApprovedRequestID unless explicitly allowlisted
+    if (!isExplicitlyAllowedById && !isDraftOnlyMode) {
+        return refuse(
+            CAPABILITY_ENVELOPE_DENIED,
+            `Action '${actionEntity.Name}' is only permitted in unsent draft-for-approval mode under this run's CapabilityEnvelope.`
+        );
+    }
+
+    // Enforce AllowExternalSend === false: direct external send actions are prohibited (draft-for-approval remains permitted)
+    if (!activeCapEnv.AllowExternalSend && IsDirectExternalSendActionName(normalizedName) && !isDraftOnlyMode) {
+        return refuse(
+            CAPABILITY_ENVELOPE_DENIED,
+            `Action '${actionEntity.Name}' is blocked because AllowExternalSend is false in this run's CapabilityEnvelope; create a draft for owner approval instead.`
+        );
+    }
+
+    // Enforce RequiresApproval === true: read-only actions and safe unsent draft-for-approval creation remain permitted;
+    // all other state-mutating / external actions require explicit owner approval.
+    if (
+        activeCapEnv.RequiresApproval &&
+        !IsReadOnlyAction(actionEntity) &&
+        !isDraftOnlyMode &&
+        !hasApprovedRequestId
+    ) {
+        return refuse(
+            POLICY_APPROVAL_REQUIRED_RESULT_CODE,
+            `Action '${actionEntity.Name}' requires explicit owner approval under this run's CapabilityEnvelope.`
+        );
+    }
+
     return null;
 }
 

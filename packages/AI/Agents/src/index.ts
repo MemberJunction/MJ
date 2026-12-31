@@ -268,3 +268,7 @@ export * from './helpers/AgentInboxOrgPolicyHelper';
 export * from './helpers/AgentPoliteDeclineService';
 export * from './operations/agent-inbox.operations';
 export * from './operations/agent-inbox-rules.operations';
+export * from './InboundCommsPolicyAndIsolationHelper';
+
+export * from './helpers/AgentCapabilityEnvelopeHelper';
+export { POLICY_APPROVAL_REQUIRED_RESULT_CODE } from './helpers/base-agent-types';
