@@ -6,6 +6,8 @@ import {
     EvaluateChannelPolicyRules,
     IntersectCapabilityEnvelopes,
     IsActionAllowedByCapabilityEnvelope,
+    IsDraftForApprovalActionName,
+    IsDirectExternalSendActionName,
     IsSkillAllowedByCapabilityEnvelope,
     IsSubAgentAllowedByCapabilityEnvelope,
     ParseCapabilityEnvelopeJSON,
@@ -364,5 +366,72 @@ describe('Round 1 hardening regressions (M1, M2, M5, H7, H8)', () => {
         expect(fromStr.Ok).toBe(true);
         expect(fromObj.Ok).toBe(true);
         expect(fromStr.Envelope?.MatchedRuleSignatureHash).toBe(fromObj.Envelope?.MatchedRuleSignatureHash);
+    });
+
+    it('supports AllowDraftForApproval carve-out with monotonic intersection and distinct signature hashes', () => {
+        const draftOnly = EvaluateChannelPolicyRules(
+            [],
+            {
+                Sender: {
+                    TrustLevel: 'external',
+                    Address: 'prospect@example.org',
+                    Domain: 'example.org',
+                    IsOwner: false,
+                    IsColleague: false,
+                    IsAuthenticated: true,
+                },
+                Thread: {
+                    HasExternalParticipants: true,
+                    ParticipantCount: 2,
+                    IsOwnerAndAgentOnly: false,
+                    Channel: 'Email',
+                },
+                Message: {
+                    HasQuotedOrForwardedText: false,
+                    HasAttachments: false,
+                    TrustState: 'Untrusted',
+                    SanitizerStatus: 'Clean',
+                    Subject: 'Hello',
+                },
+            },
+            { AllowDraftForApproval: true }
+        );
+        const noDraft = EvaluateChannelPolicyRules([], {
+            Sender: {
+                TrustLevel: 'external',
+                Address: 'prospect@example.org',
+                Domain: 'example.org',
+                IsOwner: false,
+                IsColleague: false,
+                IsAuthenticated: true,
+            },
+            Thread: {
+                HasExternalParticipants: true,
+                ParticipantCount: 2,
+                IsOwnerAndAgentOnly: false,
+                Channel: 'Email',
+            },
+            Message: {
+                HasQuotedOrForwardedText: false,
+                HasAttachments: false,
+                TrustState: 'Untrusted',
+                SanitizerStatus: 'Clean',
+                Subject: 'Hello',
+            },
+        });
+
+        expect(draftOnly.Envelope.AllowDraftForApproval).toBe(true);
+        expect(draftOnly.Envelope.AllowExternalSend).toBe(false);
+        expect(draftOnly.Envelope.RequiresApproval).toBe(true);
+        expect(draftOnly.Envelope.MatchedRuleSignatureHash).not.toBe(noDraft.Envelope.MatchedRuleSignatureHash);
+
+        expect(IsDraftForApprovalActionName('Draft Inbox Reply')).toBe(true);
+        expect(IsDirectExternalSendActionName('Send Inbox Message')).toBe(true);
+        expect(IsActionAllowedByCapabilityEnvelope(draftOnly.Envelope, '11111111-1111-4111-8111-111111111111', 'Draft Inbox Reply')).toBe(true);
+        expect(IsActionAllowedByCapabilityEnvelope(draftOnly.Envelope, '11111111-1111-4111-8111-111111111112', 'Send Inbox Message')).toBe(false);
+        expect(IsActionAllowedByCapabilityEnvelope(noDraft.Envelope, '11111111-1111-4111-8111-111111111111', 'Draft Inbox Reply')).toBe(false);
+
+        const intersected = IntersectCapabilityEnvelopes(draftOnly.Envelope, noDraft.Envelope);
+        expect(intersected.AllowDraftForApproval).toBeUndefined();
     });
 });

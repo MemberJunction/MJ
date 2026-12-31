@@ -63,6 +63,12 @@ export interface AgentCapabilityEnvelope {
     readonly RequiresApproval: boolean;
     /** When false, autonomous external sends are unconditionally prohibited. */
     readonly AllowExternalSend: boolean;
+    /**
+     * When true, permits creating an unsent reply draft / pending-approval request
+     * (`Draft Inbox Reply` or `Reply To Inbound Message` strictly in draft-only mode without
+     * an `ApprovedRequestID`) even when `AllowedActionIDs` is empty and `AllowExternalSend` is false.
+     */
+    readonly AllowDraftForApproval?: boolean;
     /** Non-overridable taint flag (true on external/untrusted senders or quoted/forwarded content). */
     readonly IsRunTainted: boolean;
     /** Context isolation boundary (`CleanContext` skips Home Thread, notes, Canon, and data sources). */
@@ -131,6 +137,38 @@ export interface ChannelPolicyRuleDefinition {
 export interface ChannelPolicyActionMetadata {
     readonly ID: string;
     readonly Name: string;
+}
+
+/** Optional evaluation flags for {@link EvaluateChannelPolicyRules}. */
+export interface EvaluateChannelPolicyRulesOptions {
+    readonly ActionCatalog?: ReadonlyArray<ChannelPolicyActionMetadata>;
+    /** Enables unsent draft-for-approval creation even when no other actions are permitted. */
+    readonly AllowDraftForApproval?: boolean;
+}
+
+const DRAFT_FOR_APPROVAL_ACTION_NAMES: ReadonlySet<string> = new Set<string>([
+    'draft inbox reply',
+    'reply to inbound message',
+]);
+
+const DIRECT_EXTERNAL_SEND_ACTION_NAMES: ReadonlySet<string> = new Set<string>([
+    'send inbox message',
+    'send single message',
+    'send email',
+    'send sms',
+    'reply to inbound message',
+]);
+
+/** Returns true iff the action name is a recognized draft-for-approval reply action. */
+export function IsDraftForApprovalActionName(actionName: string | null | undefined): boolean {
+    if (!actionName) return false;
+    return DRAFT_FOR_APPROVAL_ACTION_NAMES.has(actionName.trim().toLowerCase());
+}
+
+/** Returns true iff the action name can transmit an external outbound message directly. */
+export function IsDirectExternalSendActionName(actionName: string | null | undefined): boolean {
+    if (!actionName) return false;
+    return DIRECT_EXTERNAL_SEND_ACTION_NAMES.has(actionName.trim().toLowerCase());
 }
 
 /** Result returned by {@link ValidateChannelPolicyRuleFilter}. */
@@ -289,6 +327,7 @@ export function ComputeCapabilityEnvelopeSignatureHash(envelope: {
     AllowedSkillIDs: readonly string[];
     RequiresApproval: boolean;
     AllowExternalSend: boolean;
+    AllowDraftForApproval?: boolean;
     IsRunTainted: boolean;
     IsolationMode: AgentRunIsolationMode;
     DisableRealtimeDirectActions?: boolean;
@@ -301,6 +340,7 @@ export function ComputeCapabilityEnvelopeSignatureHash(envelope: {
         skills: dedupeSortedNormalizedIds(envelope.AllowedSkillIDs),
         reqApproval: envelope.RequiresApproval,
         extSend: envelope.AllowExternalSend,
+        draftApproval: Boolean(envelope.AllowDraftForApproval),
         tainted: envelope.IsRunTainted,
         iso: envelope.IsolationMode,
         disableRtDirect: Boolean(envelope.DisableRealtimeDirectActions),
@@ -695,8 +735,17 @@ export function MergeEnvelopeBoundActionParams(
 export function EvaluateChannelPolicyRules(
     rules: ReadonlyArray<ChannelPolicyRuleDefinition>,
     context: ChannelPolicyEvaluationContext,
-    actionCatalog?: ReadonlyArray<ChannelPolicyActionMetadata>
+    actionCatalogOrOptions?: ReadonlyArray<ChannelPolicyActionMetadata> | EvaluateChannelPolicyRulesOptions
 ): ChannelPolicyEvaluationResult {
+    const isArrayArg = Array.isArray(actionCatalogOrOptions);
+    const optionsObj: EvaluateChannelPolicyRulesOptions | undefined =
+        !isArrayArg && actionCatalogOrOptions && typeof actionCatalogOrOptions === 'object'
+            ? (actionCatalogOrOptions as EvaluateChannelPolicyRulesOptions)
+            : undefined;
+    const actionCatalog: ReadonlyArray<ChannelPolicyActionMetadata> | undefined = isArrayArg
+        ? (actionCatalogOrOptions as ReadonlyArray<ChannelPolicyActionMetadata>)
+        : optionsObj?.ActionCatalog;
+    const explicitAllowDraft = optionsObj?.AllowDraftForApproval === true;
     const sortedActive = rules
         .filter((r) => r.IsActive)
         .slice()
@@ -729,7 +778,7 @@ export function EvaluateChannelPolicyRules(
         !context.Thread.IsOwnerAndAgentOnly ||
         context.Message.TrustState !== 'Trusted';
 
-    // Zero matching rules -> fail-closed zero-capability envelope
+    // Zero matching rules -> fail-closed zero-capability envelope (preserving explicit draft-for-approval when configured)
     if (matchedRules.length === 0) {
         const emptyBase = {
             AllowedActionIDs: [] as string[],
@@ -737,6 +786,7 @@ export function EvaluateChannelPolicyRules(
             AllowedSkillIDs: [] as string[],
             RequiresApproval: true,
             AllowExternalSend: false,
+            ...(explicitAllowDraft ? { AllowDraftForApproval: true } : {}),
             IsRunTainted: true,
             IsolationMode: 'CleanContext' as AgentRunIsolationMode,
             MatchedRuleIDs: [] as string[],
@@ -837,6 +887,8 @@ export function EvaluateChannelPolicyRules(
     const finalIsolationMode: AgentRunIsolationMode = mustCleanContext ? 'CleanContext' : isolationMode;
     const matchedRuleIds = matchedRules.map((r) => r.ID).sort();
 
+    const effectiveAllowDraftForApproval =
+        explicitAllowDraft || (finalRequiresApproval && !finalAllowExternalSend);
     const envelopeBase = {
         AllowedActionIDs: mergedParams.AllowedActionIDs,
         AllowedSubAgentIDs: intersectedSubAgents,
@@ -844,6 +896,7 @@ export function EvaluateChannelPolicyRules(
         ...(mergedParams.BoundActionParams ? { BoundActionParams: mergedParams.BoundActionParams } : {}),
         RequiresApproval: finalRequiresApproval,
         AllowExternalSend: finalAllowExternalSend,
+        ...(effectiveAllowDraftForApproval ? { AllowDraftForApproval: true } : {}),
         IsRunTainted: mustTaint,
         IsolationMode: finalIsolationMode,
         MatchedRuleIDs: matchedRuleIds,
@@ -897,6 +950,9 @@ export function IntersectCapabilityEnvelopes(
         ...(mergedParams.BoundActionParams ? { BoundActionParams: mergedParams.BoundActionParams } : {}),
         RequiresApproval: a.RequiresApproval || b.RequiresApproval,
         AllowExternalSend: a.AllowExternalSend && b.AllowExternalSend,
+        ...(a.AllowDraftForApproval === true && b.AllowDraftForApproval === true
+            ? { AllowDraftForApproval: true }
+            : {}),
         IsRunTainted: a.IsRunTainted || b.IsRunTainted,
         IsolationMode: (a.IsolationMode === 'CleanContext' || b.IsolationMode === 'CleanContext'
             ? 'CleanContext'
@@ -949,6 +1005,7 @@ export function ParseCapabilityEnvelopeJSON(
         !Array.isArray(obj.MatchedRuleIDs) ||
         typeof obj.RequiresApproval !== 'boolean' ||
         typeof obj.AllowExternalSend !== 'boolean' ||
+        (obj.AllowDraftForApproval !== undefined && typeof obj.AllowDraftForApproval !== 'boolean') ||
         typeof obj.IsRunTainted !== 'boolean' ||
         (obj.IsolationMode !== 'CleanContext' && obj.IsolationMode !== 'HomeThread')
     ) {
@@ -990,6 +1047,7 @@ export function ParseCapabilityEnvelopeJSON(
         ...(boundParams ? { BoundActionParams: boundParams } : {}),
         RequiresApproval: obj.RequiresApproval,
         AllowExternalSend: obj.AllowExternalSend,
+        ...(obj.AllowDraftForApproval === true ? { AllowDraftForApproval: true } : {}),
         IsRunTainted: obj.IsRunTainted,
         IsolationMode: obj.IsolationMode as AgentRunIsolationMode,
         ...(obj.DisableRealtimeDirectActions === true ? { DisableRealtimeDirectActions: true } : {}),
@@ -1072,7 +1130,13 @@ export function IsActionAllowedByCapabilityEnvelope(
             return false;
         }
     }
-    return getCompiledEnvelopeSets(envelope).actions.Has(actionId);
+    if (getCompiledEnvelopeSets(envelope).actions.Has(actionId)) {
+        return true;
+    }
+    if (envelope.AllowDraftForApproval === true && IsDraftForApprovalActionName(actionName)) {
+        return true;
+    }
+    return false;
 }
 
 /** Returns true iff `subAgentId` is explicitly permitted by `envelope`. */

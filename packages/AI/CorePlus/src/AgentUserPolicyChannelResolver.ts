@@ -74,7 +74,7 @@ export async function LoadAndResolveEffectiveChannelPolicy(
             {
                 EntityName: 'MJ: AI Agent User Policy Communication Channels',
                 ExtraFilter: `AgentUserPolicyID='${EscapeSQLString(policy.ID)}'`,
-                Fields: ['CommunicationBaseMessageTypeID', 'CommunicationProviderID', 'Mode', 'SettingsJSON'],
+                Fields: ['ID', 'CommunicationBaseMessageTypeID', 'CommunicationProviderID', 'Mode', 'SettingsJSON'],
                 ResultType: 'simple',
             },
             contextUser
