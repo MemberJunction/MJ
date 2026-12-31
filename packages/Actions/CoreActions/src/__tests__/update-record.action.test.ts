@@ -39,6 +39,7 @@ vi.mock('@memberjunction/core', () => {
     }
     return {
         LogError: logErrorSpy,
+        IsEncryptedFieldHiddenFromAPI: () => false,
         Metadata: class Metadata {
             public EntityByName = globalMetadataStub.EntityByName;
             public GetEntityObject = globalMetadataStub.GetEntityObject;

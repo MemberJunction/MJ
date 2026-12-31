@@ -1247,7 +1247,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (72 classes)
+// @memberjunction/core-entities-server (73 classes)
 import {
     MJAIAgentActionEntityServer,
     MJAIAgentCoAgentEntityServer,
@@ -1294,6 +1294,7 @@ import {
     MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
@@ -2420,6 +2421,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
@@ -2546,11 +2548,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ModifyInteractiveFormAction,
     MoveListMembersAction,
     MoveObjectAction,
-    OAuthFlowAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    OAuthFlowAction,
     ObjectExistsAction,
     PDFExtractorAction,
     ParallelExecuteAction,
@@ -2634,7 +2636,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1067;
+export const CLASS_REGISTRATIONS_COUNT = 1068;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

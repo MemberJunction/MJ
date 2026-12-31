@@ -83,7 +83,7 @@ export class GetRecordAction extends BaseRecordMutationAction {
             }
 
             // Get all field values
-            const recordData = entity!.GetAll();
+            const recordData = this.projectForCaller(entity!.GetAll(), entityInfo!, params);
 
             // Add output parameter with the record data
             params.Params.push({

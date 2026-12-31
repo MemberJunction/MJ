@@ -15,7 +15,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 
-vi.mock('@memberjunction/global', () => ({
+vi.mock('@memberjunction/global', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/global')>()),
     RegisterClass: () => (target: unknown) => target,
 }));
 
@@ -46,7 +47,11 @@ const { runViewSpy } = vi.hoisted(() => ({
     >(),
 }));
 
-vi.mock('@memberjunction/core', () => ({
+vi.mock('@memberjunction/core', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/core')>()),
+    Metadata: class MetadataMock {
+        public EntityByName = (): undefined => undefined;
+    },
     RunView: class RunViewMock {
         public RunView = runViewSpy;
     },

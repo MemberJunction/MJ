@@ -28,6 +28,7 @@ export * from "./generic/providerBase";
 export * from "./generic/entityRecordNameCache";
 export * from "./generic/recordChangeFieldSecurity";
 export * from "./generic/entityValueFieldSecurity";
+export * from "./generic/protectedEncryptedFields";
 export * from "./generic/recordReadability";
 export * from "./generic/constraintErrorRedaction";
 export * from "./generic/PublicOperationError";
