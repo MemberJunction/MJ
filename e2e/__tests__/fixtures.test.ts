@@ -82,11 +82,15 @@ describe('RunWithPageErrorGuard', () => {
 
 describe('ResolveE2EAuthMode', () => {
   it('honors explicit PW_AUTH_MODE=local and PW_AUTH_MODE=msal', () => {
-    expect(ResolveE2EAuthMode({ PW_AUTH_MODE: 'local' })).toBe('local');
-    expect(ResolveE2EAuthMode({ PW_AUTH_MODE: 'msal' })).toBe('msal');
+    expect(ResolveE2EAuthMode({ PW_AUTH_MODE: 'local' }, () => true)).toBe('local');
+    expect(ResolveE2EAuthMode({ PW_AUTH_MODE: 'msal' }, () => false)).toBe('msal');
   });
 
   it('defaults to local when no persistent profile exists and PW_AUTH_MODE is unset', () => {
-    expect(ResolveE2EAuthMode({})).toBe('local');
+    expect(ResolveE2EAuthMode({}, () => false)).toBe('local');
+  });
+
+  it('auto-selects msal when a persistent profile directory exists and PW_AUTH_MODE is unset', () => {
+    expect(ResolveE2EAuthMode({ PW_USER_DATA_DIR: '/tmp/nonexistent-profile-check' }, () => true)).toBe('msal');
   });
 });

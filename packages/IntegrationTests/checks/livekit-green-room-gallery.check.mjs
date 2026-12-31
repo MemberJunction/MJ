@@ -172,9 +172,7 @@ export async function runLiveKitGreenRoomGalleryCheck() {
           micMuted = !micMuted;
           sessionSvc.UpdateSession({ MicrophoneEnabled: !micMuted }, ownerToken);
         },
-        LeaveCall: () => {
-          sessionSvc.UnregisterSession(ownerToken);
-        },
+        LeaveCall: () => undefined,
       }
     ),
     true

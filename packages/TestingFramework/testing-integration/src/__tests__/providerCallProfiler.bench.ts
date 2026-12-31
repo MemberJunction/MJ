@@ -1,74 +1,81 @@
-/**
- * Performance benchmarks for ProviderCallProfiler SQL capture overhead and
- * O(1) keyset-pagination cursor slicing across 10k-row datasets.
- *
- * Run:
- *   cd packages/TestingFramework/testing-integration
- *   npx vitest bench --run src/__tests__/providerCallProfiler.bench.ts
- */
 import { bench, describe } from 'vitest';
-import type { DatabaseProviderBase } from '@memberjunction/core';
+import {
+    CompositeKey,
+    EntityFieldInfo,
+    EntityInfo,
+    type ExecuteSQLOptions,
+    type RunViewParams,
+    type UserInfo,
+} from '@memberjunction/core';
+import { CountOnlyBatchCoalescer, type GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { ProviderCallProfiler } from '../perf-profiler';
 
-interface IndexedRow {
-    readonly ID: string;
-    readonly Sequence: number;
-    readonly Name: string;
-}
-
-const DATASET_SIZE = 10_000; // 10k-row synthetic corpus for keyset cursor benchmarking
-const PAGE_SIZE = 50; // Standard Explorer grid page size
-const SORTED_ROWS: readonly IndexedRow[] = Array.from({ length: DATASET_SIZE }, (_, idx) => ({
-    ID: `00000000-0000-0000-0000-${String(idx).padStart(12, '0')}`,
-    Sequence: idx,
-    Name: `Record-${idx}`,
-}));
-
-function binarySearchAfterCursor(rows: readonly IndexedRow[], afterSequence: number): number {
-    let low = 0;
-    let high = rows.length;
-    while (low < high) {
-        const mid = (low + high) >>> 1;
-        if (rows[mid].Sequence <= afterSequence) {
-            low = mid + 1;
-        } else {
-            high = mid;
-        }
+class BenchmarkDatabaseProvider extends SQLServerDataProvider {
+    public override async ExecuteSQL<T = Record<string, unknown>>(
+        query: string,
+        _parameters?: unknown[],
+        _options?: ExecuteSQLOptions,
+        _contextUser?: UserInfo
+    ): Promise<Array<T>> {
+        const matches = [...query.matchAll(/SELECT\s+(\d+)\s+AS\s+\[BatchIndex\]/gi)];
+        return matches.map((m) => ({
+            BatchIndex: Number(m[1]),
+            TotalRowCount: Number(m[1]) + 1,
+        })) as Array<T>;
     }
-    return low;
+
+    public BuildSeekClauseForBench(
+        entityInfo: EntityInfo,
+        params: RunViewParams
+    ): ReturnType<GenericDatabaseProvider['BuildKeysetSeekClause']> {
+        return this.BuildKeysetSeekClause(entityInfo, params);
+    }
 }
 
-function keysetPage(rows: readonly IndexedRow[], afterSequence: number, limit: number): readonly IndexedRow[] {
-    const startIdx = binarySearchAfterCursor(rows, afterSequence);
-    return rows.slice(startIdx, startIdx + limit);
-}
+const BENCH_BATCH_SIZE = 25; // Representative dashboard multi-tile count batch
+const BENCH_PAGE_SIZE = 50; // Standard Explorer grid page size
+const BENCH_PROVIDER = new BenchmarkDatabaseProvider();
+const BENCH_ENTITY = new EntityInfo({
+    Name: 'AuditLog',
+    SchemaName: '__mj',
+    BaseView: 'vwAuditLog',
+    Fields: [new EntityFieldInfo({ Name: 'ID', Type: 'bigint', IsPrimaryKey: true, Sequence: 0 })],
+});
+const HEAD_KEY = new CompositeKey([{ FieldName: 'ID', Value: 1 }]);
+const TAIL_KEY = new CompositeKey([{ FieldName: 'ID', Value: 10_000_000 }]);
 
-describe('ProviderCallProfiler & Keyset Pagination Benchmarks', () => {
-    const mockProvider = {
-        ExecuteSQL: async () => [],
-        RunView: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 }),
-        RunViews: async () => [],
-        Save: async () => true,
-        Delete: async () => true,
-    };
-
-    bench('ProviderCallProfiler capture + budget assertion (1 batched query)', async () => {
-        const profiler = new ProviderCallProfiler(mockProvider as unknown as DatabaseProviderBase);
+describe('ProviderCallProfiler & GenericDatabaseProvider Scale Benchmarks', () => {
+    bench('ProviderCallProfiler wrapping CountOnlyBatchCoalescer (25 views -> 1 SQL statement)', async () => {
+        const profiler = new ProviderCallProfiler(BENCH_PROVIDER);
         const { Metrics } = await profiler.Profile(async () => {
-            await mockProvider.ExecuteSQL();
+            const coalescer = new CountOnlyBatchCoalescer(
+                BENCH_BATCH_SIZE,
+                (sql) => BENCH_PROVIDER.ExecuteSQL(sql),
+                (id) => BENCH_PROVIDER.QuoteIdentifier(id)
+            );
+            await Promise.all(
+                Array.from({ length: BENCH_BATCH_SIZE }, (_, i) =>
+                    coalescer.Execute(i, `SELECT COUNT(*) AS TotalRowCount FROM [__mj].[vwTile${i}]`)
+                )
+            );
         });
-        ProviderCallProfiler.AssertBudget(Metrics, { MaxSqlExecutions: 1 }, 'bench-batch');
+        ProviderCallProfiler.AssertBudget(Metrics, { MaxSqlExecutions: 1 }, 'bench-coalescer-batch');
     });
 
-    bench('Keyset pagination — first page of 10,000 rows', () => {
-        keysetPage(SORTED_ROWS, -1, PAGE_SIZE);
+    bench('GenericDatabaseProvider.BuildKeysetSeekClause — head bigint cursor', () => {
+        BENCH_PROVIDER.BuildSeekClauseForBench(BENCH_ENTITY, {
+            EntityName: 'AuditLog',
+            MaxRows: BENCH_PAGE_SIZE,
+            AfterKey: HEAD_KEY,
+        });
     });
 
-    bench('Keyset pagination — middle page (offset 5,000) of 10,000 rows', () => {
-        keysetPage(SORTED_ROWS, 4_999, PAGE_SIZE);
-    });
-
-    bench('Keyset pagination — tail page (offset 9,950) of 10,000 rows', () => {
-        keysetPage(SORTED_ROWS, 9_949, PAGE_SIZE);
+    bench('GenericDatabaseProvider.BuildKeysetSeekClause — tail bigint cursor', () => {
+        BENCH_PROVIDER.BuildSeekClauseForBench(BENCH_ENTITY, {
+            EntityName: 'AuditLog',
+            MaxRows: BENCH_PAGE_SIZE,
+            AfterKey: TAIL_KEY,
+        });
     });
 });

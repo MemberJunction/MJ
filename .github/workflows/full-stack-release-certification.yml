@@ -1,12 +1,15 @@
 name: Full-Stack Release Certification (AI Build Engineer)
 
-# End-to-end automated release clearance pipeline for the AI Build Engineer:
-#   1. Fresh isolated SQL Server 2022 + PostgreSQL 16 (pgvector) dual-DB bootstrap & entity/RLS parity check
-#   2. Layer 1: Repo source guards, orphan-check guard, release-certification unit tests, perf/scale guards
-#   3. Layer 2: Dual-DB deterministic integration suites + 31 security/RLS *.check.mjs harness
-#   4. 7-Layer BizApps OpenApp DAG walk (MJ -> bizapps-common -> ... -> more-cheese)
-#   5. Layer 3: Armed zero-secret Playwright E2E against live MJAPI + MJExplorer
-#   6. Machine-readable JSON + Markdown Release Clearance Scorecard (`PASS` / `HOLD`)
+# End-to-end automated release clearance pipeline:
+#   0. Resolve candidate commit SHA once (immutable across all jobs)
+#   1. Run full sharded MJ unit-test suite on that exact SHA (via release-test.yml with force_unit_tests=true)
+#   2. Fresh isolated SQL Server 2022 + PostgreSQL 16 (pgvector) dual-DB bootstrap, RLS setup & parity probe
+#   3. Layer 1: Repo source guards, standards, orphan-check guard, release-certification unit tests, perf/scale guards
+#   4. Layer 2: Dual-DB deterministic SQL Server + PostgreSQL integration suites (each with non-exempt MJAPI)
+#      + all 31 security/RLS *.check.mjs harness checks across world, db, and live-api tiers
+#   5. Public OpenApp DAG walk (MJ -> bizapps-common -> ... -> more-cheese) with candidate MJ packages injected
+#   6. Layer 3: Armed zero-secret Playwright E2E against live MJAPI + MJExplorer
+#   7. Machine-readable JSON + Markdown Release Clearance Scorecard (`PASS` | `DIAGNOSTIC_PASS` | `HOLD`)
 
 on:
   schedule:
@@ -19,14 +22,14 @@ on:
         default: 'next'
         type: string
       profile:
-        description: 'DAG profile (core | critical-chain | more-cheese | full)'
-        default: 'core'
+        description: 'DAG profile (critical-chain | more-cheese | full | core [diagnostic-only])'
+        default: 'critical-chain'
         type: choice
         options:
-          - core
           - critical-chain
           - more-cheese
           - full
+          - core
       mode:
         description: 'Failure handling mode (fail-fast | full-report)'
         default: 'full-report'
@@ -45,25 +48,64 @@ on:
         required: false
         type: string
       profile:
-        description: 'DAG profile (core | critical-chain | more-cheese | full)'
+        description: 'DAG profile (critical-chain | more-cheese | full | core [diagnostic-only])'
         required: false
-        default: 'core'
+        default: 'critical-chain'
         type: string
+      mode:
+        description: 'Failure handling mode (fail-fast | full-report)'
+        required: false
+        default: 'full-report'
+        type: string
+      run_mutation_tests:
+        description: 'Include RUN_MUTATION_TESTS=1 mutation tier on SQL Server and PostgreSQL'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
+  resolve-candidate:
+    name: Resolve Candidate Commit SHA
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      candidate_sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Checkout candidate MJ ref once
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          persist-credentials: false
+
+      - name: Emit immutable candidate commit SHA
+        id: resolve
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          echo "Resolved immutable candidate SHA: ${SHA}"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+  mj-unit-tests:
+    name: MJ Full Unit Test Suite (Commit Proof)
+    needs: [resolve-candidate]
+    uses: ./.github/workflows/release-test.yml
+    with:
+      branch: ${{ needs.resolve-candidate.outputs.candidate_sha }}
+      force_unit_tests: true
+    permissions:
+      contents: read
+      actions: write
+    secrets: inherit
+
   certify-release:
-    name: Full-Stack Release Certification (${{ inputs.profile || 'core' }})
-    timeout-minutes: 120
+    name: Full-Stack Release Certification (${{ inputs.profile || 'critical-chain' }})
+    needs: [resolve-candidate, mj-unit-tests]
+    timeout-minutes: 180
     runs-on: ubuntu-latest
     env:
       TURBO_CACHE_DIR: .turbo/cache
-      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-      TURBO_API: ${{ vars.TURBO_API }}
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
       RELCERT_SQL_HOST: 127.0.0.1
       RELCERT_SQL_PORT: '1433'
       RELCERT_SQL_DB: MJ_RelCert_CI
@@ -81,10 +123,10 @@ jobs:
       RELCERT_API_PORT: '4091'
       RELCERT_EXPLORER_PORT: '4291'
     steps:
-      - name: Checkout candidate MJ ref
+      - name: Checkout exact candidate MJ commit
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.branch || github.sha }}
+          ref: ${{ needs.resolve-candidate.outputs.candidate_sha }}
           persist-credentials: false
 
       - uses: ./.github/actions/mj-setup
@@ -95,7 +137,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ needs.resolve-candidate.outputs.candidate_sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -110,7 +152,7 @@ jobs:
             REDIRECT_URI: "http://127.0.0.1:4291",
             CLIENT_ID: "00000000-0000-0000-0000-000000000000",
             TENANT_ID: "00000000-0000-0000-0000-000000000000",
-            CLIENT_AUTHORITY: "https://login.microsoftonline.com/common",
+            CLIENT_AUTHORITY: "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000",
             AUTH_TYPE: "local" as const,
             NODE_ENV: "test",
             AUTOSAVE_DEBOUNCE_MS: 1200,
@@ -118,25 +160,31 @@ jobs:
             MIN_SEARCH_LENGTH: 3,
             MJ_CORE_SCHEMA_NAME: "__mj",
             production: false,
-            APPLICATION_NAME: "MJ Explorer Release Certification",
+            APPLICATION_NAME: "MJ Release Certification",
             APPLICATION_INSTANCE: "RELCERT",
             AUTH0_DOMAIN: "",
             AUTH0_CLIENTID: ""
           };
           ENVEOF
           sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
+          cp packages/MJExplorer/src/environments/environment.ts packages/MJExplorer/src/environments/environment.development.ts
 
-      - name: Build candidate workspace & Explorer bundle
+      - name: Build MJ packages + MJExplorer
+        env:
+          TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+          TURBO_API: ${{ vars.TURBO_API }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
         run: |
           pnpm run build
-          (cd packages/MJExplorer && NODE_OPTIONS=--max-old-space-size=16384 npx ng build --configuration=production)
+          (cd packages/MJExplorer && NODE_OPTIONS='--max-old-space-size=16384' pnpm exec ng build --configuration=production)
 
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright Chromium browser
+        run: pnpm exec playwright install --with-deps chromium
 
-      - name: Provision fresh SQL Server 2022 + PostgreSQL 16 (pgvector) containers
+      - name: Provision isolated SQL Server 2022 + PostgreSQL 16 (pgvector) containers
         run: |
-          docker network create relcert-net
+          docker network create relcert-net || true
           docker run --rm -d --network relcert-net --name relcert-sql -p 1433:1433 \
             -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='VeryStr0ngP@ssw0rd' \
             mcr.microsoft.com/mssql/server:2022-latest
@@ -158,6 +206,7 @@ jobs:
             GRANT ALTER ANY LOGIN TO [${RELCERT_SQL_USER}];
           "
           # Batch 2 (-d target DB): create database users and initial admin ownership
+          # (mj_rls_bypass and schema grants are applied by certify.mjs immediately after cold migrate)
           docker exec relcert-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'VeryStr0ngP@ssw0rd' -C -b -d "${RELCERT_SQL_DB}" -Q "
             CREATE USER [${RELCERT_SQL_USER}] FOR LOGIN [${RELCERT_SQL_USER}];
             ALTER ROLE [db_owner] ADD MEMBER [${RELCERT_SQL_USER}];
@@ -184,25 +233,63 @@ jobs:
       - name: Run Automated Full-Stack Release Certification Runner
         id: certify
         env:
-          GH_TOKEN: ${{ secrets.GH_DAG_CLONE_TOKEN || github.token }}
+          # Scoped token variable: certify.mjs strips ambient tokens from all child subprocesses
+          # and passes GH_TOKEN strictly to the `gh repo clone` command itself.
+          RELCERT_GH_CLONE_TOKEN: ${{ secrets.GH_DAG_CLONE_TOKEN || github.token }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_RUN_MUTATION_TESTS: ${{ inputs.run_mutation_tests }}
+          WORKFLOW_EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+          EXPECTED_CANDIDATE_SHA: ${{ needs.resolve-candidate.outputs.candidate_sha }}
+          UNIT_VERIFIED_SHA: ${{ needs.mj-unit-tests.outputs.verified_sha }}
+          UNIT_TESTS_PASSED: ${{ needs.mj-unit-tests.outputs.unit_tests_passed }}
+          UNIT_COUNT_PASSED: ${{ needs.mj-unit-tests.outputs.tests_passed }}
+          UNIT_COUNT_FAILED: ${{ needs.mj-unit-tests.outputs.tests_failed }}
+          UNIT_COUNT_SKIPPED: ${{ needs.mj-unit-tests.outputs.tests_skipped }}
         run: |
-          PROFILE="${{ inputs.profile || (vars.DAG_CLONE_ENABLED == 'true' && 'critical-chain' || 'core') }}"
+          PROFILE="${INPUT_PROFILE:-critical-chain}"
+          MODE="${INPUT_MODE:-full-report}"
           MUT_FLAG=""
-          if [ "${{ inputs.run_mutation_tests == true || github.event_name == 'schedule' }}" = "true" ]; then
+          if [ "${INPUT_RUN_MUTATION_TESTS}" = "true" ] || [ "${WORKFLOW_EVENT_NAME}" = "schedule" ]; then
             MUT_FLAG="--mutation"
           fi
+
+          # Verify the unit-test proof came directly from mj-unit-tests for the exact resolved candidate SHA
+          if [ "${UNIT_TESTS_PASSED}" != "true" ] || [ "${UNIT_VERIFIED_SHA}" != "${EXPECTED_CANDIDATE_SHA}" ]; then
+            echo "::error::Prerequisite mj-unit-tests did not emit a valid commit-bound proof (passed=${UNIT_TESTS_PASSED}, verified_sha=${UNIT_VERIFIED_SHA}, expected=${EXPECTED_CANDIDATE_SHA})." >&2
+            exit 1
+          fi
+
+          node -e '
+            const fs = require("node:fs");
+            const receipt = {
+              sha: process.env.UNIT_VERIFIED_SHA,
+              status: "passed",
+              workflow: "release-test.yml",
+              runId: process.env.WORKFLOW_RUN_ID,
+              passed: Number(process.env.UNIT_COUNT_PASSED),
+              failed: Number(process.env.UNIT_COUNT_FAILED),
+              skipped: Number(process.env.UNIT_COUNT_SKIPPED),
+              allowlistedSkips: [],
+              verifiedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync(`${process.env.RUNNER_TEMP}/unit-tests-receipt.json`, JSON.stringify(receipt, null, 2));
+          '
+
           mkdir -p "${RUNNER_TEMP}/dag-workspace"
           node scripts/release-certification/certify.mjs \
             --profile "${PROFILE}" \
-            --mode "${{ inputs.mode || 'full-report' }}" \
+            --mode "${MODE}" \
             --workspace-root "${RUNNER_TEMP}/dag-workspace" \
             --clone-missing \
+            --unit-tests-receipt "${RUNNER_TEMP}/unit-tests-receipt.json" \
             --sql-db "${RELCERT_SQL_DB}" \
             --pg-db "${RELCERT_PG_DB}" \
             --api-port "${RELCERT_API_PORT}" \
             --explorer-port "${RELCERT_EXPLORER_PORT}" \
             --out-dir artifacts/release-certification \
-            $MUT_FLAG
+            ${MUT_FLAG}
 
       - name: Publish Release Clearance Scorecard to Job Summary
         if: always()

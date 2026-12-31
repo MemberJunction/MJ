@@ -6,17 +6,38 @@ const DEFAULT_MANIFEST_PATH = fileURLToPath(new URL('./dag-manifest.json', impor
 
 /** Load and parse a release-certification DAG manifest JSON file. */
 export function LoadDagManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
-    const raw = fs.readFileSync(manifestPath, 'utf8');
+    const resolved = manifestPath || DEFAULT_MANIFEST_PATH;
+    const raw = fs.readFileSync(resolved, 'utf8');
     const manifest = JSON.parse(raw);
     if (!manifest || !Array.isArray(manifest.nodes)) {
-        throw new Error(`Invalid DAG manifest at ${manifestPath}: missing 'nodes' array`);
+        throw new Error(`Invalid DAG manifest at ${resolved}: missing 'nodes' array`);
+    }
+    if (!manifest.profiles || typeof manifest.profiles !== 'object') {
+        throw new Error(`Invalid DAG manifest at ${resolved}: missing 'profiles' object`);
     }
     return manifest;
 }
 
 /**
+ * Resolve target node IDs for a named profile strictly — throws on unknown profile names
+ * rather than silently falling back to an empty selection or walking the entire manifest.
+ */
+export function ResolveProfileTargetIds(manifest, profileName) {
+    const profiles = manifest?.profiles ?? {};
+    if (!Object.prototype.hasOwnProperty.call(profiles, profileName)) {
+        const available = Object.keys(profiles).sort().join(', ');
+        throw new Error(`Unknown certification profile '${String(profileName)}'. Available profiles: ${available}`);
+    }
+    const targetIds = profiles[profileName];
+    if (!Array.isArray(targetIds) || targetIds.length === 0) {
+        throw new Error(`Certification profile '${profileName}' has no target nodes`);
+    }
+    return targetIds;
+}
+
+/**
  * Validate DAG acyclicity, missing references, and return a deterministic topological order
- * sorted by `(layer, id)` so the AI Build Engineer always walks layers in reproducible order.
+ * sorted by `(layer, id)` so layers always execute in reproducible order.
  *
  * When `targetIds` is non-empty, automatically includes all transitive upstream dependencies.
  */
@@ -38,8 +59,7 @@ export function ResolveExecutionPlan(manifest, targetIds = []) {
     }
 
     const activeSet = collectTransitiveClosure(byId, targetIds);
-    const ordered = topologicalSort(byId, activeSet);
-    return ordered;
+    return topologicalSort(byId, activeSet);
 }
 
 function collectTransitiveClosure(byId, targetIds) {
@@ -104,39 +124,126 @@ function topologicalSort(byId, activeSet) {
     return result;
 }
 
-/** Count `.sql` migration files recursively inside a directory (0 if absent). */
-export function CountSqlFiles(dirPath) {
-    if (!dirPath || !fs.existsSync(dirPath)) {
-        return 0;
+/**
+ * Read a downstream repository's `mj-app.json` and reconcile its declared `dependencies`
+ * against the DAG manifest node's `dependsOn` list.
+ */
+export function ReadAppManifestDependencies(repoDir, node, allManifestNodes = []) {
+    const manifestPath = path.join(repoDir, 'mj-app.json');
+    if (!fs.existsSync(manifestPath)) {
+        return { manifestValid: false, appName: null, declaredDependencies: [], missingFromDag: [], externalDependencies: [] };
     }
-    let count = 0;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        const manifestValid = Boolean(parsed && typeof parsed.name === 'string' && parsed.manifestVersion);
+        if (!manifestValid) {
+            return { manifestValid: false, appName: null, declaredDependencies: [], missingFromDag: [], externalDependencies: [] };
+        }
+        const rawDeps = parsed.dependencies && typeof parsed.dependencies === 'object'
+            ? Object.keys(parsed.dependencies)
+            : [];
+        const nameToId = new Map();
+        for (const mNode of allManifestNodes) {
+            nameToId.set(mNode.id, mNode.id);
+            if (mNode.manifestName) {
+                nameToId.set(mNode.manifestName, mNode.id);
+            }
+        }
+        const knownDeclaredIds = [];
+        const externalDependencies = [];
+        for (const depKey of rawDeps) {
+            const mapped = nameToId.get(depKey);
+            if (mapped) {
+                knownDeclaredIds.push(mapped);
+            } else {
+                externalDependencies.push(depKey);
+            }
+        }
+        const dagDeps = new Set(node.dependsOn ?? []);
+        const missingFromDag = knownDeclaredIds.filter((depId) => !dagDeps.has(depId));
+        return {
+            manifestValid: true,
+            appName: parsed.name,
+            declaredDependencies: rawDeps,
+            missingFromDag,
+            externalDependencies,
+        };
+    } catch {
+        return { manifestValid: false, appName: null, declaredDependencies: [], missingFromDag: [], externalDependencies: [] };
+    }
+}
+
+/** List all `.sql` migration files recursively inside a directory as normalized relative paths. */
+export function ListSqlFiles(dirPath) {
+    if (!dirPath || !fs.existsSync(dirPath)) {
+        return [];
+    }
+    const files = [];
     const walk = (dir) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
             const full = path.join(dir, entry.name);
             if (entry.isDirectory()) {
                 walk(full);
             } else if (entry.isFile() && entry.name.endsWith('.sql')) {
-                count++;
+                files.push(path.relative(dirPath, full).split(path.sep).join('/'));
             }
         }
     };
     walk(dirPath);
-    return count;
+    return files.sort();
+}
+
+/** Count `.sql` migration files recursively inside a directory (0 if absent). */
+export function CountSqlFiles(dirPath) {
+    return ListSqlFiles(dirPath).length;
+}
+
+/**
+ * Normalize a SQL or PostgreSQL migration filename to a comparable stem.
+ * Handles standard `.pg.sql`, split-part suffixes (`_part1.pg.sql`, `.part1.pg.sql`, `_1.pg.sql`),
+ * and leading Flyway version timestamps (`V202607011200__...`).
+ */
+export function NormalizeMigrationStem(relativeFilePath) {
+    const base = path.basename(relativeFilePath).toLowerCase();
+    const withoutExt = base.replace(/\.pg\.sql$/, '').replace(/\.sql$/, '');
+    // Strip split-migration part suffixes such as `_part1`, `.part2`, `_schema`, `_data`, `_codegen`
+    const withoutPart = withoutExt.replace(/(?:[._]part\d+|_(?:ddl|dml|schema|data|codegen|grants|views|procs|rls)|\.\d+)$/i, '');
+    return withoutPart;
 }
 
 /**
  * Inspect SQL Server vs PostgreSQL migration parity for a repository directory.
+ * Matches every SQL migration stem against PostgreSQL `.pg.sql` stems (not merely total file counts)
+ * so an extra split file can never mask a missing PostgreSQL migration.
  */
 export function InspectRepoMigrationParity(repoDir, node) {
     const sqlDir = node.migrationsDir ? path.join(repoDir, node.migrationsDir) : null;
     const pgDir = node.pgMigrationsDir ? path.join(repoDir, node.pgMigrationsDir) : null;
-    const sqlCount = CountSqlFiles(sqlDir);
-    const pgCount = CountSqlFiles(pgDir);
-    // R2-07: PostgreSQL split migrations produce >= 1 .pg.sql per SQL migration; pgCount < sqlCount proves missing PG parity.
-    const missingPgParity = Boolean(node.requiresPg && sqlCount > 0 && pgCount < sqlCount);
+    const sqlFiles = ListSqlFiles(sqlDir);
+    const pgFiles = ListSqlFiles(pgDir);
+
+    const pgStems = new Set();
+    for (const pgFile of pgFiles) {
+        pgStems.add(NormalizeMigrationStem(pgFile));
+    }
+
+    const missingPgMigrations = [];
+    for (const sqlFile of sqlFiles) {
+        const stem = NormalizeMigrationStem(sqlFile);
+        if (!pgStems.has(stem)) {
+            missingPgMigrations.push(sqlFile);
+        }
+    }
+
+    const missingPgParity = Boolean(
+        node.requiresPg &&
+        sqlFiles.length > 0 &&
+        (missingPgMigrations.length > 0 || pgFiles.length < sqlFiles.length)
+    );
     return {
-        sqlMigrations: sqlCount,
-        pgMigrations: pgCount,
+        sqlMigrations: sqlFiles.length,
+        pgMigrations: pgFiles.length,
+        missingPgMigrations,
         pgParityGap: missingPgParity,
     };
 }

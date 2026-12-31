@@ -1,135 +1,175 @@
 import { describe, it, expect } from 'vitest';
-import type { DatabaseProviderBase } from '@memberjunction/core';
+import {
+    AfterKeyNotSupportedError,
+    CompositeKey,
+    EntityFieldInfo,
+    EntityInfo,
+    IsKeysetPaginationOrderableType,
+    type ExecuteSQLOptions,
+    type RunViewParams,
+    type UserInfo,
+} from '@memberjunction/core';
+import { CountOnlyBatchCoalescer, type GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { ProviderCallProfiler } from '../perf-profiler';
 
-interface MockScaleProvider {
-    ExecuteSQL: (sql?: string) => Promise<unknown[]>;
-    RunView: (params?: { EntityName?: string; ResultType?: string }) => Promise<{ Success: boolean; Results: unknown[]; RowCount: number; TotalRowCount: number }>;
-    RunViews: (paramsList?: Array<{ EntityName?: string; ResultType?: string }>) => Promise<Array<{ Success: boolean; Results: unknown[]; RowCount: number; TotalRowCount: number }>>;
-    Save: () => Promise<boolean>;
-    Delete: () => Promise<boolean>;
+/**
+ * Concrete SQLServerDataProvider subclass for deterministic, database-free profiling
+ * of real MJ batch-coalescing and keyset-pagination builders with full type safety.
+ */
+class ScaleGuardTestProvider extends SQLServerDataProvider {
+    public override async ExecuteSQL<T = Record<string, unknown>>(
+        query: string,
+        _parameters?: unknown[],
+        _options?: ExecuteSQLOptions,
+        _contextUser?: UserInfo
+    ): Promise<Array<T>> {
+        // Parse UNION ALL batch indices so CountOnlyBatchCoalescer receives valid rows per branch
+        const matches = [...query.matchAll(/SELECT\s+(\d+)\s+AS\s+\[BatchIndex\]/gi)];
+        if (matches.length > 0) {
+            return matches.map((m) => ({
+                BatchIndex: Number(m[1]),
+                TotalRowCount: Number(m[1]) + 1,
+            })) as Array<T>;
+        }
+        return [{ TotalRowCount: 1 }] as Array<T>;
+    }
+
+    public BuildSeekClauseForTest(
+        entityInfo: EntityInfo,
+        params: RunViewParams
+    ): ReturnType<GenericDatabaseProvider['BuildKeysetSeekClause']> {
+        return this.BuildKeysetSeekClause(entityInfo, params);
+    }
 }
 
-function createScaleProvider(): MockScaleProvider {
-    const provider: MockScaleProvider = {
-        ExecuteSQL: async () => [],
-        RunView: async () => {
-            await provider.ExecuteSQL('SELECT TOP 1000 * FROM [__mj].[vwEntities]');
-            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
-        },
-        RunViews: async (paramsList = []) => {
-            for (const _p of paramsList) {
-                await provider.ExecuteSQL('SELECT * FROM [__mj].[vwBatchItem]');
-            }
-            return paramsList.map(() => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 }));
-        },
-        Save: async () => true,
-        Delete: async () => true,
-    };
-    return provider;
+function createOrderableEntity(
+    name: string,
+    primaryKeys: Array<{ Name: string; Type: string }>
+): EntityInfo {
+    const fields = primaryKeys.map((pk, idx) =>
+        new EntityFieldInfo({
+            Name: pk.Name,
+            Type: pk.Type,
+            IsPrimaryKey: true,
+            Sequence: idx,
+        })
+    );
+    return new EntityInfo({
+        Name: name,
+        SchemaName: '__mj',
+        BaseView: `vw${name}`,
+        Fields: fields,
+    });
 }
 
-const SMALL_BATCH_SIZE = 10; // Small baseline row count for N+1 invariance comparison
-const LARGE_BATCH_SIZE = 1_000; // 100x scaled row count to catch O(N) query explosion
-const KEYSET_CORPUS_SIZE = 20_000; // 20k-row ordered corpus for O(1) cursor stability check
+const SMALL_BATCH_SIZE = 10; // Small baseline view count for N+1 invariance comparison
+const LARGE_BATCH_SIZE = 200; // 20x scaled view count to catch O(N) query explosion
 const KEYSET_PAGE_SIZE = 50; // Standard Explorer page size
-const MAX_KEYSET_TAIL_BUDGET_MS = 25; // Generous CI-safe upper bound for 100 tail cursor reads
+const KEYSET_CURSOR_ITERATIONS = 500; // Number of seek-clause builds to verify bounded O(1) cost
+const MAX_KEYSET_SEEK_BUDGET_MS = 100; // Generous CI-safe upper bound for 500 seek-clause builds
 
-describe('Performance & Scale Guards (N+1 Flat Query Count & Keyset Pagination)', () => {
-    it('enforces flat O(1) query count between 10 rows and 1,000 rows for batched loaders', async () => {
-        const provider = createScaleProvider();
+describe('Performance & Scale Guards (CountOnlyBatchCoalescer & GenericDatabaseProvider Keyset Pagination)', () => {
+    it('enforces flat O(1) SQL execution count between 10 and 200 views via CountOnlyBatchCoalescer', async () => {
+        const provider = new ScaleGuardTestProvider();
 
-        const runBatchedLoader = async (rowCount: number) => {
-            const rows = Array.from({ length: rowCount }, (_, i) => ({ ID: `id-${i}`, ParentID: `parent-${i % 5}` }));
-            const profiler = new ProviderCallProfiler(provider as unknown as DatabaseProviderBase);
+        const runCoalescedCountBatch = async (viewCount: number) => {
+            const profiler = new ProviderCallProfiler(provider);
             const { Metrics } = await profiler.Profile(async () => {
-                // One parent fetch + one batched child fetch via RunViews — independent of rowCount
-                await provider.RunViews([
-                    { EntityName: 'MJ: Conversations', ResultType: 'simple' },
-                    { EntityName: 'MJ: Conversation Details', ResultType: 'simple' },
-                ]);
+                const coalescer = new CountOnlyBatchCoalescer(
+                    viewCount,
+                    (sql) => provider.ExecuteSQL(sql),
+                    (id) => provider.QuoteIdentifier(id)
+                );
+                const promises = Array.from({ length: viewCount }, (_, i) =>
+                    coalescer.Execute(i, `SELECT COUNT(*) AS TotalRowCount FROM [__mj].[vwEntity${i}]`)
+                );
+                const results = await Promise.all(promises);
+                expect(results).toHaveLength(viewCount);
+                expect(results[viewCount - 1][0].TotalRowCount).toBe(viewCount);
             });
-            expect(rows.length).toBe(rowCount);
             return Metrics;
         };
 
-        const smallMetrics = await runBatchedLoader(SMALL_BATCH_SIZE);
-        const largeMetrics = await runBatchedLoader(LARGE_BATCH_SIZE);
+        const smallMetrics = await runCoalescedCountBatch(SMALL_BATCH_SIZE);
+        const largeMetrics = await runCoalescedCountBatch(LARGE_BATCH_SIZE);
 
-        // Flat query-count invariant: 100x more rows MUST NOT execute more SQL statements
-        expect(largeMetrics.SqlExecutions).toBe(smallMetrics.SqlExecutions);
-        expect(largeMetrics.RunViewsBatchCalls).toBe(1);
-        expect(largeMetrics.RunViewCalls).toBe(0);
+        // Flat query-count invariant: 20x more views MUST still execute exactly 1 coalesced SQL statement
+        expect(smallMetrics.SqlExecutions).toBe(1);
+        expect(largeMetrics.SqlExecutions).toBe(1);
         ProviderCallProfiler.AssertBudget(
             largeMetrics,
-            { MaxSqlExecutions: 2, MaxRunViewsBatchCalls: 1, MaxRunViewCalls: 0 },
-            'BatchedLoader-1000-rows'
+            { MaxSqlExecutions: 1 },
+            'CountOnlyBatchCoalescer-200-views'
         );
     });
 
-    it('rejects N+1 per-row query regressions loudly when row count scales from 10 to 1,000', async () => {
-        const provider = createScaleProvider();
-        const profiler = new ProviderCallProfiler(provider as unknown as DatabaseProviderBase);
+    it('rejects uncoalesced N+1 per-item SQL loops loudly via ProviderCallProfiler.AssertBudget', async () => {
+        const provider = new ScaleGuardTestProvider();
+        const profiler = new ProviderCallProfiler(provider);
 
         const { Metrics } = await profiler.Profile(async () => {
-            // Simulate an N+1 loop issuing one RunView per row
             for (let i = 0; i < SMALL_BATCH_SIZE; i++) {
-                await provider.RunView({ EntityName: 'MJ: Conversation Details', ResultType: 'simple' });
+                await provider.ExecuteSQL(`SELECT COUNT(*) AS TotalRowCount FROM [__mj].[vwItem] WHERE ID = ${i}`);
             }
         });
 
         expect(Metrics.SqlExecutions).toBe(SMALL_BATCH_SIZE);
+        expect(Metrics.CountOnlyQueries).toBe(SMALL_BATCH_SIZE);
         expect(() =>
             ProviderCallProfiler.AssertBudget(
                 Metrics,
-                { MaxSqlExecutions: 2, MaxRunViewCalls: 1 },
-                'NPlusOneRegressionGuard'
+                { MaxSqlExecutions: 2, MaxCountOnlyQueries: 2 },
+                'N+1-regression-check'
             )
-        ).toThrow(/NPlusOneRegressionGuard: SqlExecutions/);
+        ).toThrow(/exceeded budget/);
     });
 
-    it('keeps keyset pagination cursor traversal complete, duplicate-free, and within tail latency budget', () => {
-        const corpus = Array.from({ length: KEYSET_CORPUS_SIZE }, (_, idx) => ({
-            Seq: idx,
-            ID: `00000000-0000-0000-0000-${String(idx).padStart(12, '0')}`,
-        }));
+    it('builds O(1) keyset seek clauses via GenericDatabaseProvider and rejects composite PKs and unorderable types', () => {
+        const provider = new ScaleGuardTestProvider();
+        const bigintPkEntity = createOrderableEntity('AuditLog', [{ Name: 'ID', Type: 'bigint' }]);
+        const uuidPkEntity = createOrderableEntity('ConversationDetail', [{ Name: 'ID', Type: 'uniqueidentifier' }]);
+        const compositePkEntity = createOrderableEntity('OrderLine', [
+            { Name: 'OrderID', Type: 'bigint' },
+            { Name: 'LineNumber', Type: 'int' },
+        ]);
 
-        const fetchPageAfter = (afterSeq: number): Array<{ Seq: number; ID: string }> => {
-            let lo = 0;
-            let hi = corpus.length;
-            while (lo < hi) {
-                const mid = (lo + hi) >>> 1;
-                if (corpus[mid].Seq <= afterSeq) lo = mid + 1;
-                else hi = mid;
-            }
-            return corpus.slice(lo, lo + KEYSET_PAGE_SIZE);
-        };
-
-        // Full walk must visit every single record exactly once
-        const seen = new Set<string>();
-        let cursor = -1;
-        let pages = 0;
-        while (true) {
-            const page = fetchPageAfter(cursor);
-            if (page.length === 0) break;
-            for (const row of page) {
-                expect(seen.has(row.ID)).toBe(false);
-                seen.add(row.ID);
-            }
-            cursor = page[page.length - 1].Seq;
-            pages++;
+        const start = performance.now();
+        for (let i = 0; i < KEYSET_CURSOR_ITERATIONS; i++) {
+            const afterKey = new CompositeKey([{ FieldName: 'ID', Value: 100_000 + i }]);
+            const clause = provider.BuildSeekClauseForTest(bigintPkEntity, {
+                EntityName: 'AuditLog',
+                MaxRows: KEYSET_PAGE_SIZE,
+                AfterKey: afterKey,
+            });
+            expect(clause.seekPredicate).toBe(`[ID] > ${100_000 + i}`);
+            expect(clause.direction).toBe('ASC');
+            expect(clause.pkColumnName).toBe('[ID]');
         }
-        expect(seen.size).toBe(KEYSET_CORPUS_SIZE);
-        expect(pages).toBe(KEYSET_CORPUS_SIZE / KEYSET_PAGE_SIZE);
+        const elapsedMs = performance.now() - start;
+        expect(elapsedMs).toBeLessThan(MAX_KEYSET_SEEK_BUDGET_MS);
 
-        // Tail-page O(1) latency stability budget (100 tail cursor lookups)
-        const tailStart = performance.now();
-        for (let i = 0; i < 100; i++) {
-            const tailPage = fetchPageAfter(KEYSET_CORPUS_SIZE - KEYSET_PAGE_SIZE - 1);
-            expect(tailPage.length).toBe(KEYSET_PAGE_SIZE);
-            expect(tailPage[tailPage.length - 1].Seq).toBe(KEYSET_CORPUS_SIZE - 1);
-        }
-        const tailElapsedMs = performance.now() - tailStart;
-        expect(tailElapsedMs).toBeLessThan(MAX_KEYSET_TAIL_BUDGET_MS);
+        const uuidSeek = provider.BuildSeekClauseForTest(uuidPkEntity, {
+            EntityName: 'ConversationDetail',
+            MaxRows: KEYSET_PAGE_SIZE,
+            AfterKey: CompositeKey.FromID('11111111-1111-4111-8111-111111111101'),
+        });
+        expect(uuidSeek.seekPredicate).toBe(`[ID] > '11111111-1111-4111-8111-111111111101'`);
+
+        expect(() =>
+            provider.BuildSeekClauseForTest(compositePkEntity, {
+                EntityName: 'OrderLine',
+                MaxRows: KEYSET_PAGE_SIZE,
+                AfterKey: new CompositeKey([
+                    { FieldName: 'OrderID', Value: 1 },
+                    { FieldName: 'LineNumber', Value: 1 },
+                ]),
+            })
+        ).toThrow(AfterKeyNotSupportedError);
+
+        expect(IsKeysetPaginationOrderableType('uniqueidentifier')).toBe(true);
+        expect(IsKeysetPaginationOrderableType('bigint')).toBe(true);
+        expect(IsKeysetPaginationOrderableType('xml')).toBe(false);
+        expect(IsKeysetPaginationOrderableType('varbinary')).toBe(false);
     });
 });

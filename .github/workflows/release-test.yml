@@ -12,16 +12,14 @@ name: Release Validation Suite
 #   * unit-tests — aggregate pass/fail gate consuming build and test so callers
 #     and humans see a single "Unit Tests (Vitest)" verdict.
 #   * cleanup — best-effort deletion of the run-scoped turbo handoff cache.
-#   * e2e — the Playwright browser tier (e2e/specs). It needs a live MJAPI +
-#     MJExplorer and a primed signed-in MSAL browser profile. Runs nightly only
-#     when repo variable `E2E_ENABLED` is `'true'` (so unconfigured nightlies
-#     show as skipped rather than false-green or perpetually red) and on explicit
-#     dispatch with `run_e2e=true` (never on workflow_call from publish.yml, so
-#     missing secrets never block npm releases). Once armed, fails loudly if any
-#     required E2E_* secret is missing.
+#   * e2e — the Playwright browser tier (e2e/specs). Armed by default on the
+#     nightly schedule and on explicit dispatch with `run_e2e=true` (never on
+#     workflow_call from publish.yml). Uses zero-secret local dev auth
+#     (`MJ_DEV_AUTH_ENABLED=true`, `AUTH_TYPE: 'local'`) by default, or switches
+#     automatically to Entra MSAL profile mode when all three optional E2E_*
+#     secrets are configured.
 #
-# Variable & secrets the e2e job needs before it arms itself:
-#   vars.E2E_ENABLED     set to 'true' to arm the nightly schedule once secrets exist
+# Optional secrets for Entra MSAL profile mode (when omitted, local dev auth runs):
 #   E2E_PW_PROFILE_B64   base64 of a tar.gz of a primed .playwright-cli/profile
 #                        (create per e2e/playwright.config.ts header, then:
 #                        tar -czf - -C .playwright-cli profile | base64 -w0)
@@ -37,7 +35,7 @@ on:
         default: 'next'
         type: string
       run_e2e:
-        description: 'Also run the Playwright e2e tier (requires E2E_* secrets)'
+        description: 'Also run the Playwright e2e tier (local dev-auth default; optional E2E_* MSAL secrets)'
         default: false
         type: boolean
   workflow_call:
@@ -46,6 +44,27 @@ on:
         description: 'Ref to test (defaults to the calling workflow''s sha)'
         required: false
         type: string
+      force_unit_tests:
+        description: 'Run the full unit-test suite even when triggered from a scheduled caller workflow'
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      verified_sha:
+        description: 'Commit SHA verified by the unit-test shards'
+        value: ${{ jobs.unit-tests.outputs.verified_sha }}
+      unit_tests_passed:
+        description: 'true only when build and all unit-test shards succeeded with structured receipts'
+        value: ${{ jobs.unit-tests.outputs.unit_tests_passed }}
+      tests_passed:
+        description: 'Total unit tests passed across all shards'
+        value: ${{ jobs.unit-tests.outputs.tests_passed }}
+      tests_failed:
+        description: 'Total unit tests failed across all shards'
+        value: ${{ jobs.unit-tests.outputs.tests_failed }}
+      tests_skipped:
+        description: 'Total unit tests skipped across all shards'
+        value: ${{ jobs.unit-tests.outputs.tests_skipped }}
   # Nightly e2e lane (the unit suite already has its own nightly in test.yml,
   # so the schedule here triggers ONLY the e2e job — see its `if`).
   schedule:
@@ -64,7 +83,7 @@ jobs:
     name: Build & Plan Test Shards
     # Skip on schedule: the nightly cron is for e2e; test.yml's nightly already
     # runs the full unit backstop.
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' || inputs.force_unit_tests == true
     timeout-minutes: 60
     runs-on: ubuntu-latest
     permissions:
@@ -80,6 +99,7 @@ jobs:
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
       has_tests: ${{ steps.plan.outputs.has_tests }}
+      checked_out_sha: ${{ steps.checkout_sha.outputs.sha }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -89,6 +109,10 @@ jobs:
           # branch, defaulting to next.
           ref: ${{ inputs.branch || github.sha }}
           persist-credentials: false
+
+      - name: Record resolved commit SHA
+        id: checkout_sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/mj-setup
 
@@ -207,7 +231,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.branch || github.sha }}
+          ref: ${{ needs.build.outputs.checked_out_sha || inputs.branch || github.sha }}
           persist-credentials: false
 
       - uses: ./.github/actions/mj-setup
@@ -304,21 +328,68 @@ jobs:
         if: contains(matrix.shard.packages, '@memberjunction/redis-provider') || contains(matrix.shard.splitPackages || '', '@memberjunction/redis-provider')
         run: node .github/scripts/check-redis-suites-ran.mjs
 
+      - name: Emit structured unit-test shard receipt
+        if: always()
+        env:
+          SHARD_INDEX: ${{ matrix.shard.index }}
+          VERIFIED_SHA: ${{ needs.build.outputs.checked_out_sha }}
+          SHARD_LOG_PATH: /tmp/shard-test.log
+          OUT_RECEIPT_PATH: /tmp/unit-shard-receipt.json
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { ParseDownstreamTestOutput } from "./scripts/release-certification/certify.mjs";
+            const log = fs.existsSync(process.env.SHARD_LOG_PATH) ? fs.readFileSync(process.env.SHARD_LOG_PATH, "utf8") : "";
+            const parsed = ParseDownstreamTestOutput(log, "", true);
+            fs.writeFileSync(process.env.OUT_RECEIPT_PATH, JSON.stringify({
+              shard: Number(process.env.SHARD_INDEX),
+              sha: process.env.VERIFIED_SHA,
+              passed: parsed.passed,
+              failed: parsed.failed,
+              skipped: parsed.skipped,
+              malformedReceipt: parsed.malformedReceipt,
+            }, null, 2));
+          '
+
+      - name: Upload unit-test shard receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-shard-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard.index }}
+          path: /tmp/unit-shard-receipt.json
+          retention-days: 3
+
   unit-tests:
     name: Unit Tests (Vitest)
-    # Skip on schedule (nightly cron is e2e-only), but run even when a lane fails or is skipped
+    # Skip on standalone schedule (nightly cron is e2e-only), unless called with force_unit_tests=true
+    # (e.g., by weekly full-stack release certification). Runs even when a lane fails or is skipped
     # so the release gate always reports a clear aggregate pass/fail verdict.
-    if: ${{ always() && !cancelled() && github.event_name != 'schedule' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'schedule' || inputs.force_unit_tests == true) }}
     needs: [build, test]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      verified_sha: ${{ steps.verdict.outputs.verified_sha }}
+      unit_tests_passed: ${{ steps.verdict.outputs.unit_tests_passed }}
+      tests_passed: ${{ steps.verdict.outputs.tests_passed }}
+      tests_failed: ${{ steps.verdict.outputs.tests_failed }}
+      tests_skipped: ${{ steps.verdict.outputs.tests_skipped }}
     steps:
-      - name: Collect lane results
+      - name: Download unit-test shard receipts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: unit-shard-receipt-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: /tmp/unit-shard-receipts
+        continue-on-error: true
+
+      - name: Collect lane results & aggregate shard receipts
         id: verdict
         env:
           LANES: ${{ toJSON(needs) }}
+          EXPECTED_SHA: ${{ needs.build.outputs.checked_out_sha }}
+          PLANNED_SHARDS: ${{ needs.build.outputs.shards }}
         run: |
           echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
           # Fail closed: a full-suite release gate must have both build and test succeed.
@@ -328,10 +399,78 @@ jobs:
           if [ -n "$BAD" ]; then
             echo "::error::Release unit test lanes did not pass: $BAD"
             echo "failed=true" >> "$GITHUB_OUTPUT"
+            echo "unit_tests_passed=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi
-          echo "failed=false" >> "$GITHUB_OUTPUT"
-          echo "All release unit test lanes passed."
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const root = "/tmp/unit-shard-receipts";
+            const expectedSha = process.env.EXPECTED_SHA;
+            const planned = JSON.parse(process.env.PLANNED_SHARDS || "[]");
+            if (!Array.isArray(planned) || planned.length === 0) {
+              throw new Error("No planned unit-test shards reported by build job");
+            }
+            const isUint = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0;
+            const expectedShardIds = new Set();
+            for (const s of planned) {
+              if (!isUint(s?.index)) {
+                throw new Error(`Invalid planned shard index: ${String(s?.index)}`);
+              }
+              if (expectedShardIds.has(s.index)) {
+                throw new Error(`Duplicate planned shard index: ${s.index}`);
+              }
+              expectedShardIds.add(s.index);
+            }
+            const seenShardIds = new Set();
+            let passed = 0, failed = 0, skipped = 0;
+            const walk = (d) => {
+              if (!fs.existsSync(d)) return;
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const full = path.join(d, e.name);
+                if (e.isDirectory()) walk(full);
+                else if (e.name.endsWith(".json")) {
+                  const r = JSON.parse(fs.readFileSync(full, "utf8"));
+                  const shardId = r.shard;
+                  if (!isUint(shardId) || !expectedShardIds.has(shardId)) {
+                    throw new Error(`Unexpected shard receipt id: ${String(r.shard)}`);
+                  }
+                  if (seenShardIds.has(shardId)) {
+                    throw new Error(`Duplicate shard receipt for shard ${shardId}`);
+                  }
+                  seenShardIds.add(shardId);
+                  if (!expectedSha || r.sha !== expectedSha) {
+                    throw new Error(`Shard ${shardId} SHA ${String(r.sha)} !== expected ${String(expectedSha)}`);
+                  }
+                  if (r.malformedReceipt) {
+                    throw new Error(`Shard ${shardId} produced malformed test count receipt`);
+                  }
+                  if (!isUint(r.passed) || !isUint(r.failed) || !isUint(r.skipped)) {
+                    throw new Error(`Shard ${shardId} missing valid integer counts (passed=${String(r.passed)}, failed=${String(r.failed)}, skipped=${String(r.skipped)})`);
+                  }
+                  passed += r.passed;
+                  failed += r.failed;
+                  skipped += r.skipped;
+                }
+              }
+            };
+            walk(root);
+            const missingShards = [...expectedShardIds].filter((id) => !seenShardIds.has(id));
+            if (missingShards.length > 0) {
+              throw new Error(`Missing unit-test receipt(s) for shard(s): ${missingShards.join(", ")}`);
+            }
+            if (passed <= 0 || failed > 0) {
+              throw new Error(`Invalid unit shard receipt totals: shards=${seenShardIds.size} passed=${passed} failed=${failed} skipped=${skipped}`);
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `failed=false\n`);
+            fs.appendFileSync(out, `unit_tests_passed=true\n`);
+            fs.appendFileSync(out, `verified_sha=${expectedSha}\n`);
+            fs.appendFileSync(out, `tests_passed=${passed}\n`);
+            fs.appendFileSync(out, `tests_failed=${failed}\n`);
+            fs.appendFileSync(out, `tests_skipped=${skipped}\n`);
+            console.log(`All release unit test lanes passed for ${expectedSha}: ${passed} passed, ${failed} failed, ${skipped} skipped across ${seenShardIds.size}/${expectedShardIds.size} shard(s).`);
+          '
 
   cleanup:
     name: Clean up run cache
@@ -356,11 +495,10 @@ jobs:
 
   e2e:
     name: Playwright e2e (Explorer)
-    # Runs on the nightly cron only when armed (`vars.E2E_ENABLED == 'true'`, so
-    # unconfigured nightlies show as skipped rather than turning the scheduled
-    # run red and masking Citizen Builder Smoke Gate) and on explicit dispatch
-    # with `run_e2e=true` — never on workflow_call from publish.yml.
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
+    # Runs on the nightly cron (defaulting to zero-secret local dev auth when
+    # E2E_* MSAL secrets are absent) and on explicit dispatch with `run_e2e=true`
+    # — never on workflow_call from publish.yml.
+    if: (github.event_name == 'schedule' && inputs.force_unit_tests != true) || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
     timeout-minutes: 90
     runs-on: ubuntu-latest
     env:
@@ -395,7 +533,7 @@ jobs:
       - name: Install Playwright browser
         # Hosted runners ship no Playwright browser cache; the specs launch the bundled chromium,
         # so without this the first armed run dies with "Executable doesn't exist".
-        run: npx playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps chromium
 
       - name: Restore turbo build cache
         uses: actions/cache/restore@v6
@@ -460,6 +598,7 @@ jobs:
           };
           ENVEOF
           sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
+          cp packages/MJExplorer/src/environments/environment.ts packages/MJExplorer/src/environments/environment.development.ts
           pnpm run build
 
       - name: Migrate + seed metadata + boot MJAPI and Explorer
@@ -523,7 +662,7 @@ jobs:
             sleep 5
           done
           curl -fsS http://localhost:4001/healthcheck || { echo "::error::MJAPI failed to boot"; tail -100 /tmp/mjapi.log; exit 1; }
-          (cd packages/MJExplorer && npx ng serve --port 4201 &> /tmp/explorer.log &)
+          (cd packages/MJExplorer && pnpm exec ng serve --port 4201 &> /tmp/explorer.log &)
           for i in $(seq 1 60); do
             curl -fsS http://localhost:4201 >/dev/null 2>&1 && break
             sleep 5
@@ -549,7 +688,7 @@ jobs:
           PW_BASE_URL: http://localhost:4201
           PW_API_URL: http://localhost:4001
           PW_AUTH_MODE: ${{ steps.prereq.outputs.AUTH_MODE }}
-        run: npx playwright test --config e2e/playwright.config.ts omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts
+        run: pnpm exec playwright test --config e2e/playwright.config.ts omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts
 
       - name: Upload Playwright report
         if: always() && steps.prereq.outcome == 'success'

@@ -1,8 +1,9 @@
 /**
  * Layer 3 Browser E2E Coverage for Flagship Surfaces (Unconditional Assertions — Zero Silent Skips):
- *   1. Unified Inbox (Waves 1–4): boots /app/Inbox, asserts Inbox workspace renders visibly,
- *      verifies either the full Inbox rail (Attachments view + Compose modal) when accounts are
- *      connected OR the clean-room onboarding CTA (`inbox-onboarding-connect-cta`) on an empty DB.
+ *   1. Unified Inbox (Waves 1–4): boots /app/Inbox, asserts Inbox workspace renders visibly.
+ *      Note: on a clean-room CI database with no connected inbox accounts, this exercises the
+ *      clean-room onboarding CTA (`inbox-onboarding-connect-cta`) rather than the connected
+ *      Attachments view and Compose modal (which require a seeded connected inbox account).
  *   2. MJ: AI Skills Form: navigates to MJ: AI Skills entity view, asserts the data grid
  *      renders cleanly, and opens a Skill record form (existing row or New Skill toolbar action).
  */

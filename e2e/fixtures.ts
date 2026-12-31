@@ -13,18 +13,24 @@
  *      so every spec starts already signed in to Entra/Auth0.
  */
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
-import * as fs from 'path';
-import * as nodeFs from 'node:fs';
+import * as path from 'node:path';
+import * as fs from 'node:fs';
 
-const USER_DATA_DIR =
-  process.env.PW_USER_DATA_DIR ?? fs.resolve(__dirname, '..', '.playwright-cli', 'profile');
+const DEFAULT_USER_DATA_DIR = path.resolve(__dirname, '..', '.playwright-cli', 'profile');
+
+function resolveUserDataDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PW_USER_DATA_DIR ?? DEFAULT_USER_DATA_DIR;
+}
 
 const HEADED = process.env.PW_HEADED === '1' || process.env.PWDEBUG === '1';
 
 export type E2EAuthMode = 'local' | 'msal';
 
 /** Resolve whether to use local dev auth (ephemeral context) or a persistent browser profile. */
-export function ResolveE2EAuthMode(env: NodeJS.ProcessEnv = process.env): E2EAuthMode {
+export function ResolveE2EAuthMode(
+  env: NodeJS.ProcessEnv = process.env,
+  profileExists: (dirPath: string) => boolean = (dirPath) => fs.existsSync(dirPath)
+): E2EAuthMode {
   const explicit = env.PW_AUTH_MODE?.trim().toLowerCase();
   if (explicit === 'local') {
     return 'local';
@@ -32,7 +38,7 @@ export function ResolveE2EAuthMode(env: NodeJS.ProcessEnv = process.env): E2EAut
   if (explicit === 'msal') {
     return 'msal';
   }
-  return nodeFs.existsSync(USER_DATA_DIR) ? 'msal' : 'local';
+  return profileExists(resolveUserDataDir(env)) ? 'msal' : 'local';
 }
 
 /** Minimal EventEmitter surface needed to monitor uncaught `pageerror` events. */
@@ -84,7 +90,7 @@ export const test = base.extend<{
       return;
     }
 
-    const context = await playwright.chromium.launchPersistentContext(USER_DATA_DIR, {
+    const context = await playwright.chromium.launchPersistentContext(resolveUserDataDir(), {
       headless: !HEADED,
       viewport: { width: 1440, height: 900 },
     });
