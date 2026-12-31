@@ -235,7 +235,9 @@ export class DeclaredColumnGraph {
 
     /**
      * True when no record, `NewColumns` entry, join or IS-A parent leads from `entity` to a declared
-     * column. An entity outside `entities` is not proven, so false.
+     * column. An entity outside `entities` is not proven, so false. The answer is kept until the
+     * field-security generation or the list's length moves, so a change made in place needs
+     * {@link EntityInfo.InvalidateFieldSecurityCache}.
      */
     private static cannotHaveColumns(entity: EntityInfo, entities: EntityInfo[]): boolean {
         const generation = CurrentFieldSecurityGeneration();

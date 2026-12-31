@@ -8,7 +8,8 @@ import { FieldSecuritySQLGate } from '../generic/fieldSecuritySQLGate';
 import { ImpersonationEntityPolicy } from '../generic/impersonationEntityPolicy';
 import { GetIndexRestrictedFieldNames } from '../generic/indexRestrictedFields';
 import type { UserInfo } from '../generic/securityInfo';
-import { ADMIN_ROLE, FILTER_ID, SALES_ROLE, baseSpecs, buildUser, buildWorld, fieldOf, type Specs, type World } from './fixtures/declaredColumnFixtures';
+import { ADMIN_ROLE, FILTER_ID, SALES_ROLE, baseSpecs, buildUser, buildWorld, entityID, fieldOf, type Specs, type World } from './fixtures/declaredColumnFixtures';
+import { EntityInfo } from '../generic/entityInfo';
 
 const admin = buildUser(ADMIN_ROLE);
 const sales = buildUser(SALES_ROLE);
@@ -451,5 +452,110 @@ describe('asking whether a declared column applies does not build the fields of 
         const w = world((s) => { change(s); });
 
         expect(w.Entity(entity).EffectiveReadFieldSecurityApplies).toBe(true);
+    });
+});
+
+describe('the early answer reads stored field rows as built fields read them', () => {
+    const sources = '"Sources":[{"Entity":"Accounts","Field":"City"}]';
+    /** Only the field's record leads to the column: no `NewColumns` entry. */
+    const recordOnly = (configuration: string) => world((s) => {
+        s.Accounts.NewColumns = undefined;
+        fieldOf(s, 'Accounts', 'Label').Configuration = configuration;
+    });
+
+    it.each([
+        ['a record', `{"DeclaredColumn":{${sources}}}`, true],
+        ['a key written with a unicode escape', `{"Declared\\u0043olumn":{${sources}}}`, true],
+        ['an escaped key over an unreadable record', '{"\\u0044eclaredColumn":{}}', true],
+        ['unreadable text that names the key', '{"DeclaredColumn":', true],
+        ['unreadable text with only an escaped key', '{"\\u0044eclaredColumn":', false],
+        ['another key, with an escape', '{"Other":"\\u0041"}', false],
+        ['another casing of the key', `{"declaredColumn":{${sources}}}`, false],
+        ['blank text', '', false],
+        ['JSON null', 'null', false],
+    ])('%s', (_what, configuration, declared) => {
+        const deferred = recordOnly(configuration).Entity('Accounts');
+        const built = recordOnly(configuration).Entity('Accounts');
+        expect(built.Fields.length).toBeGreaterThan(0);
+
+        expect([deferred.HasDeclaredColumns, built.HasDeclaredColumns]).toEqual([declared, declared]);
+    });
+
+    /** An entity built from rows as given, added to the world's provider when `listed`. */
+    function entityOf(w: World, fields: Array<Record<string, unknown> | null>, listed = true): EntityInfo {
+        const entity = new EntityInfo({ ID: 'a1000000-0000-0000-0000-000000000099', Name: 'Extra', Fields: fields }, w.Provider);
+        if (listed) {
+            w.Provider.Entities.push(entity);
+        }
+        return entity;
+    }
+    const row = (extra: Record<string, unknown>) => ({ ID: 'f9', Name: 'Label', ...extra });
+
+    it('finds a record stored under the backing property name', () => {
+        const entity = entityOf(world(), [row({ _configuration: `{"DeclaredColumn":{${sources}}}` })]);
+
+        expect(entity.HasDeclaredColumns).toBe(true);
+    });
+
+    it('skips a null row instead of failing the sweep for every entity', () => {
+        const w = world();
+        entityOf(w, [null, row({})]);
+
+        expect(w.Entity('Agents').HasDeclaredColumns).toBe(false);
+    });
+
+    it('matches a related entity ID whatever its casing', () => {
+        const entity = entityOf(world(), [
+            { ID: 'f8', Name: 'AccountID', RelatedEntityID: entityID('Accounts').toUpperCase(), RelatedEntityNameFieldMap: 'Account' },
+            { ID: 'f9', Name: 'Account', IsVirtual: true },
+        ]);
+
+        expect(entity.HasDeclaredColumns).toBe(true);
+    });
+
+    it('does not answer early for an entity outside the provider\'s list', () => {
+        const entity = entityOf(world(), [row({ Configuration: `{"DeclaredColumn":{${sources}}}` })], false);
+
+        expect(entity.HasDeclaredColumns).toBe(true);
+    });
+
+    it('does not answer early for an entity with no provider', () => {
+        const entity = new EntityInfo({ ID: 'a1000000-0000-0000-0000-000000000098', Name: 'Loose', Fields: [row({ Configuration: `{"DeclaredColumn":{${sources}}}` })] });
+
+        expect(entity.HasDeclaredColumns).toBe(true);
+    });
+
+    it('follows no foreign key whose name map is empty, deferred or built', () => {
+        const fields = [{ ID: 'f8', Name: 'AccountID', RelatedEntityID: entityID('Accounts'), RelatedEntityNameFieldMap: '' }, row({ IsVirtual: true })];
+        const deferred = entityOf(world(), fields);
+        const built = entityOf(world(), fields);
+        expect(built.Fields.length).toBe(2);
+
+        expect([deferred.HasDeclaredColumns, built.HasDeclaredColumns]).toEqual([false, false]);
+    });
+
+    it('answers again after metadata is changed in place and the cache is invalidated', () => {
+        const w = world((s) => {
+            delete s.Skills;
+            s.Tasks = { Name: 'Tasks', Fields: [{ Name: 'AgentID', To: 'Agents', NameMap: 'Agent' }, { Name: 'Agent', Virtual: true }] };
+        });
+        expect(w.Entity('Tasks').HasDeclaredColumns).toBe(false);
+
+        const name = w.Entity('Agents').Fields.find((f) => f.Name === 'Name');
+        if (name) {
+            name.Configuration = `{"DeclaredColumn":{"Sources":[{"Entity":"Agents","Field":"ID"}]}}`;
+        }
+        w.Entity('Agents').InvalidateFieldSecurityCache();
+
+        expect(w.Entity('Tasks').HasDeclaredColumns).toBe(true);
+    });
+
+    it('answers for an entity added to the list after the first question', () => {
+        const w = world();
+        expect(w.Entity('Agents').HasDeclaredColumns).toBe(false);
+
+        const entity = entityOf(w, [row({ Configuration: `{"DeclaredColumn":{${sources}}}` })]);
+
+        expect(entity.HasDeclaredColumns).toBe(true);
     });
 });

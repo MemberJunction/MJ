@@ -1486,14 +1486,7 @@ export class EntityFieldInfo extends BaseInfo {
      * `None` when there is none, `Invalid` when there is one that cannot be read.
      */
     get DeclaredColumnRecord(): DeclaredColumnRecordState {
-        const record = this.ConfigurationObject?.DeclaredColumn;
-        if (record === undefined) {
-            const unreadable = this.ConfigurationObject === null && !!this._configuration?.includes('"DeclaredColumn"');
-            return unreadable ? { Kind: 'Invalid' } : { Kind: 'None' };
-        }
-        const sources = record?.Sources;
-        const valid = Array.isArray(sources) && sources.every((s) => isNonBlankText(s?.Entity) && isNonBlankText(s?.Field));
-        return valid ? { Kind: 'Valid', Sources: sources } : { Kind: 'Invalid' };
+        return readDeclaredColumnRecord(this.ConfigurationObject, this._configuration);
     }
 
     /**
@@ -3353,6 +3346,33 @@ function sameAncestors(a: readonly EntityInfo[], b: readonly EntityInfo[]): bool
     return true;
 }
 
+/**
+ * The declared-column record in a field's `Configuration`, given parsed (null when it is not JSON)
+ * and as text. Built fields and stored field rows are both read here, so they cannot disagree.
+ */
+function readDeclaredColumnRecord(configuration: IEntityFieldConfiguration | null, text: string | null): DeclaredColumnRecordState {
+    const record = configuration?.DeclaredColumn;
+    if (record === undefined) {
+        const unreadable = configuration === null && !!text?.includes('"DeclaredColumn"');
+        return unreadable ? { Kind: 'Invalid' } : { Kind: 'None' };
+    }
+    const sources = record?.Sources;
+    const valid = Array.isArray(sources) && sources.every((s) => isNonBlankText(s?.Entity) && isNonBlankText(s?.Field));
+    return valid ? { Kind: 'Valid', Sources: sources } : { Kind: 'Invalid' };
+}
+
+/** True when a stored field row's `Configuration` value carries a record, readable or not. */
+function holdsDeclaredColumnRecord(configuration: unknown): boolean {
+    if (typeof configuration !== 'string') {
+        return typeof configuration === 'object' && configuration !== null && 'DeclaredColumn' in configuration;
+    }
+    // Parsing every row would cost a sweep: only text that names the key, or escapes something, can hold it.
+    if (!configuration.includes('"DeclaredColumn"') && !configuration.includes('\\')) {
+        return false;
+    }
+    return readDeclaredColumnRecord(SafeJSONParse<IEntityFieldConfiguration>(configuration, false), configuration).Kind !== 'None';
+}
+
 /** What {@link EntityFieldInfo.DeclaredColumnRecord} found on a field. */
 export type DeclaredColumnRecordState =
     | { Kind: 'None' }
@@ -4883,8 +4903,10 @@ export class EntityInfo extends BaseInfo {
      * Invalidation is process-wide because a rule on one entity can change answers about others.
      *
      * A metadata refresh needs no call: it builds new `EntityInfo` objects, which start with
-     * empty memos. Call this only after changing field rules IN PLACE on an existing
-     * `EntityInfo`, for example editing an {@link EntityFieldPermissionInfo}'s access values.
+     * empty memos. Call this only after changing metadata IN PLACE on an existing
+     * `EntityInfo`: field rules, for example an {@link EntityFieldPermissionInfo}'s access values,
+     * or what a declared column is found by (a `Configuration`, a parent, a foreign key's name map
+     * or joined fields).
      */
     public InvalidateFieldSecurityCache(): void {
         advanceFieldSecurityGeneration();
@@ -5090,7 +5112,8 @@ export class EntityInfo extends BaseInfo {
      * entities it can copy one from: those whose names or columns its view joins, and its IS-A parent.
      */
     public get DeclaredColumnLinks(): { Declares: boolean; CopiesFrom: string[] } {
-        const rows: ReadonlyArray<object> = (this._fieldsLoaded ? this._fields : this._rawFields) ?? [];
+        const stored: ReadonlyArray<object | null> = (this._fieldsLoaded ? this._fields : this._rawFields) ?? [];
+        const rows = stored.filter((row): row is object => row !== null && typeof row === 'object');
         const newColumns = this.ConfigurationObject?.AdditionalSchemaInfo?.NewColumns;
         const joined = rows.map((row) => EntityInfo.joinedEntityID(row)).filter((id): id is string => id !== null);
         return {
@@ -5104,11 +5127,9 @@ export class EntityInfo extends BaseInfo {
         if (row instanceof EntityFieldInfo) {
             return row.DeclaredColumnRecord.Kind !== 'None';
         }
-        const configuration: unknown = 'Configuration' in row ? row.Configuration : null;
-        if (typeof configuration === 'string') {
-            return configuration.includes('"DeclaredColumn"');
-        }
-        return typeof configuration === 'object' && configuration !== null && 'DeclaredColumn' in configuration;
+        // A row's `_configuration` fills the built field's backing property too.
+        return ('Configuration' in row && holdsDeclaredColumnRecord(row.Configuration))
+            || ('_configuration' in row && holdsDeclaredColumnRecord(row._configuration));
     }
 
     /** The entity a foreign key's view joins for a name or an extra column, or null. */
