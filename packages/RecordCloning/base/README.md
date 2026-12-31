@@ -27,4 +27,4 @@ It has **zero database dependencies** and **no server-only dependencies**, makin
 7. **Field Mapping Pipeline (`CloneFieldMapper.ts`)**:
    - Pure, ordered field transformation pipeline (exclude, copy, reset, ownership, rename, FK and JSON remap, overrides, prompted values, rules).
 8. **Configuration Validator (`CloneConfigValidator.ts`)**:
-   - Validates `.clone-configurations.json` metadata rules.
+   - Validates entity clone configurations (`CloneConfigEntityMeta`) via `CloneConfigValidator.Validate`, returning structured `CloneConfigValidationError` diagnostics across caps (`MaxDepth`, `MaxRecords`), relationship/descendant/preset policies and `TemplateSourceField`, field classifications and `Strict`-mode drift checks, `JsonRemap` rules and column types, relationship keys, `Hooks.ServerGeneratedChildren`, self-referential `Derivation.Field`, `Naming.Strategy: 'prompt'` coverage, and unhonored configuration keys.

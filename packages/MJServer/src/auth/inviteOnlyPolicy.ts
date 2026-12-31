@@ -96,15 +96,12 @@ export function NormalizeEmailVerifiedClaim(value: unknown): boolean | undefined
 /**
  * Reads the combined email-verification status from `email_verified` and Entra ID `xms_edov`.
  * Returns `false` if either claim normalizes to `false`, `true` if either normalizes to `true`,
- * and `undefined` when both are omitted.
+ * and `undefined` when both are omitted. A `null` or blank claim counts as omitted, the same as a
+ * missing one (see {@link NormalizeEmailVerifiedClaim}).
  */
 export function ReadTokenEmailVerifiedStatus(payload: JwtPayload | Record<string, unknown>): boolean | undefined {
   const emailVerified = NormalizeEmailVerifiedClaim(payload['email_verified']);
   const entraVerified = NormalizeEmailVerifiedClaim(payload['xms_edov']);
-  if (('email_verified' in payload && emailVerified === undefined) ||
-      ('xms_edov' in payload && entraVerified === undefined)) {
-    return false;
-  }
   if (emailVerified === false || entraVerified === false) {
     return false;
   }
