@@ -996,7 +996,11 @@ export class MJInboxSchedulingPanelComponent
       MaxRows: 1,
       ResultType: 'simple',
     });
-    if (existing.Success && existing.Results.length > 0) {
+    if (!existing.Success) {
+      this.CreateLinkError = `Could not look up scheduling host pool: ${existing.ErrorMessage || 'unknown error'}`;
+      return null;
+    }
+    if (existing.Results.length > 0) {
       return existing.Results[0]!.ID;
     }
 
@@ -1024,9 +1028,12 @@ export class MJInboxSchedulingPanelComponent
     member.HostPoolID = pool.ID;
     member.UserID = currentUser.ID;
     member.HostRole = 'Organizer';
+    member.Weight = 1;
+    member.Priority = 100;
     member.ConsentStatus = 'Accepted';
     member.ConsentedPolicyRevision = pool.PolicyRevision;
     member.ConsentedAt = new Date();
+    member.ColdStartBaselineCount = 0;
     member.Status = 'Active';
     const memberSaved = await member.Save();
     if (!memberSaved) {
@@ -1048,6 +1055,7 @@ export class MJInboxSchedulingPanelComponent
       'MJ: Scheduling Event Types',
       currentUser,
     );
+    const durationMinutes = Math.round(this.NewLinkDraft.DurationMinutes);
     entity.OwnerUserID = currentUser.ID;
     entity.HostPoolID = hostPoolID;
     entity.Name = this.NewLinkDraft.Name.trim();
@@ -1055,8 +1063,8 @@ export class MJInboxSchedulingPanelComponent
     entity.EventSlug = this.NewLinkDraft.EventSlug.trim();
     entity.Description = this.NewLinkDraft.Description.trim() || null;
     entity.HostMode = this.NewLinkDraft.HostMode;
-    entity.DefaultDurationMinutes = this.NewLinkDraft.DurationMinutes;
-    entity.AllowedDurationsJSON = JSON.stringify([this.NewLinkDraft.DurationMinutes]);
+    entity.DefaultDurationMinutes = durationMinutes;
+    entity.AllowedDurationsJSON = JSON.stringify([durationMinutes]);
     entity.LocationMode = this.NewLinkDraft.LocationMode;
     entity.VerificationPolicy = 'RiskBased';
     entity.Status = 'Published';
@@ -1308,6 +1316,9 @@ export class MJInboxSchedulingPanelComponent
     }
     if (!BOOKING_SLUG_REGEX.test(draft.EventSlug.trim())) {
       return 'Event slug must contain only lowercase letters, numbers, and hyphens.';
+    }
+    if (!Number.isFinite(draft.DurationMinutes) || draft.DurationMinutes < 5 || draft.DurationMinutes > 480) {
+      return 'Duration must be between 5 and 480 minutes.';
     }
     return null;
   }

@@ -73,6 +73,10 @@
 .mj-sched-panel-view {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 16px 18px 28px;
   display: flex;
   flex-direction: column;
@@ -236,6 +240,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .mj-sched-form-label {
@@ -247,6 +252,8 @@
 .mj-sched-form-input,
 .mj-sched-form-select {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface-card);
   color: var(--mj-text-primary);
@@ -469,12 +476,20 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .mj-sched-create-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
   gap: 12px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .mj-sched-create-url-preview {

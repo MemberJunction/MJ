@@ -202,7 +202,7 @@
         Retry
       </button>
     </div>
-  } @else if (!HasLiveAvailabilityAccounts) {
+  } @else if (!HasLiveAvailabilityAccounts && DiscoverableAccounts.length === 0) {
     <div class="mj-sched-empty-state" data-testid="sched-availability-empty">
       <div class="mj-sched-empty-icon">
         <i class="fa-solid fa-calendar-days" aria-hidden="true"></i>
@@ -349,13 +349,13 @@
             id="mj-sched-link-duration"
             class="mj-sched-form-select"
             data-testid="sched-create-duration-select"
-            [value]="NewLinkDraft.DurationMinutes"
+            [value]="'' + NewLinkDraft.DurationMinutes"
             (change)="OnNewLinkDurationChange($event)"
           >
-            <option [value]="15">15 minutes</option>
-            <option [value]="30">30 minutes</option>
-            <option [value]="45">45 minutes</option>
-            <option [value]="60">60 minutes</option>
+            <option value="15" [selected]="NewLinkDraft.DurationMinutes === 15">15 minutes</option>
+            <option value="30" [selected]="NewLinkDraft.DurationMinutes === 30">30 minutes</option>
+            <option value="45" [selected]="NewLinkDraft.DurationMinutes === 45">45 minutes</option>
+            <option value="60" [selected]="NewLinkDraft.DurationMinutes === 60">60 minutes</option>
           </select>
         </div>
         <div class="mj-sched-form-field">
@@ -367,9 +367,9 @@
             [value]="NewLinkDraft.HostMode"
             (change)="OnNewLinkHostModeChange($event)"
           >
-            <option value="OneOnOne">One-on-One</option>
-            <option value="Collective">Collective (All Hosts Free)</option>
-            <option value="RoundRobin">Round-Robin Pool</option>
+            <option value="OneOnOne" [selected]="NewLinkDraft.HostMode === 'OneOnOne'">One-on-One</option>
+            <option value="Collective" [selected]="NewLinkDraft.HostMode === 'Collective'">Collective (All Hosts Free)</option>
+            <option value="RoundRobin" [selected]="NewLinkDraft.HostMode === 'RoundRobin'">Round-Robin Pool</option>
           </select>
         </div>
         <div class="mj-sched-form-field">
@@ -377,16 +377,17 @@
           <select
             id="mj-sched-link-location"
             class="mj-sched-form-select"
+            data-testid="sched-create-location-select"
             [value]="NewLinkDraft.LocationMode"
             (change)="OnNewLinkLocationModeChange($event)"
           >
-            <option value="AutoConference">Video Conference (Auto)</option>
-            <option value="Teams">Microsoft Teams</option>
-            <option value="GoogleMeet">Google Meet</option>
-            <option value="MJMeet">MJ Meet</option>
-            <option value="InPerson">In-Person</option>
-            <option value="Phone">Phone Call</option>
-            <option value="Custom">Custom</option>
+            <option value="AutoConference" [selected]="NewLinkDraft.LocationMode === 'AutoConference'">Video Conference (Auto)</option>
+            <option value="Teams" [selected]="NewLinkDraft.LocationMode === 'Teams'">Microsoft Teams</option>
+            <option value="GoogleMeet" [selected]="NewLinkDraft.LocationMode === 'GoogleMeet'">Google Meet</option>
+            <option value="MJMeet" [selected]="NewLinkDraft.LocationMode === 'MJMeet'">MJ Meet</option>
+            <option value="InPerson" [selected]="NewLinkDraft.LocationMode === 'InPerson'">In-Person</option>
+            <option value="Phone" [selected]="NewLinkDraft.LocationMode === 'Phone'">Phone Call</option>
+            <option value="Custom" [selected]="NewLinkDraft.LocationMode === 'Custom'">Custom</option>
           </select>
         </div>
       </div>

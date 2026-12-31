@@ -11,6 +11,10 @@ import type {
 import { OpenConnectedAccountsRequestedEventArgs } from '@memberjunction/inbox-core';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MJInboxSchedulingPanelComponent } from './mj-inbox-scheduling-panel.component';
+import {
+  DeriveDefaultProfileSlug,
+  ExtractDiscoverableCalendarAccounts,
+} from './scheduling-panel-helpers';
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -71,6 +75,9 @@ function createMockSchedulingProvider(options: {
   FindMutualHandler?: (input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
   DispatchHandler?: (input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
   EventTypes?: MJSchedulingEventTypeEntity[];
+  HostPools?: Array<{ ID: string }>;
+  FailEventTypeSaveMessage?: string;
+  CurrentUserOverride?: { ID: string; Name: string; Email: string };
   Users?: Array<{ ID: string; Name: string; Email: string }>;
 } = {}): MockProviderControls {
   const savedEntities: Array<{ EntityName: string; Record: Record<string, unknown> }> = [];
@@ -149,7 +156,8 @@ function createMockSchedulingProvider(options: {
       return { Success: true, Results: eventTypes, TotalRowCount: eventTypes.length };
     }
     if (params.EntityName === 'MJ: Scheduling Host Pools') {
-      return { Success: true, Results: [], TotalRowCount: 0 };
+      const pools = options.HostPools ?? [];
+      return { Success: true, Results: pools, TotalRowCount: pools.length };
     }
     if (params.EntityName === 'MJ: Users') {
       const users = options.Users ?? [];
@@ -163,6 +171,10 @@ function createMockSchedulingProvider(options: {
       ID: `${entityName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${savedEntities.length + 1}`,
       LatestResult: null,
       Save: vi.fn(async () => {
+        if (entityName === 'MJ: Scheduling Event Types' && options.FailEventTypeSaveMessage) {
+          rec['LatestResult'] = { CompleteMessage: options.FailEventTypeSaveMessage };
+          return false;
+        }
         savedEntities.push({ EntityName: entityName, Record: rec });
         if (entityName === 'MJ: Scheduling Event Types') {
           eventTypes.unshift(rec as unknown as MJSchedulingEventTypeEntity);
@@ -176,7 +188,7 @@ function createMockSchedulingProvider(options: {
   const provider = {
     Entities: [],
     EntityByName: () => undefined,
-    CurrentUser: {
+    CurrentUser: options.CurrentUserOverride ?? {
       ID: '11111111-1111-1111-1111-111111111111',
       Name: 'Amith Nagarajan',
       Email: 'amith@bluecypress.io',
@@ -397,7 +409,11 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     nameInput.dispatchEvent(new Event('input'));
     fixture.detectChanges();
 
-    expect(fixture.componentInstance.NewLinkDraft.ProfileSlug).toBe('amith');
+    const durationSelect = el.querySelector('[data-testid="sched-create-duration-select"]') as HTMLSelectElement;
+    expect(durationSelect.value).toBe('30');
+    expect(durationSelect.options[durationSelect.selectedIndex]?.textContent?.trim()).toBe('30 minutes');
+
+    expect(fixture.componentInstance.NewLinkDraft.ProfileSlug).toBe('amith-nagarajan');
     expect(fixture.componentInstance.NewLinkDraft.EventSlug).toBe('product-strategy-sync');
 
     // Submit creation -> creates Host Pool + Host Pool Member + Scheduling Event Type
@@ -414,7 +430,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
       'MJ: Scheduling Event Types',
     ]);
     expect(el.querySelector('[data-testid="sched-booking-links-list"]')).toBeTruthy();
-    expect(el.textContent).toContain('https://app.memberjunction.org/book/amith/product-strategy-sync');
+    expect(el.textContent).toContain('https://app.memberjunction.org/book/amith-nagarajan/product-strategy-sync');
 
     // Live BookingWidgetController preview mounted with real link & real slots (no showcase toolbar!)
     const bookingHost = el.querySelector('[data-scheduling-host="booking"]') as HTMLElement;
@@ -428,7 +444,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     await flushMicrotasks();
     expect(notifySpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        Message: expect.stringContaining('https://app.memberjunction.org/book/amith/product-strategy-sync'),
+        Message: expect.stringContaining('https://app.memberjunction.org/book/amith-nagarajan/product-strategy-sync'),
       }),
     );
 
@@ -651,5 +667,178 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     expect(el.textContent).not.toContain('confirmed-preview');
 
     fixture.destroy();
+  });
+
+  it('DeriveDefaultProfileSlug prefers user Name over email local-part and falls back cleanly', () => {
+    expect(DeriveDefaultProfileSlug('Claire Dubois', 'qa-owner@example.com')).toBe('claire-dubois');
+    expect(DeriveDefaultProfileSlug('Amith Nagarajan', 'amith@bluecypress.io')).toBe('amith-nagarajan');
+    expect(DeriveDefaultProfileSlug('', 'qa-owner@example.com')).toBe('qa-owner');
+    expect(DeriveDefaultProfileSlug('   !!!  ', 'qa-owner@example.com')).toBe('qa-owner');
+    expect(DeriveDefaultProfileSlug(null, null)).toBe('me');
+  });
+
+  it('ExtractDiscoverableCalendarAccounts reads real MJ: User Connected Accounts (Status=Connected, ExternalEmail, Type) and Inbox Accounts (AddressOrHandle) and hides empty state', async () => {
+    const discovered = ExtractDiscoverableCalendarAccounts(
+      {
+        ChannelTypesJSON: JSON.stringify([
+          { ID: 'ct-outlook', Name: 'Outlook', DriverClass: 'OutlookGraph' },
+        ]),
+        AccountsJSON: JSON.stringify([
+          {
+            ID: 'ia-1',
+            ChannelTypeID: 'ct-outlook',
+            UserConnectedAccountID: 'uca-1',
+            DisplayLabel: 'Claire Outlook',
+            AddressOrHandle: 'claire.dubois@company.com',
+            IsActive: true,
+          },
+        ]),
+        ConnectedAccountsJSON: JSON.stringify([
+          {
+            ID: 'uca-1',
+            Status: 'Connected',
+            ExternalEmail: 'claire.dubois@company.com',
+            Type: 'Microsoft 365',
+            DisplayName: 'Claire M365',
+          },
+          {
+            ID: 'uca-2',
+            Status: 'Connected',
+            ExternalEmail: 'claire.gmail@gmail.com',
+            Type: 'Google',
+            Label: 'Personal Google',
+          },
+          {
+            ID: 'uca-3',
+            Status: 'Revoked',
+            ExternalEmail: 'revoked@gmail.com',
+            Type: 'Google',
+          },
+        ]),
+      },
+      [],
+    );
+
+    expect(discovered).toHaveLength(2);
+    expect(discovered[0]).toMatchObject({
+      ProviderKey: 'MSGraph',
+      AccountIdentifier: 'claire.dubois@company.com',
+    });
+    expect(discovered[1]).toMatchObject({
+      ProviderKey: 'Google',
+      AccountIdentifier: 'claire.gmail@gmail.com',
+      DisplayName: 'Personal Google',
+    });
+
+    const mock = createMockSchedulingProvider({
+      ChannelsHandler: async () => ({
+        Success: true,
+        ResultCode: 'SUCCESS',
+        Output: {
+          ChannelTypesJSON: '[]',
+          AccountsJSON: '[]',
+          ConnectedAccountsJSON: JSON.stringify([
+            {
+              ID: 'uca-live-1',
+              Status: 'Connected',
+              ExternalEmail: 'claire.dubois@company.com',
+              Type: 'Microsoft 365',
+              Label: 'Work M365',
+            },
+          ]),
+        },
+      }),
+    });
+    const fixture = RenderComponentFixture(MJInboxSchedulingPanelComponent, {
+      inputs: { Provider: mock.Provider },
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="sched-discoverable-accounts"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="sched-availability-empty"]')).toBeNull();
+    fixture.destroy();
+  });
+
+  it('reuses existing Host Pool, keeps 30 minutes visibly selected by default, and surfaces save errors clearly', async () => {
+    const mockReuse = createMockSchedulingProvider({
+      CurrentUserOverride: {
+        ID: '11111111-1111-1111-1111-111111111111',
+        Name: 'Claire Dubois',
+        Email: 'qa-owner@example.com',
+      },
+      HostPools: [{ ID: 'existing-pool-1' }],
+    });
+
+    const fixture = RenderComponentFixture(MJInboxSchedulingPanelComponent, {
+      inputs: { Provider: mockReuse.Provider, ActiveSubView: 'booking' },
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelector('[data-testid="sched-empty-create-link-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    // Default ProfileSlug comes from Name ('claire-dubois'), not email ('qa-owner')
+    const profileInput = el.querySelector('[data-testid="sched-create-profile-input"]') as HTMLInputElement;
+    expect(profileInput.value).toBe('claire-dubois');
+
+    // Duration, Host Mode, and Location Mode all visibly selected on initial open
+    const durationSelect = el.querySelector('[data-testid="sched-create-duration-select"]') as HTMLSelectElement;
+    const hostModeSelect = el.querySelector('[data-testid="sched-create-hostmode-select"]') as HTMLSelectElement;
+    const locationSelect = el.querySelector('[data-testid="sched-create-location-select"]') as HTMLSelectElement;
+    expect(durationSelect.value).toBe('30');
+    expect(hostModeSelect.value).toBe('OneOnOne');
+    expect(locationSelect.value).toBe('AutoConference');
+
+    const nameInput = el.querySelector('[data-testid="sched-create-name-input"]') as HTMLInputElement;
+    nameInput.value = 'Coffee Chat';
+    nameInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    (el.querySelector('[data-testid="sched-create-submit-btn"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // Reused existing Host Pool -> ONLY MJ: Scheduling Event Types was saved
+    expect(mockReuse.SavedEntities.map((s) => s.EntityName)).toEqual(['MJ: Scheduling Event Types']);
+    expect(mockReuse.SavedEntities[0]?.Record['HostPoolID']).toBe('existing-pool-1');
+    expect(mockReuse.SavedEntities[0]?.Record['ProfileSlug']).toBe('claire-dubois');
+    expect(mockReuse.SavedEntities[0]?.Record['DefaultDurationMinutes']).toBe(30);
+    fixture.destroy();
+
+    // Save error surfaces cleanly without closing the form
+    const mockFail = createMockSchedulingProvider({
+      HostPools: [{ ID: 'existing-pool-1' }],
+      FailEventTypeSaveMessage: 'Duplicate profile/event slug',
+    });
+    const failFixture = RenderComponentFixture(MJInboxSchedulingPanelComponent, {
+      inputs: { Provider: mockFail.Provider, ActiveSubView: 'booking' },
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    failFixture.detectChanges();
+
+    const failEl = failFixture.nativeElement as HTMLElement;
+    (failEl.querySelector('[data-testid="sched-empty-create-link-btn"]') as HTMLButtonElement).click();
+    failFixture.detectChanges();
+    const failName = failEl.querySelector('[data-testid="sched-create-name-input"]') as HTMLInputElement;
+    failName.value = 'Intro Call';
+    failName.dispatchEvent(new Event('input'));
+    failFixture.detectChanges();
+
+    (failEl.querySelector('[data-testid="sched-create-submit-btn"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    failFixture.detectChanges();
+
+    expect(failEl.querySelector('[data-testid="sched-create-booking-form"]')).toBeTruthy();
+    expect(failEl.textContent).toContain('Duplicate profile/event slug');
+    failFixture.destroy();
   });
 });
