@@ -322,7 +322,7 @@ describe('Inbox Live UX Wave 2 — Server Regressions (Items 1, 2A, 6A, 7)', () 
           'claire@cheese-federation.org',
           new Set<string>(),
         );
-        expect(retrySummary).toEqual({ ProbedCount: 1, BackfilledCount: 0 });
+        expect(retrySummary).toMatchObject({ ProbedCount: 1, BackfilledCount: 0, RateLimited: true });
         expect(savedByMsgId.has('msg-row-with-pdf')).toBe(false); // transient 429 NOT stamped '[]'!
         expect(savedByMsgId.get('msg-row-no-att')).toBe('[]'); // permanent 404 stamped '[]'
       } finally {

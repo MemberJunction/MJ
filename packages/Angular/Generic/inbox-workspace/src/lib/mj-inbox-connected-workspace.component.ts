@@ -48,6 +48,7 @@ import {
   type InboxUserSettings,
   type InboxUserViewModel,
   type InboxViewKey,
+  type InboxAccountModel,
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
   type InboxWorkspaceViewCounts,
@@ -123,6 +124,7 @@ import {
           [Provider]="ProviderToUse"
           [ActiveSubView]="SchedulingSubView"
           (SubViewChanged)="OnSchedulingSubViewChanged($event)"
+          (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
           (Notification)="Notification.emit($event)"
         />
       }
@@ -160,7 +162,17 @@ export class MJInboxConnectedWorkspaceComponent
   private hasStartedInitialRefresh = false;
   private hasEmittedWorkspaceLoaded = false;
   private isDestroyed = false;
+  private static readonly QUIET_BACKGROUND_REFRESH_DEBOUNCE_MS = 800; // coalesces bursty BaseEntity remote-invalidate sync events into one zero-flash refresh
   private isSyncingAll = false;
+  private isRefreshingFromBackground = false;
+  private pendingQuietRefresh = false;
+  private pendingQuietForceRefresh = false;
+  private dragDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  private quietRefreshRetryCount = 0;
+  private static readonly MAX_FORCED_QUIET_REFRESH_RETRIES = 3; // bounds transient forced-refresh retry attempts on network blips before yielding to next poll
+  private static readonly DRAG_DRAIN_POLL_MS = 200; // polls splitter drag release every 200ms to flush deferred quiet refreshes cleanly
+  private quietRefreshSeq = 0;
+  private backgroundRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncTimerIntervalSec = -1;
   private lastPersistedSettingsJson: string | null = null;
@@ -560,8 +572,14 @@ export class MJInboxConnectedWorkspaceComponent
           return;
         }
         const entityName = beEvent.baseEntity?.EntityInfo?.Name?.trim().toLowerCase() ?? '';
+        const isQuietSyncInvalidation =
+          beEvent.type === 'remote-invalidate' &&
+          (entityName === 'mj: inbox accounts' || entityName === 'mj: inbox threads');
         if (entityName && MJInboxConnectedWorkspaceComponent.REVOCATION_GRANT_ENTITY_NAMES.has(entityName)) {
-          this.InvalidatePreviewCache();
+          this.InvalidatePreviewCache(undefined, isQuietSyncInvalidation);
+        }
+        if (isQuietSyncInvalidation) {
+          this.scheduleQuietBackgroundRefresh();
         }
       }
     });
@@ -1157,7 +1175,152 @@ export class MJInboxConnectedWorkspaceComponent
     this.isDestroyed = true;
     this.revocationSub?.unsubscribe();
     this.revocationSub = null;
+    this.clearBackgroundRefreshTimer();
     this.clearAutoSyncTimer();
+  }
+
+  private clearBackgroundRefreshTimer(): void {
+    if (this.backgroundRefreshTimer !== null) {
+      clearTimeout(this.backgroundRefreshTimer);
+      this.backgroundRefreshTimer = null;
+    }
+    if (this.dragDrainTimer !== null) {
+      clearTimeout(this.dragDrainTimer);
+      this.dragDrainTimer = null;
+    }
+  }
+
+  /** R3-M13: Guarantees queued quiet refreshes drain promptly once splitter dragging completes, even with auto-sync off. */
+  private scheduleDragCompletionDrain(): void {
+    if (this.isDestroyed || this.dragDrainTimer !== null) return;
+    this.dragDrainTimer = setTimeout(() => {
+      this.dragDrainTimer = null;
+      if (this.isDestroyed || !this.pendingQuietRefresh) return;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+        return;
+      }
+      if (!this.isSyncingAll && !this.isRefreshingFromBackground) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
+    }, MJInboxConnectedWorkspaceComponent.DRAG_DRAIN_POLL_MS);
+  }
+
+  private scheduleQuietBackgroundRefresh(): void {
+    if (this.isDestroyed || !this.isLoaded) return;
+    if (this.isSyncingAll || this.workspaceComp?.IsDraggingSplitter()) {
+      this.pendingQuietRefresh = true;
+      this.pendingQuietForceRefresh = true;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+      }
+      return;
+    }
+    this.clearBackgroundRefreshTimer();
+    this.backgroundRefreshTimer = setTimeout(() => {
+      this.backgroundRefreshTimer = null;
+      void this.refreshAccountsAndWorkspaceQuietly(true);
+    }, MJInboxConnectedWorkspaceComponent.QUIET_BACKGROUND_REFRESH_DEBOUNCE_MS);
+  }
+
+  private computeAccountsSyncFingerprint(accounts: ReadonlyArray<InboxAccountModel>): string {
+    // M11 / R3-M13: Include channel identity, driver class, display label, and all scheduling policy/ownership fields
+    return accounts
+      .map(
+        (a) =>
+          `${a.ID}|${a.ChannelTypeID ?? ''}|${a.DriverClass ?? ''}|${a.DisplayLabel ?? ''}|${a.LastSyncedAt ?? ''}|${a.LastBackgroundSyncAt ?? ''}|${a.NextBackgroundSyncAt ?? ''}|${a.HealthStatus}|${a.LastSyncError ?? ''}|${a.IsActive}|${Boolean(a.BackgroundSyncJobEnabled)}|${a.BackgroundSyncIntervalMinutes ?? ''}|${a.BackgroundSyncDefaultIntervalMinutes ?? ''}|${a.BackgroundSyncMinIntervalMinutes ?? ''}|${Boolean(a.BackgroundSyncAllowUserOverride)}`,
+      )
+      .sort()
+      .join('||');
+  }
+
+  private async refreshAccountsAndWorkspaceQuietly(forceWorkspaceRefresh: boolean = false): Promise<void> {
+    if (this.isDestroyed || !this.isLoaded) return;
+    if (this.isSyncingAll || this.workspaceComp?.IsDraggingSplitter()) {
+      this.pendingQuietRefresh = true;
+      if (forceWorkspaceRefresh) this.pendingQuietForceRefresh = true;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+      }
+      return;
+    }
+    // R2-M11: Coalesce events arriving during an in-flight quiet refresh into a single trailing refresh
+    if (this.isRefreshingFromBackground) {
+      this.pendingQuietRefresh = true;
+      if (forceWorkspaceRefresh) this.pendingQuietForceRefresh = true;
+      return;
+    }
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    const capturedProvider = provider;
+    const capturedUserId = provider.CurrentUser?.ID ?? null;
+    const capturedEpoch = this.hydrationRevocationEpoch;
+    const capturedSeq = ++this.quietRefreshSeq;
+    this.isRefreshingFromBackground = true;
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const prevFingerprint = this.computeAccountsSyncFingerprint(this.WorkspaceData.Accounts);
+      const channels = await adapter.ListChannels(true);
+      // R2-M11: Drop stale completions after destruction, provider swap, user switch, sequence advance, or revocation
+      if (
+        this.isDestroyed ||
+        this.hydrationRevocationEpoch !== capturedEpoch ||
+        this.quietRefreshSeq !== capturedSeq ||
+        this.resolveProvider() !== capturedProvider
+      ) {
+        return;
+      }
+      const liveUserId = this.resolveProvider()?.CurrentUser?.ID ?? null;
+      if (capturedUserId && liveUserId && !UUIDsEqual(capturedUserId, liveUserId)) return;
+
+      const nextFingerprint = this.computeAccountsSyncFingerprint(channels.Accounts);
+      const accountsChanged = nextFingerprint !== prevFingerprint;
+      if (accountsChanged) {
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          ChannelTypes: channels.ChannelTypes,
+          Accounts: channels.Accounts,
+        };
+        this.cdr.markForCheck();
+      }
+      if (accountsChanged || forceWorkspaceRefresh) {
+        // R3-M13 / R4-M08: Forward selected-thread rehydration intent and verify workspace refresh succeeded
+        // BEFORE clearing the retry counter so transient thread-list errors trigger bounded retry!
+        const refreshed = await this.refreshWorkspaceInPlace(
+          true,
+          forceWorkspaceRefresh && Boolean(this.activeSelectedThreadID),
+        );
+        if (!refreshed) {
+          throw new Error('Inbox workspace in-place thread refresh failed.');
+        }
+      }
+      this.quietRefreshRetryCount = 0;
+    } catch {
+      // R3-M13: Retain failed forced-refresh intent for bounded retry so invalidation never leaves scrubbed/stale state
+      if (
+        forceWorkspaceRefresh &&
+        !this.isDestroyed &&
+        this.quietRefreshRetryCount < MJInboxConnectedWorkspaceComponent.MAX_FORCED_QUIET_REFRESH_RETRIES
+      ) {
+        this.quietRefreshRetryCount++;
+        const retryDelayMs = 1500 * this.quietRefreshRetryCount;
+        this.backgroundRefreshTimer = setTimeout(() => {
+          this.backgroundRefreshTimer = null;
+          void this.refreshAccountsAndWorkspaceQuietly(true);
+        }, retryDelayMs);
+      }
+    } finally {
+      this.isRefreshingFromBackground = false;
+      if (this.pendingQuietRefresh && !this.isDestroyed) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
+    }
   }
 
   private clearAutoSyncTimer(): void {
@@ -1187,23 +1350,61 @@ export class MJInboxConnectedWorkspaceComponent
     }, intervalSec * 1000);
   }
 
+  private isEligibleForAutomaticForegroundPoll(account: InboxAccountModel): boolean {
+    if (!account.IsActive) return false;
+    if (account.BackgroundSyncJobEnabled) return false;
+    if ((account.DriverClass ?? '').trim().toLowerCase() === 'slack') return false;
+    if (account.HealthStatus === 'ReauthRequired') return false;
+    // R3-H09: Honor scheduled cooldown/backoff deadlines on Throttled and Disconnected accounts,
+    // and permit automatic recovery as soon as NextBackgroundSyncAt expires (or is null).
+    if (account.HealthStatus === 'Throttled' || account.HealthStatus === 'Disconnected') {
+      const nextMs = account.NextBackgroundSyncAt ? Date.parse(account.NextBackgroundSyncAt) : Number.NaN;
+      if (Number.isFinite(nextMs) && nextMs > Date.now()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private onAutoSyncTick(): void {
     if (this.isDestroyed || !this.isLoaded || this.isSyncingAll) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-    if (this.workspaceComp?.IsDraggingSplitter()) return;
-    if (!this.WorkspaceData.Accounts.some((a) => a.IsActive)) return;
+    if (this.workspaceComp?.IsDraggingSplitter()) {
+      this.pendingQuietRefresh = true;
+      this.scheduleDragCompletionDrain();
+      return;
+    }
+    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    // R2-M10: Keep probing empty workspaces quietly so newly connected or recovered accounts are discovered automatically.
+    if (activeAccounts.length === 0) {
+      void this.refreshAccountsAndWorkspaceQuietly(false);
+      return;
+    }
+    // H11 & R2-M15: Evaluate coverage, inbound capability, and pause state PER ACCOUNT.
+    const autoPollAccounts = activeAccounts.filter((a) => this.isEligibleForAutomaticForegroundPoll(a));
+    if (autoPollAccounts.length === 0) {
+      void this.refreshAccountsAndWorkspaceQuietly(false);
+      return;
+    }
+    if (autoPollAccounts.length < activeAccounts.length) {
+      void this.SyncAllActiveAccounts({ Silent: true, AccountIDs: autoPollAccounts.map((a) => a.ID) });
+      return;
+    }
     void this.SyncAllActiveAccounts({ Silent: true });
   }
 
   /**
-   * Sync all active accounts sequentially, then refresh workspace data ONCE in place
+   * Sync all active (or specified) accounts sequentially, then refresh workspace data ONCE in place
    * (zero `IsLoading` flashing, zero scroll jumps, zero success toasts).
    */
-  public async SyncAllActiveAccounts(options?: { Silent?: boolean }): Promise<void> {
+  public async SyncAllActiveAccounts(options?: { Silent?: boolean; AccountIDs?: ReadonlyArray<string> }): Promise<void> {
     if (this.isDestroyed || this.isSyncingAll) return;
     const provider = this.resolveProvider();
     if (!provider) return;
-    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    const filterIds = options?.AccountIDs ? new Set(options.AccountIDs.map((id) => id.toLowerCase())) : null;
+    const activeAccounts = this.WorkspaceData.Accounts.filter(
+      (a) => a.IsActive && (!filterIds || filterIds.has(a.ID.toLowerCase())),
+    );
     if (activeAccounts.length === 0) return;
 
     this.isSyncingAll = true;
@@ -1213,7 +1414,7 @@ export class MJInboxConnectedWorkspaceComponent
       for (const acct of activeAccounts) {
         if (this.isDestroyed) break;
         try {
-          const res = await adapter.SyncAccount(acct.ID);
+          const res = await adapter.SyncAccount(acct.ID, false, Boolean(options?.Silent));
           if (!res.Success) {
             const label = acct.DisplayLabel || acct.AddressOrHandle || 'Account';
             errors.push(res.ErrorMessage || `Failed to sync ${label}.`);
@@ -1224,6 +1425,30 @@ export class MJInboxConnectedWorkspaceComponent
         }
       }
       if (!this.isDestroyed) {
+        // R2-M10: Refresh account coverage & scheduling telemetry on every sync pass so enabling
+        // the admin scheduled background sync switch stops future browser foreground polling without tab reload!
+        try {
+          const capturedEpoch = this.hydrationRevocationEpoch;
+          const capturedSeq = ++this.quietRefreshSeq;
+          const prevAcctFp = this.computeAccountsSyncFingerprint(this.WorkspaceData.Accounts);
+          const freshChannels = await adapter.ListChannels(true);
+          if (
+            !this.isDestroyed &&
+            this.hydrationRevocationEpoch === capturedEpoch &&
+            this.quietRefreshSeq === capturedSeq &&
+            this.resolveProvider() === provider &&
+            this.computeAccountsSyncFingerprint(freshChannels.Accounts) !== prevAcctFp
+          ) {
+            this.WorkspaceData = {
+              ...this.WorkspaceData,
+              ChannelTypes: freshChannels.ChannelTypes,
+              Accounts: freshChannels.Accounts,
+            };
+            this.cdr.markForCheck();
+          }
+        } catch {
+          // Keep last-known accounts if coverage probe transiently fails
+        }
         this.workspaceComp?.InvalidateCalendarCache();
         await this.refreshWorkspaceInPlace();
         if (this.activeView === 'calendar' && !this.isDestroyed) {
@@ -1238,6 +1463,12 @@ export class MJInboxConnectedWorkspaceComponent
       }
     } finally {
       this.isSyncingAll = false;
+      if (this.pendingQuietRefresh && !this.isDestroyed) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
     }
   }
 
@@ -1251,9 +1482,9 @@ export class MJInboxConnectedWorkspaceComponent
   private async refreshWorkspaceInPlace(
     replaceCurrentPage = false,
     forceRehydrateSelected = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const provider = this.resolveProvider();
-    if (!provider || this.isDestroyed) return;
+    if (!provider || this.isDestroyed) return true;
     const seq = ++this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
     const readSeqAtStart = this.readStateMutationSeq;
@@ -1286,7 +1517,7 @@ export class MJInboxConnectedWorkspaceComponent
             true,
             this.activeHasAttachmentsOnly,
           );
-      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return true;
 
       this.loadedRowCount = page.Threads.length;
       if (page.ViewCounts) {
@@ -1312,7 +1543,7 @@ export class MJInboxConnectedWorkspaceComponent
             forceRehydrateSelected,
           )
         : { Kind: 'none' as const };
-      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return true;
 
       if (hydratedSelection.Kind === 'missing') {
         const scrubbedMissing = mergedThreads.map((t) =>
@@ -1321,7 +1552,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.commitThreadsIfChanged(scrubbedMissing, page.TotalCount);
         this.recoverFromMissingDeepLinkThread(selectedId!);
         this.settlePendingInitializationIfNeeded(seq, revEpoch);
-        return;
+        return true;
       }
 
       const freshMerged =
@@ -1341,6 +1572,7 @@ export class MJInboxConnectedWorkspaceComponent
       }
       // R8-M1: Settle pending initialization and clear any stuck loading state once authorized rows commit!
       this.settlePendingInitializationIfNeeded(seq, revEpoch);
+      return true;
     } catch (err) {
       // R8-M1: Never leave IsLoading stranded true if a replacement refresh after invalidation fails!
       if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch && this.WorkspaceData.IsLoading) {
@@ -1349,6 +1581,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: message };
         this.cdr.markForCheck();
       }
+      return false;
     }
   }
 
@@ -3056,7 +3289,7 @@ export class MJInboxConnectedWorkspaceComponent
         const label = acct?.DisplayLabel || acct?.AddressOrHandle || 'Account';
         const res = await getAdapter().SyncAccount(accountID);
         if (res.Success) {
-          await this.refreshWorkspaceInPlace();
+          await this.refreshAccountsAndWorkspaceQuietly(true);
         } else {
           this.Notification.emit({
             Message: res.ErrorMessage || `Failed to sync ${label}.`,
@@ -3081,10 +3314,14 @@ export class MJInboxConnectedWorkspaceComponent
         let totalThreads = 0;
         let totalMessages = 0;
         let firstError: string | null = null;
+        const busyLabels: string[] = [];
         for (const acct of targets) {
           if (this.isDestroyed) break;
           const res = await getAdapter().SyncAccount(acct.ID, true);
-          if (res.Success) {
+          // M13: Incremental background sync holding the lease does NOT satisfy a ForceFullSync backfill!
+          if (res.AlreadyInProgress) {
+            busyLabels.push(acct.DisplayLabel || acct.AddressOrHandle || 'Account');
+          } else if (res.Success) {
             totalThreads += res.SyncedThreads;
             totalMessages += res.SyncedMessages;
           } else if (!firstError) {
@@ -3094,12 +3331,20 @@ export class MJInboxConnectedWorkspaceComponent
         if (!this.isDestroyed) {
           await this.refreshWorkspaceInPlace();
         }
+        const busyMessage =
+          busyLabels.length > 0
+            ? `Background sync is currently running for ${busyLabels.join(', ')} — please retry loading older history in a moment.`
+            : null;
+        if (busyMessage && !firstError) {
+          this.Notification.emit({ Message: busyMessage, Style: 'info' });
+        }
         return {
-          Success: !firstError,
+          Success: !firstError && busyLabels.length === 0,
           AccountID: accountID ?? targets[0]!.ID,
           SyncedThreads: totalThreads,
           SyncedMessages: totalMessages,
-          ErrorMessage: firstError,
+          ...(busyLabels.length > 0 ? { AlreadyInProgress: true } : {}),
+          ErrorMessage: firstError ?? busyMessage,
         };
       },
       OnGetAttachmentContent: async (messageID, attachmentID) => {
@@ -3143,6 +3388,20 @@ export class MJInboxConnectedWorkspaceComponent
                       : {}),
                   ...(typeof res.MaxSyncLookbackDays === 'number'
                     ? { MaxSyncLookbackDays: res.MaxSyncLookbackDays }
+                    : {}),
+                  ...(res.BackgroundSyncIntervalMinutes !== undefined
+                    ? { BackgroundSyncIntervalMinutes: res.BackgroundSyncIntervalMinutes }
+                    : request.BackgroundSyncIntervalMinutes !== undefined
+                      ? { BackgroundSyncIntervalMinutes: request.BackgroundSyncIntervalMinutes }
+                      : {}),
+                  ...(typeof res.BackgroundSyncMinIntervalMinutes === 'number'
+                    ? { BackgroundSyncMinIntervalMinutes: res.BackgroundSyncMinIntervalMinutes }
+                    : {}),
+                  ...(typeof res.BackgroundSyncDefaultIntervalMinutes === 'number'
+                    ? { BackgroundSyncDefaultIntervalMinutes: res.BackgroundSyncDefaultIntervalMinutes }
+                    : {}),
+                  ...(typeof res.BackgroundSyncAllowUserOverride === 'boolean'
+                    ? { BackgroundSyncAllowUserOverride: res.BackgroundSyncAllowUserOverride }
                     : {}),
                 }
               : a,
@@ -3755,12 +4014,16 @@ export class MJInboxConnectedWorkspaceComponent
    * `link.Preview` snapshots on every thread so reopening a previously hydrated thread ALWAYS
    * hits the server for live authorization, and immediately re-hydrates the open thread.
    */
-  public InvalidatePreviewCache(recordKey?: string): void {
+  public InvalidatePreviewCache(recordKey?: string, deferThreadRefresh: boolean = false): void {
     const provider = this.resolveProvider();
     if (provider) {
       InboxEngine.Invalidate(provider);
     }
     this.hydrationRevocationEpoch++;
+    this.quietRefreshSeq++;
+    this.pendingQuietRefresh = false;
+    this.pendingQuietForceRefresh = false;
+    this.clearBackgroundRefreshTimer();
     // R2-H10: Invalidate ALL outstanding list/refresh AND slot queries so late pre-revocation responses can never restore scrubbed state!
     this.viewQuerySeq++;
     this.slotSeq++;
@@ -3785,9 +4048,10 @@ export class MJInboxConnectedWorkspaceComponent
       void this.Refresh();
       return;
     }
-    // R6-M2: Single-flight authorized visible-page refresh + forced selected-thread rehydration & slot reload
-    // (eliminates parallel GetThread races while restoring all still-authorized non-selected rows!).
-    void this.refreshWorkspaceInPlace(true, Boolean(this.activeSelectedThreadID));
+    // R6-M2 & R2-M11: Single-flight authorized visible-page refresh (skipped when caller immediately delegates to coalesced quiet refresh)
+    if (!deferThreadRefresh) {
+      void this.refreshWorkspaceInPlace(true, Boolean(this.activeSelectedThreadID));
+    }
     if (!recordKey && this.activeView === 'calendar') {
       void this.workspaceComp?.RefreshCalendar();
     }

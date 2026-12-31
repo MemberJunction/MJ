@@ -13030,12 +13030,21 @@ importers:
       '@memberjunction/inbox-core':
         specifier: 6.3.0-edge.8
         version: link:../../UI/inbox-core
+      '@memberjunction/meeting-providers':
+        specifier: 6.3.0-edge.8
+        version: link:../../MeetingProviders
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.8
+        version: link:../notifications
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../../PIIProtection/Core
       '@memberjunction/scheduling-core':
         specifier: 6.3.0-edge.8
         version: link:../../UI/scheduling-core
+      '@memberjunction/scheduling-engine':
+        specifier: 6.3.0-edge.8
+        version: link:../../Scheduling/engine
       '@memberjunction/search-engine':
         specifier: 6.3.0-edge.8
         version: link:../../SearchEngine

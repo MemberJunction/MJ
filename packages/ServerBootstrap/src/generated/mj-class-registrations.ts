@@ -1919,13 +1919,14 @@ import {
     WhiteboardArtifactPreviewer,
 } from '@memberjunction/messaging-adapters';
 
-// @memberjunction/scheduling-engine (21 classes)
+// @memberjunction/scheduling-engine (22 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
+    InboxBackgroundSyncScheduledJobDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
@@ -1944,7 +1945,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (187 classes)
+// @memberjunction/core-entities-server (191 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2129,7 +2130,11 @@ import {
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -2568,7 +2573,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (110 classes)
+// @memberjunction/inbox-server (112 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2592,6 +2597,7 @@ import {
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
@@ -2651,6 +2657,7 @@ import {
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
@@ -4231,6 +4238,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
     EvaluateSampledAgentRunsDriver,
+    InboxBackgroundSyncScheduledJobDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
@@ -4429,12 +4437,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJVectorIndexEntityServer,
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
-    NotetakerArtifactPermissionDelegate,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
     QueryRefreshExtractionServerOperation,
+    UserProfileGetMeServerOperation,
+    UserSettingsGetMineServerOperation,
+    UserSettingsSetMineServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -4629,15 +4641,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     FindColleagueAction,
     FindGraphPathAction,
     GammaGeneratePresentationAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     GenerateImageAction,
     GenerateIntegrationActionAction,
     GenerateVideoAction,
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
     GetDashboardAction,
@@ -4833,15 +4845,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     BizAppsCollaborationSink,
     CalendarAttachEventToRecordServerOperation,
     CalendarCancelEventServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     CalendarCreateEventServerOperation,
     CalendarGetEventDossierServerOperation,
     CalendarGetFreeBusyServerOperation,
     CalendarListEventsServerOperation,
     CalendarListSourcesServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     CalendarRespondToEventServerOperation,
     CalendarSuggestTimesServerOperation,
     CalendarUpdateEventServerOperation,
@@ -4853,6 +4865,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
@@ -4912,6 +4925,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
@@ -5053,7 +5067,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2190;
+export const CLASS_REGISTRATIONS_COUNT = 2197;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

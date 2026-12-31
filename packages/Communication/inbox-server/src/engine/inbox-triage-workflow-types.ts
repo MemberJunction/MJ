@@ -235,6 +235,7 @@ export type InboxTriageEscalationReason = 'Urgent' | 'VIP';
  * when transient failures prevent full ingestion triage/automation/escalation completion (Astra R7-M15, R10-M7 / Opus R10-M4).
  */
 export type InboxTriagePendingReason =
+  | 'INGESTION_PENDING'
   | 'RULE_LOAD_FAILED'
   | 'WORKFLOW_RESOLUTION_FAILED'
   | 'SUPERSESSION_CHECK_FAILED'

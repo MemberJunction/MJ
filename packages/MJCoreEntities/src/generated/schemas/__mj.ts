@@ -34224,6 +34224,80 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
         * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).`),
+    SyncLeaseOwner: z.string().nullable().describe(`
+        * * Field Name: SyncLeaseOwner
+        * * Display Name: Sync Lease Owner
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle).`),
+    SyncLeaseExpiresAt: z.date().nullable().describe(`
+        * * Field Name: SyncLeaseExpiresAt
+        * * Display Name: Sync Lease Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover.`),
+    LastBackgroundSyncAt: z.date().nullable().describe(`
+        * * Field Name: LastBackgroundSyncAt
+        * * Display Name: Last Background Sync At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent scheduled background sync attempt for this account.`),
+    NextBackgroundSyncAt: z.date().nullable().describe(`
+        * * Field Name: NextBackgroundSyncAt
+        * * Display Name: Next Background Sync At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required).`),
+    ConsecutiveSyncErrors: z.number().describe(`
+        * * Field Name: ConsecutiveSyncErrors
+        * * Display Name: Consecutive Sync Errors
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication.`),
+    ReauthNotifiedAt: z.date().nullable().describe(`
+        * * Field Name: ReauthNotifiedAt
+        * * Display Name: Reauth Notified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync.`),
+    ReauthNotificationPending: z.boolean().describe(`
+        * * Field Name: ReauthNotificationPending
+        * * Display Name: Reauth Notification Pending
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated.`),
+    LastReauthEpisodeConnectedAt: z.date().nullable().describe(`
+        * * Field Name: LastReauthEpisodeConnectedAt
+        * * Display Name: Last Reauth Episode Connected At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets.`),
+    ReauthEpisodeID: z.string().nullable().describe(`
+        * * Field Name: ReauthEpisodeID
+        * * Display Name: Reauth Episode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy).`),
+    ReauthNotificationClaimExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ReauthNotificationClaimExpiresAt
+        * * Display Name: Reauth Notification Claim Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode.`),
+    SyncConfigRevision: z.number().describe(`
+        * * Field Name: SyncConfigRevision
+        * * Display Name: Sync Config Revision
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits.`),
+    CursorResetRevision: z.number().describe(`
+        * * Field Name: CursorResetRevision
+        * * Display Name: Cursor Reset Revision
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset.`),
+    ProviderRetryAfterUntil: z.date().nullable().describe(`
+        * * Field Name: ProviderRetryAfterUntil
+        * * Display Name: Provider Retry After Until
+        * * SQL Data Type: datetimeoffset
+        * * Description: Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits.`),
+    BackgroundSyncIntervalMinutes: z.number().nullable().describe(`
+        * * Field Name: BackgroundSyncIntervalMinutes
+        * * Display Name: Background Sync Interval Minutes
+        * * SQL Data Type: int
+        * * Description: Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes).`),
     ChannelType: z.string().nullable().describe(`
         * * Field Name: ChannelType
         * * Display Name: Channel Type
@@ -49357,6 +49431,86 @@ export const MJRemoteOperationSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: Array<MJRemoteOperationEntity_RemoteOperationLibrary>
         * * Description: JSON array of the libraries the generated body imports: [{ "Library": "@memberjunction/ai-prompts", "ItemsUsed": ["AIPromptRunner"] }, ...]. Bound to the RemoteOperationLibrary JSONType via metadata sync so CodeGen emits a typed LibrariesObject accessor; CodeGen uses it to emit the imports at the top of the generated remote_operations.ts. NULL/empty = only the default always-available libraries are imported.`),
+    ExposureTier: z.union([z.literal('AuthenticatedExternal'), z.literal('Internal'), z.literal('PublicAnonymous')]).describe(`
+        * * Field Name: ExposureTier
+        * * Display Name: Exposure Tier
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Internal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+        * * Description: Publication exposure tier for this Remote Operation: Internal (staff/server only), AuthenticatedExternal (authenticated external surfaces), or PublicAnonymous (publicly callable on external surfaces). Effective policy is Code Floor intersect Release Metadata intersect Operator Override.`),
+    ApplicationID: z.string().nullable().describe(`
+        * * Field Name: ApplicationID
+        * * Display Name: Application ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+        * * Description: Optional foreign key to Application for application-level Remote Operation governance and scoping.`),
+    AuthorizationID: z.string().nullable().describe(`
+        * * Field Name: AuthorizationID
+        * * Display Name: Authorization ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Authorizations (vwAuthorizations.ID)
+        * * Description: Optional foreign key to Authorization evaluated centrally via AuthorizationEvaluator before invoking this Remote Operation.`),
+    AllowedPrincipalClasses: z.string().nullable().describe(`
+        * * Field Name: AllowedPrincipalClasses
+        * * Display Name: Allowed Principal Classes
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Optional comma-delimited allowlist of principal authentication classes permitted to invoke this operation (UserJWT, APIKey, MagicLink, PublicAnonymous, System). NULL inherits tier defaults.`),
+    SideEffectClass: z.union([z.literal('Admin'), z.literal('Read'), z.literal('Write')]).describe(`
+        * * Field Name: SideEffectClass
+        * * Display Name: Side Effect Class
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Write
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin
+    *   * Read
+    *   * Write
+        * * Description: Coarse side-effect classification: Read, Write, or Admin. Drives HTTP GET eligibility (Read + PublicAnonymous only) and public exposure invariants.`),
+    MaxCallsPerMinute: z.number().nullable().describe(`
+        * * Field Name: MaxCallsPerMinute
+        * * Display Name: Max Calls Per Minute
+        * * SQL Data Type: int
+        * * Description: Optional per-principal sliding-window rate limit (maximum calls per minute) enforced centrally in the Remote Operation dispatcher.`),
+    MaxInputBytes: z.number().nullable().describe(`
+        * * Field Name: MaxInputBytes
+        * * Display Name: Max Input Bytes
+        * * SQL Data Type: int
+        * * Description: Optional maximum serialized input payload size in bytes enforced before scope resolution and handler execution.`),
+    DefaultAuditLevel: z.union([z.literal('Always'), z.literal('Errors'), z.literal('None')]).describe(`
+        * * Field Name: DefaultAuditLevel
+        * * Display Name: Default Audit Level
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Errors
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Always
+    *   * Errors
+    *   * None
+        * * Description: Default audit-logging verbosity for invocations of this operation: None, Errors (log failures only), or Always (log every invocation).`),
+    OperatorExposureOverride: z.union([z.literal('AuthenticatedExternal'), z.literal('Internal'), z.literal('PublicAnonymous')]).nullable().describe(`
+        * * Field Name: OperatorExposureOverride
+        * * Display Name: Operator Exposure Override
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+        * * Description: Sync-exempt operator exposure ceiling override (Internal, AuthenticatedExternal, or PublicAnonymous). Can only demote below Code Floor and Release Metadata; preserved across metadata sync.`),
+    OperatorIsInvokableOverride: z.boolean().nullable().describe(`
+        * * Field Name: OperatorIsInvokableOverride
+        * * Display Name: Operator Is Invokable Override
+        * * SQL Data Type: bit
+        * * Description: Sync-exempt operator emergency kill-switch. When 0, invocation is refused across all channels even when Status is Active; preserved across metadata sync.`),
+    OperatorMaxCallsPerMinuteOverride: z.number().nullable().describe(`
+        * * Field Name: OperatorMaxCallsPerMinuteOverride
+        * * Display Name: Operator Max Calls Per Minute Override
+        * * SQL Data Type: int
+        * * Description: Sync-exempt operator rate-limit ceiling override (maximum calls per minute). Tightens below MaxCallsPerMinute when lower; preserved across metadata sync.`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -49364,6 +49518,14 @@ export const MJRemoteOperationSchema = /* @__PURE__ */ deferredEntitySchema(() =
     CodeApprovedByUser: z.string().nullable().describe(`
         * * Field Name: CodeApprovedByUser
         * * Display Name: Code Approved By User
+        * * SQL Data Type: nvarchar(100)`),
+    Application: z.string().nullable().describe(`
+        * * Field Name: Application
+        * * Display Name: Application
+        * * SQL Data Type: nvarchar(100)`),
+    Authorization: z.string().nullable().describe(`
+        * * Field Name: Authorization
+        * * Display Name: Authorization
         * * SQL Data Type: nvarchar(100)`),
   });
 });

@@ -263,7 +263,7 @@ describe('IntegrationCheckRegistry', () => {
 });
 
 describe('migrated bundles (coverage-loss guard)', () => {
-    const bundles: Array<[string, NamedCheck[], number]> = [
+    const bundles: Array<[string, readonly NamedCheck[], number]> = [
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
@@ -469,7 +469,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['inbox-media-preview-tiles', InboxMediaPreviewTilesChecks, 2],
         ['inbox-nocache-policy', InboxNoCachePolicyChecks, 3],
         ['inbox-collab-scope-guard', InboxCollabScopeGuardChecks, 2],
-        ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 4],
+        ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 5],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
@@ -675,7 +675,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-media-preview-tiles': 2,
         'inbox-nocache-policy': 3,
         'inbox-collab-scope-guard': 2,
-        'unified-scheduling-booking': 4,
+        'unified-scheduling-booking': 5,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,

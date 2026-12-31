@@ -1660,6 +1660,23 @@
     background: var(--mj-inbox-bg-subtle);
   }
 
+  .mj-inbox-account-telemetry {
+    font-size: 11px;
+    color: var(--mj-inbox-text-muted);
+    line-height: 1.35;
+  }
+
+  .mj-inbox-account-sync-error {
+    font-size: 11.5px;
+    color: var(--mj-inbox-danger);
+    background: var(--mj-inbox-danger-soft);
+    border: 1px solid var(--mj-inbox-danger-border);
+    border-radius: var(--mj-inbox-radius-sm);
+    padding: 6px 9px;
+    line-height: 1.35;
+    word-break: break-word;
+  }
+
   .mj-inbox-account-row {
     display: flex;
     align-items: center;

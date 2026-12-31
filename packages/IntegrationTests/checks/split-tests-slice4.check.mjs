@@ -220,7 +220,7 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(stickyEmailAssign.WasExisting, true);
     assert.equal(stickyEmailAssign.VariantKey, 'roi-angle');
     assert.ok(stickyEmailAssign.CarryoverToken);
-    assert.equal(VerifyCarryoverToken(stickyEmailAssign.CarryoverToken).Valid, true);
+    assert.equal(VerifyCarryoverToken(stickyEmailAssign.CarryoverToken, { NowMs: baseTime.getTime() }).Valid, true);
 
     // Decorate email CTA link using CommsSurfaceAdapter and consume it on Landing Page via PagesSurfaceAdapter
     const commsAdapter = new CommsSurfaceAdapter();

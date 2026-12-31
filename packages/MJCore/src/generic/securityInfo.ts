@@ -1,5 +1,5 @@
 import { BaseInfo } from "./baseInfo";
-import { IMetadataProvider } from "./interfaces";
+import { IMetadataProvider , type RemoteOpPrincipalClass } from "./interfaces";
 import { LogError } from "./logging";
 // NOTE: Circular import with metadata.ts is intentional and safe.
 // Both modules reference each other at the type/getter level only;
@@ -486,6 +486,20 @@ export class UserInfo extends BaseInfo {
     }
     public set AnonymousVisitorID(value: string | undefined) {
         this._anonymousVisitorID = value;
+    }
+
+    private _authMethod?: RemoteOpPrincipalClass = undefined;
+
+    /**
+     * Server-stamped authentication method for this session (`UserJWT`, `APIKey`, `MagicLink`,
+     * `PublicAnonymous`, or `System`). Set by server auth middleware on per-request cloned
+     * `UserInfo` instances; never persisted to the database.
+     */
+    public get AuthMethod(): RemoteOpPrincipalClass | undefined {
+        return this._authMethod;
+    }
+    public set AuthMethod(value: RemoteOpPrincipalClass | undefined) {
+        this._authMethod = value;
     }
 
     private _UserRoles: UserRoleInfo[] = []  // case-violation-ok-legacy-back-compat: reached by bracket access outside the declaring class, where a same-named key on an unrelated object is indistinguishable

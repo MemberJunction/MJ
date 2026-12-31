@@ -213,7 +213,7 @@ describe('Governed AI Agent Actions — Strict Negative Authorization & Consent 
     expect(JSON.stringify(out)).not.toContain('acct-secret');
   });
 
-  it('creates host-only calendar event WITHOUT attendees first, commits DB, then patches attendees (and survives conference failure)', async () => {
+  it('creates host-only calendar event WITHOUT attendees first, commits DB, then patches attendees — and skips attendee patch on synthetic mj-pending fallback (R2-M5)', async () => {
     const callOrder: string[] = [];
     const alice = makeUser('11111111-1111-1111-1111-111111111111', 'Alice');
 
@@ -225,7 +225,13 @@ describe('Governed AI Agent Actions — Strict Negative Authorization & Consent 
       CreateHostOnlyEvent: vi.fn(async (req: CalendarDispatchEventRequest) => {
         callOrder.push(`create-host-only:attendees=${req.Attendees.length}`);
         expect(req.Attendees).toHaveLength(0);
-        throw new Error('Transient Teams API outage');
+        return {
+          ExternalEventID: 'real-evt-teams-1',
+          ExternalEventCreated: true,
+          ICalUID: 'real-evt-teams-1@outlook.com',
+          ConferenceURL: null,
+          ConferenceStatus: 'PendingRetry' as const,
+        };
       }),
       PatchEventAttendees: vi.fn(async (p) => {
         callOrder.push(`patch-attendees:count=${p.Attendees.length}`);
@@ -256,7 +262,7 @@ describe('Governed AI Agent Actions — Strict Negative Authorization & Consent 
         StartAtIso: '2027-01-14T16:30:00Z',
         DurationMinutes: 30,
         InviteeName: 'Devon Brooks',
-        InviteeEmail: 'dbrooks@vermontcreamery.example',
+        InviteeEmail: 'dbrooks@acme.example',
         LocationMode: 'Teams',
         Origin: 'AgentAction',
       },
@@ -264,7 +270,6 @@ describe('Governed AI Agent Actions — Strict Negative Authorization & Consent 
     );
 
     expect(res.Success).toBe(true);
-    // Async conference fallback: booking still succeeded with PendingRetry!
     expect(res.ConferenceStatus).toBe('PendingRetry');
     expect(callOrder).toEqual([
       'verify-live',
@@ -272,6 +277,40 @@ describe('Governed AI Agent Actions — Strict Negative Authorization & Consent 
       'db-commit',
       'patch-attendees:count=1',
     ]);
+
+    // R2-M5: When CreateHostOnlyEvent throws and falls back to synthetic mj-pending-*, booking still commits
+    // with PendingRetry and NEVER calls PatchEventAttendees with the synthetic event ID.
+    const fallbackOrder: string[] = [];
+    const failingAdapter: ICalendarDispatchAdapter = {
+      VerifyLiveFreeBusy: vi.fn(async () => {
+        fallbackOrder.push('verify-live');
+        return { Free: true };
+      }),
+      CreateHostOnlyEvent: vi.fn(async (req: CalendarDispatchEventRequest) => {
+        fallbackOrder.push(`create-host-only:attendees=${req.Attendees.length}`);
+        throw new Error('Transient Teams API outage');
+      }),
+      PatchEventAttendees: vi.fn(async (p) => {
+        fallbackOrder.push(`patch-attendees:count=${p.Attendees.length}`);
+      }),
+      UpdateOrCancelEvent: vi.fn(async () => {}),
+    };
+    const svcFallback = new BookingTransactionService(mockProvider, failingAdapter);
+    const fallbackRes = await svcFallback.DispatchDirectBooking(
+      {
+        Title: 'Board Intro Outage',
+        StartAtIso: '2027-01-15T16:30:00Z',
+        DurationMinutes: 30,
+        InviteeName: 'Devon Brooks',
+        InviteeEmail: 'dbrooks@acme.example',
+        LocationMode: 'Teams',
+        Origin: 'AgentAction',
+      },
+      alice,
+    );
+    expect(fallbackRes.Success).toBe(true);
+    expect(fallbackRes.ConferenceStatus).toBe('PendingRetry');
+    expect(failingAdapter.PatchEventAttendees).not.toHaveBeenCalled();
   });
 });
 

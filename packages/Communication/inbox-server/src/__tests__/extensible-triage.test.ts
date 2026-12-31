@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -339,6 +340,7 @@ function createInMemoryProvider(seed: Record<string, FakeRow[]>): InMemoryProvid
     },
   } as unknown as IMetadataProvider;
 
+  AllowInMemoryAccountSyncLeaseForTestProvider(provider);
   return { Provider: provider, Tables: tables, SaveSpy: saveSpy };
 }
 

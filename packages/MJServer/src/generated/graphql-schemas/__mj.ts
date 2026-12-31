@@ -63759,6 +63759,50 @@ export class MJInboxAccount_ {
     @MaxLength(36)
     AgentID?: string;
         
+    @Field({nullable: true, description: "Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle)."}) 
+    @MaxLength(150)
+    SyncLeaseOwner?: string;
+        
+    @Field({nullable: true, description: "UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover."}) 
+    SyncLeaseExpiresAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp of the most recent scheduled background sync attempt for this account."}) 
+    LastBackgroundSyncAt?: Date;
+        
+    @Field({nullable: true, description: "Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required)."}) 
+    NextBackgroundSyncAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication."}) 
+    ConsecutiveSyncErrors?: number;
+        
+    @Field({nullable: true, description: "UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync."}) 
+    ReauthNotifiedAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated."}) 
+    ReauthNotificationPending?: boolean;
+        
+    @Field({nullable: true, description: "Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets."}) 
+    LastReauthEpisodeConnectedAt?: Date;
+        
+    @Field({nullable: true, description: "Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy)."}) 
+    @MaxLength(36)
+    ReauthEpisodeID?: string;
+        
+    @Field({nullable: true, description: "Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode."}) 
+    ReauthNotificationClaimExpiresAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits."}) 
+    SyncConfigRevision?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset."}) 
+    CursorResetRevision?: number;
+        
+    @Field({nullable: true, description: "Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits."}) 
+    ProviderRetryAfterUntil?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes)."}) 
+    BackgroundSyncIntervalMinutes?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     ChannelType?: string;
@@ -63810,19 +63854,10 @@ export class CreateMJInboxAccountInput {
     AddressOrHandle: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
@@ -63865,19 +63900,10 @@ export class UpdateMJInboxAccountInput {
     AddressOrHandle?: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON?: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON?: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError?: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt?: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
@@ -92435,6 +92461,46 @@ export class MJRemoteOperation_ {
     @Field({nullable: true, description: "JSON array of the libraries the generated body imports: [{ \"Library\": \"@memberjunction/ai-prompts\", \"ItemsUsed\": [\"AIPromptRunner\"] }, ...]. Bound to the RemoteOperationLibrary JSONType via metadata sync so CodeGen emits a typed LibrariesObject accessor; CodeGen uses it to emit the imports at the top of the generated remote_operations.ts. NULL/empty = only the default always-available libraries are imported."}) 
     Libraries?: string;
         
+    @Field({nullable: true, description: "Publication exposure tier for this Remote Operation: Internal (staff/server only), AuthenticatedExternal (authenticated external surfaces), or PublicAnonymous (publicly callable on external surfaces). Effective policy is Code Floor intersect Release Metadata intersect Operator Override."}) 
+    @MaxLength(30)
+    ExposureTier?: string;
+        
+    @Field({nullable: true, description: "Optional foreign key to Application for application-level Remote Operation governance and scoping."}) 
+    @MaxLength(36)
+    ApplicationID?: string;
+        
+    @Field({nullable: true, description: "Optional foreign key to Authorization evaluated centrally via AuthorizationEvaluator before invoking this Remote Operation."}) 
+    @MaxLength(36)
+    AuthorizationID?: string;
+        
+    @Field({nullable: true, description: "Optional comma-delimited allowlist of principal authentication classes permitted to invoke this operation (UserJWT, APIKey, MagicLink, PublicAnonymous, System). NULL inherits tier defaults."}) 
+    @MaxLength(200)
+    AllowedPrincipalClasses?: string;
+        
+    @Field({nullable: true, description: "Coarse side-effect classification: Read, Write, or Admin. Drives HTTP GET eligibility (Read + PublicAnonymous only) and public exposure invariants."}) 
+    @MaxLength(20)
+    SideEffectClass?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Optional per-principal sliding-window rate limit (maximum calls per minute) enforced centrally in the Remote Operation dispatcher."}) 
+    MaxCallsPerMinute?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Optional maximum serialized input payload size in bytes enforced before scope resolution and handler execution."}) 
+    MaxInputBytes?: number;
+        
+    @Field({nullable: true, description: "Default audit-logging verbosity for invocations of this operation: None, Errors (log failures only), or Always (log every invocation)."}) 
+    @MaxLength(20)
+    DefaultAuditLevel?: string;
+        
+    @Field({nullable: true, description: "Sync-exempt operator exposure ceiling override (Internal, AuthenticatedExternal, or PublicAnonymous). Can only demote below Code Floor and Release Metadata; preserved across metadata sync."}) 
+    @MaxLength(30)
+    OperatorExposureOverride?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Sync-exempt operator emergency kill-switch. When 0, invocation is refused across all channels even when Status is Active; preserved across metadata sync."}) 
+    OperatorIsInvokableOverride?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Sync-exempt operator rate-limit ceiling override (maximum calls per minute). Tightens below MaxCallsPerMinute when lower; preserved across metadata sync."}) 
+    OperatorMaxCallsPerMinuteOverride?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Category?: string;
@@ -92442,6 +92508,14 @@ export class MJRemoteOperation_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     CodeApprovedByUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Application?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Authorization?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -92534,6 +92608,39 @@ export class CreateMJRemoteOperationInput {
     @Field({ nullable: true })
     Libraries: string | null;
 
+    @Field({ nullable: true })
+    ExposureTier?: string;
+
+    @Field({ nullable: true })
+    ApplicationID: string | null;
+
+    @Field({ nullable: true })
+    AuthorizationID: string | null;
+
+    @Field({ nullable: true })
+    AllowedPrincipalClasses: string | null;
+
+    @Field({ nullable: true })
+    SideEffectClass?: string;
+
+    @Field(() => Int, { nullable: true })
+    MaxCallsPerMinute: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxInputBytes: number | null;
+
+    @Field({ nullable: true })
+    DefaultAuditLevel?: string;
+
+    @Field({ nullable: true })
+    OperatorExposureOverride: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    OperatorIsInvokableOverride: boolean | null;
+
+    @Field(() => Int, { nullable: true })
+    OperatorMaxCallsPerMinuteOverride: number | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -92624,6 +92731,39 @@ export class UpdateMJRemoteOperationInput {
 
     @Field({ nullable: true })
     Libraries?: string | null;
+
+    @Field({ nullable: true })
+    ExposureTier?: string;
+
+    @Field({ nullable: true })
+    ApplicationID?: string | null;
+
+    @Field({ nullable: true })
+    AuthorizationID?: string | null;
+
+    @Field({ nullable: true })
+    AllowedPrincipalClasses?: string | null;
+
+    @Field({ nullable: true })
+    SideEffectClass?: string;
+
+    @Field(() => Int, { nullable: true })
+    MaxCallsPerMinute?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxInputBytes?: number | null;
+
+    @Field({ nullable: true })
+    DefaultAuditLevel?: string;
+
+    @Field({ nullable: true })
+    OperatorExposureOverride?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    OperatorIsInvokableOverride?: boolean | null;
+
+    @Field(() => Int, { nullable: true })
+    OperatorMaxCallsPerMinuteOverride?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

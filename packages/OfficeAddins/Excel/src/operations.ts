@@ -73,6 +73,7 @@ export interface ExcelAddinBuildWorkbookOutput {
 export class ExcelAddinGetStatusOperation extends BaseRemotableOperation<ExcelAddinStatusInput, ExcelAddinStatusOutput> {
     public readonly OperationKey: string = EXCEL_ADDIN_OPERATION_KEYS.GetStatus;
     public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope: string = 'view:run';
 }
 
 /**
@@ -89,6 +90,7 @@ export class ExcelAddinCreateConnectionOperation extends BaseRemotableOperation<
 export class ExcelAddinBuildWorkbookOperation extends BaseRemotableOperation<ExcelAddinBuildWorkbookInput, ExcelAddinBuildWorkbookOutput> {
     public readonly OperationKey: string = EXCEL_ADDIN_OPERATION_KEYS.BuildWorkbook;
     public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope: string = 'view:run';
 }
 
 /**
@@ -132,4 +134,5 @@ export class ExcelAddinEvaluateCustomFunctionOperation extends BaseRemotableOper
     public readonly OperationKey: string = EXCEL_ADDIN_OPERATION_KEYS.EvaluateCustomFunction;
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiredScope: string = 'view:run';
+    public override readonly ExposureTier = 'Internal' as const;
 }

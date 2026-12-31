@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "Name": "Remote Operation Execution",
+      "Description": "Governance audit record written by the central Remote Operation dispatcher when an operation's DefaultAuditLevel requires logging (Errors or Always). Details JSON captures OperationKey, Channel, PrincipalClass, Success, ResultCode, DurationMs, ClientIp, and redacted ErrorMessage (never secrets or raw payloads).",
+      "ParentID": null,
+      "AuthorizationID": null
+    },
+    "primaryKey": {
+      "ID": "CF283CEB-DEF3-4D6E-8A56-0833FCE92C29"
+    }
+  }
+]

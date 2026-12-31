@@ -2222,6 +2222,54 @@ export type RemoteOpExecMode = 'Sync' | 'LongRunning';
 export type RemoteOpInvokeMode = 'attached' | 'detached';
 
 /**
+ * Ingress channel through which a Remote Operation invocation arrived.
+ * Governs exposure-tier enforcement, payload caps, and error redaction inside
+ * {@link DispatchRemoteOperationInProcess}.
+ */
+export type RemoteOpChannel = 'GraphQL' | 'ExternalGraphQL' | 'ExternalREST' | 'InProcess' | 'MCP' | 'A2A';
+
+/**
+ * Publication tier of a Remote Operation (`Code Floor ∩ Release Metadata ∩ Operator Override`).
+ * - `Internal`: callable only on internal staff/server channels (never on external surfaces).
+ * - `AuthenticatedExternal`: callable on external surfaces by authenticated external callers.
+ * - `PublicAnonymous`: callable on external surfaces with or without authentication.
+ */
+export type RemoteOpExposureTier = 'Internal' | 'AuthenticatedExternal' | 'PublicAnonymous';
+
+/** Coarse side-effect classification governing HTTP method and public-exposure invariants. */
+export type RemoteOpSideEffectClass = 'Read' | 'Write' | 'Admin';
+
+/** Default audit-logging verbosity for a Remote Operation. */
+export type RemoteOpAuditLevel = 'None' | 'Errors' | 'Always';
+
+/** Canonical principal authentication class stamped by the transport layer. */
+export type RemoteOpPrincipalClass = 'UserJWT' | 'APIKey' | 'MagicLink' | 'PublicAnonymous' | 'System';
+
+/** A single API-key scope requirement declared by an operation for one invocation. */
+export interface RemoteOpScopeRequirement {
+    /** Canonical API scope path (e.g. `entity:update`, `query:run`, `remoteop:execute`). */
+    Scope: string;
+    /** Target resource identifiers evaluated against the API key scope rules. */
+    ResourceIds: string[];
+}
+
+/** Parameters passed to a registered API-key scope authorizer callback. */
+export interface RemoteOpScopeAuthorizerParams {
+    ApiKeyHash: string;
+    ScopePath: string;
+    ResourceId: string;
+    User?: UserInfo;
+    Channel: RemoteOpChannel;
+    Endpoint?: string;
+    HttpMethod?: string;
+    ClientIp?: string;
+    UserAgent?: string;
+}
+
+/** Callback that validates an API key holds `ScopePath` on `ResourceId` (throws on denial). */
+export type RemoteOpScopeAuthorizer = (params: RemoteOpScopeAuthorizerParams) => Promise<void>;
+
+/**
  * A single progress update emitted by a `LongRunning` Remote Operation while it executes.
  * The shape is intentionally generic so any operation can stream meaningful progress.
  */
@@ -2287,6 +2335,22 @@ export interface RemoteOpInvokeOptions {
      * SHA-256 hash of the caller's MJ API key when authenticated via `mj_sk_*` API key / MCP.
      */
     apiKeyHash?: string;
+    /** Ingress channel that initiated this dispatch (defaults to `InProcess`). */
+    Channel?: RemoteOpChannel;
+    /** Server-stamped authentication method / principal class of the caller. */
+    AuthMethod?: RemoteOpPrincipalClass;
+    /** True when the caller authenticated as the system principal (e.g. system API key). */
+    IsSystemUser?: boolean;
+    /** Exact UTF-8 byte length of the raw wire input payload, when known before parsing. */
+    RawInputBytes?: number;
+    /** HTTP endpoint path recorded in API-key usage and audit logs. */
+    Endpoint?: string;
+    /** HTTP method recorded in API-key usage and audit logs. */
+    HttpMethod?: string;
+    /** Caller User-Agent header recorded in API-key usage and audit logs. */
+    UserAgent?: string;
+    /** Optional per-call API-key scope authorizer override (defaults to the registered host authorizer). */
+    ScopeAuthorizer?: RemoteOpScopeAuthorizer;
 }
 
 /**

@@ -22,14 +22,14 @@ import {
   type ICalendarDispatchAdapter,
   type ISchedulingNotificationSender,
 } from './booking-transaction.service.js';
+import {
+  IsSyntheticPendingCalendarEventID,
+  ProvisionMJMeetRoomForBooking,
+  ResolveCommunicationProviderNameForKeyAsync,
+  SyncLinkedCoreMeetingOnBookingChange,
+} from './scheduling-meeting-bridge.js';
 
 const LIVE_FREEBUSY_MAX_EVENTS = 250; // Bounds single-slot live GetEvents query window size
-const PROVIDER_KEY_CANDIDATES: Record<string, readonly string[]> = {
-  MSGraph: ['MS Graph', 'Microsoft Graph', 'MSGraph'],
-  Google: ['Gmail', 'Google', 'Google Calendar'],
-  LocalJson: ['Local JSON', 'LocalJson'],
-  CalDAV: ['CalDAV'],
-};
 
 interface RawCalendarBusyPayload {
   iCalUId?: string;
@@ -89,26 +89,33 @@ export function ShouldSkipNonBlockingCalendarEvent(
   return false;
 }
 
-function resolveCalendarProviderForKey(providerKey: string | undefined): BaseCommunicationProvider | null {
+async function resolveCalendarProviderAndName(
+  providerKey: string | undefined,
+  mdProvider: IMetadataProvider,
+  contextUser?: UserInfo,
+  explicitProviderName?: string | null,
+): Promise<{ Provider: BaseCommunicationProvider; ProviderName: string } | null> {
   const engine = CommunicationEngine.Instance;
   if (!engine.Loaded) {
     return null;
   }
-  const envOverride = process.env.MJ_SCHEDULING_CALENDAR_PROVIDER?.trim();
-  const candidates = [
-    ...(envOverride ? [envOverride] : []),
-    ...(providerKey && PROVIDER_KEY_CANDIDATES[providerKey] ? PROVIDER_KEY_CANDIDATES[providerKey] : []),
-    ...(providerKey ? [providerKey] : []),
-  ];
-  for (const name of candidates) {
-    try {
-      const provider = engine.GetProvider(name);
-      if (provider) {
-        return provider;
-      }
-    } catch {
-      // Try next candidate provider name
+  // R4-H1: ALWAYS validate active provider membership on mdProvider even when explicitProviderName is supplied!
+  const canonicalName = await ResolveCommunicationProviderNameForKeyAsync(
+    providerKey,
+    mdProvider,
+    contextUser,
+    explicitProviderName,
+  );
+  if (!canonicalName) {
+    return null;
+  }
+  try {
+    const driver = engine.GetProvider(canonicalName);
+    if (driver) {
+      return { Provider: driver, ProviderName: canonicalName };
     }
+  } catch {
+    // Provider class not registered in ClassFactory
   }
   return null;
 }
@@ -163,9 +170,10 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
       return { Free: true };
     }
 
+    let sysUser: UserInfo | undefined;
     let accounts: MJCalendarAvailabilityAccountEntity[] = [];
     try {
-      const sysUser = await WellKnownUserSource.Instance.GetSystemUser(mdProvider);
+      sysUser = (await WellKnownUserSource.Instance.GetSystemUser(mdProvider)) ?? undefined;
       if (sysUser && params.HostUserIDs.length > 0) {
         const rv = RunView.FromMetadataProvider(mdProvider);
         const idList = params.HostUserIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
@@ -195,7 +203,8 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
     }
 
     for (const acct of accounts) {
-      const commProvider = resolveCalendarProviderForKey(acct.ProviderKey);
+      const resolved = await resolveCalendarProviderAndName(acct.ProviderKey, mdProvider, sysUser);
+      const commProvider = resolved?.Provider ?? null;
       if (!commProvider) {
         if (process.env.NODE_ENV === 'production' && acct.ProviderKey !== 'LocalJson') {
           return {
@@ -246,63 +255,142 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
   }
 
   public async CreateHostOnlyEvent(req: CalendarDispatchEventRequest): Promise<CalendarDispatchResult> {
-    await ensureCommunicationEngineLoaded(this.boundProvider);
-    const needsConference =
+    const mdProvider = req.Provider ?? this.boundProvider ?? Metadata.Provider;
+    await ensureCommunicationEngineLoaded(mdProvider);
+
+    const isMJMeet = req.LocationMode === 'MJMeet';
+    const needsExternalConference =
       req.LocationMode === 'AutoConference' ||
       req.LocationMode === 'Teams' ||
-      req.LocationMode === 'GoogleMeet' ||
-      req.LocationMode === 'MJMeet';
+      req.LocationMode === 'GoogleMeet';
 
-    const commProvider = resolveCalendarProviderForKey(req.Account?.ProviderKey);
-    if (commProvider && req.Account?.AccountIdentifier && commProvider.getSupportedOperations().includes('CreateEvent')) {
-      const created = await commProvider.CreateEvent({
-        Target: {
-          Identifier: req.Account.AccountIdentifier,
-          CalendarID: req.Account.CalendarID || undefined,
-        },
-        Event: {
-          Subject: req.Title,
-          Start: req.StartAt,
-          End: req.EndAt,
-          TimeZone: req.TimeZone,
-          IsAllDay: false,
-          Location: req.LocationDetails ?? undefined,
-          Attendees: [], // Host-only event: ZERO external attendees until DB commit!
-          IsOnlineMeeting: needsConference,
-        },
-      });
-      if (!created.Success || !created.Event) {
-        throw new Error(created.ErrorMessage ?? 'Calendar provider failed creating host-only event.');
-      }
-      const url = created.Event.OnlineMeetingUrl ?? null;
-      return {
-        ExternalEventID: created.Event.ExternalEventID,
-        ICalUID: created.Event.ICalUID || `${created.Event.ExternalEventID}@memberjunction.org`,
-        ConferenceURL: url,
-        ConferenceStatus: url ? 'Provisioned' : needsConference ? 'PendingRetry' : 'NotApplicable',
-      };
-    }
-
-    if (process.env.NODE_ENV === 'production') {
+    // R2-H3: Resolve calendar provider & verify capability BEFORE allocating an MJ Meet room so provider discovery failures never orphan a room!
+    const resolved = await resolveCalendarProviderAndName(req.Account?.ProviderKey, mdProvider, req.ContextUser);
+    const commProvider = resolved?.Provider ?? null;
+    const commProviderName = resolved?.ProviderName ?? null;
+    const canDispatchExternal = Boolean(
+      commProvider && req.Account?.AccountIdentifier && commProvider.getSupportedOperations().includes('CreateEvent'),
+    );
+    if (!canDispatchExternal && process.env.NODE_ENV === 'production') {
       throw new Error('No live calendar provider is configured in CommunicationEngine for event dispatch.');
     }
 
-    const extId = `mj-evt-${req.OperationKey.slice(0, 24)}`;
-    return {
-      ExternalEventID: extId,
-      ICalUID: `${extId}@memberjunction.org`,
-      ConferenceURL: null,
-      ConferenceStatus: needsConference ? 'PendingRetry' : 'NotApplicable',
+    let coreMeetingID: string | null = null;
+    let mjMeetJoinUrl: string | null = null;
+    if (isMJMeet) {
+      const mjMeet = await ProvisionMJMeetRoomForBooking({
+        BookingID: req.BookingID ?? null,
+        OrganizerUserID: req.OrganizerUserID ?? null,
+        Origin: req.Origin,
+        Title: req.Title,
+        StartsAt: req.StartAt,
+        EndsAt: req.EndAt,
+        TimeZone: req.TimeZone,
+        Provider: mdProvider,
+        ContextUser: req.ContextUser,
+      });
+      if (mjMeet.Success) {
+        coreMeetingID = mjMeet.CoreMeetingID;
+        mjMeetJoinUrl = mjMeet.JoinUrl;
+      }
+    }
+
+    const compensateProvisionedRoom = async (): Promise<void> => {
+      if (coreMeetingID && req.OrganizerUserID && req.ContextUser) {
+        await SyncLinkedCoreMeetingOnBookingChange({
+          CoreMeetingID: coreMeetingID,
+          BookingID: req.BookingID ?? null,
+          OrganizerUserID: req.OrganizerUserID,
+          AllowUnlinkedProvisionedRoom: !req.BookingID?.trim(),
+          Operation: 'Cancel',
+          ContextUser: req.ContextUser,
+          Provider: mdProvider,
+        });
+      }
     };
+
+    try {
+      if (canDispatchExternal && commProvider && req.Account?.AccountIdentifier) {
+        const locationText = isMJMeet
+          ? (mjMeetJoinUrl ?? req.LocationDetails ?? undefined)
+          : (req.LocationDetails ?? undefined);
+        const created = await commProvider.CreateEvent({
+          Target: {
+            Identifier: req.Account.AccountIdentifier,
+            CalendarID: req.Account.CalendarID || undefined,
+          },
+          Event: {
+            Subject: req.Title,
+            Body: isMJMeet && mjMeetJoinUrl ? `Join MJ Meet: ${mjMeetJoinUrl}` : undefined,
+            Start: req.StartAt,
+            End: req.EndAt,
+            TimeZone: req.TimeZone,
+            IsAllDay: false,
+            Location: locationText,
+            Attendees: [], // Host-only event: ZERO external attendees until DB commit!
+            IsOnlineMeeting: needsExternalConference,
+          },
+        });
+        if (!created.Success || !created.Event) {
+          throw new Error(created.ErrorMessage ?? 'Calendar provider failed creating host-only event.');
+        }
+        const conferenceUrl = isMJMeet ? mjMeetJoinUrl : (created.Event.OnlineMeetingUrl ?? null);
+        const conferenceStatus: CalendarDispatchResult['ConferenceStatus'] = conferenceUrl
+          ? 'Provisioned'
+          : isMJMeet || needsExternalConference
+            ? 'PendingRetry'
+            : 'NotApplicable';
+        return {
+          ExternalEventID: created.Event.ExternalEventID,
+          ExternalEventCreated: true,
+          ICalUID: created.Event.ICalUID || `${created.Event.ExternalEventID}@memberjunction.org`,
+          ConferenceURL: conferenceUrl,
+          ConferenceStatus: conferenceStatus,
+          CoreMeetingID: coreMeetingID,
+          CommunicationProviderName: commProviderName,
+        };
+      }
+
+      const extId = `mj-evt-${req.OperationKey.slice(0, 24)}`;
+      return {
+        ExternalEventID: extId,
+        ExternalEventCreated: false,
+        ICalUID: `${extId}@memberjunction.org`,
+        ConferenceURL: isMJMeet ? mjMeetJoinUrl : null,
+        ConferenceStatus: isMJMeet
+          ? (mjMeetJoinUrl ? 'Provisioned' : 'PendingRetry')
+          : needsExternalConference
+            ? 'PendingRetry'
+            : 'NotApplicable',
+        CoreMeetingID: coreMeetingID,
+        CommunicationProviderName: commProviderName,
+      };
+    } catch (postAllocErr) {
+      await compensateProvisionedRoom();
+      throw postAllocErr;
+    }
   }
 
   public async PatchEventAttendees(params: {
     Account: MJCalendarAvailabilityAccountEntity | null;
     ExternalEventID: string;
     Attendees: Array<{ Email: string; Name?: string }>;
+    CommunicationProviderName?: string | null;
+    ContextUser?: UserInfo;
+    Provider?: IMetadataProvider;
   }): Promise<void> {
-    await ensureCommunicationEngineLoaded(this.boundProvider);
-    const commProvider = resolveCalendarProviderForKey(params.Account?.ProviderKey);
+    if (IsSyntheticPendingCalendarEventID(params.ExternalEventID)) {
+      return;
+    }
+    const mdProvider = params.Provider ?? this.boundProvider ?? Metadata.Provider;
+    await ensureCommunicationEngineLoaded(mdProvider);
+    const resolved = await resolveCalendarProviderAndName(
+      params.Account?.ProviderKey,
+      mdProvider,
+      params.ContextUser,
+      params.CommunicationProviderName,
+    );
+    const commProvider = resolved?.Provider ?? null;
     if (commProvider && params.Account?.AccountIdentifier && commProvider.getSupportedOperations().includes('UpdateEvent')) {
       const mapped: CalendarEventAttendeeInput[] = params.Attendees.map((a) => ({
         Email: a.Email,
@@ -335,9 +423,22 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
     NewEndAt?: Date;
     TimeZone?: string;
     Reason?: string;
+    CommunicationProviderName?: string | null;
+    ContextUser?: UserInfo;
+    Provider?: IMetadataProvider;
   }): Promise<void> {
-    await ensureCommunicationEngineLoaded(this.boundProvider);
-    const commProvider = resolveCalendarProviderForKey(params.Account?.ProviderKey);
+    if (IsSyntheticPendingCalendarEventID(params.ExternalEventID)) {
+      return;
+    }
+    const mdProvider = params.Provider ?? this.boundProvider ?? Metadata.Provider;
+    await ensureCommunicationEngineLoaded(mdProvider);
+    const resolved = await resolveCalendarProviderAndName(
+      params.Account?.ProviderKey,
+      mdProvider,
+      params.ContextUser,
+      params.CommunicationProviderName,
+    );
+    const commProvider = resolved?.Provider ?? null;
     if (commProvider && params.Account?.AccountIdentifier) {
       const target = {
         Identifier: params.Account.AccountIdentifier,
