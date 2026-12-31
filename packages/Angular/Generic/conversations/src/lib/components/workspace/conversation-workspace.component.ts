@@ -38,6 +38,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { ArtifactStateService } from '../../services/artifact-state.service';
 import { CollectionStateService } from '../../services/collection-state.service';
 import { ArtifactPermissionService } from '../../services/artifact-permission.service';
+import type { OpenAppNavigationEvent } from '../../models/app-navigation-event';
 import { PendingAttachment } from '@memberjunction/ng-composer';
 import { MentionAutocompleteService } from '../../services/mention-autocomplete.service';
 import { ConversationStreamingService } from '../../services/conversation-streaming.service';
@@ -1699,8 +1700,15 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
     return this.OnOpenEntityRecord(event);
   }
 
+  /** Emitted when an inline App Navigation chip is activated inside a conversation message. */
+  @Output() OpenApp = new EventEmitter<OpenAppNavigationEvent>();
+
   OnNavigationRequest(event: NavigationRequest): void {
     this.NavigationRequested.emit(event);
+  }
+
+  public OnOpenApp(event: OpenAppNavigationEvent): void {
+    this.OpenApp.emit(event);
   }
 
   public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {

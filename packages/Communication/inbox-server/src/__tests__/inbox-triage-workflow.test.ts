@@ -28,6 +28,7 @@ import {
   type RunActionParams,
 } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import {
   AgentRunner,
   FlowAgentType,
@@ -507,6 +508,7 @@ class WorkflowInboxTestProvider extends ProviderBase {
 
   constructor(tables: Record<string, TableRow[]>, currentUser: UserInfo) {
     super();
+    AllowInMemoryAccountSyncLeaseForTestProvider(this);
     this.Tables = tables;
     this._currentUser = currentUser;
     this._entities = [

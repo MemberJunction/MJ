@@ -81,6 +81,12 @@ vi.mock('../visitors/EngagementBeaconRouter.js', () => ({
 }));
 vi.mock('../pages/index.js', () => ({ CreatePagesEdgeRouter: stubRouter, PAGES_MOUNT_PATH: '/pages', PAGES_BEACON_PATH: '/_beacon' }));
 vi.mock('@memberjunction/inbox-server', () => ({ RegisterLiveSchedulingAdapters: vi.fn() }));
+vi.mock('../externalOps/ExternalOpsAuthMiddleware.js', () => ({
+    CreateExternalOpsAuthMiddleware: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+vi.mock('../externalOps/ExternalOpsRESTRouter.js', () => ({
+    CreateExternalOpsRESTRouter: stubRouter,
+}));
 vi.mock('../booking/index.js', () => ({
     CreateBookingPageRouter: stubRouter,
     CreateBookingApiRouter: stubRouter,
@@ -96,6 +102,7 @@ import {
     MountAuthCatalogRoute,
     MountClientVersionPolicyRoute,
     MountAuthenticatedCoreRoutes,
+    MountExternalOpsRESTRoute,
 } from '../coreRoutes.js';
 import { ApiRoute } from '../apiRoot.js';
 import type { EngagementBeaconRouterOptions } from '../visitors/EngagementBeaconRouter.js';
@@ -203,6 +210,17 @@ describe('core routes under MJAPI_BASE_PATH=/api', () => {
         mockConfig.configInfo.engagementBeacon = { enabled: true, returnVisitorKeyInResponse: true };
         bootCoreRoutes();
         expect(beaconRouterOptions[1].ReturnVisitorKeyInResponse).toBe(true);
+    });
+
+    it('mounts the external ops REST surface under /api/ only when externalOpsSurface.enabled is true', () => {
+        const appOff = express();
+        mockConfig.configInfo.externalOpsSurface = { enabled: false };
+        expect(MountExternalOpsRESTRoute(appOff, [], log)).toBeUndefined();
+
+        const appOn = express();
+        mockConfig.configInfo.externalOpsSurface = { enabled: true, restPath: '/api/v1/ops' };
+        expect(MountExternalOpsRESTRoute(appOn, [], log)).toBe('/api/api/v1/ops');
+        mockConfig.configInfo.externalOpsSurface = { enabled: false };
     });
 
     it('mounts the MJ Pages edge at ApiRoute(PAGES_MOUNT_PATH)', () => {

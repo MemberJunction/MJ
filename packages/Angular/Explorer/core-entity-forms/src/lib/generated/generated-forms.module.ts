@@ -20,6 +20,8 @@ import { MJAIAgentActionFormComponent } from "./Entities/MJAIAgentAction/mjaiage
 import { MJAIAgentArtifactTypeFormComponent } from "./Entities/MJAIAgentArtifactType/mjaiagentartifacttype.form.component";
 import { MJAIAgentCategoryFormComponent } from "./Entities/MJAIAgentCategory/mjaiagentcategory.form.component";
 import { MJAIAgentChannelFormComponent } from "./Entities/MJAIAgentChannel/mjaiagentchannel.form.component";
+import { MJAIAgentChannelPolicyRuleFormComponent } from "./Entities/MJAIAgentChannelPolicyRule/mjaiagentchannelpolicyrule.form.component";
+import { MJAIAgentChannelRateLedgerFormComponent } from "./Entities/MJAIAgentChannelRateLedger/mjaiagentchannelrateledger.form.component";
 import { MJAIAgentClientToolFormComponent } from "./Entities/MJAIAgentClientTool/mjaiagentclienttool.form.component";
 import { MJAIAgentCoAgentFormComponent } from "./Entities/MJAIAgentCoAgent/mjaiagentcoagent.form.component";
 import { MJAIAgentConfigurationFormComponent } from "./Entities/MJAIAgentConfiguration/mjaiagentconfiguration.form.component";
@@ -810,6 +812,7 @@ export class GeneratedForms_SubModule_4 { }
 
 @NgModule({
 declarations: [
+    MJAIAgentChannelPolicyRuleFormComponent,
     MJAIAgentCredentialFormComponent,
     MJAIAgentDataSourceFormComponent,
     MJAIAgentRunStepFormComponent,
@@ -1502,6 +1505,7 @@ export class GeneratedForms_SubModule_23 { }
 @NgModule({
 declarations: [
     MJAIAgentActionFormComponent,
+    MJAIAgentChannelRateLedgerFormComponent,
     MJAIAgentStepFormComponent,
     MJAIArchitectureFormComponent,
     MJAPIKeyScopeFormComponent,

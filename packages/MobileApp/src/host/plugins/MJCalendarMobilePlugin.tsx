@@ -5,7 +5,7 @@
  *
  * Opt-in at the shell tab level (`EnabledByDefault: false`) so default 5-tab companion deployments
  * preserve their exact tab count while Unified Inbox always embeds the Calendar switcher & Today
- * strip, and branded Option A manifests (`['home', 'inbox', 'calendar', 'chats', 'you']`) expose
+ * strip, and branded manifests (`['home', 'inbox', 'calendar', 'chats', 'you']`) expose
  * Calendar as a dedicated bottom tab with zero shell edits!
  */
 

@@ -11,6 +11,7 @@ Use this skill when the user is satisfied with their agent and wants to share, e
 Inspect the agent's files and verify against the security rules:
 - [ ] `ModelSelectionMode: "Agent Type"` is set (no pinned provider models).
 - [ ] `ExposeAsAction: false` (or explicitly documented if true).
+- [ ] Every `Flow` agent has `InvocationMode: "Sub-Agent"`; if people start it from chat, the `Loop` agent in front of it is in the package too.
 - [ ] No hardcoded record IDs or personal names in prompts.
 - [ ] No API keys, credentials, or secrets embedded in metadata.
 - [ ] If Tier 2 Runtime Actions are included, ensure an explicit `allowedEntities` list is specified.

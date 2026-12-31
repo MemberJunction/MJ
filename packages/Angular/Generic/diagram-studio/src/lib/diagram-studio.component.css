@@ -3,6 +3,12 @@
 .mj-ds__toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px 8px; padding: 6px 10px; background: var(--mj-bg-surface); border-bottom: 1px solid var(--mj-border-default); flex-wrap: wrap; min-height: 44px; }
 .mj-ds__toolbar-group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; min-width: 0; }
 .mj-ds__mode-switch, .mj-ds__zoom, .mj-ds__arrange-group { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 6px; background: var(--mj-bg-surface-sunken); border: 1px solid var(--mj-border-subtle); }
+.mj-ds__grid-toggle { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); color: var(--mj-text-secondary); font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+.mj-ds__grid-toggle:hover { background: var(--mj-bg-surface-hover); color: var(--mj-text-primary); border-color: var(--mj-border-strong); }
+.mj-ds__grid-toggle--active { background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface)); border-color: color-mix(in srgb, var(--mj-brand-primary) 42%, var(--mj-border-default)); color: var(--mj-text-primary); font-weight: 600; }
+.mj-ds__grid-toggle--active .mj-ds__grid-toggle-icon { color: var(--mj-brand-primary); }
+.mj-ds__grid-toggle:focus-visible { outline: 2px solid var(--mj-border-focus); outline-offset: 2px; }
+.mj-ds__grid-toggle-icon { flex-shrink: 0; display: block; }
 .mj-ds__presence-bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; background: var(--mj-bg-surface-card); border-bottom: 1px solid var(--mj-border-subtle); overflow-x: auto; }
 .mj-ds__presence-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface)); color: var(--mj-text-primary); border: 1px solid var(--mj-border-default); white-space: nowrap; }
 .mj-ds__presence-chip--agent { background: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface)); color: var(--mj-text-violet); }
@@ -13,9 +19,12 @@
 .mj-ds__panel-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--mj-text-secondary); border-bottom: 1px solid var(--mj-border-subtle); }
 .mj-ds__panel-header--sub { border-top: 1px solid var(--mj-border-subtle); }
 .mj-ds__stencil-list { display: grid; grid-template-columns: 1fr; gap: 4px; padding: 8px; }
-.mj-ds__stencil-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--mj-border-subtle); background: var(--mj-bg-surface-card); color: var(--mj-text-primary); font-size: 12px; cursor: pointer; text-align: left; }
+.mj-ds__stencil-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--mj-border-subtle); background: var(--mj-bg-surface-card); color: var(--mj-text-primary); font-size: 12px; cursor: pointer; text-align: left; transition: background-color 120ms ease, border-color 120ms ease; }
 .mj-ds__stencil-item:hover:not(:disabled) { background: var(--mj-bg-surface-hover); border-color: var(--mj-brand-primary); }
 .mj-ds__stencil-item:disabled { color: var(--mj-text-disabled); cursor: not-allowed; }
+.mj-ds__stencil-icon { width: 16px; height: 16px; flex-shrink: 0; display: block; color: var(--mj-text-secondary); transition: color 120ms ease; }
+.mj-ds__stencil-item:hover:not(:disabled) .mj-ds__stencil-icon { color: var(--mj-brand-primary); }
+.mj-ds__stencil-item:disabled .mj-ds__stencil-icon { color: var(--mj-text-disabled); }
 .mj-ds__stage { flex: 1; min-width: 0; min-height: 0; position: relative; background: var(--mj-diagram-bg, var(--mj-bg-page)); }
 .mj-ds__canvas-host {
   width: 100%;

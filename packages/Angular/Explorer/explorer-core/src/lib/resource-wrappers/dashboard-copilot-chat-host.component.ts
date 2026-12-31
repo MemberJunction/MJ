@@ -3,6 +3,7 @@ import type { CompositeKey, IMetadataProvider, UserInfo } from '@memberjunction/
 import type { MJConversationEntity } from '@memberjunction/core-entities';
 import type { NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
+import type { OpenAppNavigationEvent } from '@memberjunction/ng-conversations';
 
 type DashboardCopilotConversationCreatedPayload = {
   conversation: MJConversationEntity;
@@ -47,7 +48,8 @@ type DashboardCopilotConversationCreatedPayload = {
         (RealtimeConversationReady)="RealtimeConversationReady.emit($event)"
         (PendingMessageConsumed)="PendingMessageConsumed.emit()"
         (navigationRequest)="NavigationRequest.emit($event)"
-        (OpenEntityRecord)="OpenEntityRecord.emit($event)">
+        (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+        (OpenApp)="OpenApp.emit($event)">
       </mj-conversation-chat-area>
     }
   `,
@@ -82,4 +84,5 @@ export class DashboardCopilotChatHostComponent {
   @Output() PendingMessageConsumed = new EventEmitter<void>();
   @Output() NavigationRequest = new EventEmitter<NavigationRequest>();
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
+  @Output() OpenApp = new EventEmitter<OpenAppNavigationEvent>();
 }

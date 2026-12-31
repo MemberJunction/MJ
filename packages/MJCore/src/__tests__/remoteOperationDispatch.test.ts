@@ -127,6 +127,7 @@ describe('dispatchRemoteOperationInProcess', () => {
                 sessionId: 'sess-99',
                 apiKeyHash: 'sha256-abc',
                 handle: 'run-777',
+                ScopeAuthorizer: async () => undefined,
             },
             PROVIDER,
         );

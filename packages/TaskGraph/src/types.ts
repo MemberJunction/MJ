@@ -145,8 +145,13 @@ export type TaskPromptRunParams = {
     InputPayload: unknown;
     /** Outputs of this node's satisfied prerequisites, in the same shape agent nodes receive. */
     DependencyOutputs: Map<string, unknown>;
-    /** Template parameters declared on the node's configuration. */
-    TemplateParameters?: Record<string, string>;
+    /**
+     * Template variables for this prompt, each winning over the ones before it: the submitting run's
+     * `data`, for a loop body the pass's bindings (whatever the loop iterates over), and the string
+     * parameters declared on the node's configuration.
+     * A runner must make a structured value both readable by field and printable as JSON.
+     */
+    TemplateParameters?: Record<string, unknown>;
     Provider: IMetadataProvider;
     ContextUser: UserInfo;
     /** The node's security envelope; `IsRunTainted` is the node's input taint. */

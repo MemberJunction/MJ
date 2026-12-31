@@ -5807,6 +5807,113 @@ describe('CR-PRODUCTION-WORKFLOW-USAGE: failed retryable attempt billing, budget
         }
     });
 
+    describe('what a prompt step is given to render', () => {
+        /** Runs a graph to its end and returns the template parameters of each prompt call, in order. */
+        async function templateParametersOf(
+            tasks: TaskGraphSpec['tasks'],
+            data?: Record<string, unknown>,
+        ): Promise<Array<Record<string, unknown>>> {
+            const db = new GovernanceInMemoryDb();
+            db.Agents.push({ ID: AGENT_ID, Name: 'Prompt Data Agent', Status: 'Active' });
+            db.Prompts.push({ ID: PROMPT_ID, Name: 'PromptDataPrompt' });
+            const provider = db.CreateProvider();
+            vi.spyOn(RunView, 'FromMetadataProvider').mockImplementation((p) => p as Partial<RunView> as RunView);
+
+            const received: Array<Record<string, unknown>> = [];
+            const promptRunner: TaskPromptRunner = {
+                RunPromptForTask: async (params) => {
+                    received.push(params.TemplateParameters ?? {});
+                    return { Success: true, Output: { ok: true } };
+                },
+            };
+            const disp = new TaskGraphDispatcher(
+                { CreateProvider: async () => provider },
+                { RunAgentForTask: async () => ({ Success: true }) },
+                TEST_USER,
+                {
+                    InstanceID: 'prompt-data-disp',
+                    MaxConcurrentTasks: 1,
+                    PollIntervalSeconds: 0.01,
+                    HeartbeatIntervalSeconds: 60,
+                    ReconciliationIntervalSeconds: 60,
+                },
+                undefined,
+                undefined,
+                undefined,
+                promptRunner,
+            );
+
+            await disp.Start();
+            try {
+                const submitted = await new TaskGraphService().Submit(
+                    { workflowName: 'Prompt Data Graph', tasks },
+                    {
+                        EnvironmentID: 'env-1', Provider: provider, ContextUser: TEST_USER, AgentID: AGENT_ID,
+                        ...(data ? { Invocation: { Data: data } } : {}),
+                    },
+                );
+                expect(submitted.Success).toBe(true);
+                await waitUntil(
+                    () => db.Tasks.get(submitted.ParentTaskID!.toLowerCase())?.Status === 'Complete',
+                    5_000,
+                    () => disp.Kick(),
+                );
+                return received;
+            } finally {
+                await disp.Stop();
+            }
+        }
+
+        const LOOP: TaskGraphSpec['tasks'][number] = {
+            tempId: 'fe-item',
+            name: 'Describe Each Lead',
+            description: 'Prompt-bodied loop over records',
+            dependsOn: [],
+            kind: 'ForEach',
+            configuration: {
+                collectionPath: 'static:[{"name":"Ada"},{"name":"Grace"}]',
+                itemVariable: 'lead',
+                prompt: { name: 'PromptDataPrompt', templateParameters: { tone: 'formal' } },
+            },
+        };
+        const STEP: TaskGraphSpec['tasks'][number] = {
+            tempId: 'step',
+            name: 'Describe The Record',
+            description: 'One prompt',
+            dependsOn: [],
+            kind: 'Prompt',
+            configuration: { promptName: 'PromptDataPrompt', templateParameters: { tone: 'formal' } },
+        };
+
+        it("hands a prompt-bodied loop its item as a value, so a template can read the item's fields", async () => {
+            const received = await templateParametersOf([LOOP]);
+
+            expect(received.map((parameters) => parameters.lead)).toEqual([{ name: 'Ada' }, { name: 'Grace' }]);
+            expect(received.every((parameters) => parameters.tone === 'formal')).toBe(true);
+        });
+
+        it("hands a prompt step the submitting run's data by name, less what configures the agent's own prompt", async () => {
+            const received = await templateParametersOf([STEP], {
+                record: { email: 'ada@example.com' },
+                tone: 'casual',
+                appContext: { page: 'Contacts' },
+                __agentTypePromptParams: { includeScratchpadDocs: false },
+            });
+
+            // The step's own parameter wins over run data of the same name.
+            expect(received).toEqual([{ record: { email: 'ada@example.com' }, tone: 'formal' }]);
+        });
+
+        it("hands a loop body the submitting run's data too, beneath the loop's own bindings", async () => {
+            const received = await templateParametersOf([LOOP], { region: 'West', lead: 'shadowed' });
+
+            expect(received.map(({ region, lead }) => ({ region, lead }))).toEqual([
+                { region: 'West', lead: { name: 'Ada' } },
+                { region: 'West', lead: { name: 'Grace' } },
+            ]);
+        });
+    });
+
     it('accounts for prompt-bodied ForEach loop retry attempts, pauses before loop retry on budget breach, and sums all loop iterations across retries', async () => {
         const db = new GovernanceInMemoryDb();
         db.Agents.push({ ID: AGENT_ID, Name: 'Loop Retry Agent', Status: 'Active' });

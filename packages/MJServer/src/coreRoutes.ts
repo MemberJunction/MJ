@@ -52,6 +52,10 @@ import {
     BOOKING_PAGE_MOUNT_PATH,
 } from './booking/index.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
+import { CreateExternalOpsAuthMiddleware } from './externalOps/ExternalOpsAuthMiddleware.js';
+import { CreateExternalOpsRESTRouter } from './externalOps/ExternalOpsRESTRouter.js';
+import { EXTERNAL_OPS_REST_MOUNT_PATH } from './externalOps/ExternalOpsConstants.js';
+import type { DataSourceInfo } from './types.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import {
@@ -508,4 +512,38 @@ export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuth
         app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>(), routers.Widget);
         log.LogIf('verbose', `[Widget] Authenticated route registered at ${ApiRoute(WIDGET_MOUNT_PATH)}/resolve-identity`);
     }
+}
+
+/**
+ * Mounts the hardened external Remote Operations REST surface (`ApiRoute(restPath)`, default
+ * `/api/v1/ops`) when `externalOpsSurface.enabled` is true. Returns the mounted path or `undefined`
+ * when disabled. Mounted PRE-AUTH with {@link CreateExternalOpsAuthMiddleware} so both
+ * `PublicAnonymous` and authenticated external operations are served cleanly while invalid
+ * credentials still fail closed with 401.
+ */
+export function MountExternalOpsRESTRoute(
+    app: Application,
+    dataSources: DataSourceInfo[],
+    log: RouteLog,
+): string | undefined {
+    const extConfig = configInfo.externalOpsSurface;
+    if (!extConfig?.enabled) {
+        return undefined;
+    }
+    const restPath = extConfig.restPath || EXTERNAL_OPS_REST_MOUNT_PATH;
+    const mountPath = ApiRoute(restPath);
+    const authMiddleware = CreateExternalOpsAuthMiddleware(dataSources);
+    const restRouter = CreateExternalOpsRESTRouter({
+        ResolveProvider: async () => CreateIsolatedProvider(),
+        Config: {
+            RestPath: restPath,
+            DefaultMaxInputBytes: extConfig.defaultMaxInputBytes,
+            AllowedOrigins: extConfig.allowedOrigins,
+            EnforceOriginCheck: extConfig.enforceOriginCheck,
+            PublicUrl: configInfo.publicUrl,
+        },
+    });
+    app.use(mountPath, authMiddleware, restRouter);
+    log.LogIf('verbose', `[ExternalOps] External REST operations surface registered at ${mountPath}/:opName`);
+    return mountPath;
 }

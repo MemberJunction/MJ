@@ -256,6 +256,7 @@ export * from './checks/form-contributions.checks';
 export * from './checks/cache-architecture.checks';
 export * from './checks/agent-consult.checks';
 export * from './checks/agent-relationship-mapping.checks';
+export * from './checks/flow-agents-as-dags.checks';
 export * from './checks/agent-handoff.checks';
 export * from './checks/video-data-snapshot.checks';
 export * from './checks/video-generation-cost.checks';

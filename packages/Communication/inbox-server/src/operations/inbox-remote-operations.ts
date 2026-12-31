@@ -1,3 +1,4 @@
+import { UUIDMap } from '@memberjunction/global';
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
 import { RegisterClass } from '@memberjunction/global';
@@ -95,6 +96,7 @@ import type {
   ProviderActionParamValue,
   ProviderActionSemanticAlias,
 } from '../registries/base-channel-provider.js';
+import { IsAccountCoveredByOrgBackgroundSync, MAX_BACKGROUND_SYNC_INTERVAL_MINUTES } from '../engine/inbox-background-sync-policy.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
 
@@ -104,6 +106,10 @@ let cachedSharedInboxService: InboxService | null = null;
  * Lazily construct the shared `InboxService` so module import succeeds cleanly before
  * environment configuration finishes; fails closed on first operation call if `INBOX_HMAC_SECRET` is unset.
  */
+export function GetSharedInboxService(): InboxService {
+  return getSharedInboxService();
+}
+
 function getSharedInboxService(): InboxService {
   if (!cachedSharedInboxService) {
     cachedSharedInboxService = new InboxService();
@@ -188,15 +194,35 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
       row['CapabilitiesJSON'] = JSON.stringify(parsedCaps);
       return row;
     });
-    const maxSyncLookbackDays = await service.ResolveMaxSyncLookbackDays(provider, user);
+    const [maxSyncLookbackDays, orgBgPolicy] = await Promise.all([
+      service.ResolveMaxSyncLookbackDays(provider, user),
+      service.ResolveOrgBackgroundSyncPolicy(provider, user),
+    ]);
+    const driverByChannelTypeId = new UUIDMap<string>();
+    for (const c of data.ChannelTypes) {
+      if (c.ID && c.DriverClass) driverByChannelTypeId.Set(c.ID, c.DriverClass);
+    }
     return {
       ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
       AccountsJSON: JSON.stringify(
-        data.Accounts.map((a) => ({
-          // fls-guard: loaded as the caller; width follows its user
-          ...a.GetAll(),
-          MaxSyncLookbackDays: maxSyncLookbackDays,
-        })),
+        data.Accounts.map((a) => {
+          // fls-guard: loaded as the caller; width follows its user; server-internal lease tokens excluded (H04)
+          const raw = { ...a.GetAll() } as Record<string, unknown>;
+          delete raw['SyncLeaseOwner'];
+          delete raw['SyncLeaseExpiresAt'];
+          delete raw['ReauthEpisodeID'];
+          delete raw['ReauthNotificationClaimExpiresAt'];
+          const acctDriver = a.ChannelTypeID ? driverByChannelTypeId.Get(a.ChannelTypeID) : undefined;
+          const acctCovered = IsAccountCoveredByOrgBackgroundSync(a.ID, acctDriver, orgBgPolicy);
+          return {
+            ...raw,
+            MaxSyncLookbackDays: maxSyncLookbackDays,
+            BackgroundSyncDefaultIntervalMinutes: orgBgPolicy.DefaultIntervalMinutes,
+            BackgroundSyncMinIntervalMinutes: orgBgPolicy.MinIntervalMinutes,
+            BackgroundSyncAllowUserOverride: orgBgPolicy.AllowUserOverride,
+            BackgroundSyncJobEnabled: acctCovered,
+          };
+        }),
       ),
       // fls-guard: loaded as the caller; width follows its user
       ConnectedAccountsJSON: JSON.stringify(data.ConnectedAccounts.map((u) => u.GetAll())),
@@ -211,7 +237,13 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSyncAccountOutput> {
-    const res = await getSharedInboxService().SyncAccount(provider, user, input.AccountID, Boolean(input.ForceFullSync));
+    const res = await getSharedInboxService().SyncAccount(
+      provider,
+      user,
+      input.AccountID,
+      Boolean(input.ForceFullSync),
+      input.Automatic ? { Mode: 'auto_foreground' } : undefined,
+    );
     return { ...res, AccountID: input.AccountID };
   }
 }
@@ -1028,6 +1060,7 @@ export interface InboxUpdateAccountSyncPolicyInput {
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
 }
 
 export interface InboxUpdateAccountSyncPolicyOutput {
@@ -1039,6 +1072,10 @@ export interface InboxUpdateAccountSyncPolicyOutput {
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
   MaxSyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
   ErrorMessage?: string;
 }
 
@@ -1064,6 +1101,20 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
         ErrorMessage: 'SyncLookbackDays must be a positive number.',
       };
     }
+    if (
+      input.BackgroundSyncIntervalMinutes !== undefined &&
+      input.BackgroundSyncIntervalMinutes !== null &&
+      (typeof input.BackgroundSyncIntervalMinutes !== 'number' ||
+        !Number.isInteger(input.BackgroundSyncIntervalMinutes) ||
+        input.BackgroundSyncIntervalMinutes < 1 ||
+        input.BackgroundSyncIntervalMinutes > MAX_BACKGROUND_SYNC_INTERVAL_MINUTES)
+    ) {
+      return {
+        Success: false,
+        AccountID: input.AccountID,
+        ErrorMessage: `BackgroundSyncIntervalMinutes must be an integer between 1 and ${MAX_BACKGROUND_SYNC_INTERVAL_MINUTES} or null.`,
+      };
+    }
     const res = await getSharedInboxService().UpdateAccountSyncPolicy(provider, user, input);
     return {
       Success: res.Success,
@@ -1074,6 +1125,10 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
       WriteCorrelationIdToSource: res.WriteCorrelationIdToSource,
       SyncLookbackDays: res.SyncLookbackDays,
       MaxSyncLookbackDays: res.MaxSyncLookbackDays,
+      BackgroundSyncIntervalMinutes: res.BackgroundSyncIntervalMinutes,
+      BackgroundSyncMinIntervalMinutes: res.BackgroundSyncMinIntervalMinutes,
+      BackgroundSyncDefaultIntervalMinutes: res.BackgroundSyncDefaultIntervalMinutes,
+      BackgroundSyncAllowUserOverride: res.BackgroundSyncAllowUserOverride,
       ErrorMessage: res.ErrorMessage,
     };
   }

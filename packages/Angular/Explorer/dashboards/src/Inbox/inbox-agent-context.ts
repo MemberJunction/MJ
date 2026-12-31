@@ -9,6 +9,8 @@ import type { InboxViewKey, InboxWorkspaceData } from '@memberjunction/inbox-cor
  * non-sensitive thread metadata counts.
  */
 export interface InboxAgentContextSnapshot {
+  WorkspaceMode: 'inbox' | 'calendar' | 'scheduling';
+  SchedulingSubView: 'team' | 'booking' | null;
   ActiveView: InboxViewKey;
   ActiveChannelID: string | null;
   SelectedThreadID: string | null;
@@ -26,11 +28,20 @@ export function BuildInboxAgentContext(
   channelID: string | null,
   selectedThreadID: string | null,
   data: InboxWorkspaceData,
+  scheduling?: { Open: boolean; SubView: 'team' | 'booking' },
 ): InboxAgentContextSnapshot {
+  const isScheduling = Boolean(scheduling?.Open);
+  const workspaceMode: 'inbox' | 'calendar' | 'scheduling' = isScheduling
+    ? 'scheduling'
+    : view === 'calendar'
+      ? 'calendar'
+      : 'inbox';
   return {
+    WorkspaceMode: workspaceMode,
+    SchedulingSubView: isScheduling ? (scheduling?.SubView ?? 'team') : null,
     ActiveView: view,
-    ActiveChannelID: channelID,
-    SelectedThreadID: selectedThreadID,
+    ActiveChannelID: isScheduling ? null : channelID,
+    SelectedThreadID: isScheduling || view === 'calendar' ? null : selectedThreadID,
     ConnectedAccountCount: data.Accounts.length,
     ChannelTypeCount: data.ChannelTypes.length,
     TotalThreadCount: data.Threads.length,

@@ -354,6 +354,21 @@ function isNameValuePayload(inputPayload: unknown): inputPayload is Record<strin
 }
 
 /**
+ * The submitting run's `data` as template variables, so a prompt step reads `{{ region }}` where an
+ * input mapping reads `data.region`. An in-run prompt sees the same names
+ * (`AgentPromptCatalogAndNarrowingHelper.GatherPromptTemplateData`), less the same two keys, which
+ * configure an agent's own prompt and are not its input.
+ *
+ * Without it a workflow a record trigger starts has no way to show the record to its first prompt:
+ * the trigger's mapped fields arrive in `data`, and nowhere else.
+ */
+function runDataVariables(invocation: { data?: unknown }): Record<string, unknown> {
+    if (!isNameValuePayload(invocation.data) || !invocation.data) return {};
+    const { __agentTypePromptParams: _promptParams, appContext: _appContext, ...variables } = invocation.data;
+    return variables;
+}
+
+/**
  * Parses a task's stored `InputPayload`, telling an ABSENT input apart from an UNREADABLE one.
  *
  * Both used to come out as `null`, and `null` is a legitimate "this node takes no input" — so a row
@@ -500,21 +515,6 @@ type GraphContext = {
     /** Optional per-graph Tier-3/Tier-5 limits override carried on parent metadata for isolation resource limits. */
     LimitsOverride?: MJLimitsOverride;
 };
-
-/**
- * Renders a loop's bindings as template values.
- *
- * Template parameters are strings; an item is usually an object. Objects are JSON-encoded rather
- * than dropped, because `{{ field }}` printing `[object Object]` — or nothing at all — is exactly
- * the silent failure this exists to prevent.
- */
-function stringifyBindings(bindings: Record<string, unknown>): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [key, value] of Object.entries(bindings)) {
-        out[key] = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-    }
-    return out;
-}
 
 /**
  * How much of a loop's per-pass payloads may be kept, and what happens when that runs out.
@@ -5615,7 +5615,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 PromptID: task.PromptID!,
                 InputPayload: effectiveInput,
                 DependencyOutputs: dependencyOutputs,
-                TemplateParameters: config?.prompt?.templateParameters,
+                TemplateParameters: { ...runDataVariables(context.Invocation), ...config?.prompt?.templateParameters },
                 Provider: provider,
                 ContextUser: context.ExecutionUser,
                 OnProgress: onProgress,
@@ -6991,8 +6991,9 @@ export class TaskGraphDispatcher implements IShutdownable {
                     // for, and what anyone reading the step's configuration expects. Reaching it
                     // through the payload placeholder instead works but is not discoverable, and
                     // getting it wrong is silent: the variable renders empty and the model answers
-                    // confidently about nothing.
-                    TemplateParameters: { ...stringifyBindings(Bindings), ...op.prompt?.templateParameters },
+                    // confidently about nothing. They go over as values, not text, so a template can
+                    // read `{{ field.Name }}`; the prompt runner makes `{{ field }}` print as JSON.
+                    TemplateParameters: { ...runDataVariables(graphContext.Invocation), ...Bindings, ...op.prompt?.templateParameters },
                     Provider: executionProvider,
                     ContextUser: graphContext.ExecutionUser,
                     ...(envelope ? { SecurityEnvelope: envelope } : {}),

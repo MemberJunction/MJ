@@ -288,11 +288,15 @@ mj ai agents list --format=json
 mj ai agents run -a "Requirements Expert" -p "Create a dashboard for sales metrics"
 mj ai agents run -a "Customer Insight Agent" -f ./prompt.txt --verbose --timeout=600000
 
+# Run a Flow agent, which takes its inputs as a JSON payload rather than a message
+mj ai agents run -a "Account Report Flow" --payload '{"region":"West"}'
+mj ai agents run -a "Account Report Flow" --payload-file ./payload.json --format=json
+
 # Start an interactive chat session with an agent
 mj ai agents run -a "Customer Insight Agent" --chat
 ```
 
-Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`, five minutes: the run is cancelled when it elapses and the command exits with an error, so raise it for a long agent; with `--chat` it applies to each message).
+Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--payload <json>` or `--payload-file <path>` (a JSON object the run starts with; a prompt is then optional, and neither works with `--chat`), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`, five minutes: the run is cancelled when it elapses and the command exits with an error, so raise it for a long agent; with `--chat` it applies to each message).
 
 #### mj ai prompts list / mj ai prompts run
 

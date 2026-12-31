@@ -21,6 +21,11 @@ export interface AgentExecutionOptions {
   conversationMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Suppresses stdout progress updates (e.g. when `--format json` requires pure JSON stdout). */
   SuppressProgress?: boolean;
+  /**
+   * The payload the run starts with: a Flow agent's inputs. With a payload the prompt may be empty, and
+   * the run then starts with no user message, as a scheduled or triggered run does.
+   */
+  Payload?: Record<string, unknown>;
 }
 
 export class AgentService {
@@ -161,22 +166,7 @@ Next steps:
         prompt: prompt.substring(0, 100) + (prompt.length > 100 ? '...' : '')
       });
 
-      // Build conversation messages - always include the conversation history plus current message
-      let conversationMessages: Array<{ role: 'user' | 'assistant'; content: string }>;
-      
-      if (options.conversationMessages) {
-        // We have conversation history - clone it and append current message
-        conversationMessages = [...options.conversationMessages, {
-          role: 'user' as const,
-          content: prompt
-        }];
-      } else {
-        // No conversation history - create new conversation with just current message
-        conversationMessages = [{
-          role: 'user' as const,
-          content: prompt
-        }];
-      }
+      const conversationMessages = this.buildConversationMessages(prompt, options);
       
       // Prepare progress callbacks
       let lastProgressOutput = '';
@@ -249,7 +239,8 @@ Next steps:
         onProgress: callbacks.onProgress,
         onAgentRunCreated: (id) => { agentRunID = id; },
         // CLI executions always run Flow agents in-process ('inRun') so the caller receives the final result synchronously
-        agentTypeParams: { executionMode: 'inRun' }
+        agentTypeParams: { executionMode: 'inRun' },
+        payload: options.Payload
       });
 
       // Suppress console output during agent execution unless verbose (and not suppressing stdout noise)
@@ -382,6 +373,15 @@ Next steps:
 Log file: ${logger.getLogFilePath()}${stackInfo}`);
       }
     }
+  }
+
+  /** The conversation history, then the prompt. A run started with only a payload has no message of its own. */
+  private buildConversationMessages(
+    prompt: string,
+    options: AgentExecutionOptions
+  ): Array<{ role: 'user' | 'assistant'; content: string }> {
+    const history = options.conversationMessages ?? [];
+    return prompt || !options.Payload ? [...history, { role: 'user' as const, content: prompt }] : [...history];
   }
 
   /** @deprecated Use {@link ExecuteAgent}. */

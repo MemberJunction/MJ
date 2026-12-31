@@ -37,6 +37,7 @@
     "@memberjunction/ai-prompts": "6.3.0-edge.8",
     "@memberjunction/ai-segmentation": "6.3.0-edge.8",
     "@memberjunction/ai-vectordb": "6.3.0-edge.8",
+    "@memberjunction/calendar-core": "6.3.0-edge.8",
     "@memberjunction/communication-engine": "6.3.0-edge.8",
     "@memberjunction/communication-types": "6.3.0-edge.8",
     "@memberjunction/content-pipeline": "6.3.0-edge.8",
@@ -48,10 +49,12 @@
     "@memberjunction/generic-database-provider": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/inbox-core": "6.3.0-edge.8",
-    "@memberjunction/scheduling-core": "6.3.0-edge.8",
+    "@memberjunction/meeting-providers": "6.3.0-edge.8",
+    "@memberjunction/notifications": "6.3.0-edge.8",
     "@memberjunction/pii-protection": "6.3.0-edge.8",
-    "@memberjunction/search-engine": "6.3.0-edge.8",
-    "@memberjunction/calendar-core": "6.3.0-edge.8"
+    "@memberjunction/scheduling-core": "6.3.0-edge.8",
+    "@memberjunction/scheduling-engine": "6.3.0-edge.8",
+    "@memberjunction/search-engine": "6.3.0-edge.8"
   },
   "repository": {
     "type": "git",

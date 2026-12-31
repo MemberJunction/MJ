@@ -280,7 +280,8 @@ describe('notification-action.helpers', () => {
       'Accounts',
       expect.objectContaining({
         KeyValuePairs: [{ FieldName: 'AccountKey', Value: 'acc-99' }],
-      })
+      }),
+      expect.objectContaining({ Provider: deps.Provider })
     );
 
     // mj://dashboard/:id deep link
@@ -408,7 +409,8 @@ describe('notification-action.helpers', () => {
     ).toBe(true);
     expect(openEntityRecord).toHaveBeenCalledWith(
       'Accounts',
-      expect.objectContaining({ KeyValuePairs: [{ FieldName: 'AccountKey', Value: 'acc-5' }] })
+      expect.objectContaining({ KeyValuePairs: [{ FieldName: 'AccountKey', Value: 'acc-5' }] }),
+      expect.objectContaining({ Provider: deps.Provider })
     );
 
     // Route: /app/dashboards/:id and mj://approval/:id
@@ -517,6 +519,8 @@ describe('notification-action.helpers', () => {
       'Accounts',
       expect.anything(),
       {
+        Provider: expect.anything(),
+        ForceEntityForm: true,
         queryParams: {
           conversationId: 'conv-10',
           conversationDetailId: 'detail-20',

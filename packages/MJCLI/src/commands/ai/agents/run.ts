@@ -6,11 +6,12 @@ import { AI_FORMAT_MAP, CANONICAL_FORMAT_FLAG, ResolveLegacyFormat } from '../..
 import { FailOnNonInteractive, requireInteractive } from '../../../lib/interactive-guard.js';
 
 export default class AgentsRun extends Command {
-  static description = 'Execute an AI agent with a prompt or start interactive chat';
+  static description = 'Execute an AI agent with a prompt or a JSON payload, or start interactive chat';
 
   static examples = [
     '<%= config.bin %> <%= command.id %> -a "Skip: Requirements Expert" -p "Create a dashboard for sales metrics"',
     '<%= config.bin %> <%= command.id %> -a "Customer Insight Agent" -f ./prompt.txt',
+    `<%= config.bin %> <%= command.id %> -a "Content Pipeline" --payload '{"topic":"Q3 results"}'`,
     '<%= config.bin %> <%= command.id %> -a "Child Component Generator Sub-agent" --chat',
     '<%= config.bin %> <%= command.id %> -a "Skip: Technical Design Expert" -p "Build a React component" --verbose --timeout=600000',
   ];
@@ -31,10 +32,18 @@ export default class AgentsRun extends Command {
       description: 'Path to a file containing the prompt to execute',
       exclusive: ['chat', 'prompt'],
     }),
+    payload: Flags.string({
+      description: 'JSON object the run starts with. This is how a Flow agent gets its inputs; no prompt is needed',
+      exclusive: ['chat', 'payload-file'],
+    }),
+    'payload-file': Flags.string({
+      description: 'Path to a file containing the JSON payload',
+      exclusive: ['chat', 'payload'],
+    }),
     chat: Flags.boolean({
       char: 'c',
       description: 'Start interactive chat mode',
-      exclusive: ['prompt', 'prompt-file'],
+      exclusive: ['prompt', 'prompt-file', 'payload', 'payload-file'],
     }),
     format: CANONICAL_FORMAT_FLAG,
     output: Flags.string({
@@ -61,8 +70,9 @@ export default class AgentsRun extends Command {
       ? fs.readFileSync(flags['prompt-file'], 'utf-8').trim()
       : flags.prompt;
 
-    if (!resolvedPrompt && !flags.chat) {
-      this.error('Either --prompt, --prompt-file, or --chat flag is required');
+    const hasPayload = flags.payload !== undefined || flags['payload-file'] !== undefined;
+    if (!resolvedPrompt && !hasPayload && !flags.chat) {
+      this.error('One of --prompt, --prompt-file, --payload, --payload-file or --chat is required');
     }
 
     // --chat is a REPL that reads stdin turn by turn: interactive by nature, with no
@@ -81,7 +91,14 @@ export default class AgentsRun extends Command {
       }
     }
 
-    const { AgentService, OutputFormatter, ConversationService, CloseMJProvider, FlushStdout } = await import('@memberjunction/ai-cli');
+    const { AgentService, OutputFormatter, ConversationService, CloseMJProvider, FlushStdout, ReadAgentPayload } = await import('@memberjunction/ai-cli');
+
+    let payload: Record<string, unknown> | undefined;
+    try {
+      payload = ReadAgentPayload({ Json: flags.payload, FilePath: flags['payload-file'] });
+    } catch (error) {
+      this.error(error instanceof Error ? error.message : String(error));
+    }
 
     const service = new AgentService();
     const format = ResolveLegacyFormat({
@@ -105,13 +122,14 @@ export default class AgentsRun extends Command {
           timeout: flags.timeout,
         });
       } else {
-        // Single prompt execution
+        // Single execution
         spinner?.start(`Executing agent: ${flags.agent}`);
 
-        const result = await service.executeAgent(flags.agent, resolvedPrompt!, {
+        const result = await service.executeAgent(flags.agent, resolvedPrompt ?? '', {
           verbose: flags.verbose,
           timeout: flags.timeout,
           SuppressProgress: isJson,
+          Payload: payload,
         });
 
         spinner?.stop();

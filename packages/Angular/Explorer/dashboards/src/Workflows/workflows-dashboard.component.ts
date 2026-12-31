@@ -935,6 +935,16 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         this.navigationService.OpenEntityRecord('MJ: Tasks', CompositeKey.FromID(decision.TaskID));
     }
 
+    /** Handles record citation clicks from the Agent Manager slide-in chat. */
+    public OnChatOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
+        this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, { Provider: this.ProviderToUse });
+    }
+
+    /** Handles inline App Navigation chip clicks from the Agent Manager slide-in chat. */
+    public OnChatOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+        void this.navigationService.OpenAppFromChat(event);
+    }
+
     private publishAgentContext(): void {
         this.navigationService.SetAgentContext(this, {
             Surface: 'Workflows',

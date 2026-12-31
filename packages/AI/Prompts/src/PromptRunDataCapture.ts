@@ -127,12 +127,20 @@ export function BuildTemplateDataObjectShape(input: unknown): TemplateDataObject
     return { keyCount, totalBytes, keys: shapeKeys, keysElided: true };
 }
 
-/** A copy of a key/value input without the agent payload key. Any other input, or one without the key, is returned as is. */
+/**
+ * A copy of a key/value input without the agent payload. Any other input, or one without the payload key, is
+ * returned as is.
+ *
+ * A Flow step's prompt gets the payload under two names, `_CURRENT_PAYLOAD` and `payload`, holding the same object.
+ * Every key holding that object is dropped, so the second name does not store what the first is kept out for. A
+ * different value that happens to be named `payload` is the caller's own input, and stays.
+ */
 function withoutCurrentPayload(input: unknown): unknown {
     if (!isKeyedObject(input) || !Object.hasOwn(input, CURRENT_PAYLOAD_DATA_KEY)) return input;
-    const copy = { ...input };
-    delete copy[CURRENT_PAYLOAD_DATA_KEY];
-    return copy;
+    const payload = input[CURRENT_PAYLOAD_DATA_KEY];
+    const isPayload = (key: string, value: unknown): boolean =>
+        key === CURRENT_PAYLOAD_DATA_KEY || (typeof payload === 'object' && payload !== null && value === payload);
+    return Object.fromEntries(Object.entries(input).filter(([key, value]) => !isPayload(key, value)));
 }
 
 /** A key/value input with only the keys in `names`. Any other input is returned as is: it has no keys to filter. */

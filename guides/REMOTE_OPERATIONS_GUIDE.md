@@ -206,6 +206,66 @@ piece; it needs a durable execution context (so the run outlives the request) an
 mechanism — the latter is an open design decision (reuse the push/notification entity vs. a new one) called
 out in `plans/record-set-processing-and-record-processes.md` §17. Deliberately not rushed.
 
+## Governance, Policy Intersection & Operator Overrides
+
+Every `MJ: Remote Operations` record carries explicit governance columns alongside sync-exempt operator override columns:
+
+| Column | Purpose | Default |
+|---|---|---|
+| `ExposureTier` | Publication boundary: `Internal`, `AuthenticatedExternal`, or `PublicAnonymous` | `Internal` |
+| `ApplicationID` | Optional FK to `MJ: Applications` for application-scoped governance | `NULL` |
+| `AuthorizationID` | Optional FK to `MJ: Authorizations` evaluated centrally via `AuthorizationEvaluator` | `NULL` |
+| `AllowedPrincipalClasses` | Optional comma-delimited allowlist (`UserJWT,APIKey,MagicLink,PublicAnonymous,System`) | `NULL` (tier default) |
+| `SideEffectClass` | Coarse mutation classification (`Read`, `Write`, `Admin`) | `Write` |
+| `MaxCallsPerMinute` | Per-principal sliding-window rate limit enforced by the central dispatcher | `NULL` |
+| `MaxInputBytes` | Maximum serialized input payload size in bytes | `NULL` (64 KiB on external surfaces) |
+| `DefaultAuditLevel` | Audit logging verbosity (`None`, `Errors`, `Always`) | `Errors` |
+| `OperatorExposureOverride` | **Sync-exempt** operator exposure ceiling demotion | `NULL` |
+| `OperatorIsInvokableOverride` | **Sync-exempt** emergency kill-switch (`0` disables across all channels) | `NULL` |
+| `OperatorMaxCallsPerMinuteOverride` | **Sync-exempt** operator rate-limit ceiling override | `NULL` |
+
+### Policy Intersection (`Code Floor ∩ Release Metadata ∩ Operator Override`)
+
+The central dispatcher (`DispatchRemoteOperationInProcess` in `@memberjunction/core`) evaluates every invocation across every channel (`GraphQL`, `ExternalGraphQL`, `ExternalREST`, `InProcess`, `MCP`, `A2A`) using strict intersection:
+
+1. **Exposure ceiling (`min`)**: `EffectiveExposureTier = min(CodeFloor, ReleaseMetadata, OperatorExposureOverride)`. Metadata can only tighten a code floor, and an operator override can only demote further. Uncataloged operations fail closed to `Internal`.
+2. **Side-effect class (`max`)**: `max(CodeFloor, ReleaseMetadata)` (`Admin > Write > Read`).
+3. **Rate limit / payload cap / timeout / concurrency (`min`)**: the strictest positive bound across code, metadata, and operator overrides wins.
+4. **Principal allowlist (`∩`)**: intersection of non-empty principal allowlists.
+5. **Kill-switch (`AND`)**: `OperatorIsInvokableOverride === false` immediately blocks invocation on every channel and is preserved across `mj sync push` by `MJRemoteOperationEntityServer`.
+6. **Fail-closed API-key scopes**: API-key callers invoking an operation with no declared `RequiredScope` fail closed onto the `remoteop:execute` scope rather than bypassing scope authorization. Operations spanning multiple capability families override `GetRequiredScopes()` (for example `MJ.SaveEntityGraph` checks per-entity `entity:create`/`entity:update`/`entity:delete` across all companion records, and `ExcelAddin.EvaluateCustomFunction` enforces `query:run` when `Kind === 'Query'`).
+
+### Code Approval & Client-Safe CodeGen Split
+
+- `MJRemoteOperationEntityServer` restricts creation, deletion, and writes to code, libraries, approval status, scopes, exposure governance, and operator overrides to **Owner** principals.
+- Editing `Code`, `Libraries`, `Description`, `GenerationType`, `RequiredScope`, `ExposureTier`, `AllowedPrincipalClasses`, or `AuthorizationID` resets `CodeApprovalStatus = 'Pending'` and clears approval stamps.
+- Approving code refuses self-approval via `MJ: Record Changes` history and stamps `CodeApprovedByUserID` and `CodeApprovedAt` strictly server-side.
+- `RemoteOperationGeneratorBase` emits client-safe typed shells into `remote_operations.ts` (never `@RegisterClass`, `InternalExecute`, or server library imports) and always emits the sibling server-only file `remote_operations.server.ts` exporting `LoadGeneratedRemoteOperationsServer()` (automatically imported by `@memberjunction/core-entities-server` via `@memberjunction/core-entities/remote-operations-server`). Manual operation shells remain emitted even when toggled `Disabled` so hand-authored subclasses stay build-safe while runtime dispatch enforces `Status === 'Active'`.
+
+## Wire-Level External Surfaces (`/graphql/ops` and `/api/v1/ops/:opName`)
+
+External portals and customer-facing web/mobile apps should not connect to the full administrative GraphQL endpoint (`RunView`, `RunViews`, generic entity CRUD). When `externalOpsSurface.enabled` (`MJ_EXTERNAL_OPS_ENABLED=true`) is enabled in `mj.config.cjs`, MJServer mounts two isolated external surfaces through `ApiRoute()`:
+
+1. **Pruned External GraphQL (`ApiRoute('/graphql/ops')`)**: an isolated HTTP-only TypeGraphQL schema exposing ONLY `ExternalOpsHealth` (Query) and `ExecuteRemoteOperation` (Mutation). Generic `RunView`, `RunViews`, `Get*`, `Create*`, `Update*`, `Delete*`, `TransactionGroup`, and unmounted WebSocket subscriptions do not exist in this schema. Dispatches strictly with `Channel: 'ExternalGraphQL'`.
+2. **Hardened External REST (`ApiRoute('/api/v1/ops/:opName')`)**: dispatches strictly with `Channel: 'ExternalREST'`.
+   - `GET /:opName` is allowed ONLY when the request carries zero authentication/cookie headers AND the operation's effective policy is `PublicAnonymous` + `Read`; all other `GET` calls return HTTP `405` (`Allow: POST`).
+   - `POST /:opName` enforces `Content-Type: application/json` (`415`), Origin/CSRF validation (`403`), pre-parse `MaxInputBytes` streaming caps (`413`), and `Cache-Control: private, no-store` + `Vary: Authorization, Origin`.
+
+### Thin Core External Portal Operations
+
+Four core external operations allow thin external portals to bootstrap and manage caller-owned profile/settings without generic `RunView` or `BaseEntity` access:
+
+- `Portal.BootstrapSession` (`PublicAnonymous`, `Read`) — minimal session status and available external operation keys (zero entity schema dump).
+- `UserProfile.GetMe` (`AuthenticatedExternal`, `Read`, `user:read`) — FLS-safe self-only profile projection.
+- `UserSettings.GetMine` (`AuthenticatedExternal`, `Read`, `user:read`) — caller-owned `MJ: User Settings` lookup with bounded keys/prefix.
+- `UserSettings.SetMine` (`AuthenticatedExternal`, `Write`, `user:write`) — caller-owned `MJ: User Settings` atomic upsert (with concurrent insert retry, nullable `Value: null` round-trip, key validation, and 32 KiB value cap).
+
+### External Operation Security Checklist
+
+- Never declare `EntityName`, `ExtraFilter`, `SQL`, `RawSQL`, `OrderBy`, `WhereClause`, `FilterClause`, or `QuerySQL` input parameters on any operation with `ExposureTier !== 'Internal'` (enforced statically by `RemoteOperationSurfaceCompliance` in `npm run check:guards`).
+- Never mark generic internal operations (`MJ.SaveEntityGraph`, `RecordComparison.Compare`, `Graph.FindPath`, `ExcelAddin.EvaluateCustomFunction`) as external.
+- Always derive caller identity strictly from `user` (never accept `UserID` from client input), apply `ProjectEntityValuesForUser` / `ProjectEntityValueRowsForUser` on entity outputs, and throw `PublicRemoteOperationError` only for explicitly safe caller-facing errors.
+
 ## Reference implementations
 
 - **AI-authored body**: `MJRemoteOperationEntityServer` (`@memberjunction/core-entities-server`) + the
