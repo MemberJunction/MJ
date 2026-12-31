@@ -1061,6 +1061,8 @@ jobs:
           MJ_ARTIFACT_GUEST_SHARING_ENABLED: 'true'
           # Arm per-statement RLS session stamping + unstamped-caller telemetry across the full deterministic run.
           MJ_RLS_STAMPING_CENSUS: '1'
+          # The Inbox operations refuse to run without an HMAC secret; the live-api harness tier calls them.
+          INBOX_HMAC_SECRET: ci-ephemeral-inbox-hmac-secret-32bytes-min
         # Without a ready MJAPI the 19 client-transport members would skip, so a failed boot fails here.
         run: |
           (cd packages/MJAPI && exec node dist/index.js > /tmp/mjapi.log 2>&1) &
