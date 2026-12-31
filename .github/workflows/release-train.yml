@@ -112,6 +112,7 @@ jobs:
       run_id: ${{ steps.orchestrate.outputs.run_id }}
       target_version: ${{ steps.orchestrate.outputs.target_version }}
       pinned_sha: ${{ steps.orchestrate.outputs.pinned_sha }}
+      approved_prep_sha: ${{ steps.orchestrate.outputs.approved_prep_sha }}
       final_state: ${{ steps.orchestrate.outputs.final_state }}
       checkpoint_hash: ${{ steps.orchestrate.outputs.checkpoint_hash }}
     steps:
@@ -157,7 +158,28 @@ jobs:
         with:
           node-version: 24
 
-      # Download prior run receipts before invoking --resume
+      # Validate source run provenance and download prior run receipts before invoking --resume
+      - name: Verify prior receipt artifact run provenance
+        if: ${{ inputs.resume_run_id != '' && inputs.resume_artifact_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ARTIFACT_RUN_ID: ${{ inputs.resume_artifact_run_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid resume_artifact_run_id '$ARTIFACT_RUN_ID' (must be numeric)."
+            exit 1
+          fi
+          RUN_JSON=$(gh api "repos/${REPO}/actions/runs/${ARTIFACT_RUN_ID}")
+          RUN_PATH=$(printf '%s' "$RUN_JSON" | jq -r '.path // ""')
+          RUN_EVENT=$(printf '%s' "$RUN_JSON" | jq -r '.event // ""')
+          RUN_BRANCH=$(printf '%s' "$RUN_JSON" | jq -r '.head_branch // ""')
+          if [ "$RUN_PATH" != ".github/workflows/release-train.yml" ] || [ "$RUN_EVENT" != "workflow_dispatch" ] || { [ "$RUN_BRANCH" != "next" ] && [ "$RUN_BRANCH" != "main" ]; }; then
+            echo "::error::Refusing to download receipt artifact from run ${ARTIFACT_RUN_ID}: path='${RUN_PATH}', event='${RUN_EVENT}', head_branch='${RUN_BRANCH}'."
+            exit 1
+          fi
+
       - name: Download prior receipts artifact when resuming
         if: ${{ inputs.resume_run_id != '' && inputs.resume_artifact_run_id != '' }}
         uses: actions/download-artifact@v8
@@ -239,8 +261,9 @@ jobs:
           FINAL_STATE=$(jq -r '.state' "$RUNNER_TEMP/release-train-plan.json")
           STATE_PATH=$(jq -r '.statePath // ""' "$RUNNER_TEMP/release-train-plan.json")
           CHECKPOINT_PATH=$(jq -r '.checkpointPath // ""' "$RUNNER_TEMP/release-train-plan.json")
-          # Read pinnedSha from the run receipt so --resume exports the exact rehearsed SHA.
+          # Read pinnedSha and approvedPrepSha from the run receipt so --resume exports the exact rehearsed SHAs.
           RESOLVED_SHA=$(jq -r '.pinnedSha' "$STATE_PATH")
+          RESOLVED_APPROVED_PREP_SHA=$(jq -r '.approvedPrepSha // ""' "$STATE_PATH")
           CHECKPOINT_HASH=""
           if [ -n "$CHECKPOINT_PATH" ] && [ -f "$CHECKPOINT_PATH" ]; then
             CHECKPOINT_HASH=$(jq -r '.checkpointHash // ""' "$CHECKPOINT_PATH")
@@ -250,6 +273,7 @@ jobs:
             echo "run_id=$RUN_ID"
             echo "target_version=$TARGET_VER"
             echo "pinned_sha=$RESOLVED_SHA"
+            echo "approved_prep_sha=$RESOLVED_APPROVED_PREP_SHA"
             echo "final_state=$FINAL_STATE"
             echo "checkpoint_hash=$CHECKPOINT_HASH"
           } >> "$GITHUB_OUTPUT"
@@ -261,7 +285,12 @@ jobs:
             echo "|---|---|"
             echo "| Run ID | \`$RUN_ID\` |"
             echo "| Line | \`$INPUT_LINE\` |"
+            echo "| Prep Phase | \`$INPUT_PREP_PHASE\` |"
             echo "| Pinned SHA | \`$RESOLVED_SHA\` |"
+            echo "| Approved Prep SHA | \`${RESOLVED_APPROVED_PREP_SHA:-<none>}\` |"
+            if [ -n "$RESOLVED_APPROVED_PREP_SHA" ] && [ "$RESOLVED_APPROVED_PREP_SHA" != "$RESOLVED_SHA" ]; then
+              echo "| Prep Diff | https://github.com/${GITHUB_REPOSITORY}/compare/${RESOLVED_SHA}...${RESOLVED_APPROVED_PREP_SHA} |"
+            fi
             echo "| Target Version | \`${TARGET_VER:-<none>}\` |"
             echo "| State | \`$FINAL_STATE\` |"
             echo "| Checkpoint SHA-256 | \`${CHECKPOINT_HASH:-<none>}\` |"
@@ -306,22 +335,27 @@ jobs:
           fi
           echo "::notice::Verified 'release-approval' environment has $REVIEWER_RULE_COUNT required_reviewers protection rule(s)."
 
-  release-approval:
-    name: Human Release Approval Gate
+  execute-mutating-prep:
+    name: Execute approved release prep (${{ inputs.line }})
     needs: [plan-and-rehearse, verify-approval-environment]
     if: ${{ inputs.dry_run == false && (needs.plan-and-rehearse.outputs.final_state == 'VERIFIED' || (inputs.prep_phase == 'cut-only' && needs.plan-and-rehearse.outputs.final_state == 'PREPARING') || (inputs.prep_phase == 'freeze-checkpoint' && needs.plan-and-rehearse.outputs.final_state == 'READY_FOR_APPROVAL')) }}
     environment: release-approval
-    timeout-minutes: 10
+    timeout-minutes: 45
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Record signed human release approval envelope
         env:
           TRIGGER_ACTOR: ${{ github.actor }}
           RUN_ID: ${{ needs.plan-and-rehearse.outputs.run_id }}
           PINNED_SHA: ${{ needs.plan-and-rehearse.outputs.pinned_sha }}
+          APPROVED_PREP_SHA: ${{ needs.plan-and-rehearse.outputs.approved_prep_sha }}
           TARGET_VERSION: ${{ needs.plan-and-rehearse.outputs.target_version }}
           CHECKPOINT_HASH: ${{ needs.plan-and-rehearse.outputs.checkpoint_hash }}
           INPUT_LINE: ${{ inputs.line }}
+          INPUT_PREP_PHASE: ${{ inputs.prep_phase }}
         run: |
           set -euo pipefail
           {
@@ -330,21 +364,16 @@ jobs:
             echo "- **Triggering Actor:** \`$TRIGGER_ACTOR\` *(Environment reviewers recorded in GitHub Actions deployment audit log)*"
             echo "- **Run ID:** \`$RUN_ID\`"
             echo "- **Line:** \`$INPUT_LINE\`"
+            echo "- **Prep Phase:** \`$INPUT_PREP_PHASE\`"
             echo "- **Pinned SHA:** \`$PINNED_SHA\`"
+            echo "- **Approved Prep SHA:** \`${APPROVED_PREP_SHA:-<none>}\`"
+            if [ -n "$APPROVED_PREP_SHA" ] && [ "$APPROVED_PREP_SHA" != "$PINNED_SHA" ]; then
+              echo "- **Prep Diff:** https://github.com/${GITHUB_REPOSITORY}/compare/${PINNED_SHA}...${APPROVED_PREP_SHA}"
+            fi
             echo "- **Target Version:** \`$TARGET_VERSION\`"
             echo "- **Pre-Publish Checkpoint Hash:** \`$CHECKPOINT_HASH\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  execute-mutating-prep:
-    name: Execute approved release prep (${{ inputs.line }})
-    needs: [plan-and-rehearse, release-approval]
-    if: ${{ inputs.dry_run == false }}
-    timeout-minutes: 45
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    steps:
       # Mint the scoped release App token (contents:write + pull-requests:write) so
       # pushing the prep branch, version bump, checkpoint, and Draft PR trigger `changes.yml`.
       # Complies strictly with `check-app-token-no-merge.mjs` (never merges any PR).
@@ -368,7 +397,7 @@ jobs:
       - name: Checkout approved pinned SHA (or operator-approved prep SHA for freeze-checkpoint)
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.approved_prep_sha != '' && inputs.approved_prep_sha || needs.plan-and-rehearse.outputs.pinned_sha }}
+          ref: ${{ needs.plan-and-rehearse.outputs.approved_prep_sha != '' && needs.plan-and-rehearse.outputs.approved_prep_sha || needs.plan-and-rehearse.outputs.pinned_sha }}
           path: line
           token: ${{ steps.app_token.outputs.token }}
           fetch-depth: 0
@@ -400,6 +429,27 @@ jobs:
           cache-dependency-path: ${{ steps.pm.outputs.PM == 'pnpm' && 'line/pnpm-lock.yaml' || 'line/package-lock.json' }}
 
       # Support resuming prior LIVE receipts independently of rehearsal receipts.
+      - name: Verify prior LIVE receipt artifact run provenance
+        if: ${{ inputs.live_resume_run_id != '' && inputs.live_resume_artifact_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ARTIFACT_RUN_ID: ${{ inputs.live_resume_artifact_run_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid live_resume_artifact_run_id '$ARTIFACT_RUN_ID' (must be numeric)."
+            exit 1
+          fi
+          RUN_JSON=$(gh api "repos/${REPO}/actions/runs/${ARTIFACT_RUN_ID}")
+          RUN_PATH=$(printf '%s' "$RUN_JSON" | jq -r '.path // ""')
+          RUN_EVENT=$(printf '%s' "$RUN_JSON" | jq -r '.event // ""')
+          RUN_BRANCH=$(printf '%s' "$RUN_JSON" | jq -r '.head_branch // ""')
+          if [ "$RUN_PATH" != ".github/workflows/release-train.yml" ] || [ "$RUN_EVENT" != "workflow_dispatch" ] || { [ "$RUN_BRANCH" != "next" ] && [ "$RUN_BRANCH" != "main" ]; }; then
+            echo "::error::Refusing to download live receipt artifact from run ${ARTIFACT_RUN_ID}: path='${RUN_PATH}', event='${RUN_EVENT}', head_branch='${RUN_BRANCH}'."
+            exit 1
+          fi
+
       - name: Download prior LIVE receipts artifact when resuming live prep
         if: ${{ inputs.live_resume_run_id != '' && inputs.live_resume_artifact_run_id != '' }}
         uses: actions/download-artifact@v8
@@ -424,7 +474,7 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           INPUT_LINE: ${{ inputs.line }}
           INPUT_PREP_PHASE: ${{ inputs.prep_phase }}
-          INPUT_APPROVED_PREP_SHA: ${{ inputs.approved_prep_sha }}
+          APPROVED_PREP_SHA: ${{ needs.plan-and-rehearse.outputs.approved_prep_sha }}
           INPUT_ALLOW_PENDING_META: ${{ inputs.allow_pending_metadata_sync }}
           INPUT_ALLOW_MAJOR: ${{ inputs.allow_major }}
           APPROVED_SHA: ${{ needs.plan-and-rehearse.outputs.pinned_sha }}
@@ -452,8 +502,8 @@ jobs:
               *)  EXTRA_ARGS+=(--visibility-policy "$GITHUB_WORKSPACE/orchestrator/$INPUT_VISIBILITY_POLICY") ;;
             esac
           fi
-          if [ -n "$INPUT_APPROVED_PREP_SHA" ]; then
-            EXTRA_ARGS+=(--approved-prep-sha "$INPUT_APPROVED_PREP_SHA")
+          if [ -n "$APPROVED_PREP_SHA" ]; then
+            EXTRA_ARGS+=(--approved-prep-sha "$APPROVED_PREP_SHA")
           fi
           if [ "$INPUT_ALLOW_PENDING_META" = "true" ]; then
             EXTRA_ARGS+=(--allow-pending-metadata-sync)

@@ -663,6 +663,7 @@ jobs:
           EXP_HASH: ${{ github.event.inputs.expected_checkpoint_hash }}
           EXP_SHA: ${{ github.event.inputs.expected_release_sha }}
           EXP_VER: ${{ github.event.inputs.expected_target_version }}
+          EXPECTED_NEXT_VERSION: ${{ github.event.inputs.targetVersion || steps.commit_override.outputs.VERSION_OVERRIDE || steps.version_check.outputs.EXPECTED_NEXT_VERSION }}
         run: |
           set -euo pipefail
           # Strictly verify checkpoint JSON, SHA-256 hash, optional recovery bindings,
@@ -688,7 +689,6 @@ jobs:
               exit 1
             fi
           else
-            EXPECTED_NEXT_VERSION="${{ github.event.inputs.targetVersion || steps.commit_override.outputs.VERSION_OVERRIDE || steps.version_check.outputs.EXPECTED_NEXT_VERSION }}"
             if [ "$NEXT_VERSION" != "$EXPECTED_NEXT_VERSION" ]; then
               echo "::error::The version to be published ($NEXT_VERSION) does not match the expected version ($EXPECTED_NEXT_VERSION)"
               exit 1
