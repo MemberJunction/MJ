@@ -315,7 +315,7 @@ async function recordedDataKeys(ctx: IntegrationCheckContext, promptName: string
 
 // ─── Authoring ───────────────────────────────────────────────────────────────────────────────────
 
-/** Saves a one-step Flow through AgentSpecSync, as Agent Manager, the MCP tools and Workflow Studio do. */
+/** Saves a one-step Flow through AgentSpecSync, as Agent Manager and Workflow Studio do. */
 async function saveFlow(ctx: IntegrationCheckContext, spec: Partial<AgentSpec>): Promise<MJAIAgentEntity> {
     const result = await new AgentSpecSync(
         { Name: AUTHORED_FLOW_NAME, TypeID: FLOW_AGENT_TYPE_ID, ...spec },
