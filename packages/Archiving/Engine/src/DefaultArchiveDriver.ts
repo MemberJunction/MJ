@@ -1,4 +1,4 @@
-import { BaseEntity, CompositeKey, EncryptedFieldsIncludingInherited, EntityFieldInfo, EntityFieldTSType, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, EncryptedFieldsIncludingInherited, EntityFieldInfo, EntityFieldTSType, EntityInfo, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import { ENCRYPTED_SENTINEL, RegisterClass } from '@memberjunction/global';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import type { FileStorageBase } from '@memberjunction/storage';
@@ -539,8 +539,9 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
 
     /**
      * Builds the per-record entries of a cascade batch document. Each record's own and IS-A
-     * inherited encrypted fields are written in their stored encrypted form; throws (failing the
-     * archive) when that cannot be produced.
+     * inherited encrypted fields are written in their stored encrypted form and their names are
+     * recorded in the entry's `encryptedFields`; throws (failing the archive) when that cannot be
+     * produced.
      */
     private async buildCascadeBatchRecords(
         entityRecords: BaseEntity[],
@@ -560,6 +561,7 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
                     Value: String(kv.Value),
                 })),
                 fullRecord,
+                encryptedFields: encryptedFields.map(f => f.Name),
             });
         }
         return records;
@@ -605,10 +607,10 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
 
     /**
      * Applies the archived field values from the document back onto the entity record and saves.
-     * A value in its stored encrypted form is decrypted whatever the field's current Encrypt
-     * setting is, since encryption may have been turned off after the archive was written. A field
-     * whose archived value is the encrypted-field placeholder, or cannot be decrypted, keeps its
-     * current value and is listed in FieldsNotRestored.
+     * Only the fields the document lists as encrypted when it was written are decrypted (see
+     * fieldsToDecrypt); every other value is written as it is. A field whose archived value is the
+     * encrypted-field placeholder, or cannot be decrypted, keeps its current value and is listed
+     * in FieldsNotRestored.
      */
     private async applyArchivedFieldsToRecord(
         context: RestoreRecordContext,
@@ -616,11 +618,13 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
     ): Promise<{ RestoredFields: string[]; FieldsNotRestored: string[] }> {
         const record = await this.loadRecordForRestore(context, document);
         const encryptionEngine = await this.loadEncryptionEngine(context.ContextUser);
+        const decryptNames = this.fieldsToDecrypt(document, record.EntityInfo);
 
         const restoredFields: string[] = [];
         const fieldsNotRestored: string[] = [];
         for (const [fieldName, fieldValue] of Object.entries(document.archivedFields)) {
-            const decoded = await this.decodeArchivedValue(fieldValue, encryptionEngine, context.ContextUser);
+            const decrypt = this.isFieldToDecrypt(fieldName, decryptNames, record.EntityInfo);
+            const decoded = await this.decodeArchivedValue(fieldValue, decrypt, encryptionEngine, context.ContextUser);
             if ('Reason' in decoded) {
                 LogStatus(`Leaving field '${fieldName}' unchanged during archive restore for ${document.entityName} record ${document.recordId}: ${decoded.Reason}`);
                 fieldsNotRestored.push(fieldName);
@@ -668,18 +672,40 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
     }
 
     /**
-     * One archived value as it should be written. Decrypt returns a value that is not in a stored
-     * encrypted form unchanged, so only values in that form are actually decrypted.
+     * Lowercased names of the fields whose archived values are decrypted on restore: the fields the
+     * document records as encrypted when it was written. A document written before that was
+     * recorded falls back to the fields currently marked Encrypt (own or IS-A inherited).
+     */
+    private fieldsToDecrypt(document: ArchiveDocument, entityInfo: EntityInfo): ReadonlySet<string> {
+        const names = Array.isArray(document.encryptedFields)
+            ? document.encryptedFields.filter((n): n is string => typeof n === 'string')
+            : EncryptedFieldsIncludingInherited(entityInfo).map(f => f.Name);
+        return new Set(names.map(n => n.trim().toLowerCase()));
+    }
+
+    /** True when an archived field key (a field's Name or CodeName) names a field to decrypt. */
+    private isFieldToDecrypt(key: string, decryptNames: ReadonlySet<string>, entityInfo: EntityInfo): boolean {
+        const lower = key.trim().toLowerCase();
+        if (decryptNames.has(lower)) return true;
+        const field = entityInfo.Fields?.find(f => f.CodeName?.trim().toLowerCase() === lower);
+        return !!field && decryptNames.has(field.Name.trim().toLowerCase());
+    }
+
+    /**
+     * One archived value as it should be written. Only a field to decrypt is passed through
+     * Decrypt (which returns a value that is not in a stored encrypted form unchanged); any other
+     * value is written as it is.
      */
     private async decodeArchivedValue(
         value: unknown,
+        decrypt: boolean,
         engine: EncryptionEngine,
         contextUser: UserInfo
     ): Promise<{ Value: unknown } | { Reason: string }> {
         if (value === ENCRYPTED_SENTINEL) {
             return { Reason: 'the archive holds the encrypted-field placeholder' };
         }
-        if (typeof value !== 'string' || value === '') return { Value: value };
+        if (!decrypt || typeof value !== 'string' || value === '') return { Value: value };
         try {
             return { Value: await engine.Decrypt(value, contextUser) };
         } catch (e: unknown) {
@@ -693,4 +719,6 @@ interface CascadeBatchRecord {
     recordId: string;
     primaryKey: Array<{ FieldName: string; Value: string }>;
     fullRecord: Record<string, unknown>;
+    /** Names of the fields (own and IS-A inherited) written in their stored encrypted form. */
+    encryptedFields: string[];
 }

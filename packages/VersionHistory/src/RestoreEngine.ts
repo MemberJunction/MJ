@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     CompositeKey,
+    EncryptedFieldsIncludingInherited,
     EntityInfo,
     IMetadataProvider,
     Metadata,
@@ -384,11 +385,12 @@ export class RestoreEngine {
     }
 
     /**
-     * Prepare a snapshot for writing: every writable field's value, with any value in its stored
-     * encrypted form decrypted. Values are decrypted whatever the field's current Encrypt setting
-     * is, since encryption may have been turned off after the snapshot was taken. A field whose
-     * value is the encrypted-field placeholder, or cannot be decrypted, is left out of the values
-     * (so the current value is kept) and listed in FieldsNotRestored.
+     * Prepare a snapshot for writing: every writable field's value, with values of fields marked
+     * Encrypt (own or IS-A inherited) decrypted from their stored encrypted form. A field that is not
+     * marked Encrypt is never decrypted: its value is written as it is, unless it is in a stored
+     * encrypted form, in which case the field keeps its current value. A field whose value is the
+     * encrypted-field placeholder, cannot be decrypted, or is left unchanged for the reason above is
+     * left out of the values and listed in FieldsNotRestored.
      */
     private async resolveSnapshotValues(
         snapshotData: Record<string, unknown>,
@@ -396,6 +398,9 @@ export class RestoreEngine {
         contextUser: UserInfo
     ): Promise<ResolvedSnapshot> {
         const engine = await this.loadEncryptionEngine(contextUser);
+        const encryptedNames = new Set(
+            EncryptedFieldsIncludingInherited(entityInfo).map(f => f.Name.trim().toLowerCase())
+        );
         const values: Record<string, unknown> = {};
         const fieldsNotRestored: string[] = [];
 
@@ -404,7 +409,8 @@ export class RestoreEngine {
             const snapshotValue = snapshotData[field.Name];
             if (snapshotValue === undefined) continue;
 
-            const decoded = await this.decodeSnapshotValue(snapshotValue, engine, contextUser);
+            const isEncrypted = encryptedNames.has(field.Name.trim().toLowerCase());
+            const decoded = await this.decodeSnapshotValue(snapshotValue, isEncrypted, engine, contextUser);
             if ('Reason' in decoded) {
                 LogStatus(`RestoreEngine: leaving ${entityInfo.Name}.${field.Name} unchanged: ${decoded.Reason}`);
                 fieldsNotRestored.push(field.Name);
@@ -431,11 +437,13 @@ export class RestoreEngine {
     }
 
     /**
-     * One snapshot value as it should be written. Decrypt returns a value that is not in a stored
-     * encrypted form unchanged, so only values in that form are actually decrypted.
+     * One snapshot value as it should be written. Only a field marked Encrypt is decrypted (Decrypt
+     * returns a value that is not in a stored encrypted form unchanged). For any other field, a value
+     * in a stored encrypted form is not written, because the field does not hold encrypted values.
      */
     private async decodeSnapshotValue(
         value: unknown,
+        isEncryptedField: boolean,
         engine: EncryptionEngine,
         contextUser: UserInfo
     ): Promise<DecodedSnapshotValue> {
@@ -443,6 +451,11 @@ export class RestoreEngine {
             return { Reason: 'the snapshot holds the encrypted-field placeholder' };
         }
         if (typeof value !== 'string' || value === '') return { Value: value };
+        if (!isEncryptedField) {
+            return IsStoredEncryptedForm(value, engine)
+                ? { Reason: 'the value is in a stored encrypted form and the field is not marked Encrypt' }
+                : { Value: value };
+        }
         try {
             return { Value: await engine.Decrypt(value, contextUser) };
         } catch (e: unknown) {
@@ -653,6 +666,15 @@ interface ResolvedSnapshot {
 
 /** One snapshot value as it should be written, or why it cannot be. */
 type DecodedSnapshotValue = { Value: unknown } | { Reason: string };
+
+/**
+ * True when a value starts with the default encryption marker or the marker of any known
+ * encryption key, i.e. it is in the form encrypted fields are stored in.
+ */
+function IsStoredEncryptedForm(value: string, engine: EncryptionEngine): boolean {
+    if (engine.IsEncrypted(value)) return true;
+    return engine.EncryptionKeys.some(key => !!key.Marker && value.startsWith(key.Marker));
+}
 
 /** True when a snapshot value is the encrypted-field placeholder rather than real data. */
 function IsPlaceholderValue(value: unknown): boolean {
