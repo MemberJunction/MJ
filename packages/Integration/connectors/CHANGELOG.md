@@ -1,5 +1,17 @@
 # @memberjunction/integration-connectors
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/external-data-sources@6.1.15
+  - @memberjunction/integration-engine@6.1.15
+  - @memberjunction/integration-engine-base@6.1.15
+  - @memberjunction/core-entities@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

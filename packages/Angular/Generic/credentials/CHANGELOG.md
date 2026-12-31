@@ -1,5 +1,20 @@
 # @memberjunction/ng-credentials
 
+## 6.1.15
+
+### Patch Changes
+
+- a5688af: Security fix in encrypted field handling. `MJ: Credentials.Values` and the other core secret fields (`IsProtectedEncryptedField` in `@memberjunction/core`) are now used only by server-side code, which still reads them decrypted; API callers and sandboxed Runtime actions get the placeholder `[!ENCRYPTED$]`, whatever the field's settings say. Cache-invalidation broadcasts and CloudEvents leave out the row of any entity with an encrypted field the API may not decrypt; CloudEvents carry only its key instead. Changing a field's encryption settings on `MJ: Entity Fields` is now Owner-only. The credential form shows that values are stored and replaces them only when asked. An API client that read `MJ: Credentials.Values` has to move that read to the server.
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/global@6.1.15
+  - @memberjunction/ng-base-types@6.1.15
+  - @memberjunction/ng-notifications@6.1.15
+  - @memberjunction/ng-shared-generic@6.1.15
+  - @memberjunction/core-entities@6.1.15
+  - @memberjunction/ng-ui-components@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @memberjunction/ng-graph-view
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [989fa01]
+  - @memberjunction/global@6.1.15
+  - @memberjunction/ng-ui-components@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

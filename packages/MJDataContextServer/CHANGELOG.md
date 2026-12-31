@@ -1,5 +1,15 @@
 # Change Log - @memberjunction/data-context-server
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/global@6.1.15
+  - @memberjunction/data-context@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

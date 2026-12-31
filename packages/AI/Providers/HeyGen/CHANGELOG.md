@@ -1,5 +1,14 @@
 # @memberjunction/ai-heygen
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [989fa01]
+  - @memberjunction/global@6.1.15
+  - @memberjunction/ai@6.1.15
+  - @memberjunction/network-utils@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

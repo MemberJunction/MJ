@@ -1,5 +1,17 @@
 # Change Log - @memberjunction/communication-sendgrid
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/communication-types@6.1.15
+  - @memberjunction/global@6.1.15
+  - @memberjunction/core-entities@6.1.15
+  - @memberjunction/network-utils@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

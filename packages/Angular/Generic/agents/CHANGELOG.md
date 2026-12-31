@@ -1,5 +1,20 @@
 # @memberjunction/ng-agents
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/global@6.1.15
+  - @memberjunction/ai-engine-base@6.1.15
+  - @memberjunction/ai-core-plus@6.1.15
+  - @memberjunction/ng-base-types@6.1.15
+  - @memberjunction/ng-shared-generic@6.1.15
+  - @memberjunction/core-entities@6.1.15
+  - @memberjunction/ng-ui-components@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

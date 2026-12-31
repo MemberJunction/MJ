@@ -1,5 +1,19 @@
 # @memberjunction/ai-segmentation
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/ai-prompts@6.1.15
+  - @memberjunction/global@6.1.15
+  - @memberjunction/ai-core-plus@6.1.15
+  - @memberjunction/aiengine@6.1.15
+  - @memberjunction/ai-vectors@6.1.15
+  - @memberjunction/core-entities@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

@@ -1,5 +1,51 @@
 # Change Log - @memberjunction/ng-core-entity-forms
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/actions-base@6.1.15
+  - @memberjunction/global@6.1.15
+  - @memberjunction/graphql-dataprovider@6.1.15
+  - @memberjunction/templates-base-types@6.1.15
+  - @memberjunction/ai-engine-base@6.1.15
+  - @memberjunction/ai-core-plus@6.1.15
+  - @memberjunction/ng-base-application@6.1.15
+  - @memberjunction/ng-link-directives@6.1.15
+  - @memberjunction/ng-shared@6.1.15
+  - @memberjunction/ng-testing@6.1.15
+  - @memberjunction/ng-action-gallery@6.1.15
+  - @memberjunction/ng-actions@6.1.15
+  - @memberjunction/ng-agents@6.1.15
+  - @memberjunction/ng-ai-test-harness@6.1.15
+  - @memberjunction/ng-base-forms@6.1.15
+  - @memberjunction/ng-base-types@6.1.15
+  - @memberjunction/ng-code-editor@6.1.15
+  - @memberjunction/ng-deep-diff@6.1.15
+  - @memberjunction/ng-entity-relationship-diagram@6.1.15
+  - @memberjunction/ng-entity-viewer@6.1.15
+  - @memberjunction/ng-flow-editor@6.1.15
+  - @memberjunction/ng-hierarchy-tree@6.1.15
+  - @memberjunction/ng-join-grid@6.1.15
+  - @memberjunction/ng-list-management@6.1.15
+  - @memberjunction/ng-notifications@6.1.15
+  - @memberjunction/ng-record-process-studio@6.1.15
+  - @memberjunction/ng-resource-permissions@6.1.15
+  - @memberjunction/ng-search@6.1.15
+  - @memberjunction/ng-shared-generic@6.1.15
+  - @memberjunction/ng-task-graph-editor@6.1.15
+  - @memberjunction/ng-timeline@6.1.15
+  - @memberjunction/ng-trees@6.1.15
+  - @memberjunction/ng-versions@6.1.15
+  - @memberjunction/core-entities@6.1.15
+  - @memberjunction/ai@6.1.15
+  - @memberjunction/ng-tabstrip@6.1.15
+  - @memberjunction/ng-markdown@6.1.15
+  - @memberjunction/ng-ui-components@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes

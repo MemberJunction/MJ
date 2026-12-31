@@ -1,5 +1,15 @@
 # @memberjunction/ng-entity-card
 
+## 6.1.15
+
+### Patch Changes
+
+- Updated dependencies [a5688af]
+- Updated dependencies [989fa01]
+  - @memberjunction/core@6.1.15
+  - @memberjunction/global@6.1.15
+  - @memberjunction/ng-base-types@6.1.15
+
 ## 6.1.14
 
 ### Patch Changes
