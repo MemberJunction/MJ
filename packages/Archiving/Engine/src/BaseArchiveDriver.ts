@@ -1,4 +1,6 @@
-import { BaseEntity, IMetadataProvider, Metadata } from '@memberjunction/core';
+import { BaseEntity, EncryptedFieldsIncludingInherited, EntityFieldInfo, IMetadataProvider, Metadata } from '@memberjunction/core';
+import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import {
     ArchiveRecordContext,
     ArchiveRecordResult,
@@ -99,15 +101,21 @@ export abstract class BaseArchiveDriver {
     }
 
     /**
-     * Builds the ArchiveDocument JSON structure from a record context.
-     * @param context - The archive context
-     * @param versionStamp - The timestamp for this version
-     * @returns A fully populated ArchiveDocument
+     * Builds the ArchiveDocument JSON structure from a record context, encrypting
+     * any own or IS-A inherited encrypted fields so clear-text secrets never land
+     * in external object storage. Fails closed (throws) if encryption fails.
      */
-    protected BuildArchiveDocument(context: ArchiveRecordContext, versionStamp: Date): ArchiveDocument {
+    protected async BuildArchiveDocument(context: ArchiveRecordContext, versionStamp: Date): Promise<ArchiveDocument> {
         const record = context.Record;
         const archivedFields = this.ExtractArchivedFields(context);
         const fullRecord = this.ExtractFullRecord(context);
+        const encryptedFields = EncryptedFieldsIncludingInherited(record.EntityInfo);
+        if (encryptedFields.length > 0) {
+            await this.encryptArchiveFieldMap(archivedFields, encryptedFields, context);
+            if (fullRecord) {
+                await this.encryptArchiveFieldMap(fullRecord, encryptedFields, context);
+            }
+        }
         const primaryKey = this.ExtractPrimaryKey(record);
 
         return {
@@ -124,6 +132,39 @@ export abstract class BaseArchiveDriver {
             archivedFields,
             fullRecord,
         };
+    }
+
+    private async encryptArchiveFieldMap(
+        map: Record<string, unknown>,
+        encryptedFields: ReadonlyArray<EntityFieldInfo>,
+        context: ArchiveRecordContext,
+    ): Promise<void> {
+        const byLower = new Map<string, EntityFieldInfo>();
+        for (const f of encryptedFields) {
+            byLower.set(f.Name.trim().toLowerCase(), f);
+            if (f.CodeName) {
+                byLower.set(f.CodeName.trim().toLowerCase(), f);
+            }
+        }
+        const engine = EncryptionEngine.Instance;
+        await engine.Config(false, context.ContextUser);
+        for (const key of Object.keys(map)) {
+            const field = byLower.get(key.trim().toLowerCase());
+            if (!field) continue;
+            const val = map[key];
+            if (val === null || val === undefined || val === '' || val === ENCRYPTED_SENTINEL) {
+                continue;
+            }
+            const keyMarker = field.EncryptionKeyID ? engine.GetKeyMarker(field.EncryptionKeyID) : undefined;
+            if (typeof val === 'string' && engine.IsEncrypted(val, keyMarker)) {
+                continue;
+            }
+            if (!field.EncryptionKeyID) {
+                throw new Error(`Cannot archive encrypted field '${field.Name}' without an EncryptionKeyID.`);
+            }
+            const plain = typeof val === 'string' ? val : JSON.stringify(val);
+            map[key] = await engine.Encrypt(plain, field.EncryptionKeyID, context.ContextUser);
+        }
     }
 
     /**

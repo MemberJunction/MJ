@@ -80,6 +80,18 @@ let mockPrimaryKeys: MockKeyField[] = [{ Name: 'ID', Type: 'uniqueidentifier', T
 /** The platform the processor resolves from its provider. */
 let mockPlatform: 'sqlserver' | 'postgresql' = 'sqlserver';
 
+vi.mock('@memberjunction/encryption', () => ({
+    EncryptionEngine: {
+        Instance: {
+            Config: vi.fn().mockResolvedValue(undefined),
+            Encrypt: vi.fn().mockImplementation(async (val: string) => `$ENC$k1$iv$${val}`),
+            Decrypt: vi.fn().mockImplementation(async (val: string) => val.replace(/^\$ENC\$[^$]+\$[^$]+\$/, '')),
+            IsEncrypted: vi.fn().mockImplementation((val: string) => typeof val === 'string' && val.startsWith('$ENC$')),
+            GetKeyMarker: vi.fn().mockReturnValue('$ENC$'),
+        },
+    },
+}));
+
 vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
     LogStatus: vi.fn(),

@@ -1,5 +1,6 @@
-import { BaseEntity, CompositeKey, EntityFieldInfo, EntityFieldTSType, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { BaseEntity, CompositeKey, EncryptedFieldsIncludingInherited, EntityFieldInfo, EntityFieldTSType, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { ENCRYPTED_SENTINEL, RegisterClass } from '@memberjunction/global';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import type { FileStorageBase } from '@memberjunction/storage';
 import { BaseArchiveDriver } from './BaseArchiveDriver';
 import {
@@ -97,7 +98,7 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
                 return await this.purgeRecord(context);
             }
             const versionStamp = new Date();
-            const document = this.BuildArchiveDocument(context, versionStamp);
+            const document = await this.BuildArchiveDocument(context, versionStamp);
             const storagePath = this.BuildStoragePath(
                 context.BasePath,
                 context.Record.EntityInfo.Name,
@@ -583,8 +584,35 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
             throw new Error(`Failed to load record for entity "${entityName}" with key: ${JSON.stringify(document.primaryKey)}`);
         }
 
+        const encryptedFields = EncryptedFieldsIncludingInherited(record.EntityInfo);
+        const encryptedByLower = new Map<string, EntityFieldInfo>();
+        for (const f of encryptedFields) {
+            encryptedByLower.set(f.Name.trim().toLowerCase(), f);
+            if (f.CodeName) encryptedByLower.set(f.CodeName.trim().toLowerCase(), f);
+        }
+        const encryptionEngine = encryptedByLower.size > 0 ? EncryptionEngine.Instance : null;
+        if (encryptionEngine) {
+            await encryptionEngine.Config(false, context.ContextUser);
+        }
+
         const restoredFields: string[] = [];
         for (const [fieldName, fieldValue] of Object.entries(document.archivedFields)) {
+            const encField = encryptedByLower.get(fieldName.trim().toLowerCase());
+            if (encField) {
+                if (fieldValue === ENCRYPTED_SENTINEL) {
+                    LogStatus(`Skipping masked encrypted field '${fieldName}' during archive restore for ${entityName} record ${document.recordId}`);
+                    continue;
+                }
+                if (typeof fieldValue === 'string' && encryptionEngine) {
+                    const marker = encField.EncryptionKeyID ? encryptionEngine.GetKeyMarker(encField.EncryptionKeyID) : undefined;
+                    if (encryptionEngine.IsEncrypted(fieldValue, marker)) {
+                        const decrypted = await encryptionEngine.Decrypt(fieldValue, context.ContextUser);
+                        record.Set(fieldName, decrypted);
+                        restoredFields.push(fieldName);
+                        continue;
+                    }
+                }
+            }
             record.Set(fieldName, fieldValue);
             restoredFields.push(fieldName);
         }

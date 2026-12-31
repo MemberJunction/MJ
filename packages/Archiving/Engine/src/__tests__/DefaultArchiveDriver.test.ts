@@ -12,6 +12,18 @@ import {
 let mockGetEntityObjectResult: MockBaseEntity;
 let mockChildRunViewResult: { Success: boolean; Results: unknown[] } = { Success: true, Results: [] };
 
+vi.mock('@memberjunction/encryption', () => ({
+    EncryptionEngine: {
+        Instance: {
+            Config: vi.fn().mockResolvedValue(undefined),
+            Encrypt: vi.fn().mockImplementation(async (val: string) => `$ENC$k1$iv$${val}`),
+            Decrypt: vi.fn().mockImplementation(async (val: string) => val.replace(/^\$ENC\$[^$]+\$[^$]+\$/, '')),
+            IsEncrypted: vi.fn().mockImplementation((val: string) => typeof val === 'string' && val.startsWith('$ENC$')),
+            GetKeyMarker: vi.fn().mockReturnValue('$ENC$'),
+        },
+    },
+}));
+
 vi.mock('@memberjunction/core', () => {
     return {
         LogError: vi.fn(),
@@ -33,6 +45,8 @@ vi.mock('@memberjunction/core', () => {
             RunView = vi.fn().mockImplementation(() => Promise.resolve(mockChildRunViewResult));
         },
         EntityFieldTSType: { String: 'string', Number: 'number', Date: 'Date', Boolean: 'boolean' },
+        EncryptedFieldsIncludingInherited: (e: { Fields?: Array<{ Encrypt?: boolean }> }) => (e?.Fields ?? []).filter((f) => f.Encrypt === true),
+        IsEncryptedSentinel: (v: unknown) => v === '[!ENCRYPTED$]',
         CompositeKey: class MockCompositeKey {
             KeyValuePairs: Array<{ FieldName: string; Value: string }>;
             constructor(pairs: Array<{ FieldName: string; Value: string }>) {
