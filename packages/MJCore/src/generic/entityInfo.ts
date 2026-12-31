@@ -876,9 +876,31 @@ export class FieldSecurityError extends Error {
  */
 export const FieldSecurityRefusalKey: unique symbol = Symbol.for('MemberJunction.FieldSecurityRefusal');
 
+/**
+ * Key that marks a refusal whose message is written for the client: a field-security refusal or
+ * a read-permission refusal. A symbol key is never serialized and cannot be produced by database
+ * text; it is enumerable so an object spread keeps it.
+ */
+export const ClientSafeRefusalKey: unique symbol = Symbol.for('MemberJunction.ClientSafeRefusal');
+
+/** Marks `target` (an error, a failed result or a cache-check item) as a client-safe refusal and returns it. */
+export function MarkClientSafeRefusal<T extends object>(target: T): T {
+    (target as Record<symbol, unknown>)[ClientSafeRefusalKey] = true;
+    return target;
+}
+
+/** True when `target` was marked by {@link MarkClientSafeRefusal} or {@link MarkFieldSecurityRefusal}. */
+export function IsClientSafeRefusal(target: unknown): boolean {
+    return typeof target === 'object' && target !== null && (
+        (target as Record<symbol, unknown>)[ClientSafeRefusalKey] === true ||
+        (target as Record<symbol, unknown>)[FieldSecurityRefusalKey] === true
+    );
+}
+
 /** Marks `result` as carrying a field-security refusal and returns it. */
 export function MarkFieldSecurityRefusal<T extends object>(result: T): T {
     (result as Record<symbol, unknown>)[FieldSecurityRefusalKey] = true;
+    (result as Record<symbol, unknown>)[ClientSafeRefusalKey] = true;
     return result;
 }
 

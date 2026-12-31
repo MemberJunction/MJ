@@ -1,3 +1,4 @@
+import type { MJTemplateEntityExtended } from '@memberjunction/core-entities';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ============================================================================
@@ -6,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
+    LogStatus: vi.fn(),
     UserInfo: class {},
     BaseEngine: class {
         static getInstance<T>(): T { return new (this as never)() as T; }
@@ -63,7 +65,8 @@ vi.mock('@memberjunction/core-entities', () => ({
 const { mockGetAllRegistrations } = vi.hoisted(() => ({
     mockGetAllRegistrations: vi.fn().mockReturnValue([]),
 }));
-vi.mock('@memberjunction/global', () => ({
+vi.mock('@memberjunction/global', async importOriginal => ({
+    ...await importOriginal<typeof import('@memberjunction/global')>(),
     MJGlobal: {
         Instance: {
             ClassFactory: {
@@ -125,7 +128,7 @@ vi.mock('@memberjunction/templates-base-types', () => ({
 // ============================================================================
 import { TemplateEngineServer, TemplateEntityLoader } from '../TemplateEngine';
 import { TemplateEmbedExtension } from '../extensions/TemplateEmbed.extension';
-import { LogError } from '@memberjunction/core';
+import { LogError, LogStatus } from '@memberjunction/core';
 
 interface EmbedParser { nextToken(): { value: string }; parseSignature(a: null, b: boolean): object; advanceAfterBlockEnd(name: string): void }
 interface EmbedNodes { CallExtensionAsync: new (ext: object, prop: string, args: object) => object }
@@ -157,39 +160,36 @@ describe('TemplateEntityLoader', () => {
         expect(loader.async).toBe(true);
     });
 
-    describe('AddTemplate', () => {
-        it('should store template by ID', () => {
-            const template = { ID: 'tmpl-1', Name: 'Test', Get: 'template content' };
-            loader.AddTemplate('tmpl-1', template as never);
+    it.each(['42', 'CaseSensitive', '042', 'bbd786ac-5798-4d1d-b467-5280ad4ce2c8'])('looks up %s without numeric conversion', id => {
+        const content = [
+            { IsActive: false, Priority: 0, TemplateText: 'inactive' },
+            { IsActive: true, Priority: 2, TemplateText: 'second' },
+            { IsActive: true, Priority: 1, TemplateText: 'first' },
+        ];
+        const template = { ID: id, IsActive: true, Content: content };
+        loader.AddTemplate(id, template as MJTemplateEntityExtended);
+        const callback = vi.fn();
+        const name = id.includes('-') ? id.toUpperCase() : id;
+        loader.getSource(name, callback);
+        expect(callback).toHaveBeenCalledWith(null, { src: 'first', path: name, noCache: true });
+        expect(content[1].Priority).toBe(2);
+        template.IsActive = false;
+        loader.getSource(name, callback);
+        expect(callback).toHaveBeenLastCalledWith(null, null);
+        expect(callback).toHaveBeenCalledTimes(2);
+    });
 
-            // Verify by calling getSource
-            const callback = vi.fn();
-            loader.getSource('tmpl-1', callback);
-            // The template uses Number(name) which would be NaN for 'tmpl-1',
-            // so let's test with numeric IDs
-        });
-
-        it('should retrieve template via getSource with numeric ID', () => {
-            const template = { ID: '42', Name: 'NumericTest', Get: 'content here' };
-            loader.AddTemplate('42', template as never);
-
-            const callback = vi.fn();
-            loader.getSource('42', callback);
-
-            expect(callback).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    src: 'content here',
-                    noCache: true,
-                })
-            );
-        });
-
-        it('should not call callback if template is not found', () => {
-            const callback = vi.fn();
-            loader.getSource('999', callback);
-
-            expect(callback).not.toHaveBeenCalled();
-        });
+    it('settles missing lookups and distinguishes non-UUID keys', () => {
+        expect(() => loader.AddTemplate(' ', { IsActive: true } as MJTemplateEntityExtended)).toThrow(/ID/);
+        const callback = vi.fn();
+        loader.AddTemplate('042', { IsActive: true, Content: [
+            { IsActive: true, Priority: 1, TemplateText: 'leading zero' },
+        ] } as MJTemplateEntityExtended);
+        loader.getSource('42', callback);
+        loader.getSource('042', callback);
+        expect(callback).toHaveBeenCalledTimes(2);
+        expect(callback).toHaveBeenNthCalledWith(1, null, null);
+        expect(callback).toHaveBeenNthCalledWith(2, null, { src: 'leading zero', path: '042', noCache: true });
     });
 });
 
@@ -460,6 +460,7 @@ describe('TemplateEngineServer', () => {
     describe('RenderTemplate', () => {
         it('should return failure when templateContent is null', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 Name: 'Test',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
@@ -474,11 +475,12 @@ describe('TemplateEngineServer', () => {
 
         it('should return failure when TemplateText is empty', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const templateContent = { ID: 'tc-1', TemplateText: '' };
+            const templateContent = { ID: 'tc-1', IsActive: true, TemplateText: '' };
 
             const result = await engine.RenderTemplate(
                 templateEntity as never,
@@ -492,6 +494,7 @@ describe('TemplateEngineServer', () => {
 
         it('should return failure when validation fails', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({
                     Success: false,
@@ -502,7 +505,7 @@ describe('TemplateEngineServer', () => {
                 }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const templateContent = { ID: 'tc-1', TemplateText: 'Hello {{ name }}' };
+            const templateContent = { ID: 'tc-1', IsActive: true, TemplateText: 'Hello {{ name }}' };
 
             const result = await engine.RenderTemplate(
                 templateEntity as never,
@@ -517,12 +520,13 @@ describe('TemplateEngineServer', () => {
 
         it('should skip validation when SkipValidation is true but log warnings by default', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 Name: 'TestTemplate',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const templateContent = { ID: 'tc-1', TemplateText: 'Hello {{ name }}' };
+            const templateContent = { ID: 'tc-1', IsActive: true, TemplateText: 'Hello {{ name }}' };
 
             const result = await engine.RenderTemplate(
                 templateEntity as never,
@@ -537,14 +541,45 @@ describe('TemplateEngineServer', () => {
             expect(templateEntity.ValidateTemplateInput).toHaveBeenCalled();
         });
 
+        it('should log non-fatal validation warnings via LogStatus rather than LogError', async () => {
+            vi.mocked(LogError).mockClear();
+            vi.mocked(LogStatus).mockClear();
+
+            const templateEntity = {
+                IsActive: true,
+                ID: 't-1',
+                Name: 'TestTemplate',
+                ValidateTemplateInput: vi.fn().mockReturnValue({
+                    Success: false,
+                    Errors: [{ Type: 'Failure', Message: 'Parameter userMessage is required' }],
+                }),
+                GetParametersForContent: vi.fn().mockReturnValue([]),
+            };
+            const templateContent = { ID: 'tc-1', IsActive: true, TemplateText: 'Hello {{ name }}' };
+
+            const result = await engine.RenderTemplate(
+                templateEntity as never,
+                templateContent as never,
+                { name: 'World' },
+                true // SkipValidation
+            );
+
+            expect(result.Success).toBe(true);
+            expect(LogStatus).toHaveBeenCalledWith(
+                'Template validation warnings (non-fatal) for template "TestTemplate": Parameter userMessage is required'
+            );
+            expect(LogError).not.toHaveBeenCalled();
+        });
+
         it('should suppress warnings when both SkipValidation and SuppressWarnings are true', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 Name: 'TestTemplate',
                 ValidateTemplateInput: vi.fn(),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const templateContent = { ID: 'tc-1', TemplateText: 'Hello {{ name }}' };
+            const templateContent = { ID: 'tc-1', IsActive: true, TemplateText: 'Hello {{ name }}' };
 
             const result = await engine.RenderTemplate(
                 templateEntity as never,
@@ -560,11 +595,12 @@ describe('TemplateEngineServer', () => {
 
         it('should render template with provided data', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const templateContent = { ID: 'tc-1', TemplateText: 'Dear {{ name }}, welcome!' };
+            const templateContent = { ID: 'tc-1', IsActive: true, TemplateText: 'Dear {{ name }}, welcome!' };
 
             const result = await engine.RenderTemplate(
                 templateEntity as never,
@@ -578,13 +614,14 @@ describe('TemplateEngineServer', () => {
 
         it('should catch rendering errors', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
             const templateContent = {
                 ID: 'tc-err',
-                TemplateText: '{% if %}missing condition{% endif %}',
+                IsActive: true, TemplateText: '{% if %}missing condition{% endif %}',
             };
 
             const result = await engine.RenderTemplate(
@@ -599,11 +636,12 @@ describe('TemplateEngineServer', () => {
 
         it('should use template caching', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const templateContent = { ID: 'cached-tc', TemplateText: '{{ x }}' };
+            const templateContent = { ID: 'cached-tc', IsActive: true, TemplateText: '{{ x }}' };
 
             // First render
             const result1 = await engine.RenderTemplate(
@@ -624,11 +662,12 @@ describe('TemplateEngineServer', () => {
 
         it('renders raw when autoescape is false and escapes by default', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             } as never;
-            const content = { ID: 'tc-amp', TemplateText: 'Job Title: {{ Title }}' } as never;
+            const content = { ID: 'tc-amp', IsActive: true, TemplateText: 'Job Title: {{ Title }}' } as never;
             const raw = await engine.RenderTemplate(templateEntity, content, { Title: 'Affineur & Owner' }, true, true, { autoescape: false });
             const escaped = await engine.RenderTemplate(templateEntity, content, { Title: 'Affineur & Owner' }, true, true);
             expect(raw.Output).toBe('Job Title: Affineur & Owner');
@@ -637,12 +676,13 @@ describe('TemplateEngineServer', () => {
 
         it('registers the template extensions on the raw environment', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
             mockGetAllRegistrations.mockReturnValue([{ Key: 'template', SubClass: EmbedExtensionStandIn }]);
-            const result = await engine.RenderTemplate(templateEntity as never, { ID: 'tc-ext', TemplateText: '{% template "Child" %}' } as never, {}, true, true, { autoescape: false });
+            const result = await engine.RenderTemplate(templateEntity as never, { ID: 'tc-ext', IsActive: true, TemplateText: '{% template "Child" %}' } as never, {}, true, true, { autoescape: false });
             mockGetAllRegistrations.mockReturnValue([]);
             // the stand-in parses the tag; without the extension the compile fails with "unknown block tag"
             expect(result.Message ?? '').not.toContain('unknown block tag');
@@ -652,6 +692,7 @@ describe('TemplateEngineServer', () => {
     describe('mergeDefaultValues', () => {
         it('should apply default values for missing parameters', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([
@@ -661,7 +702,7 @@ describe('TemplateEngineServer', () => {
             };
             const templateContent = {
                 ID: 'tc-defaults',
-                TemplateText: '{{ greeting }} {{ title }} {{ name }}',
+                IsActive: true, TemplateText: '{{ greeting }} {{ title }} {{ name }}',
             };
 
             const result = await engine.RenderTemplate(
@@ -676,6 +717,7 @@ describe('TemplateEngineServer', () => {
 
         it('should not override provided values with defaults', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([
@@ -684,7 +726,7 @@ describe('TemplateEngineServer', () => {
             };
             const templateContent = {
                 ID: 'tc-no-override',
-                TemplateText: '{{ greeting }}',
+                IsActive: true, TemplateText: '{{ greeting }}',
             };
 
             const result = await engine.RenderTemplate(
@@ -699,6 +741,7 @@ describe('TemplateEngineServer', () => {
 
         it('should parse JSON default values for complex types', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([
@@ -707,7 +750,7 @@ describe('TemplateEngineServer', () => {
             };
             const templateContent = {
                 ID: 'tc-json-default',
-                TemplateText: '{{ config.color }}',
+                IsActive: true, TemplateText: '{{ config.color }}',
             };
 
             const result = await engine.RenderTemplate(
@@ -722,6 +765,7 @@ describe('TemplateEngineServer', () => {
 
         it('should handle non-JSON default values for complex types', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([
@@ -730,7 +774,7 @@ describe('TemplateEngineServer', () => {
             };
             const templateContent = {
                 ID: 'tc-nonjson',
-                TemplateText: '{{ data }}',
+                IsActive: true, TemplateText: '{{ data }}',
             };
 
             const result = await engine.RenderTemplate(
@@ -745,6 +789,7 @@ describe('TemplateEngineServer', () => {
 
         it('should skip defaults when value is null or undefined', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([
@@ -754,7 +799,7 @@ describe('TemplateEngineServer', () => {
             };
             const templateContent = {
                 ID: 'tc-nulls',
-                TemplateText: '[{{ nullDefault }}][{{ undefDefault }}]',
+                IsActive: true, TemplateText: '[{{ nullDefault }}][{{ undefDefault }}]',
             };
 
             const result = await engine.RenderTemplate(
@@ -770,6 +815,7 @@ describe('TemplateEngineServer', () => {
         it('should handle content-specific params overriding global params', async () => {
             const contentId = 'tc-precedence';
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([
@@ -779,7 +825,7 @@ describe('TemplateEngineServer', () => {
             };
             const templateContent = {
                 ID: contentId,
-                TemplateText: '{{ val }}',
+                IsActive: true, TemplateText: '{{ val }}',
             };
 
             const result = await engine.RenderTemplate(
@@ -797,11 +843,12 @@ describe('TemplateEngineServer', () => {
         it('should cache templates by contentId', async () => {
             // Render same template twice with same content ID
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const tc = { ID: 'cache-id', TemplateText: '{{ x }}' };
+            const tc = { ID: 'cache-id', IsActive: true, TemplateText: '{{ x }}' };
 
             await engine.RenderTemplate(templateEntity as never, tc as never, { x: 'a' });
             await engine.RenderTemplate(templateEntity as never, tc as never, { x: 'b' });
@@ -814,11 +861,12 @@ describe('TemplateEngineServer', () => {
 
         it('should automatically recompile when TemplateText changes in-place for the same contentId (MJ-CORE-5 AutoRefresh)', async () => {
             const templateEntity = {
+                IsActive: true,
                 ID: 't-1',
                 ValidateTemplateInput: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
                 GetParametersForContent: vi.fn().mockReturnValue([]),
             };
-            const tc = { ID: 'auto-refresh-id', TemplateText: 'Before: {{ x }}' };
+            const tc = { ID: 'auto-refresh-id', IsActive: true, TemplateText: 'Before: {{ x }}' };
 
             const first = await engine.RenderTemplate(templateEntity as never, tc as never, { x: 'val' });
             expect(first.Success).toBe(true);
@@ -847,6 +895,7 @@ describe('TemplateEngineServer', () => {
         /** Configures the engine with the given extension registrations. */
         async function configureWith(registrations: Array<{ SubClass: new (...args: never[]) => object; Key: string }>): Promise<void> {
             mockGetAllRegistrations.mockReturnValueOnce(registrations);
+            engine.SetupNunjucks();
             await engine.Config(false, { ID: 'test-user', Name: 'Test' } as never);
         }
 
@@ -885,15 +934,16 @@ describe('TemplateEngineServer', () => {
             await configureWith([{ SubClass: EmbedExtensionStandIn, Key: 'TemplateEmbed' }]);
             const compile = vi.spyOn(engine as unknown as { createNunjucksTemplate: () => unknown }, 'createNunjucksTemplate');
             try {
-                await engine.RenderTemplateSimple('Hello {{ name }}', { name: 'World' });
+                // Use a block tag so this test exercises compiled Nunjucks template caching rather than the pure-interpolation fast path.
+                await engine.RenderTemplateSimple('{% if name %}Hello {{ name }}{% endif %}', { name: 'World' });
                 expect(compile).toHaveBeenCalledTimes(1);
 
                 await engine.Config(false, { ID: 'test-user-2', Name: 'Test2' } as never);
-                await engine.RenderTemplateSimple('Hello {{ name }}', { name: 'World' });
+                await engine.RenderTemplateSimple('{% if name %}Hello {{ name }}{% endif %}', { name: 'World' });
                 expect(compile).toHaveBeenCalledTimes(1);
 
                 await engine.Config(true, { ID: 'test-user-2', Name: 'Test2' } as never);
-                await engine.RenderTemplateSimple('Hello {{ name }}', { name: 'World' });
+                await engine.RenderTemplateSimple('{% if name %}Hello {{ name }}{% endif %}', { name: 'World' });
                 expect(compile).toHaveBeenCalledTimes(2);
             } finally {
                 compile.mockRestore();
@@ -944,6 +994,7 @@ describe('TemplateEngineServer', () => {
 
         it('should give the same answer before and after the first Config()', async () => {
             mockGetAllRegistrations.mockReturnValueOnce([{ SubClass: EmbedExtensionStandIn, Key: 'TemplateEmbed' }]);
+            engine.SetupNunjucks();
             const text = '{% template "Child" %}{{ a }}';
 
             const before = engine.GetReferencedVariables(text);
@@ -1001,6 +1052,50 @@ describe('TemplateEngineServer', () => {
 
             expect(result.Complete).toBe(true);
             expect(result.Names.has('childVar')).toBe(true);
+        });
+    });
+
+    describe('Sync extension-free fast path parity', () => {
+        it('renders HTML escaping, raw autoescape:false, loops, and custom json filters identically via fast path', async () => {
+            const escaped = await engine.RenderTemplateSimple('Hello {{ name }}', { name: 'Acme & <Co>' });
+            expect(escaped).toEqual({ Success: true, Output: 'Hello Acme &amp; &lt;Co&gt;', Message: undefined });
+
+            const raw = await engine.RenderTemplateSimple('Hello {{ name }}', { name: 'Acme & Co' }, { autoescape: false });
+            expect(raw).toEqual({ Success: true, Output: 'Hello Acme & Co', Message: undefined });
+
+            const loopResult = await engine.RenderTemplateSimple(
+                '{% for item in items %}{% if not loop.first %},{% endif %}{{ item }}{% endfor %} | {{ meta | jsoninline }}',
+                { items: ['a', 'b', 'c'], meta: { ok: true } },
+            );
+            expect(loopResult).toEqual({ Success: true, Output: 'a,b,c | {&quot;ok&quot;:true}', Message: undefined });
+
+            const rawLoopResult = await engine.RenderTemplateSimple(
+                '{% for item in items %}{% if not loop.first %},{% endif %}{{ item }}{% endfor %} | {{ meta | jsoninline }}',
+                { items: ['a', 'b', 'c'], meta: { ok: true } },
+                { autoescape: false },
+            );
+            expect(rawLoopResult).toEqual({ Success: true, Output: 'a,b,c | {"ok":true}', Message: undefined });
+        });
+
+        it('returns structured error result when sync fast-path template syntax throws', async () => {
+            const bad = await engine.RenderTemplateSimple('{{ unclosed', {});
+            expect(bad.Success).toBe(false);
+            expect(bad.Output).toBeNull();
+            expect(typeof bad.Message).toBe('string');
+            expect(bad.Message!.length).toBeGreaterThan(0);
+        });
+
+        it('renders via RenderTemplateSimple even before Config/SetupNunjucks initializes _nunjucksEnv', async () => {
+            const prevEnv = Reflect.get(engine, '_nunjucksEnv');
+            try {
+                Reflect.set(engine, '_nunjucksEnv', undefined);
+                engine.ClearTemplateCache();
+                const res = await engine.RenderTemplateSimple('Hello {{ who }}!', { who: 'World' });
+                expect(res).toEqual({ Success: true, Output: 'Hello World!', Message: undefined });
+            } finally {
+                Reflect.set(engine, '_nunjucksEnv', prevEnv);
+                engine.ClearTemplateCache();
+            }
         });
     });
 });

@@ -15,6 +15,7 @@ import { AppContext, UserPayload } from '../types.js';
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { TestEngine } from '@memberjunction/testing-engine';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { RequireAdministrativeAccess } from '../auth/AdministrativeAccess.js';
 import { ProjectEntityObjectForCaller, ProjectableEntityObject } from '../generic/fieldSecurityTransport.js';
 import { StartLivenessPulse } from '../generic/FireAndForgetHeartbeat.js';
 import { TestRunVariables, TestLogMessage, TestRunResult as EngineTestRunResult } from '@memberjunction/testing-engine-base';
@@ -113,10 +114,7 @@ export class RunTestResolver extends ResolverBase {
         @PubSub() pubSub?: PubSubEngine,
         @Ctx() { userPayload }: AppContext = {} as AppContext
     ): Promise<TestRunResult> {
-        const user = this.GetUserFromPayload(userPayload);
-        if (!user) {
-            return { success: false, errorMessage: 'User context required', result: JSON.stringify({}) };
-        }
+        const user = RequireAdministrativeAccess(userPayload);
 
         if (fireAndForget && pubSub) {
             // Fire-and-forget: start in background, return immediately
@@ -151,10 +149,7 @@ export class RunTestResolver extends ResolverBase {
         @PubSub() pubSub?: PubSubEngine,
         @Ctx() { userPayload }: AppContext = {} as AppContext
     ): Promise<TestSuiteRunResult> {
-        const user = this.GetUserFromPayload(userPayload);
-        if (!user) {
-            return { success: false, errorMessage: 'User context required', result: JSON.stringify({}) };
-        }
+        const user = RequireAdministrativeAccess(userPayload);
 
         if (fireAndForget && pubSub) {
             // Fire-and-forget: start in background, return immediately
@@ -184,6 +179,7 @@ export class RunTestResolver extends ResolverBase {
         @Arg('testId') testId: string,
         @Ctx() { userPayload }: AppContext = {} as AppContext
     ): Promise<boolean> {
+        RequireAdministrativeAccess(userPayload);
         // TODO: Implement running test tracking
         // For now, return false
         return false;

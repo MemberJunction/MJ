@@ -26,3 +26,4 @@ export * from './operations/TaskGraphOperations';
 export * from './operations/TaskGraphDebugOperations';
 export * from './operations/WorkflowDraftOperation';
 export * from './operations/WorkflowOperations';
+export { GetCurrentTaskGraphActionContext, type TaskGraphActionContext } from './action-context';

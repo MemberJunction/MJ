@@ -1,4 +1,5 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { GetInternalQueryFailureMessage } from "@memberjunction/generic-database-provider";
 import { RegisterClass, SQLExpressionValidator } from "@memberjunction/global";
 import { ActionEngineServer, BaseAction } from "@memberjunction/actions";
 import { LogError, type UserInfo } from "@memberjunction/core";
@@ -130,7 +131,7 @@ export class RunAdhocQueryAction extends BaseAction {
                     TimeoutSeconds: timeout
                 }, params.ContextUser);
                 if (!queryResult.Success) {
-                    return this.queryFailure(queryResult.ErrorMessage, timeout);
+                    return this.queryFailure(GetInternalQueryFailureMessage(queryResult) ?? queryResult.ErrorMessage, timeout);
                 }
                 const results = queryResult.Results;
 

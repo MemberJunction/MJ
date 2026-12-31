@@ -1,3 +1,4 @@
+import { MarkClientSafeRefusal } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { FindForbiddenFunctionCalls, IsReadOnlyQuery, LexSQL, SignificantTokens, UNREADABLE_WITH_CLAUSE_REASON } from '@memberjunction/sql-parser';
 
@@ -17,6 +18,7 @@ export class QuerySafetyError extends Error {
         super(message);
         this.name = 'QuerySafetyError';
         this.Unreadable = unreadable;
+        MarkClientSafeRefusal(this);
     }
 }
 

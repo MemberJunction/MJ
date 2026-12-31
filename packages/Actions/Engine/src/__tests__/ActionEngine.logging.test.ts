@@ -158,6 +158,8 @@ interface EngineInternals {
  */
 function engine(paramDefinitions: MJActionParamEntity[] = []): ActionEngineServer {
     const e = new ActionEngineServer();
+    e.SetExecutionPolicy({ Check: async () => null });
+    Object.defineProperty(e, "resolveExecutionAction", { configurable: true, value: async (action: object) => action });
     const internals = e as unknown as EngineInternals;
     // The engine reads param definitions off the shared ActionEngineBase cache via a getter, so the
     // value has to be planted on the instance rather than assigned through it.
@@ -180,7 +182,8 @@ function insertedRows(e: ActionEngineServer): unknown[] {
 
 function runParams(overrides: Partial<RunActionParams> = {}): RunActionParams {
     return {
-        Action: { ID: ACTION_ID, Name: 'Test Action', DriverClass: 'TestLoggingAction', Type: 'Custom' },
+        Action: { ID: ACTION_ID, Name: 'Test Action', DriverClass: 'TestLoggingAction', Type: 'Custom', Status: 'Active' },
+        Provider: { GetEntityObject: async () => newLogRow() },
         ContextUser: { ID: 'test-user-id', Name: 'Test User' },
         Filters: [],
         Params: [],

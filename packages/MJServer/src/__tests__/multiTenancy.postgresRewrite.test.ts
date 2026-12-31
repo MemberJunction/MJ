@@ -99,7 +99,9 @@ function tenantConfig(): MultiTenancyConfig {
 function whereOf(provider: RecordingPostgreSQLProvider): string {
     expect(provider.ExecutedSQL).toHaveLength(1);
     const sql = provider.ExecutedSQL[0];
-    return sql.substring(sql.indexOf(' WHERE ') + ' WHERE '.length);
+    // Direct server reads outside a client read-limits scope are not capped by default MaxViewRows.
+    expect(sql).not.toContain(' LIMIT ');
+    return sql.slice(sql.indexOf(' WHERE ') + ' WHERE '.length);
 }
 
 /**

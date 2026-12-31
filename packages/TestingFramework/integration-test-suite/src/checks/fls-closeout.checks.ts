@@ -49,7 +49,8 @@
  * a seed that is present but could not be provisioned fails every check.
  */
 import { RunView, FieldSecurityDenialMessage, FieldSecurityWholeRowMessage, CompositeKey } from '@memberjunction/core';
-import type { BaseEntity, DatasetResultType, EntityInfo, IMetadataProvider, UserInfo, RunViewParams } from '@memberjunction/core';
+import { BaseEntity } from '@memberjunction/core';
+import type { DatasetResultType, EntityInfo, IMetadataProvider, UserInfo, RunViewParams } from '@memberjunction/core';
 import { UUIDsEqual, ordinalCompare } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext, FlsFixture } from '@memberjunction/testing-integration';
@@ -802,9 +803,10 @@ export async function CheckCo17AgentDataSourcePerUser(ctx: IntegrationCheckConte
     Assert(readerRows?.length === 1, 'CO17: the reader must get the fixture row from the cached source');
     AssertValuesWithheld(readerRows[0], FLS_READER_DENIED_FIELD, r.Markers.Email,
         'CO17 reader cached row (a PerAgent cache shared across users would have served the writer\'s row)');
-    const readerObjects = asReader['closeoutObjects'] as BaseEntity[];
+    const readerObjects = asReader['closeoutObjects'] as Record<string, unknown>[];
     Assert(readerObjects?.length === 1, 'CO17: the reader must get the fixture object from the entity_object source');
-    await AssertEntityObjectWithholds(readerObjects[0], FLS_READER_DENIED_FIELD, r.Markers.Email, 'CO17 reader entity_object source');
+    Assert(!(readerObjects[0] instanceof BaseEntity), 'CO17: templates must receive projected objects');
+    AssertValuesWithheld(readerObjects[0], FLS_READER_DENIED_FIELD, r.Markers.Email, 'CO17 reader entity_object source');
 }
 
 /** SearchEngine with its permission pass exposed, reading metadata through the run's provider. */

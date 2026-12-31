@@ -113,6 +113,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
         typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
     NormalizeUUID: (value: unknown): string =>
         typeof value === 'string' ? value.toLowerCase() : String(value),
+    UUIDMap: class<V> { private m = new Map<string, V>(); Get(k: string) { return this.m.get(k.toLowerCase()); } Set(k: string, v: V) { this.m.set(k.toLowerCase(), v); return this; } Delete(k: string) { return this.m.delete(k.toLowerCase()); } Clear() { this.m.clear(); } },
     // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
     // which is pulled in as part of the ActionEngine module graph even though
     // the existing tests don't exercise Runtime actions directly.
@@ -174,6 +175,7 @@ vi.mock('@memberjunction/actions-base', async (importOriginal) => {
     }
 
     return {
+        CheckActionRunAuthorization: async () => null,
         ActionEngineBase: MockActionEngineBase,
         // The real schema and builder token: RunRuntimeAction validates the configuration before building handlers.
         RuntimeActionConfigurationSchema: actual.RuntimeActionConfigurationSchema,
@@ -266,8 +268,11 @@ describe('ActionEngineServer', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        Object.defineProperty(Metadata, "Provider", { configurable: true, get: () => new Metadata() });
         // Create a fresh instance by calling the constructor directly
         engine = new ActionEngineServer();
+        engine.SetExecutionPolicy({ Check: async () => null });
+        Object.defineProperty(engine, "resolveExecutionAction", { configurable: true, value: async (action: { Status?: string }) => ({ Status: "Active", ...action }) });
         // Set up internal state
         (engine as Record<string, unknown>)['ContextUser'] = { ID: 'test-user-id', Name: 'Test User' };
     });
@@ -277,7 +282,7 @@ describe('ActionEngineServer', () => {
             const validateSpy = vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [{ Name: 'input1', Value: 'val', Type: 'Input' }],
@@ -288,7 +293,7 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(false);
             expect(result.Message).toContain('Input validation failed');
-            expect(validateSpy).toHaveBeenCalledWith(params);
+            expect(validateSpy).toHaveBeenCalledWith(expect.objectContaining(params));
         });
 
         it('should log when SkipActionLog is false and validation fails', async () => {
@@ -296,7 +301,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never).mockResolvedValue({} as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -314,7 +319,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -337,7 +342,7 @@ describe('ActionEngineServer', () => {
             } as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -348,7 +353,7 @@ describe('ActionEngineServer', () => {
 
             // The second argument is the input-parameter snapshot RunAction takes before the action can
             // mutate its params — here an empty param set, so the redacted JSON is "[]".
-            expect(internalSpy).toHaveBeenCalledWith(params, '[]');
+            expect(internalSpy).toHaveBeenCalledWith(expect.objectContaining(params), '[]');
             expect(result.Success).toBe(true);
         });
 
@@ -364,7 +369,7 @@ describe('ActionEngineServer', () => {
             const timeoutSpy = vi.spyOn(engine as never, 'RunActionWithTimeout' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -389,7 +394,7 @@ describe('ActionEngineServer', () => {
             const defer = vi.fn().mockResolvedValue({ Success: true, ResultCode: 'SUBMITTED', Message: 'submitted' });
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -407,7 +412,7 @@ describe('ActionEngineServer', () => {
         const reader = { ID: 'reader-2', Name: 'Reader', UserRoles: [] };
         type GateParams = Record<string, unknown> & { Audience?: { Readers: Array<Record<string, unknown>> } };
         const paramsFor = (audience: unknown, extra: Record<string, unknown> = {}): GateParams => ({
-            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom' },
+            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom', Status: 'Active' },
             ContextUser: caller,
             Filters: [],
             Params: [],
@@ -445,7 +450,7 @@ describe('ActionEngineServer', () => {
 
         it('refuses a runtime-defined action outright, without asking the class factory', async () => {
             const params = paramsFor({ Readers: [reader] });
-            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Code: 'return 1;' };
+            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Status: 'Active', Code: 'return 1;' };
             const runtimeSpy = vi.spyOn(engine as never, 'RunRuntimeAction' as never);
 
             const result = await run(params);
@@ -504,7 +509,7 @@ describe('ActionEngineServer', () => {
             expect(result.Success).toBe(true);
             expect(result.ResultCode).toBe('SUCCESS');
             expect(action.ranWith).toHaveLength(1);
-            expect(params.Audience).toEqual({ Readers: [reader] });
+            expect(result.RunParams.Audience).toEqual({ Readers: [reader] });
         });
 
         it('has no effect when the only reader is the caller: the audience is cleared and any action runs', async () => {
@@ -519,7 +524,7 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(true);
             expect(runSpy).toHaveBeenCalledOnce();
-            expect(params.Audience).toBeUndefined();
+            expect(result.RunParams.Audience).toBeUndefined();
         });
 
         it('has no effect without an audience (the action is not even instantiated for the gate)', async () => {
@@ -605,7 +610,7 @@ describe('ActionEngineServer', () => {
         });
 
         it('should expose params and filter on the execution context', async () => {
-            const params = { Action: { Name: 'Test Action' } };
+            const params = { Action: { Name: 'Test Action', Status: 'Active' } };
             const code = 'return ActionFilterContext.params.Action.Name === "Test Action" && ActionFilterContext.filter.ID === "filter-1";';
             await expect(runFilter(makeFilter(code), params)).resolves.toBe(true);
         });
@@ -758,7 +763,7 @@ describe('ActionEngineServer', () => {
             ];
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [{ Name: 'input1', Value: 'val', Type: 'Input' }],
@@ -777,7 +782,7 @@ describe('ActionEngineServer', () => {
             mockClassFactory.CreateInstance.mockReturnValue(null);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -796,7 +801,7 @@ describe('ActionEngineServer', () => {
             mockClassFactory.CreateInstance.mockReturnValue(baseAction);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -813,7 +818,7 @@ describe('ActionEngineServer', () => {
             mockClassFactory.CreateInstance.mockReturnValue(failAction);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Failing Action', DriverClass: 'FailAction' },
+                Action: { ID: 'action-1', Name: 'Failing Action', DriverClass: 'FailAction', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -835,7 +840,7 @@ describe('ActionEngineServer', () => {
             ((engine as unknown as { base: Record<string, unknown> }).base)['_ActionResultCodes'] =[];
 
             const params = {
-                Action: { ID: 'action-1', Name: 'FallbackName', DriverClass: '' },
+                Action: { ID: 'action-1', Name: 'FallbackName', DriverClass: '', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -860,7 +865,7 @@ describe('ActionEngineServer', () => {
             ];
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction' },
+                Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -885,7 +890,7 @@ describe('ActionEngineServer', () => {
             const endSpy = vi.spyOn(engine as never, 'EndActionLog' as never).mockResolvedValue(undefined as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction' },
+                Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -913,7 +918,7 @@ describe('ActionEngineServer', () => {
             });
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test' },
+                Action: { ID: 'action-1', Name: 'Test', Status: 'Active' },
                 Params: [{ Name: 'p1', Value: 'v1' }],
             };
 
@@ -941,11 +946,11 @@ describe('ActionEngineServer', () => {
             const engineUser = engine.ContextUser;
             engine.ContextUser = { ID: 'alice-id', Name: 'Alice' } as never;
             try {
-                const params = { Action: { ID: 'a1', Name: 'Test' }, Params: [], ContextUser: { ID: 'bob-id', Name: 'Bob' } };
+                const params = { Action: { ID: 'a1', Name: 'Test', Status: 'Active' }, Params: [], ContextUser: { ID: 'bob-id', Name: 'Bob' } };
                 await (engine as unknown as Record<string, Function>)['StartActionLog'](params as never, false);
                 expect(stampedUserID).toBe('bob-id');
 
-                await (engine as unknown as Record<string, Function>)['StartActionLog']({ Action: { ID: 'a1', Name: 'Test' }, Params: [] } as never, false);
+                await (engine as unknown as Record<string, Function>)['StartActionLog']({ Action: { ID: 'a1', Name: 'Test', Status: 'Active' }, Params: [] } as never, false);
                 expect(stampedUserID).toBe('alice-id');
             } finally {
                 engine.ContextUser = engineUser;
@@ -966,7 +971,7 @@ describe('ActionEngineServer', () => {
             });
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test' },
+                Action: { ID: 'action-1', Name: 'Test', Status: 'Active' },
                 Params: [],
             };
 
@@ -990,7 +995,7 @@ describe('ActionEngineServer', () => {
                 return { GetEntityObject: vi.fn().mockResolvedValue(mockEntity) };
             });
 
-            const params = { Action: { ID: 'a1', Name: 'Test' }, Params: [] };
+            const params = { Action: { ID: 'a1', Name: 'Test', Status: 'Active' }, Params: [] };
             await (engine as unknown as Record<string, Function>)['StartActionLog'](params as never, true);
 
             // The save is fire-and-forget (queued); the failed INSERT surfaces in the queue's flush
@@ -1048,7 +1053,7 @@ describe('ActionEngineServer', () => {
                 set Message(_v: string | undefined) {},
             };
 
-            const params = { Action: { Name: 'Test' }, Params: [] };
+            const params = { Action: { Name: 'Test', Status: 'Active' }, Params: [] };
             const result = { Result: undefined, Message: 'fail' };
 
             await (engine as unknown as Record<string, Function>)['EndActionLog'](logEntity as never, params as never, result as unknown as Record<string, Function>);
@@ -1099,7 +1104,7 @@ describe('ActionEngineServer', () => {
             const log: string[] = [];
             const entity = fakeLog(log);
             mockMetaReturning(entity);
-            const params = { Action: { ID: 'a1', Name: 'T' }, Params: [] };
+            const params = { Action: { ID: 'a1', Name: 'T', Status: 'Active' }, Params: [] };
             const result = { Result: { ResultCode: 'OK' }, Message: 'Done' };
 
             await start(params);
@@ -1115,8 +1120,8 @@ describe('ActionEngineServer', () => {
             const logB: string[] = [];
             const a = fakeLog(logA);
             const b = fakeLog(logB);
-            const pa = { Action: { ID: 'a', Name: 'A' }, Params: [] };
-            const pb = { Action: { ID: 'b', Name: 'B' }, Params: [] };
+            const pa = { Action: { ID: 'a', Name: 'A', Status: 'Active' }, Params: [] };
+            const pb = { Action: { ID: 'b', Name: 'B', Status: 'Active' }, Params: [] };
             const res = { Result: { ResultCode: 'OK' }, Message: 'd' };
 
             mockMetaReturning(a);
@@ -1135,7 +1140,7 @@ describe('ActionEngineServer', () => {
         it('logs (never swallows) a failed save', async () => {
             const entity = fakeLog([], [1]); // the INSERT fails
             mockMetaReturning(entity);
-            await start({ Action: { ID: 'a1', Name: 'T' }, Params: [] });
+            await start({ Action: { ID: 'a1', Name: 'T', Status: 'Active' }, Params: [] });
             // The failed INSERT is surfaced (not swallowed) as a failure in the queue's flush diagnostics.
             const flush = await (engine as unknown as { _logQueue: { Flush(): Promise<{ failures: number }> } })._logQueue.Flush();
             expect(flush.failures).toBeGreaterThan(0);
@@ -1166,7 +1171,7 @@ describe('ActionEngineServer', () => {
             };
         }
         const params = (skip: boolean) => ({
-            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction' },
+            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction', Status: 'Active' },
             ContextUser: { ID: 'user-1', Name: 'Test' },
             Filters: [],
             Params: [],
@@ -1262,7 +1267,7 @@ describe('ActionEngineServer', () => {
             const startSpy = vi.spyOn(engine as never, 'StartActionLog' as never).mockResolvedValue(mockLogEntity as unknown as Record<string, Function>);
             const endSpy = vi.spyOn(engine as never, 'EndActionLog' as never).mockResolvedValue(undefined as never);
 
-            const params = { Action: { ID: 'a1', Name: 'Test' }, Params: [] };
+            const params = { Action: { ID: 'a1', Name: 'Test', Status: 'Active' }, Params: [] };
             const result = { Message: 'ok' };
 
             const logEntry = await (engine as unknown as Record<string, Function>)['StartAndEndActionLog'](params as never, result as unknown as Record<string, Function>);
@@ -1444,8 +1449,7 @@ describe('ActionEngineServer', () => {
                     ID: 'action-1',
                     Name: overrides.Name ?? 'Slow Test Action',
                     DriverClass: 'TestDriver',
-                    MaxExecutionTimeMS: overrides.MaxExecutionTimeMS ?? null
-                },
+                    MaxExecutionTimeMS: overrides.MaxExecutionTimeMS ?? null, Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -1571,5 +1575,42 @@ describe('ActionEngineServer.RunRuntimeAction: the bridge context carries the ca
         expect(seen).toHaveLength(1);
         expect(seen[0].runScope).toBe(runScope);
         expect(seen[0].audience).toBe(audience);
+    });
+
+    it('sets trustAllowedActionsAsNested only for stored, active, approved Runtime actions', async () => {
+        const engine = new ActionEngineServer();
+        const seen: Array<{ trustAllowedActionsAsNested?: boolean }> = [];
+        mockClassFactory.CreateInstance.mockReturnValue({
+            BuildHandlers: (ctx: { trustAllowedActionsAsNested?: boolean }) => {
+                seen.push(ctx);
+                throw new Error('stop after BuildHandlers');
+            },
+            GetPreamble: () => '',
+        });
+        const runtime = engine as unknown as { RunRuntimeAction(p: RunActionParams): Promise<unknown> };
+        const runWith = (actionOverrides: Record<string, unknown>) =>
+            runtime.RunRuntimeAction({
+                Action: {
+                    ID: 'runtime-1',
+                    Name: 'Runtime Action',
+                    Type: 'Runtime',
+                    Status: 'Active',
+                    CodeApprovalStatus: 'Approved',
+                    IsSaved: true,
+                    Code: 'return 1;',
+                    RuntimeActionConfigurationObject: { permissions: { allowedActions: [], allowedAgents: [], allowedEntities: [] } },
+                    ...actionOverrides,
+                },
+                ContextUser: { ID: 'user-1' },
+                Params: [],
+                Filters: [],
+            } as unknown as RunActionParams).catch(() => undefined);
+
+        await runWith({});
+        await runWith({ IsSaved: false });
+        await runWith({ CodeApprovalStatus: 'Pending' });
+        await runWith({ Status: 'Disabled' });
+
+        expect(seen.map((c) => c.trustAllowedActionsAsNested)).toEqual([true, false, false, false]);
     });
 });

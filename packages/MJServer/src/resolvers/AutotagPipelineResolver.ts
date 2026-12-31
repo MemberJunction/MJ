@@ -4,6 +4,7 @@ import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } f
 import { IsValidUUID, EscapeSQLString } from '@memberjunction/global';
 import { MJContentProcessRunEntity } from '@memberjunction/core-entities';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import type { MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { PubSubManager } from '../generic/PubSubManager.js';
 import { PipelineProgressNotification } from './PipelineProgressResolver.js';
@@ -45,13 +46,15 @@ export class AutotagPipelineResolver extends ResolverBase {
             // Capture the per-request provider snapshot before returning so the fire-and-forget
             // background job binds to the same connection the caller used. Without this, the
             // background job would silently use the global default — wrong for multi-tenant.
+            if (clientPipelineRunID != null && (typeof clientPipelineRunID !== 'string' || !IsValidUUID(clientPipelineRunID))) {
+                return { Success: false, Status: 'Error', ErrorMessage: 'Invalid pipelineRunID format' };
+            }
+
             const provider: IMetadataProvider = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) ?? Metadata.Provider;
 
+            const action = await this.authorizedAction(currentUser, provider);
             let pipelineRunID: string;
             if (clientPipelineRunID != null) {
-                if (!IsValidUUID(clientPipelineRunID)) {
-                    return { Success: false, Status: 'Error', ErrorMessage: 'Invalid pipelineRunID format' };
-                }
                 const rv = RunView.FromMetadataProvider(provider);
                 const existing = await rv.RunView<{ ID: string }>({
                     EntityName: 'MJ: Content Process Runs',
@@ -75,7 +78,7 @@ export class AutotagPipelineResolver extends ResolverBase {
             LogStatus(`RunAutotagPipeline: starting pipeline ${pipelineRunID}`);
 
             // Fire-and-forget: start the pipeline in the background and return immediately
-            this.runPipelineInBackground(pipelineRunID, currentUser, provider, contentSourceIDs, forceReprocess);
+            this.runPipelineInBackground(action, pipelineRunID, currentUser, provider, contentSourceIDs, forceReprocess);
 
             return {
                 Success: true,
@@ -97,7 +100,18 @@ export class AutotagPipelineResolver extends ResolverBase {
      * Runs the autotag + vectorize pipeline in the background, publishing progress
      * updates via PubSub so the client can subscribe via PipelineProgress.
      */
+    private async authorizedAction(user: UserInfo, provider: IMetadataProvider): Promise<MJActionEntityExtended> {
+        const engine = ActionEngineServer.Instance;
+        await engine.Config(false, user, provider);
+        const action = engine.Actions.find(a => a.Name === 'Autotag and Vectorize Content');
+        if (!action || await engine.CheckRunAuthorization(action, { User: user, Provider: provider })) {
+            throw new Error('Action execution is not permitted.');
+        }
+        return action;
+    }
+
     private async runPipelineInBackground(
+        action: MJActionEntityExtended,
         pipelineRunID: string,
         currentUser: UserInfo,
         provider: IMetadataProvider,
@@ -109,18 +123,6 @@ export class AutotagPipelineResolver extends ResolverBase {
 
         try {
             this.publishProgress(pipelineRunID, 'autotag', 0, 0, startTime, 'Initializing pipeline...');
-
-            await ActionEngineServer.Instance.Config(false, currentUser);
-            const action = ActionEngineServer.Instance.Actions.find(
-                a => a.Name === 'Autotag and Vectorize Content'
-            );
-
-            if (!action) {
-                LogError(`RunAutotagPipeline: Action 'Autotag and Vectorize Content' not found`);
-                this.publishProgress(pipelineRunID, 'error', 0, 0, startTime, 'Autotag action not found');
-                await this.completeProcessRun(processRun, 'Failed', 'Autotag action not found', currentUser);
-                return;
-            }
 
             // Stage: autotagging — provide a progress callback that publishes per-item updates
             // and keeps the process run record in sync
@@ -164,6 +166,7 @@ export class AutotagPipelineResolver extends ResolverBase {
             try {
                 result = await ActionEngineServer.Instance.RunAction({
                     Action: action,
+                    Provider: provider,
                     ContextUser: currentUser,
                     Filters: [],
                     Params: actionParams
@@ -314,7 +317,7 @@ export class AutotagPipelineResolver extends ResolverBase {
                 return { Success: false, Status: 'Error', ErrorMessage: 'Unable to determine current user' };
             }
 
-            const md = (GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider) ?? new Metadata();
+            const md = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) ?? Metadata.Provider; // global-provider-ok: standalone resolver
             const run = await md.GetEntityObject<MJContentProcessRunEntity>('MJ: Content Process Runs', currentUser);
             const loaded = await run.Load(processRunID);
             if (!loaded) {
@@ -346,7 +349,7 @@ export class AutotagPipelineResolver extends ResolverBase {
                 return { Success: false, Status: 'Error', ErrorMessage: 'Unable to determine current user' };
             }
 
-            const md = (GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider) ?? new Metadata();
+            const md = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) ?? Metadata.Provider; // global-provider-ok: standalone resolver
             const run = await md.GetEntityObject<MJContentProcessRunEntity>('MJ: Content Process Runs', currentUser);
             const loaded = await run.Load(processRunID);
             if (!loaded) {
@@ -357,6 +360,7 @@ export class AutotagPipelineResolver extends ResolverBase {
                 return { Success: false, Status: 'Error', ErrorMessage: `Run is not paused (Status: ${run.Status})` };
             }
 
+            const action = await this.authorizedAction(currentUser, md);
             // Reset cancellation flag and set status back to Running
             run.CancellationRequested = false;
             run.Status = 'Running';
@@ -366,7 +370,7 @@ export class AutotagPipelineResolver extends ResolverBase {
             const pipelineRunID = uuidv4();
             LogStatus(`ResumeClassificationPipeline: Resuming run ${processRunID} from offset ${run.LastProcessedOffset}`);
 
-            this.runPipelineInBackground(pipelineRunID, currentUser, md as unknown as IMetadataProvider, undefined, undefined);
+            this.runPipelineInBackground(action, pipelineRunID, currentUser, md, undefined, undefined);
 
             return { Success: true, Status: 'Resumed', PipelineRunID: pipelineRunID };
         } catch (error) {

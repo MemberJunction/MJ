@@ -8,7 +8,7 @@
  * @module @memberjunction/server/agentSessions
  */
 import { GraphQLError } from 'graphql';
-import { LogError, LogStatus } from '@memberjunction/core';
+import { LogError, LogStatus, MarkClientSafeRefusal } from '@memberjunction/core';
 import { BaseSingleton, IShutdownable, ShutdownRegistry } from '@memberjunction/global';
 import { RemoteBrowserEngine } from '@memberjunction/remote-browser-server';
 import type { ConversationBrowserConfig } from '../config.js';
@@ -27,6 +27,7 @@ export class RemoteBrowserRefusedError extends GraphQLError {
   constructor(message: string) {
     super(message, { extensions: { code: REMOTE_BROWSER_REFUSED } });
     this.name = 'RemoteBrowserRefusedError';
+    MarkClientSafeRefusal(this);
   }
 }
 

@@ -18,6 +18,7 @@
  */
 
 import { RunView, type UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 
 /**
  * A single fetched row — a plain map of column name → value. Deliberately loose
@@ -113,7 +114,7 @@ export class RunViewDataAccess implements IFeatureDataAccess {
 
   /** @inheritdoc */
   public async fetchRows(params: FetchRowsParams): Promise<FetchRowsResult> {
-    const result = await this.runView.RunView<SourceRow>(
+    const result = await RunPredictiveUnboundedRead(() => this.runView.RunView<SourceRow>(
       {
         EntityName: params.EntityName,
         ExtraFilter: params.ExtraFilter ?? '',
@@ -127,7 +128,7 @@ export class RunViewDataAccess implements IFeatureDataAccess {
         ResultType: 'simple',
       },
       this.contextUser,
-    );
+    ));
 
     if (!result.Success) {
       return { Success: false, Rows: [], TotalRowCount: 0, ErrorMessage: result.ErrorMessage };

@@ -7,13 +7,15 @@
  * the MJServer extensibility system.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RequestHandler } from 'express';
-import type { PreRunViewHook, PreSaveHook } from '@memberjunction/core';
-import { DatabaseProviderBase, Metadata, type UserInfo, type TenantContext } from '@memberjunction/core';
+import type { EntityInfo, IMetadataProvider, RunViewParams, PreRunViewHook, BaseEntity } from '@memberjunction/core';
+import { DatabaseProviderBase, Metadata, RunView, WellKnownUserSource, type UserInfo, type TenantContext } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { IsBalancedSQLFragment } from '@memberjunction/sql-parser';
-import type { MultiTenancyConfig } from '../config.js';
 import type { UserPayload } from '../types.js';
+import type { MultiTenancyConfig } from '../config.js';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { CloneUserForSessionContext } from '../auth/sessionUserClone.js';
 
 /**
@@ -30,7 +32,16 @@ const TENANT_ID_PATTERN = /^[A-Za-z0-9_.\-]{1,128}$/;
 
 /** True when the value is acceptable as a tenant identifier. Exported for tests. */
 export function IsValidTenantId(tenantId: string): boolean {
-  return TENANT_ID_PATTERN.test(tenantId);
+  return typeof tenantId === 'string' && TENANT_ID_PATTERN.test(tenantId);
+}
+
+/** Only the server's service identity may operate without an assigned tenant. */
+export function HasValidTenantContext(user: UserInfo | undefined, config: MultiTenancyConfig): boolean {
+  if (!config.enabled) return true;
+  if (!user) return false;
+  const tenant = user.TenantContext;
+  if (!tenant) return WellKnownUserSource.Instance.IsSystemUser(user);
+  return tenant.Source === config.contextSource && IsValidTenantId(tenant.TenantID);
 }
 
 /** Custom tenant context extractor signature */
@@ -38,6 +49,15 @@ export type TenantContextExtractor = (
   user: UserInfo,
   req: Express.Request
 ) => Promise<{ TenantID: string } | null>;
+
+// Keep the host's validated policy with the request, without loading database configuration
+// when a resolver is imported or sharing a mutable default between server instances.
+const tenantWritePolicy = new AsyncLocalStorage<MultiTenancyConfig>();
+
+/** Active policy for the current middleware chain, including its asynchronous writes. */
+export function CurrentTenantWritePolicy(): MultiTenancyConfig | undefined {
+  return tenantWritePolicy.getStore();
+}
 
 /**
  * Creates Express middleware that resolves and attaches TenantContext
@@ -51,10 +71,10 @@ export type TenantContextExtractor = (
  * has TenantContext set — no deferred pickup via `req['__mj_tenantId']` needed.
  */
 export function CreateTenantMiddleware(config: MultiTenancyConfig): RequestHandler {
-  return (req, res, next) => {
+  return (req, res, next) => tenantWritePolicy.run(config, () => {
     const userPayload = (req as { userPayload?: UserPayload }).userPayload;
-    if (!userPayload?.userRecord) {
-      // No authenticated user — skip tenant resolution
+    const user: UserInfo | undefined = userPayload?.userRecord;
+    if (!config.enabled || !userPayload || !user) {
       next();
       return;
     }
@@ -70,14 +90,7 @@ export function CreateTenantMiddleware(config: MultiTenancyConfig): RequestHandl
       }
       const tenantId = rawHeader;
       if (!tenantId) {
-        // An ABSENT header is the same fail-open case as a malformed one: the tenant
-        // hooks treat a user with no TenantContext as unscoped, so a client that simply
-        // omits the header would see every tenant's rows. With multi-tenancy enabled and
-        // header context configured, every non-admin request must name its tenant.
-        // Admin-role users are exempt because the hooks already bypass filtering for them, and
-        // so is the system user: the system API key is the server-to-server credential (jobs,
-        // callbacks) and belongs to no tenant.
-        if (userPayload.isSystemUser || isAdminUser(userPayload.userRecord as UserInfo, config.adminRoles)) {
+        if (WellKnownUserSource.Instance.IsSystemUser(user)) {
           next();
           return;
         }
@@ -96,18 +109,23 @@ export function CreateTenantMiddleware(config: MultiTenancyConfig): RequestHandl
       // Clone before stamping: userRecord is very often the SHARED UserCache
       // instance, and stamping it in place races concurrent requests for the
       // same user (one request's tenant becomes another's, same-instant).
-      const sessionUser = CloneUserForSessionContext(userPayload.userRecord as UserInfo);
+      const sessionUser = CloneUserForSessionContext(user);
       AttachTenantContext(sessionUser, tenantId, 'header');
       userPayload.userRecord = sessionUser;
       // The auth middleware also exposed the user as req['mjUser'], which the REST routes read
       // directly. Point it at the stamped copy too, or REST would run with no tenant context.
-      const reqRecord = req as unknown as Record<string, unknown>;
-      if (reqRecord['mjUser'] !== undefined) {
-        reqRecord['mjUser'] = sessionUser;
+      if ('mjUser' in req) {
+        req.mjUser = sessionUser;
       }
+      // Authentication bound the original user. SQL calls that use ambient identity need the same clone as REST and GraphQL.
+      next();
+      return;
+    } else if (!HasValidTenantContext(user, config)) {
+      res.status(400).json({ error: 'A valid tenant context is required.' });
+      return;
     }
     next();
-  };
+  });
 }
 
 /** @deprecated Use {@link CreateTenantMiddleware}. */
@@ -149,17 +167,8 @@ export function attachTenantContext(
 /**
  * Determines whether a given entity name should have tenant filtering applied.
  */
-function isEntityScoped(entityName: string, config: MultiTenancyConfig): boolean {
-  // Auto-exclude core MJ entities (entities in the __mj schema)
-  if (config.autoExcludeCoreEntities) {
-    const md = new Metadata(); // global-provider-ok: read-only schema check. Hooks (PreRunViewHook/PreSaveHook) don't carry per-request provider; reading the constant `__mj` schema flag is identical across every provider's catalog.
-    const entity = md.Entities.find(
-      e => e.Name.trim().toLowerCase() === entityName.trim().toLowerCase()
-    );
-    if (entity && entity.SchemaName === '__mj') {
-      return false;
-    }
-  }
+function isEntityScoped(entityName: string, schema: string | undefined, config: MultiTenancyConfig): boolean {
+  if (config.autoExcludeCoreEntities && schema === '__mj') return false;
 
   const normalizedName = entityName.trim().toLowerCase();
   const normalizedScoped = config.scopedEntities.map(e => e.trim().toLowerCase());
@@ -171,6 +180,11 @@ function isEntityScoped(entityName: string, config: MultiTenancyConfig): boolean
 
   // Denylist: all entities are scoped EXCEPT those listed
   return !normalizedScoped.includes(normalizedName);
+}
+
+/** Scoped writes need the stored tenant even when change tracking is disabled. */
+export function IsTenantWriteScoped(entityInfo: EntityInfo, config: MultiTenancyConfig | undefined = CurrentTenantWritePolicy()): boolean {
+  return !!config?.enabled && config.writeProtection !== 'off' && isEntityScoped(entityInfo.Name, entityInfo.SchemaName, config);
 }
 
 /**
@@ -192,8 +206,7 @@ const ALL_FILTER_DIALECTS: SQLParserDialect[] = [new SQLServerDialect(), new Pos
  * ANDed after. A filter such as `1=1) OR (1=1` would close them early and leave the tenant
  * predicate on one side of an OR the caller controls.
  */
-function assertExtraFilterBalanced(extraFilter: string): void {
-  const provider = Metadata.Provider; // global-provider-ok: same rationale as isEntityScoped above — hooks carry no per-request provider
+function assertExtraFilterBalanced(extraFilter: string, provider: IMetadataProvider): void {
   const dialects = provider instanceof DatabaseProviderBase ? [provider.Dialect] : ALL_FILTER_DIALECTS;
   for (const dialect of dialects) {
     const check = IsBalancedSQLFragment(extraFilter, dialect);
@@ -208,19 +221,66 @@ function assertExtraFilterBalanced(extraFilter: string): void {
  * into RunView queries for scoped entities.
  */
 export function CreateTenantPreRunViewHook(config: MultiTenancyConfig): PreRunViewHook {
-  return (params, contextUser) => {
-    // No tenant context → no filtering
-    if (!contextUser?.TenantContext) return params;
+  return (params, contextUser, requestProvider) => {
+    if (!config.enabled) return params;
+
+    const provider = requestProvider ?? Metadata.Provider;
+    const hasTenant = HasValidTenantContext(contextUser, config);
+
+    // If the caller has no valid tenant context, check whether the target entity is actually
+    // tenant-scoped before refusing. Shared/core unscoped entities (e.g. MJ: AI Models) remain
+    // readable for background jobs and non-tenant work.
+    if (!hasTenant) {
+      if (!provider) {
+        throw new Error('[MultiTenancy] A valid tenant context is required.');
+      }
+      if (params.ViewID || params.ViewName || params.ViewEntity) {
+        return RunView.GetEntityNameFromRunViewParams({ ...params, EntityName: undefined }, provider, contextUser)
+          .then(name => {
+            const entity = name && provider.EntityByName(name);
+            if (!entity || (params.EntityName && params.EntityName.trim().toLowerCase() !== entity.Name.toLowerCase())) {
+              throw new Error('[MultiTenancy] A valid tenant context is required.');
+            }
+            if (!isEntityScoped(entity.Name, entity.SchemaName, config)) {
+              return params;
+            }
+            throw new Error('[MultiTenancy] A valid tenant context is required.');
+          });
+      }
+      if (params.EntityName) {
+        const entityInfo = provider.EntityByName(params.EntityName);
+        if (entityInfo && !isEntityScoped(entityInfo.Name, entityInfo.SchemaName, config)) {
+          return params;
+        }
+      }
+      throw new Error('[MultiTenancy] A valid tenant context is required.');
+    }
+
+    if (!contextUser?.TenantContext) return params; // System service account
 
     // Admin users bypass tenant filtering
     if (isAdminUser(contextUser, config.adminRoles)) return params;
 
-    // Resolve entity name from params
-    const entityName = params.EntityName;
-    if (!entityName) return params; // Can't filter without knowing the entity
+    if (!provider) throw new Error('[MultiTenancy] No database provider available for tenant filtering.');
+    const tenantID = contextUser.TenantContext.TenantID;
+    if (params.ViewID || params.ViewName || params.ViewEntity) {
+      // Saved views take precedence over a supplied entity hint.
+      return RunView.GetEntityNameFromRunViewParams({ ...params, EntityName: undefined }, provider, contextUser)
+        .then(name => {
+          const entity = name && provider.EntityByName(name);
+          if (!entity || (params.EntityName && params.EntityName.trim().toLowerCase() !== entity.Name.toLowerCase())) {
+            throw new Error('[MultiTenancy] Unable to resolve the view entity.');
+          }
+          return filterEntity(params, entity.Name, tenantID, provider);
+        });
+    }
+    if (!params.EntityName) throw new Error('[MultiTenancy] Entity name is required.');
+    return filterEntity(params, params.EntityName, tenantID, provider);
+  };
 
-    // Check if this entity should be scoped
-    if (!isEntityScoped(entityName, config)) return params;
+  function filterEntity(params: RunViewParams, entityName: string, tenantID: string, provider: IMetadataProvider): RunViewParams {
+    const entityInfo = provider.EntityByName(entityName);
+    if (!isEntityScoped(entityName, entityInfo?.SchemaName, config)) return params;
 
     // Determine which column holds the tenant ID. The column is operator config, not
     // user input — but it is interpolated into an identifier position, so it must
@@ -228,9 +288,7 @@ export function CreateTenantPreRunViewHook(config: MultiTenancyConfig): PreRunVi
     // out identifier injection through a compromised config), and it is quoted through
     // the platform-appropriate helper rather than hardcoded T-SQL brackets, which are
     // invalid on PostgreSQL.
-    const tenantColumn = config.entityColumnMappings[entityName] ?? config.defaultTenantColumn;
-    const md = new Metadata(); // global-provider-ok: same rationale as isEntityScoped above — hooks carry no per-request provider
-    const entityInfo = md.EntityByName(entityName);
+    const tenantColumn = config.entityColumnMappings[entityInfo?.Name ?? entityName] ?? config.defaultTenantColumn;
     const field = entityInfo?.Fields.find(
       f => !f.IsVirtual && f.Name.trim().toLowerCase() === tenantColumn.trim().toLowerCase()
     );
@@ -243,19 +301,19 @@ export function CreateTenantPreRunViewHook(config: MultiTenancyConfig): PreRunVi
     // Escape the value at construction even though the boundary validated it —
     // defense in depth for future callers that attach TenantContext from sources
     // other than the validated header path.
-    const safeTenantId = contextUser.TenantContext.TenantID.replace(/'/g, "''");
-    const tenantFilter = `${QuoteFilterIdentifier(field.Name)} = '${safeTenantId}'`;
+    const safeTenantId = EscapeSQLString(tenantID);
+    const tenantFilter = `${QuoteFilterIdentifier(field.Name, provider)} = '${safeTenantId}'`;
 
     // Inject the tenant filter
     if (params.ExtraFilter && typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
-      assertExtraFilterBalanced(params.ExtraFilter);
+      assertExtraFilterBalanced(params.ExtraFilter, provider);
       params.ExtraFilter = `(${params.ExtraFilter}) AND (${tenantFilter})`;
     } else {
       params.ExtraFilter = tenantFilter;
     }
 
     return params;
-  };
+  }
 }
 
 /** @deprecated Use {@link CreateTenantPreRunViewHook}. */
@@ -272,9 +330,9 @@ export function createTenantPreRunViewHook(config: MultiTenancyConfig): PreRunVi
  * debug than "refused to build one." A tenant filter must fail closed, loudly, at the
  * point where it can no longer guarantee platform-correct SQL. Exported for tests.
  */
-export function QuoteFilterIdentifier(name: string): string {
-  const provider = Metadata.Provider as unknown as { QuoteIdentifier?: (id: string) => string }; // global-provider-ok: hook-level code, single server provider
-  if (!provider || typeof provider.QuoteIdentifier !== 'function') {
+export function QuoteFilterIdentifier(name: string, requestProvider?: IMetadataProvider): string {
+  const provider = requestProvider ?? Metadata.Provider; // global-provider-ok: preserve single-argument callers without a request provider.
+  if (!provider || !('QuoteIdentifier' in provider) || typeof provider.QuoteIdentifier !== 'function') {
     throw new Error(
       `[MultiTenancy] Cannot quote identifier '${name}': no database provider available to quote it — refusing to fall back to hardcoded bracket syntax, which is invalid on PostgreSQL.`
     );
@@ -282,56 +340,66 @@ export function QuoteFilterIdentifier(name: string): string {
   return provider.QuoteIdentifier(name);
 }
 
-/**
- * Creates a PreSaveHook that validates the tenant column on writes.
- *
- * In 'strict' mode, rejects saves where the tenant column value doesn't
- * match the user's TenantContext. In 'log' mode, warns but allows. In
- * 'off' mode, this hook is a no-op.
- */
-export function CreateTenantPreSaveHook(config: MultiTenancyConfig): PreSaveHook {
-  return (entity, contextUser) => {
-    // No validation needed if write protection is off
-    if (config.writeProtection === 'off') return true;
+function matchesTenant(value: string | number | null | undefined, tenant: string): boolean {
+  if (typeof value !== 'string' && typeof value !== 'number') return false;
+  const stored = String(value);
+  return IsValidUUID(tenant) ? UUIDsEqual(stored, tenant) : stored === tenant;
+}
 
-    // No tenant context → no validation
-    if (!contextUser?.TenantContext) return true;
+type TenantWriteHook<T> = (entity: BaseEntity, user?: UserInfo, provider?: IMetadataProvider) => T;
 
-    // Admin users bypass write validation
-    if (isAdminUser(contextUser, config.adminRoles)) return true;
+export function CreateTenantPreSaveHook(config: MultiTenancyConfig): TenantWriteHook<boolean | string> {
+  return (entity, user, provider) => validateTenantWrite(config, entity, user, provider, 'Save');
+}
 
-    // Check if this entity should be scoped
-    const entityName = entity.EntityInfo?.Name;
-    if (!entityName) return true;
-    if (!isEntityScoped(entityName, config)) return true;
+export function CreateTenantPreDeleteHook(config: MultiTenancyConfig): TenantWriteHook<boolean> {
+  return (entity, user, provider) => validateTenantWrite(config, entity, user, provider, 'Delete') === true;
+}
 
-    // Determine which column holds the tenant ID
-    const tenantColumn = config.entityColumnMappings[entityName] ?? config.defaultTenantColumn;
+/** All write modes require a valid request context for tenant-scoped entities, even when field validation is off. */
+function validateTenantWrite(config: MultiTenancyConfig, entity: BaseEntity, contextUser: UserInfo | undefined,
+    provider: IMetadataProvider | undefined, operation: 'Save' | 'Delete'): boolean | string {
+    if (!config.enabled) return true;
+    if (operation === 'Delete' && contextUser && WellKnownUserSource.Instance.IsSystemUser(contextUser)) return true;
 
-    // Get the value of the tenant column from the entity
-    const tenantFieldValue = entity.Get(tenantColumn);
-
-    // For new records without the tenant column set, auto-assign the tenant ID
-    if (!entity.IsSaved && (tenantFieldValue === null || tenantFieldValue === undefined)) {
-      entity.Set(tenantColumn, contextUser.TenantContext.TenantID);
-      return true;
+    const name = entity.EntityInfo?.Name;
+    const info = provider && name ? provider.EntityByName(name) : entity.EntityInfo;
+    const entityName = info?.Name;
+    // Unscoped/shared entities (e.g. auto-excluded __mj core entities or non-scoped shared entities)
+    // do not belong to a tenant, so work without a tenant context may still save or delete them.
+    if (info && entityName && !isEntityScoped(entityName, info.SchemaName, config)) {
+        return true;
     }
 
-    // Validate the tenant column matches
-    if (tenantFieldValue && String(tenantFieldValue) !== contextUser.TenantContext.TenantID) {
-      const message = `Save rejected: ${entityName} record belongs to tenant '${tenantFieldValue}' but user is in tenant '${contextUser.TenantContext.TenantID}'`;
-      if (config.writeProtection === 'strict') {
-        return message; // Reject with error message
-      }
-      // 'log' mode — warn but allow
-      console.warn(`[MultiTenancy] ${message}`);
+    if (!HasValidTenantContext(contextUser, config)) {
+      return `${operation} rejected: a valid tenant context is required.`;
+    }
+    const tenant = contextUser?.TenantContext;
+    if (!tenant || config.writeProtection === 'off' || isAdminUser(contextUser, config.adminRoles)) return true;
+
+    if (!entityName) return `${operation} rejected: entity metadata is required for tenant validation.`;
+    if (!IsTenantWriteScoped(info, config)) return true;
+
+    const column = config.entityColumnMappings[entityName] ?? config.defaultTenantColumn;
+    const field = entity.GetFieldByName(column.trim());
+    if (!field?.EntityFieldInfo || field.EntityFieldInfo.IsVirtual) {
+      return `${operation} rejected: the tenant column must be a stored field.`;
     }
 
+    if (operation === 'Save' && !entity.IsSaved && field.Value == null) {
+      field.Value = tenant.TenantID;
+    }
+    // An update must belong to the caller both before and after applying the submitted values.
+    if ((operation === 'Save' && !matchesTenant(field.Value, tenant.TenantID)) ||
+        ((operation === 'Delete' || entity.IsSaved) && !matchesTenant(field.OldValue, tenant.TenantID))) {
+      const message = `${operation} rejected: the record does not belong to the current tenant.`;
+      if (config.writeProtection === 'strict') return message;
+      console.warn(`[MultiTenancy] Tenant mismatch on ${entityName}.`);
+    }
     return true;
-  };
 }
 
 /** @deprecated Use {@link CreateTenantPreSaveHook}. */
-export function createTenantPreSaveHook(config: MultiTenancyConfig): PreSaveHook {
+export function createTenantPreSaveHook(config: MultiTenancyConfig): TenantWriteHook<boolean | string> {
   return CreateTenantPreSaveHook(config);
 }

@@ -1,4 +1,4 @@
-import { LogStatus, type QueryDependencySpec, type UserInfo } from '@memberjunction/core';
+import { LogStatus, MarkClientSafeRefusal, type QueryDependencySpec, type UserInfo } from '@memberjunction/core';
 import { MJQueryEntityExtended, QueryEngine } from '@memberjunction/core-entities';
 import { MatchCompositionPath, NormalizeCompositionCategoryPath } from '@memberjunction/sql-parser';
 import type { QueryParameterDefinition } from '@memberjunction/query-processor';
@@ -27,7 +27,7 @@ export class CompositionLookup {
         const saved = MatchCompositionPath(path.CategoryPath, path.Name, QueryEngine.Instance.Queries);
         if (saved.Kind === 'Exact') return CompositionLookup.savedResolution(saved.Target, inlineDependencies);
         if (saved.Kind === 'Ambiguous' && saved.Exact) {
-            throw new Error(`Ambiguous query reference: "${path.FullPath}" matches ${saved.Count} queries with the same category path and name.`);
+            throw MarkClientSafeRefusal(new Error(`Ambiguous query reference: "${path.FullPath}" matches ${saved.Count} queries with the same category path and name.`));
         }
         if (inline.Kind === 'PartialPath') {
             CompositionLookup.logPartialPath(path, inline.FullPath);
@@ -37,7 +37,7 @@ export class CompositionLookup {
             CompositionLookup.logPartialPath(path, saved.FullPath);
             return CompositionLookup.savedResolution(saved.Target, inlineDependencies);
         }
-        throw new Error(CompositionLookup.NotFoundMessage(path));
+        throw MarkClientSafeRefusal(new Error(CompositionLookup.NotFoundMessage(path)));
     }
 
     private static inlineResolution(inline: QueryDependencySpec): ResolvedComposition {
@@ -71,17 +71,17 @@ export class CompositionLookup {
         if (resolved.IsInline) return;
         const query = resolved.Query;
         if (!query.Reusable) {
-            throw new Error(`Query "${path.FullPath}" (${query.Name}) is not marked as Reusable. Set Reusable=true on the query to allow composition.`);
+            throw MarkClientSafeRefusal(new Error(`Query "${path.FullPath}" (${query.Name}) is not marked as Reusable. Set Reusable=true on the query to allow composition.`));
         }
         if (!query.IsApproved) {
-            throw new Error(`Query "${path.FullPath}" (${query.Name}) is not Approved (status: ${query.Status}). Only Approved queries can be composed.`);
+            throw MarkClientSafeRefusal(new Error(`Query "${path.FullPath}" (${query.Name}) is not Approved (status: ${query.Status}). Only Approved queries can be composed.`));
         }
         if (!user) {
-            throw new Error(`Query "${path.FullPath}" (${query.Name}) is composed, which requires a context user so permission to run it can be checked.`);
+            throw MarkClientSafeRefusal(new Error(`Query "${path.FullPath}" (${query.Name}) is composed, which requires a context user so permission to run it can be checked.`));
         }
         if (!query.UserCanRun(user).canRun) {
             // Worded exactly as a reference that names no query, so a refusal does not confirm the query exists.
-            throw new Error(CompositionLookup.NotFoundMessage(path));
+            throw MarkClientSafeRefusal(new Error(CompositionLookup.NotFoundMessage(path)));
         }
     }
 
