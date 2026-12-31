@@ -27,6 +27,7 @@ import { PostgreSQLDataProvider, PostgreSQLRLSEnforcementDriver } from '@memberj
 import type { IRowLevelSecurityEnforcementAnalysis } from '@memberjunction/sql-parser';
 import type { EntityAccessPolicyInput } from '@memberjunction/core-entities-server';
 import { MjCoreSchema, type RLSEnforcementConfig } from '../Config/config';
+import { ApplyDDLAtomically } from './atomicDDL';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 import {
     ReconcileDeclarativeRecordAccess,
@@ -241,11 +242,6 @@ interface DowngradeFiltersInput {
     filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>;
     activePlatform: ActivePlatform;
     errorMessage: string;
-}
-
-interface RLSApplyResult {
-    readonly Applied: boolean;
-    readonly ErrorMessage?: string;
 }
 
 const ENTITY_ACCESS_POLICY_COLUMNS = [
@@ -730,7 +726,9 @@ async function applyDropEnforcementDDL(
     if (dropDDL.trim().length === 0) {
         return;
     }
-    const dropRes = await applyEntityRLSDDLAtomically(ctx.conn!, dropDDL, ctx.activePlatform);
+    const dropRes = await ApplyDDLAtomically(ctx.conn!, dropDDL, ctx.activePlatform, {
+        Label: `the RLS policy drop for '${entityName}'`,
+    });
     if (dropRes.Applied) {
         acc.policiesDropped.push(entityName);
         return;
@@ -827,7 +825,9 @@ async function applyOrSkipEntityDDL(
         return true;
     }
 
-    const applyResult = await applyEntityRLSDDLAtomically(ctx.conn!, combinedDDL, ctx.activePlatform);
+    const applyResult = await ApplyDDLAtomically(ctx.conn!, combinedDDL, ctx.activePlatform, {
+        Label: `RLS policies for '${resolved.entity.Name}'`,
+    });
     if (applyResult.Applied) {
         acc.policiesApplied.push(resolved.entity.Name);
         return true;
@@ -1045,50 +1045,6 @@ async function loadActiveEntityAccessPoliciesForReconcile(
         }
         return { Policies: [], Errors: [`Failed loading EntityAccessPolicy metadata: ${msg}`] };
     }
-}
-
-async function runDDLBatches(
-    runner: { query: (sql: string) => Promise<unknown> },
-    batches: readonly string[],
-    commit?: () => Promise<void>
-): Promise<RLSApplyResult> {
-    try {
-        for (const batch of batches) {
-            await runner.query(batch);
-        }
-        if (commit) {
-            await commit();
-        }
-        return { Applied: true };
-    } catch (err) {
-        return { Applied: false, ErrorMessage: getErrorMessage(err) };
-    }
-}
-
-async function applyEntityRLSDDLAtomically(
-    conn: CodeGenConnection,
-    combinedDDL: string,
-    activePlatform: ActivePlatform
-): Promise<RLSApplyResult> {
-    const batches = activePlatform === 'sqlserver'
-        ? combinedDDL.split(/^\s*GO\s*$/gim).map((b) => b.trim()).filter((b) => b.length > 0)
-        : [combinedDDL];
-
-    if (typeof conn.beginTransaction !== 'function') {
-        return runDDLBatches(conn, batches);
-    }
-
-    const tx = await conn.beginTransaction();
-    const result = await runDDLBatches(tx, batches, () => tx.commit());
-    if (result.Applied) {
-        return result;
-    }
-    try {
-        await tx.rollback();
-    } catch (rollbackErr) {
-        LogWarning(`   RLS enforcement rollback warning: ${getErrorMessage(rollbackErr)}`);
-    }
-    return result;
 }
 
 async function downgradeEntityFiltersOnApplyFailure(
