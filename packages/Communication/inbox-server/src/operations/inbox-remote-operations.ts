@@ -211,7 +211,7 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
           delete raw['SyncLeaseOwner'];
           delete raw['SyncLeaseExpiresAt'];
           const acctDriver = a.ChannelTypeID ? driverByChannelTypeId.Get(a.ChannelTypeID) : undefined;
-          const acctCovered = IsAccountCoveredByOrgBackgroundSync(acctDriver, orgBgPolicy);
+          const acctCovered = IsAccountCoveredByOrgBackgroundSync(a.ID, acctDriver, orgBgPolicy);
           return {
             ...raw,
             MaxSyncLookbackDays: maxSyncLookbackDays,

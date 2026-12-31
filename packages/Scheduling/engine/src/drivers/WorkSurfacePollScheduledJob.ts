@@ -29,6 +29,7 @@ import {
 } from '@memberjunction/ai-agents';
 import { BaseScheduledJob, type ScheduledJobExecutionContext } from '../BaseScheduledJob';
 import {
+    IsInboxAccountCoveredByBackgroundSync,
     IsInboxDriverCoveredByBackgroundSync,
     ResolveActiveInboxBackgroundSyncCoverage,
 } from './InboxBackgroundSyncScheduledJobDriver';
@@ -89,7 +90,7 @@ export type WorkSurfacePollDiscoverCandidatesFn = (params: {
     Provider?: IMetadataProvider;
     SurfaceCodes?: readonly string[];
     MaxUsers: number;
-}) => Promise<{ OrgEnabledSurfaceCodes: string[]; EligibleUserIDs: string[] }>;
+}) => Promise<{ OrgEnabledSurfaceCodes: string[]; EligibleUserIDs: string[]; EnabledSurfacesByUser?: UUIDMap<string[]> }>;
 
 /** Injectable per-user attention-pass runner seam for deterministic unit testing. */
 export type WorkSurfacePollRunAttentionPassFn = (
@@ -161,7 +162,9 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
 
         try {
             const skipInboxCovered = config.SkipInboxCoveredSurfaces !== false;
-            const candidateScanLimit = skipInboxCovered ? Math.min(maxUsers * 4, HARD_MAX_USERS_PER_POLL_RUN * 4) : maxUsers;
+            // R2-M12: When skipping Inbox-covered surfaces, scan full eligible candidate population so
+            // leading covered users cannot starve later uncovered users.
+            const candidateScanLimit = skipInboxCovered ? Number.MAX_SAFE_INTEGER : maxUsers;
             const discovery = await this.discoverCandidatesFn({
                 ContextUser: context.ContextUser,
                 Provider: context.Provider,
@@ -221,8 +224,11 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                     ? normalizedSurfaceCodes
                     : discovery.OrgEnabledSurfaceCodes;
 
+            // R2-M17: Track attempted passes separately from UsersProcessed so throwing or zero-work
+            // attention passes cannot exceed MaxUsersPerRun.
+            let usersAttempted = 0;
             for (const userId of candidateUserIds) {
-                if (totals.UsersProcessed >= maxUsers) {
+                if (usersAttempted >= maxUsers) {
                     break;
                 }
                 const coveredForUser = coverageUnknown
@@ -230,14 +236,18 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                     : inboxCoverage.InboxBackgroundSyncActive
                       ? inboxCoverage.CoveredSurfacesByUser.Get(userId)
                       : undefined;
+                const userOptedInCodes = discovery.EnabledSurfacesByUser?.Get(userId);
+                const candidateSurfacesForUser =
+                    userOptedInCodes && userOptedInCodes.length > 0 ? userOptedInCodes : effectiveSurfaceCodes;
                 const userSurfaceCodes = this.filterSurfacesNotCoveredByInbox(
-                    effectiveSurfaceCodes,
+                    candidateSurfacesForUser,
                     coveredForUser,
                     totals
                 );
                 if (userSurfaceCodes.length === 0) {
                     continue;
                 }
+                usersAttempted++;
                 await this.pollSingleUserIsolated(
                     userId,
                     context,
@@ -538,7 +548,7 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
     Provider?: IMetadataProvider;
     SurfaceCodes?: readonly string[];
     MaxUsers: number;
-}): Promise<{ OrgEnabledSurfaceCodes: string[]; EligibleUserIDs: string[] }> {
+}): Promise<{ OrgEnabledSurfaceCodes: string[]; EligibleUserIDs: string[]; EnabledSurfacesByUser: UUIDMap<string[]> }> {
     const rv = params.Provider ? RunView.FromMetadataProvider(params.Provider) : new RunView();
     const systemUser = await resolveSystemUserForPollDiscovery(params.ContextUser, params.Provider);
     const surfaceRes = await rv.RunView<MJWorkSurfaceTypeEntity>(
@@ -557,26 +567,27 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
         params.SurfaceCodes && params.SurfaceCodes.length > 0
             ? new Set(params.SurfaceCodes.map((c) => c.trim().toLowerCase()).filter(Boolean))
             : null;
-    const enabledSurfaceIds = new UUIDSet();
+    const surfaceIdToCode = new UUIDMap<string>();
     const orgEnabledSurfaceCodes: string[] = [];
     for (const surface of surfaceRes.Results) {
         if (filterCodes && !filterCodes.has(surface.Code.trim().toLowerCase())) {
             continue;
         }
-        enabledSurfaceIds.Add(surface.ID);
+        surfaceIdToCode.Set(surface.ID, surface.Code);
         orgEnabledSurfaceCodes.push(surface.Code);
     }
 
-    if (enabledSurfaceIds.Size === 0) {
-        return { OrgEnabledSurfaceCodes: [], EligibleUserIDs: [] };
+    const enabledSurfacesByUser = new UUIDMap<string[]>();
+    if (surfaceIdToCode.Size === 0) {
+        return { OrgEnabledSurfaceCodes: [], EligibleUserIDs: [], EnabledSurfacesByUser: enabledSurfacesByUser };
     }
 
-    const prefRes = await rv.RunView<{ UserID: string; WorkSurfaceTypeID: string }>(
+    const prefRes = await rv.RunView<{ ID?: string; UserID: string; WorkSurfaceTypeID: string }>(
         {
             EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
             ExtraFilter: 'IsEnabled = 1',
-            Fields: ['UserID', 'WorkSurfaceTypeID'],
-            OrderBy: 'LastSyncedAt ASC',
+            Fields: ['ID', 'UserID', 'WorkSurfaceTypeID'],
+            OrderBy: 'LastSyncedAt ASC, ID ASC',
             ResultType: 'simple',
         },
         systemUser
@@ -589,27 +600,37 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
     const seenUsers = new UUIDSet();
     const eligibleUserIds: string[] = [];
     for (const row of prefRes.Results) {
-        if (!enabledSurfaceIds.Has(row.WorkSurfaceTypeID)) {
+        const surfaceCode = surfaceIdToCode.Get(row.WorkSurfaceTypeID);
+        if (!surfaceCode) {
             continue;
         }
         const uid = row.UserID?.trim();
-        if (!uid || seenUsers.Has(uid)) {
+        if (!uid) {
             continue;
         }
         // Skip deactivated/unknown users BEFORE counting toward MaxUsers so active users are not starved
         if (activeUserIds && !activeUserIds.Has(uid)) {
             continue;
         }
-        seenUsers.Add(uid);
-        eligibleUserIds.push(uid);
-        if (eligibleUserIds.length >= params.MaxUsers) {
-            break;
+        if (!seenUsers.Has(uid)) {
+            if (eligibleUserIds.length >= params.MaxUsers) {
+                continue;
+            }
+            seenUsers.Add(uid);
+            eligibleUserIds.push(uid);
+            enabledSurfacesByUser.Set(uid, [surfaceCode]);
+        } else {
+            const list = enabledSurfacesByUser.Get(uid);
+            if (list && !list.some((c) => c.toLowerCase() === surfaceCode.toLowerCase())) {
+                list.push(surfaceCode);
+            }
         }
     }
 
     return {
         OrgEnabledSurfaceCodes: orgEnabledSurfaceCodes,
         EligibleUserIDs: eligibleUserIds,
+        EnabledSurfacesByUser: enabledSurfacesByUser,
     };
 }
 
@@ -642,20 +663,37 @@ export async function DiscoverInboxCoveredWorkSurfaces(params: {
     return discoverInboxCoveredWorkSurfacesCrossDialect(rv, params.Provider, systemUser, params.EligibleUserIDs);
 }
 
+interface CoveredChannelMapping {
+    SurfaceCode: string;
+    DriverClass: string;
+}
+
+const SURFACE_TO_PROVIDER_FAMILY: Readonly<Record<string, 'microsoft' | 'google'>> = {
+    microsoftmail: 'microsoft',
+    teamschat: 'microsoft',
+    gmail: 'google',
+};
+
 async function loadCoveredInboxDriverSurfaceMap(
     rv: RunView,
     systemUser: UserInfo,
     coverage: Awaited<ReturnType<typeof ResolveActiveInboxBackgroundSyncCoverage>>
-): Promise<{ Success: boolean; Map: UUIDMap<string>; ErrorMessage?: string }> {
+): Promise<{ Success: boolean; Map: UUIDMap<CoveredChannelMapping>; ErrorMessage?: string }> {
     const driverToSurfaceCode = new Map<string, string>();
     for (const [surfaceCode, driverClass] of Object.entries(WORK_SURFACE_TO_INBOX_DRIVER_MAP)) {
-        if (IsInboxDriverCoveredByBackgroundSync(driverClass, coverage)) {
-            driverToSurfaceCode.set(driverClass.toLowerCase(), surfaceCode);
+        const normDriver = driverClass.toLowerCase();
+        // Include any overlapping driver matched by at least one active job predicate (even account-targeted jobs);
+        // individual accounts are then verified via IsInboxAccountCoveredByBackgroundSync below (R2-H08).
+        const anyJobMatchesDriver = coverage.JobPredicates
+            ? coverage.JobPredicates.some((p) => p.DriverFilter === null || p.DriverFilter.has(normDriver))
+            : IsInboxDriverCoveredByBackgroundSync(driverClass, coverage);
+        if (anyJobMatchesDriver) {
+            driverToSurfaceCode.set(normDriver, surfaceCode);
         }
     }
-    const channelIdToSurface = new UUIDMap<string>();
+    const channelIdToMapping = new UUIDMap<CoveredChannelMapping>();
     if (driverToSurfaceCode.size === 0) {
-        return { Success: true, Map: channelIdToSurface };
+        return { Success: true, Map: channelIdToMapping };
     }
     const channelRes = await rv.RunView<{ ID: string; DriverClass: string }>(
         {
@@ -667,50 +705,164 @@ async function loadCoveredInboxDriverSurfaceMap(
         systemUser
     );
     if (!channelRes.Success) {
-        return { Success: false, Map: channelIdToSurface, ErrorMessage: channelRes.ErrorMessage || 'Failed to load MJ: Inbox Channel Types' };
+        return {
+            Success: false,
+            Map: channelIdToMapping,
+            ErrorMessage: channelRes.ErrorMessage || 'Failed to load MJ: Inbox Channel Types',
+        };
     }
     for (const ch of channelRes.Results) {
-        const mapped = driverToSurfaceCode.get((ch.DriverClass ?? '').trim().toLowerCase());
-        if (mapped && ch.ID) {
-            channelIdToSurface.Set(ch.ID, mapped);
+        const normDriver = (ch.DriverClass ?? '').trim().toLowerCase();
+        const mappedSurface = driverToSurfaceCode.get(normDriver);
+        if (mappedSurface && ch.ID) {
+            channelIdToMapping.Set(ch.ID, { SurfaceCode: mappedSurface, DriverClass: ch.DriverClass });
         }
     }
-    return { Success: true, Map: channelIdToSurface };
+    return { Success: true, Map: channelIdToMapping };
 }
 
+/**
+ * R2-H08: Evaluates exact per-account AND per-connected-account coverage so:
+ * 1. An account-targeted job covering account A never suppresses unrelated account B.
+ * 2. A user with two active connected accounts for the same provider family (e.g. two Microsoft
+ *    mailboxes) only suppresses that surface when EVERY active connected account for that family
+ *    is covered by an active, healthy, job-matched Inbox account.
+ */
 async function loadUserInboxCoveredSurfaceMap(
     rv: RunView,
     systemUser: UserInfo,
     eligibleUserIDs: readonly string[],
-    channelIdToSurface: UUIDMap<string>
+    channelIdToMapping: UUIDMap<CoveredChannelMapping>,
+    coverage: Awaited<ReturnType<typeof ResolveActiveInboxBackgroundSyncCoverage>>
 ): Promise<{ Success: boolean; Map: UUIDMap<Set<string>>; ErrorMessage?: string }> {
     const coveredByUser = new UUIDMap<Set<string>>();
     const userIn = eligibleUserIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-    const channelIn = [...channelIdToSurface.Keys()].map((id) => `'${EscapeSQLString(id)}'`).join(',');
-    const acctRes = await rv.RunView<{ OwnerUserID: string | null; ChannelTypeID: string }>(
-        {
-            EntityName: 'MJ: Inbox Accounts',
-            ExtraFilter: `IsActive = 1 AND HealthStatus <> 'Reauth Required' AND ChannelTypeID IN (${channelIn}) AND OwnerUserID IN (${userIn})`,
-            Fields: ['OwnerUserID', 'ChannelTypeID'],
-            BypassCache: true,
-            ResultType: 'simple',
-        },
-        systemUser
-    );
+    const channelIn = [...channelIdToMapping.Keys()].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+
+    const [acctRes, ucaTypesRes, ucaRes] = await Promise.all([
+        rv.RunView<{ ID: string; OwnerUserID: string | null; ChannelTypeID: string; UserConnectedAccountID?: string | null }>(
+            {
+                EntityName: 'MJ: Inbox Accounts',
+                ExtraFilter: `IsActive = 1 AND HealthStatus <> 'Reauth Required' AND ChannelTypeID IN (${channelIn}) AND OwnerUserID IN (${userIn})`,
+                Fields: ['ID', 'OwnerUserID', 'ChannelTypeID', 'UserConnectedAccountID'],
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            systemUser
+        ),
+        rv
+            .RunView<{ ID: string; Name?: string | null; Code?: string | null }>(
+                {
+                    EntityName: 'MJ: User Connected Account Types',
+                    Fields: ['ID', 'Name', 'Code'],
+                    ResultType: 'simple',
+                },
+                systemUser
+            )
+            .catch(() => ({ Success: false, Results: [] as Array<{ ID: string; Name?: string | null; Code?: string | null }> })),
+        rv
+            .RunView<{ ID: string; UserID: string; TypeID: string }>(
+                {
+                    EntityName: 'MJ: User Connected Accounts',
+                    ExtraFilter: `Status = 'Connected' AND UserID IN (${userIn})`,
+                    Fields: ['ID', 'UserID', 'TypeID'],
+                    BypassCache: true,
+                    ResultType: 'simple',
+                },
+                systemUser
+            )
+            .catch(() => ({ Success: false, Results: [] as Array<{ ID: string; UserID: string; TypeID: string }> })),
+    ]);
+
     if (!acctRes.Success) {
         return { Success: false, Map: coveredByUser, ErrorMessage: acctRes.ErrorMessage || 'Failed to load MJ: Inbox Accounts' };
     }
+
+    // Map TypeID -> provider family ('microsoft' | 'google')
+    const ucaTypeFamily = new UUIDMap<'microsoft' | 'google'>();
+    if (ucaTypesRes.Success) {
+        for (const t of ucaTypesRes.Results) {
+            const label = `${t.Name ?? ''} ${t.Code ?? ''}`.toLowerCase();
+            if (label.includes('microsoft') || label.includes('office') || label.includes('outlook') || label.includes('azure')) {
+                ucaTypeFamily.Set(t.ID, 'microsoft');
+            } else if (label.includes('google') || label.includes('gmail')) {
+                ucaTypeFamily.Set(t.ID, 'google');
+            }
+        }
+    }
+
+    // Active connected account IDs grouped by user -> family
+    const activeUcasByUserFamily = new UUIDMap<Map<'microsoft' | 'google', UUIDSet>>();
+    if (ucaRes.Success && ucaTypeFamily.Size > 0) {
+        for (const uca of ucaRes.Results) {
+            const fam = ucaTypeFamily.Get(uca.TypeID);
+            if (!fam || !uca.UserID || !uca.ID) continue;
+            let famMap = activeUcasByUserFamily.Get(uca.UserID);
+            if (!famMap) {
+                famMap = new Map<'microsoft' | 'google', UUIDSet>();
+                activeUcasByUserFamily.Set(uca.UserID, famMap);
+            }
+            let ids = famMap.get(fam);
+            if (!ids) {
+                ids = new UUIDSet();
+                famMap.set(fam, ids);
+            }
+            ids.Add(uca.ID);
+        }
+    }
+
+    // Track covered Inbox accounts per (user, surface): both total count and covered UCA IDs
+    const coveredInfoByUser = new UUIDMap<Map<string, { HasUnboundCovered: boolean; CoveredUcaIds: UUIDSet }>>();
     for (const acct of acctRes.Results) {
         const uid = acct.OwnerUserID?.trim();
-        const surface = acct.ChannelTypeID ? channelIdToSurface.Get(acct.ChannelTypeID) : undefined;
-        if (!uid || !surface) continue;
-        let set = coveredByUser.Get(uid);
-        if (!set) {
-            set = new Set<string>();
-            coveredByUser.Set(uid, set);
+        const mapping = acct.ChannelTypeID ? channelIdToMapping.Get(acct.ChannelTypeID) : undefined;
+        if (!uid || !mapping) continue;
+        if (!IsInboxAccountCoveredByBackgroundSync(acct.ID, mapping.DriverClass, coverage)) {
+            continue;
         }
-        set.add(surface);
+        let surfaceMap = coveredInfoByUser.Get(uid);
+        if (!surfaceMap) {
+            surfaceMap = new Map();
+            coveredInfoByUser.Set(uid, surfaceMap);
+        }
+        let entry = surfaceMap.get(mapping.SurfaceCode);
+        if (!entry) {
+            entry = { HasUnboundCovered: false, CoveredUcaIds: new UUIDSet() };
+            surfaceMap.set(mapping.SurfaceCode, entry);
+        }
+        if (acct.UserConnectedAccountID) {
+            entry.CoveredUcaIds.Add(acct.UserConnectedAccountID);
+        } else {
+            entry.HasUnboundCovered = true;
+        }
     }
+
+    for (const [uid, surfaceMap] of coveredInfoByUser) {
+        const userFamilies = activeUcasByUserFamily.Get(uid);
+        for (const [surface, info] of surfaceMap.entries()) {
+            const fam = SURFACE_TO_PROVIDER_FAMILY[surface];
+            const requiredUcas = fam && userFamilies ? userFamilies.get(fam) : undefined;
+            if (requiredUcas && requiredUcas.Size > 0 && !info.HasUnboundCovered) {
+                let allCovered = true;
+                for (const ucaId of requiredUcas) {
+                    if (!info.CoveredUcaIds.Has(ucaId)) {
+                        allCovered = false;
+                        break;
+                    }
+                }
+                if (!allCovered) {
+                    continue;
+                }
+            }
+            let set = coveredByUser.Get(uid);
+            if (!set) {
+                set = new Set<string>();
+                coveredByUser.Set(uid, set);
+            }
+            set.add(surface);
+        }
+    }
+
     return { Success: true, Map: coveredByUser };
 }
 
@@ -753,7 +905,7 @@ async function discoverInboxCoveredWorkSurfacesCrossDialect(
                 CoveredSurfacesByUser: new UUIDMap<Set<string>>(),
             };
         }
-        const userMapRes = await loadUserInboxCoveredSurfaceMap(rv, systemUser, eligibleUserIDs, channelMapRes.Map);
+        const userMapRes = await loadUserInboxCoveredSurfaceMap(rv, systemUser, eligibleUserIDs, channelMapRes.Map, coverage);
         if (!userMapRes.Success) {
             return {
                 Status: 'unknown',

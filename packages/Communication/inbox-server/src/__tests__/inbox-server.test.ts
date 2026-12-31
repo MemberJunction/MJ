@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1095,7 +1096,9 @@ function createStrictInMemoryProvider(opts: {
       return { Success: true, Results: results, TotalRowCount: totalCount, ErrorMessage: '' };
     },
   };
-  return provider as unknown as IMetadataProvider;
+  const typedProvider = provider as unknown as IMetadataProvider;
+  AllowInMemoryAccountSyncLeaseForTestProvider(typedProvider);
+  return typedProvider;
 }
 
 const tempDirs: string[] = [];
@@ -8380,6 +8383,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
         return entity;
       },
     } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(provider);
 
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
     const first = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
@@ -9035,6 +9039,7 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
         },
       }),
     } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(provider);
 
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
     // Run two consecutive syncs where the reply on the existing thread fails both times.

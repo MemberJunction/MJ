@@ -6,6 +6,10 @@ import { BaseScheduledJob, type ScheduledJobExecutionContext } from '../BaseSche
 import {
     DiscoverDueInboxAccounts,
     InboxBackgroundSyncScheduledJobDriver,
+    IsInboxAccountCoveredByBackgroundSync,
+    IsInboxDriverCoveredByBackgroundSync,
+    ParseAndValidateInboxBackgroundSyncJobConfiguration,
+    ResolveActiveInboxBackgroundSyncCoverage,
     ResolveInboxAccountOwner,
     type DueInboxAccountCandidate,
     type InboxBackgroundAccountSyncRequest,
@@ -53,7 +57,23 @@ function makeContext(
         } as unknown as MJScheduledJobEntity,
         Run: { ID: '77777777-7777-4777-8777-777777777772' } as unknown as MJScheduledJobRunEntity,
         ContextUser: makeUser(SYSTEM_USER_ID, 'System'),
-        Provider: overrides?.Provider ?? ({} as IMetadataProvider),
+        Provider:
+            overrides?.Provider ??
+            ({
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === 'MJ: User Connected Accounts') {
+                        const filter = params.ExtraFilter ?? '';
+                        if (filter.includes('88888888-8888-4888-8888-888888888882')) {
+                            return { Success: true, Results: [{ UserID: USER_B_ID }] };
+                        }
+                        if (filter.includes('88888888-8888-4888-8888-888888888883')) {
+                            return { Success: true, Results: [{ UserID: INACTIVE_USER_ID }] };
+                        }
+                        return { Success: true, Results: [{ UserID: USER_A_ID }] };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as IMetadataProvider),
         heartbeat: overrides?.heartbeat,
     };
 }
@@ -114,7 +134,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         const heartbeatSpy = vi.fn(async () => undefined);
 
         const driver = new InboxBackgroundSyncScheduledJobDriver({
-            DiscoverDueAccounts: async () => [
+            DiscoverAccounts: async () => [
                 makeCandidate({ ID: 'acct-inactive-owner', OwnerUserID: INACTIVE_USER_ID }),
                 makeCandidate({ ID: 'acct-alice-outlook', OwnerUserID: USER_A_ID, ChannelDriverClass: 'OutlookGraph' }),
                 makeCandidate({ ID: 'acct-bob-teams', OwnerUserID: USER_B_ID, ChannelTypeID: CH_TEAMS_ID, ChannelDriverClass: 'TeamsDelegatedChat' }),
@@ -124,7 +144,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
                 const u = Account.OwnerUserID ? ownerById.get(Account.OwnerUserID) : null;
                 return u && u.IsActive ? u : null;
             },
-            SyncAccount: async (req) => {
+            ExecuteAccountSync: async (req) => {
                 executedCalls.push({ AccountID: req.AccountID, OwnerUserID: req.OwnerUser.ID });
                 return { Success: true, SyncedThreads: 1, SyncedMessages: 2 };
             },
@@ -153,9 +173,9 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         );
 
         const driver = new InboxBackgroundSyncScheduledJobDriver({
-            DiscoverDueAccounts: async () => candidates,
+            DiscoverAccounts: async () => candidates,
             ResolveAccountOwner: async () => userA,
-            SyncAccount: async () => {
+            ExecuteAccountSync: async () => {
                 inFlight++;
                 maxInFlight = Math.max(maxInFlight, inFlight);
                 await new Promise((r) => setTimeout(r, 15));
@@ -165,7 +185,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         });
 
         const ctx = makeContext({ BatchSize: 6, MaxConcurrency: 2 });
-        (ctx.Provider as unknown as { CreateIndependentInstance?: () => Promise<IMetadataProvider> }).CreateIndependentInstance = async () => ctx.Provider;
+        (ctx.Provider as unknown as { CreateIndependentInstance?: () => Promise<IMetadataProvider> }).CreateIndependentInstance = async () => ({ ...ctx.Provider }) as IMetadataProvider;
         const res = await driver.Execute(ctx);
         expect(res.Success).toBe(true);
         expect(maxInFlight).toBeLessThanOrEqual(2);
@@ -177,14 +197,14 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         const userA = makeUser(USER_A_ID, 'Alice');
         const userB = makeUser(USER_B_ID, 'Bob');
         const driver = new InboxBackgroundSyncScheduledJobDriver({
-            DiscoverDueAccounts: async () => [
+            DiscoverAccounts: async () => [
                 makeCandidate({ ID: 'acct-throws', OwnerUserID: USER_A_ID, ChannelDriverClass: 'OutlookGraph' }),
                 makeCandidate({ ID: 'acct-reauth', OwnerUserID: USER_A_ID, ChannelDriverClass: 'TeamsDelegatedChat' }),
                 makeCandidate({ ID: 'acct-locked', OwnerUserID: USER_B_ID, ChannelDriverClass: 'GmailOAuth' }),
                 makeCandidate({ ID: 'acct-ok', OwnerUserID: USER_B_ID, ChannelDriverClass: 'SendGridMail', AgentID: 'agent-1', UserConnectedAccountID: null }),
             ],
             ResolveAccountOwner: async ({ Account }) => (Account.OwnerUserID === USER_A_ID ? userA : userB),
-            SyncAccount: async (req: InboxBackgroundAccountSyncRequest) => {
+            ExecuteAccountSync: async (req: InboxBackgroundAccountSyncRequest) => {
                 if (req.AccountID === 'acct-throws') {
                     throw new Error('Upstream failure Bearer eyJhbGciOiJIUzI1NiJ9.secret.sig');
                 }
@@ -272,15 +292,15 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         try {
             // Active personal owner resolves strictly to that owner
             const personalRes = await ResolveInboxAccountOwner({
-                Account: makeCandidate({ OwnerUserID: USER_A_ID }),
+                Account: makeCandidate({ OwnerUserID: USER_A_ID, UserConnectedAccountID: null }),
                 SystemUser: systemUser,
-                Provider: {} as IMetadataProvider,
+                Provider: { RunView: vi.fn(async () => ({ Success: true, Results: [] })) } as unknown as IMetadataProvider,
             });
             expect(personalRes?.ID).toBe(USER_A_ID);
 
             // Inactive personal owner returns null (NEVER falls back to System)
             const inactiveRes = await ResolveInboxAccountOwner({
-                Account: makeCandidate({ OwnerUserID: INACTIVE_USER_ID }),
+                Account: makeCandidate({ OwnerUserID: INACTIVE_USER_ID, UserConnectedAccountID: null }),
                 SystemUser: systemUser,
                 Provider: {} as IMetadataProvider,
             });
@@ -395,7 +415,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
 
         const synced: string[] = [];
         const driver = new InboxBackgroundSyncScheduledJobDriver({
-            DiscoverDueAccounts: async () => [
+            DiscoverAccounts: async () => [
                 makeCandidate({ ID: 'acct-bad-owner', OwnerUserID: 'broken-user' }),
                 makeCandidate({ ID: 'acct-healthy', OwnerUserID: USER_A_ID }),
             ],
@@ -405,7 +425,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
                 }
                 return userA;
             },
-            SyncAccount: async (req) => {
+            ExecuteAccountSync: async (req) => {
                 synced.push(req.AccountID);
                 return { Success: true, SyncedThreads: 1, SyncedMessages: 1 };
             },
@@ -419,5 +439,209 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         expect(res.Success).toBe(false);
         expect(res.ErrorMessage).not.toContain('rt-secret-99');
         expect(res.ErrorMessage).not.toContain('cs-secret-88');
+    });
+
+    it('R2-H08 & R2-M13: account-targeted job covers ONLY targeted AccountIDs, and malformed/empty configs never advertise coverage', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'System');
+        const acctA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const acctB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+        const fakeProvider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Scheduled Job Types') {
+                    return { Success: true, Results: [{ ID: 'jt-1' }] };
+                }
+                if (params.EntityName === 'MJ: Scheduled Jobs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'job-1', Configuration: JSON.stringify({ AccountIDs: [acctA] }) },
+                            { ID: 'job-malformed', Configuration: '{not-valid-json' },
+                            { ID: 'job-empty-accts', Configuration: JSON.stringify({ AccountIDs: [] }) },
+                            { ID: 'job-bad-bounds', Configuration: JSON.stringify({ BatchSize: 0 }) },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const cov = await ResolveActiveInboxBackgroundSyncCoverage(fakeProvider, systemUser);
+        expect(cov.Status).toBe('active');
+        expect(IsInboxAccountCoveredByBackgroundSync(acctA, 'OutlookGraph', cov)).toBe(true);
+        expect(IsInboxAccountCoveredByBackgroundSync(acctB, 'OutlookGraph', cov)).toBe(false);
+        expect(IsInboxAccountCoveredByBackgroundSync(acctB, 'GmailOAuth', cov)).toBe(false);
+        expect(IsInboxDriverCoveredByBackgroundSync('GmailOAuth', cov)).toBe(false);
+
+        const emptyParsed = ParseAndValidateInboxBackgroundSyncJobConfiguration(JSON.stringify({ AccountIDs: [] }));
+        expect(emptyParsed.Valid).toBe(true);
+        expect(emptyParsed.MatchNone).toBe(true);
+
+        const badAcctParsed = ParseAndValidateInboxBackgroundSyncJobConfiguration(JSON.stringify({ AccountIDs: ['not-a-uuid'] }));
+        expect(badAcctParsed.Valid).toBe(false);
+    });
+
+    it('R2-H09: paged inline principal filtering reaches eligible account #151 past 150 inactive leading accounts without starvation', async () => {
+        const userA = makeUser(USER_A_ID, 'Alice', true);
+        const allRows = [
+            ...Array.from({ length: 150 }, (_, i) => ({
+                ID: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+                ChannelTypeID: CH_OUTLOOK_ID,
+                AccountScope: 'Personal',
+                OwnerUserID: INACTIVE_USER_ID,
+                UserConnectedAccountID: null,
+                CredentialID: null,
+                AgentID: null,
+                SyncPolicyJSON: null,
+                DisplayLabel: `Inactive ${i + 1}`,
+                NextBackgroundSyncAt: null,
+            })),
+            {
+                ID: '00000000-0000-4000-8000-000000000151',
+                ChannelTypeID: CH_OUTLOOK_ID,
+                AccountScope: 'Personal',
+                OwnerUserID: USER_A_ID,
+                UserConnectedAccountID: null,
+                CredentialID: null,
+                AgentID: null,
+                SyncPolicyJSON: null,
+                DisplayLabel: 'Eligible 151',
+                NextBackgroundSyncAt: null,
+            },
+        ];
+
+        const pagedProvider = {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
+                if (params.EntityName === 'MJ: Inbox Channel Types') {
+                    return { Success: true, Results: [{ ID: CH_OUTLOOK_ID, DriverClass: 'OutlookGraph' }] };
+                }
+                if (params.EntityName === 'MJ: Inbox Accounts') {
+                    const filter = params.ExtraFilter ?? '';
+                    if (filter.includes('NextBackgroundSyncAt IS NOT NULL')) {
+                        return { Success: true, Results: [] };
+                    }
+                    const m = /AND ID > '([^']+)'/.exec(filter);
+                    const cursor = m ? m[1] : null;
+                    const slice = allRows.filter((r) => !cursor || r.ID > cursor).slice(0, params.MaxRows ?? 50);
+                    return { Success: true, Results: slice };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const synced: string[] = [];
+        const driver = new InboxBackgroundSyncScheduledJobDriver({
+            ResolveAccountOwner: async ({ Account }) => (Account.OwnerUserID === USER_A_ID ? userA : null),
+            ExecuteAccountSync: async (req) => {
+                synced.push(req.AccountID);
+                return { Success: true, SyncedThreads: 1, SyncedMessages: 1 };
+            },
+            Sleep: async () => undefined,
+        });
+
+        const res = await driver.Execute(makeContext({ BatchSize: 50, MaxConcurrency: 1 }, { Provider: pagedProvider }));
+        expect(res.Success).toBe(true);
+        expect(synced).toEqual(['00000000-0000-4000-8000-000000000151']);
+        expect(res.Details?.AccountsSkippedInactive).toBe(150);
+    });
+
+    it('R2-M05: sweep returns Success=false when every owner lookup throws (never reports false success)', async () => {
+        const driver = new InboxBackgroundSyncScheduledJobDriver({
+            DiscoverAccounts: async () => [makeCandidate({ ID: 'acct-1' })],
+            ResolveAccountOwner: async () => {
+                throw new Error('Simulated directory outage');
+            },
+            ExecuteAccountSync: async () => ({ Success: true, SyncedThreads: 0, SyncedMessages: 0 }),
+            Sleep: async () => undefined,
+        });
+        const res = await driver.Execute(makeContext({ BatchSize: 10 }));
+        expect(res.Success).toBe(false);
+        expect(res.Details?.AccountsFailed).toBe(1);
+    });
+
+    it('R2-H10: serializes execution when CreateIndependentInstance returns the same provider instance', async () => {
+        const userA = makeUser(USER_A_ID, 'Alice');
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const driver = new InboxBackgroundSyncScheduledJobDriver({
+            DiscoverAccounts: async () => [
+                makeCandidate({ ID: 'a1' }),
+                makeCandidate({ ID: 'a2' }),
+                makeCandidate({ ID: 'a3' }),
+            ],
+            ResolveAccountOwner: async () => userA,
+            ExecuteAccountSync: async () => {
+                inFlight++;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise((r) => setTimeout(r, 15));
+                inFlight--;
+                return { Success: true, SyncedThreads: 0, SyncedMessages: 0 };
+            },
+            Sleep: async () => undefined,
+        });
+        const ctx = makeContext({ BatchSize: 10, MaxConcurrency: 5 });
+        // Same instance returned -> must serialize to 1!
+        (ctx.Provider as unknown as { CreateIndependentInstance?: () => Promise<IMetadataProvider> }).CreateIndependentInstance = async () => ctx.Provider;
+        const res = await driver.Execute(ctx);
+        expect(res.Success).toBe(true);
+        expect(maxInFlight).toBe(1);
+    });
+
+    it('R2-H01: paginates MJ: User Roles past 25 inactive members and rejects UCA owner mismatch', async () => {
+        const activeRoleUser = makeUser(USER_B_ID, 'ActiveRoleMember', true);
+        const origUserCache = (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache;
+        (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache = {
+            FindUser: async ({ ID }: { ID: string }) => (ID === USER_B_ID ? activeRoleUser : makeUser(ID, 'Inactive', false)),
+            GetSystemUser: () => makeUser(SYSTEM_USER_ID, 'System'),
+        };
+        try {
+            const roleRows = [
+                ...Array.from({ length: 105 }, (_, i) => ({
+                    ID: `10000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+                    UserID: INACTIVE_USER_ID,
+                })),
+                { ID: '10000000-0000-4000-8000-000000000106', UserID: USER_B_ID },
+            ];
+            const provider = {
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
+                    if (params.EntityName === 'MJ: User Roles') {
+                        const m = /AND ID > '([^']+)'/.exec(params.ExtraFilter ?? '');
+                        const cursor = m ? m[1] : null;
+                        const slice = roleRows.filter((r) => !cursor || r.ID > cursor).slice(0, params.MaxRows ?? 100);
+                        return { Success: true, Results: slice };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Accounts') {
+                        return { Success: true, Results: [{ UserID: USER_B_ID }] };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as IMetadataProvider;
+
+            const resolvedShared = await ResolveInboxAccountOwner({
+                Account: makeCandidate({
+                    AccountScope: 'Org Shared',
+                    OwnerUserID: null,
+                    UserConnectedAccountID: null,
+                    CredentialID: 'cred-1',
+                    SyncPolicyJSON: JSON.stringify({ AuthorizedRoleIDs: ['role-1'] }),
+                }),
+                Provider: provider,
+                SystemUser: makeUser(SYSTEM_USER_ID, 'System'),
+            });
+            expect(resolvedShared?.ID).toBe(USER_B_ID);
+
+            // Personal account owned by USER_A_ID but UCA owned by USER_B_ID -> must fail closed!
+            const mismatch = await ResolveInboxAccountOwner({
+                Account: makeCandidate({
+                    AccountScope: 'Personal',
+                    OwnerUserID: USER_A_ID,
+                    UserConnectedAccountID: '88888888-8888-4888-8888-888888888889',
+                }),
+                Provider: provider,
+                SystemUser: makeUser(SYSTEM_USER_ID, 'System'),
+            });
+            expect(mismatch).toBeNull();
+        } finally {
+            (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache = origUserCache;
+        }
     });
 });

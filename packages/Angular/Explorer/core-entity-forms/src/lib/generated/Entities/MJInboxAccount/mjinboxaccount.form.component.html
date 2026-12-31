@@ -153,7 +153,7 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="SyncLeaseOwner"
+            FieldName="LastBackgroundSyncAt"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
@@ -161,24 +161,8 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="SyncLeaseExpiresAt"
-            Type="datepicker"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="LastBackgroundSyncAt"
-            Type="datepicker"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="NextBackgroundSyncAt"
-            Type="datepicker"
+            Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -186,7 +170,7 @@
             [Record]="record"
             [ShowLabel]="true"
             FieldName="ConsecutiveSyncErrors"
-            Type="number"
+            Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -194,7 +178,7 @@
             [Record]="record"
             [ShowLabel]="true"
             FieldName="ReauthNotifiedAt"
-            Type="datepicker"
+            Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -202,7 +186,7 @@
             [Record]="record"
             [ShowLabel]="true"
             FieldName="BackgroundSyncIntervalMinutes"
-            Type="number"
+            Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>

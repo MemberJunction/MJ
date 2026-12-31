@@ -63275,16 +63275,28 @@ export class MJInboxAccount_ {
     @Field({nullable: true, description: "UTC timestamp of the most recent scheduled background sync attempt for this account."}) 
     LastBackgroundSyncAt?: Date;
         
-    @Field({nullable: true, description: "UTC timestamp when this account is next eligible for scheduled background sync (NULL = immediately due when healthy/active)."}) 
+    @Field({nullable: true, description: "Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required)."}) 
     NextBackgroundSyncAt?: Date;
         
-    @Field(() => Int, {nullable: true, description: "Number of consecutive failed sync attempts since the last successful sync (reset to 0 on success; drives exponential backoff)."}) 
+    @Field(() => Int, {nullable: true, description: "Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication."}) 
     ConsecutiveSyncErrors?: number;
         
-    @Field({nullable: true, description: "UTC timestamp when the account owner was notified that re-authentication is required; prevents duplicate alerts until cleared on reconnect or successful sync."}) 
+    @Field({nullable: true, description: "UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync."}) 
     ReauthNotifiedAt?: Date;
         
-    @Field(() => Int, {nullable: true, description: "Optional per-account scheduled background sync interval override in minutes (clamped server-side to org minimum when overrides are enabled; NULL inherits org default)."}) 
+    @Field(() => Boolean, {nullable: true, description: "Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated."}) 
+    ReauthNotificationPending?: boolean;
+        
+    @Field({nullable: true, description: "Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets."}) 
+    LastReauthEpisodeConnectedAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits."}) 
+    SyncConfigRevision?: number;
+        
+    @Field({nullable: true, description: "Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits."}) 
+    ProviderRetryAfterUntil?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes)."}) 
     BackgroundSyncIntervalMinutes?: number;
         
     @Field({nullable: true}) 
@@ -63358,27 +63370,6 @@ export class CreateMJInboxAccountInput {
     @Field({ nullable: true })
     AgentID: string | null;
 
-    @Field({ nullable: true })
-    SyncLeaseOwner: string | null;
-
-    @Field({ nullable: true })
-    SyncLeaseExpiresAt: Date | null;
-
-    @Field({ nullable: true })
-    LastBackgroundSyncAt: Date | null;
-
-    @Field({ nullable: true })
-    NextBackgroundSyncAt: Date | null;
-
-    @Field(() => Int, { nullable: true })
-    ConsecutiveSyncErrors?: number;
-
-    @Field({ nullable: true })
-    ReauthNotifiedAt: Date | null;
-
-    @Field(() => Int, { nullable: true })
-    BackgroundSyncIntervalMinutes: number | null;
-
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -63433,27 +63424,6 @@ export class UpdateMJInboxAccountInput {
 
     @Field({ nullable: true })
     AgentID?: string | null;
-
-    @Field({ nullable: true })
-    SyncLeaseOwner?: string | null;
-
-    @Field({ nullable: true })
-    SyncLeaseExpiresAt?: Date | null;
-
-    @Field({ nullable: true })
-    LastBackgroundSyncAt?: Date | null;
-
-    @Field({ nullable: true })
-    NextBackgroundSyncAt?: Date | null;
-
-    @Field(() => Int, { nullable: true })
-    ConsecutiveSyncErrors?: number;
-
-    @Field({ nullable: true })
-    ReauthNotifiedAt?: Date | null;
-
-    @Field(() => Int, { nullable: true })
-    BackgroundSyncIntervalMinutes?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

@@ -7,21 +7,22 @@ const CHANNEL_TYPE_OUTLOOK = {
   ID: '11111111-1111-4111-8111-111111111111',
   Name: 'OutlookGraph',
   DisplayName: 'Microsoft Outlook',
-  Category: 'Email',
+  Category: 'FirstParty',
   AuthMode: 'UserConnectedAccount',
   DriverClass: 'OutlookGraph',
-  IconClass: 'fa-solid fa-envelope',
+  Icon: 'fa-solid fa-envelope',
   IsActive: true,
   Capabilities: {
-    Shape: 'ThreadedEmail',
-    CachePolicy: 'EncryptedBodyCache',
-    SupportsOutbound: true,
-    SupportsDrafts: true,
+    Shape: 'Mail',
+    SupportsRichHtml: true,
+    SupportsThreads: true,
     SupportsAttachments: true,
-    SupportsFolders: true,
+    ReadStateMode: 'Bidirectional',
+    CachePolicy: 'EncryptedBodyCache',
+    ExternalAudienceAware: true,
     SupportsReactions: false,
-    SupportsSnoozeMirror: true,
-    SupportsNativeCategories: true,
+    SupportsSnoozeFolderMirror: true,
+    SupportsSourceTags: true,
   },
 } satisfies InboxChannelTypeModel;
 
@@ -134,6 +135,11 @@ describe('MJInboxChannelRegistryController background sync visibility & interval
       AccountID: '22222222-2222-4222-8222-222222222222',
       BackgroundSyncIntervalMinutes: null,
     });
+    const intervalErr = host.querySelector(
+      '[data-testid="inbox-bg-sync-interval-row-22222222-2222-4222-8222-222222222222"] [data-testid="inbox-bg-sync-interval-error-22222222-2222-4222-8222-222222222222"]',
+    );
+    expect(intervalErr).not.toBeNull();
+    expect(intervalErr?.textContent ?? '').toContain('Organization policy temporarily unavailable.');
 
     controller.Destroy();
     host.remove();
@@ -159,6 +165,35 @@ describe('MJInboxChannelRegistryController background sync visibility & interval
 
     const intervalRow = host.querySelector('[data-testid="inbox-bg-sync-interval-row-22222222-2222-4222-8222-222222222222"]');
     expect(intervalRow).toBeNull();
+
+    controller.Destroy();
+    host.remove();
+  });
+
+  it('R2-L01: renders rejected Promise error directly beside the background sync interval control', async () => {
+    const onUpdatePolicy = vi.fn().mockRejectedValue(new Error('Network timeout saving cadence'));
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const controller = new MJInboxChannelRegistryController({
+      IsOpen: true,
+      ChannelTypes: [CHANNEL_TYPE_OUTLOOK],
+      Accounts: [makeAccount()],
+      OnUpdateAccountSyncPolicy: onUpdatePolicy,
+    });
+    controller.Mount(host);
+
+    const btn15 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-bg-sync-acct-22222222-2222-4222-8222-222222222222-15"]');
+    expect(btn15).not.toBeNull();
+    btn15!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const intervalErr = host.querySelector(
+      '[data-testid="inbox-bg-sync-interval-row-22222222-2222-4222-8222-222222222222"] [data-testid="inbox-bg-sync-interval-error-22222222-2222-4222-8222-222222222222"]',
+    );
+    expect(intervalErr).not.toBeNull();
+    expect(intervalErr?.textContent ?? '').toContain('Network timeout saving cadence');
 
     controller.Destroy();
     host.remove();

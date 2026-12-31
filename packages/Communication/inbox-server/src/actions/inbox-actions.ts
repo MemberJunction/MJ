@@ -1,4 +1,4 @@
-import { RegisterClass, UUIDMap } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import {
@@ -824,19 +824,22 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
       MAX_INBOX_BRIEFING_ITEMS,
     );
     const svc = getActionInboxService();
-    // M10: Use a fixed horizon scan limit independent of MaxItems so aggregate counts never vary with MaxItems
-    const BRIEFING_HORIZON_SCAN_LIMIT = 500; // bounds per-briefing open-thread aggregation across a user's mailbox
-    const [listRes, channelsRes] = await Promise.all([
+    // R2-M09: Paginate across the full requested horizon (independent of MaxItems) with explicit truncation reporting.
+    const BRIEFING_PAGE_SIZE = 250; // page size for multi-page horizon aggregation
+    const MAX_BRIEFING_SCAN_THREADS = 10_000; // hard safety cap protecting memory on extreme mailboxes
+    const [firstPage, channelsRes] = await Promise.all([
       svc.ListThreads(provider, params.ContextUser, {
         Status: 'Open',
-        Limit: BRIEFING_HORIZON_SCAN_LIMIT,
+        OrderBy: 'LastMessageAt DESC',
+        StartRow: 0,
+        Limit: BRIEFING_PAGE_SIZE,
         IncludeViewCounts: true,
         TrustedAgentID: effectiveTrustedAgentId,
       }),
       svc.ListChannels(provider, params.ContextUser, false, effectiveTrustedAgentId),
     ]);
-    if (listRes.ErrorCode === 'AGENT_NOT_BOUND' && listRes.BindingDenial) {
-      return failAgentNotBound(params, listRes.BindingDenial);
+    if (firstPage.ErrorCode === 'AGENT_NOT_BOUND' && firstPage.BindingDenial) {
+      return failAgentNotBound(params, firstPage.BindingDenial);
     }
     if (channelsRes.ErrorCode === 'AGENT_NOT_BOUND' && channelsRes.BindingDenial) {
       return failAgentNotBound(params, channelsRes.BindingDenial);
@@ -844,14 +847,6 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
 
     const cutoffMs = Date.now() - horizonDays * 24 * 60 * 60 * 1000;
     const threadEntity = provider.EntityByName('MJ: Inbox Threads');
-    // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
-    const rawRows = listRes.Threads.map((t) => t.GetAll());
-    const projectedRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, params.ContextUser) ?? rawRows;
-    const summaryById = new UUIDMap<InboxThreadSummary>();
-    for (const s of listRes.ThreadSummaries) {
-      if (s.ThreadID) summaryById.Set(s.ThreadID, s);
-    }
-
     const channelCounts: Record<string, number> = {};
     let totalInHorizon = 0;
     let unreadInHorizon = 0;
@@ -859,49 +854,103 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
     let highPriorityCount = 0;
     let needsReplyInHorizon = 0;
     const highlights: Array<Record<string, unknown>> = [];
+    const seenThreadIds = new UUIDSet();
+    let totalScanned = 0;
+    let reachedBeforeHorizon = false;
+    let currentPage = firstPage;
+    let startRow = 0;
 
-    for (const row of projectedRows) {
-      const lastMsgRaw = row['LastMessageAt'];
-      const lastMsgMs =
-        lastMsgRaw instanceof Date
-          ? lastMsgRaw.getTime()
-          : typeof lastMsgRaw === 'string'
-            ? Date.parse(lastMsgRaw)
-            : Number.NaN;
-      // M10: Exclude rows missing valid LastMessageAt or older than the requested horizon
-      if (!Number.isFinite(lastMsgMs) || lastMsgMs < cutoffMs) continue;
+    while (true) {
+      // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
+      const rawRows = currentPage.Threads.map((t) => t.GetAll());
+      const projectedRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, params.ContextUser) ?? rawRows;
+      const summaryById = new UUIDMap<InboxThreadSummary>();
+      for (const s of currentPage.ThreadSummaries) {
+        if (s.ThreadID) summaryById.Set(s.ThreadID, s);
+      }
 
-      totalInHorizon++;
-      const id = typeof row['ID'] === 'string' ? row['ID'] : '';
-      const summary = id ? summaryById.Get(id) : undefined;
-      const isUnread = row['IsRead'] === false;
-      const needsReply = Boolean(row['NeedsReply']);
-      const priority = typeof row['TriagePriority'] === 'string' ? row['TriagePriority'] : null;
-      const channelKind = summary?.SourceChannelKind ?? 'Email';
-      channelCounts[channelKind] = (channelCounts[channelKind] ?? 0) + 1;
-      if (isUnread) unreadInHorizon++;
-      if (needsReply) needsReplyInHorizon++;
-      if (priority === 'Urgent') urgentCount++;
-      if (priority === 'High') highPriorityCount++;
+      let pageOldestMs = Number.POSITIVE_INFINITY;
+      let pageHasValidMs = false;
+      for (const row of projectedRows) {
+        const id = typeof row['ID'] === 'string' ? row['ID'] : '';
+        if (id && seenThreadIds.Has(id)) continue;
+        if (id) seenThreadIds.Add(id);
 
-      if (highlights.length < maxItems) {
-        highlights.push({
-          ThreadID: id,
-          Subject: row['Subject'] ?? null,
-          Snippet: row['Snippet'] ?? null,
-          IsUnread: isUnread,
-          NeedsReply: needsReply,
-          Priority: priority,
-          TriageSummary: row['TriageSummary'] ?? null,
-          LastMessageAt: lastMsgRaw instanceof Date ? lastMsgRaw.toISOString() : (lastMsgRaw ?? null),
-          SenderName: summary?.SenderName ?? null,
-          SenderAddress: summary?.SenderAddress ?? null,
-          SourceChannelKind: channelKind,
-          ChannelDisplayName: summary?.ChannelDisplayName ?? null,
-          Tags: summary?.Tags ?? [],
-        });
+        const lastMsgRaw = row['LastMessageAt'];
+        const lastMsgMs =
+          lastMsgRaw instanceof Date
+            ? lastMsgRaw.getTime()
+            : typeof lastMsgRaw === 'string'
+              ? Date.parse(lastMsgRaw)
+              : Number.NaN;
+        if (Number.isFinite(lastMsgMs)) {
+          pageHasValidMs = true;
+          if (lastMsgMs < pageOldestMs) pageOldestMs = lastMsgMs;
+        }
+        // R2-M09: Exclude rows missing valid LastMessageAt or older than the requested horizon
+        if (!Number.isFinite(lastMsgMs) || lastMsgMs < cutoffMs) continue;
+
+        totalInHorizon++;
+        const summary = id ? summaryById.Get(id) : undefined;
+        const isUnread = row['IsRead'] === false;
+        const needsReply = Boolean(row['NeedsReply']);
+        const priority = typeof row['TriagePriority'] === 'string' ? row['TriagePriority'] : null;
+        const channelKind = summary?.SourceChannelKind ?? 'Email';
+        channelCounts[channelKind] = (channelCounts[channelKind] ?? 0) + 1;
+        if (isUnread) unreadInHorizon++;
+        if (needsReply) needsReplyInHorizon++;
+        if (priority === 'Urgent') urgentCount++;
+        if (priority === 'High') highPriorityCount++;
+
+        if (highlights.length < maxItems) {
+          highlights.push({
+            ThreadID: id,
+            Subject: row['Subject'] ?? null,
+            Snippet: row['Snippet'] ?? null,
+            IsUnread: isUnread,
+            NeedsReply: needsReply,
+            Priority: priority,
+            TriageSummary: row['TriageSummary'] ?? null,
+            LastMessageAt: lastMsgRaw instanceof Date ? lastMsgRaw.toISOString() : (lastMsgRaw ?? null),
+            SenderName: summary?.SenderName ?? null,
+            SenderAddress: summary?.SenderAddress ?? null,
+            SourceChannelKind: channelKind,
+            ChannelDisplayName: summary?.ChannelDisplayName ?? null,
+            Tags: summary?.Tags ?? [],
+          });
+        }
+      }
+
+      totalScanned += currentPage.Threads.length;
+      if (pageHasValidMs && pageOldestMs < cutoffMs) {
+        reachedBeforeHorizon = true;
+        break;
+      }
+      if (
+        currentPage.Threads.length < BRIEFING_PAGE_SIZE ||
+        totalScanned >= firstPage.TotalCount ||
+        totalScanned >= MAX_BRIEFING_SCAN_THREADS
+      ) {
+        break;
+      }
+      startRow += BRIEFING_PAGE_SIZE;
+      currentPage = await svc.ListThreads(provider, params.ContextUser, {
+        Status: 'Open',
+        OrderBy: 'LastMessageAt DESC',
+        StartRow: startRow,
+        Limit: BRIEFING_PAGE_SIZE,
+        IncludeViewCounts: false,
+        TrustedAgentID: effectiveTrustedAgentId,
+      });
+      if (currentPage.ErrorCode === 'AGENT_NOT_BOUND' && currentPage.BindingDenial) {
+        return failAgentNotBound(params, currentPage.BindingDenial);
+      }
+      if (currentPage.Threads.length === 0) {
+        break;
       }
     }
+
+    const horizonCountsTruncated = !reachedBeforeHorizon && totalScanned < firstPage.TotalCount;
 
     // H03: Explicitly project account rows through FLS for params.ContextUser (and exclude lease tokens)
     const accountEntity = provider.EntityByName('MJ: Inbox Accounts');
@@ -925,22 +974,37 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
         LastSyncedAt: a['LastSyncedAt'] instanceof Date ? a['LastSyncedAt'].toISOString() : (a['LastSyncedAt'] ?? null),
       }));
 
-    const latestSyncMs = projectedAccountRows.reduce((maxMs, acct) => {
-      const candidate = acct['LastSyncedAt'] ?? acct['LastBackgroundSyncAt'];
+    // R2-M09: Separate verified successful sync freshness from attempted background sync timestamps.
+    const latestSuccessfulSyncMs = projectedAccountRows.reduce((maxMs, acct) => {
+      const candidate = acct['LastSyncedAt'];
       const ms = candidate instanceof Date ? candidate.getTime() : candidate ? Date.parse(String(candidate)) : Number.NaN;
       return Number.isFinite(ms) && ms > maxMs ? ms : maxMs;
     }, 0);
+    const latestAttemptMs = projectedAccountRows.reduce((maxMs, acct) => {
+      let best = maxMs;
+      for (const candidate of [acct['LastBackgroundSyncAt'], acct['LastSyncedAt']]) {
+        const ms = candidate instanceof Date ? candidate.getTime() : candidate ? Date.parse(String(candidate)) : Number.NaN;
+        if (Number.isFinite(ms) && ms > best) best = ms;
+      }
+      return best;
+    }, 0);
+
+    const latestSuccessfulSyncIso = latestSuccessfulSyncMs > 0 ? new Date(latestSuccessfulSyncMs).toISOString() : null;
+    const latestAttemptIso = latestAttemptMs > 0 ? new Date(latestAttemptMs).toISOString() : null;
 
     const payload = {
       HorizonDays: horizonDays,
-      TotalOpenThreads: listRes.TotalCount,
+      TotalOpenThreads: firstPage.TotalCount,
       TotalOpenInHorizon: totalInHorizon,
+      HorizonCountsTruncated: horizonCountsTruncated,
       UnreadInHorizon: unreadInHorizon,
       UrgentCount: urgentCount,
       HighPriorityCount: highPriorityCount,
       NeedsReplyCount: needsReplyInHorizon,
       CountsByChannel: channelCounts,
-      LatestAccountSyncAt: latestSyncMs > 0 ? new Date(latestSyncMs).toISOString() : null,
+      LatestAccountSyncAt: latestSuccessfulSyncIso,
+      LatestSuccessfulAccountSyncAt: latestSuccessfulSyncIso,
+      LatestAccountSyncAttemptAt: latestAttemptIso,
       AccountsNeedingReauth: accountsNeedingReauth,
       RecentHighlights: highlights,
     };

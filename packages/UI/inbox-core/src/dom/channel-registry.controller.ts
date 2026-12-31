@@ -74,6 +74,7 @@ export class MJInboxChannelRegistryController {
   private foldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
   private draftFoldersByAccountId = new Map<string, Set<string>>();
   private folderErrorByAccountId = new Map<string, string>();
+  private intervalErrorByAccountId = new Map<string, string>();
 
   constructor(options: InboxChannelRegistryControllerOptions) {
     this.options = {
@@ -598,6 +599,13 @@ export class MJInboxChannelRegistryController {
       group.appendChild(btn);
     }
     row.append(labelWrap, group);
+    const intervalErr = this.intervalErrorByAccountId.get(acct.ID.toLowerCase());
+    if (intervalErr) {
+      const errEl = CreateEl(doc, 'div', 'mj-inbox-preflight', intervalErr);
+      errEl.setAttribute('role', 'alert');
+      errEl.dataset['testid'] = `inbox-bg-sync-interval-error-${acct.ID}`;
+      row.appendChild(errEl);
+    }
     return row;
   }
 
@@ -610,17 +618,17 @@ export class MJInboxChannelRegistryController {
     if (this.savingAccountIds.has(acctKey)) return;
     this.savingAccountIds.add(acctKey);
     this.Render();
-    this.folderErrorByAccountId.delete(acctKey);
+    this.intervalErrorByAccountId.delete(acctKey);
     try {
       const res = await this.options.OnUpdateAccountSyncPolicy({
         AccountID: acct.ID,
         BackgroundSyncIntervalMinutes: intervalMinutes,
       });
       if (res && !res.Success) {
-        this.folderErrorByAccountId.set(acctKey, res.ErrorMessage || 'Failed to save background sync interval.');
+        this.intervalErrorByAccountId.set(acctKey, res.ErrorMessage || 'Failed to save background sync interval.');
       }
     } catch (err) {
-      this.folderErrorByAccountId.set(
+      this.intervalErrorByAccountId.set(
         acctKey,
         err instanceof Error ? err.message : 'Failed to save background sync interval.',
       );

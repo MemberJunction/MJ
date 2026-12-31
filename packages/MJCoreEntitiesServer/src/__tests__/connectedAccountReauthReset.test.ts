@@ -118,6 +118,7 @@ describe('MJUserConnectedAccountEntityServer re-authentication reset on linked I
         expect(throwingSaveSpy).toHaveBeenCalledTimes(1);
         expect(okSaveSpy).toHaveBeenCalledTimes(1);
         expect(acct2.HealthStatus).toBe('Healthy');
+        expect(acct2.ReauthNotificationPending).toBe(false);
         expect(acct2.ReauthNotifiedAt).toBeNull();
         expect(acct2.ConsecutiveSyncErrors).toBe(0);
         expect(acct2.LastSyncError).toBeNull();

@@ -19,6 +19,7 @@ import {
 } from '@memberjunction/scheduling-engine';
 import {
   AcquireAccountSyncLease,
+  AllowInMemoryAccountSyncLeaseForTestProvider,
   CreateAccountSyncLeaseOwner,
   ForceExpireInMemoryAccountSyncLeaseForTest,
   ReleaseAccountSyncLease,
@@ -36,6 +37,7 @@ import {
   ExtractRetryAfterSecondsFromError,
   InboxChannelError,
   ParseRetryAfterSeconds,
+  PersistNormalizedSyncItems,
 } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
 import { GetInboxBriefingSummaryAction } from '../actions/inbox-actions.js';
@@ -217,6 +219,7 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
 
   it('prevents concurrent double-sync and recovers cleanly after simulated crash / expired lease takeover', async () => {
     const fakeProvider = { ProviderType: 'InMemory' } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(fakeProvider);
     const userA = makeUser(USER_A_ID, 'Alice');
     let releaseFirstWorker!: () => void;
     const firstWorkerGate = new Promise<void>((resolve) => {
@@ -276,9 +279,20 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
       ProviderType: 'InMemory',
       EntityByName: () => undefined,
       GetEntityObject: vi.fn(),
-      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+      RunView: vi.fn().mockImplementation(async (params: { EntityName?: string }) => {
+        if (params.EntityName === 'MJ: User Connected Accounts') {
+          return {
+            Success: true,
+            Results: [
+              { ID: 'uca-a', UserID: USER_A_ID, Status: 'Error', ConnectedAt: new Date('2026-12-29T00:00:00Z') },
+            ],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
       RunViews: vi.fn().mockResolvedValue([]),
     } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(fakeProvider);
 
     const sendNotifSpy = vi
       .spyOn(NotificationEngine.Instance, 'SendNotification')
@@ -343,13 +357,62 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
         if (id === ACCT_B_ID && u.ID === USER_B_ID) return accountB;
         return null;
       });
-    vi.spyOn(svc as unknown as { loadChannelType: (p: IMetadataProvider, u: UserInfo, id: string) => Promise<MJInboxChannelTypeEntity | null> }, 'loadChannelType')
-      .mockImplementation(async (_p, _u, id) => (id === 'ch-outlook' ? outlookChannel : teamsChannel));
-    vi.spyOn(svc as unknown as { persistAccountSyncBookkeeping: (p: IMetadataProvider, u: UserInfo, a: MJInboxAccountEntity, patch: Record<string, unknown>) => Promise<{ Success: boolean }> }, 'persistAccountSyncBookkeeping')
-      .mockImplementation(async (_p, _u, a, patch) => {
-        Object.assign(a, patch);
-        return { Success: true };
+    vi.spyOn(
+      svc as unknown as {
+        loadChannelTypeWithStatus: (
+          p: IMetadataProvider,
+          u: UserInfo,
+          id: string,
+        ) => Promise<{ Status: 'found'; ChannelType: MJInboxChannelTypeEntity }>;
+      },
+      'loadChannelTypeWithStatus',
+    ).mockImplementation(async (_p, _u, id) => ({
+      Status: 'found',
+      ChannelType: id === 'ch-outlook' ? outlookChannel : teamsChannel,
+    }));
+    vi.spyOn(
+      svc as unknown as {
+        commitAccountSyncBookkeeping: (
+          p: IMetadataProvider,
+          u: UserInfo,
+          a: MJInboxAccountEntity,
+          h: unknown,
+          params: Record<string, unknown>,
+        ) => Promise<{ Committed: boolean; Reason: string; ShouldSendReauthNotification: boolean; ResultingNextBackgroundSyncAt?: Date | null }>;
+      },
+      'commitAccountSyncBookkeeping',
+    ).mockImplementation(async (_p, _u, a, _h, params) => {
+      const enterReauth = Boolean(params.EnterReauthEpisode);
+      const shouldSend = enterReauth && !a.ReauthNotifiedAt;
+      Object.assign(a, {
+        HealthStatus: params.HealthStatus,
+        LastSyncError: params.LastSyncError ?? null,
+        ConsecutiveSyncErrors: params.ConsecutiveSyncErrors ?? 0,
+        NextBackgroundSyncAt: enterReauth ? null : (params.NextBackgroundSyncAt ?? null),
+        ...(params.LastSyncedAt ? { LastSyncedAt: params.LastSyncedAt } : {}),
+        ...(params.LastBackgroundSyncAt ? { LastBackgroundSyncAt: params.LastBackgroundSyncAt } : {}),
+        ...(shouldSend ? { ReauthNotificationPending: true } : {}),
       });
+      return {
+        Committed: true,
+        Reason: 'OK',
+        ShouldSendReauthNotification: shouldSend,
+        ResultingNextBackgroundSyncAt: enterReauth ? null : ((params.NextBackgroundSyncAt as Date | null) ?? null),
+      };
+    });
+    vi.spyOn(
+      svc as unknown as {
+        markReauthNotificationDelivered: (p: IMetadataProvider, u: UserInfo, a: MJInboxAccountEntity, dt: Date) => Promise<boolean>;
+      },
+      'markReauthNotificationDelivered',
+    ).mockImplementation(async (_p, _u, a, dt) => {
+      if (a.HealthStatus === 'Reauth Required' && !a.ReauthNotifiedAt) {
+        Object.assign(a, { ReauthNotifiedAt: dt, ReauthNotificationPending: false });
+        return true;
+      }
+      return false;
+    });
+    vi.spyOn(svc as unknown as { loadIncompleteIngestionMessageIds: () => Promise<string[]> }, 'loadIncompleteIngestionMessageIds').mockResolvedValue([]);
     vi.spyOn(svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<string[]> }, 'loadPendingRuleRetryMessageIds').mockResolvedValue([]);
     vi.spyOn(svc as unknown as { ReconcilePendingSnoozeMirrors: () => Promise<void> }, 'ReconcilePendingSnoozeMirrors').mockResolvedValue(undefined);
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockImplementation((ch) => ({
@@ -365,7 +428,8 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
 
     // Run scheduled job driver across Account A (expired token) and Account B (healthy Teams)
     const driver = new InboxBackgroundSyncScheduledJobDriver({
-      DiscoverDueAccounts: async () => [
+      ReconcileReauthAccounts: async () => ({ AccountsResetAfterReconnect: 0, PendingNotificationsDelivered: 0, Errors: [] }),
+      DiscoverAccounts: async () => [
         {
           ID: ACCT_A_ID,
           ChannelTypeID: 'ch-outlook',
@@ -394,7 +458,7 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
         } as DueInboxAccountCandidate,
       ],
       ResolveAccountOwner: async ({ Account }) => (Account.OwnerUserID === USER_A_ID ? userA : userB),
-      SyncAccount: async (req) =>
+      ExecuteAccountSync: async (req) =>
         svc.SyncAccount(req.Provider, req.OwnerUser, req.AccountID, false, {
           Mode: 'background',
           LeaseDurationSeconds: req.LeaseDurationSeconds,
@@ -472,6 +536,11 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
           ThreadID: 'thr-outlook-1',
           SenderName: 'CFO',
           SenderAddress: 'cfo@example.com',
+          Participants: [],
+          HasSentMessage: false,
+          AttachmentCount: 1,
+          MessagesPerHour: 1,
+          MentionsCurrentUser: false,
           SourceChannelKind: 'Email',
           ChannelDisplayName: 'Outlook',
           Tags: ['Board', 'Urgent'],
@@ -480,13 +549,18 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
           ThreadID: 'thr-teams-1',
           SenderName: 'Release Lead',
           SenderAddress: 'release@example.com',
+          Participants: [],
+          HasSentMessage: false,
+          AttachmentCount: 0,
+          MessagesPerHour: 1,
+          MentionsCurrentUser: false,
           SourceChannelKind: 'Teams',
           ChannelDisplayName: 'Teams',
           Tags: ['Release'],
         },
       ],
       TotalCount: 2,
-      ViewCounts: { Inbox: 2, Unread: 2, NeedsReply: 1, Starred: 0, Snoozed: 0, Archived: 0, Trash: 0, Sent: 0, Drafts: 0, Attachments: 1 },
+      ViewCounts: { Inbox: 2, InboxUnread: 2, NeedsReply: 1, Starred: 0, Snoozed: 0, Archive: 0, Sent: 0, Attachments: 1 },
     });
     vi.spyOn(InboxService.prototype, 'ListChannels').mockResolvedValue({
       ChannelTypes: [],
@@ -605,5 +679,168 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     expect(allowed).toBe(true);
     expect(superSaveSpy).toHaveBeenCalledTimes(1);
     superSaveSpy.mockRestore();
+  });
+
+  it('Round 2 Regressions (R2-H02, R2-H03, R2-H10, R2-M08, R2-M09): unified create/update guard, strict lease capability, abort-fenced persistence, structured Disconnected, multi-page briefing pagination', async () => {
+    const alice = makeUser(USER_A_ID, 'Alice');
+
+    // R2-H02: Create branch enforces the SAME full server-managed field list
+    const createEntity = Object.create(MJInboxAccountEntityServer.prototype) as MJInboxAccountEntityServer;
+    const superSaveSpy = vi.spyOn(Object.getPrototypeOf(MJInboxAccountEntityServer.prototype), 'Save').mockResolvedValue(true);
+    Object.defineProperties(createEntity, {
+      ID: { value: ACCT_A_ID, configurable: true },
+      IsSaved: { value: false, configurable: true },
+      ContextCurrentUser: { value: alice, configurable: true },
+      ProviderToUse: { value: { ProviderType: 'Database' }, configurable: true },
+      RegisterResultHistoryEntry: { value: vi.fn(), configurable: true },
+      GetFieldByName: {
+        value: (name: string) =>
+          name === 'HealthStatus'
+            ? { Dirty: true, Value: 'Reauth Required' }
+            : name === 'SyncCursorJSON'
+              ? { Dirty: true, Value: '{"cursor":"forged"}' }
+              : { Dirty: false, Value: null },
+        configurable: true,
+      },
+    });
+    expect(await createEntity.Save()).toBe(false);
+    expect(superSaveSpy).not.toHaveBeenCalled();
+    superSaveSpy.mockRestore();
+
+    // R2-H10: Unrecognized non-DatabaseProviderBase throws fail-closed
+    const unregisteredProvider = { ProviderType: undefined, Entities: [] } as unknown as IMetadataProvider;
+    await expect(
+      AcquireAccountSyncLease({
+        Provider: unregisteredProvider,
+        ContextUser: alice,
+        AccountID: ACCT_A_ID,
+        LeaseOwner: CreateAccountSyncLeaseOwner('unregistered'),
+      }),
+    ).rejects.toThrow(/DatabaseProviderBase/);
+
+    // R2-H03: PersistNormalizedSyncItems stops immediately when AbortSignal is aborted
+    const abortCtrl = new AbortController();
+    abortCtrl.abort();
+    const abortedPersist = await PersistNormalizedSyncItems(
+      {
+        Provider: unregisteredProvider,
+        Principal: { UserID: alice.ID, ContextUser: alice, IsSystem: false },
+        ChannelType: { ID: 'ch-1', DriverClass: 'OutlookGraph' } as unknown as MJInboxChannelTypeEntity,
+        Account: { ID: ACCT_A_ID, OwnerUserID: alice.ID, AccountScope: 'Personal' } as unknown as MJInboxAccountEntity,
+        HmacSecret: 'test-secret',
+        AbortSignal: abortCtrl.signal,
+      },
+      [
+        {
+          ProviderThreadID: 't1',
+          ProviderMessageID: 'm1',
+          SourceChannelKind: 'Email',
+          Direction: 'Inbound',
+          AuthoredBy: 'External',
+          SenderName: 'Bob',
+          SenderAddress: 'bob@example.com',
+          Recipients: [],
+          Subject: 'Hi',
+          BodyPlainText: 'Hello',
+          BodyHTML: null,
+          SentAt: new Date(),
+          ReceivedAt: new Date(),
+          CursorTimestampMs: Date.now(),
+        },
+      ],
+      'test-abort',
+    );
+    expect(abortedPersist.SyncedMessages).toBe(0);
+    expect(abortedPersist.ErrorMessage).toContain('aborted');
+
+    // R2-M08: Structured InboxChannelError with HealthStatus='Disconnected' is NOT reclassified to Reauth Required
+    const structuredDisconnected = ClassifyInboxSyncFailure(
+      new InboxChannelError('Upstream proxy returned 401 gateway diagnostic', 'Disconnected', 'Unknown'),
+    );
+    expect(structuredDisconnected.HealthStatus).toBe('Disconnected');
+    expect(structuredDisconnected.IsReauthRequired).toBe(false);
+
+    // R2-M09: Multi-page briefing pagination counts >500 threads and separates LatestSuccessfulAccountSyncAt from LatestAccountSyncAttemptAt
+    const now = new Date();
+    const totalThreads = 520;
+    const allFakeThreads = Array.from({ length: totalThreads }, (_, i) => ({
+      GetAll: () => ({
+        ID: `thr-${i}`,
+        Subject: `Thread ${i}`,
+        Snippet: `Snippet ${i}`,
+        IsRead: false,
+        NeedsReply: i < 10,
+        TriagePriority: i < 5 ? 'Urgent' : 'Normal',
+        TriageSummary: null,
+        LastMessageAt: new Date(now.getTime() - i * 1000),
+      }),
+    })) as unknown as import('@memberjunction/core-entities').MJInboxThreadEntity[];
+    const listThreadsPagedSpy = vi.spyOn(InboxService.prototype, 'ListThreads').mockImplementation(async (_p, _u, filters) => {
+      const start = filters.StartRow ?? 0;
+      const limit = filters.Limit ?? 250;
+      const slice = allFakeThreads.slice(start, start + limit);
+      return {
+        Threads: slice,
+        ThreadSummaries: slice.map((_, idx) => ({
+          ThreadID: `thr-${start + idx}`,
+          SenderName: 'Sender',
+          SenderAddress: 'sender@example.com',
+          Participants: [],
+          HasSentMessage: false,
+          AttachmentCount: 0,
+          MessagesPerHour: 1,
+          MentionsCurrentUser: false,
+          SourceChannelKind: 'Email' as const,
+          ChannelDisplayName: 'Outlook',
+          Tags: [],
+        })),
+        TotalCount: totalThreads,
+        ViewCounts: { Inbox: totalThreads, InboxUnread: totalThreads, NeedsReply: 10, Starred: 0, Snoozed: 0, Archive: 0, Sent: 0, Attachments: 0 },
+      };
+    });
+    vi.spyOn(InboxService.prototype, 'ListChannels').mockResolvedValue({
+      ChannelTypes: [],
+      Accounts: [
+        {
+          ID: ACCT_A_ID,
+          DisplayLabel: 'Failed First Attempt Account',
+          AddressOrHandle: 'alice@example.com',
+          HealthStatus: 'Disconnected',
+          LastSyncedAt: null,
+          LastBackgroundSyncAt: now,
+        } as unknown as MJInboxAccountEntity,
+      ],
+      ConnectedAccounts: [],
+    });
+    const briefAction = new GetInboxBriefingSummaryAction();
+    const briefParams: Array<{ Name: string; Type: 'Input' | 'Output' | 'Both'; Value: unknown }> = [
+      { Name: 'HorizonDays', Type: 'Input', Value: 1 },
+      { Name: 'MaxItems', Type: 'Input', Value: 5 },
+    ];
+    const briefRes = await briefAction.Run({
+      Action: { ID: 'act-brief-paged', Name: 'Get Inbox Briefing Summary' } as never,
+      Params: briefParams,
+      Filters: [],
+      ContextUser: alice,
+      Provider: { EntityByName: () => undefined } as unknown as IMetadataProvider,
+    });
+    expect(briefRes.Success).toBe(true);
+    expect(listThreadsPagedSpy).toHaveBeenCalledTimes(3);
+    const briefSummary = briefParams.find((p) => p.Name === 'BriefingSummaryJSON')?.Value as {
+      TotalOpenInHorizon: number;
+      UnreadInHorizon: number;
+      HorizonCountsTruncated: boolean;
+      LatestAccountSyncAt: string | null;
+      LatestSuccessfulAccountSyncAt: string | null;
+      LatestAccountSyncAttemptAt: string | null;
+      RecentHighlights: unknown[];
+    };
+    expect(briefSummary.TotalOpenInHorizon).toBe(520);
+    expect(briefSummary.UnreadInHorizon).toBe(520);
+    expect(briefSummary.HorizonCountsTruncated).toBe(false);
+    expect(briefSummary.RecentHighlights).toHaveLength(5);
+    expect(briefSummary.LatestAccountSyncAt).toBeNull();
+    expect(briefSummary.LatestSuccessfulAccountSyncAt).toBeNull();
+    expect(briefSummary.LatestAccountSyncAttemptAt).toBe(now.toISOString());
   });
 });

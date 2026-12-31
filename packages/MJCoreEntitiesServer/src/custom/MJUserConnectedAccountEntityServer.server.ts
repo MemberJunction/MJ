@@ -507,10 +507,26 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         }
         const connectedAtField =
             typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ConnectedAt') : undefined;
+        const transitionedToConnected = Boolean(statusField?.Dirty && previousStatus !== 'Connected');
         const shouldResetInboxReauth =
             this.Status === 'Connected' &&
-            (Boolean(statusField?.Dirty && previousStatus !== 'Connected') ||
-                Boolean(connectedAtField?.Dirty));
+            (transitionedToConnected || Boolean(connectedAtField?.Dirty));
+
+        // R2-H06/H07: Ensure ConnectedAt always advances monotonically on reconnection so stale workers
+        // and ReconcileReauthAccounts can reliably detect the fresh connection generation.
+        if (this.Status === 'Connected' && transitionedToConnected && !connectedAtField?.Dirty) {
+            const prevConnectedRaw = connectedAtField?.OldValue;
+            const prevConnectedMs =
+                prevConnectedRaw instanceof Date
+                    ? prevConnectedRaw.getTime()
+                    : prevConnectedRaw
+                      ? Date.parse(String(prevConnectedRaw))
+                      : Number.NaN;
+            const nowMs = Date.now();
+            this.ConnectedAt = new Date(
+                Number.isFinite(prevConnectedMs) && prevConnectedMs >= nowMs ? prevConnectedMs + 1 : nowMs,
+            );
+        }
 
         if (transitioningToPurgeState && !this.DisconnectedAt) {
             this.DisconnectedAt = new Date();
@@ -535,37 +551,84 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             const res = await rv.RunView<MJInboxAccountEntity>(
                 {
                     EntityName: 'MJ: Inbox Accounts',
-                    ExtraFilter: `UserConnectedAccountID = '${EscapeSQLString(this.ID)}' AND (HealthStatus = 'Reauth Required' OR ReauthNotifiedAt IS NOT NULL)`,
+                    ExtraFilter: `UserConnectedAccountID = '${EscapeSQLString(this.ID)}' AND (HealthStatus = 'Reauth Required' OR ReauthNotifiedAt IS NOT NULL OR ReauthNotificationPending = 1)`,
                     BypassCache: true,
                     ResultType: 'entity_object',
                 },
                 systemUser
             );
-            if (!res.Success || res.Results.length === 0) {
+            if (!res.Success) {
+                LogError(
+                    `MJUserConnectedAccountEntityServer could not query linked Inbox accounts for connected account ${this.ID} (${res.ErrorMessage ?? 'unknown error'}); background ReconcileReauthAccounts will reconcile via ConnectedAt generation.`
+                );
                 return;
             }
+            if (res.Results.length === 0) {
+                return;
+            }
+            const isLiveDb = provider instanceof DatabaseProviderBase;
             for (const inboxAccount of res.Results) {
                 try {
-                    inboxAccount.HealthStatus = 'Healthy';
-                    inboxAccount.ReauthNotifiedAt = null;
-                    inboxAccount.ConsecutiveSyncErrors = 0;
-                    inboxAccount.LastSyncError = null;
-                    inboxAccount.NextBackgroundSyncAt = null;
-                    const updated = await inboxAccount.Save();
-                    if (!updated) {
-                        LogError(
-                            `MJUserConnectedAccountEntityServer failed to reset reauth state on InboxAccount ${inboxAccount.ID}: ${inboxAccount.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                    if (isLiveDb) {
+                        // R2-H02/H07/M16: Use guarded atomic sproc because operational columns have AllowUpdateAPI = 0
+                        // and any active ProviderRetryAfterUntil cooldown must be preserved across reconnect.
+                        const schema = provider.ConfigData?.MJCoreSchemaName?.trim() || '__mj';
+                        const isPg = provider.PlatformKey === 'postgresql';
+                        const sql = isPg
+                            ? `SELECT * FROM "${schema.replace(/"/g, '""')}"."spInboxResetAccountAfterReconnect"($1, $2)`
+                            : `EXEC [${schema.replace(/\]/g, '\]\]')}].[spInboxResetAccountAfterReconnect] @AccountID = @p0, @ConnectedAccountID = @p1`;
+                        const rows = await provider.ExecuteSQL<{ Reset?: number | string }>(
+                            sql,
+                            [inboxAccount.ID, this.ID],
+                            { isMutation: true, description: 'Inbox spInboxResetAccountAfterReconnect' },
+                            systemUser
                         );
+                        if (!Array.isArray(rows) || Number(rows[0]?.Reset ?? 0) !== 1) {
+                            LogError(
+                                `MJUserConnectedAccountEntityServer spInboxResetAccountAfterReconnect did not reset InboxAccount ${inboxAccount.ID}; background ReconcileReauthAccounts will retry.`
+                            );
+                        }
+                    } else {
+                        inboxAccount.HealthStatus = 'Healthy';
+                        inboxAccount.LastSyncError = null;
+                        const readOnlyTestReset: Partial<{
+                            -readonly [K in
+                                | 'ReauthNotifiedAt'
+                                | 'ReauthNotificationPending'
+                                | 'LastReauthEpisodeConnectedAt'
+                                | 'ConsecutiveSyncErrors'
+                                | 'NextBackgroundSyncAt']: MJInboxAccountEntity[K];
+                        }> = {
+                            ReauthNotifiedAt: null,
+                            ReauthNotificationPending: false,
+                            LastReauthEpisodeConnectedAt: null,
+                            ConsecutiveSyncErrors: 0,
+                            NextBackgroundSyncAt: null,
+                        };
+                        for (const [fieldKey, fieldValue] of Object.entries(readOnlyTestReset)) {
+                            Object.defineProperty(inboxAccount, fieldKey, {
+                                value: fieldValue,
+                                writable: true,
+                                configurable: true,
+                                enumerable: true,
+                            });
+                        }
+                        const updated = await inboxAccount.Save();
+                        if (!updated) {
+                            LogError(
+                                `MJUserConnectedAccountEntityServer failed to reset reauth state on InboxAccount ${inboxAccount.ID}: ${inboxAccount.LatestResult?.CompleteMessage ?? 'unknown error'}; background ReconcileReauthAccounts will retry.`
+                            );
+                        }
                     }
                 } catch (acctErr) {
                     LogError(
-                        `MJUserConnectedAccountEntityServer threw resetting reauth state on InboxAccount ${inboxAccount.ID}: ${acctErr instanceof Error ? acctErr.message : String(acctErr)}`
+                        `MJUserConnectedAccountEntityServer threw resetting reauth state on InboxAccount ${inboxAccount.ID}: ${acctErr instanceof Error ? acctErr.message : String(acctErr)}; background ReconcileReauthAccounts will retry.`
                     );
                 }
             }
         } catch (err) {
             LogError(
-                `MJUserConnectedAccountEntityServer failed softly resetting InboxAccount reauth state for connected account ${this.ID}: ${err instanceof Error ? err.message : String(err)}`
+                `MJUserConnectedAccountEntityServer failed softly resetting InboxAccount reauth state for connected account ${this.ID}: ${err instanceof Error ? err.message : String(err)}; background ReconcileReauthAccounts will reconcile via ConnectedAt generation.`
             );
         }
     }

@@ -31,6 +31,7 @@ import { MAX_ICS_INPUT_BYTES, ParseIcsCalendarInvite } from '../parsers/ics-pars
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
 import { IsPlaceholderProviderMessageId } from '../entities/inbox-server-scope.js';
+import { SanitizeInboxSyncErrorMessage } from '../engine/inbox-background-sync-policy.js';
 import {
   ParseEmailReferencesHeader,
   PreserveEmailBranchThreadIdOnReceipt,
@@ -316,6 +317,7 @@ interface ParsedGmailCursor {
 interface GmailHttpError extends Error {
   StatusCode: number;
   BodySnippet: string;
+  HealthStatus: MJInboxAccountEntity['HealthStatus'];
   RetryAfterSeconds?: number;
 }
 
@@ -890,12 +892,26 @@ function mergeHistoryIdIntoCursorJson(
   return Object.keys(obj).length > 0 ? JSON.stringify(obj) : null;
 }
 
-function mapHttpStatusToHealth(status: number, detail?: string): MJInboxAccountEntity['HealthStatus'] {
+function mapHttpStatusToHealth(status: number, fullDetail?: string): MJInboxAccountEntity['HealthStatus'] {
   if (status === 429) return 'Throttled';
-  if (status === 403 && detail && /rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded|too\s+many\s+requests/i.test(detail)) {
-    return 'Throttled';
+  if (status === 401) return 'Reauth Required';
+  if (status === 403) {
+    // R2-M08: Inspect FULL untruncated response detail before classifying HTTP 403.
+    if (
+      fullDetail &&
+      /rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded|too\s+many\s+requests/i.test(fullDetail)
+    ) {
+      return 'Throttled';
+    }
+    if (
+      fullDetail &&
+      /insufficientPermissions|insufficient_scope|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient\s+authentication\s+scopes|authError|invalid_grant|unauthorized_client/i.test(fullDetail)
+    ) {
+      return 'Reauth Required';
+    }
+    // Unrecognized 403 (e.g. policy/transient forbidden) must NOT pause the account for reauth.
+    return 'Disconnected';
   }
-  if (status === 401 || status === 403) return 'Reauth Required';
   return 'Disconnected';
 }
 
@@ -906,15 +922,15 @@ function mapHttpStatusToFailureKind(status: number): 'Definite' | 'Unknown' {
   return 'Unknown';
 }
 
-function createGmailHttpError(operation: string, status: number, bodySnippet: string, statusText: string, retryAfterSeconds?: number): GmailHttpError {
-  const sanitizedSnippet = bodySnippet
-    .replace(/("(?:access_token|refresh_token|id_token|client_secret|password|secret|authorization|api_key)"\s*:\s*)"[^"]*"/gi, '$1"[REDACTED]"')
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
-  const detail = sanitizedSnippet.slice(0, GMAIL_ERROR_SNIPPET_LENGTH).trim() || statusText || `HTTP ${status}`;
-  const err = new Error(`Gmail API ${operation} failed (HTTP ${status}): ${detail}`) as GmailHttpError;
+function createGmailHttpError(operation: string, status: number, rawBody: string, statusText: string, retryAfterSeconds?: number): GmailHttpError {
+  // Classify from full untruncated response BEFORE redacting/truncating for logs (R2-M08/M02).
+  const healthStatus = mapHttpStatusToHealth(status, rawBody);
+  const sanitizedSnippet = SanitizeInboxSyncErrorMessage(rawBody.slice(0, GMAIL_ERROR_SNIPPET_LENGTH).trim());
+  const detail = (sanitizedSnippet && sanitizedSnippet !== 'Sync failed.' ? sanitizedSnippet : '') || statusText || `HTTP ${status}`;
+  const err = new Error(SanitizeInboxSyncErrorMessage(`Gmail API ${operation} failed (HTTP ${status}): ${detail}`)) as GmailHttpError;
   err.StatusCode = status;
   err.BodySnippet = detail;
+  err.HealthStatus = healthStatus;
   if (retryAfterSeconds !== undefined) err.RetryAfterSeconds = retryAfterSeconds;
   return err;
 }
@@ -963,14 +979,18 @@ function toInboxChannelError(err: unknown, fallbackMessage: string): InboxChanne
   }
   if (isGmailHttpError(err)) {
     return new InboxChannelError(
-      err.message,
-      mapHttpStatusToHealth(err.StatusCode, err.BodySnippet),
+      SanitizeInboxSyncErrorMessage(err.message),
+      err.HealthStatus ?? mapHttpStatusToHealth(err.StatusCode, err.BodySnippet),
       mapHttpStatusToFailureKind(err.StatusCode),
       err.RetryAfterSeconds,
     );
   }
   const message = err instanceof Error ? err.message : fallbackMessage;
-  return new InboxChannelError(message, 'Disconnected', ClassifyProviderFailureKind(message));
+  return new InboxChannelError(
+    SanitizeInboxSyncErrorMessage(message),
+    'Disconnected',
+    ClassifyProviderFailureKind(message),
+  );
 }
 
 function extractLabelsParam(params: InboxExecuteProviderActionInput['Params']): string[] {
@@ -1566,9 +1586,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const persisted = await PersistNormalizedSyncItems({ ...ctx, ChannelDriver: this }, items, 'GmailOAuthInboxProvider.SyncAccount');
 
     let readStateReconcileFailed = false;
-    if (readStateChangedIds.length > 0) {
+    let reconcileErrorMessage: string | undefined;
+    let reconcileErrorHealth: MJInboxAccountEntity['HealthStatus'] | undefined;
+    let reconcileRetryAfterSeconds: number | undefined;
+    if (readStateChangedIds.length > 0 && !ctx.AbortSignal?.aborted) {
       const readUpdates: InboxMessageReadStateUpdate[] = [];
+      let stopReconcileBatches = false;
       for (let i = 0; i < readStateChangedIds.length; i += GMAIL_READ_RECONCILE_CONCURRENCY) {
+        if (ctx.AbortSignal?.aborted || stopReconcileBatches) {
+          break;
+        }
         const batch = readStateChangedIds.slice(i, i + GMAIL_READ_RECONCILE_CONCURRENCY);
         const batchResults = await Promise.all(
           batch.map(async (msgId) => {
@@ -1583,16 +1610,36 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
               if (isGmailHttpError(err) && err.StatusCode === 404) {
                 return { Ok: true as const, MsgId: msgId, Minimal: null };
               }
+              const channelErr = toInboxChannelError(err, 'Gmail read-state reconcile failed');
               LogError(
-                `GmailOAuthInboxProvider read-state reconcile warning for '${msgId}' (cursor held for retry): ${err instanceof Error ? err.message : String(err)}`,
+                `GmailOAuthInboxProvider read-state reconcile warning for '${msgId}' (cursor held for retry): ${channelErr.message}`,
               );
-              return { Ok: false as const, MsgId: msgId, Minimal: null };
+              return { Ok: false as const, MsgId: msgId, Minimal: null, ChannelErr: channelErr };
             }
           }),
         );
         for (const item of batchResults) {
           if (!item.Ok) {
             readStateReconcileFailed = true;
+            const channelErr = item.ChannelErr;
+            if (!reconcileErrorMessage) {
+              reconcileErrorMessage = channelErr.message;
+            }
+            if (channelErr.RetryAfterSeconds !== undefined) {
+              reconcileRetryAfterSeconds =
+                reconcileRetryAfterSeconds === undefined
+                  ? channelErr.RetryAfterSeconds
+                  : Math.max(reconcileRetryAfterSeconds, channelErr.RetryAfterSeconds);
+            }
+            // R2-M07: Preserve Reauth Required / Throttled status and stop further batches immediately.
+            if (channelErr.HealthStatus === 'Reauth Required' || channelErr.HealthStatus === 'Throttled') {
+              if (reconcileErrorHealth !== 'Reauth Required') {
+                reconcileErrorHealth = channelErr.HealthStatus;
+              }
+              stopReconcileBatches = true;
+            } else if (!reconcileErrorHealth) {
+              reconcileErrorHealth = channelErr.HealthStatus;
+            }
             continue;
           }
           if (!item.Minimal) continue;
@@ -1605,15 +1652,32 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           readUpdates.push({ ProviderMessageID: item.MsgId, IsRead: isRead });
         }
       }
-      if (readUpdates.length > 0) {
+      if (readUpdates.length > 0 && !ctx.AbortSignal?.aborted) {
         await ReconcileExistingMessagesReadState(ctx, readUpdates);
       }
     }
 
+    const combinedRetryAfter =
+      persisted.RetryAfterSeconds !== undefined && reconcileRetryAfterSeconds !== undefined
+        ? Math.max(persisted.RetryAfterSeconds, reconcileRetryAfterSeconds)
+        : (persisted.RetryAfterSeconds ?? reconcileRetryAfterSeconds);
+    const combinedErrorHealth =
+      persisted.ErrorHealthStatus === 'Reauth Required' || reconcileErrorHealth === 'Reauth Required'
+        ? 'Reauth Required'
+        : persisted.ErrorHealthStatus === 'Throttled' || reconcileErrorHealth === 'Throttled'
+          ? 'Throttled'
+          : (persisted.ErrorHealthStatus ?? reconcileErrorHealth);
+    const combinedErrorMessage =
+      persisted.ErrorMessage && reconcileErrorMessage
+        ? `${persisted.ErrorMessage} | ${reconcileErrorMessage}`
+        : (persisted.ErrorMessage ?? reconcileErrorMessage);
     const historyToPersist =
-      persisted.ErrorMessage || readStateReconcileFailed ? parsedCursor.HistoryId : latestHistoryId;
+      combinedErrorMessage || readStateReconcileFailed ? parsedCursor.HistoryId : latestHistoryId;
     return {
       ...persisted,
+      ...(combinedErrorMessage ? { ErrorMessage: combinedErrorMessage } : {}),
+      ...(combinedErrorHealth ? { ErrorHealthStatus: combinedErrorHealth } : {}),
+      ...(combinedRetryAfter !== undefined ? { RetryAfterSeconds: combinedRetryAfter } : {}),
       NextCursorJSON: mergeHistoryIdIntoCursorJson(persisted.NextCursorJSON, historyToPersist),
     };
   }

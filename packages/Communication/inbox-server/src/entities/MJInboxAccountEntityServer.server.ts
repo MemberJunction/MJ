@@ -17,9 +17,13 @@ import {
 import { IsInboxServerWriteAuthorized } from './inbox-server-scope.js';
 
 /**
- * Operational lease, sync cursor, health, reauth-notification, and governed scheduling fields
- * on `MJ: Inbox Accounts` that MUST NOT be mutated directly by ordinary non-system client saves (H04).
- * Mutations must flow through guarded lease sprocs, `InboxService` server write scopes, or `System`.
+ * Single authoritative list of operational lease, sync cursor, health, reauth-notification,
+ * config-revision, cooldown, and governed scheduling fields on `MJ: Inbox Accounts` enforced
+ * uniformly across BOTH create and update for non-system / non-server-scoped callers (R2-H02).
+ *
+ * The 11 new background-sync/lease columns also carry `AllowUpdateAPI = 0` in EntityField
+ * metadata so generated GraphQL Create/Update inputs and `spCreateInboxAccount`/`spUpdateInboxAccount`
+ * never expose them as writable API parameters.
  */
 export const SERVER_MANAGED_INBOX_ACCOUNT_FIELDS: ReadonlyArray<string> = [
   'SyncLeaseOwner',
@@ -28,18 +32,39 @@ export const SERVER_MANAGED_INBOX_ACCOUNT_FIELDS: ReadonlyArray<string> = [
   'NextBackgroundSyncAt',
   'ConsecutiveSyncErrors',
   'ReauthNotifiedAt',
+  'ReauthNotificationPending',
+  'LastReauthEpisodeConnectedAt',
+  'SyncConfigRevision',
+  'ProviderRetryAfterUntil',
+  'BackgroundSyncIntervalMinutes',
   'HealthStatus',
   'LastSyncError',
   'LastSyncedAt',
   'SyncCursorJSON',
-  'BackgroundSyncIntervalMinutes',
 ];
+
+function isDefaultCreateValueForOperationalField(fieldName: string, value: unknown): boolean {
+  if (value === null || value === undefined || value === '') {
+    return true;
+  }
+  switch (fieldName) {
+    case 'HealthStatus':
+      return value === 'Healthy';
+    case 'ConsecutiveSyncErrors':
+    case 'SyncConfigRevision':
+      return value === 0;
+    case 'ReauthNotificationPending':
+      return value === false || value === 0;
+    default:
+      return false;
+  }
+}
 
 /**
  * Server-side `MJ: Inbox Accounts` entity subclass enforcing:
  * 1. The unbypassable Entity-Layer Agent Inbox Binding Guard across direct `Load`, `InnerLoad`, `Save`, and `Delete`.
- * 2. The server-only write boundary protecting atomic sync lease tokens, scheduling telemetry,
- *    reauth notification timestamps, sync cursors, and governed interval overrides from direct client tampering (H04).
+ * 2. The unified server-only write boundary across Create and Update protecting atomic sync lease tokens,
+ *    scheduling telemetry, reauth state, config revision, cooldowns, cursors, and interval overrides (R2-H02).
  */
 @RegisterClass(BaseEntity, 'MJ: Inbox Accounts')
 export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
@@ -72,6 +97,12 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
         this.recordRefusal(this.IsSaved ? 'update' : 'create', blocked[0], message);
         return false;
       }
+      if (!this.IsSaved) {
+        const healthField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('HealthStatus') : undefined;
+        if (healthField && (!healthField.Value || healthField.Value === '')) {
+          this.HealthStatus = 'Healthy';
+        }
+      }
     }
     return super.Save(options);
   }
@@ -97,32 +128,16 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
       return [];
     }
     const forbidden: string[] = [];
-    if (this.IsSaved) {
-      for (const fieldName of SERVER_MANAGED_INBOX_ACCOUNT_FIELDS) {
-        const field = this.GetFieldByName(fieldName);
-        if (field?.Dirty) {
+    for (const fieldName of SERVER_MANAGED_INBOX_ACCOUNT_FIELDS) {
+      const field = this.GetFieldByName(fieldName);
+      if (!field) continue;
+      if (this.IsSaved) {
+        if (field.Dirty) {
           forbidden.push(fieldName);
         }
-      }
-      return forbidden;
-    }
-    // On initial client create, disallow forging active lease, reauth telemetry, or error counters
-    const createProtected = [
-      'SyncLeaseOwner',
-      'SyncLeaseExpiresAt',
-      'LastBackgroundSyncAt',
-      'ReauthNotifiedAt',
-      'BackgroundSyncIntervalMinutes',
-    ];
-    for (const fieldName of createProtected) {
-      const field = this.GetFieldByName(fieldName);
-      if (field && field.Value !== null && field.Value !== undefined && field.Value !== '') {
+      } else if (!isDefaultCreateValueForOperationalField(fieldName, field.Value)) {
         forbidden.push(fieldName);
       }
-    }
-    const errField = this.GetFieldByName('ConsecutiveSyncErrors');
-    if (errField && typeof errField.Value === 'number' && errField.Value > 0) {
-      forbidden.push('ConsecutiveSyncErrors');
     }
     return forbidden;
   }

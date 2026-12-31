@@ -129,6 +129,10 @@ const GUARDED_SYNC_LEASE_PROCS = [
   'spInboxAcquireAccountSyncLease',
   'spInboxRenewAccountSyncLease',
   'spInboxReleaseAccountSyncLease',
+  'spInboxCommitAccountSyncBookkeeping',
+  'spInboxMarkReauthNotificationDelivered',
+  'spInboxResetAccountAfterReconnect',
+  'spInboxUpdateAccountSyncConfig',
 ] as const;
 
 const ALL_GUARDED_INBOX_PROCS = [
@@ -660,7 +664,9 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
     const ssFinal = replaySqlServerGrants(ssMigrations, allInboxTargetObjects());
     const pgFinal = replayPostgresGrants(pgMigrations, allInboxTargetObjects());
 
-    for (const procName of GUARDED_OUTBOX_PROCS) {
+    // R2-L03: Assert BOTH SQL Server and PostgreSQL positive AND negative grants on EVERY guarded Inbox procedure
+    // (outbox + all 7 background sync lease/bookkeeping/reauth/config stored procedures)!
+    for (const procName of ALL_GUARDED_INBOX_PROCS) {
       const ssPriv = ssFinal.get(procName)!;
       expect(ssPriv.execute.has('cdp_UI'), `SS ${procName} must grant EXECUTE to cdp_UI`).toBe(true);
       expect(ssPriv.execute.has('cdp_Developer'), `SS ${procName} must revoke EXECUTE from cdp_Developer`).toBe(false);
@@ -672,10 +678,11 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
       expect(pgPriv.execute.has('cdp_Integration'), `PG ${procName} must revoke EXECUTE from cdp_Integration`).toBe(false);
     }
 
-    // Verify SQL Server migration uses static T-SQL (no sp_executesql / dynamic EXEC) so ownership chaining applies.
+    // Verify SQL Server V202612310005 migration uses static T-SQL (no sp_executesql / dynamic EXEC) across its entire hand-written section.
     const ss310005 = ssMigrations.find((m) => m.name.includes('V202612310005'));
     expect(ss310005, 'V202612310005 SQL Server migration must exist').toBeDefined();
-    expect(ss310005!.sql.slice(0, 10000)).not.toMatch(/sp_executesql|\bEXEC\s*\(/i);
+    const ss310005HandWritten = ss310005!.sql.split(/-- CODEGEN /i)[0] ?? ss310005!.sql;
+    expect(ss310005HandWritten).not.toMatch(/\bsp_executesql\b|\bEXEC\s*\(|\bEXECUTE\s*\(/i);
         const ss0700 = ssMigrations.find((m) => m.name.includes('V202612250700'))!;
     expect(ss0700).toBeDefined();
     expect(ss0700.sql).not.toMatch(/\bsp_executesql\b/i);
@@ -747,10 +754,19 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
       }
       if (currentName >= 'V202612310005') {
         for (const procName of GUARDED_SYNC_LEASE_PROCS) {
+          const priv = stateAfter.get(procName);
           expect(
-            stateAfter.get(procName)?.execute.has('cdp_UI'),
+            priv?.execute.has('cdp_UI'),
             `Migration ${currentName} dropped cdp_UI EXECUTE on ${procName}`,
           ).toBe(true);
+          expect(
+            priv?.execute.has('cdp_Developer'),
+            `Migration ${currentName} granted cdp_Developer EXECUTE on ${procName}`,
+          ).toBe(false);
+          expect(
+            priv?.execute.has('cdp_Integration'),
+            `Migration ${currentName} granted cdp_Integration EXECUTE on ${procName}`,
+          ).toBe(false);
         }
       }
     }

@@ -12,7 +12,7 @@ function makeAccount(overrides: Partial<InboxAccountModel> = {}): InboxAccountMo
     ChannelTypeID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
     ChannelTypeName: 'OutlookGraph',
     DriverClass: 'OutlookGraph',
-    Category: 'Email',
+    Category: 'FirstParty',
     DisplayLabel: 'Alice Outlook',
     AddressOrHandle: 'alice@example.com',
     AccountScope: 'Personal',
@@ -175,6 +175,113 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
     expect(refreshInPlaceSpy).toHaveBeenCalledTimes(1);
     expect(syncAllSpy).not.toHaveBeenCalled();
     expect(comp.WorkspaceData.IsLoading).toBe(false);
+
+    comp.ngOnDestroy();
+  });
+
+  it('R2-M15: excludes Slack, ReauthRequired, and Throttled accounts from automatic foreground polling', async () => {
+    const slackUncovered = makeAccount({
+      ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+      DriverClass: 'Slack',
+      BackgroundSyncJobEnabled: false,
+    });
+    const reauthUncovered = makeAccount({
+      ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4',
+      DriverClass: 'GmailOAuth',
+      HealthStatus: 'ReauthRequired',
+      BackgroundSyncJobEnabled: false,
+    });
+    const throttledUncovered = makeAccount({
+      ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5',
+      DriverClass: 'OutlookGraph',
+      HealthStatus: 'Throttled',
+      BackgroundSyncJobEnabled: false,
+    });
+    const healthyUncovered = makeAccount({
+      ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6',
+      DriverClass: 'TeamsDelegatedChat',
+      HealthStatus: 'Healthy',
+      BackgroundSyncJobEnabled: false,
+    });
+
+    const { comp } = makeHarness([slackUncovered, reauthUncovered, throttledUncovered, healthyUncovered]);
+    const syncAllSpy = vi.spyOn(comp, 'SyncAllActiveAccounts').mockResolvedValue(undefined);
+
+    (comp as unknown as { onAutoSyncTick: () => void }).onAutoSyncTick();
+    expect(syncAllSpy).toHaveBeenCalledWith({
+      Silent: true,
+      AccountIDs: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6'],
+    });
+  });
+
+  it('R2-M10: refreshes coverage inside SyncAllActiveAccounts so enabling background sync stops future browser foreground polling without tab reload, and keeps probing empty workspaces', async () => {
+    const uncoveredBefore = makeAccount({ BackgroundSyncJobEnabled: false });
+    const coveredAfter = makeAccount({ BackgroundSyncJobEnabled: true });
+
+    const { comp } = makeHarness([uncoveredBefore]);
+    vi.spyOn(InboxRemoteDataAdapter.prototype, 'SyncAccount').mockResolvedValue({
+      Success: true,
+      SyncedThreads: 0,
+      SyncedMessages: 0,
+    });
+    vi.spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels').mockResolvedValue({
+      ChannelTypes: [],
+      Accounts: [coveredAfter],
+    });
+    vi.spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace').mockResolvedValue(undefined);
+
+    await comp.SyncAllActiveAccounts({ Silent: true });
+    expect(comp.WorkspaceData.Accounts[0].BackgroundSyncJobEnabled).toBe(true);
+
+    const syncAllSpy = vi.spyOn(comp, 'SyncAllActiveAccounts');
+    (comp as unknown as { onAutoSyncTick: () => void }).onAutoSyncTick();
+    expect(syncAllSpy).not.toHaveBeenCalled();
+
+    const emptyHarness = makeHarness([]);
+    const emptyListSpy = vi
+      .spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels')
+      .mockResolvedValue({ ChannelTypes: [], Accounts: [] });
+    emptyListSpy.mockClear();
+    (emptyHarness.comp as unknown as { onAutoSyncTick: () => void }).onAutoSyncTick();
+    await vi.waitFor(() => {
+      expect(emptyListSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('R2-M11: coalesces MJ: Inbox Accounts remote-invalidate into one thread reload, and rejects stale provider completions', async () => {
+    vi.useFakeTimers();
+    const account = makeAccount();
+    const { comp } = makeHarness([account]);
+    const listChannelsSpy = vi
+      .spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels')
+      .mockResolvedValue({ ChannelTypes: [], Accounts: [account] });
+    const refreshInPlaceSpy = vi
+      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace')
+      .mockResolvedValue(undefined);
+
+    (comp as unknown as { subscribeToSpaceGrantRevokedEvents: () => void }).subscribeToSpaceGrantRevokedEvents();
+    MJGlobal.Instance.RaiseEvent({
+      component: comp,
+      event: MJEventType.ComponentEvent,
+      eventCode: BaseEntity.BaseEventCode,
+      args: {
+        type: 'remote-invalidate',
+        baseEntity: { EntityInfo: { Name: 'MJ: Inbox Accounts' } },
+      },
+    });
+    expect(refreshInPlaceSpy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listChannelsSpy).toHaveBeenCalledTimes(1);
+    expect(refreshInPlaceSpy).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+    let resolveStale!: (v: { ChannelTypes: []; Accounts: InboxAccountModel[] }) => void;
+    listChannelsSpy.mockImplementationOnce(() => new Promise((r) => { resolveStale = r; }));
+    const stalePromise = (comp as unknown as { refreshAccountsAndWorkspaceQuietly: (f: boolean) => Promise<void> }).refreshAccountsAndWorkspaceQuietly(true);
+    comp.Provider = { CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alice' } as UserInfo } as unknown as IMetadataProvider;
+    resolveStale({ ChannelTypes: [], Accounts: [makeAccount({ DisplayLabel: 'Wrong Provider Account' })] });
+    await stalePromise;
+    expect(comp.WorkspaceData.Accounts[0].DisplayLabel).toBe('Alice Outlook');
 
     comp.ngOnDestroy();
   });

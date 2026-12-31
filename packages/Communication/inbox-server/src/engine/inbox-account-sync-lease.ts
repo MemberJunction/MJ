@@ -5,41 +5,40 @@ import {
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
+import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { GetGlobalObjectStore, MJGlobal, NormalizeUUID } from '@memberjunction/global';
+import { SanitizeInboxBackgroundSyncError } from '@memberjunction/scheduling-engine';
 
-/** Default duration of an atomic Inbox account sync lease in seconds (7 minutes). */
-export const DEFAULT_INBOX_SYNC_LEASE_DURATION_SECONDS = 420; // 7m comfortably covers large incremental syncs while recovering promptly after crashes
+/** Default lease duration in seconds (7 minutes — safely covers typical full/incremental syncs). */
+export const DEFAULT_INBOX_SYNC_LEASE_DURATION_SECONDS = 420; // 7-minute default account lease TTL
+/** Minimum lease duration accepted by `spInboxAcquireAccountSyncLease`. */
+export const MIN_INBOX_SYNC_LEASE_DURATION_SECONDS = 30; // lower floor matching stored procedure clamp
+/** Maximum lease duration accepted by `spInboxAcquireAccountSyncLease`. */
+export const MAX_INBOX_SYNC_LEASE_DURATION_SECONDS = 3600; // 1-hour ceiling matching stored procedure clamp
+/** Heartbeat interval fraction of lease TTL (`1/3` ensures 2+ renewal windows before expiry). */
+const LEASE_HEARTBEAT_FRACTION = 3; // renews at 1/3 TTL so transient blips still recover before expiry
+/** Minimum heartbeat interval in milliseconds to avoid tight polling loops during short test leases. */
+const MIN_LEASE_HEARTBEAT_INTERVAL_MS = 10_000; // 10s floor on background renewal timer
 
-/** Minimum allowed duration of an atomic Inbox account sync lease in seconds. */
-export const MIN_INBOX_SYNC_LEASE_DURATION_SECONDS = 30; // matches spInboxAcquireAccountSyncLease minimum floor
+const IN_MEMORY_LEASE_STORE_KEY = '__mj_inbox_in_memory_account_sync_leases__';
 
-/** Maximum allowed duration of an atomic Inbox account sync lease in seconds (1 hour). */
-export const MAX_INBOX_SYNC_LEASE_DURATION_SECONDS = 3600; // matches spInboxAcquireAccountSyncLease upper ceiling
-
-/** Minimum heartbeat renewal interval in milliseconds for active sync leases. */
-const MIN_LEASE_HEARTBEAT_INTERVAL_MS = 10_000; // avoids tight DB ping loops on short test/custom leases
-
-/** Global store key backing the in-memory lease map used only by non-SQL unit-test providers. */
-const IN_MEMORY_LEASE_STORE_KEY = '___MJ_INBOX_ACCOUNT_SYNC_LEASES___';
-
-/** Outcome returned by {@link AcquireAccountSyncLease}. */
+/** Result of an atomic per-account sync lease acquisition attempt. */
 export interface InboxAccountSyncLeaseAcquireResult {
   Acquired: boolean;
   LeaseOwner: string;
   ExpiresAt: Date | null;
 }
 
-/** Handle exposed to sync work running inside {@link RunWithAccountSyncLease}. */
+/** Live handle exposed to the callback inside {@link RunWithAccountSyncLease} for fencing & abort checks. */
 export interface InboxAccountSyncLeaseHandle {
-  readonly AccountID: string;
   readonly LeaseOwner: string;
-  readonly ExpiresAt: Date | null;
-  readonly LeaseLost: boolean;
-  /** Aborted immediately whenever a lease heartbeat fails or the local expiry instant elapses (H05). */
-  readonly Signal: AbortSignal;
-  /** Returns `true` if heartbeat failed OR the lease TTL has already expired locally. */
+  readonly AbortSignal: AbortSignal;
+  /** Returns `true` if lease renewal failed or the known lease expiration timestamp has passed. */
   IsLeaseLost: () => boolean;
-  /** Live DB fencing check renewing the lease right before committing final bookkeeping (H05). */
+  /**
+   * Actively verifies and refreshes lease ownership in the backing store right before committing
+   * durable bookkeeping or dispatching notifications (H05). Marks the handle lost & aborts on failure.
+   */
   AssertLeaseHeld: () => Promise<boolean>;
 }
 
@@ -50,9 +49,9 @@ export interface RunWithAccountSyncLeaseOptions {
   AccountID: string;
   LeaseOwner?: string;
   LeaseDurationSeconds?: number;
-  /** When true, enforces active + non-reauth + due-time atomically inside `spInboxAcquireAccountSyncLease` (H06). */
+  /** When `true`, `spInboxAcquireAccountSyncLease` atomically enforces due & non-reauth predicates (H06). */
   RequireBackgroundDue?: boolean;
-  OnHeartbeat?: () => Promise<void>;
+  OnHeartbeat?: () => void;
   /** Optional clock override for deterministic unit testing. */
   Now?: () => Date;
 }
@@ -61,6 +60,61 @@ export interface RunWithAccountSyncLeaseOptions {
 export type RunWithAccountSyncLeaseResult<T> =
   | { Acquired: false; LeaseOwner: string }
   | { Acquired: true; LeaseOwner: string; LeaseLost: boolean; Value: T };
+
+/** Parameters for atomic DB-fenced sync bookkeeping (`spInboxCommitAccountSyncBookkeeping`, R2-H03/H05/H06/H12/M16). */
+export interface CommitAccountSyncBookkeepingParams {
+  AccountID: string;
+  LeaseOwner: string;
+  ExpectedConfigRevision: number;
+  ExpectedConnectedAccountID?: string | null;
+  ExpectedConnectedAt?: Date | null;
+  HealthStatus: MJInboxAccountEntity['HealthStatus'];
+  UpdateLastSyncError?: boolean;
+  LastSyncError?: string | null;
+  UpdateCursor?: boolean;
+  SyncCursorJSON?: string | null;
+  LastSyncedAt?: Date | null;
+  LastBackgroundSyncAt?: Date | null;
+  UpdateNextBackgroundSyncAt?: boolean;
+  NextBackgroundSyncAt?: Date | null;
+  ConsecutiveSyncErrors: number;
+  ProviderRetryAfterUntil?: Date | null;
+  ClearProviderRetryAfter?: boolean;
+  EnterReauthEpisode?: boolean;
+  FallbackIntervalMinutes?: number;
+  MinIntervalMinutes?: number;
+}
+
+/** Outcome returned by {@link CommitAccountSyncBookkeeping}. */
+export interface CommitAccountSyncBookkeepingResult {
+  Committed: boolean;
+  Reason: 'OK' | 'LEASE_LOST' | 'RECONNECTED' | 'NOT_FOUND' | 'INVALID_ARGS' | 'ERROR';
+  ShouldSendReauthNotification: boolean;
+  ResultingNextBackgroundSyncAt: Date | null;
+  ErrorMessage?: string;
+}
+
+/** Parameters for atomic policy / cursor / interval update (`spInboxUpdateAccountSyncConfig`, R2-H12/M16). */
+export interface UpdateAccountSyncConfigParams {
+  AccountID: string;
+  UpdateSyncPolicy?: boolean;
+  SyncPolicyJSON?: string | null;
+  ResetCursor?: boolean;
+  UpdateBgInterval?: boolean;
+  BackgroundSyncIntervalMinutes?: number | null;
+  UpdateIsActive?: boolean;
+  IsActive?: boolean;
+  UpdateNextBackgroundSyncAt?: boolean;
+  NextBackgroundSyncAt?: Date | null;
+}
+
+/** Outcome returned by {@link UpdateInboxAccountSyncConfig}. */
+export interface UpdateAccountSyncConfigResult {
+  Updated: boolean;
+  SyncConfigRevision: number;
+  NextBackgroundSyncAt: Date | null;
+  ErrorMessage?: string;
+}
 
 interface InMemoryLeaseEntry {
   LeaseOwner: string;
@@ -92,15 +146,25 @@ function getProviderLeaseMap(provider: IMetadataProvider): Map<string, InMemoryL
 const EXPLICIT_TEST_IN_MEMORY_LEASE_PROVIDERS = new WeakSet<IMetadataProvider>();
 
 /**
- * Explicitly opt an in-memory unit-test double into process-local leasing when it sets
- * `ProviderType = "Database"` without extending `DatabaseProviderBase`. Production providers
- * never call this and fail closed if they cannot execute the atomic DB lease procedures (M04).
+ * Explicitly opt an in-memory unit-test double into process-local leasing.
+ * Production providers NEVER call this — any non-`DatabaseProviderBase` provider that has not
+ * been explicitly registered for unit testing fails closed (R2-H10).
  */
 export function AllowInMemoryAccountSyncLeaseForTestProvider(provider: IMetadataProvider): void {
   EXPLICIT_TEST_IN_MEMORY_LEASE_PROVIDERS.add(provider);
 }
 
-/** Fail closed if a Database-type provider lacks DatabaseProviderBase lease execution capability (M04). */
+/** Returns `true` when `provider` was explicitly registered as an in-memory unit-test double. */
+export function IsExplicitTestInMemoryLeaseProvider(provider: IMetadataProvider): boolean {
+  return EXPLICIT_TEST_IN_MEMORY_LEASE_PROVIDERS.has(provider);
+}
+
+/**
+ * R2-H10: Strict fail-closed lease capability guard.
+ * - `DatabaseProviderBase` -> returns `true` (executes real atomic DB stored procedures).
+ * - Explicitly injected test double (`AllowInMemoryAccountSyncLeaseForTestProvider`) -> returns `false`.
+ * - ANY other unrecognized provider -> throws instead of degrading to process-local leasing!
+ */
 function assertLeaseProviderCapability(provider: IMetadataProvider): provider is DatabaseProviderBase {
   if (provider instanceof DatabaseProviderBase) {
     return true;
@@ -108,13 +172,9 @@ function assertLeaseProviderCapability(provider: IMetadataProvider): provider is
   if (EXPLICIT_TEST_IN_MEMORY_LEASE_PROVIDERS.has(provider)) {
     return false;
   }
-  const providerType = (provider as { ProviderType?: string }).ProviderType;
-  if (providerType === 'Database') {
-    throw new Error(
-      'Database-backed Inbox account sync lease requires a DatabaseProviderBase instance; refusing to degrade to process-local in-memory leasing.',
-    );
-  }
-  return false;
+  throw new Error(
+    'Inbox account sync lease requires a DatabaseProviderBase instance; refusing to degrade to process-local in-memory leasing.',
+  );
 }
 
 /** Clamp a requested lease duration (seconds) into the stored-procedure safe range `[30, 3600]`. */
@@ -135,15 +195,38 @@ export function CreateAccountSyncLeaseOwner(prefix: string = 'inbox-sync'): stri
   return `${safePrefix}:${proc}:${randomUUID()}`.slice(0, 150);
 }
 
+type GuardedInboxSyncProcName =
+  | 'spInboxAcquireAccountSyncLease'
+  | 'spInboxRenewAccountSyncLease'
+  | 'spInboxReleaseAccountSyncLease'
+  | 'spInboxCommitAccountSyncBookkeeping'
+  | 'spInboxMarkReauthNotificationDelivered'
+  | 'spInboxResetAccountAfterReconnect'
+  | 'spInboxUpdateAccountSyncConfig';
+
 function buildProcCall(
   provider: DatabaseProviderBase,
-  procName: 'spInboxAcquireAccountSyncLease' | 'spInboxRenewAccountSyncLease' | 'spInboxReleaseAccountSyncLease',
+  procName: GuardedInboxSyncProcName,
   paramNames: ReadonlyArray<string>,
 ): string {
   const schema = provider.MJCoreSchemaName ?? '__mj';
   const isPostgres = provider.PlatformKey === 'postgresql';
   const placeholders = paramNames.map((name, idx) => (isPostgres ? `$${idx + 1}` : `@${name}=@p${idx}`));
   return provider.Dialect.ProcedureCallSyntax(schema, procName, placeholders);
+}
+
+function toDbBit(provider: DatabaseProviderBase, val: boolean | undefined): boolean | number {
+  const boolVal = Boolean(val);
+  return provider.PlatformKey === 'postgresql' ? boolVal : boolVal ? 1 : 0;
+}
+
+/**
+ * Serializes JS Date values as exact ISO-8601 UTC strings so SQL Server (`mssql`/`tedious`)
+ * parses them into `DATETIMEOFFSET` without local-timezone shifts or 1/300s `DATETIME` rounding,
+ * and PostgreSQL parses them cleanly into `TIMESTAMPTZ`.
+ */
+function toDbTimestampParam(value?: Date | null): string | null {
+  return value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : null;
 }
 
 function parseOptionalDate(raw: Date | string | null | undefined): Date | null {
@@ -181,7 +264,6 @@ function renewInMemoryLease(
   const key = NormalizeUUID(accountId);
   const map = getProviderLeaseMap(provider);
   const existing = map.get(key);
-  // M01 parity: refuse renewing an already-expired token even if not yet reclaimed
   if (!existing || existing.LeaseOwner !== leaseOwner || existing.ExpiresAtMs <= nowMs) {
     return { Renewed: false, ExpiresAt: null };
   }
@@ -205,9 +287,22 @@ function releaseInMemoryLease(
   return true;
 }
 
+/** Verifies whether `leaseOwner` still holds an active unexpired in-memory test lease (R2-H03 test parity). */
+export function IsInMemoryAccountSyncLeaseHeld(
+  provider: IMetadataProvider,
+  accountId: string,
+  leaseOwner: string,
+  nowMs: number = Date.now(),
+): boolean {
+  if (provider instanceof DatabaseProviderBase) return true;
+  const map = getProviderLeaseMap(provider);
+  const existing = map.get(NormalizeUUID(accountId));
+  return Boolean(existing && existing.LeaseOwner === leaseOwner && existing.ExpiresAtMs > nowMs);
+}
+
 /**
  * Atomically acquires the per-account database sync lease via `spInboxAcquireAccountSyncLease`
- * (`UPDATE ... OUTPUT` on SQL Server; `UPDATE ... RETURNING` on PostgreSQL).
+ * (bounded 5s lock timeout, explicit row lock + post-lock wall-clock evaluation on SQL Server & PG).
  */
 export async function AcquireAccountSyncLease(
   provider: IMetadataProvider,
@@ -222,21 +317,19 @@ export async function AcquireAccountSyncLease(
   if (!assertLeaseProviderCapability(provider)) {
     return acquireInMemoryLease(provider, accountId, leaseOwner, durationSec, now().getTime());
   }
-  const isPostgres = provider.PlatformKey === 'postgresql';
   const sql = buildProcCall(provider, 'spInboxAcquireAccountSyncLease', [
     'AccountID',
     'LeaseOwner',
     'LeaseDurationSeconds',
     'RequireBackgroundDue',
   ]);
-  const dueArg = isPostgres ? Boolean(requireBackgroundDue) : requireBackgroundDue ? 1 : 0;
   const rows = await provider.ExecuteSQL<{
     Acquired?: number | string;
     SyncLeaseOwner?: string | null;
     SyncLeaseExpiresAt?: Date | string | null;
   }>(
     sql,
-    [accountId, leaseOwner, durationSec, dueArg],
+    [accountId, leaseOwner, durationSec, toDbBit(provider, requireBackgroundDue)],
     { isMutation: true, description: 'Inbox spInboxAcquireAccountSyncLease' },
     contextUser,
   );
@@ -279,9 +372,7 @@ async function renewAccountSyncLeaseWithExpiry(
   };
 }
 
-/**
- * Extends an active unexpired account sync lease ONLY when `SyncLeaseOwner` still matches `leaseOwner`.
- */
+/** Extends an active unexpired account sync lease ONLY when `SyncLeaseOwner` still matches `leaseOwner`. */
 export async function RenewAccountSyncLease(
   provider: IMetadataProvider,
   contextUser: UserInfo,
@@ -295,9 +386,7 @@ export async function RenewAccountSyncLease(
   return res.Renewed;
 }
 
-/**
- * Atomically releases an account sync lease ONLY when `SyncLeaseOwner` matches `leaseOwner`.
- */
+/** Atomically releases an account sync lease ONLY when `SyncLeaseOwner` matches `leaseOwner`. */
 export async function ReleaseAccountSyncLease(
   provider: IMetadataProvider,
   contextUser: UserInfo,
@@ -318,8 +407,193 @@ export async function ReleaseAccountSyncLease(
 }
 
 /**
- * Test-only helper allowing unit tests to simulate an expired in-memory lease takeover.
+ * Atomically commits final sync bookkeeping inside a locked DB transaction conditioned on
+ * active lease ownership, config revision, reconnect generation, and provider cooldowns
+ * (`spInboxCommitAccountSyncBookkeeping`, R2-H03/H05/H06/H12/M16).
  */
+export async function CommitAccountSyncBookkeeping(
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+  params: CommitAccountSyncBookkeepingParams,
+): Promise<CommitAccountSyncBookkeepingResult> {
+  if (!(provider instanceof DatabaseProviderBase)) {
+    throw new Error('CommitAccountSyncBookkeeping stored procedure requires a DatabaseProviderBase instance.');
+  }
+  const sql = buildProcCall(provider, 'spInboxCommitAccountSyncBookkeeping', [
+    'AccountID',
+    'LeaseOwner',
+    'ExpectedConfigRevision',
+    'ExpectedConnectedAccountID',
+    'ExpectedConnectedAt',
+    'HealthStatus',
+    'UpdateLastSyncError',
+    'LastSyncError',
+    'UpdateCursor',
+    'SyncCursorJSON',
+    'LastSyncedAt',
+    'LastBackgroundSyncAt',
+    'UpdateNextBackgroundSyncAt',
+    'NextBackgroundSyncAt',
+    'ConsecutiveSyncErrors',
+    'ProviderRetryAfterUntil',
+    'ClearProviderRetryAfter',
+    'EnterReauthEpisode',
+    'FallbackIntervalMinutes',
+    'MinIntervalMinutes',
+  ]);
+  const rows = await provider.ExecuteSQL<{
+    Committed?: number | string;
+    Reason?: string | null;
+    ShouldSendReauthNotification?: number | string;
+    ResultingNextBackgroundSyncAt?: Date | string | null;
+  }>(
+    sql,
+    [
+      params.AccountID,
+      params.LeaseOwner,
+      Math.max(0, Math.floor(params.ExpectedConfigRevision || 0)),
+      params.ExpectedConnectedAccountID ?? null,
+      toDbTimestampParam(params.ExpectedConnectedAt),
+      params.HealthStatus,
+      toDbBit(provider, params.UpdateLastSyncError),
+      params.LastSyncError ?? null,
+      toDbBit(provider, params.UpdateCursor),
+      params.SyncCursorJSON ?? null,
+      toDbTimestampParam(params.LastSyncedAt),
+      toDbTimestampParam(params.LastBackgroundSyncAt),
+      toDbBit(provider, params.UpdateNextBackgroundSyncAt),
+      toDbTimestampParam(params.NextBackgroundSyncAt),
+      Math.max(0, Math.floor(params.ConsecutiveSyncErrors || 0)),
+      toDbTimestampParam(params.ProviderRetryAfterUntil),
+      toDbBit(provider, params.ClearProviderRetryAfter),
+      toDbBit(provider, params.EnterReauthEpisode),
+      Math.max(1, Math.floor(params.FallbackIntervalMinutes ?? 5)),
+      Math.max(1, Math.floor(params.MinIntervalMinutes ?? 5)),
+    ],
+    { isMutation: true, description: 'Inbox spInboxCommitAccountSyncBookkeeping' },
+    contextUser,
+  );
+  const first = Array.isArray(rows) ? rows[0] : undefined;
+  const committed = Number(first?.Committed ?? 0) === 1;
+  const rawReason = String(first?.Reason ?? (committed ? 'OK' : 'ERROR'));
+  const reason: CommitAccountSyncBookkeepingResult['Reason'] =
+    rawReason === 'OK' ||
+    rawReason === 'LEASE_LOST' ||
+    rawReason === 'RECONNECTED' ||
+    rawReason === 'NOT_FOUND' ||
+    rawReason === 'INVALID_ARGS'
+      ? rawReason
+      : 'ERROR';
+  return {
+    Committed: committed,
+    Reason: reason,
+    ShouldSendReauthNotification: Number(first?.ShouldSendReauthNotification ?? 0) === 1,
+    ResultingNextBackgroundSyncAt: parseOptionalDate(first?.ResultingNextBackgroundSyncAt),
+  };
+}
+
+/**
+ * Atomically marks a reauth notification as delivered ONLY if the account is STILL
+ * in `'Reauth Required'` and unnotified (`spInboxMarkReauthNotificationDelivered`, R2-H05/H06).
+ * Never overwrites a reconnected `'Healthy'` account.
+ */
+export async function MarkReauthNotificationDelivered(
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+  accountId: string,
+): Promise<boolean> {
+  if (!(provider instanceof DatabaseProviderBase)) {
+    return true;
+  }
+  const sql = buildProcCall(provider, 'spInboxMarkReauthNotificationDelivered', ['AccountID']);
+  const rows = await provider.ExecuteSQL<{ Marked?: number | string }>(
+    sql,
+    [accountId],
+    { isMutation: true, description: 'Inbox spInboxMarkReauthNotificationDelivered' },
+    contextUser,
+  );
+  return Array.isArray(rows) && Number(rows[0]?.Marked ?? 0) === 1;
+}
+
+/**
+ * Atomically clears reauth pause/notification state on a linked Inbox account after verified
+ * `MJ: User Connected Accounts` reconnection (`spInboxResetAccountAfterReconnect`, R2-H06/H07).
+ * Preserves any active `ProviderRetryAfterUntil` cooldown.
+ */
+export async function ResetInboxAccountAfterReconnect(
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+  accountId: string,
+  connectedAccountId: string,
+): Promise<boolean> {
+  if (!(provider instanceof DatabaseProviderBase)) {
+    return false;
+  }
+  const sql = buildProcCall(provider, 'spInboxResetAccountAfterReconnect', ['AccountID', 'ConnectedAccountID']);
+  const rows = await provider.ExecuteSQL<{ Reset?: number | string }>(
+    sql,
+    [accountId, connectedAccountId],
+    { isMutation: true, description: 'Inbox spInboxResetAccountAfterReconnect' },
+    contextUser,
+  );
+  return Array.isArray(rows) && Number(rows[0]?.Reset ?? 0) === 1;
+}
+
+/**
+ * Atomically updates account sync policy, cursor reset, active flag, and background sync interval,
+ * incrementing `SyncConfigRevision` and preserving active `ProviderRetryAfterUntil` cooldowns
+ * (`spInboxUpdateAccountSyncConfig`, R2-H12/M16).
+ */
+export async function UpdateInboxAccountSyncConfig(
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+  params: UpdateAccountSyncConfigParams,
+): Promise<UpdateAccountSyncConfigResult> {
+  if (!(provider instanceof DatabaseProviderBase)) {
+    throw new Error('UpdateInboxAccountSyncConfig stored procedure requires a DatabaseProviderBase instance.');
+  }
+  const sql = buildProcCall(provider, 'spInboxUpdateAccountSyncConfig', [
+    'AccountID',
+    'UpdateSyncPolicy',
+    'SyncPolicyJSON',
+    'ResetCursor',
+    'UpdateBgInterval',
+    'BackgroundSyncIntervalMinutes',
+    'UpdateIsActive',
+    'IsActive',
+    'UpdateNextBackgroundSyncAt',
+    'NextBackgroundSyncAt',
+  ]);
+  const rows = await provider.ExecuteSQL<{
+    Updated?: number | string;
+    SyncConfigRevision?: number | string;
+    NextBackgroundSyncAt?: Date | string | null;
+  }>(
+    sql,
+    [
+      params.AccountID,
+      toDbBit(provider, params.UpdateSyncPolicy),
+      params.SyncPolicyJSON ?? null,
+      toDbBit(provider, params.ResetCursor),
+      toDbBit(provider, params.UpdateBgInterval),
+      params.BackgroundSyncIntervalMinutes ?? null,
+      toDbBit(provider, params.UpdateIsActive),
+      params.IsActive === undefined ? null : toDbBit(provider, params.IsActive),
+      toDbBit(provider, params.UpdateNextBackgroundSyncAt),
+      toDbTimestampParam(params.NextBackgroundSyncAt),
+    ],
+    { isMutation: true, description: 'Inbox spInboxUpdateAccountSyncConfig' },
+    contextUser,
+  );
+  const first = Array.isArray(rows) ? rows[0] : undefined;
+  return {
+    Updated: Number(first?.Updated ?? 0) === 1,
+    SyncConfigRevision: Number(first?.SyncConfigRevision ?? 0),
+    NextBackgroundSyncAt: parseOptionalDate(first?.NextBackgroundSyncAt),
+  };
+}
+
+/** Test-only helper allowing unit tests to simulate an expired in-memory lease takeover. */
 export function ForceExpireInMemoryAccountSyncLeaseForTest(
   provider: IMetadataProvider,
   accountId: string,
@@ -360,42 +634,44 @@ function startLeaseHeartbeatTimer(
   durationSec: number,
   nowFn: () => Date,
 ): ReturnType<typeof setInterval> {
-  const intervalMs = Math.max(MIN_LEASE_HEARTBEAT_INTERVAL_MS, Math.floor((durationSec * 1000) / 3));
+  const intervalMs = Math.max(
+    MIN_LEASE_HEARTBEAT_INTERVAL_MS,
+    Math.floor((durationSec * 1000) / LEASE_HEARTBEAT_FRACTION),
+  );
   const timer = setInterval(() => {
-    if (state.InFlightRenewal || state.LeaseLost) return;
-    if (isLeaseLocallyExpired(state, nowFn)) {
-      markLeaseLost(state, abortController, 'Account sync lease expired locally before renewal.');
+    if (state.LeaseLost || state.InFlightRenewal) {
       return;
     }
-    const renewalPromise = renewAccountSyncLeaseWithExpiry(
-      options.Provider,
-      options.ContextUser,
-      state.AccountID,
-      state.LeaseOwner,
-      durationSec,
-      nowFn,
-    )
-      .then((res) => {
+    const renewalPromise = (async () => {
+      try {
+        const res = await renewAccountSyncLeaseWithExpiry(
+          options.Provider,
+          options.ContextUser,
+          state.AccountID,
+          state.LeaseOwner,
+          durationSec,
+          nowFn,
+        );
         if (!res.Renewed) {
-          markLeaseLost(state, abortController, 'Account sync lease renewal rejected (lost or expired).');
-        } else {
-          if (res.ExpiresAt) {
-            state.ExpiresAt = res.ExpiresAt;
-          }
-          void options.OnHeartbeat?.().catch(() => undefined);
+          markLeaseLost(state, abortController, `Sync lease lost for Inbox account '${state.AccountID}'.`);
+          return;
         }
-      })
-      .catch((err) => {
+        if (res.ExpiresAt) {
+          state.ExpiresAt = res.ExpiresAt;
+        }
+        options.OnHeartbeat?.();
+      } catch (err) {
+        const safeErr = SanitizeInboxBackgroundSyncError(err instanceof Error ? err.message : String(err));
         LogError(
-          `Inbox account sync lease renewal error for '${state.AccountID}': ${err instanceof Error ? err.message : String(err)}`,
+          `Inbox account sync lease renewal failed for account '${state.AccountID}': ${safeErr}`,
         );
         if (isLeaseLocallyExpired(state, nowFn)) {
-          markLeaseLost(state, abortController, 'Account sync lease expired after renewal error.');
+          markLeaseLost(state, abortController, `Sync lease expired during renewal failure for account '${state.AccountID}'.`);
         }
-      })
-      .finally(() => {
+      } finally {
         state.InFlightRenewal = null;
-      });
+      }
+    })();
     state.InFlightRenewal = renewalPromise;
   }, intervalMs);
   if (typeof timer.unref === 'function') {
@@ -405,15 +681,15 @@ function startLeaseHeartbeatTimer(
 }
 
 /**
- * Acquires the atomic per-account sync lease, maintains periodic heartbeat renewals while `work`
- * executes, exposes live fencing (`IsLeaseLost()`, `AssertLeaseHeld()`, `Signal`), drains any
- * in-flight renewal, and always releases the lease token-checked in `finally` (H05, H06).
+ * Executes `work` strictly while holding the atomic per-account DB sync lease.
+ * Renews the lease on a heartbeat timer, propagates an `AbortSignal` on lease loss,
+ * drains any in-flight renewal before release, and always releases cleanly on completion (R2-H03).
  */
 export async function RunWithAccountSyncLease<T>(
   options: RunWithAccountSyncLeaseOptions,
   work: (lease: InboxAccountSyncLeaseHandle) => Promise<T>,
 ): Promise<RunWithAccountSyncLeaseResult<T>> {
-  const leaseOwner = options.LeaseOwner?.trim() || CreateAccountSyncLeaseOwner('inbox-sync');
+  const leaseOwner = options.LeaseOwner?.trim() || CreateAccountSyncLeaseOwner();
   const durationSec = ClampAccountSyncLeaseDurationSeconds(options.LeaseDurationSeconds);
   const nowFn = options.Now ?? (() => new Date());
 
@@ -434,41 +710,24 @@ export async function RunWithAccountSyncLease<T>(
   const state: MutableLeaseRuntimeState = {
     AccountID: options.AccountID,
     LeaseOwner: leaseOwner,
-    ExpiresAt: acquired.ExpiresAt ?? new Date(nowFn().getTime() + durationSec * 1000),
+    ExpiresAt: acquired.ExpiresAt,
     LeaseLost: false,
     InFlightRenewal: null,
   };
 
   const handle: InboxAccountSyncLeaseHandle = {
-    get AccountID(): string {
-      return state.AccountID;
-    },
-    get LeaseOwner(): string {
-      return state.LeaseOwner;
-    },
-    get ExpiresAt(): Date | null {
-      return state.ExpiresAt;
-    },
-    get LeaseLost(): boolean {
+    LeaseOwner: leaseOwner,
+    AbortSignal: abortController.signal,
+    IsLeaseLost: () => {
+      if (state.LeaseLost) return true;
       if (isLeaseLocallyExpired(state, nowFn)) {
-        markLeaseLost(state, abortController, 'Account sync lease expired.');
+        markLeaseLost(state, abortController, `Sync lease expired for Inbox account '${state.AccountID}'.`);
+        return true;
       }
-      return state.LeaseLost;
+      return false;
     },
-    get Signal(): AbortSignal {
-      return abortController.signal;
-    },
-    IsLeaseLost: (): boolean => {
-      if (isLeaseLocallyExpired(state, nowFn)) {
-        markLeaseLost(state, abortController, 'Account sync lease expired.');
-      }
-      return state.LeaseLost;
-    },
-    AssertLeaseHeld: async (): Promise<boolean> => {
-      if (state.LeaseLost || isLeaseLocallyExpired(state, nowFn)) {
-        markLeaseLost(state, abortController, 'Account sync lease lost before commit.');
-        return false;
-      }
+    AssertLeaseHeld: async () => {
+      if (handle.IsLeaseLost()) return false;
       try {
         const res = await renewAccountSyncLeaseWithExpiry(
           options.Provider,
@@ -479,7 +738,7 @@ export async function RunWithAccountSyncLease<T>(
           nowFn,
         );
         if (!res.Renewed) {
-          markLeaseLost(state, abortController, 'Account sync lease ownership lost at fencing check.');
+          markLeaseLost(state, abortController, `Sync lease ownership verification failed for Inbox account '${state.AccountID}'.`);
           return false;
         }
         if (res.ExpiresAt) {
@@ -487,30 +746,31 @@ export async function RunWithAccountSyncLease<T>(
         }
         return true;
       } catch (err) {
+        const safeErr = SanitizeInboxBackgroundSyncError(err instanceof Error ? err.message : String(err));
         LogError(
-          `Inbox account sync lease fencing check failed for '${state.AccountID}': ${err instanceof Error ? err.message : String(err)}`,
+          `Inbox account sync lease verification error for account '${state.AccountID}': ${safeErr}`,
         );
-        markLeaseLost(state, abortController, 'Account sync lease fencing check threw.');
+        markLeaseLost(state, abortController, `Sync lease verification errored for Inbox account '${state.AccountID}'.`);
         return false;
       }
     },
   };
 
-  const heartbeatTimer = startLeaseHeartbeatTimer(options, state, abortController, durationSec, nowFn);
+  const timer = startLeaseHeartbeatTimer(options, state, abortController, durationSec, nowFn);
   try {
     const value = await work(handle);
-    return { Acquired: true, LeaseOwner: leaseOwner, LeaseLost: handle.IsLeaseLost(), Value: value };
+    return { Acquired: true, LeaseOwner: leaseOwner, LeaseLost: state.LeaseLost, Value: value };
   } finally {
-    clearInterval(heartbeatTimer);
-    // H05: Drain any in-flight renewal BEFORE releasing so renew cannot re-extend a released lease
+    clearInterval(timer);
     if (state.InFlightRenewal) {
       await state.InFlightRenewal.catch(() => undefined);
     }
     try {
       await ReleaseAccountSyncLease(options.Provider, options.ContextUser, options.AccountID, leaseOwner);
-    } catch (releaseErr) {
+    } catch (err) {
+      const safeErr = SanitizeInboxBackgroundSyncError(err instanceof Error ? err.message : String(err));
       LogError(
-        `Inbox account sync lease release failed softly for '${options.AccountID}': ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`,
+        `Inbox account sync lease release failed for account '${options.AccountID}': ${safeErr}`,
       );
     }
   }

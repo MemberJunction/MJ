@@ -423,9 +423,19 @@ import {
 } from '../entities/inbox-server-scope.js';
 import { AgentInboxBindingError } from '../entities/inbox-agent-binding-entity-guard.js';
 import {
+  IsSharedInboxAccountScope,
+  type InboxReauthReconcileOutcome,
+} from '@memberjunction/scheduling-engine';
+import {
+  CommitAccountSyncBookkeeping,
   CreateAccountSyncLeaseOwner,
-  type InboxAccountSyncLeaseHandle,
+  IsExplicitTestInMemoryLeaseProvider,
+  IsInMemoryAccountSyncLeaseHeld,
+  MarkReauthNotificationDelivered,
+  ResetInboxAccountAfterReconnect,
   RunWithAccountSyncLease,
+  UpdateInboxAccountSyncConfig,
+  type InboxAccountSyncLeaseHandle,
 } from './inbox-account-sync-lease.js';
 import {
   ClassifyInboxSyncFailure,
@@ -438,6 +448,41 @@ import {
   type InboxBackgroundSyncScheduleTuning,
   type OrgInboxBackgroundSyncPolicy,
 } from './inbox-background-sync-policy.js';
+
+type WritableInboxAccountSyncFields = {
+  -readonly [K in
+    | 'SyncLeaseOwner'
+    | 'SyncLeaseExpiresAt'
+    | 'LastBackgroundSyncAt'
+    | 'NextBackgroundSyncAt'
+    | 'ConsecutiveSyncErrors'
+    | 'ReauthNotifiedAt'
+    | 'ReauthNotificationPending'
+    | 'LastReauthEpisodeConnectedAt'
+    | 'SyncConfigRevision'
+    | 'ProviderRetryAfterUntil'
+    | 'BackgroundSyncIntervalMinutes']: MJInboxAccountEntity[K];
+};
+
+/**
+ * Strongly typed mirror helper for updating read-only (`AllowUpdateAPI = 0`) operational columns
+ * on in-memory `MJInboxAccountEntity` handles and explicit unit-test doubles without `any` or `.Set()`.
+ * Live database mutations ALWAYS execute through the guarded stored procedures (`spInbox*`).
+ */
+function applyInMemoryAccountSyncFields(
+  record: MJInboxAccountEntity,
+  patch: Partial<WritableInboxAccountSyncFields>,
+): void {
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    Object.defineProperty(record, key, {
+      value,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  }
+}
 
 /** Environment variable supplying the required server HMAC secret for Inbox digests & AudienceHash. */
 export const INBOX_HMAC_SECRET_ENV = 'INBOX_HMAC_SECRET';
@@ -1553,6 +1598,13 @@ function canUserAccessInboxAccount(user: UserInfo, account: MJInboxAccountEntity
   if (account.AccountScope === 'Personal') return false;
   if (isInboxAdmin(user)) return true;
   const policy = parseJsonObject(account.SyncPolicyJSON);
+  if (
+    typeof policy.BackgroundSyncPrincipalUserID === 'string' &&
+    policy.BackgroundSyncPrincipalUserID.trim() &&
+    UUIDsEqual(policy.BackgroundSyncPrincipalUserID.trim(), user.ID)
+  ) {
+    return true;
+  }
   const allowedUsers = new UUIDSet(
     Array.isArray(policy.AuthorizedUserIDs)
       ? policy.AuthorizedUserIDs.filter((id): id is string => typeof id === 'string')
@@ -3354,58 +3406,119 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const nextIsActive = typeof input.IsActive === 'boolean' ? input.IsActive : account.IsActive;
     const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged || lookbackWidened);
 
-    // M17: Immediately reschedule NextBackgroundSyncAt when interval changes or cursor resets
+    // R2-H12 & R2-M16: Reschedule NextBackgroundSyncAt while preserving any active ProviderRetryAfterUntil cooldown,
+    // and bump SyncConfigRevision atomically so an in-flight sync cannot undo cursor resets or interval edits.
+    const nowDate = new Date();
+    const existingCooldownMs =
+      account.ProviderRetryAfterUntil instanceof Date
+        ? account.ProviderRetryAfterUntil.getTime()
+        : account.ProviderRetryAfterUntil
+          ? Date.parse(String(account.ProviderRetryAfterUntil))
+          : Number.NaN;
+    const activeCooldownDate =
+      Number.isFinite(existingCooldownMs) && existingCooldownMs > nowDate.getTime()
+        ? new Date(existingCooldownMs)
+        : null;
+
     let rescheduledNextSyncAt: Date | null | undefined;
     if (shouldResetCursor) {
-      rescheduledNextSyncAt = null;
+      rescheduledNextSyncAt = activeCooldownDate;
     } else if (hasBgIntervalUpdate && account.HealthStatus !== 'Reauth Required') {
       const effMin = ComputeEffectiveAccountSyncIntervalMinutes(nextBgIntervalMinutes, orgBgPolicy);
-      const baseMs = account.LastSyncedAt instanceof Date ? account.LastSyncedAt.getTime() : Date.now();
-      rescheduledNextSyncAt = new Date(Math.max(Date.now(), baseMs + effMin * 60_000));
-    }
-
-    account.SyncPolicyJSON = nextPolicyJson;
-    account.IsActive = nextIsActive;
-    if (shouldResetCursor) {
-      account.SyncCursorJSON = null;
-    }
-    if (hasBgIntervalUpdate) {
-      account.BackgroundSyncIntervalMinutes = nextBgIntervalMinutes;
-    }
-    if (rescheduledNextSyncAt !== undefined) {
-      account.NextBackgroundSyncAt = rescheduledNextSyncAt;
+      const baseMs = account.LastSyncedAt instanceof Date ? account.LastSyncedAt.getTime() : nowDate.getTime();
+      const targetMs = Math.max(
+        nowDate.getTime(),
+        baseMs + effMin * 60_000,
+        activeCooldownDate ? activeCooldownDate.getTime() : 0,
+      );
+      rescheduledNextSyncAt = new Date(targetMs);
     }
 
     let saved = false;
     let errMsg: string | undefined;
-    if (account.AccountScope === 'Personal' && isOwner) {
-      saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Accounts'], () => account.Save());
-      if (!saved) {
-        errMsg = account.LatestResult?.CompleteMessage ?? 'Failed to save account settings.';
+    if (provider instanceof DatabaseProviderBase) {
+      try {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        const cfgRes = await UpdateInboxAccountSyncConfig(provider, systemUser, {
+          AccountID: account.ID,
+          UpdateSyncPolicy: true,
+          SyncPolicyJSON: nextPolicyJson,
+          ResetCursor: shouldResetCursor,
+          UpdateBgInterval: hasBgIntervalUpdate,
+          BackgroundSyncIntervalMinutes: nextBgIntervalMinutes,
+          UpdateIsActive: true,
+          IsActive: nextIsActive,
+          UpdateNextBackgroundSyncAt: rescheduledNextSyncAt !== undefined,
+          NextBackgroundSyncAt: rescheduledNextSyncAt ?? null,
+        });
+        saved = cfgRes.Updated;
+        if (saved) {
+          account.SyncPolicyJSON = nextPolicyJson;
+          account.IsActive = nextIsActive;
+          if (shouldResetCursor) account.SyncCursorJSON = null;
+          applyInMemoryAccountSyncFields(account, {
+            ...(hasBgIntervalUpdate ? { BackgroundSyncIntervalMinutes: nextBgIntervalMinutes } : {}),
+            NextBackgroundSyncAt: cfgRes.NextBackgroundSyncAt,
+            SyncConfigRevision: cfgRes.SyncConfigRevision,
+          });
+        } else {
+          errMsg = cfgRes.ErrorMessage ?? 'Failed to update account sync configuration.';
+        }
+      } catch (cfgErr) {
+        saved = false;
+        errMsg = SanitizeInboxSyncErrorMessage(cfgErr instanceof Error ? cfgErr.message : String(cfgErr));
       }
     } else {
-      const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
-        EntityName: 'MJ: Inbox Accounts',
-        Key: account.PrimaryKey,
-        Provider: provider,
-        Caller: user,
-        Apply: (record) => {
-          record.SyncPolicyJSON = nextPolicyJson;
-          record.IsActive = nextIsActive;
-          if (shouldResetCursor) {
-            record.SyncCursorJSON = null;
-          }
-          if (hasBgIntervalUpdate) {
-            record.BackgroundSyncIntervalMinutes = nextBgIntervalMinutes;
-          }
-          if (rescheduledNextSyncAt !== undefined) {
-            record.NextBackgroundSyncAt = rescheduledNextSyncAt;
-          }
-        },
-      });
-      saved = outcome === 'Stamped';
-      if (!saved) {
-        errMsg = `Failed to update account settings (${outcome}).`;
+      const applyConfig = (record: MJInboxAccountEntity): void => {
+        record.SyncPolicyJSON = nextPolicyJson;
+        record.IsActive = nextIsActive;
+        if (shouldResetCursor) {
+          record.SyncCursorJSON = null;
+        }
+        const opPatch: Partial<WritableInboxAccountSyncFields> = {
+          SyncConfigRevision: (Number.isFinite(record.SyncConfigRevision) ? record.SyncConfigRevision : 0) + 1,
+        };
+        if (hasBgIntervalUpdate) {
+          opPatch.BackgroundSyncIntervalMinutes = nextBgIntervalMinutes;
+        }
+        if (rescheduledNextSyncAt !== undefined) {
+          const recCooldownMs =
+            record.ProviderRetryAfterUntil instanceof Date
+              ? record.ProviderRetryAfterUntil.getTime()
+              : record.ProviderRetryAfterUntil
+                ? Date.parse(String(record.ProviderRetryAfterUntil))
+                : Number.NaN;
+          const effNextMs =
+            rescheduledNextSyncAt !== null
+              ? Math.max(
+                  rescheduledNextSyncAt.getTime(),
+                  Number.isFinite(recCooldownMs) && recCooldownMs > nowDate.getTime() ? recCooldownMs : 0,
+                )
+              : Number.isFinite(recCooldownMs) && recCooldownMs > nowDate.getTime()
+                ? recCooldownMs
+                : null;
+          opPatch.NextBackgroundSyncAt = effNextMs !== null ? new Date(effNextMs) : null;
+        }
+        applyInMemoryAccountSyncFields(record, opPatch);
+      };
+      applyConfig(account);
+      if (account.AccountScope === 'Personal' && isOwner) {
+        saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Accounts'], () => account.Save());
+        if (!saved) {
+          errMsg = account.LatestResult?.CompleteMessage ?? 'Failed to save account settings.';
+        }
+      } else {
+        const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
+          EntityName: 'MJ: Inbox Accounts',
+          Key: account.PrimaryKey,
+          Provider: provider,
+          Caller: user,
+          Apply: applyConfig,
+        });
+        saved = outcome === 'Stamped';
+        if (!saved) {
+          errMsg = `Failed to update account settings (${outcome}).`;
+        }
       }
     }
 
@@ -8203,7 +8316,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       this.loadAuthorizedSharedAccounts(provider, user, includeInactive),
     ]);
 
-    const accounts: MJInboxAccountEntity[] = accRes.Success ? [...accRes.Results] : [];
+    if (!accRes.Success) {
+      throw new Error(
+        `Failed to load inbox accounts: ${SanitizeInboxSyncErrorMessage(accRes.ErrorMessage ?? 'unknown error')}`,
+      );
+    }
+    const accounts: MJInboxAccountEntity[] = [...accRes.Results];
     const seenAccountIds = new UUIDSet(accounts.map((a) => a.ID));
     for (const shared of sharedAccounts) {
       if (seenAccountIds.Has(shared.ID)) {
@@ -8253,7 +8371,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       LeaseOwner?: string;
       LeaseDurationSeconds?: number;
       RequireBackgroundDue?: boolean;
-      OnHeartbeat?: () => Promise<void>;
+      AllowedDriverClasses?: ReadonlyArray<string>;
+      AllowedAccountIDs?: ReadonlyArray<string>;
+      OnHeartbeat?: () => void | Promise<void>;
       ScheduleTuning?: InboxBackgroundSyncScheduleTuning;
       Now?: () => Date;
     },
@@ -8322,13 +8442,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     return leaseRun.Value;
   }
 
-  private async loadConnectedAccountGenerationMs(
+  private async loadConnectedAccountGeneration(
     provider: IMetadataProvider,
     user: UserInfo,
     connectedAccountId: string | null | undefined,
-  ): Promise<{ Status: string | null; ConnectedAtMs: number | null }> {
+  ): Promise<{
+    Status: 'none' | 'loaded' | 'unavailable';
+    ConnectedStatus: string | null;
+    ConnectedAt: Date | null;
+    ConnectedAtMs: number | null;
+  }> {
     if (!connectedAccountId) {
-      return { Status: null, ConnectedAtMs: null };
+      return { Status: 'none', ConnectedStatus: null, ConnectedAt: null, ConnectedAtMs: null };
     }
     try {
       const rv = RunView.FromMetadataProvider(provider);
@@ -8343,18 +8468,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         },
         user,
       );
-      if (!res.Success || res.Results.length === 0) {
-        return { Status: null, ConnectedAtMs: null };
+      if (!res.Success) {
+        return { Status: 'unavailable', ConnectedStatus: null, ConnectedAt: null, ConnectedAtMs: null };
+      }
+      if (res.Results.length === 0) {
+        return { Status: 'none', ConnectedStatus: null, ConnectedAt: null, ConnectedAtMs: null };
       }
       const row = res.Results[0];
       const rawDate = row.ConnectedAt;
       const ms = rawDate instanceof Date ? rawDate.getTime() : rawDate ? Date.parse(String(rawDate)) : Number.NaN;
       return {
-        Status: row.Status ?? null,
+        Status: 'loaded',
+        ConnectedStatus: row.Status ?? null,
+        ConnectedAt: Number.isFinite(ms) ? new Date(ms) : null,
         ConnectedAtMs: Number.isFinite(ms) ? ms : null,
       };
     } catch {
-      return { Status: null, ConnectedAtMs: null };
+      return { Status: 'unavailable', ConnectedStatus: null, ConnectedAt: null, ConnectedAtMs: null };
     }
   }
 
@@ -8366,6 +8496,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     mode: 'foreground' | 'background',
     leaseHandle: InboxAccountSyncLeaseHandle,
     options?: {
+      AllowedDriverClasses?: ReadonlyArray<string>;
+      AllowedAccountIDs?: ReadonlyArray<string>;
       ScheduleTuning?: InboxBackgroundSyncScheduleTuning;
       Now?: () => Date;
     },
@@ -8384,7 +8516,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }> {
     const nowFn = options?.Now ?? (() => new Date());
 
-    // H06: Reload fresh account & channel state AFTER acquiring the atomic DB lease
+    // H06: Reload fresh account state AFTER acquiring the atomic DB lease
     const account = await this.loadAccount(provider, user, accountId);
     if (!account || !account.IsActive) {
       return {
@@ -8394,15 +8526,94 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: account ? `Inbox account '${account.DisplayLabel}' is inactive.` : 'Inbox account not found.',
       };
     }
-    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
-    if (!channelType || !channelType.IsActive) {
+
+    // R2-M01: Revalidate account-ID restriction inside the lease before execution
+    if (
+      options?.AllowedAccountIDs &&
+      !options.AllowedAccountIDs.some((id) => UUIDsEqual(id, account.ID))
+    ) {
+      return {
+        Success: true,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        AlreadyInProgress: true,
+        HealthStatus: account.HealthStatus,
+      };
+    }
+
+    // R2-M06: Load authoritative org policy FIRST so prerequisite failures use the real floor/interval
+    const orgBgPolicy = await ResolveOrgBackgroundSyncPolicy(provider, user);
+    if (mode === 'background' && orgBgPolicy.PolicyLoadFailed && !orgBgPolicy.FromLastKnownCache) {
       return {
         Success: false,
         SyncedThreads: 0,
         SyncedMessages: 0,
-        ErrorMessage: channelType ? `Channel type '${channelType.Name}' is inactive.` : 'Channel type not found.',
+        HealthStatus: account.HealthStatus,
+        NextBackgroundSyncAt:
+          account.NextBackgroundSyncAt instanceof Date
+            ? account.NextBackgroundSyncAt.toISOString()
+            : account.NextBackgroundSyncAt
+              ? String(account.NextBackgroundSyncAt)
+              : null,
+        ErrorMessage: 'Organization background sync settings are temporarily unavailable; deferred without shortening sync interval.',
       };
     }
+
+    // R2-H12 & R2-H06: Capture pre-sync config revision, policy JSON & connected-account generation snapshots
+    const capturedConfigRevision = Number.isFinite(account.SyncConfigRevision) ? account.SyncConfigRevision : 0;
+    const preSyncPolicyJSON = account.SyncPolicyJSON ?? null;
+    const preSyncConn = await this.loadConnectedAccountGeneration(provider, user, account.UserConnectedAccountID);
+
+    // R2-M19: Distinguish transient channel lookup failure (gets backoff) from intentional missing/inactive channel
+    const channelLookup = await this.loadChannelTypeWithStatus(provider, user, account.ChannelTypeID);
+    if (channelLookup.Status === 'error') {
+      return this.handleAccountSyncFailure(
+        provider,
+        user,
+        account,
+        null,
+        new Error(channelLookup.ErrorMessage),
+        'Disconnected',
+        undefined,
+        mode,
+        orgBgPolicy,
+        leaseHandle,
+        nowFn(),
+        preSyncConn,
+        capturedConfigRevision,
+        preSyncPolicyJSON,
+        options?.ScheduleTuning,
+      );
+    }
+    if (channelLookup.Status === 'not_found' || !channelLookup.ChannelType.IsActive) {
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        ErrorMessage:
+          channelLookup.Status === 'found'
+            ? `Channel type '${channelLookup.ChannelType.Name}' is inactive.`
+            : 'Channel type not found.',
+      };
+    }
+    const channelType = channelLookup.ChannelType;
+
+    // R2-M01: Revalidate driver restriction inside the lease after reloading fresh channel assignment
+    if (
+      options?.AllowedDriverClasses &&
+      !options.AllowedDriverClasses.some(
+        (d) => d.trim().toLowerCase() === (channelType.DriverClass ?? '').trim().toLowerCase(),
+      )
+    ) {
+      return {
+        Success: true,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        AlreadyInProgress: true,
+        HealthStatus: account.HealthStatus,
+      };
+    }
+
     if (mode === 'background') {
       if (account.HealthStatus === 'Reauth Required') {
         return {
@@ -8414,34 +8625,34 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           ErrorMessage: 'Account is paused pending owner re-authentication.',
         };
       }
-      if (account.NextBackgroundSyncAt) {
-        const nextMs =
-          account.NextBackgroundSyncAt instanceof Date
-            ? account.NextBackgroundSyncAt.getTime()
-            : Date.parse(String(account.NextBackgroundSyncAt));
-        if (Number.isFinite(nextMs) && nextMs > nowFn().getTime()) {
-          return {
-            Success: true,
-            SyncedThreads: 0,
-            SyncedMessages: 0,
-            AlreadyInProgress: true,
-            HealthStatus: account.HealthStatus,
-            NextBackgroundSyncAt: new Date(nextMs).toISOString(),
-          };
-        }
+      const nowMs = nowFn().getTime();
+      const nextBgMs =
+        account.NextBackgroundSyncAt instanceof Date
+          ? account.NextBackgroundSyncAt.getTime()
+          : account.NextBackgroundSyncAt
+            ? Date.parse(String(account.NextBackgroundSyncAt))
+            : Number.NaN;
+      const cooldownMs =
+        account.ProviderRetryAfterUntil instanceof Date
+          ? account.ProviderRetryAfterUntil.getTime()
+          : account.ProviderRetryAfterUntil
+            ? Date.parse(String(account.ProviderRetryAfterUntil))
+            : Number.NaN;
+      const effectiveDueMs = Math.max(
+        Number.isFinite(nextBgMs) ? nextBgMs : 0,
+        Number.isFinite(cooldownMs) ? cooldownMs : 0,
+      );
+      if (effectiveDueMs > nowMs) {
+        return {
+          Success: true,
+          SyncedThreads: 0,
+          SyncedMessages: 0,
+          AlreadyInProgress: true,
+          HealthStatus: account.HealthStatus,
+          NextBackgroundSyncAt: new Date(effectiveDueMs).toISOString(),
+        };
       }
     }
-
-    // M17 & H09: Capture pre-sync policy & connected-account generation snapshots inside the lease
-    const preSyncPolicyJSON = account.SyncPolicyJSON ?? null;
-    const preSyncConn = await this.loadConnectedAccountGenerationMs(provider, user, account.UserConnectedAccountID);
-
-    let orgBgPolicy: OrgInboxBackgroundSyncPolicy = {
-      DefaultIntervalMinutes: 5,
-      MinIntervalMinutes: 5,
-      AllowUserOverride: false,
-      BackgroundSyncJobEnabled: mode === 'background',
-    };
 
     let syncResult;
     try {
@@ -8456,12 +8667,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         };
       }
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
-      const [resolvedPolicy, maxSyncLookbackDays, loadedOrgBgPolicy] = await Promise.all([
+      const [resolvedPolicy, maxSyncLookbackDays] = await Promise.all([
         LoadAndResolveEffectiveInboxPolicy(provider, user),
         ResolveOrgMaxSyncLookbackDays(provider, user),
-        ResolveOrgBackgroundSyncPolicy(provider, user),
       ]);
-      orgBgPolicy = loadedOrgBgPolicy;
 
       syncResult = await driver.SyncAccount(
         this.buildChannelContext(
@@ -8472,10 +8681,33 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           resolvedPolicy.EffectivePolicy.InternalDomains,
           resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
           maxSyncLookbackDays,
+          leaseHandle.AbortSignal,
         ),
         forceFullSync,
       );
     } catch (err) {
+      // R2-H04: Drain any already-persisted local INGESTION_PENDING messages independently of provider fetch failure!
+      if (!leaseHandle.IsLeaseLost()) {
+        try {
+          const incompleteIds = await this.loadIncompleteIngestionMessageIds(
+            provider,
+            user,
+            account,
+            [],
+            leaseHandle.AbortSignal,
+          );
+          if (incompleteIds.length > 0 && !leaseHandle.IsLeaseLost()) {
+            await this.runIngestionPipeline(provider, user, account, channelType, incompleteIds, undefined, [], {
+              AbortSignal: leaseHandle.AbortSignal,
+              SkipProviderWriteback: true,
+            });
+          }
+        } catch (drainErr) {
+          LogError(
+            `InboxService.SyncAccount best-effort incomplete-ingestion drain failed for account '${account.ID}': ${SanitizeInboxSyncErrorMessage(drainErr instanceof Error ? drainErr.message : String(drainErr))}`,
+          );
+        }
+      }
       return this.handleAccountSyncFailure(
         provider,
         user,
@@ -8488,7 +8720,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         orgBgPolicy,
         leaseHandle,
         nowFn(),
-        preSyncConn.ConnectedAtMs,
+        preSyncConn,
+        capturedConfigRevision,
         preSyncPolicyJSON,
         options?.ScheduleTuning,
       );
@@ -8505,10 +8738,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    // H07: Run post-sync ingestion, deterministic rules, entity links, and triage BEFORE advancing NextCursorJSON!
-    const postSyncErrors = await this.runPostSyncIngestionAndReconcile(provider, user, account, channelType, syncResult);
+    // R2-H04: Run full post-sync ingestion, deterministic rules, entity links, and triage BEFORE advancing NextCursorJSON!
+    const postSyncErrors = await this.runPostSyncIngestionAndReconcile(
+      provider,
+      user,
+      account,
+      channelType,
+      syncResult,
+      leaseHandle.AbortSignal,
+    );
 
-    // H05: Fencing check right before committing final cursor & telemetry bookkeeping
+    // H05 / R2-H03: Fencing check right before committing final cursor & telemetry bookkeeping
     const leaseStillHeld = await leaseHandle.AssertLeaseHeld();
     if (!leaseStillHeld) {
       return {
@@ -8527,6 +8767,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ? SanitizeInboxSyncErrorMessage(syncResult.ErrorMessage)
       : undefined;
     const hasPartialError = Boolean(sanitizedPartialError);
+    const hasIngestionErrors = postSyncErrors.length > 0;
     let stamp: { Success: boolean; ErrorMessage?: string } = { Success: true };
     let failureHealth: MJInboxAccountEntity['HealthStatus'] = 'Healthy';
     let failureRetryAfter: number | undefined;
@@ -8534,23 +8775,28 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let nextBackgroundSyncAt: Date | null = null;
     let bookkeepingFailed = false;
 
-    if (hasPartialError) {
+    // R2-M18: Treat BOTH partial provider errors AND required ingestion failures as recoverable failures
+    // (never stamping Healthy / ConsecutiveSyncErrors = 0 when ingestion failed!).
+    if (hasPartialError || hasIngestionErrors) {
+      const combinedErrMsg = [sanitizedPartialError, ...postSyncErrors].filter(Boolean).join(' | ');
+      const cursorForFailure = hasIngestionErrors ? undefined : nextCursor;
       const failureOutcome = await this.handleAccountSyncFailure(
         provider,
         user,
         account,
         channelType,
-        sanitizedPartialError!,
-        syncResult.ErrorHealthStatus,
+        combinedErrMsg,
+        hasPartialError ? syncResult.ErrorHealthStatus : 'Disconnected',
         syncResult.RetryAfterSeconds,
         mode,
         orgBgPolicy,
         leaseHandle,
         syncedAt,
-        preSyncConn.ConnectedAtMs,
+        preSyncConn,
+        capturedConfigRevision,
         preSyncPolicyJSON,
         options?.ScheduleTuning,
-        nextCursor,
+        cursorForFailure,
       );
       if (failureOutcome.LeaseLost) {
         return {
@@ -8569,51 +8815,69 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (!failureOutcome.BookkeepingSaved) {
         stamp = { Success: false, ErrorMessage: failureOutcome.BookkeepingError };
       }
-    } else {
-      nextBackgroundSyncAt = ComputeNextBackgroundSyncAt({
-        Outcome: 'success',
-        Now: syncedAt,
-        OrgPolicy: orgBgPolicy,
-        AccountOverrideMinutes: account.BackgroundSyncIntervalMinutes,
-        Tuning: options?.ScheduleTuning,
-      });
-      stamp = await this.persistAccountSyncBookkeeping(
-        provider,
-        user,
-        account,
-        {
-          SyncCursorJSON: nextCursor,
-          LastSyncedAt: syncedAt,
-          HealthStatus: 'Healthy',
-          LastSyncError: null,
-          ConsecutiveSyncErrors: 0,
-          ReauthNotifiedAt: null,
-          NextBackgroundSyncAt: nextBackgroundSyncAt,
-          ...(mode === 'background' ? { LastBackgroundSyncAt: syncedAt } : {}),
-        },
-        preSyncPolicyJSON,
-      );
-      bookkeepingFailed = !stamp.Success;
-    }
-
-    const errors: string[] = [];
-    if (sanitizedPartialError) errors.push(sanitizedPartialError);
-    if (!stamp.Success) {
-      errors.push(`Sync persisted messages but failed to update account state: ${stamp.ErrorMessage ?? 'unknown error'}`);
-    }
-    errors.push(...postSyncErrors);
-
-    if (errors.length > 0) {
       return {
         Success: false,
         SyncedThreads: syncResult.SyncedThreads,
         SyncedMessages: syncResult.SyncedMessages,
         BookkeepingFailed: bookkeepingFailed || undefined,
-        HealthStatus: hasPartialError ? failureHealth : account.HealthStatus,
+        HealthStatus: failureHealth,
         RetryAfterSeconds: failureRetryAfter,
         ReauthNotified: reauthNotified,
         NextBackgroundSyncAt: nextBackgroundSyncAt ? nextBackgroundSyncAt.toISOString() : null,
-        ErrorMessage: SanitizeInboxSyncErrorMessage(errors.join(' | ')),
+        ErrorMessage: SanitizeInboxSyncErrorMessage(failureOutcome.ErrorMessage),
+      };
+    }
+
+    nextBackgroundSyncAt = ComputeNextBackgroundSyncAt({
+      Outcome: 'success',
+      Now: syncedAt,
+      OrgPolicy: orgBgPolicy,
+      AccountOverrideMinutes: account.BackgroundSyncIntervalMinutes,
+      Tuning: options?.ScheduleTuning,
+    });
+    const commitRes = await this.commitAccountSyncBookkeeping(provider, user, account, leaseHandle, {
+      ExpectedConfigRevision: capturedConfigRevision,
+      ExpectedSyncPolicyJSON: preSyncPolicyJSON,
+      ExpectedConnectedAccountID: account.UserConnectedAccountID ?? null,
+      ExpectedConnectedAt: preSyncConn.ConnectedAt,
+      HealthStatus: 'Healthy',
+      UpdateLastSyncError: true,
+      LastSyncError: null,
+      UpdateCursor: true,
+      SyncCursorJSON: nextCursor,
+      LastSyncedAt: syncedAt,
+      LastBackgroundSyncAt: mode === 'background' ? syncedAt : null,
+      UpdateNextBackgroundSyncAt: true,
+      NextBackgroundSyncAt: nextBackgroundSyncAt,
+      ConsecutiveSyncErrors: 0,
+      ClearProviderRetryAfter: true,
+      EnterReauthEpisode: false,
+      OrgPolicy: orgBgPolicy,
+      Now: syncedAt,
+    });
+    if (commitRes.LeaseLost) {
+      return {
+        Success: false,
+        SyncedThreads: syncResult.SyncedThreads,
+        SyncedMessages: syncResult.SyncedMessages,
+        LeaseLost: true,
+        ErrorMessage: 'Account sync lease lost during atomic bookkeeping commit.',
+      };
+    }
+    if (commitRes.ResultingNextBackgroundSyncAt !== undefined) {
+      nextBackgroundSyncAt = commitRes.ResultingNextBackgroundSyncAt;
+    }
+    if (!commitRes.Committed) {
+      return {
+        Success: false,
+        SyncedThreads: syncResult.SyncedThreads,
+        SyncedMessages: syncResult.SyncedMessages,
+        BookkeepingFailed: true,
+        HealthStatus: account.HealthStatus,
+        NextBackgroundSyncAt: nextBackgroundSyncAt ? nextBackgroundSyncAt.toISOString() : null,
+        ErrorMessage: SanitizeInboxSyncErrorMessage(
+          `Sync persisted messages but failed to update account state: ${commitRes.ErrorMessage ?? commitRes.Reason}`,
+        ),
       };
     }
 
@@ -8630,7 +8894,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     provider: IMetadataProvider,
     user: UserInfo,
     account: MJInboxAccountEntity,
-    channelType: MJInboxChannelTypeEntity,
+    channelType: MJInboxChannelTypeEntity | null,
     errOrMessage: unknown,
     explicitHealth: MJInboxAccountEntity['HealthStatus'] | undefined,
     explicitRetryAfter: number | undefined,
@@ -8638,7 +8902,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     orgBgPolicy: OrgInboxBackgroundSyncPolicy,
     leaseHandle: InboxAccountSyncLeaseHandle,
     attemptAt: Date,
-    preSyncConnectedAtMs: number | null,
+    preSyncConn: {
+      Status: 'none' | 'loaded' | 'unavailable';
+      ConnectedStatus: string | null;
+      ConnectedAt: Date | null;
+      ConnectedAtMs: number | null;
+    },
+    capturedConfigRevision: number,
     preSyncPolicyJSON: string | null,
     tuning?: InboxBackgroundSyncScheduleTuning,
     nextCursor?: string | null,
@@ -8658,7 +8928,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }> {
     const classified = ClassifyInboxSyncFailure(errOrMessage, explicitHealth, explicitRetryAfter);
 
-    // H05: Never overwrite state or send notifications after losing the sync lease
+    // R2-H03: Never overwrite state or send notifications after losing the sync lease
     const leaseStillHeld = await leaseHandle.AssertLeaseHeld();
     if (!leaseStillHeld) {
       return {
@@ -8674,45 +8944,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    // H09: Check whether the user reconnected the linked OAuth account while this stale request was in flight!
-    if (classified.IsReauthRequired && account.UserConnectedAccountID) {
-      const liveConn = await this.loadConnectedAccountGenerationMs(provider, user, account.UserConnectedAccountID);
-      const reconnectedMidSync =
-        liveConn.Status === 'Connected' &&
-        liveConn.ConnectedAtMs !== null &&
-        (preSyncConnectedAtMs === null || liveConn.ConnectedAtMs > preSyncConnectedAtMs);
-      if (reconnectedMidSync) {
-        const retryStamp = await this.persistAccountSyncBookkeeping(
-          provider,
-          user,
-          account,
-          {
-            HealthStatus: 'Healthy',
-            LastSyncError: null,
-            ConsecutiveSyncErrors: 0,
-            ReauthNotifiedAt: null,
-            NextBackgroundSyncAt: attemptAt,
-          },
-          preSyncPolicyJSON,
-        );
-        return {
-          Success: false,
-          SyncedThreads: 0,
-          SyncedMessages: 0,
-          HealthStatus: 'Healthy',
-          ReauthNotified: false,
-          NextBackgroundSyncAt: attemptAt.toISOString(),
-          ErrorMessage: 'Account reconnected during in-flight sync; scheduled immediate retry with fresh credentials.',
-          BookkeepingSaved: retryStamp.Success,
-          BookkeepingFailed: !retryStamp.Success || undefined,
-          BookkeepingError: retryStamp.ErrorMessage,
-        };
-      }
-    }
+    // R2-H06: If connection generation could not be verified, defer as transient failure instead of entering Reauth Required.
+    const deferUnverifiedReauth =
+      classified.IsReauthRequired &&
+      Boolean(account.UserConnectedAccountID) &&
+      preSyncConn.Status === 'unavailable';
+    const effectiveIsReauth = classified.IsReauthRequired && !deferUnverifiedReauth;
+    const effectiveHealth: MJInboxAccountEntity['HealthStatus'] = deferUnverifiedReauth
+      ? 'Disconnected'
+      : classified.HealthStatus;
 
     const nextErrors = Math.max(1, (account.ConsecutiveSyncErrors ?? 0) + 1);
     const nextSyncAt = ComputeNextBackgroundSyncAt({
-      Outcome: classified.IsReauthRequired
+      Outcome: effectiveIsReauth
         ? 'reauth_required'
         : classified.IsThrottled
           ? 'throttled'
@@ -8724,67 +8968,475 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       RetryAfterSeconds: classified.RetryAfterSeconds,
       Tuning: tuning,
     });
+    const providerRetryAfterUntil =
+      classified.RetryAfterSeconds && classified.RetryAfterSeconds > 0
+        ? new Date(attemptAt.getTime() + classified.RetryAfterSeconds * 1000)
+        : null;
 
-    // H08: Persist HealthStatus='Reauth Required' + ReauthNotifiedAt FIRST (at-most-once atomic claim) before delivery!
-    const shouldClaimReauthNotification =
-      classified.IsReauthRequired &&
-      !account.ReauthNotifiedAt &&
-      Boolean(account.OwnerUserID && UUIDsEqual(user.ID, account.OwnerUserID));
+    // R2-H03/H05/H06/H12/M16: Atomically commit failure state conditioned on active lease, config revision, and UCA generation!
+    const commitRes = await this.commitAccountSyncBookkeeping(provider, user, account, leaseHandle, {
+      ExpectedConfigRevision: capturedConfigRevision,
+      ExpectedSyncPolicyJSON: preSyncPolicyJSON,
+      ExpectedConnectedAccountID: account.UserConnectedAccountID ?? null,
+      ExpectedConnectedAt: preSyncConn.ConnectedAt,
+      HealthStatus: effectiveHealth,
+      UpdateLastSyncError: true,
+      LastSyncError: classified.SanitizedMessage,
+      UpdateCursor: nextCursor !== undefined,
+      SyncCursorJSON: nextCursor ?? null,
+      LastBackgroundSyncAt: mode === 'background' ? attemptAt : null,
+      UpdateNextBackgroundSyncAt: true,
+      NextBackgroundSyncAt: nextSyncAt,
+      ConsecutiveSyncErrors: nextErrors,
+      ProviderRetryAfterUntil: providerRetryAfterUntil,
+      ClearProviderRetryAfter: false,
+      EnterReauthEpisode: effectiveIsReauth,
+      OrgPolicy: orgBgPolicy,
+      Now: attemptAt,
+    });
 
-    const stamp = await this.persistAccountSyncBookkeeping(
-      provider,
-      user,
-      account,
-      {
-        ...(nextCursor !== undefined ? { SyncCursorJSON: nextCursor } : {}),
-        HealthStatus: classified.HealthStatus,
-        LastSyncError: classified.SanitizedMessage,
-        ConsecutiveSyncErrors: nextErrors,
-        NextBackgroundSyncAt: nextSyncAt,
-        ...(shouldClaimReauthNotification ? { ReauthNotifiedAt: attemptAt } : {}),
-        ...(mode === 'background' ? { LastBackgroundSyncAt: attemptAt } : {}),
-      },
-      preSyncPolicyJSON,
-    );
+    if (commitRes.LeaseLost) {
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        LeaseLost: true,
+        HealthStatus: account.HealthStatus,
+        ReauthNotified: false,
+        NextBackgroundSyncAt: null,
+        ErrorMessage: 'Account sync lease lost during atomic failure bookkeeping commit.',
+        BookkeepingSaved: false,
+      };
+    }
+
+    if (commitRes.Reconnected) {
+      const retryIso = (commitRes.ResultingNextBackgroundSyncAt ?? attemptAt).toISOString();
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        HealthStatus: 'Healthy',
+        ReauthNotified: false,
+        NextBackgroundSyncAt: retryIso,
+        ErrorMessage: 'Account reconnected during in-flight sync; scheduled immediate retry with fresh credentials.',
+        BookkeepingSaved: true,
+      };
+    }
 
     let reauthNotified = false;
-    if (shouldClaimReauthNotification && stamp.Success) {
-      reauthNotified = await SendOnceOnlyReauthNotification({
-        Provider: provider,
-        OwnerUser: user,
-        AccountID: account.ID,
-        AccountDisplayLabel: account.DisplayLabel,
-        AddressOrHandle: account.AddressOrHandle,
-        ChannelDisplayName: channelType.DisplayName,
-        ErrorMessage: classified.SanitizedMessage,
-      });
-      if (!reauthNotified) {
-        // Delivery failed on both NotificationEngine & fallback -> clear ReauthNotifiedAt so a retry can alert the owner
-        await this.persistAccountSyncBookkeeping(provider, user, account, {
-          HealthStatus: classified.HealthStatus,
-          LastSyncError: classified.SanitizedMessage,
-          ReauthNotifiedAt: null,
-        });
+    if (commitRes.Committed && commitRes.ShouldSendReauthNotification) {
+      try {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        const recipient = await this.resolveReauthNotificationRecipient(provider, systemUser, user, account);
+        if (recipient) {
+          reauthNotified = await SendOnceOnlyReauthNotification({
+            Provider: provider,
+            OwnerUser: recipient,
+            AccountID: account.ID,
+            AccountDisplayLabel: account.DisplayLabel,
+            AddressOrHandle: account.AddressOrHandle,
+            ChannelDisplayName: channelType?.DisplayName ?? undefined,
+            ErrorMessage: classified.SanitizedMessage,
+          });
+          if (reauthNotified) {
+            // R2-H05/H06: Stamp ReauthNotifiedAt ONLY if the account is STILL Reauth Required (never overwrites a concurrent reconnect!).
+            await this.markReauthNotificationDelivered(provider, systemUser, account, attemptAt);
+          }
+          // R2-H05/H06: On delivery failure, DO NOT rewrite InboxAccount; ReauthNotificationPending stays 1 for ReconcileReauthAccounts!
+        }
+      } catch (notifyErr) {
+        LogError(
+          `InboxService reauth notification dispatch failed for account '${account.ID}' (will retry via ReconcileReauthAccounts): ${SanitizeInboxSyncErrorMessage(notifyErr instanceof Error ? notifyErr.message : String(notifyErr))}`,
+        );
       }
     }
 
-    const fullMsg = stamp.Success
+    const effectiveNextSyncAt =
+      commitRes.ResultingNextBackgroundSyncAt !== undefined ? commitRes.ResultingNextBackgroundSyncAt : nextSyncAt;
+    const fullMsg = commitRes.Committed
       ? classified.SanitizedMessage
-      : `${classified.SanitizedMessage} (also failed to persist account health: ${stamp.ErrorMessage ?? 'unknown error'})`;
+      : `${classified.SanitizedMessage} (also failed to persist account health: ${commitRes.ErrorMessage ?? commitRes.Reason})`;
 
     return {
       Success: false,
       SyncedThreads: 0,
       SyncedMessages: 0,
-      BookkeepingFailed: !stamp.Success || undefined,
-      HealthStatus: classified.HealthStatus,
+      BookkeepingFailed: !commitRes.Committed || undefined,
+      HealthStatus: effectiveHealth,
       RetryAfterSeconds: classified.RetryAfterSeconds,
       ReauthNotified: reauthNotified,
-      NextBackgroundSyncAt: nextSyncAt ? nextSyncAt.toISOString() : null,
+      NextBackgroundSyncAt: effectiveNextSyncAt ? effectiveNextSyncAt.toISOString() : null,
       ErrorMessage: fullMsg,
-      BookkeepingSaved: stamp.Success,
-      BookkeepingError: stamp.ErrorMessage,
+      BookkeepingSaved: commitRes.Committed,
+      BookkeepingError: commitRes.ErrorMessage ?? (commitRes.Committed ? undefined : commitRes.Reason),
     };
+  }
+
+  private async resolveReauthNotificationRecipient(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    fallbackUser: UserInfo | null,
+    account: MJInboxAccountEntity,
+  ): Promise<UserInfo | null> {
+    if (account.OwnerUserID) {
+      if (fallbackUser && UUIDsEqual(fallbackUser.ID, account.OwnerUserID)) {
+        return fallbackUser;
+      }
+      const owner = await this.loadActiveUserByIdForNotification(provider, systemUser, account.OwnerUserID);
+      if (owner) return owner;
+    }
+    if (fallbackUser) {
+      return fallbackUser;
+    }
+    // Ownerless shared/agent account (R2-H05): resolve configured BackgroundSyncPrincipalUserID -> Agent owner -> AuthorizedUserIDs
+    const policy = parseJsonObject(account.SyncPolicyJSON);
+    const candidateIds: string[] = [];
+    if (typeof policy.BackgroundSyncPrincipalUserID === 'string' && policy.BackgroundSyncPrincipalUserID.trim()) {
+      candidateIds.push(policy.BackgroundSyncPrincipalUserID.trim());
+    }
+    if (account.AgentID) {
+      try {
+        const rv = RunView.FromMetadataProvider(provider);
+        const agentRes = await rv.RunView<{ OwnerUserID?: string | null }>(
+          {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['OwnerUserID'],
+            ExtraFilter: `ID = '${EscapeSQLString(account.AgentID)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          systemUser,
+        );
+        const agentOwnerId = agentRes.Success ? agentRes.Results[0]?.OwnerUserID?.trim() : undefined;
+        if (agentOwnerId) candidateIds.push(agentOwnerId);
+      } catch {
+        // continue to remaining candidates
+      }
+    }
+    if (Array.isArray(policy.AuthorizedUserIDs)) {
+      for (const id of policy.AuthorizedUserIDs) {
+        if (typeof id === 'string' && id.trim()) candidateIds.push(id.trim());
+      }
+    }
+    for (const candidateId of candidateIds) {
+      const resolved = await this.loadActiveUserByIdForNotification(provider, systemUser, candidateId);
+      if (resolved) return resolved;
+    }
+    if (Array.isArray(policy.AuthorizedRoleIDs)) {
+      const roleIds = policy.AuthorizedRoleIDs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+      if (roleIds.length > 0) {
+        const rv = RunView.FromMetadataProvider(provider);
+        const inList = roleIds.map((r) => `'${EscapeSQLString(r)}'`).join(', ');
+        let lastRoleRowId: string | null = null;
+        for (let page = 0; page < 20; page++) {
+          const cursorClause = lastRoleRowId ? ` AND ID > '${EscapeSQLString(lastRoleRowId)}'` : '';
+          const roleRes = await rv.RunView<{ ID: string; UserID?: string | null }>(
+            {
+              EntityName: 'MJ: User Roles',
+              Fields: ['ID', 'UserID'],
+              ExtraFilter: `RoleID IN (${inList})${cursorClause}`,
+              OrderBy: 'ID ASC',
+              MaxRows: 100,
+              ResultType: 'simple',
+            },
+            systemUser,
+          );
+          if (!roleRes.Success || roleRes.Results.length === 0) break;
+          for (const row of roleRes.Results) {
+            lastRoleRowId = row.ID;
+            if (!row.UserID) continue;
+            const resolved = await this.loadActiveUserByIdForNotification(provider, systemUser, row.UserID);
+            if (resolved) return resolved;
+          }
+          if (roleRes.Results.length < 100) break;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async loadActiveUserByIdForNotification(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    userId: string,
+  ): Promise<UserInfo | null> {
+    try {
+      const cached = UserCache.Instance?.Users?.find((u) => UUIDsEqual(u.ID, userId) && u.IsActive);
+      if (cached) return cached;
+    } catch {
+      // UserCache may not be initialized in isolated unit tests
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<{ ID: string; Name?: string; Email?: string; IsActive?: boolean; Type?: string }>(
+        {
+          EntityName: 'MJ: Users',
+          Fields: ['ID', 'Name', 'Email', 'IsActive', 'Type'],
+          ExtraFilter: `ID = '${EscapeSQLString(userId)}' AND IsActive = 1`,
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (res.Success && res.Results.length > 0) {
+        const row = res.Results[0];
+        return new UserInfo(provider, {
+          ID: row.ID,
+          Name: row.Name ?? row.Email ?? row.ID,
+          Email: row.Email ?? '',
+          IsActive: true,
+          Type: row.Type ?? 'User',
+        });
+      }
+    } catch {
+      // best effort
+    }
+    return null;
+  }
+
+  private async markReauthNotificationDelivered(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    account: MJInboxAccountEntity,
+    deliveredAt: Date,
+  ): Promise<boolean> {
+    if (provider instanceof DatabaseProviderBase) {
+      return MarkReauthNotificationDelivered(provider, systemUser, account.ID);
+    }
+    let marked = false;
+    const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
+      EntityName: 'MJ: Inbox Accounts',
+      Key: account.PrimaryKey,
+      Provider: provider,
+      Caller: systemUser,
+      Apply: (record) => {
+        if (record.HealthStatus === 'Reauth Required' && !record.ReauthNotifiedAt) {
+          applyInMemoryAccountSyncFields(record, {
+            ReauthNotifiedAt: deliveredAt,
+            ReauthNotificationPending: false,
+          });
+          marked = true;
+        }
+      },
+    });
+    if (outcome === 'Stamped' && marked) {
+      applyInMemoryAccountSyncFields(account, {
+        ReauthNotifiedAt: deliveredAt,
+        ReauthNotificationPending: false,
+      });
+    }
+    return outcome === 'Stamped' && marked;
+  }
+
+  /**
+   * Independent reauth lifecycle reconciler invoked by `InboxBackgroundSyncScheduledJobDriver`
+   * before due-account discovery (R2-H05 & R2-H07):
+   * - Pass A: Heals any `Reauth Required` account whose linked `MJ: User Connected Accounts` row has
+   *   already reconnected (`Status = 'Connected'` with `ConnectedAt > LastReauthEpisodeConnectedAt`),
+   *   recovering from transient failures during `MJUserConnectedAccountEntityServer.Save`.
+   * - Pass B: Retries durable pending reauth notifications (`ReauthNotificationPending = 1 AND ReauthNotifiedAt IS NULL`)
+   *   so failed notification delivery is guaranteed to retry independently of normal account discovery.
+   */
+  public async ReconcileReauthAccounts(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    options?: {
+      AccountIDs?: ReadonlyArray<string>;
+      ChannelDriverClasses?: ReadonlyArray<string>;
+    },
+  ): Promise<InboxReauthReconcileOutcome> {
+    const outcome: InboxReauthReconcileOutcome = {
+      AccountsResetAfterReconnect: 0,
+      PendingNotificationsDelivered: 0,
+      Errors: [],
+    };
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      let allowedChannelTypeIds: UUIDSet | null = null;
+      const channelNameById = new UUIDMap<string>();
+      const chRes = await rv.RunView<{ ID: string; DriverClass?: string | null; DisplayName?: string | null; IsActive?: boolean }>(
+        {
+          EntityName: 'MJ: Inbox Channel Types',
+          Fields: ['ID', 'DriverClass', 'DisplayName', 'IsActive'],
+          ExtraFilter: 'IsActive = 1',
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (chRes.Success) {
+        const driverFilterSet =
+          options?.ChannelDriverClasses && options.ChannelDriverClasses.length > 0
+            ? new Set(options.ChannelDriverClasses.map((d) => d.trim().toLowerCase()))
+            : null;
+        if (driverFilterSet) allowedChannelTypeIds = new UUIDSet();
+        for (const ch of chRes.Results) {
+          if (ch.ID && ch.DisplayName) channelNameById.Set(ch.ID, ch.DisplayName);
+          if (driverFilterSet && ch.ID && ch.DriverClass && driverFilterSet.has(ch.DriverClass.trim().toLowerCase())) {
+            allowedChannelTypeIds!.Add(ch.ID);
+          }
+        }
+      }
+      const allowedAccountSet =
+        options?.AccountIDs && options.AccountIDs.length > 0 ? new UUIDSet(options.AccountIDs) : null;
+
+      const filterMatchesScope = (acct: MJInboxAccountEntity): boolean => {
+        if (allowedAccountSet && !allowedAccountSet.Has(acct.ID)) return false;
+        if (allowedChannelTypeIds && (!acct.ChannelTypeID || !allowedChannelTypeIds.Has(acct.ChannelTypeID))) return false;
+        return true;
+      };
+
+      // Pass A (R2-H07): Reconcile accounts paused in Reauth Required whose linked UCA already reconnected
+      const resetAccountIds = new UUIDSet();
+      const reauthRes = await rv.RunView<MJInboxAccountEntity>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          ExtraFilter: "IsActive = 1 AND HealthStatus = 'Reauth Required' AND UserConnectedAccountID IS NOT NULL",
+          OrderBy: 'ID ASC',
+          MaxRows: 200,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      );
+      if (reauthRes.Success && reauthRes.Results.length > 0) {
+        const candidates = reauthRes.Results.filter(filterMatchesScope);
+        const ucaIds = [...new Set(candidates.map((a) => a.UserConnectedAccountID).filter((id): id is string => Boolean(id)))];
+        const ucaById = new UUIDMap<{ Status?: string | null; ConnectedAt?: Date | string | null }>();
+        if (ucaIds.length > 0) {
+          const inList = ucaIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+          const ucaRes = await rv.RunView<{ ID: string; Status?: string | null; ConnectedAt?: Date | string | null }>(
+            {
+              EntityName: 'MJ: User Connected Accounts',
+              Fields: ['ID', 'Status', 'ConnectedAt'],
+              ExtraFilter: `ID IN (${inList})`,
+              BypassCache: true,
+              ResultType: 'simple',
+            },
+            systemUser,
+          );
+          if (ucaRes.Success) {
+            for (const u of ucaRes.Results) {
+              if (u.ID) ucaById.Set(u.ID, u);
+            }
+          }
+        }
+
+        for (const acct of candidates) {
+          if (!acct.UserConnectedAccountID) continue;
+          const uca = ucaById.Get(acct.UserConnectedAccountID);
+          if (!uca || uca.Status !== 'Connected') continue;
+          const ucaConnectedMs =
+            uca.ConnectedAt instanceof Date
+              ? uca.ConnectedAt.getTime()
+              : uca.ConnectedAt
+                ? Date.parse(String(uca.ConnectedAt))
+                : Number.NaN;
+          const episodeConnectedMs =
+            acct.LastReauthEpisodeConnectedAt instanceof Date
+              ? acct.LastReauthEpisodeConnectedAt.getTime()
+              : acct.LastReauthEpisodeConnectedAt
+                ? Date.parse(String(acct.LastReauthEpisodeConnectedAt))
+                : Number.NaN;
+          const isNewerConnection =
+            Number.isFinite(ucaConnectedMs) &&
+            (!Number.isFinite(episodeConnectedMs) || ucaConnectedMs > episodeConnectedMs);
+          if (!isNewerConnection) continue;
+
+          try {
+            let didReset = false;
+            if (provider instanceof DatabaseProviderBase) {
+              didReset = await ResetInboxAccountAfterReconnect(
+                provider,
+                systemUser,
+                acct.ID,
+                acct.UserConnectedAccountID,
+              );
+            } else {
+              const nowMs = Date.now();
+              const stampOutcome = await StampRecordAsSystem<MJInboxAccountEntity>({
+                EntityName: 'MJ: Inbox Accounts',
+                Key: acct.PrimaryKey,
+                Provider: provider,
+                Caller: systemUser,
+                Apply: (record) => {
+                  const cooldownMs =
+                    record.ProviderRetryAfterUntil instanceof Date
+                      ? record.ProviderRetryAfterUntil.getTime()
+                      : record.ProviderRetryAfterUntil
+                        ? Date.parse(String(record.ProviderRetryAfterUntil))
+                        : Number.NaN;
+                  record.HealthStatus = 'Healthy';
+                  record.LastSyncError = null;
+                  applyInMemoryAccountSyncFields(record, {
+                    ConsecutiveSyncErrors: 0,
+                    ReauthNotifiedAt: null,
+                    ReauthNotificationPending: false,
+                    LastReauthEpisodeConnectedAt: null,
+                    NextBackgroundSyncAt:
+                      Number.isFinite(cooldownMs) && cooldownMs > nowMs ? new Date(cooldownMs) : null,
+                  });
+                },
+              });
+              didReset = stampOutcome === 'Stamped';
+            }
+            if (didReset) {
+              resetAccountIds.Add(acct.ID);
+              outcome.AccountsResetAfterReconnect++;
+            }
+          } catch (resetErr) {
+            outcome.Errors.push(
+              `Reconnect reset failed for account '${acct.ID}': ${SanitizeInboxSyncErrorMessage(resetErr instanceof Error ? resetErr.message : String(resetErr))}`,
+            );
+          }
+        }
+      }
+
+      // Pass B (R2-H05): Retry durable pending reauth notifications independently of normal discovery
+      const pendingRes = await rv.RunView<MJInboxAccountEntity>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          ExtraFilter: "IsActive = 1 AND HealthStatus = 'Reauth Required' AND ReauthNotificationPending = 1 AND ReauthNotifiedAt IS NULL",
+          OrderBy: 'ID ASC',
+          MaxRows: 200,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      );
+      if (pendingRes.Success && pendingRes.Results.length > 0) {
+        for (const acct of pendingRes.Results) {
+          if (resetAccountIds.Has(acct.ID) || !filterMatchesScope(acct)) continue;
+          try {
+            const recipient = await this.resolveReauthNotificationRecipient(provider, systemUser, null, acct);
+            if (!recipient) continue;
+            const sent = await SendOnceOnlyReauthNotification({
+              Provider: provider,
+              OwnerUser: recipient,
+              AccountID: acct.ID,
+              AccountDisplayLabel: acct.DisplayLabel,
+              AddressOrHandle: acct.AddressOrHandle,
+              ChannelDisplayName: acct.ChannelTypeID ? channelNameById.Get(acct.ChannelTypeID) : undefined,
+              ErrorMessage: acct.LastSyncError,
+            });
+            if (sent) {
+              const marked = await this.markReauthNotificationDelivered(provider, systemUser, acct, new Date());
+              if (marked) {
+                outcome.PendingNotificationsDelivered++;
+              }
+            }
+          } catch (retryErr) {
+            outcome.Errors.push(
+              `Pending reauth notification retry failed for account '${acct.ID}': ${SanitizeInboxSyncErrorMessage(retryErr instanceof Error ? retryErr.message : String(retryErr))}`,
+            );
+          }
+        }
+      }
+    } catch (err) {
+      outcome.Errors.push(
+        `ReconcileReauthAccounts failed: ${SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err))}`,
+      );
+    }
+    return outcome;
   }
 
   private async runPostSyncIngestionAndReconcile(
@@ -8797,9 +9449,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       SourceTagsByMessageID?: Record<string, string[]>;
       WokenSnoozedThreadIDs?: string[];
     },
+    abortSignal?: AbortSignal,
   ): Promise<string[]> {
     const wokenSnoozedIds = syncResult.WokenSnoozedThreadIDs ?? [];
     for (const wokenThreadId of wokenSnoozedIds) {
+      if (abortSignal?.aborted) break;
       try {
         const wokenThread = await this.loadThreadByIdForAccount(provider, user, account, wokenThreadId);
         if (wokenThread) {
@@ -8815,29 +9469,47 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
 
     const pipelineErrors: string[] = [];
-    const pendingRetryMessageIds = await this.loadPendingRuleRetryMessageIds(
+    // R2-H04: Recover incomplete INGESTION_PENDING messages through FULL ingestion (NOT triage-only retry)
+    // with NO 14-day cutoff and NO 3-attempt cap, oldest-first!
+    const incompleteIngestionIds = await this.loadIncompleteIngestionMessageIds(
       provider,
       user,
       account,
       syncResult.NewMessageIDs,
+      abortSignal,
     );
-    if (syncResult.NewMessageIDs.length > 0 || pendingRetryMessageIds.length > 0) {
+    const fullIngestionSet = new UUIDSet();
+    const fullIngestionMessageIds: string[] = [];
+    for (const id of [...incompleteIngestionIds, ...syncResult.NewMessageIDs]) {
+      if (!id || fullIngestionSet.Has(id)) continue;
+      fullIngestionSet.Add(id);
+      fullIngestionMessageIds.push(id);
+    }
+    const pendingRetryMessageIds = await this.loadPendingRuleRetryMessageIds(
+      provider,
+      user,
+      account,
+      fullIngestionMessageIds,
+    );
+    if (fullIngestionMessageIds.length > 0 || pendingRetryMessageIds.length > 0) {
       const pipelineOutcome = await this.runIngestionPipeline(
         provider,
         user,
         account,
         channelType,
-        syncResult.NewMessageIDs,
+        fullIngestionMessageIds,
         syncResult.SourceTagsByMessageID,
         pendingRetryMessageIds,
+        { AbortSignal: abortSignal },
       );
       pipelineErrors.push(...pipelineOutcome.Errors);
     }
 
     const sourceTagsMap = syncResult.SourceTagsByMessageID;
-    if (sourceTagsMap) {
-      const newIdSet = new UUIDSet(syncResult.NewMessageIDs);
+    if (sourceTagsMap && !abortSignal?.aborted) {
+      const newIdSet = new UUIDSet(fullIngestionMessageIds);
       for (const msgId of Object.keys(sourceTagsMap)) {
+        if (abortSignal?.aborted) break;
         const tags = sourceTagsMap[msgId];
         if (!Array.isArray(tags) || tags.length === 0 || newIdSet.Has(msgId)) continue;
         try {
@@ -8853,12 +9525,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
-    try {
-      await this.ReconcilePendingSnoozeMirrors(provider, user, { AccountID: account.ID });
-    } catch (reconcileErr) {
-      LogError(
-        `InboxService.SyncAccount pending snooze mirror reconciliation failed softly for account '${account.ID}': ${SanitizeInboxSyncErrorMessage(reconcileErr instanceof Error ? reconcileErr.message : String(reconcileErr))}`,
-      );
+    if (!abortSignal?.aborted) {
+      try {
+        await this.ReconcilePendingSnoozeMirrors(provider, user, { AccountID: account.ID });
+      } catch (reconcileErr) {
+        LogError(
+          `InboxService.SyncAccount pending snooze mirror reconciliation failed softly for account '${account.ID}': ${SanitizeInboxSyncErrorMessage(reconcileErr instanceof Error ? reconcileErr.message : String(reconcileErr))}`,
+        );
+      }
     }
 
     return pipelineErrors.length > 0
@@ -8867,47 +9541,265 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
-   * Persist server-produced sync bookkeeping fields through {@link StampRecordAsSystem} so UI Update
-   * RLS on `AccountScope = 'Personal'` never blocks `Native Virtual` or granted `Org Shared` syncs.
-   * Preserves concurrent policy-induced cursor resets (M17) whenever `SyncPolicyJSON` changed mid-sync.
+   * Atomically commits sync bookkeeping conditioned on active lease ownership, `SyncConfigRevision`,
+   * connected-account generation (`ConnectedAt`), and active `ProviderRetryAfterUntil` cooldowns
+   * (`spInboxCommitAccountSyncBookkeeping` on SQL Server / PostgreSQL, fenced equivalent on explicit test doubles).
    */
-  private async persistAccountSyncBookkeeping(
+  private async commitAccountSyncBookkeeping(
     provider: IMetadataProvider,
     user: UserInfo,
     account: MJInboxAccountEntity,
-    patch: {
+    leaseHandle: InboxAccountSyncLeaseHandle,
+    params: {
+      ExpectedConfigRevision: number;
+      ExpectedSyncPolicyJSON?: string | null;
+      ExpectedConnectedAccountID?: string | null;
+      ExpectedConnectedAt?: Date | null;
+      HealthStatus: MJInboxAccountEntity['HealthStatus'];
+      UpdateLastSyncError?: boolean;
+      LastSyncError?: string | null;
+      UpdateCursor?: boolean;
       SyncCursorJSON?: string | null;
       LastSyncedAt?: Date | null;
       LastBackgroundSyncAt?: Date | null;
+      UpdateNextBackgroundSyncAt?: boolean;
       NextBackgroundSyncAt?: Date | null;
-      ConsecutiveSyncErrors?: number;
-      ReauthNotifiedAt?: Date | null;
-      HealthStatus: MJInboxAccountEntity['HealthStatus'];
-      LastSyncError: string | null;
+      ConsecutiveSyncErrors: number;
+      ProviderRetryAfterUntil?: Date | null;
+      ClearProviderRetryAfter?: boolean;
+      EnterReauthEpisode?: boolean;
+      OrgPolicy: OrgInboxBackgroundSyncPolicy;
+      Now: Date;
     },
-    expectedSyncPolicyJSON?: string | null,
-  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+  ): Promise<{
+    Committed: boolean;
+    LeaseLost?: boolean;
+    Reconnected?: boolean;
+    Reason: string;
+    ShouldSendReauthNotification: boolean;
+    ResultingNextBackgroundSyncAt?: Date | null;
+    ErrorMessage?: string;
+  }> {
+    if (provider instanceof DatabaseProviderBase) {
+      try {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        const res = await CommitAccountSyncBookkeeping(provider, systemUser, {
+          AccountID: account.ID,
+          LeaseOwner: leaseHandle.LeaseOwner,
+          ExpectedConfigRevision: params.ExpectedConfigRevision,
+          ExpectedConnectedAccountID: params.ExpectedConnectedAccountID ?? null,
+          ExpectedConnectedAt: params.ExpectedConnectedAt ?? null,
+          HealthStatus: params.HealthStatus,
+          UpdateLastSyncError: params.UpdateLastSyncError,
+          LastSyncError: params.LastSyncError ?? null,
+          UpdateCursor: params.UpdateCursor,
+          SyncCursorJSON: params.SyncCursorJSON ?? null,
+          LastSyncedAt: params.LastSyncedAt ?? null,
+          LastBackgroundSyncAt: params.LastBackgroundSyncAt ?? null,
+          UpdateNextBackgroundSyncAt: params.UpdateNextBackgroundSyncAt,
+          NextBackgroundSyncAt: params.NextBackgroundSyncAt ?? null,
+          ConsecutiveSyncErrors: params.ConsecutiveSyncErrors,
+          ProviderRetryAfterUntil: params.ProviderRetryAfterUntil ?? null,
+          ClearProviderRetryAfter: params.ClearProviderRetryAfter,
+          EnterReauthEpisode: params.EnterReauthEpisode,
+          FallbackIntervalMinutes: params.OrgPolicy.DefaultIntervalMinutes,
+          MinIntervalMinutes: params.OrgPolicy.MinIntervalMinutes,
+        });
+        if (res.Reason === 'LEASE_LOST') {
+          return {
+            Committed: false,
+            LeaseLost: true,
+            Reason: 'LEASE_LOST',
+            ShouldSendReauthNotification: false,
+          };
+        }
+        if (res.Reason === 'RECONNECTED') {
+          return {
+            Committed: false,
+            Reconnected: true,
+            Reason: 'RECONNECTED',
+            ShouldSendReauthNotification: false,
+            ResultingNextBackgroundSyncAt: res.ResultingNextBackgroundSyncAt,
+          };
+        }
+        return {
+          Committed: res.Committed,
+          Reason: res.Reason,
+          ShouldSendReauthNotification: res.ShouldSendReauthNotification,
+          ResultingNextBackgroundSyncAt: res.ResultingNextBackgroundSyncAt,
+          ErrorMessage: res.ErrorMessage,
+        };
+      } catch (err) {
+        return {
+          Committed: false,
+          Reason: 'ERROR',
+          ShouldSendReauthNotification: false,
+          ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+        };
+      }
+    }
+
+    // Explicit in-memory unit-test double path (R2-H03/H05/H06/H10/H12/M16)
+    if (!IsExplicitTestInMemoryLeaseProvider(provider)) {
+      return {
+        Committed: false,
+        Reason: 'ERROR',
+        ShouldSendReauthNotification: false,
+        ErrorMessage: 'CommitAccountSyncBookkeeping requires a DatabaseProviderBase instance.',
+      };
+    }
+
+    if (!IsInMemoryAccountSyncLeaseHeld(provider, account.ID, leaseHandle.LeaseOwner, params.Now.getTime())) {
+      return {
+        Committed: false,
+        LeaseLost: true,
+        Reason: 'LEASE_LOST',
+        ShouldSendReauthNotification: false,
+      };
+    }
+
+    // Check reconnect generation before committing EnterReauthEpisode on test doubles
+    if (params.EnterReauthEpisode && params.ExpectedConnectedAccountID) {
+      const liveConn = await this.loadConnectedAccountGeneration(provider, user, params.ExpectedConnectedAccountID);
+      if (liveConn.Status === 'unavailable') {
+        return {
+          Committed: false,
+          Reason: 'ERROR',
+          ShouldSendReauthNotification: false,
+          ErrorMessage: 'Connected account generation could not be verified.',
+        };
+      }
+      const expectedMs = params.ExpectedConnectedAt ? params.ExpectedConnectedAt.getTime() : null;
+      const reconnected =
+        liveConn.Status === 'loaded' &&
+        liveConn.ConnectedStatus === 'Connected' &&
+        liveConn.ConnectedAtMs !== null &&
+        (expectedMs === null || liveConn.ConnectedAtMs > expectedMs);
+      if (reconnected) {
+        let resultingNext: Date | null = params.Now;
+        await StampRecordAsSystem<MJInboxAccountEntity>({
+          EntityName: 'MJ: Inbox Accounts',
+          Key: account.PrimaryKey,
+          Provider: provider,
+          Caller: user,
+          Apply: (record) => {
+            const cooldownMs =
+              record.ProviderRetryAfterUntil instanceof Date
+                ? record.ProviderRetryAfterUntil.getTime()
+                : record.ProviderRetryAfterUntil
+                  ? Date.parse(String(record.ProviderRetryAfterUntil))
+                  : Number.NaN;
+            resultingNext =
+              Number.isFinite(cooldownMs) && cooldownMs > params.Now.getTime()
+                ? new Date(cooldownMs)
+                : params.Now;
+            record.HealthStatus = 'Healthy';
+            record.LastSyncError = null;
+            applyInMemoryAccountSyncFields(record, {
+              ConsecutiveSyncErrors: 0,
+              ReauthNotifiedAt: null,
+              ReauthNotificationPending: false,
+              LastReauthEpisodeConnectedAt: null,
+              NextBackgroundSyncAt: resultingNext,
+            });
+          },
+        });
+        return {
+          Committed: false,
+          Reconnected: true,
+          Reason: 'RECONNECTED',
+          ShouldSendReauthNotification: false,
+          ResultingNextBackgroundSyncAt: resultingNext,
+        };
+      }
+    }
+
+    let shouldSendReauth = false;
+    let resultingNext: Date | null | undefined = params.NextBackgroundSyncAt;
     const applyPatch = (record: MJInboxAccountEntity): void => {
-      const policyChangedMidSync =
-        expectedSyncPolicyJSON !== undefined && (record.SyncPolicyJSON ?? null) !== expectedSyncPolicyJSON;
-      if (patch.SyncCursorJSON !== undefined && !policyChangedMidSync) {
-        record.SyncCursorJSON = patch.SyncCursorJSON;
+      const currentRev = Number.isFinite(record.SyncConfigRevision) ? record.SyncConfigRevision : 0;
+      const configChangedMidSync =
+        currentRev !== params.ExpectedConfigRevision ||
+        (params.ExpectedSyncPolicyJSON !== undefined &&
+          (record.SyncPolicyJSON ?? null) !== params.ExpectedSyncPolicyJSON);
+
+      if (params.UpdateCursor && !configChangedMidSync) {
+        record.SyncCursorJSON = params.SyncCursorJSON ?? null;
       }
-      if (patch.LastSyncedAt !== undefined) record.LastSyncedAt = patch.LastSyncedAt;
-      if (patch.LastBackgroundSyncAt !== undefined) record.LastBackgroundSyncAt = patch.LastBackgroundSyncAt;
-      if (policyChangedMidSync) {
-        // M17: Policy changed mid-sync (e.g. expanded folders/lookback) -> keep reset cursor and run next sweep immediately
-        record.NextBackgroundSyncAt = null;
-      } else if (patch.NextBackgroundSyncAt !== undefined) {
-        record.NextBackgroundSyncAt = patch.NextBackgroundSyncAt;
+      if (params.LastSyncedAt !== undefined && params.LastSyncedAt !== null) {
+        record.LastSyncedAt = params.LastSyncedAt;
       }
-      if (patch.ConsecutiveSyncErrors !== undefined) record.ConsecutiveSyncErrors = patch.ConsecutiveSyncErrors;
-      if (patch.ReauthNotifiedAt !== undefined) record.ReauthNotifiedAt = patch.ReauthNotifiedAt;
-      record.HealthStatus = patch.HealthStatus;
-      record.LastSyncError = patch.LastSyncError;
+      if (params.UpdateLastSyncError) {
+        record.LastSyncError = params.LastSyncError ?? null;
+      }
+      record.HealthStatus = params.HealthStatus;
+
+      const opPatch: Partial<WritableInboxAccountSyncFields> = {
+        ConsecutiveSyncErrors: params.ConsecutiveSyncErrors,
+      };
+      if (params.LastBackgroundSyncAt !== undefined && params.LastBackgroundSyncAt !== null) {
+        opPatch.LastBackgroundSyncAt = params.LastBackgroundSyncAt;
+      }
+
+      // Cooldown calculation (R2-M16)
+      let effectiveCooldownMs = 0;
+      if (params.ClearProviderRetryAfter) {
+        opPatch.ProviderRetryAfterUntil = null;
+      } else {
+        const existingMs =
+          record.ProviderRetryAfterUntil instanceof Date
+            ? record.ProviderRetryAfterUntil.getTime()
+            : record.ProviderRetryAfterUntil
+              ? Date.parse(String(record.ProviderRetryAfterUntil))
+              : Number.NaN;
+        const incomingMs = params.ProviderRetryAfterUntil ? params.ProviderRetryAfterUntil.getTime() : Number.NaN;
+        const maxCooldownMs = Math.max(
+          Number.isFinite(existingMs) ? existingMs : 0,
+          Number.isFinite(incomingMs) ? incomingMs : 0,
+        );
+        if (maxCooldownMs > params.Now.getTime()) {
+          effectiveCooldownMs = maxCooldownMs;
+          opPatch.ProviderRetryAfterUntil = new Date(maxCooldownMs);
+        }
+      }
+
+      if (params.EnterReauthEpisode) {
+        resultingNext = null;
+        opPatch.NextBackgroundSyncAt = null;
+        opPatch.LastReauthEpisodeConnectedAt = params.ExpectedConnectedAt ?? null;
+        if (!record.ReauthNotifiedAt) {
+          opPatch.ReauthNotificationPending = true;
+          shouldSendReauth = true;
+        }
+      } else {
+        if (params.HealthStatus === 'Healthy') {
+          opPatch.ReauthNotifiedAt = null;
+          opPatch.ReauthNotificationPending = false;
+          opPatch.LastReauthEpisodeConnectedAt = null;
+        }
+        if (configChangedMidSync) {
+          if (record.SyncCursorJSON === null) {
+            resultingNext = effectiveCooldownMs > 0 ? new Date(effectiveCooldownMs) : null;
+          } else {
+            const effMin = ComputeEffectiveAccountSyncIntervalMinutes(
+              record.BackgroundSyncIntervalMinutes,
+              params.OrgPolicy,
+            );
+            resultingNext = new Date(Math.max(params.Now.getTime() + effMin * 60_000, effectiveCooldownMs));
+          }
+          opPatch.NextBackgroundSyncAt = resultingNext;
+        } else if (params.UpdateNextBackgroundSyncAt) {
+          if (params.NextBackgroundSyncAt) {
+            resultingNext = new Date(Math.max(params.NextBackgroundSyncAt.getTime(), effectiveCooldownMs));
+          } else {
+            resultingNext = effectiveCooldownMs > 0 ? new Date(effectiveCooldownMs) : null;
+          }
+          opPatch.NextBackgroundSyncAt = resultingNext;
+        }
+      }
+      applyInMemoryAccountSyncFields(record, opPatch);
     };
 
-    applyPatch(account);
     const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
       EntityName: 'MJ: Inbox Accounts',
       Key: account.PrimaryKey,
@@ -8916,9 +9808,38 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Apply: applyPatch,
     });
     if (outcome === 'Stamped') {
-      return { Success: true };
+      // Mirror committed fields onto caller-visible account handle
+      account.HealthStatus = params.HealthStatus;
+      if (params.UpdateLastSyncError) account.LastSyncError = params.LastSyncError ?? null;
+      if (params.LastSyncedAt) account.LastSyncedAt = params.LastSyncedAt;
+      const mirrorPatch: Partial<WritableInboxAccountSyncFields> = {
+        ConsecutiveSyncErrors: params.ConsecutiveSyncErrors,
+        ...(params.LastBackgroundSyncAt ? { LastBackgroundSyncAt: params.LastBackgroundSyncAt } : {}),
+        ...(resultingNext !== undefined ? { NextBackgroundSyncAt: resultingNext } : {}),
+        ...(params.ClearProviderRetryAfter ? { ProviderRetryAfterUntil: null } : {}),
+      };
+      if (params.EnterReauthEpisode) {
+        mirrorPatch.LastReauthEpisodeConnectedAt = params.ExpectedConnectedAt ?? null;
+        if (shouldSendReauth) mirrorPatch.ReauthNotificationPending = true;
+      } else if (params.HealthStatus === 'Healthy') {
+        mirrorPatch.ReauthNotifiedAt = null;
+        mirrorPatch.ReauthNotificationPending = false;
+        mirrorPatch.LastReauthEpisodeConnectedAt = null;
+      }
+      applyInMemoryAccountSyncFields(account, mirrorPatch);
+      return {
+        Committed: true,
+        Reason: 'OK',
+        ShouldSendReauthNotification: shouldSendReauth,
+        ResultingNextBackgroundSyncAt: resultingNext,
+      };
     }
-    return { Success: false, ErrorMessage: `StampRecordAsSystem returned '${outcome}'.` };
+    return {
+      Committed: false,
+      Reason: 'ERROR',
+      ShouldSendReauthNotification: false,
+      ErrorMessage: `StampRecordAsSystem returned '${outcome}'.`,
+    };
   }
 
   /**
@@ -18313,6 +19234,87 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
    * in chronological (`__mj_CreatedAt ASC, ID ASC`) order within {@link PENDING_RULE_RETRY_LOOKBACK_DAYS}
    * so recovery runs oldest-first without scanning full-history mailbox metadata (Astra R8-M13, R10-M7 / Opus R8-M4, L2, R10-M4).
    */
+  /**
+   * R2-H04: Discovers messages whose initial full ingestion was interrupted after message creation
+   * (`triagePendingReason === 'INGESTION_PENDING'`) with NO age cutoff and NO retry-attempt cap,
+   * in chronological order so full ingestion (source tags, correlation, T0 entity resolvers, triage,
+   * semantic mentions, and agent extensions) replays idempotently on recovery.
+   */
+  private async loadIncompleteIngestionMessageIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    account: MJInboxAccountEntity,
+    alreadyInBatchIds: ReadonlyArray<string>,
+    abortSignal?: AbortSignal,
+  ): Promise<string[]> {
+    const MAX_INCOMPLETE_RECOVERY_BATCH = 500; // bounds single-pass recovery while draining across sweeps
+    const PAGE_SIZE = 100;
+    try {
+      const isOrgShared = IsSharedInboxAccountScope(account.AccountScope);
+      const readUser = isOrgShared ? await this.resolveSystemUser(provider, user) : user;
+      const rv = RunView.FromMetadataProvider(provider);
+      const existingSet = new UUIDSet(alreadyInBatchIds);
+      const out: string[] = [];
+      let lastCreatedAtIso: string | null = null;
+      let lastId: string | null = null;
+
+      while (out.length < MAX_INCOMPLETE_RECOVERY_BATCH) {
+        if (abortSignal?.aborted) break;
+        const cursorClause =
+          lastCreatedAtIso && lastId
+            ? ` AND (__mj_CreatedAt > '${EscapeSQLString(lastCreatedAtIso)}' OR (__mj_CreatedAt = '${EscapeSQLString(lastCreatedAtIso)}' AND ID > '${EscapeSQLString(lastId)}'))`
+            : '';
+        const res = await rv.RunView<{
+          ID: string;
+          AccountID?: string | null;
+          MetadataJSON?: string | null;
+          __mj_CreatedAt?: Date | string | null;
+        }>(
+          {
+            EntityName: 'MJ: Inbox Messages',
+            Fields: ['ID', 'AccountID', 'MetadataJSON', '__mj_CreatedAt'],
+            ExtraFilter:
+              `AccountID = '${EscapeSQLString(account.ID)}' AND ` +
+              `MetadataJSON LIKE '%INGESTION_PENDING%'` +
+              cursorClause,
+            OrderBy: '__mj_CreatedAt ASC, ID ASC',
+            MaxRows: PAGE_SIZE,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          readUser,
+        );
+        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+          break;
+        }
+        let advanced = false;
+        for (const row of res.Results) {
+          if (row.ID) {
+            const rawTs = row.__mj_CreatedAt;
+            const isoTs = rawTs instanceof Date ? rawTs.toISOString() : typeof rawTs === 'string' ? rawTs : null;
+            if (isoTs) {
+              lastCreatedAtIso = isoTs;
+              lastId = row.ID;
+              advanced = true;
+            }
+          }
+          if (!row.ID || existingSet.Has(row.ID)) continue;
+          if (typeof row.MetadataJSON !== 'string' || !row.MetadataJSON.includes('INGESTION_PENDING')) continue;
+          if (readTriagePendingReason(row.MetadataJSON) !== 'INGESTION_PENDING') continue;
+          existingSet.Add(row.ID);
+          out.push(row.ID);
+          if (out.length >= MAX_INCOMPLETE_RECOVERY_BATCH) break;
+        }
+        if (res.Results.length < PAGE_SIZE || !advanced) {
+          break;
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
   private async loadPendingRuleRetryMessageIds(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -18320,7 +19322,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     alreadyInBatchIds: ReadonlyArray<string>,
   ): Promise<string[]> {
     try {
-      const isOrgShared = account.AccountScope === 'Org Shared';
+      const isOrgShared = IsSharedInboxAccountScope(account.AccountScope);
       const readUser = isOrgShared ? await this.resolveSystemUser(provider, user) : user;
       const rv = RunView.FromMetadataProvider(provider);
       const lookbackCutoffIso = new Date(
@@ -18350,7 +19352,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (!row.ID || existingSet.Has(row.ID)) continue;
         if (typeof row.MetadataJSON !== 'string' || !row.MetadataJSON.includes('triagePendingReason')) continue;
         const reason = readTriagePendingReason(row.MetadataJSON);
-        if (!reason) continue;
+        if (!reason || reason === 'INGESTION_PENDING') continue;
         const attempts = readTriageRetryAttempts(row.MetadataJSON);
         if (attempts >= MAX_INGESTION_TRIAGE_RETRY_ATTEMPTS) continue;
         existingSet.Add(row.ID);
@@ -18404,10 +19406,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     newMessageIds: ReadonlyArray<string>,
     sourceTagsByMessageId?: Readonly<Record<string, ReadonlyArray<string>>>,
     retryOnlyMessageIds?: ReadonlyArray<string>,
+    pipelineOptions?: {
+      AbortSignal?: AbortSignal;
+      SkipProviderWriteback?: boolean;
+    },
   ): Promise<{ Errors: string[] }> {
     const errors: string[] = [];
     const recordFailure = (context: string, err: unknown): void => {
-      const detail = err instanceof Error ? err.message : String(err);
+      const rawDetail = err instanceof Error ? err.message : String(err);
+      const detail = SanitizeInboxSyncErrorMessage(rawDetail);
       const formatted = `InboxService.runIngestionPipeline ${context}: ${detail}`;
       LogError(formatted);
       errors.push(formatted);
@@ -18512,6 +19519,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const allMessageIds = [...retryOnlyList, ...newMessageIds];
 
     for (const msgId of allMessageIds) {
+      if (pipelineOptions?.AbortSignal?.aborted) {
+        errors.push('Ingestion aborted because account sync lease was lost.');
+        break;
+      }
       const isTriageOnlyRetry = retryOnlySet.Has(msgId);
       let msg: MJInboxMessageEntity | null;
       let threadAccess: Awaited<ReturnType<InboxService['LoadAccessibleThread']>>;
@@ -18532,8 +19543,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         resolvedPolicy.EffectivePolicy.InternalDomains,
       );
 
-      // 0a. Import source tags/categories from synced provider payload into native MJ: Tags (skip on triage-only retry).
-      const importedSourceTags = isTriageOnlyRetry ? [] : (sourceTagsByMessageId?.[msg.ID] ?? []);
+      // 0a. Import source tags/categories from synced provider payload (or durable MetadataJSON on crash recovery).
+      const liveSourceTags = sourceTagsByMessageId?.[msg.ID];
+      const importedSourceTags = isTriageOnlyRetry
+        ? []
+        : liveSourceTags && liveSourceTags.length > 0
+          ? liveSourceTags
+          : readPersistedImportedSourceTags(msg.MetadataJSON);
       // Opus R12-L9: Preserve original source tags on retries so VIP status is never dropped after a transient failure.
       const effectiveWorkflowImportedSourceTags = isTriageOnlyRetry
         ? readPersistedImportedSourceTags(msg.MetadataJSON)
@@ -18546,8 +19562,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
       }
 
-      // 0b. Stamp MJ correlation metadata onto newly synced source messages once (skip on triage-only retry).
-      if (!isTriageOnlyRetry && channelDriver) {
+      // 0b. Stamp MJ correlation metadata onto newly synced source messages once (skip on triage-only retry or offline drain).
+      if (!isTriageOnlyRetry && !pipelineOptions?.SkipProviderWriteback && channelDriver) {
         await this.stampMessageCorrelationIfEnabled(
           provider,
           user,
@@ -20357,6 +21373,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     internalDomains?: ReadonlyArray<string>,
     internalDomainsLockedByLowerTier?: boolean,
     maxSyncLookbackDays?: number,
+    abortSignal?: AbortSignal,
   ): InboxChannelProviderContext {
     return {
       Provider: provider,
@@ -20369,6 +21386,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }),
       ...(typeof maxSyncLookbackDays === 'number' ? { MaxSyncLookbackDays: maxSyncLookbackDays } : {}),
       ...(this.tryResolveChannelDriver(channelType) ? { ChannelDriver: this.tryResolveChannelDriver(channelType)! } : {}),
+      ...(abortSignal ? { AbortSignal: abortSignal } : {}),
     };
   }
 
@@ -20811,10 +21829,34 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return null;
     }
     const candidate = sysRes.Results[0];
-    if (candidate.AccountScope !== 'Org Shared' || !this.canSendFromAccount(user, candidate)) {
-      return null;
+    if (IsSharedInboxAccountScope(candidate.AccountScope) && this.canSendFromAccount(user, candidate)) {
+      return candidate;
     }
-    return candidate;
+    // R2-H01: Support ownerless Agent Inbox accounts for their authorized principal or Agent owner
+    if (!candidate.OwnerUserID && candidate.AgentID) {
+      if (this.canSendFromAccount(user, candidate)) {
+        return candidate;
+      }
+      try {
+        const agentRes = await rv.RunView<{ OwnerUserID?: string | null }>(
+          {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['OwnerUserID'],
+            ExtraFilter: `ID = '${EscapeSQLString(candidate.AgentID)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          systemUser,
+        );
+        const agentOwnerId = agentRes.Success ? agentRes.Results[0]?.OwnerUserID : null;
+        if (agentOwnerId && UUIDsEqual(agentOwnerId, user.ID)) {
+          return candidate;
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 
   private async loadAuthorizedSharedAccounts(
@@ -23532,13 +24574,42 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     return work();
   }
 
+  private async loadChannelTypeWithStatus(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    channelTypeId: string,
+  ): Promise<
+    | { Status: 'found'; ChannelType: MJInboxChannelTypeEntity }
+    | { Status: 'not_found' }
+    | { Status: 'error'; ErrorMessage: string }
+  > {
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<MJInboxChannelTypeEntity>(
+        { EntityName: 'MJ: Inbox Channel Types', ExtraFilter: `ID = '${EscapeSQLString(channelTypeId)}'`, MaxRows: 1, ResultType: 'entity_object' },
+        user,
+      );
+      if (!res.Success) {
+        return {
+          Status: 'error',
+          ErrorMessage: SanitizeInboxSyncErrorMessage(res.ErrorMessage ?? 'Failed to load inbox channel type.'),
+        };
+      }
+      if (res.Results.length === 0) {
+        return { Status: 'not_found' };
+      }
+      return { Status: 'found', ChannelType: res.Results[0] };
+    } catch (err) {
+      return {
+        Status: 'error',
+        ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
   private async loadChannelType(provider: IMetadataProvider, user: UserInfo, channelTypeId: string): Promise<MJInboxChannelTypeEntity | null> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJInboxChannelTypeEntity>(
-      { EntityName: 'MJ: Inbox Channel Types', ExtraFilter: `ID = '${EscapeSQLString(channelTypeId)}'`, MaxRows: 1, ResultType: 'entity_object' },
-      user,
-    );
-    return res.Success && res.Results.length > 0 ? res.Results[0] : null;
+    const res = await this.loadChannelTypeWithStatus(provider, user, channelTypeId);
+    return res.Status === 'found' ? res.ChannelType : null;
   }
 
   /**

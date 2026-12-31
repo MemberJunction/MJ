@@ -403,6 +403,28 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         expect(unknownPolledSurfaces).toEqual([['Slack', 'MicrosoftCalendar', 'GoogleChat']]);
         expect(unknownRes.Details?.InboxCoverageStatus).toBe('unknown');
     });
+
+    it('R2-M17: caps attempted attention passes at MaxUsersPerRun even when every pass throws', async () => {
+        const attempted: string[] = [];
+        const driver = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: async () => ({
+                OrgEnabledSurfaceCodes: ['MicrosoftCalendar'],
+                EligibleUserIDs: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7', 'u8'],
+            }),
+            DiscoverInboxCoveredSurfaces: async () => ({
+                Status: 'inactive',
+                InboxBackgroundSyncActive: false,
+                CoveredSurfacesByUser: new UUIDMap<Set<string>>(),
+            }),
+            RunAttentionPass: async (user) => {
+                attempted.push(user.ID);
+                throw new Error('Simulated pass failure');
+            },
+        });
+        const res = await driver.Execute(makeContext({ MaxUsersPerRun: 2 }));
+        expect(res.Success).toBe(false);
+        expect(attempted).toHaveLength(2);
+    });
 });
 
 afterEach(() => {

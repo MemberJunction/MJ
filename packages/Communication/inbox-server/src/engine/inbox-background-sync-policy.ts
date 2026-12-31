@@ -1,4 +1,5 @@
 import {
+  DatabaseProviderBase,
   LogError,
   RunView,
   WellKnownUserSource,
@@ -12,8 +13,10 @@ import type {
 import { EscapeSQLString } from '@memberjunction/global';
 import { NotificationEngine } from '@memberjunction/notifications';
 import {
+  IsInboxAccountCoveredByBackgroundSync,
   IsInboxDriverCoveredByBackgroundSync,
   ResolveActiveInboxBackgroundSyncCoverage,
+  SanitizeInboxBackgroundSyncError,
   type ActiveInboxBackgroundSyncCoverage,
 } from '@memberjunction/scheduling-engine';
 import {
@@ -52,7 +55,7 @@ export const DEFAULT_BACKOFF_BASE_SECONDS = 60; // 60s base exponential backoff 
 export const DEFAULT_BACKOFF_MAX_MINUTES = 60; // 60m ceiling on repeated transient sync failures
 
 /** Default symmetric per-account schedule jitter percentage (`±15%`). */
-export const DEFAULT_JITTER_MAX_PERCENT = 15; // +/-15% schedule jitter preventing thundering-herd polling
+export const DEFAULT_JITTER_MAX_PERCENT = 15; // +/-15% schedule jitter preventing synchronized bursts
 
 /** Cap exponent when computing `2^(errors - 1)` backoff multiplier to prevent numeric overflow. */
 const MAX_ERROR_BACKOFF_EXPONENT = 10; // caps multiplier at 1024x before clamping to MaxBackoffMinutes
@@ -60,24 +63,18 @@ const MAX_ERROR_BACKOFF_EXPONENT = 10; // caps multiplier at 1024x before clampi
 /** Maximum characters retained in sanitized `LastSyncError` diagnostics. */
 const MAX_SANITIZED_SYNC_ERROR_CHARS = 1000; // keeps persisted diagnostic error text compact and readable
 
-/** Structured redaction patterns applied to all persisted/logged/returned Inbox sync diagnostics (H13). */
-const REDACT_JSON_SECRET_REGEX =
-  /("(?:access_token|refresh_token|id_token|client_secret|password|secret|authorization|api_key|apikey|x-api-key)"\s*:\s*)"[^"]*"/gi;
-const REDACT_AUTH_HEADER_REGEX = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
-const REDACT_JWT_REGEX = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
-const REDACT_KV_SECRET_REGEX =
-  /\b(access_token|refresh_token|id_token|client_secret|password|secret|authorization|api_key|apikey|sig|code)\s*([=:])\s*["']?([^\s&'",;}\]]+)["']?/gi;
-
 /** Resolved organization-wide background sync governance settings. */
 export interface OrgInboxBackgroundSyncPolicy {
   DefaultIntervalMinutes: number;
   MinIntervalMinutes: number;
   AllowUserOverride: boolean;
   BackgroundSyncJobEnabled: boolean;
-  /** Authoritative active job coverage for per-account driver evaluation (H11). */
+  /** Authoritative active job coverage for per-account + driver evaluation (R2-H08). */
   Coverage?: ActiveInboxBackgroundSyncCoverage;
-  /** `true` when `MJ: Application Settings` could not be queried (fail-closed governance, M05). */
+  /** `true` when `MJ: Application Settings` could not be queried (fail-closed governance, R2-M06). */
   PolicyLoadFailed?: boolean;
+  /** `true` when `PolicyLoadFailed` fell back to a previously validated cached org policy (R2-M06). */
+  FromLastKnownCache?: boolean;
 }
 
 /** Backoff and jitter tuning knobs supplied by job configuration or defaults. */
@@ -98,10 +95,10 @@ export interface InboxSyncFailureClassification {
   SanitizedMessage: string;
 }
 
-/** Parameters for {@link ComputeNextBackgroundSyncAt}. */
-export interface ComputeNextBackgroundSyncParams {
-  Outcome: 'success' | 'reauth_required' | 'throttled' | 'transient_error';
+/** Input to {@link ComputeNextBackgroundSyncAt}. */
+export interface ComputeNextBackgroundSyncAtInput {
   Now: Date;
+  Outcome: 'success' | 'transient_error' | 'throttled' | 'reauth_required';
   OrgPolicy: Pick<OrgInboxBackgroundSyncPolicy, 'DefaultIntervalMinutes' | 'MinIntervalMinutes' | 'AllowUserOverride'>;
   AccountOverrideMinutes?: number | null;
   ConsecutiveSyncErrors?: number;
@@ -120,11 +117,47 @@ export interface SendInboxReauthNotificationParams {
   ErrorMessage?: string | null;
 }
 
-/** Last-known-good settings cache per provider so transient DB errors never fail open (M05). */
-const lastKnownOrgSettingsByProvider = new WeakMap<
-  IMetadataProvider,
-  Pick<OrgInboxBackgroundSyncPolicy, 'DefaultIntervalMinutes' | 'MinIntervalMinutes' | 'AllowUserOverride'>
->();
+type CachedOrgSettings = Pick<
+  OrgInboxBackgroundSyncPolicy,
+  'DefaultIntervalMinutes' | 'MinIntervalMinutes' | 'AllowUserOverride'
+>;
+
+/**
+ * R2-M06: Cross-clone validated org policy cache keyed by stable DB identity for `DatabaseProviderBase`
+ * clones (`CreateIndependentInstance()`), with WeakMap fallback for non-DB test mocks.
+ */
+const lastKnownOrgSettingsByDbKey = new Map<string, CachedOrgSettings>();
+const lastKnownOrgSettingsByProvider = new WeakMap<IMetadataProvider, CachedOrgSettings>();
+
+function resolveDatabasePolicyCacheKey(provider: IMetadataProvider): string | null {
+  if (!(provider instanceof DatabaseProviderBase)) {
+    return null;
+  }
+  const platform = provider.PlatformKey ?? 'unknown';
+  const schema = provider.MJCoreSchemaName ?? '__mj';
+  const cfg = (provider as { ConfigData?: { Host?: string; Database?: string; Port?: number } }).ConfigData;
+  const host = cfg?.Host ?? '';
+  const db = cfg?.Database ?? '';
+  const port = cfg?.Port ?? '';
+  return `${platform}:${host}:${port}:${db}:${schema}`.toLowerCase();
+}
+
+function readCachedOrgSettings(provider: IMetadataProvider): CachedOrgSettings | undefined {
+  const dbKey = resolveDatabasePolicyCacheKey(provider);
+  if (dbKey) {
+    return lastKnownOrgSettingsByDbKey.get(dbKey);
+  }
+  return lastKnownOrgSettingsByProvider.get(provider);
+}
+
+function writeCachedOrgSettings(provider: IMetadataProvider, settings: CachedOrgSettings): void {
+  const dbKey = resolveDatabasePolicyCacheKey(provider);
+  if (dbKey) {
+    lastKnownOrgSettingsByDbKey.set(dbKey, settings);
+    return;
+  }
+  lastKnownOrgSettingsByProvider.set(provider, settings);
+}
 
 function parsePositiveIntSetting(raw: string | null | undefined): number | null {
   if (!raw || typeof raw !== 'string') return null;
@@ -144,13 +177,41 @@ function parseBooleanSetting(raw: string | null | undefined): boolean | null {
 }
 
 /**
- * Returns `true` when an active `Unified Inbox Background Sync` job covers the given channel
- * driver class under the resolved org policy (H11).
+ * Returns `true` when an active valid `Unified Inbox Background Sync` job covers the given
+ * `(accountId, driverClass)` under the resolved org policy (R2-H08, R2-M13).
+ *
+ * Accepts either `(driverClass, orgPolicy)` (unrestricted driver check) or
+ * `(accountId, driverClass, orgPolicy)` (exact account + driver check).
  */
+export function IsAccountCoveredByOrgBackgroundSync(
+  accountId: string | null | undefined,
+  driverClass: string | null | undefined,
+  orgPolicy: Pick<OrgInboxBackgroundSyncPolicy, 'BackgroundSyncJobEnabled' | 'Coverage'>,
+): boolean;
 export function IsAccountCoveredByOrgBackgroundSync(
   driverClass: string | null | undefined,
   orgPolicy: Pick<OrgInboxBackgroundSyncPolicy, 'BackgroundSyncJobEnabled' | 'Coverage'>,
+): boolean;
+export function IsAccountCoveredByOrgBackgroundSync(
+  accountIdOrDriverClass: string | null | undefined,
+  driverClassOrPolicy:
+    | string
+    | null
+    | undefined
+    | Pick<OrgInboxBackgroundSyncPolicy, 'BackgroundSyncJobEnabled' | 'Coverage'>,
+  maybeOrgPolicy?: Pick<OrgInboxBackgroundSyncPolicy, 'BackgroundSyncJobEnabled' | 'Coverage'>,
 ): boolean {
+  if (maybeOrgPolicy !== undefined) {
+    const accountId = accountIdOrDriverClass;
+    const driverClass =
+      typeof driverClassOrPolicy === 'string' ? driverClassOrPolicy : null;
+    if (maybeOrgPolicy.Coverage) {
+      return IsInboxAccountCoveredByBackgroundSync(accountId, driverClass, maybeOrgPolicy.Coverage);
+    }
+    return Boolean(maybeOrgPolicy.BackgroundSyncJobEnabled);
+  }
+  const driverClass = accountIdOrDriverClass;
+  const orgPolicy = driverClassOrPolicy as Pick<OrgInboxBackgroundSyncPolicy, 'BackgroundSyncJobEnabled' | 'Coverage'>;
   if (orgPolicy.Coverage) {
     return IsInboxDriverCoveredByBackgroundSync(driverClass, orgPolicy.Coverage);
   }
@@ -159,11 +220,12 @@ export function IsAccountCoveredByOrgBackgroundSync(
 
 /**
  * Resolves organization-wide background sync governance settings from `MJ: Application Settings`
- * and checks authoritative `Unified Inbox Background Sync` job coverage (H11, M05).
+ * and checks authoritative `Unified Inbox Background Sync` job coverage (R2-H08, R2-M06).
  *
- * Fail-closed governance (M05): if `MJ: Application Settings` fails to load, reuses the last-known
- * validated policy for this provider (or conservative defaults `Min=5m, AllowUserOverride=false`)
- * and marks `PolicyLoadFailed: true` so policy mutations are rejected until governance recovers.
+ * Fail-closed governance (R2-M06): if `MJ: Application Settings` fails to load, reuses the
+ * cross-clone validated policy cache (`FromLastKnownCache: true`) or returns conservative
+ * fallback settings (`PolicyLoadFailed: true, FromLastKnownCache: false`) so callers defer
+ * mutations and background intervals safely.
  */
 export async function ResolveOrgBackgroundSyncPolicy(
   provider: IMetadataProvider,
@@ -197,16 +259,16 @@ export async function ResolveOrgBackgroundSyncPolicy(
   const jobEnabled = coverage.Status === 'active';
 
   if (!settingsRes.Success) {
-    const cached = lastKnownOrgSettingsByProvider.get(provider);
+    const cached = readCachedOrgSettings(provider);
     if (cached) {
       return {
         ...cached,
         BackgroundSyncJobEnabled: jobEnabled,
         Coverage: coverage,
         PolicyLoadFailed: true,
+        FromLastKnownCache: true,
       };
     }
-    // Fail conservatively when governance settings cannot be queried (M05)
     return {
       DefaultIntervalMinutes: DEFAULT_BACKGROUND_SYNC_INTERVAL_MINUTES,
       MinIntervalMinutes: DEFAULT_BACKGROUND_SYNC_INTERVAL_MINUTES,
@@ -214,6 +276,7 @@ export async function ResolveOrgBackgroundSyncPolicy(
       BackgroundSyncJobEnabled: jobEnabled,
       Coverage: coverage,
       PolicyLoadFailed: true,
+      FromLastKnownCache: false,
     };
   }
 
@@ -225,144 +288,154 @@ export async function ResolveOrgBackgroundSyncPolicy(
     const key = row.Name?.trim().toLowerCase();
     if (key === INBOX_BG_SYNC_MIN_INTERVAL_SETTING.toLowerCase()) {
       const parsed = parsePositiveIntSetting(row.Value);
-      if (parsed !== null) minInterval = Math.max(minInterval, parsed);
+      if (parsed !== null) minInterval = Math.max(1, parsed);
     } else if (key === INBOX_BG_SYNC_DEFAULT_INTERVAL_SETTING.toLowerCase()) {
       const parsed = parsePositiveIntSetting(row.Value);
-      if (parsed !== null) {
-        defaultInterval = defaultInterval === null ? parsed : Math.max(defaultInterval, parsed);
-      }
+      if (parsed !== null) defaultInterval = parsed;
     } else if (key === INBOX_BG_SYNC_ALLOW_OVERRIDE_SETTING.toLowerCase()) {
       const parsed = parseBooleanSetting(row.Value);
-      if (parsed === false) allowUserOverride = false;
+      if (parsed !== null) allowUserOverride = parsed;
     }
   }
 
   const effectiveDefault = Math.max(
     minInterval,
-    Math.min(MAX_BACKGROUND_SYNC_INTERVAL_MINUTES, defaultInterval ?? DEFAULT_BACKGROUND_SYNC_INTERVAL_MINUTES),
+    defaultInterval ?? DEFAULT_BACKGROUND_SYNC_INTERVAL_MINUTES,
   );
-
-  const resolvedGovernance = {
+  const resolved: CachedOrgSettings = {
     DefaultIntervalMinutes: effectiveDefault,
     MinIntervalMinutes: minInterval,
     AllowUserOverride: allowUserOverride,
   };
-  lastKnownOrgSettingsByProvider.set(provider, resolvedGovernance);
+  writeCachedOrgSettings(provider, resolved);
 
   return {
-    ...resolvedGovernance,
+    ...resolved,
     BackgroundSyncJobEnabled: jobEnabled,
     Coverage: coverage,
     PolicyLoadFailed: false,
+    FromLastKnownCache: false,
   };
 }
 
 /**
- * Computes the effective per-account background sync interval in minutes, honoring
- * `AllowUserOverride` and strictly clamping to `[MinIntervalMinutes, 1440]`.
+ * Computes the effective per-account interval in minutes respecting org default, org minimum
+ * floor, and optional per-account user override.
  */
 export function ComputeEffectiveAccountSyncIntervalMinutes(
   accountOverrideMinutes: number | null | undefined,
   orgPolicy: Pick<OrgInboxBackgroundSyncPolicy, 'DefaultIntervalMinutes' | 'MinIntervalMinutes' | 'AllowUserOverride'>,
 ): number {
   const minMin = Math.max(1, Math.floor(orgPolicy.MinIntervalMinutes || DEFAULT_MIN_BACKGROUND_SYNC_INTERVAL_MINUTES));
-  const fallback = Math.max(
-    minMin,
-    Math.min(MAX_BACKGROUND_SYNC_INTERVAL_MINUTES, Math.floor(orgPolicy.DefaultIntervalMinutes || DEFAULT_BACKGROUND_SYNC_INTERVAL_MINUTES)),
-  );
-  if (!orgPolicy.AllowUserOverride) {
-    return fallback;
+  const defMin = Math.max(minMin, Math.floor(orgPolicy.DefaultIntervalMinutes || DEFAULT_BACKGROUND_SYNC_INTERVAL_MINUTES));
+  if (
+    orgPolicy.AllowUserOverride &&
+    typeof accountOverrideMinutes === 'number' &&
+    Number.isFinite(accountOverrideMinutes) &&
+    accountOverrideMinutes >= 1
+  ) {
+    return Math.min(MAX_BACKGROUND_SYNC_INTERVAL_MINUTES, Math.max(minMin, Math.floor(accountOverrideMinutes)));
   }
-  if (typeof accountOverrideMinutes !== 'number' || !Number.isFinite(accountOverrideMinutes) || accountOverrideMinutes < 1) {
-    return fallback;
-  }
-  return Math.max(minMin, Math.min(MAX_BACKGROUND_SYNC_INTERVAL_MINUTES, Math.floor(accountOverrideMinutes)));
+  return Math.min(MAX_BACKGROUND_SYNC_INTERVAL_MINUTES, defMin);
+}
+
+/** Applies symmetric bounded jitter (`[-jitterPct%, +jitterPct%]`) to a positive delay in ms. */
+export function ApplyScheduleJitterMs(
+  baseMs: number,
+  jitterMaxPercent: number = DEFAULT_JITTER_MAX_PERCENT,
+  randomFn: () => number = Math.random,
+): number {
+  const safeBase = Math.max(1000, Math.floor(baseMs));
+  const clampedPct = Math.max(0, Math.min(50, jitterMaxPercent));
+  if (clampedPct === 0) return safeBase;
+  const r = Math.max(0, Math.min(0.999999, randomFn()));
+  const factor = 1 + (r * 2 - 1) * (clampedPct / 100);
+  return Math.max(1000, Math.round(safeBase * factor));
 }
 
 /**
- * Computes the next `NextBackgroundSyncAt` timestamp for an account after a sync attempt (M06).
- * - `'success'`: effective interval ± jitter, never below `MinIntervalMinutes`.
- * - `'reauth_required'`: `null` (pauses automatic retries until re-authenticated).
- * - `'throttled'` / `'transient_error'`: exponential backoff floored by `MinIntervalMinutes`,
- *   jittered and strictly capped at `max(MinIntervalMinutes, MaxBackoffMinutes)` — with any longer
- *   authoritative provider `RetryAfterSeconds` honored on top.
+ * Computes the next `NextBackgroundSyncAt` timestamp for an account after a sync attempt.
+ * Enforces the org minimum floor on retries, caps jittered exponential backoff at `MaxBackoffMinutes`,
+ * and strictly honors longer provider `Retry-After` headers (M06).
  */
-export function ComputeNextBackgroundSyncAt(params: ComputeNextBackgroundSyncParams): Date | null {
-  if (params.Outcome === 'reauth_required') {
+export function ComputeNextBackgroundSyncAt(input: ComputeNextBackgroundSyncAtInput): Date | null {
+  if (input.Outcome === 'reauth_required') {
     return null;
   }
-  const rng = params.Tuning?.Random ?? Math.random;
-  const nowMs = params.Now.getTime();
-  const minSec = Math.max(1, Math.floor(params.OrgPolicy.MinIntervalMinutes || 1)) * 60;
-  const minMs = minSec * 1000;
+  const nowMs = input.Now.getTime();
+  const jitterPct = input.Tuning?.JitterMaxPercent ?? DEFAULT_JITTER_MAX_PERCENT;
+  const randomFn = input.Tuning?.Random ?? Math.random;
+  const minFloorMs =
+    Math.max(1, Math.floor(input.OrgPolicy.MinIntervalMinutes || DEFAULT_MIN_BACKGROUND_SYNC_INTERVAL_MINUTES)) * 60_000;
 
-  if (params.Outcome === 'success') {
-    const intervalMin = ComputeEffectiveAccountSyncIntervalMinutes(params.AccountOverrideMinutes, params.OrgPolicy);
-    const baseMs = intervalMin * 60_000;
-    const jitterPct = Math.max(0, Math.min(50, params.Tuning?.JitterMaxPercent ?? DEFAULT_JITTER_MAX_PERCENT));
-    const jitterFactor = jitterPct > 0 ? 1 + ((rng() * 2 - 1) * jitterPct) / 100 : 1;
-    const delayMs = Math.max(minMs, Math.round(baseMs * jitterFactor));
+  if (input.Outcome === 'success') {
+    const intervalMin = ComputeEffectiveAccountSyncIntervalMinutes(input.AccountOverrideMinutes, input.OrgPolicy);
+    const delayMs = Math.max(minFloorMs, ApplyScheduleJitterMs(intervalMin * 60_000, jitterPct, randomFn));
     return new Date(nowMs + delayMs);
   }
 
-  const errors = Math.max(1, Math.floor(params.ConsecutiveSyncErrors ?? 1));
-  const rawMaxBackoffSec = Math.max(60, Math.floor((params.Tuning?.MaxBackoffMinutes ?? DEFAULT_BACKOFF_MAX_MINUTES) * 60));
+  const consecutiveErrors = Math.max(1, Math.floor(input.ConsecutiveSyncErrors ?? 1));
+  const minSec = Math.floor(minFloorMs / 1000);
+  const rawMaxBackoffSec = Math.max(60, Math.floor((input.Tuning?.MaxBackoffMinutes ?? DEFAULT_BACKOFF_MAX_MINUTES) * 60));
   const maxBackoffSec = Math.max(minSec, rawMaxBackoffSec);
-  const rawBaseSec = Math.max(5, Math.floor(params.Tuning?.BaseBackoffSeconds ?? DEFAULT_BACKOFF_BASE_SECONDS));
+  const rawBaseSec = Math.max(5, Math.floor(input.Tuning?.BaseBackoffSeconds ?? DEFAULT_BACKOFF_BASE_SECONDS));
   const baseBackoffSec = Math.min(maxBackoffSec, Math.max(minSec, rawBaseSec));
-  const expSec = Math.min(maxBackoffSec, baseBackoffSec * Math.pow(2, Math.min(errors - 1, MAX_ERROR_BACKOFF_EXPONENT)));
-  const jitterPct = Math.max(0, Math.min(25, params.Tuning?.JitterMaxPercent ?? DEFAULT_JITTER_MAX_PERCENT));
-  const positiveJitter = jitterPct > 0 ? 1 + (rng() * jitterPct) / 100 : 1;
-  // M06: Cap the jittered exponential component at maxBackoffSec; preserve longer authoritative Retry-After floor
-  const jitteredExpMs = Math.min(maxBackoffSec * 1000, Math.max(minMs, Math.round(expSec * 1000 * positiveJitter)));
-  const retryFloorMs =
-    typeof params.RetryAfterSeconds === 'number' && Number.isFinite(params.RetryAfterSeconds) && params.RetryAfterSeconds > 0
-      ? Math.ceil(params.RetryAfterSeconds) * 1000
-      : 0;
-  return new Date(nowMs + Math.max(jitteredExpMs, retryFloorMs));
-}
+  const expSec = Math.min(
+    maxBackoffSec,
+    baseBackoffSec * Math.pow(2, Math.min(consecutiveErrors - 1, MAX_ERROR_BACKOFF_EXPONENT)),
+  );
+  const clampedJitterPct = Math.max(0, Math.min(25, jitterPct));
+  const positiveJitter = clampedJitterPct > 0 ? 1 + (randomFn() * clampedJitterPct) / 100 : 1;
+  // M06: Cap jittered exponential component at maxBackoffSec while strictly honoring longer Retry-After floors
+  const jitteredExpMs = Math.min(maxBackoffSec * 1000, Math.max(minFloorMs, Math.round(expSec * 1000 * positiveJitter)));
 
-/** Strips quoted/unquoted JSON secrets, Bearer/Basic tokens, JWTs, query params, and excess whitespace (H13). */
-export function SanitizeInboxSyncErrorMessage(raw: string | null | undefined): string {
-  if (!raw || typeof raw !== 'string') return 'Unknown inbox sync error.';
-  const redacted = raw
-    .replace(REDACT_JSON_SECRET_REGEX, '$1"[REDACTED]"')
-    .replace(REDACT_AUTH_HEADER_REGEX, '$1 [REDACTED]')
-    .replace(REDACT_JWT_REGEX, '[REDACTED_JWT]')
-    .replace(REDACT_KV_SECRET_REGEX, '$1$2[REDACTED]')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!redacted) return 'Unknown inbox sync error.';
-  return redacted.length > MAX_SANITIZED_SYNC_ERROR_CHARS
-    ? `${redacted.slice(0, MAX_SANITIZED_SYNC_ERROR_CHARS - 3)}...`
-    : redacted;
+  const retryAfterMs =
+    typeof input.RetryAfterSeconds === 'number' && Number.isFinite(input.RetryAfterSeconds) && input.RetryAfterSeconds > 0
+      ? Math.ceil(input.RetryAfterSeconds) * 1000
+      : 0;
+  const finalDelayMs = Math.max(jitteredExpMs, retryAfterMs);
+  return new Date(nowMs + finalDelayMs);
 }
 
 /**
- * Classifies a sync error or partial-failure message into canonical `HealthStatus`,
- * prioritizing structured `InboxChannelError.HealthStatus` BEFORE text regex fallbacks so
- * messages like `HTTP 429 Retry-After: 401` are never misclassified as `Reauth Required` (M08).
+ * Redacts secrets, Bearer/Basic tokens, JWTs, and quoted secret values before persisting
+ * `LastSyncError` or rendering diagnostics (R2-M02). Delegates to the shared sanitizer.
+ */
+export function SanitizeInboxSyncErrorMessage(raw: string | null | undefined): string {
+  if (!raw) return 'Account synchronization failed.';
+  const cleaned = SanitizeInboxBackgroundSyncError(raw);
+  if (!cleaned) return 'Account synchronization failed.';
+  return cleaned.length > MAX_SANITIZED_SYNC_ERROR_CHARS
+    ? `${cleaned.slice(0, MAX_SANITIZED_SYNC_ERROR_CHARS - 3)}...`
+    : cleaned;
+}
+
+/**
+ * Classifies a sync failure into its canonical `MJInboxAccountEntity['HealthStatus']` and retry
+ * directive (R2-M08).
+ *
+ * Precedence:
+ * 1. Explicit structured provider classification (`InboxChannelError.HealthStatus` or `explicitHealthStatus`)
+ *    ALWAYS takes precedence — a structured `'Disconnected'` error is NEVER reclassified by text heuristics
+ *    (except elevating to `'Throttled'` if an authoritative `RetryAfterSeconds` delay is attached).
+ * 2. When no structured classification is present (plain `Error` or string), inspect throttle (`429`)
+ *    before auth (`401`).
  */
 export function ClassifyInboxSyncFailure(
-  errOrMessage: unknown,
+  err: unknown,
   explicitHealthStatus?: MJInboxAccountEntity['HealthStatus'],
   explicitRetryAfterSeconds?: number,
 ): InboxSyncFailureClassification {
-  const rawMessage =
-    errOrMessage instanceof Error
-      ? errOrMessage.message
-      : typeof errOrMessage === 'string'
-        ? errOrMessage
-        : String(errOrMessage ?? 'Unknown sync error');
+  const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : String(err ?? '');
   const sanitized = SanitizeInboxSyncErrorMessage(rawMessage);
+  const extractedRetryAfter = ExtractRetryAfterSecondsFromError(err);
   const retryAfterSeconds =
-    (typeof explicitRetryAfterSeconds === 'number' && explicitRetryAfterSeconds > 0
+    explicitRetryAfterSeconds !== undefined && Number.isFinite(explicitRetryAfterSeconds) && explicitRetryAfterSeconds > 0
       ? Math.ceil(explicitRetryAfterSeconds)
-      : undefined) ?? ExtractRetryAfterSecondsFromError(errOrMessage);
+      : extractedRetryAfter;
 
-  const channelHealth = errOrMessage instanceof InboxChannelError ? errOrMessage.HealthStatus : explicitHealthStatus;
+  const channelHealth = err instanceof InboxChannelError ? err.HealthStatus : explicitHealthStatus;
 
-  // M08: Structured provider classification ALWAYS takes precedence over message text heuristics!
   if (channelHealth === 'Reauth Required') {
     return {
       HealthStatus: 'Reauth Required',
@@ -380,8 +453,29 @@ export function ClassifyInboxSyncFailure(
       SanitizedMessage: sanitized,
     };
   }
+  // R2-M08: Honor explicit structured Disconnected / Healthy classification directly rather than
+  // letting regex heuristics misclassify non-auth provider failures as Reauth Required!
+  if (channelHealth === 'Disconnected' || channelHealth === 'Healthy') {
+    if (retryAfterSeconds !== undefined) {
+      return {
+        HealthStatus: 'Throttled',
+        IsReauthRequired: false,
+        IsThrottled: true,
+        RetryAfterSeconds: retryAfterSeconds,
+        SanitizedMessage: sanitized,
+      };
+    }
+    return {
+      HealthStatus: channelHealth,
+      IsReauthRequired: false,
+      IsThrottled: false,
+      SanitizedMessage: sanitized,
+    };
+  }
 
-  const throttleRegex = /\bHTTP\s*429\b|\bstatus\s*[:=]?\s*429\b|ratelimited|rateLimitExceeded|userRateLimitExceeded|rate[\s_-]?limit|throttl|too\s+many\s+requests/i;
+  // Unstructured error fallback: check throttle (429) BEFORE auth (401)
+  const throttleRegex =
+    /\bHTTP\s*429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b|ratelimited|rateLimitExceeded|userRateLimitExceeded|rate[\s_-]?limit|throttl|too\s+many\s+requests/i;
   if (retryAfterSeconds !== undefined || throttleRegex.test(rawMessage)) {
     return {
       HealthStatus: 'Throttled',
@@ -393,7 +487,7 @@ export function ClassifyInboxSyncFailure(
   }
 
   const reauthRegex =
-    /\bHTTP\s*401\b|\bstatus\s*[:=]?\s*401\b|invalid_auth|token_revoked|invalid_grant|expired\s+token|token\s+expired|requires\s+re-?authentication|reauth\s+required|unauthorized|interaction_required|invalidauthenticationtoken/i;
+    /\bHTTP\s*401\b|\bstatus(?:\s+code)?\s*[:=]?\s*401\b|invalid_auth|token_revoked|invalid_grant|expired\s+token|token\s+expired|requires\s+re-?authentication|reauth\s+required|unauthorized|interaction_required|invalidauthenticationtoken/i;
   if (reauthRegex.test(rawMessage)) {
     return {
       HealthStatus: 'Reauth Required',
@@ -404,7 +498,7 @@ export function ClassifyInboxSyncFailure(
   }
 
   return {
-    HealthStatus: channelHealth ?? 'Disconnected',
+    HealthStatus: 'Disconnected',
     IsReauthRequired: false,
     IsThrottled: false,
     SanitizedMessage: sanitized,
@@ -412,7 +506,7 @@ export function ClassifyInboxSyncFailure(
 }
 
 /**
- * Dispatches a single re-authentication alert to the owning user via `NotificationEngine`
+ * Dispatches a single re-authentication alert to the owning/responsible user via `NotificationEngine`
  * (type `Inbox Reauth Required`), falling back to a direct in-app `MJ: User Notifications`
  * row when the notification type has not yet been seeded in the instance.
  */
@@ -481,7 +575,7 @@ async function writeDirectInAppReauthNotification(
     const saved = await notif.Save();
     if (!saved) {
       LogError(
-        `Inbox reauth fallback notification save failed for account '${params.AccountID}': ${notif.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        `Inbox reauth fallback notification save failed for account '${params.AccountID}': ${SanitizeInboxSyncErrorMessage(notif.LatestResult?.CompleteMessage ?? 'unknown error')}`,
       );
       return false;
     }

@@ -33954,23 +33954,45 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: NextBackgroundSyncAt
         * * Display Name: Next Background Sync At
         * * SQL Data Type: datetimeoffset
-        * * Description: UTC timestamp when this account is next eligible for scheduled background sync (NULL = immediately due when healthy/active).`),
+        * * Description: Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required).`),
     ConsecutiveSyncErrors: z.number().describe(`
         * * Field Name: ConsecutiveSyncErrors
         * * Display Name: Consecutive Sync Errors
         * * SQL Data Type: int
         * * Default Value: 0
-        * * Description: Number of consecutive failed sync attempts since the last successful sync (reset to 0 on success; drives exponential backoff).`),
+        * * Description: Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication.`),
     ReauthNotifiedAt: z.date().nullable().describe(`
         * * Field Name: ReauthNotifiedAt
         * * Display Name: Reauth Notified At
         * * SQL Data Type: datetimeoffset
-        * * Description: UTC timestamp when the account owner was notified that re-authentication is required; prevents duplicate alerts until cleared on reconnect or successful sync.`),
+        * * Description: UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync.`),
+    ReauthNotificationPending: z.boolean().describe(`
+        * * Field Name: ReauthNotificationPending
+        * * Display Name: Reauth Notification Pending
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated.`),
+    LastReauthEpisodeConnectedAt: z.date().nullable().describe(`
+        * * Field Name: LastReauthEpisodeConnectedAt
+        * * Display Name: Last Reauth Episode Connected At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets.`),
+    SyncConfigRevision: z.number().describe(`
+        * * Field Name: SyncConfigRevision
+        * * Display Name: Sync Config Revision
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits.`),
+    ProviderRetryAfterUntil: z.date().nullable().describe(`
+        * * Field Name: ProviderRetryAfterUntil
+        * * Display Name: Provider Retry After Until
+        * * SQL Data Type: datetimeoffset
+        * * Description: Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits.`),
     BackgroundSyncIntervalMinutes: z.number().nullable().describe(`
         * * Field Name: BackgroundSyncIntervalMinutes
         * * Display Name: Background Sync Interval Minutes
         * * SQL Data Type: int
-        * * Description: Optional per-account scheduled background sync interval override in minutes (clamped server-side to org minimum when overrides are enabled; NULL inherits org default).`),
+        * * Description: Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes).`),
     ChannelType: z.string().nullable().describe(`
         * * Field Name: ChannelType
         * * Display Name: Channel Type

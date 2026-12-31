@@ -36,6 +36,144 @@
             "lastModified": "2026-12-29T23:36:21.558Z",
             "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=SyncLeaseOwner"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.840Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=SyncLeaseExpiresAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.851Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ReauthNotificationPending"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.859Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=LastReauthEpisodeConnectedAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.868Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=SyncConfigRevision"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.876Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ProviderRetryAfterUntil"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.884Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=LastBackgroundSyncAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.901Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=NextBackgroundSyncAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.909Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ConsecutiveSyncErrors"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.916Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ReauthNotifiedAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.924Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=BackgroundSyncIntervalMinutes"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.932Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
         }
       ]
     },

@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CompositeKey,
@@ -375,7 +376,9 @@ function createInMemoryScopeProvider(options: {
     RunViews: async (paramsList: RunViewParams[], contextUser?: UserInfo) =>
       Promise.all(paramsList.map((p) => runSingle(p, contextUser))),
   };
-  return provider as unknown as IMetadataProvider;
+  const typedProvider = provider as unknown as IMetadataProvider;
+  AllowInMemoryAccountSyncLeaseForTestProvider(typedProvider);
+  return typedProvider;
 }
 
 function buildCollabProviderContext(

@@ -64,6 +64,8 @@ import {
   DefaultUserDelegatedOAuthTokenResolver,
 } from '@memberjunction/core-actions';
 import { CredentialEngine } from '@memberjunction/credentials';
+import { IsSharedInboxAccountScope } from '@memberjunction/scheduling-engine';
+import { SanitizeInboxSyncErrorMessage } from '../engine/inbox-background-sync-policy.js';
 import {
   ComputeCanonicalParticipantCohort,
   EMAIL_THREAD_BRANCH_SEPARATOR,
@@ -1321,6 +1323,8 @@ export interface InboxChannelProviderContext {
   readonly MaxSyncLookbackDays?: number;
   /** Optional resolved channel driver instance for fail-closed capability evaluation. */
   readonly ChannelDriver?: BaseInboxChannelProvider;
+  /** Optional abort signal fired if the active account sync lease expires or is lost (R2-H03). */
+  readonly AbortSignal?: AbortSignal;
 }
 
 /**
@@ -4869,12 +4873,14 @@ async function fetchAllMessagesPaged(
     );
     if (!res.Success) {
       const msg = res.ErrorMessage || 'GetMessages failed.';
-      const status: MJInboxAccountEntity['HealthStatus'] = /\b429\b|throttl|too\s+many\s+requests|rate[\s_-]?limit/i.test(msg)
-        ? 'Throttled'
-        : /\b401\b|invalidauthenticationtoken|unauthorized|expired\s+token|token\s+expired|invalid_grant|interaction_required|requires\s+re-?authentication/i.test(msg)
-          ? 'Reauth Required'
-          : 'Disconnected';
-      throw new InboxChannelError(msg, status, ClassifyProviderFailureKind(msg), ExtractRetryAfterSecondsFromError(msg));
+      const sanitizedMsg = SanitizeInboxSyncErrorMessage(msg);
+      const status: MJInboxAccountEntity['HealthStatus'] =
+        /\b(?:http|status(?:\s+code)?)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|throttl|too\s+many\s+requests|rate[\s_-]?limit/i.test(msg)
+          ? 'Throttled'
+          : /\b(?:http|status(?:\s+code)?)\s*[:=]?\s*401\b|\b401\s+unauthorized\b|invalidauthenticationtoken|expired\s+token|token\s+expired|invalid_grant|interaction_required|requires\s+re-?authentication/i.test(msg)
+            ? 'Reauth Required'
+            : 'Disconnected';
+      throw new InboxChannelError(sanitizedMsg, status, ClassifyProviderFailureKind(msg), ExtractRetryAfterSecondsFromError(msg));
     }
     const batch = res.Messages ?? [];
     const sourceArr = Array.isArray(res.SourceData) ? res.SourceData : [];
@@ -5185,7 +5191,10 @@ async function resolveGraphProviderAndCredentials(
   }
 
   if (ctx.Account.CredentialID) {
-    if (ctx.Account.AccountScope !== 'Org Shared') {
+    const canUseOrgCredential =
+      IsSharedInboxAccountScope(ctx.Account.AccountScope) ||
+      (!ctx.Account.OwnerUserID && Boolean(ctx.Account.AgentID));
+    if (!canUseOrgCredential) {
       throw new InboxChannelError(
         `Personal Inbox account '${ctx.Account.DisplayLabel}' may not use an organization CredentialID; connect a personal OAuth account instead.`,
         'Reauth Required',
@@ -7671,8 +7680,23 @@ async function resolveTeamsDelegatedToken(
 }
 
 function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string, retryAfterSeconds?: number): InboxChannelError {
-  const snippet = rawBody.slice(0, 300).trim();
-  if (status === 401 || status === 403 || /Forbidden|Authorization_RequestDenied|Missing scope|Insufficient privileges/i.test(snippet)) {
+  const snippet = SanitizeInboxSyncErrorMessage(rawBody.slice(0, 300).trim());
+  // R2-M08: Always prioritize HTTP 429 throttling BEFORE text-based auth/permission heuristics.
+  if (status === 429) {
+    return new InboxChannelError(
+      retryAfterSeconds
+        ? `Microsoft Teams Graph API throttled requests (HTTP 429; Retry-After: ${retryAfterSeconds}s).`
+        : `Microsoft Teams Graph API throttled requests (HTTP 429). Retry shortly.`,
+      'Throttled',
+      'Unknown',
+      retryAfterSeconds,
+    );
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    /Authorization_RequestDenied|Missing scope|Insufficient privileges/i.test(rawBody)
+  ) {
     if (requiredScope === 'ChatMessage.Send') {
       return new InboxChannelError(
         'Microsoft Teams reply requires the ChatMessage.Send permission — enable it on your Microsoft 365 app registration and reconnect in My Connected Accounts.',
@@ -7686,20 +7710,10 @@ function classifyTeamsGraphError(status: number, rawBody: string, requiredScope:
       'Definite',
     );
   }
-  if (status === 429) {
-    return new InboxChannelError(
-      retryAfterSeconds
-        ? `Microsoft Teams Graph API throttled requests (HTTP 429; Retry-After: ${retryAfterSeconds}s).`
-        : `Microsoft Teams Graph API throttled requests (HTTP 429). Retry shortly.`,
-      'Throttled',
-      'Unknown',
-      retryAfterSeconds,
-    );
-  }
   return new InboxChannelError(
     `Microsoft Teams Graph API error (HTTP ${status}): ${snippet || 'unexpected response'}`,
     'Disconnected',
-    ClassifyProviderFailureKind(snippet),
+    ClassifyProviderFailureKind(rawBody),
   );
 }
 
@@ -9539,6 +9553,9 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     >();
 
     for (const chat of chats) {
+      if (ctx.AbortSignal?.aborted) {
+        break;
+      }
       const chatId = chat.id?.trim();
       if (!chatId) continue;
       seenChatIds.add(chatId.toLowerCase());
@@ -9569,7 +9586,14 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       try {
         // R4-M10: Fetch ALL membership pages (following @odata.nextLink) during sync too.
         rawMembers = await this.fetchAllTeamsChatMembers(accessToken, chatId);
-      } catch {
+      } catch (memberErr) {
+        // R2-M07: Propagate throttling (Retry-After) and reauth errors instead of swallowing and continuing Graph calls.
+        if (
+          memberErr instanceof InboxChannelError &&
+          (memberErr.HealthStatus === 'Throttled' || memberErr.HealthStatus === 'Reauth Required')
+        ) {
+          throw memberErr;
+        }
         // Non-fatal: continue syncing messages even if /members is unavailable on a specific chat.
       }
 
@@ -15762,9 +15786,24 @@ export async function PersistNormalizedSyncItems(
   let errorHealthStatus: MJInboxAccountEntity['HealthStatus'] | undefined;
   let maxRetryAfterSeconds: number | undefined;
   const syncBatchMemo = { ReclassifiedEmailThreadIds: new Set<string>() };
+  if (ctx.AbortSignal?.aborted) {
+    return {
+      SyncedThreads: 0,
+      SyncedMessages: 0,
+      NextCursorJSON: ctx.Account.SyncCursorJSON ?? null,
+      NewMessageIDs: [],
+      ErrorMessage: 'Account sync lease aborted before message persistence.',
+      ErrorHealthStatus: 'Disconnected',
+    };
+  }
   const resolvedEmailBranchThreadIds = await resolveEmailBranchThreadIdsForSyncItems(ctx, items);
 
   for (let idx = 0; idx < items.length; idx++) {
+    if (ctx.AbortSignal?.aborted) {
+      errorMessages.push('Account sync lease aborted during message persistence.');
+      hasFailedWithoutTimestamp = true;
+      break;
+    }
     const item = items[idx];
     if (item.AlreadyPersisted) {
       if (item.CursorTimestampMs !== null) {
@@ -15774,12 +15813,14 @@ export async function PersistNormalizedSyncItems(
     }
 
     const effectiveProviderThreadId = resolvedEmailBranchThreadIds.get(idx) ?? item.ProviderThreadID;
+    const hasDurableSourceTags = Boolean(item.SourceTags && item.SourceTags.length > 0);
     const mergedExtraMetadata =
-      item.InReplyTo || (item.References && item.References.length > 0)
+      item.InReplyTo || (item.References && item.References.length > 0) || hasDurableSourceTags
         ? {
             ...(item.ExtraMetadata ?? {}),
             ...(item.InReplyTo ? { inReplyTo: item.InReplyTo } : {}),
             ...(item.References && item.References.length > 0 ? { references: [...item.References] } : {}),
+            ...(hasDurableSourceTags ? { importedSourceTags: [...item.SourceTags!] } : {}),
           }
         : item.ExtraMetadata;
 
@@ -15841,10 +15882,7 @@ export async function PersistNormalizedSyncItems(
       }
     } catch (err) {
       const rawErrMessage = err instanceof Error ? err.message : String(err);
-      const errMessage = rawErrMessage
-        .replace(/("(?:access_token|refresh_token|id_token|client_secret|password|secret|authorization|api_key)"\s*:\s*)"[^"]*"/gi, '$1"[REDACTED]"')
-        .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-        .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
+      const errMessage = SanitizeInboxSyncErrorMessage(rawErrMessage);
       errorMessages.push(errMessage);
       const retrySec = ExtractRetryAfterSecondsFromError(err);
       if (retrySec !== undefined) {
