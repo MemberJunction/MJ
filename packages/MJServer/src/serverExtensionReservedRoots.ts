@@ -42,6 +42,7 @@ export const CORE_CONSTANT_RESERVED_SERVER_EXTENSION_ROOTS: readonly string[] = 
     '/pages',                 // PAGES_MOUNT_PATH
     '/book',                  // BOOKING_PAGE_MOUNT_PATH
     '/booking',               // BOOKING_API_MOUNT_PATH
+    '/graphql/ops',           // EXTERNAL_OPS_GRAPHQL_MOUNT_PATH
 ];
 
 /**

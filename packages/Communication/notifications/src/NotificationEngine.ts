@@ -9,7 +9,7 @@ import {
 } from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { CommunicationEngine, ResolveNotificationCommunicationSender } from '@memberjunction/communication-engine';
-import { Message } from '@memberjunction/communication-types';
+import { MaskPhoneNumber, Message } from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
   SendNotificationParams,
@@ -31,6 +31,14 @@ import {
   type ScopedNotificationConfigRow,
   type ScopedNotificationTargetRow,
 } from './scoped-notification-config-resolver';
+import {
+  BuildSMSProviderChain,
+  DEFAULT_SMS_MESSAGE_TYPE,
+  ResolveSMSProviderChoice,
+  SMS_BASE_MESSAGE_TYPE,
+  type SMSProviderCandidate,
+  type SMSProviderChoice,
+} from './sms-provider-resolution';
 
 /*
  * Unified notification engine that handles in-app, email, SMS and chat app direct message delivery
@@ -56,8 +64,23 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    */
   public static EmailSenderID: string | undefined;
 
-  /** Communication provider that sends notification SMS. Order: this property, `NOTIFICATION_SMS_PROVIDER`, `Twilio`. */
+  /**
+   * Communication provider that sends notification SMS (a single name; the original setting). Superseded by
+   * {@link SMSProviderNames} when that is non-empty. See {@link ResolveSMSProviders} for the full order.
+   */
   public static SMSProviderName: string | undefined;
+
+  /**
+   * Ordered SMS providers to try, first to last, falling back on failure (host sets it from `mj.config.cjs`
+   * `notifications.smsProviders`). Bring-your-own-carrier: e.g. `['Telnyx', 'Twilio']`.
+   */
+  public static SMSProviderNames: string[] | undefined;
+
+  /**
+   * Provider message type notification SMS are sent as. Order: this property (`notifications.smsMessageType`),
+   * `NOTIFICATION_SMS_MESSAGE_TYPE`, then `Standard SMS`.
+   */
+  public static SMSMessageTypeName: string | undefined;
 
   /** Communication provider that sends mobile push notifications. Order: this property, `NOTIFICATION_PUSH_PROVIDER`, `Expo Push`. */
   public static PushProviderName: string | undefined;
@@ -73,9 +96,29 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return configured.length > 0 ? configured : null;
   }
 
-  /** The SMS provider name in effect, and the setting it came from (for error messages). */
+  /** The primary SMS provider name in effect, and the setting it came from (for error messages). */
   public static ResolveSMSProvider(): { name: string; setting: string } {
-    return ResolveProviderSetting(NotificationEngine.SMSProviderName, 'notifications.smsProvider', 'NOTIFICATION_SMS_PROVIDER', 'Twilio');
+    const choice = NotificationEngine.ResolveSMSProviders();
+    return { name: choice.Names[0], setting: choice.Setting };
+  }
+
+  /**
+   * The ordered SMS provider names in effect. Order: {@link SMSProviderNames}, {@link SMSProviderName},
+   * `NOTIFICATION_SMS_PROVIDERS` (comma-separated), `NOTIFICATION_SMS_PROVIDER`, then the legacy default (`Twilio`
+   * alone — other carriers are never auto-discovered as fallbacks; multi-carrier failover needs an explicit list).
+   */
+  public static ResolveSMSProviders(): SMSProviderChoice {
+    return ResolveSMSProviderChoice({
+      HostList: NotificationEngine.SMSProviderNames,
+      HostSingle: NotificationEngine.SMSProviderName,
+      EnvList: process.env.NOTIFICATION_SMS_PROVIDERS,
+      EnvSingle: process.env.NOTIFICATION_SMS_PROVIDER,
+    });
+  }
+
+  /** The provider message type name notification SMS are sent as. */
+  public static ResolveSMSMessageType(): string {
+    return NotificationEngine.SMSMessageTypeName?.trim() || process.env.NOTIFICATION_SMS_MESSAGE_TYPE?.trim() || DEFAULT_SMS_MESSAGE_TYPE;
   }
 
   /** The push provider name in effect, and the setting it came from (for error messages). */
@@ -736,21 +779,86 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     if (!commEngine.Loaded) {
       await commEngine.Config(false, commContextUser);
     }
-    const message = new Message();
-    message.To = userWithPhone.Phone;
-    message.BodyTemplate = templateEntity;
-    message.ContextData = params.templateData || {};
+    const chain = this.resolveSMSProviderChain(commEngine);
+    const phone = userWithPhone.Phone;
+    const buildMessage = (): Message => {
+      // A fresh Message per attempt: SendSingleMessage pins the provider's message type onto the message it is given.
+      const message = new Message();
+      message.To = phone;
+      message.BodyTemplate = templateEntity;
+      message.ContextData = params.templateData || {};
+      return message;
+    };
+    return this.sendSMSWithFallback(commEngine, chain, buildMessage, commContextUser, type.Name, phone);
+  }
 
-    const provider = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolveSMSProvider());
-    const sendResult = await commEngine.SendSingleMessage(provider, 'Standard SMS', message, undefined, false, undefined, commContextUser);
-
-    const success = sendResult?.Success === true;
-
-    if (success) {
-      LogStatus(`SMS sent successfully to ${userWithPhone.Phone} for notification type: ${type.Name}`);
+  /**
+   * Tries each SMS provider in order until one reports a clean failure-free acceptance. Only a failure the carrier
+   * itself REPORTED moves on to the next provider. The chain stops on:
+   * - a compliance block (a decision about the recipient, not a carrier failure);
+   * - a local message-processing failure (`ProcessingFailed` — the template would fail identically everywhere);
+   * - a thrown error (compliance-gate / database failure, or an outcome we cannot classify): fail closed rather than
+   *   risk a second carrier sending an SMS the first may already have accepted.
+   * Every failure is reported once, together.
+   */
+  private async sendSMSWithFallback(
+    commEngine: CommunicationEngine,
+    chain: SMSProviderCandidate[],
+    buildMessage: () => Message,
+    commContextUser: UserInfo | undefined,
+    typeName: string,
+    phone: string,
+  ): Promise<boolean> {
+    const failures: string[] = [];
+    for (const candidate of chain) {
+      try {
+        const result = await commEngine.SendSingleMessage(candidate.ProviderName, candidate.MessageTypeName, buildMessage(), undefined, false, undefined, commContextUser);
+        if (result?.Success === true) {
+          const fellBack = failures.length > 0 ? ` after ${failures.length} failed provider(s)` : '';
+          LogStatus(`SMS sent via ${candidate.ProviderName}${fellBack} to ${MaskPhoneNumber(phone)} for notification type: ${typeName}`);
+          return true;
+        }
+        if (result?.ComplianceBlocked) {
+          LogStatus(`SMS for notification type '${typeName}' to ${MaskPhoneNumber(phone)} blocked by the compliance gate: ${result.Error}`);
+          return false;
+        }
+        failures.push(`${candidate.ProviderName}: ${result?.Error || 'send was not accepted'}`);
+        if (result?.ProcessingFailed) {
+          break; // the message itself could not be built — no other carrier can do better
+        }
+      } catch (error: unknown) {
+        failures.push(`${candidate.ProviderName}: ${error instanceof Error ? error.message : String(error)} (not failing over: outcome unknown)`);
+        break;
+      }
     }
+    LogError(`[NotificationEngine] SMS for notification type '${typeName}' to ${MaskPhoneNumber(phone)} failed on every provider tried — ${failures.join('; ')}`);
+    return false;
+  }
 
-    return success;
+  /**
+   * The ordered SMS providers to try. Configured names that are not Communication Providers are warned about and
+   * skipped; when none of the configured names exists, this throws (as a single misconfigured provider always did).
+   */
+  private resolveSMSProviderChain(commEngine: CommunicationEngine): SMSProviderCandidate[] {
+    const choice = NotificationEngine.ResolveSMSProviders();
+    const smsBaseType = commEngine.BaseMessageTypes.find((t) => t.Type.trim().toLowerCase() === SMS_BASE_MESSAGE_TYPE.toLowerCase());
+    const { Chain, Unknown, Unusable } = BuildSMSProviderChain(choice, commEngine.Providers, NotificationEngine.ResolveSMSMessageType(), smsBaseType?.ID ?? null);
+    if (Chain.length === 0 && Unusable.length > 0) {
+      throw new Error(
+        `SMS provider '${Unusable.join("', '")}' (from ${choice.Setting}) is disabled or cannot send. Enable it, or set ` +
+        `NOTIFICATION_SMS_PROVIDERS / notifications.smsProviders to the carrier(s) notifications should use.`,
+      );
+    }
+    if (Unusable.length > 0) {
+      LogError(`[NotificationEngine] SMS provider(s) '${Unusable.join("', '")}' (from ${choice.Setting}) cannot send (SupportsSending=false); skipping them.`);
+    }
+    if (Chain.length === 0) {
+      throw new Error(`Notification provider '${choice.Names.join("', '")}' (from ${choice.Setting}) is not a configured Communication Provider.`);
+    }
+    if (Unknown.length > 0) {
+      LogError(`[NotificationEngine] SMS provider(s) '${Unknown.join("', '")}' (from ${choice.Setting}) are not configured Communication Providers; skipping them.`);
+    }
+    return Chain;
   }
 
   /**

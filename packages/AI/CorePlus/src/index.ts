@@ -15,6 +15,8 @@ export * from './response-forms';
 export * from './assignment-strategy';
 export * from './ui-commands';
 export * from './conversation-utility';
+export * from './conversation-citation-scanner';
+export * from './conversation-app-nav';
 export * from './doc-record-links';
 export * from './conversation-citations';
 export * from './doc-citation-bridge';

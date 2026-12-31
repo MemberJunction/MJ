@@ -72,6 +72,8 @@ function makeProvider(tables: Record<string, FakeRow[]>): IMetadataProvider {
       Fields: [{ Name: 'ID' }, { Name: 'Subject' }, { Name: 'Snippet' }],
       CheckPermissions: () => true,
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetDeniedReadFields: () => new Set<string>(),
     },
     {
@@ -82,6 +84,8 @@ function makeProvider(tables: Record<string, FakeRow[]>): IMetadataProvider {
       Fields: [{ Name: 'ID' }, { Name: 'Subject' }, { Name: 'BodyPlainText' }, { Name: 'SenderName' }, { Name: 'SenderAddress' }],
       CheckPermissions: () => true,
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetDeniedReadFields: () => new Set<string>(),
     },
   ];
@@ -210,8 +214,8 @@ function makeProvider(tables: Record<string, FakeRow[]>): IMetadataProvider {
 function makeBaseTables(overrides?: { AllowAgentDrafting?: boolean }): Record<string, FakeRow[]> {
   return {
     'MJ: Inbox Channel Types': [
-      { ID: CH_EMAIL_ID, Name: 'OutlookGraph', DisplayName: 'Outlook Email', DriverClass: 'OutlookGraph', Category: 'First Party', IsActive: true },
-      { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DisplayName: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', Category: 'First Party', IsActive: true },
+      { ID: CH_EMAIL_ID, Name: 'OutlookGraph', DisplayName: 'Outlook Email', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', Category: 'First Party', IsActive: true },
+      { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DisplayName: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', Category: 'First Party', IsActive: true },
     ],
     'MJ: Inbox Accounts': [
       {
@@ -340,7 +344,7 @@ describe('Governed Inbox Management Skill & Action Contracts', () => {
     else process.env[INBOX_HMAC_SECRET_ENV] = originalSecret;
   });
 
-  it('packages all 12 governed Inbox actions in Inbox Management skill, links Chief of Staff, and resolves every DriverClass', () => {
+  it('packages all 13 governed Inbox actions in Inbox Management skill, links Chief of Staff, and resolves every DriverClass', () => {
     const actionsMeta = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, 'metadata/actions/.inbox-actions.json'), 'utf8'),
     ) as Array<{ primaryKey: { ID: string }; fields: { Name: string; DriverClass: string; Status: string } }>;
@@ -362,7 +366,7 @@ describe('Governed Inbox Management Skill & Action Contracts', () => {
       'utf8',
     );
 
-    expect(actionsMeta).toHaveLength(12);
+    expect(actionsMeta).toHaveLength(13);
     expect(skillMeta[0].fields.Name).toBe('Inbox Management');
     expect(skillMeta[0].fields.Status).toBe('Active');
     expect(skillMeta[0].fields.ActivationMode).toBe('Auto');
@@ -371,7 +375,7 @@ describe('Governed Inbox Management Skill & Action Contracts', () => {
     expect(linkMeta[0].fields.Status).toBe('Active');
 
     const skillRefs = skillMeta[0].relatedEntities['MJ: AI Skill Actions'].map((r) => r.fields.ActionID);
-    expect(skillRefs).toHaveLength(12);
+    expect(skillRefs).toHaveLength(13);
 
     for (const action of actionsMeta) {
       expect(action.fields.Status).toBe('Active');

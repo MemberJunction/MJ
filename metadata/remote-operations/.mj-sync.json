@@ -1,4 +1,11 @@
 {
   "entity": "MJ: Remote Operations",
-  "filePattern": "**/.*.json"
+  "filePattern": "**/.*.json",
+  "pull": {
+    "excludeFields": [
+      "OperatorExposureOverride",
+      "OperatorIsInvokableOverride",
+      "OperatorMaxCallsPerMinuteOverride"
+    ]
+  }
 }

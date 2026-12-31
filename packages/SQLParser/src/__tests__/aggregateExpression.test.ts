@@ -270,3 +270,21 @@ describe('CheckAggregateExpression — column names resolve by the field-securit
         expect(unseen).toEqual([]);
     });
 });
+
+describe('CheckAggregateExpression — CONCAT_WS and AND/OR grouping', () => {
+    it('allows CONCAT_WS inside an aggregate', () => {
+        expect(CheckAggregateExpression("MAX(CONCAT_WS(' ', Name, Status))", ss, COLUMNS).SQL).toBe("MAX(CONCAT_WS(' ', [Name], [Status]))");
+    });
+
+    // The parser nests `a AND b OR c` as `a AND (b OR c)`; the database must group it itself.
+    it.each([ss, pg])('does not add parentheses the author did not write ($PlatformKey)', (dialect) => {
+        const quote = (name: string) => dialect.QuoteIdentifier(name);
+        const sql = CheckAggregateExpression('COUNT(CASE WHEN Status AND Type OR Name THEN 1 END)', dialect, COLUMNS).SQL;
+        expect(sql).toBe(`COUNT(CASE WHEN ${quote('Status')} AND ${quote('Type')} OR ${quote('Name')} THEN 1 END)`);
+    });
+
+    it('keeps the parentheses the author did write', () => {
+        const sql = CheckAggregateExpression('COUNT(CASE WHEN Status AND (Type OR Name) THEN 1 END)', ss, COLUMNS).SQL;
+        expect(sql).toBe('COUNT(CASE WHEN [Status] AND ([Type] OR [Name]) THEN 1 END)');
+    });
+});

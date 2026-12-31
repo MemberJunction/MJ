@@ -15027,7 +15027,7 @@ export class MarkdownArtifactViewerComponent
     }
     const entityName = snap.EntityName || block.EntityName;
     const entity = entityName ? provider?.EntityByName?.(entityName) : undefined;
-    const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
+    const denied = entity?.EffectiveReadFieldSecurityApplies && user ? [...entity.GetEffectiveDeniedReadFields(user)] : [];
     const key = UserScopedCacheKey(user?.ID, JSON.stringify([
       hostArtifactId, block.BlockID, block.Mode, block.Kind, block.EntityName, block.ViewID, block.ViewTypeOverride,
       block.VersionID, block.PageID, block.DisplayState,

@@ -1669,6 +1669,8 @@
                     [ShowAgentModePicker]="false"
                     [ReadOnly]="true"
                     ReadOnlyMessage="Briefings are written by the wake routine. To change what it checks or when, ask your agent in chat or use the Routines app."
+                    (OpenEntityRecord)="OnBriefingOpenEntityRecord($event)"
+                    (OpenApp)="OnBriefingOpenApp($event)"
                     ApplicationScope="Application"
                     [ApplicationId]="BriefingApplicationId">
                 </mj-conversation-chat-area>

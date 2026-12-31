@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { UserInfo, WellKnownUserSource, EntityInfo } from '@memberjunction/core';
+import { UserInfo, WellKnownUserSource, EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import { ArtifactPermissionEngine, BuildPageEmbedRecipeKey, type MJPageVersionEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { BuildArtifactEmbedBlockDigest, type IPageSpec } from '@memberjunction/public-pages-core';
@@ -55,6 +55,11 @@ export function AddNestedVideo(world: ReturnType<typeof Fixture>) {
         Status: 'Published', FileID: FILE, OutputArtifactVersionID: VERSION, ContainsRestrictedData: false, SizeBytes: 4 });
     const file = world.provider.Insert('MJ: Files', { ID: FILE, ProviderID: PAGE, ContentType: 'video/mp4', ProviderKey: 'private-location' });
     return { artifact, version, rendition, file, block };
+}
+
+/** A real metadata field, so whatever security reads from it answers as it does in production. */
+export function Field(name: string, codeName = name): EntityFieldInfo {
+    return Object.defineProperty(new EntityFieldInfo({ Name: name }), 'CodeName', { value: codeName });
 }
 
 export function Fixture(publisherID = PUBLISHER) {

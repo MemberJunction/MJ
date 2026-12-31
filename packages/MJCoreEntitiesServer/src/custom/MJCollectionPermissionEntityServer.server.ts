@@ -206,9 +206,9 @@ export const CollectionPermissionPostRunViewHook: PostRunViewHook = async (
             ? await batchHydrateCollectionIdsByPermIds(provider, missingIds)
             : new Map<string, string>();
 
-    const canReadByCollection = new Map<string, boolean>();
-    const keptRows: CollectionPermissionViewRow[] = [];
-
+    const rowCollectionIds: Array<string | null> = [];
+    const uniqueColIds: string[] = [];
+    const seenColIds = new Set<string>();
     for (const row of rawRows) {
         let collectionId = readRowUuid(row, 'CollectionID');
         if (!collectionId) {
@@ -218,31 +218,49 @@ export const CollectionPermissionPostRunViewHook: PostRunViewHook = async (
             }
         }
         if (!collectionId || !IsValidUUID(collectionId)) {
+            rowCollectionIds.push(null);
             continue;
         }
+        rowCollectionIds.push(collectionId);
         const normColId = NormalizeUUID(collectionId);
-        let allowed = canReadByCollection.get(normColId);
-        if (allowed === undefined) {
-            try {
-                const perms =
-                    await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissions(
-                        provider,
-                        collectionId,
-                        contextUser
-                    );
-                allowed = perms.CanRead;
-            } catch (error) {
-                LogError(
-                    `CollectionPermissionPostRunViewHook failed resolving CanRead for collection ${collectionId}: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`
-                );
-                allowed = false;
-            }
-            canReadByCollection.set(normColId, allowed);
+        if (!seenColIds.has(normColId)) {
+            seenColIds.add(normColId);
+            uniqueColIds.push(collectionId);
         }
-        if (allowed) {
-            keptRows.push(StripSyntheticFieldsFromRow(row, originalFields));
+    }
+
+    const canReadByCollection = new Map<string, boolean>();
+    if (uniqueColIds.length > 0) {
+        try {
+            const batchPerms =
+                await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissionsBatch(
+                    provider,
+                    uniqueColIds,
+                    contextUser
+                );
+            for (const collectionId of uniqueColIds) {
+                canReadByCollection.set(NormalizeUUID(collectionId), Boolean(batchPerms.get(collectionId)?.CanRead));
+            }
+        } catch (error) {
+            LogError(
+                `CollectionPermissionPostRunViewHook failed batch resolving CanRead for ${uniqueColIds.length} collection(s): ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            for (const collectionId of uniqueColIds) {
+                canReadByCollection.set(NormalizeUUID(collectionId), false);
+            }
+        }
+    }
+
+    const keptRows: CollectionPermissionViewRow[] = [];
+    for (let i = 0; i < rawRows.length; i++) {
+        const collectionId = rowCollectionIds[i];
+        if (!collectionId) {
+            continue;
+        }
+        if (canReadByCollection.get(NormalizeUUID(collectionId))) {
+            keptRows.push(StripSyntheticFieldsFromRow(rawRows[i], originalFields));
         }
     }
 

@@ -1060,7 +1060,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
                 fromAddress: 'bob@company.com',
                 subject: 'Unauthorized probe',
                 senderAuthVerified: true,
-                systemContextUser: systemUser,
+            systemContextUser: systemUser,
                 metadataProvider: providerWithRunView,
                 identities: [aliceIdentity],
                 users: [alice, bob],

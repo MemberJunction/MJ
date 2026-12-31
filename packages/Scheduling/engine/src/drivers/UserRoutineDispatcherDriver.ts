@@ -44,6 +44,7 @@ import {
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import {
+    GetPromptUsagePolicy,
     AgentRunner,
     ComputeWakeIsolationPartition,
     EvaluateAgentChannelActivationGate,
@@ -219,6 +220,7 @@ export interface RoutineExecutionSummary {
  * passes only these.
  */
 export interface RoutineRunContext {
+    Provider?: IMetadataProvider;
     /** The bookkeeping user: run rows and routine roll-up are saved as this user (the scheduler's system user). */
     ContextUser: UserInfo;
     heartbeat?: ScheduledJobExecutionContext['heartbeat'];
@@ -1289,7 +1291,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
 
         let outcome: RoutineTargetOutcome;
         try {
-            outcome = await this.executeTarget(routine, targetExecutionUser, context.heartbeat, gateResult);
+            outcome = await this.executeTarget(routine, targetExecutionUser, context.heartbeat, gateResult, context.Provider);
         } catch (error) {
             outcome = {
                 Success: false,
@@ -1484,16 +1486,17 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         routine: MJUserRoutineEntity,
         contextUser: UserInfo,
         heartbeat?: () => Promise<void>,
-        gateResult?: WakeGateEvaluationResult
+        gateResult?: WakeGateEvaluationResult,
+        provider?: IMetadataProvider
     ): Promise<RoutineTargetOutcome> {
         const targetType: MJUserRoutineEntity['TargetType'] = routine.TargetType;
         switch (targetType) {
             case 'Agent':
                 return this.executeAgentTarget(routine, contextUser, heartbeat, gateResult);
             case 'Prompt':
-                return this.executePromptTarget(routine, contextUser);
+                return this.executePromptTarget(routine, contextUser, provider);
             case 'Action':
-                return this.executeActionTarget(routine, contextUser);
+                return this.executeActionTarget(routine, contextUser, provider);
             default:
                 throw new Error(`Unsupported routine TargetType '${targetType}' — no executor registered`);
         }
@@ -2065,20 +2068,39 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** Run a Prompt target via AIPromptRunner, passing StartingPayload as the data context. */
-    private async executePromptTarget(routine: MJUserRoutineEntity, contextUser: UserInfo): Promise<RoutineTargetOutcome> {
-        const md = getEntityMetadataAccessor();
-        const prompt = await md.GetEntityObject<MJAIPromptEntityExtended>('AI Prompts', contextUser);
+    private async executePromptTarget(routine: MJUserRoutineEntity, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RoutineTargetOutcome> {
+        const md = provider ?? Metadata.Provider; // global-provider-ok: manual routine without scheduler context
+        const prompt = await md.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', contextUser);
         if (!await prompt.Load(routine.TargetID)) {
             throw new Error(`Prompt ${routine.TargetID} not found for routine "${routine.Name}"`);
         }
 
         const params = new AIPromptParams();
         params.prompt = prompt;
+        params.provider = md;
         params.data = routine.StartingPayload ? SafeJSONParse(routine.StartingPayload) ?? {} : {};
         params.contextUser = contextUser;
 
         const runner = new AIPromptRunner();
-        const result = await runner.ExecutePrompt(params);
+        const reservation = await GetPromptUsagePolicy().Reserve({
+            Kind: 'RoutinePrompt', User: contextUser, Provider: md, RoutineID: routine.ID,
+        });
+        const started = Date.now();
+        const result = await runner.ExecutePrompt(params).catch(async error => {
+            await reservation.Release();
+            throw error;
+        });
+        const cost = result.combinedCost ?? result.promptRun?.TotalCost ?? result.cost ?? result.promptRun?.Cost;
+        const tokens = result.combinedTokensUsed ?? result.tokensUsed ?? result.promptRun?.TokensUsed ??
+            ((result.combinedPromptTokens ?? result.promptTokens ?? 0) + (result.combinedCompletionTokens ?? result.completionTokens ?? 0));
+        if (result.success || tokens || cost) {
+            await reservation.Complete({
+                TokensUsed: tokens, CostUsd: cost ?? 0, DurationMs: Date.now() - started,
+                PromptRunID: result.promptRun?.ID, UnpricedUnits: cost == null ? 1 : 0,
+            });
+        } else {
+            await reservation.Release();
+        }
 
         return {
             Success: result.success,
@@ -2091,14 +2113,21 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** Run an Action target via ActionEngineServer; StartingPayload maps to input params by name. */
-    private async executeActionTarget(routine: MJUserRoutineEntity, contextUser: UserInfo): Promise<RoutineTargetOutcome> {
-        await ActionEngineServer.Instance.Config(false, contextUser);
+    private async executeActionTarget(routine: MJUserRoutineEntity, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RoutineTargetOutcome> {
+        const executionProvider = provider ?? Metadata.Provider; // global-provider-ok: manual routine without scheduler context
+        if (!contextUser?.ID || !UUIDsEqual(contextUser.ID, routine.UserID)) throw new Error('Routine owner mismatch.');
+        await ActionEngineServer.Instance.Config(false, contextUser, executionProvider);
         const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, routine.TargetID));
         if (!action) {
             throw new Error(`Action ${routine.TargetID} not found for routine "${routine.Name}"`);
         }
 
+        if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: contextUser, Provider: executionProvider }) ||
+            !UUIDsEqual(action.ID, routine.TargetID) || !UUIDsEqual(contextUser.ID, routine.UserID)) {
+            throw new Error('Action execution is not permitted.');
+        }
         const actionResult = await ActionEngineServer.Instance.RunAction({
+            Provider: executionProvider,
             Action: action,
             ContextUser: contextUser,
             Filters: [],

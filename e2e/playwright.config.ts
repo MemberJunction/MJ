@@ -43,7 +43,7 @@ import * as path from 'path';
 import * as dotenv from 'dotenv';
 
 // Load repo-root .env so PW_* overrides (and any future credentials) come from env, never code.
-dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
+dotenv.config({ path: path.resolve(__dirname, '..', '.env'), quiet: true });
 
 const BASE_URL = process.env.PW_BASE_URL ?? 'http://localhost:4201';
 

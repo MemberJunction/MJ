@@ -127,7 +127,9 @@ function membersEntity(denied: string[] = []): EntityInfo {
         UserViewMaxRows: 0,
         EnableFieldLevelSecurity: denied.length > 0,
         FieldLevelSecurityApplies: denied.length > 0,
+        EffectiveReadFieldSecurityApplies: denied.length > 0,
         GetDeniedReadFields: () => new Set(denied.map((d) => d.toLowerCase())),
+        GetEffectiveDeniedReadFields: () => new Set(denied.map((d) => d.toLowerCase())),
         GetUserPermisions: () => ({ CanRead: true }),
         GetEffectiveRowFilterWhereClause: () => RLS,
     } as unknown as EntityInfo;
@@ -224,7 +226,7 @@ describe('RunViewCore with view properties', () => {
     });
 
     it('applies the field-security check on an IS-A child whose parent enables field security', async () => {
-        const entity = { ...membersEntity(['ChapterID']), EnableFieldLevelSecurity: false, FieldLevelSecurityApplies: true } as unknown as EntityInfo;
+        const entity = { ...membersEntity(['ChapterID']), EnableFieldLevelSecurity: false, FieldLevelSecurityApplies: true, EffectiveReadFieldSecurityApplies: true } as unknown as EntityInfo;
         const provider = new PropertiesTestProvider([entity]);
         await expect(provider.Run({ ViewEntity: view([chapter], entity), Properties: { Chapter: CHAPTER_A } }, ADA)).rejects.toThrow(/ChapterID/);
         expect(provider.ExecutedSQL).toEqual([]);

@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/filter-react",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "React 19 L1R wrappers for @memberjunction/filter-core Filter Builder and Filter Pill Bar.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -20,7 +20,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@memberjunction/filter-core": "6.3.0-edge.7"
+    "@memberjunction/filter-core": "6.3.0-edge.8"
   },
   "peerDependencies": {
     "react": "^19.0.0",

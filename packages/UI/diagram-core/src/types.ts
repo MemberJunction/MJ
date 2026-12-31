@@ -378,6 +378,8 @@ export interface DiagramDocument extends DiagramDocumentExtensions {
     Direction?: DiagramLayoutDirection;
     DefaultRouting?: DiagramEdgeRouting;
     GridSize?: number;
+    /** Per-document canvas background grid visibility (defaults to true when omitted). */
+    ShowGrid?: boolean;
     Nodes: DiagramNode[];
     Edges: DiagramEdge[];
     Groups: DiagramGroup[];

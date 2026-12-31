@@ -170,6 +170,8 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceViewCounts,
+} from '@memberjunction/inbox-core';
+import {
   type CalendarConflictCheckResult,
   type CalendarEventDossierModel,
   type CalendarEventDraftInput,
@@ -177,7 +179,7 @@ import {
   type CalendarFreeBusyInterval,
   type CalendarSourceSummary,
   type CalendarSuggestedTimeSlot,
-} from '@memberjunction/inbox-core';
+} from '@memberjunction/calendar-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
 const DEFAULT_QUICK_SNOOZE_HOURS = 4; // half-workday default snooze interval
@@ -190,6 +192,9 @@ const DEFAULT_RECIPIENT_DIRECTORY_LIMIT = 100; // fast local type-ahead list
 
 /** Maximum records fetched per entity during live recipient/target type-ahead search. */
 const DEFAULT_TYPEAHEAD_ENTITY_LIMIT = 15; // keeps interactive autocomplete sub-100ms
+
+/** Fields that label a promotion target when its name field is missing or hidden from the user. */
+const PROMOTION_FALLBACK_NAME_FIELDS: ReadonlySet<string> = new Set(['Name', 'FullName', 'Email']);
 
 /** Maximum threads returned by `Inbox.Search`. */
 const DEFAULT_SEARCH_LIMIT = 20; // crisp command-palette result list
@@ -238,6 +243,16 @@ export type InboxAccountRow = Omit<
   'LastSyncedAt' | 'SyncPolicyJSON'
 > & {
   LastSyncedAt?: WireDate;
+  LastBackgroundSyncAt?: WireDate;
+  NextBackgroundSyncAt?: WireDate;
+  LastSyncError?: string | null;
+  ConsecutiveSyncErrors?: number | null;
+  ReauthNotifiedAt?: WireDate;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
+  BackgroundSyncJobEnabled?: boolean;
   SyncPolicyJSON?: string | null;
   MaxSyncLookbackDays?: number;
 };
@@ -507,6 +522,7 @@ export function MapAccountScope(
     case 'Personal':
       return 'Personal';
     case 'Org Shared':
+    case 'Shared':
       return 'OrgShared';
     case 'Native Virtual':
       return 'NativeVirtual';
@@ -1069,6 +1085,7 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
     SyncLookbackDays?: number;
+    BackgroundSyncIntervalMinutes?: number | null;
   },
   {
     Success: boolean;
@@ -1079,6 +1096,10 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     WriteCorrelationIdToSource?: boolean;
     SyncLookbackDays?: number;
     MaxSyncLookbackDays?: number;
+    BackgroundSyncIntervalMinutes?: number | null;
+    BackgroundSyncMinIntervalMinutes?: number;
+    BackgroundSyncDefaultIntervalMinutes?: number;
+    BackgroundSyncAllowUserOverride?: boolean;
     ErrorMessage?: string;
   }
 > {
@@ -1654,6 +1675,7 @@ export class InboxRemoteDataAdapter {
     ChannelTypeID?: string | null;
     AccountID?: string | null;
     Limit?: number;
+    HasAttachmentsOnly?: boolean;
   }): Promise<InboxWorkspaceData> {
     const view = options?.View ?? 'inbox';
     const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
@@ -1665,7 +1687,7 @@ export class InboxRemoteDataAdapter {
         options?.ChannelTypeID ?? null,
         0,
         options?.Limit,
-        false,
+        Boolean(options?.HasAttachmentsOnly && view !== 'attachments'),
         options?.AccountID ?? null,
       ),
       IncludeViewCounts: true,
@@ -1780,7 +1802,7 @@ export class InboxRemoteDataAdapter {
         { ChannelTypeID: channelTypeID ?? undefined },
         { provider: this.provider },
       );
-      if (!res.Success || !res.Output?.Success) {
+      if (!res.Success || !res.Output || res.Output.Success === false) {
         return null;
       }
       return this.parseViewCountsJson(res.Output.ViewCountsJSON);
@@ -2183,10 +2205,45 @@ export class InboxRemoteDataAdapter {
     };
   }
 
+  /** Load channel types and connected Inbox accounts (including background sync telemetry & org policy). */
+  public async ListChannels(includeInactive = true): Promise<{
+    ChannelTypes: InboxChannelTypeModel[];
+    Accounts: InboxAccountModel[];
+  }> {
+    const channelsRes = await new InboxListChannelsOperation().Execute(
+      { IncludeInactive: includeInactive },
+      { provider: this.provider },
+    );
+    if (!channelsRes.Success || !channelsRes.Output) {
+      throw new Error(
+        channelsRes.ErrorMessage ?? 'Failed to load Inbox channels and connected accounts.',
+      );
+    }
+    const rawChannelTypes = safeParseArray<InboxChannelTypeRow>(channelsRes.Output.ChannelTypesJSON);
+    const channelTypes = rawChannelTypes
+      .map((row) => this.mapChannelType(row))
+      .filter((ch) => includeInactive || ch.IsActive);
+    const channelById = new UUIDMap<InboxChannelTypeModel>();
+    for (const ch of channelTypes) {
+      channelById.Set(ch.ID, ch);
+    }
+    const rawAccounts = safeParseArray<InboxAccountRow>(channelsRes.Output.AccountsJSON);
+    const accounts = rawAccounts.map((row) => this.mapAccount(row, channelById));
+    return { ChannelTypes: channelTypes, Accounts: accounts };
+  }
+
   /** Trigger incremental or full lookback-bounded sync on a connected Inbox account and return thread/message counts. */
-  public async SyncAccount(accountID: string, forceFullSync = false): Promise<InboxSyncAccountResult> {
+  public async SyncAccount(
+    accountID: string,
+    forceFullSync = false,
+    automatic = false,
+  ): Promise<InboxSyncAccountResult> {
     const res = await new InboxSyncAccountOperation().Execute(
-      { AccountID: accountID, ForceFullSync: forceFullSync },
+      {
+        AccountID: accountID,
+        ForceFullSync: forceFullSync,
+        ...(automatic ? { Automatic: true } : {}),
+      },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
@@ -2203,6 +2260,11 @@ export class InboxRemoteDataAdapter {
       AccountID: res.Output.AccountID || accountID,
       SyncedThreads: typeof res.Output.SyncedThreads === 'number' ? res.Output.SyncedThreads : 0,
       SyncedMessages: typeof res.Output.SyncedMessages === 'number' ? res.Output.SyncedMessages : 0,
+      ...(typeof res.Output.AlreadyInProgress === 'boolean' ? { AlreadyInProgress: res.Output.AlreadyInProgress } : {}),
+      ...(res.Output.HealthStatus ? { HealthStatus: MapAccountHealth(res.Output.HealthStatus as MJInboxAccountEntity['HealthStatus']) } : {}),
+      ...(typeof res.Output.RetryAfterSeconds === 'number' ? { RetryAfterSeconds: res.Output.RetryAfterSeconds } : {}),
+      ...(typeof res.Output.ReauthNotified === 'boolean' ? { ReauthNotified: res.Output.ReauthNotified } : {}),
+      ...(res.Output.NextBackgroundSyncAt !== undefined ? { NextBackgroundSyncAt: res.Output.NextBackgroundSyncAt } : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
   }
@@ -2296,6 +2358,18 @@ export class InboxRemoteDataAdapter {
       ...(typeof res.Output.SyncLookbackDays === 'number' ? { SyncLookbackDays: res.Output.SyncLookbackDays } : {}),
       ...(typeof res.Output.MaxSyncLookbackDays === 'number'
         ? { MaxSyncLookbackDays: res.Output.MaxSyncLookbackDays }
+        : {}),
+      ...(res.Output.BackgroundSyncIntervalMinutes !== undefined
+        ? { BackgroundSyncIntervalMinutes: res.Output.BackgroundSyncIntervalMinutes }
+        : {}),
+      ...(typeof res.Output.BackgroundSyncMinIntervalMinutes === 'number'
+        ? { BackgroundSyncMinIntervalMinutes: res.Output.BackgroundSyncMinIntervalMinutes }
+        : {}),
+      ...(typeof res.Output.BackgroundSyncDefaultIntervalMinutes === 'number'
+        ? { BackgroundSyncDefaultIntervalMinutes: res.Output.BackgroundSyncDefaultIntervalMinutes }
+        : {}),
+      ...(typeof res.Output.BackgroundSyncAllowUserOverride === 'boolean'
+        ? { BackgroundSyncAllowUserOverride: res.Output.BackgroundSyncAllowUserOverride }
         : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
@@ -4162,6 +4236,7 @@ export class InboxRemoteDataAdapter {
     ];
     const results: InboxPromotionTargetModel[] = [];
     const seen = new Set<string>();
+    const currentUser = this.provider.CurrentUser;
 
     for (const name of candidateEntityNames) {
       const entity = this.provider.EntityByName(name);
@@ -4169,8 +4244,10 @@ export class InboxRemoteDataAdapter {
       const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
       if (pkNames.length === 0) continue;
       const displayField =
-        entity.NameField?.Name ??
-        entity.Fields.find((f) => f.Name === 'Name' || f.Name === 'FullName' || f.Name === 'Email')?.Name;
+        entity.ReadableNameField(currentUser)?.Name ??
+        entity.Fields.find(
+          (f) => PROMOTION_FALLBACK_NAME_FIELDS.has(f.Name) && entity.IsFieldReadableByUser(f.Name, currentUser),
+        )?.Name;
       if (!displayField) continue;
 
       const res = await rv.RunView<Record<string, string | null>>(
@@ -5073,6 +5150,16 @@ export class InboxRemoteDataAdapter {
       AccountScope: MapAccountScope(row.AccountScope),
       HealthStatus: MapAccountHealth(row.HealthStatus),
       LastSyncedAt: toIsoString(row.LastSyncedAt) || null,
+      LastBackgroundSyncAt: toIsoString(row.LastBackgroundSyncAt) || null,
+      NextBackgroundSyncAt: toIsoString(row.NextBackgroundSyncAt) || null,
+      LastSyncError: typeof row.LastSyncError === 'string' && row.LastSyncError.trim() ? row.LastSyncError.trim() : null,
+      ConsecutiveSyncErrors: typeof row.ConsecutiveSyncErrors === 'number' ? row.ConsecutiveSyncErrors : 0,
+      ReauthNotifiedAt: toIsoString(row.ReauthNotifiedAt) || null,
+      BackgroundSyncIntervalMinutes: typeof row.BackgroundSyncIntervalMinutes === 'number' ? row.BackgroundSyncIntervalMinutes : null,
+      ...(typeof row.BackgroundSyncDefaultIntervalMinutes === 'number' ? { BackgroundSyncDefaultIntervalMinutes: row.BackgroundSyncDefaultIntervalMinutes } : {}),
+      ...(typeof row.BackgroundSyncMinIntervalMinutes === 'number' ? { BackgroundSyncMinIntervalMinutes: row.BackgroundSyncMinIntervalMinutes } : {}),
+      ...(typeof row.BackgroundSyncAllowUserOverride === 'boolean' ? { BackgroundSyncAllowUserOverride: row.BackgroundSyncAllowUserOverride } : {}),
+      ...(typeof row.BackgroundSyncJobEnabled === 'boolean' ? { BackgroundSyncJobEnabled: row.BackgroundSyncJobEnabled } : {}),
       IsActive: Boolean(row.IsActive),
       SyncTagsToSource: syncTagsToSource,
       WriteCorrelationIdToSource: writeCorrelationIdToSource,

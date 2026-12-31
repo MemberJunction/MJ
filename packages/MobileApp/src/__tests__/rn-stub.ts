@@ -15,7 +15,11 @@ export const Text = 'Text';
 export const TextInput = 'TextInput';
 export const ScrollView = 'ScrollView';
 export const Pressable = 'Pressable';
+export const RefreshControl = 'RefreshControl';
 export const Image = 'Image';
+export const Share = {
+    share: vi.fn(async () => ({ action: 'sharedAction' })),
+};
 export const ActivityIndicator = 'ActivityIndicator';
 export const KeyboardAvoidingView = 'KeyboardAvoidingView';
 export const Keyboard = { addListener: vi.fn(() => ({ remove: vi.fn() })) };

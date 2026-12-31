@@ -1,5 +1,34 @@
 # @memberjunction/ng-livekit-room
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 7f52fcb: Wave 0 true lift-and-shift salvage (superseding closed #8277): extract framework-agnostic `@memberjunction/html-editor-core` (L0 + `./dom` engine), `@memberjunction/whiteboard-core` (L0 state/tools/export/widget core), and `@memberjunction/artifacts-core` (`line-diff` L0 + `html-sandbox` `./dom` L1) with full Angular consumer delegation and deletion of duplicated Angular code/tests, declare `"mjUILayer": "L0"` on `@memberjunction/markdown-core`, and codify + enforce the True Lift-and-Shift / Zero Parallel Clone consumer-adoption rule in `ui-layers` (`@memberjunction/standards`) and UI layering documentation.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [3aa674d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [3360bec]
+- Updated dependencies [20727ed]
+- Updated dependencies [4af179c]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [c693312]
+- Updated dependencies [9be51bb]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [02ec209]
+- Updated dependencies [7d98275]
+- Updated dependencies [0341f03]
+  - @memberjunction/ai-realtime-client@6.3.0-edge.8
+  - @memberjunction/ng-whiteboard@6.3.0-edge.8
+  - @memberjunction/livekit-room-core@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-realtime-media@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

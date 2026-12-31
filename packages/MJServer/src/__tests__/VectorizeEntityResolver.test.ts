@@ -39,7 +39,7 @@ function createAppContext(providers?: ProviderInfo[]): AppContext {
         userPayload: {
             email: 'test@example.com',
             sessionId: 'test-session',
-            userRecord: new UserInfo(),
+            userRecord: Object.assign(new UserInfo(), { ID: 'owner', Type: 'Owner' }),
         },
     };
 }
@@ -47,6 +47,19 @@ function createAppContext(providers?: ProviderInfo[]): AppContext {
 describe('VectorizeEntityResolver — provider propagation', () => {
     beforeEach(() => {
         mockSyncerConstructedWith.length = 0;
+    });
+
+    it.each([0, -1, 0.5, NaN, Infinity, 501])('rejects batch size %s before constructing a pipeline', async size => {
+        const result = await new VectorizeEntityResolver().VectorizeEntity('doc', 'entity', size, createAppContext());
+        expect(result.Success).toBe(false);
+        expect(mockSyncerConstructedWith).toHaveLength(0);
+    });
+
+    it('refuses ordinary users before starting work', async () => {
+        const context = createAppContext();
+        context.userPayload.userRecord = { ID: 'user', Type: 'User' };
+        expect((await new VectorizeEntityResolver().VectorizeEntity('doc', 'entity', 50, context)).Success).toBe(false);
+        expect(mockSyncerConstructedWith).toHaveLength(0);
     });
 
     it('passes request-scoped Read-Write provider from AppContext to EntityVectorSyncer', async () => {

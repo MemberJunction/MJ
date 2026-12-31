@@ -23,7 +23,7 @@ import { TransactionGroupBase } from './transactionGroup';
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from './logging';
 import { TelemetryManager } from './telemetryManager';
 import { CompositeKey, FieldValueCollection, KeyValuePair } from './compositeKey';
-import { ReadConstraintViolation, type WriteConstraintViolation } from './constraintViolationMessages';
+import { ApplyCallerSafeWriteFailure, ReadConstraintViolation, type WriteConstraintViolation } from './constraintViolationMessages';
 import { RelatedRecordCollection, RelatedRecordCollectionOptions } from './relatedRecordCollection';
 import { COMPANION_PAYLOAD_KEY, EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload } from './entityCompanion';
 import { EmbeddedRecord, type EmbeddedRecordOptions } from './embeddedRecord';
@@ -6788,6 +6788,7 @@ export abstract class BaseEntity<T = unknown> {
         let part: UnitOfWorkPart | null = null;
         let scope: EntityTransactionScope | null = null;
         let ownRowFinalized = false;
+        let databaseWriteFailed = false;
 
         try {
             this.flushChainAndCompanionsJSONFieldObjects(); // idempotent; covers graph-node saves that bypass Save()
@@ -7096,6 +7097,7 @@ export abstract class BaseEntity<T = unknown> {
                                 success: false,
                                 error: saveErr instanceof Error ? saveErr.message : String(saveErr),
                             });
+                            databaseWriteFailed = BaseEntity.getProviderType(this.ProviderToUse) === ProviderType.Database;
                             throw saveErr;
                         } finally {
                             if (this._inFlightSaveBaseline === preSaveSnapshot?.fields) {
@@ -7251,8 +7253,12 @@ export abstract class BaseEntity<T = unknown> {
                 // so we need to add a new result to the history here
                 newResult.Success = false;
                 newResult.Type = this.IsSaved ? 'update' : 'create';
-                newResult.Message = e.message || null;
-                newResult.Errors = e.Errors || [];
+                if (databaseWriteFailed) {
+                    this.applyDatabaseWriteFailure(newResult, e, 'save');
+                } else {
+                    newResult.Message = e.message || null;
+                    newResult.Errors = e.Errors || [];
+                }
                 newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
                 newResult.EndedAt = new Date();
                 this.RegisterResultHistoryEntry(newResult);
@@ -8086,7 +8092,7 @@ export abstract class BaseEntity<T = unknown> {
         if (!this.IsSaved) {
             return; // INSERT — handled by ApplyFieldLevelCreateSuppression, which never rejects
         }
-        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedUpdateFields(u));
+        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedUpdateFields(u), this.EntityInfo?.FieldLevelSecurityApplies ?? false);
         if (!denied) {
             return;
         }
@@ -8143,7 +8149,7 @@ export abstract class BaseEntity<T = unknown> {
         if (this.IsSaved) {
             return; // UPDATE — CheckFieldLevelUpdatePermissions owns that path
         }
-        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedCreateFields(u));
+        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedCreateFields(u), this.EntityInfo?.FieldLevelSecurityApplies ?? false);
         if (!denied) {
             return;
         }
@@ -8182,14 +8188,14 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * The denied-field set for the acting user, or null when field security does not apply —
-     * it is off on the entity and every IS-A ancestor, no user resolves, or the user is denied nothing.
+     * The denied-field set for the acting user, or null when `gate` is false (field security does
+     * not apply to this verb), no user resolves, or the user is denied nothing.
      *
      * Returning null rather than an empty Set lets callers skip their loop entirely, and keeps
      * the three cheap short-circuits in one place instead of repeated at each gate.
      */
-    private deniedFieldsForActiveUser(select: (user: UserInfo) => Set<string>): Set<string> | null {
-        if (!this.EntityInfo?.FieldLevelSecurityApplies) {
+    private deniedFieldsForActiveUser(select: (user: UserInfo) => Set<string>, gate: boolean): Set<string> | null {
+        if (!gate) {
             return null; // one boolean for the overwhelming majority of entities
         }
         const u: UserInfo = this.resolveActiveUserOrNull();
@@ -8204,9 +8210,15 @@ export abstract class BaseEntity<T = unknown> {
      * The fields this object's user may not READ, lowercased by Name and CodeName, or null when
      * field security does not apply. Every readability question this class asks, at hydration,
      * at the typed accessors and at the save gates, goes through here.
+     *
+     * Reads the effective set ({@link EntityInfo.GetEffectiveDeniedReadFields}), so a
+     * declared column hidden from the user never enters the object, exactly as a denied field.
      */
     private deniedReadFieldsForActiveUser(): Set<string> | null {
-        return this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedReadFields(u));
+        return this.deniedFieldsForActiveUser(
+            u => this.EntityInfo.GetEffectiveDeniedReadFields(u),
+            this.EntityInfo?.EffectiveReadFieldSecurityApplies ?? false
+        );
     }
 
     /**
@@ -10444,6 +10456,7 @@ export abstract class BaseEntity<T = unknown> {
         let part: UnitOfWorkPart | null = null;
         let scope: EntityTransactionScope | null = null;
         let ownRowDeleted = false;
+        let databaseWriteFailed = false;
 
         try {
             const _options: EntityDeleteOptions = options ? options : new EntityDeleteOptions();
@@ -10577,6 +10590,7 @@ export abstract class BaseEntity<T = unknown> {
                         success: false,
                         error: delErr instanceof Error ? delErr.message : String(delErr),
                     });
+                    databaseWriteFailed = BaseEntity.getProviderType(this.ProviderToUse) === ProviderType.Database;
                     throw delErr;
                 }
                 if (deletedOwnRow) {
@@ -10739,14 +10753,27 @@ export abstract class BaseEntity<T = unknown> {
             if (ownRowDeleted || startResultSeq === this._resultHistorySequence) {
                 newResult.Success = false;
                 newResult.Type = 'delete'
-                newResult.Message = e.message || null;
-                newResult.Errors = e.Errors || [];
+                if (databaseWriteFailed) {
+                    this.applyDatabaseWriteFailure(newResult, e, 'delete');
+                } else {
+                    newResult.Message = e.message || null;
+                    newResult.Errors = e.Errors || [];
+                }
                 newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
                 newResult.EndedAt = new Date();
                 this.RegisterResultHistoryEntry(newResult);
             }
             return false;
         }
+    }
+
+    /** Handle a database provider that throws before registering its own result. */
+    private applyDatabaseWriteFailure(result: BaseEntityResult, error: Error, operation: 'save' | 'delete'): void {
+        const provider = this.ProviderToUse;
+        ApplyCallerSafeWriteFailure(result, error, {
+            EntityInfo: this.EntityInfo, User: this.ActiveUser, Operation: operation,
+            Entities: BaseEntity.isMetadataProvider(provider) ? provider.Entities : [this.EntityInfo],
+        });
     }
 
     /** Narrows an entity data provider to one that exposes `GetEntityObject`. */

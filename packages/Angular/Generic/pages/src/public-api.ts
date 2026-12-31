@@ -14,6 +14,7 @@ export * from './lib/base-page-widget-config.component';
 export * from './lib/artifact-block-config/artifact-block-config.component';
 export * from './lib/page-block-editor/page-block-editor.component';
 export * from './lib/page-domains-panel/page-domains-panel.component';
+export * from './lib/page-settings-panel/page-settings-panel.component';
 export * from './lib/pages-workspace/pages-workspace.component';
 export * from './lib/brand-kit-view-model';
 export * from './lib/split-test-analytics';

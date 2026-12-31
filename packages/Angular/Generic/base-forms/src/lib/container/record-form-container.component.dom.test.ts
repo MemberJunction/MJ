@@ -1,7 +1,18 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { CompositeKey, EntityInfo, type BaseEntity, type FormChromeRule } from '@memberjunction/core';
+import {
+  AuthorizationInfo,
+  AuthorizationRoleInfo,
+  CompositeKey,
+  EntityInfo,
+  type BaseEntity,
+  type FormChromeRule,
+  type IMetadataProvider,
+  type UserInfo,
+} from '@memberjunction/core';
+import { MANAGE_FORM_AUTHORIZATION } from '../panel-manager/manage-form-authorization';
+import { FormPanelAdminService } from '../panel-manager/form-panel-admin.service';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import { MjRecordFormContainerComponent } from './record-form-container.component';
 import {
@@ -74,12 +85,12 @@ vi.mock('../chrome/load-form-chrome-rules', async (importOriginal) => {
 //     unknown outputs fall back to native event listeners, so only tested outputs are declared. ---
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
 class ToolbarStub {
-  @Input() Record: unknown; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
+  @Input() Provider: unknown; @Input() Record: unknown; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
   @Input() IsFavorite = false; @Input() FavoriteInitDone = false; @Input() IsDirty = false; @Input() DirtyFieldNames: unknown;
   @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: unknown; @Input() Config: unknown;
   @Input() IsSaving = false; @Input() IsRefreshing = false; @Input() VisibleSectionCount = 0; @Input() TotalSectionCount = 0; @Input() ExpandedSectionCount = 0;
   @Input() SearchFilter = ''; @Input() ShowEmptyFields = false; @Input() WidthMode = ''; @Input() HasCustomSectionOrder = false;
-  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0;
+  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0; @Input() ShowManageForm = false;
   @Input() Variants: unknown; @Input() CurrentVariantID: unknown; @Input() FormModeSwitch: unknown;
   @Input() RegisteredItems: unknown; @Input() ItemOverrides: unknown; @Input() FormComponent: unknown;
   @Input() ChromeLayout = 'accordion';
@@ -92,6 +103,7 @@ class ToolbarStub {
   @Output() CancelRequested = new EventEmitter<void>();
   @Output() DeleteRequested = new EventEmitter<void>();
   @Output() ToolbarItemClick = new EventEmitter<unknown>();
+  @Output() ManageFormRequested = new EventEmitter<void>();
   @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
   @Output() ResetViewRequested = new EventEmitter<void>();
 }
@@ -1538,5 +1550,90 @@ describe('MjRecordFormContainerComponent — chrome-rule suppression reaches the
     });
     await flush();
     expect(pushed[pushed.length - 1]).toEqual({ RulesResolved: true, Keys: [] });
+  });
+});
+
+describe('MjRecordFormContainerComponent — Manage Form toolbar placement & authorization', () => {
+  const ROLE_DEV = 'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+  const ROLE_UI = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E';
+
+  function makeProvider(authorized: boolean): IMetadataProvider {
+    const authId = 'AA5E5902-D546-464C-8AD4-D35B8065782E';
+    const user = {
+      ID: 'USER-1',
+      Type: 'User',
+      UserRoles: [{ RoleID: authorized ? ROLE_DEV : ROLE_UI }],
+    } as unknown as UserInfo;
+    const authorizations: AuthorizationInfo[] = [];
+    const authorizationRoles: AuthorizationRoleInfo[] = [
+      new AuthorizationRoleInfo({
+        AuthorizationID: authId,
+        RoleID: ROLE_DEV,
+        Type: 'Allow',
+      }),
+    ];
+    const provider = {
+      CurrentUser: user,
+      Authorizations: authorizations,
+      AuthorizationRoles: authorizationRoles,
+      EntityByID: () => undefined,
+      EntityByName: () => undefined,
+      Entities: [],
+    } as unknown as IMetadataProvider;
+    authorizations.push(
+      new AuthorizationInfo(
+        {
+          ID: authId,
+          Name: MANAGE_FORM_AUTHORIZATION,
+          IsActive: true,
+          ParentID: null,
+        },
+        provider,
+      ),
+    );
+    return provider;
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('removes the standalone "Manage this form" toolbar item, passes ShowManageForm to mj-form-toolbar, and opens Manage Form on ManageFormRequested for authorized users', () => {
+    vi.spyOn(FormPanelAdminService.prototype, 'HasRowsForEntity').mockReturnValue(true);
+    const entity = new EntityInfo({ ID: 'E-1', Name: 'MJ: Entities', RelatedEntities: [] });
+    const record = { EntityInfo: entity, IsSaved: true, PrimaryKey: new CompositeKey([{ FieldName: 'ID', Value: '1' }]) } as unknown as BaseEntity;
+    const f = renderComponentFixture(MjRecordFormContainerComponent, {
+      imports: CHILD_STUBS,
+      declarations: [MjRecordFormContainerComponent],
+      inputs: { Record: record, EntityInfo: entity, Provider: makeProvider(true) },
+    });
+    f.detectChanges();
+
+    expect(f.componentInstance.HasManageablePanels).toBe(true);
+    expect(f.componentInstance.EffectiveRegisteredToolbarItems.some((item) => item.Key === 'manage-form-panels')).toBe(false);
+    expect(f.componentInstance.EffectiveRegisteredToolbarItems.some((item) => item.Text === 'Manage this form')).toBe(false);
+
+    const toolbar = f.debugElement.query(By.directive(ToolbarStub)).componentInstance as ToolbarStub;
+    expect(toolbar.ShowManageForm).toBe(true);
+    expect(f.componentInstance.ShowPanelManager).toBe(false);
+
+    toolbar.ManageFormRequested.emit();
+    f.detectChanges();
+    expect(f.componentInstance.ShowPanelManager).toBe(true);
+  });
+
+  it('fails closed in OnManagePanels when the user is unauthorized', () => {
+    vi.spyOn(FormPanelAdminService.prototype, 'HasRowsForEntity').mockReturnValue(true);
+    const entity = new EntityInfo({ ID: 'E-1', Name: 'MJ: Entities', RelatedEntities: [] });
+    const record = { EntityInfo: entity, IsSaved: true, PrimaryKey: new CompositeKey([{ FieldName: 'ID', Value: '1' }]) } as unknown as BaseEntity;
+    const f = renderComponentFixture(MjRecordFormContainerComponent, {
+      imports: CHILD_STUBS,
+      declarations: [MjRecordFormContainerComponent],
+      inputs: { Record: record, EntityInfo: entity, Provider: makeProvider(false) },
+    });
+    f.detectChanges();
+
+    const toolbar = f.debugElement.query(By.directive(ToolbarStub)).componentInstance as ToolbarStub;
+    toolbar.ManageFormRequested.emit();
+    f.detectChanges();
+    expect(f.componentInstance.ShowPanelManager).toBe(false);
   });
 });

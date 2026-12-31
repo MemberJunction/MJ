@@ -41,7 +41,12 @@ import {
 import { MobileApprovalsStore } from '@/components/home/approvals-store';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { MobileCalendarStore } from '@/calendar/calendar-store';
+import {
+    FlushMobileInboxUserSettings,
+    ResetMobileInboxUserSettingsWriter,
+} from '@/data/services/mobile-inbox-user-settings';
 import { MobileInboxStore } from '@/inbox/inbox-store';
+import { MobileSchedulingStore } from '@/scheduling/scheduling-store';
 import { UseTheme } from '@/theme/ThemeContext';
 import { EndAuth0Session } from '@/auth/auth0-session';
 import { MarkFreshLoginRequired } from '@/auth/fresh-login';
@@ -466,10 +471,12 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
     clearOfflineQueue();
     ClearPendingChatHandoff();
     ClearUserScopedPreferences();
+    ResetMobileInboxUserSettingsWriter();
     ResetMentionCaches();
     ResetModalityCache();
     MobileInboxStore.Instance.Reset();
     MobileCalendarStore.Instance.Reset();
+    MobileSchedulingStore.Instance.Reset();
     MobileApprovalsStore.Instance.Reset();
     try {
         ConversationsRuntime.Instance.Dispose();
@@ -1190,6 +1197,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         // registration while credentials are still valid so pending triage actions are never lost.
         // Push unregistration is bounded so an unreachable MJAPI cannot wedge BootGate's escape hatch.
         await MobileInboxStore.Instance.FlushPendingCommit().catch(() => undefined);
+        await FlushMobileInboxUserSettings().catch(() => undefined);
         await unregisterPushTokenWithTimeout();
 
         // Optionally end the Auth0 browser SSO session when opted in via Env (requires

@@ -925,7 +925,7 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (104 classes)
+// @memberjunction/ng-core-entity-forms (105 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -1009,6 +1009,7 @@ import {
     QueryPreviewStudioPanel,
     QuerySqlStudioPanel,
     RLSEnforcementBadgePanel,
+    RecordDigestFormPanel,
     RecordProcessCategoryHierarchyPanel,
     RecordProcessFormComponentExtended,
     RecordProcessFormPolicy,
@@ -1088,7 +1089,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (176 classes)
+// @memberjunction/ng-dashboards (179 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1178,6 +1179,8 @@ import {
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -1217,7 +1220,8 @@ import {
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
-    RecordDigestsDashboardResourceComponent,
+    RecordDigestStudioResourceComponent,
+    RecordProcessesQueueResourceComponent,
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
@@ -1268,9 +1272,10 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (13 classes)
+// @memberjunction/ng-explorer-core (14 classes)
 import {
     ConnectedAccountOAuthConsentCommandHandler,
+    CoreMeetingFollowUpTaskWriter,
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
@@ -2226,6 +2231,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     QueryPreviewStudioPanel,
     QuerySqlStudioPanel,
     RLSEnforcementBadgePanel,
+    RecordDigestFormPanel,
     RecordProcessCategoryHierarchyPanel,
     RecordProcessFormComponentExtended,
     RecordProcessFormPolicy,
@@ -2309,11 +2315,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRelaySlackResourceComponent,
-    AgentRelayTeamsResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -2371,6 +2377,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -2410,7 +2418,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
-    RecordDigestsDashboardResourceComponent,
+    RecordDigestStudioResourceComponent,
+    RecordProcessesQueueResourceComponent,
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
@@ -2460,6 +2469,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
     ConnectedAccountOAuthConsentCommandHandler,
+    CoreMeetingFollowUpTaskWriter,
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
@@ -2488,7 +2498,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1158;
+export const CLASS_REGISTRATIONS_COUNT = 1163;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

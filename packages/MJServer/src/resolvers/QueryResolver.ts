@@ -1,5 +1,6 @@
+import { AssertReadBatchSize } from '../generic/viewQueryFailure.js';
 import { Arg, Ctx, ObjectType, Query, Resolver, Field, Int, InputType, AuthorizationError } from 'type-graphql';
-import { RunQuery, IRunQueryProvider, IMetadataProvider, RunQueryParams, LogError, RunQueryWithCacheCheckParams, RunQueriesWithCacheCheckResponse, RunQueryWithCacheCheckResult, RunQueryEnrichment } from '@memberjunction/core';
+import { ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, type RunQueryResult, RunQuery, IRunQueryProvider, IMetadataProvider, RunQueryParams, LogError, RunQueryWithCacheCheckParams, RunQueriesWithCacheCheckResponse, RunQueryWithCacheCheckResult, RunQueryEnrichment } from '@memberjunction/core';
 import { AppContext, UserPayload } from '../types.js';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
 import { GraphQLJSONObject } from 'graphql-type-json';
@@ -15,6 +16,20 @@ import {
   MAX_IMPERSONATION_SAVED_QUERY_SQL_LENGTH,
 } from '../auth/impersonationGuard.js';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+
+function queryFailure<T>(error: T): RunQueryResult {
+  LogError(error instanceof Error ? error : String(error));
+  const failure = ResolvePublicOperationError({ Operation: 'Query', Error: error instanceof Error ? error : undefined });
+  return MarkClientSafeRefusal({
+    QueryID: '', QueryName: '', Success: false, Results: [], RowCount: 0, TotalRowCount: 0,
+    ExecutionTime: 0, ErrorMessage: failure.Message,
+  });
+}
+
+function queryMessage(result: object, message?: string): string {
+  if (message && IsClientSafeRefusal(result)) return message;
+  return ResolvePublicOperationError({ Operation: 'Query' }).Message;
+}
 
 /** Upper bound on characters inspected within a single `{{query:"..."}}` composition token. */
 const MAX_COMPOSITION_TOKEN_LENGTH = 2048;
@@ -579,7 +594,7 @@ export class RunQueryResolver extends ResolverBase {
         DataSource: DataSource,
         TimeZone: context.userPayload.TimeZone
       },
-      context.userPayload.userRecord);
+      context.userPayload.userRecord).catch(queryFailure);
 
     // If QueryName is not populated by the provider, use efficient lookup
     let queryName = result.QueryName;
@@ -599,12 +614,12 @@ export class RunQueryResolver extends ResolverBase {
       QueryName: queryName || 'Unknown Query',
       Success: result.Success ?? false,
       // fls-guard: saved-query rows. Its SQL is refused before it runs if it reads a field the caller is denied, unless the query has `MJ: Query Permissions` rows, which authorize it by role alone
-      Results: JSON.stringify(result.Results ?? null),
+      Results: JSON.stringify(result.Success ? result.Results ?? null : []),
       RowCount: result.RowCount ?? 0,
       TotalRowCount: result.TotalRowCount ?? 0,
       ExecutionTime: result.ExecutionTime ?? 0,
-      ErrorMessage: result.ErrorMessage || '',
-      AppliedParameters: result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
+      ErrorMessage: result.Success ? '' : queryMessage(result, result.ErrorMessage),
+      AppliedParameters: result.Success && result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
       PageNumber: result.PageNumber,
       PageSize: result.PageSize,
       CacheHit: (result as any).CacheHit,
@@ -648,19 +663,19 @@ export class RunQueryResolver extends ResolverBase {
         DataSource: DataSource,
         TimeZone: context.userPayload.TimeZone
       },
-      context.userPayload.userRecord);
+      context.userPayload.userRecord).catch(queryFailure);
       
     return {
       QueryID: result.QueryID || '',
       QueryName: QueryName,
       Success: result.Success ?? false,
       // fls-guard: saved-query rows. Its SQL is refused before it runs if it reads a field the caller is denied, unless the query has `MJ: Query Permissions` rows, which authorize it by role alone
-      Results: JSON.stringify(result.Results ?? null),
+      Results: JSON.stringify(result.Success ? result.Results ?? null : []),
       RowCount: result.RowCount ?? 0,
       TotalRowCount: result.TotalRowCount ?? 0,
       ExecutionTime: result.ExecutionTime ?? 0,
-      ErrorMessage: result.ErrorMessage || '',
-      AppliedParameters: result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
+      ErrorMessage: result.Success ? '' : queryMessage(result, result.ErrorMessage),
+      AppliedParameters: result.Success && result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
       PageNumber: result.PageNumber,
       PageSize: result.PageSize,
       CacheHit: (result as any).CacheHit,
@@ -699,7 +714,7 @@ export class RunQueryResolver extends ResolverBase {
         DataSource: DataSource,
         TimeZone: context.userPayload.TimeZone
       },
-      context.userPayload.userRecord);
+      context.userPayload.userRecord).catch(queryFailure);
 
     // If QueryName is not populated by the provider, use efficient lookup
     let queryName = result.QueryName;
@@ -719,12 +734,12 @@ export class RunQueryResolver extends ResolverBase {
       QueryName: queryName || 'Unknown Query',
       Success: result.Success ?? false,
       // fls-guard: saved-query rows. Its SQL is refused before it runs if it reads a field the caller is denied, unless the query has `MJ: Query Permissions` rows, which authorize it by role alone
-      Results: JSON.stringify(result.Results ?? null),
+      Results: JSON.stringify(result.Success ? result.Results ?? null : []),
       RowCount: result.RowCount ?? 0,
       TotalRowCount: result.TotalRowCount ?? 0,
       ExecutionTime: result.ExecutionTime ?? 0,
-      ErrorMessage: result.ErrorMessage || '',
-      AppliedParameters: result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
+      ErrorMessage: result.Success ? '' : queryMessage(result, result.ErrorMessage),
+      AppliedParameters: result.Success && result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
       PageNumber: result.PageNumber,
       PageSize: result.PageSize,
       CacheHit: (result as any).CacheHit,
@@ -762,19 +777,19 @@ export class RunQueryResolver extends ResolverBase {
         DataSource: DataSource,
         TimeZone: context.userPayload.TimeZone
       },
-      context.userPayload.userRecord);
+      context.userPayload.userRecord).catch(queryFailure);
     
     return {
       QueryID: result.QueryID || '',
       QueryName: QueryName,
       Success: result.Success ?? false,
       // fls-guard: saved-query rows. Its SQL is refused before it runs if it reads a field the caller is denied, unless the query has `MJ: Query Permissions` rows, which authorize it by role alone
-      Results: JSON.stringify(result.Results ?? null),
+      Results: JSON.stringify(result.Success ? result.Results ?? null : []),
       RowCount: result.RowCount ?? 0,
       TotalRowCount: result.TotalRowCount ?? 0,
       ExecutionTime: result.ExecutionTime ?? 0,
-      ErrorMessage: result.ErrorMessage || '',
-      AppliedParameters: result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
+      ErrorMessage: result.Success ? '' : queryMessage(result, result.ErrorMessage),
+      AppliedParameters: result.Success && result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
       PageNumber: result.PageNumber,
       PageSize: result.PageSize,
       CacheHit: (result as any).CacheHit,
@@ -795,6 +810,7 @@ export class RunQueryResolver extends ResolverBase {
     // We check against '*' since this runs multiple queries
     await this.CheckAPIKeyScopeAuthorization('query:run', '*', context.userPayload);
 
+    AssertReadBatchSize(input.length);
     const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
     for (const item of input) {
       await this.assertSavedQueryAllowedForImpersonation(provider as unknown as IMetadataProvider, context.userPayload, item);
@@ -818,7 +834,10 @@ export class RunQueryResolver extends ResolverBase {
     }));
 
     // Execute all queries in parallel using the batch method
-    const results = await rq.RunQueries(params, context.userPayload.userRecord);
+    const results = await rq.RunQueries(params, context.userPayload.userRecord).catch(error => {
+      const failure = queryFailure(error);
+      return params.map(() => failure);
+    });
 
     // Map results to output format
     return results.map((result, index) => {
@@ -828,12 +847,12 @@ export class RunQueryResolver extends ResolverBase {
         QueryName: result.QueryName || inputItem.QueryName || 'Unknown Query',
         Success: result.Success ?? false,
         // fls-guard: saved-query rows. Its SQL is refused before it runs if it reads a field the caller is denied, unless the query has `MJ: Query Permissions` rows, which authorize it by role alone
-        Results: JSON.stringify(result.Results ?? null),
+        Results: JSON.stringify(result.Success ? result.Results ?? null : []),
         RowCount: result.RowCount ?? 0,
         TotalRowCount: result.TotalRowCount ?? 0,
         ExecutionTime: result.ExecutionTime ?? 0,
-        ErrorMessage: result.ErrorMessage || '',
-        AppliedParameters: result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
+        ErrorMessage: result.Success ? '' : queryMessage(result, result.ErrorMessage),
+        AppliedParameters: result.Success && result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
         PageNumber: result.PageNumber,
         PageSize: result.PageSize,
         CacheHit: (result as Record<string, unknown>).CacheHit as boolean | undefined,
@@ -851,6 +870,7 @@ export class RunQueryResolver extends ResolverBase {
     @Arg('input', () => [RunQueryInput]) input: RunQueryInput[],
     @Ctx() context: AppContext
   ): Promise<RunQueryResultType[]> {
+    AssertReadBatchSize(input.length, context.userPayload.userRecord);
     const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
     for (const item of input) {
       await this.assertSavedQueryAllowedForImpersonation(provider as unknown as IMetadataProvider, context.userPayload, item);
@@ -874,7 +894,10 @@ export class RunQueryResolver extends ResolverBase {
     }));
 
     // Execute all queries in parallel using the batch method
-    const results = await rq.RunQueries(params, context.userPayload.userRecord);
+    const results = await rq.RunQueries(params, context.userPayload.userRecord).catch(error => {
+      const failure = queryFailure(error);
+      return params.map(() => failure);
+    });
 
     // Map results to output format
     return results.map((result, index) => {
@@ -884,12 +907,12 @@ export class RunQueryResolver extends ResolverBase {
         QueryName: result.QueryName || inputItem.QueryName || 'Unknown Query',
         Success: result.Success ?? false,
         // fls-guard: saved-query rows. Its SQL is refused before it runs if it reads a field the caller is denied, unless the query has `MJ: Query Permissions` rows, which authorize it by role alone
-        Results: JSON.stringify(result.Results ?? null),
+        Results: JSON.stringify(result.Success ? result.Results ?? null : []),
         RowCount: result.RowCount ?? 0,
         TotalRowCount: result.TotalRowCount ?? 0,
         ExecutionTime: result.ExecutionTime ?? 0,
-        ErrorMessage: result.ErrorMessage || '',
-        AppliedParameters: result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
+        ErrorMessage: result.Success ? '' : queryMessage(result, result.ErrorMessage),
+        AppliedParameters: result.Success && result.AppliedParameters ? JSON.stringify(result.AppliedParameters) : undefined,
         PageNumber: result.PageNumber,
         PageSize: result.PageSize,
         CacheHit: (result as Record<string, unknown>).CacheHit as boolean | undefined,
@@ -913,6 +936,7 @@ export class RunQueryResolver extends ResolverBase {
     // Check API key scope authorization for batch query execution
     await this.CheckAPIKeyScopeAuthorization('query:run', '*', context.userPayload);
 
+    AssertReadBatchSize(input.length);
     try {
       const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
       for (const item of input) {
@@ -960,21 +984,20 @@ export class RunQueryResolver extends ResolverBase {
         queryId: result.queryId,
         status: result.status,
         // fls-guard: saved-query rows. Its SQL is refused before it runs if it reads a field the caller is denied, unless the query has `MJ: Query Permissions` rows, which authorize it by role alone
-        Results: result.results ? JSON.stringify(result.results) : undefined,
+        Results: result.status !== 'error' && result.results ? JSON.stringify(result.results) : undefined,
         maxUpdatedAt: result.maxUpdatedAt,
         rowCount: result.rowCount,
-        errorMessage: result.errorMessage,
+        errorMessage: result.errorMessage || result.status === 'error' ? queryMessage(result, result.errorMessage) : undefined,
         definitionHash: result.definitionHash,
       }));
 
       return {
         success: response.success,
         results: transformedResults,
-        errorMessage: response.errorMessage,
+        errorMessage: response.errorMessage || !response.success ? queryMessage(response, response.errorMessage) : undefined,
       };
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Unknown error occurred';
-      LogError(err);
+      const errorMessage = queryFailure(err).ErrorMessage;
       return {
         success: false,
         results: [],

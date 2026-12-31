@@ -2310,6 +2310,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
+    * * Description: Unique identifier for the agent channel policy rule.
     */
     get ID(): string {
         return this.Get('ID');
@@ -2323,6 +2324,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Agent User Policy Communication Channel
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent User Policy Communication Channels (vwAIAgentUserPolicyCommunicationChannels.ID)
+    * * Description: Foreign key to the parent agent user policy communication channel.
     */
     get AgentUserPolicyCommunicationChannelID(): string {
         return this.Get('AgentUserPolicyCommunicationChannelID');
@@ -2335,6 +2337,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: Name
     * * Display Name: Name
     * * SQL Data Type: nvarchar(200)
+    * * Description: Human-readable name describing this channel policy rule.
     */
     get Name(): string {
         return this.Get('Name');
@@ -2347,6 +2350,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: Description
     * * Display Name: Description
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional plain-English explanation of when this rule matches and what it permits.
     */
     get Description(): string | null {
         return this.Get('Description');
@@ -2360,6 +2364,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Rule Order
     * * SQL Data Type: int
     * * Default Value: 100
+    * * Description: Deterministic sort order used when displaying and evaluating channel policy rules.
     */
     get RuleOrder(): number {
         return this.Get('RuleOrder');
@@ -2373,6 +2378,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Is Active
     * * SQL Data Type: bit
     * * Default Value: 1
+    * * Description: When 1, this rule participates in channel policy evaluation; inactive rules are ignored.
     */
     get IsActive(): boolean {
         return this.Get('IsActive');
@@ -2411,6 +2417,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: AllowedSubAgentIDsJSON
     * * Display Name: Allowed Sub Agent IDs JSON
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents.
     */
     get AllowedSubAgentIDsJSON(): string | null {
         return this.Get('AllowedSubAgentIDsJSON');
@@ -2423,6 +2430,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: AllowedSkillIDsJSON
     * * Display Name: Allowed Skill IDs JSON
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills.
     */
     get AllowedSkillIDsJSON(): string | null {
         return this.Get('AllowedSkillIDsJSON');
@@ -2435,6 +2443,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: BoundActionParamsJSON
     * * Display Name: Bound Action Params JSON
     * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions.
     */
     get BoundActionParamsJSON(): string | null {
         return this.Get('BoundActionParamsJSON');
@@ -2448,6 +2457,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Requires Approval
     * * SQL Data Type: bit
     * * Default Value: 1
+    * * Description: When 1, side-effect actions and external replies require explicit owner approval before executing.
     */
     get RequiresApproval(): boolean {
         return this.Get('RequiresApproval');
@@ -2461,6 +2471,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Allow External Send
     * * SQL Data Type: bit
     * * Default Value: 0
+    * * Description: When 1, permits external outbound delivery without manual approval when also permitted by org policy.
     */
     get AllowExternalSend(): boolean {
         return this.Get('AllowExternalSend');
@@ -2474,6 +2485,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Max Agent Turns Per Thread
     * * SQL Data Type: int
     * * Default Value: 3
+    * * Description: Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts.
     */
     get MaxAgentTurnsPerThread(): number {
         return this.Get('MaxAgentTurnsPerThread');
@@ -2487,6 +2499,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Max Replies Per Thread Per Hour
     * * SQL Data Type: int
     * * Default Value: 5
+    * * Description: Maximum outbound replies permitted on a single thread within any rolling one-hour window.
     */
     get MaxRepliesPerThreadPerHour(): number {
         return this.Get('MaxRepliesPerThreadPerHour');
@@ -2499,6 +2512,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: DailySpendCapUSD
     * * Display Name: Daily Spend Cap USD
     * * SQL Data Type: decimal(12, 4)
+    * * Description: Optional daily AI spend ceiling in USD for runs matched under this rule.
     */
     get DailySpendCapUSD(): number | null {
         return this.Get('DailySpendCapUSD');
@@ -2511,6 +2525,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: PerSenderDailySpendCapUSD
     * * Display Name: Per Sender Daily Spend Cap USD
     * * SQL Data Type: decimal(12, 4)
+    * * Description: Optional per-sender daily AI spend ceiling in USD to contain inbound floods.
     */
     get PerSenderDailySpendCapUSD(): number | null {
         return this.Get('PerSenderDailySpendCapUSD');
@@ -2541,6 +2556,7 @@ export class MJAIAgentChannelPolicyRuleEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: PresetKey
     * * Display Name: Preset Key
     * * SQL Data Type: nvarchar(60)
+    * * Description: Optional starter preset identifier linking this rule to a ready-made plain-English template.
     */
     get PresetKey(): string | null {
         return this.Get('PresetKey');
@@ -2606,6 +2622,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
+    * * Description: Unique identifier for the channel rate ledger bucket row.
     */
     get ID(): string {
         return this.Get('ID');
@@ -2619,6 +2636,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Agent ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: Foreign key to the AI Agent whose channel activity is metered in this ledger row.
     */
     get AgentID(): string {
         return this.Get('AgentID');
@@ -2632,6 +2650,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Owner User ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Foreign key to the owning User for this agent channel ledger bucket.
     */
     get OwnerUserID(): string {
         return this.Get('OwnerUserID');
@@ -2644,6 +2663,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: ChannelKey
     * * Display Name: Channel Key
     * * SQL Data Type: nvarchar(40)
+    * * Description: Communication channel key (for example email or sms) scoped to this rate bucket.
     */
     get ChannelKey(): string {
         return this.Get('ChannelKey');
@@ -2664,6 +2684,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     *   * SenderDailySpend
     *   * ThreadAgentTurns
     *   * ThreadHourlyReplies
+    * * Description: Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily).
     */
     get BucketType(): 'AgentDailySpend' | 'OrgDailySpend' | 'PoliteDeclineDaily' | 'SenderDailySpend' | 'ThreadAgentTurns' | 'ThreadHourlyReplies' {
         return this.Get('BucketType');
@@ -2676,6 +2697,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: BucketKey
     * * Display Name: Bucket Key
     * * SQL Data Type: nvarchar(320)
+    * * Description: Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID).
     */
     get BucketKey(): string {
         return this.Get('BucketKey');
@@ -2688,6 +2710,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: WindowStart
     * * Display Name: Window Start
     * * SQL Data Type: datetimeoffset
+    * * Description: Inclusive UTC start timestamp of this fixed rate or spend window.
     */
     get WindowStart(): Date {
         return this.Get('WindowStart');
@@ -2700,6 +2723,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: WindowEnd
     * * Display Name: Window End
     * * SQL Data Type: datetimeoffset
+    * * Description: Exclusive UTC end timestamp of this fixed rate or spend window.
     */
     get WindowEnd(): Date {
         return this.Get('WindowEnd');
@@ -2713,6 +2737,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Event Count
     * * SQL Data Type: int
     * * Default Value: 0
+    * * Description: Cumulative count of metered turns, replies, or polite declines recorded in this window.
     */
     get EventCount(): number {
         return this.Get('EventCount');
@@ -2726,6 +2751,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Display Name: Spend (USD)
     * * SQL Data Type: decimal(12, 6)
     * * Default Value: 0
+    * * Description: Cumulative AI spend in USD recorded in this window.
     */
     get SpendUSD(): number {
         return this.Get('SpendUSD');
@@ -2738,6 +2764,7 @@ export class MJAIAgentChannelRateLedgerEntity extends BaseEntity<MJAIAgentChanne
     * * Field Name: AlertSentAt
     * * Display Name: Alert Sent At
     * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts.
     */
     get AlertSentAt(): Date | null {
         return this.Get('AlertSentAt');
@@ -9152,6 +9179,16 @@ export class MJAIAgentPersonaEntity extends BaseEntity<MJAIAgentPersonaEntityTyp
     get Persona(): string | null {
         return this.Get('Persona');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(358)
+    * * Description: The agent's name, then the persona's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -15114,6 +15151,16 @@ export class MJAIAgentSkillEntity extends BaseEntity<MJAIAgentSkillEntityType> {
     */
     get Skill(): string | null {
         return this.Get('Skill');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(513)
+    * * Description: The agent's name, then the skill's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -24182,6 +24229,16 @@ export class MJAIModelPersonaEntity extends BaseEntity<MJAIModelPersonaEntityTyp
     get Persona(): string | null {
         return this.Get('Persona');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(153)
+    * * Description: The model's name, then the persona's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -24750,6 +24807,11 @@ export interface MJAIModelTypeEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -25625,6 +25687,11 @@ export interface MJAIModelVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -26692,6 +26759,11 @@ export interface MJAIModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -28485,6 +28557,11 @@ export interface MJAIPromptModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -31526,6 +31603,11 @@ export interface MJAIPromptEntity_RealtimeTurnDetectionSettings {
      */
     SilenceDurationMs?: number;
     /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
+    /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
      */
@@ -33844,6 +33926,16 @@ export class MJAISkillActionEntity extends BaseEntity<MJAISkillActionEntityType>
     get Action(): string | null {
         return this.Get('Action');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(683)
+    * * Description: The skill's name, then the action's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -35248,6 +35340,11 @@ export interface MJAIVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -38149,6 +38246,15 @@ export class MJActionExecutionLogEntity extends BaseEntity<MJActionExecutionLogE
     */
     get User(): string | null {
         return this.Get('User');
+    }
+
+    /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
     }
 
     /**
@@ -41159,6 +41265,16 @@ export class MJApplicationRoleEntity extends BaseEntity<MJApplicationRoleEntityT
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(153)
+    * * Description: The application's name, then the role's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -77469,9 +77585,12 @@ export class MJEngagementEventEntity extends BaseEntity<MJEngagementEventEntityT
  * Membership itself is L1 inclusion + L2 ranker + L3 `MJ: Form Chrome Rules`
  * + L4 user order. `BaseFormPolicy.DecorateChrome` is cosmetics only.
  *
- * Expand by adding a property here — no schema migration. Anything the engine
+ * Expand by adding a property here — no schema migration. A *setting* the engine
  * filters, sorts, or joins on stays a **column** on `Entity`. Anything the UI
- * consumes at render time belongs in this bag.
+ * consumes at render time belongs in this bag, as do the declarations CodeGen
+ * reads to shape the database: a column declared under
+ * {@link MJEntityEntity_IEntityAdditionalSchemaInfo.NewColumns} sits in this JSON, but the
+ * column it produces is a real view (or table) column.
  *
  * @see guides/FORMS_ARCHITECTURE_GUIDE.md §7d
  */
@@ -77585,6 +77704,234 @@ export interface MJEntityEntity_IEntityConfiguration {
      *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
      */
     UserAuditColumnsNullable?: boolean;
+
+    /**
+     * Schema declarations CodeGen applies to this entity: extra view columns, field
+     * settings, and the sections of `additionalSchemaInfo.json`. Written only by a
+     * metadata push.
+     */
+    AdditionalSchemaInfo?: MJEntityEntity_IEntityAdditionalSchemaInfo;
+}
+
+/**
+ * Schema declarations for one entity. CodeGen merges them, entry by entry, with what
+ * the external `additionalSchemaInfo.json` file declares for the same table; for the
+ * same entry, this wins.
+ */
+export interface MJEntityEntity_IEntityAdditionalSchemaInfo {
+    /** Columns CodeGen adds to the base view (or, with `Computed`, to the table). */
+    NewColumns?: MJEntityEntity_IDeclaredColumn[];
+    /** Properties to set on fields the entity already has. */
+    Fields?: MJEntityEntity_IFieldSettings[];
+    /** Soft primary key. A single entry: it replaces the file's. */
+    PrimaryKey?: MJEntityEntity_ISoftPrimaryKeyDeclaration[];
+    /** Soft foreign keys, one per field. */
+    ForeignKeys?: MJEntityEntity_ISoftForeignKeyDeclaration[];
+    /** Organic keys, one per name. */
+    OrganicKeys?: MJEntityEntity_IOrganicKeyDeclaration[];
+    /** Soft value lists, one per field. */
+    ValueLists?: MJEntityEntity_ISoftValueListDeclaration[];
+    /** Proposed indexes, one per name. */
+    ProposedIndexes?: MJEntityEntity_IProposedIndexDeclaration[];
+    /** Name of the IS-A parent entity. Replaces an `ISARelationships` entry. */
+    ParentEntity?: string;
+    /** Materialize this entity's base view. Replaces a `MaterializedBaseViews` entry. */
+    MaterializedBaseView?: MJEntityEntity_IMaterializedBaseViewDeclaration;
+}
+
+/** A column declared on an entity and defined by an SQL expression. */
+export interface MJEntityEntity_IDeclaredColumn {
+    Name: string;
+    /**
+     * The expression, with the SQL language it is written in. The first entry is the
+     * main one; the rest are alternatives for other databases.
+     */
+    Expressions: MJEntityEntity_IColumnExpression[];
+    /** Make it a real computed column on the table instead of calculating it in the view. */
+    Computed?: boolean;
+    /** What the expression reads. Needed only when CodeGen cannot work it out. */
+    Sources?: MJEntityEntity_IColumnSource[];
+    /** Any `EntityField` property. */
+    Field?: MJEntityEntity_IDeclaredColumnField;
+}
+
+export interface MJEntityEntity_IColumnExpression {
+    /** The keys of MJ's `DatabasePlatform`. */
+    Platform: 'sqlserver' | 'postgresql';
+    SQL: string;
+}
+
+/** One field an expression reads. */
+export interface MJEntityEntity_IColumnSource {
+    Entity: string;
+    Field: string;
+}
+
+/** Properties to set on a field the entity already has. */
+export interface MJEntityEntity_IFieldSettings {
+    Name: string;
+    /** Any `EntityField` property, as for a new column. */
+    Field: MJEntityEntity_IDeclaredColumnField;
+}
+
+/**
+ * `EntityField` properties a declaration can set. `EntityID` and `Name` come from the
+ * entry itself. A test compares this list with the generated `MJEntityFieldEntity`.
+ *
+ * `Type`, `Length`, `Precision`, `Scale`, `AllowsNull`, `Sequence`, `IsVirtual`,
+ * `IsComputed` and `AllowUpdateAPI` describe the column the view really has: CodeGen
+ * fills them in, and fails the run when a declared value disagrees. To change a type,
+ * use `CAST` in the expression.
+ */
+export interface MJEntityEntity_IDeclaredColumnField {
+    ID?: string;
+    Sequence?: number;
+    DisplayName?: string | null;
+    Description?: string | null;
+    AutoUpdateDescription?: boolean;
+    IsPrimaryKey?: boolean;
+    IsUnique?: boolean;
+    Category?: string | null;
+    Type?: string;
+    Length?: number | null;
+    Precision?: number | null;
+    Scale?: number | null;
+    AllowsNull?: boolean;
+    DefaultValue?: string | null;
+    AutoIncrement?: boolean;
+    ValueListType?: 'List' | 'ListOrUserEntry' | 'None';
+    ExtendedType?: 'Code' | 'Color' | 'Email' | 'FaceTime' | 'Geo' | 'GeoAddress' | 'GeoCity' | 'GeoCountry' | 'GeoLatitude' | 'GeoLongitude' | 'GeoPostalCode' | 'GeoStateProvince' | 'HTML' | 'Icon' | 'Image' | 'JSON' | 'MSTeams' | 'Markdown' | 'Other' | 'SIP' | 'SMS' | 'Skype' | 'Tel' | 'URL' | 'WhatsApp' | 'ZoomMtg' | null;
+    CodeType?: 'CSS' | 'HTML' | 'JavaScript' | 'Other' | 'SQL' | 'TypeScript' | null;
+    DefaultInView?: boolean;
+    ViewCellTemplate?: string | null;
+    DefaultColumnWidth?: number | null;
+    AllowUpdateAPI?: boolean;
+    AllowUpdateInView?: boolean;
+    IncludeInUserSearchAPI?: boolean;
+    FullTextSearchEnabled?: boolean;
+    UserSearchParamFormatAPI?: string | null;
+    IncludeInGeneratedForm?: boolean;
+    GeneratedFormSection?: 'Category' | 'Details' | 'Top';
+    IsVirtual?: boolean;
+    IsNameField?: boolean;
+    RelatedEntityID?: string | null;
+    RelatedEntityFieldName?: string | null;
+    IncludeRelatedEntityNameFieldInBaseView?: boolean;
+    RelatedEntityNameFieldMap?: string | null;
+    RelatedEntityDisplayType?: string;
+    EntityIDFieldName?: string | null;
+    ScopeDefault?: string | null;
+    AutoUpdateRelatedEntityInfo?: boolean;
+    ValuesToPackWithSchema?: 'All' | 'Auto' | 'None';
+    Status?: 'Active' | 'Deprecated' | 'Disabled';
+    AutoUpdateIsNameField?: boolean;
+    AutoUpdateDefaultInView?: boolean;
+    AutoUpdateCategory?: boolean;
+    AutoUpdateDisplayName?: boolean;
+    AutoUpdateIncludeInUserSearchAPI?: boolean;
+    Encrypt?: boolean;
+    EncryptionKeyID?: string | null;
+    AllowDecryptInAPI?: boolean;
+    SendEncryptedValue?: boolean;
+    IsSoftPrimaryKey?: boolean;
+    IsSoftForeignKey?: boolean;
+    /** Written to the column as JSON text. */
+    RelatedEntityJoinFields?: MJEntityEntity_IDeclaredRelatedJoinFields | null;
+    JSONType?: string | null;
+    JSONTypeIsArray?: boolean;
+    JSONTypeDefinition?: string | null;
+    UserSearchPredicateAPI?: 'BeginsWith' | 'Contains' | 'EndsWith' | 'Exact';
+    AutoUpdateUserSearchPredicate?: boolean;
+    AutoUpdateFullTextSearch?: boolean;
+    AutoUpdateExtendedType?: boolean;
+    IsComputed?: boolean;
+    /** Written to the column as JSON text. */
+    EmbeddedRecord?: Record<string, unknown> | null;
+    /** Keys of `EntityField.Configuration` other than `DeclaredColumn`, merged into the stored value. */
+    Configuration?: Record<string, unknown> | null;
+    RelatedEntityFilter?: string | null;
+    RelatedEntityOrderBy?: string | null;
+}
+
+/** The value of `EntityField.RelatedEntityJoinFields`. */
+export interface MJEntityEntity_IDeclaredRelatedJoinFields {
+    mode?: 'extend' | 'override' | 'disable';
+    fields?: Array<{ field: string; alias?: string }>;
+}
+
+export interface MJEntityEntity_ISoftPrimaryKeyDeclaration {
+    FieldName: string;
+    Description?: string;
+}
+
+export interface MJEntityEntity_ISoftForeignKeyDeclaration {
+    FieldName: string;
+    SchemaName?: string;
+    RelatedTable: string;
+    RelatedField: string;
+    Description?: string;
+}
+
+export interface MJEntityEntity_ISoftValueListDeclaration {
+    FieldName: string;
+    ValueListType: 'List' | 'ListOrUserEntry';
+    PossibleValues: string[];
+    Description?: string;
+    Confidence?: number;
+}
+
+export interface MJEntityEntity_IProposedIndexDeclaration {
+    Name: string;
+    Columns: string[];
+    IncludeColumns?: string[];
+    IsUnique?: boolean;
+    Description?: string;
+    Reason?: string;
+}
+
+export interface MJEntityEntity_IMaterializedBaseViewDeclaration {
+    /** Optional cron expression for scheduled refresh; omit for manual-only. */
+    RefreshSchedule?: string;
+    /** What this snapshot is good for. */
+    IntendedWorkload?: string;
+}
+
+export interface MJEntityEntity_IOrganicKeyTransitiveViewDeclaration {
+    /** The name for the view (e.g. "vwSubscriberCampaignSendBridge"). */
+    Name: string;
+    /** Defaults to the related entity's schema. */
+    SchemaName?: string;
+    /** The SELECT of the view body, in the target platform's dialect. */
+    SQL: string;
+}
+
+export interface MJEntityEntity_IOrganicKeyRelatedEntityDeclaration {
+    SchemaName: string;
+    TableName: string;
+    /** Direct match: field names in the related entity, aligned with `MatchFieldNames`. */
+    RelatedFieldNames?: string[];
+    /** Transitive match: schema-qualified name of a bridge view or table. */
+    TransitiveObject?: string;
+    TransitiveMatchFieldNames?: string[];
+    TransitiveOutputFieldName?: string;
+    RelatedEntityJoinFieldName?: string;
+    /** CodeGen creates the view and sets `TransitiveObject`. */
+    TransitiveView?: MJEntityEntity_IOrganicKeyTransitiveViewDeclaration;
+    DisplayName?: string;
+    DisplayLocation?: 'After Field Tabs' | 'Before Field Tabs';
+    Sequence?: number;
+}
+
+export interface MJEntityEntity_IOrganicKeyDeclaration {
+    Name: string;
+    Description?: string;
+    MatchFieldNames: string[];
+    /** Default: 'LowerCaseTrim'. */
+    NormalizationStrategy?: 'LowerCaseTrim' | 'Trim' | 'ExactMatch' | 'Custom';
+    /** SQL expression when `NormalizationStrategy` is 'Custom'. Uses `{{FieldName}}`. */
+    CustomNormalizationExpression?: string;
+    Sequence?: number;
+    RelatedEntities: MJEntityEntity_IOrganicKeyRelatedEntityDeclaration[];
 }
 
 /**
@@ -78100,6 +78447,23 @@ export interface MJEntityEntity_IEntitySubtypeSelectorConfig {
      * manually. Defaults to `false`.
      */
     AutoEnsureOnSave?: boolean;
+
+    /**
+     * When `true`, marks this disjoint IS-A parent as a required-subtype ("kind-of-thing" / "Product-style")
+     * family:
+     * - Whenever the selector resolves to a subtype entity, `BaseEntity.Save()` requires that subtype row
+     *   to be attached before saving (records whose selector resolves to `null`, such as a plain Chat
+     *   conversation with no `ExtensionEntity`, remain valid bare parent rows unless a subclass overrides
+     *   `ValidateRequiredSubtype` to forbid `null`).
+     * - Deleting a child directly also deletes its parent in the same transaction (unlike the default
+     *   role model, where deleting a child leaves the parent intact).
+     * - When combined with {@link FoldIntoForm}, the folded subtype section flags a missing subtype
+     *   whenever the selector resolves to an entity that is not attached.
+     *
+     * Valid only on a disjoint parent (`IsParentType === true`, `AllowMultipleSubtypes === false`)
+     * with a non-empty {@link Path}. Defaults to `false`.
+     */
+    RequireResolvedSubtype?: boolean;
 
     /**
      * Controls what happens when a saved record's selector resolves to a different child entity than
@@ -80266,6 +80630,15 @@ export class MJEntityActionFilterEntity extends BaseEntity<MJEntityActionFilterE
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: ActionFilter
     * * Display Name: Action Filter Name
     * * SQL Data Type: nvarchar(MAX)
@@ -80503,12 +80876,31 @@ export class MJEntityActionInvocationEntity extends BaseEntity<MJEntityActionInv
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: InvocationType
     * * Display Name: Invocation Type Name
     * * SQL Data Type: nvarchar(255)
     */
     get InvocationType(): string | null {
         return this.Get('InvocationType');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(941)
+    * * Description: The entity action's name, then the invocation type's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -80659,6 +81051,15 @@ export class MJEntityActionParamEntity extends BaseEntity<MJEntityActionParamEnt
     }
     set LogValue(value: boolean | null) {
         this.Set('LogValue', value);
+    }
+
+    /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
     }
 
     /**
@@ -80915,6 +81316,16 @@ export class MJEntityActionEntity extends BaseEntity<MJEntityActionEntityType> {
     */
     get ScopeEntity(): string | null {
         return this.Get('ScopeEntity');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(683)
+    * * Description: The entity's name, then the action's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -82353,12 +82764,31 @@ export class MJEntityFieldPermissionEntity extends BaseEntity<MJEntityFieldPermi
     }
 
     /**
+    * * Field Name: EntityFieldEntity
+    * * Display Name: Entity Field Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get EntityFieldEntity(): string | null {
+        return this.Get('EntityFieldEntity');
+    }
+
+    /**
     * * Field Name: Role
     * * Display Name: Role
     * * SQL Data Type: nvarchar(50)
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(564)
+    * * Description: The field as Entity.Field, then the role's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -82609,6 +83039,49 @@ export interface MJEntityFieldEntity_IEntityFieldConfiguration {
      * @see plans/record-cloning/README.md §4.3
      */
     Clone?: MJEntityFieldEntity_IEntityFieldCloneConfiguration;
+
+    /**
+     * CodeGen's record of a declared column, written on the generated field and never by
+     * hand. The server hides the column from a user who cannot read one of its sources.
+     */
+    DeclaredColumn?: MJEntityFieldEntity_IDeclaredColumnRecord;
+}
+
+/** What CodeGen applied for one declared column, or for a foreign-key name that copies one. */
+export interface MJEntityFieldEntity_IDeclaredColumnRecord {
+    /**
+     * The entry as applied, unchanged. Each database picks its own entry from
+     * `Expressions`. Absent on a foreign-key name that copies a declared column.
+     */
+    Declaration?: MJEntityFieldEntity_IDeclaredColumnDeclaration;
+    /** Where the entry came from. Only that place can remove the column. */
+    DeclaredIn?: 'Metadata' | 'File';
+    /**
+     * True only while CodeGen adds this column to the table as a computed column. A run that stopped
+     * there leaves it, and it tells the next run that a computed column of this name is CodeGen's.
+     */
+    EnteringTable?: boolean;
+    /** Every field the column reads directly, on this entity and on related ones. */
+    Sources: MJEntityFieldEntity_IDeclaredColumnSource[];
+}
+
+export interface MJEntityFieldEntity_IDeclaredColumnDeclaration {
+    Name: string;
+    Expressions: Array<{ Platform: 'sqlserver' | 'postgresql'; SQL: string }>;
+    Computed?: boolean;
+    Sources?: MJEntityFieldEntity_IDeclaredColumnSource[];
+    /** The `Field` object of the entry, as applied. */
+    Field?: object;
+}
+
+export interface MJEntityFieldEntity_IDeclaredColumnSource {
+    Entity: string;
+    Field: string;
+    /**
+     * True when the field may be read from other records of the column's own entity, as a subquery
+     * on its table does. Such a column needs a user who may read every record of the entity.
+     */
+    OtherRows?: boolean;
 }
 
 /**
@@ -98688,9 +99161,6 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     get SyncCursorJSON(): string | null {
         return this.Get('SyncCursorJSON');
     }
-    set SyncCursorJSON(value: string | null) {
-        this.Set('SyncCursorJSON', value);
-    }
 
     /**
     * * Field Name: SyncPolicyJSON
@@ -98734,9 +99204,6 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     get LastSyncError(): string | null {
         return this.Get('LastSyncError');
     }
-    set LastSyncError(value: string | null) {
-        this.Set('LastSyncError', value);
-    }
 
     /**
     * * Field Name: LastSyncedAt
@@ -98746,9 +99213,6 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     */
     get LastSyncedAt(): Date | null {
         return this.Get('LastSyncedAt');
-    }
-    set LastSyncedAt(value: Date | null) {
-        this.Set('LastSyncedAt', value);
     }
 
     /**
@@ -98797,6 +99261,150 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     }
     set AgentID(value: string | null) {
         this.Set('AgentID', value);
+    }
+
+    /**
+    * * Field Name: SyncLeaseOwner
+    * * Display Name: Sync Lease Owner
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle).
+    */
+    get SyncLeaseOwner(): string | null {
+        return this.Get('SyncLeaseOwner');
+    }
+
+    /**
+    * * Field Name: SyncLeaseExpiresAt
+    * * Display Name: Sync Lease Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover.
+    */
+    get SyncLeaseExpiresAt(): Date | null {
+        return this.Get('SyncLeaseExpiresAt');
+    }
+
+    /**
+    * * Field Name: LastBackgroundSyncAt
+    * * Display Name: Last Background Sync At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent scheduled background sync attempt for this account.
+    */
+    get LastBackgroundSyncAt(): Date | null {
+        return this.Get('LastBackgroundSyncAt');
+    }
+
+    /**
+    * * Field Name: NextBackgroundSyncAt
+    * * Display Name: Next Background Sync At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required).
+    */
+    get NextBackgroundSyncAt(): Date | null {
+        return this.Get('NextBackgroundSyncAt');
+    }
+
+    /**
+    * * Field Name: ConsecutiveSyncErrors
+    * * Display Name: Consecutive Sync Errors
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication.
+    */
+    get ConsecutiveSyncErrors(): number {
+        return this.Get('ConsecutiveSyncErrors');
+    }
+
+    /**
+    * * Field Name: ReauthNotifiedAt
+    * * Display Name: Reauth Notified At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync.
+    */
+    get ReauthNotifiedAt(): Date | null {
+        return this.Get('ReauthNotifiedAt');
+    }
+
+    /**
+    * * Field Name: ReauthNotificationPending
+    * * Display Name: Reauth Notification Pending
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated.
+    */
+    get ReauthNotificationPending(): boolean {
+        return this.Get('ReauthNotificationPending');
+    }
+
+    /**
+    * * Field Name: LastReauthEpisodeConnectedAt
+    * * Display Name: Last Reauth Episode Connected At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets.
+    */
+    get LastReauthEpisodeConnectedAt(): Date | null {
+        return this.Get('LastReauthEpisodeConnectedAt');
+    }
+
+    /**
+    * * Field Name: ReauthEpisodeID
+    * * Display Name: Reauth Episode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy).
+    */
+    get ReauthEpisodeID(): string | null {
+        return this.Get('ReauthEpisodeID');
+    }
+
+    /**
+    * * Field Name: ReauthNotificationClaimExpiresAt
+    * * Display Name: Reauth Notification Claim Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode.
+    */
+    get ReauthNotificationClaimExpiresAt(): Date | null {
+        return this.Get('ReauthNotificationClaimExpiresAt');
+    }
+
+    /**
+    * * Field Name: SyncConfigRevision
+    * * Display Name: Sync Config Revision
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits.
+    */
+    get SyncConfigRevision(): number {
+        return this.Get('SyncConfigRevision');
+    }
+
+    /**
+    * * Field Name: CursorResetRevision
+    * * Display Name: Cursor Reset Revision
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset.
+    */
+    get CursorResetRevision(): number {
+        return this.Get('CursorResetRevision');
+    }
+
+    /**
+    * * Field Name: ProviderRetryAfterUntil
+    * * Display Name: Provider Retry After Until
+    * * SQL Data Type: datetimeoffset
+    * * Description: Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits.
+    */
+    get ProviderRetryAfterUntil(): Date | null {
+        return this.Get('ProviderRetryAfterUntil');
+    }
+
+    /**
+    * * Field Name: BackgroundSyncIntervalMinutes
+    * * Display Name: Background Sync Interval Minutes
+    * * SQL Data Type: int
+    * * Description: Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes).
+    */
+    get BackgroundSyncIntervalMinutes(): number | null {
+        return this.Get('BackgroundSyncIntervalMinutes');
     }
 
     /**
@@ -124528,6 +125136,59 @@ export class MJPageEntity extends BaseEntity<MJPageEntityType> {
     }
 
     /**
+    * * Field Name: IsPasswordProtected
+    * * Display Name: Is Password Protected
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When 1, PagesEdgeRouter requires a valid signed unlock cookie or passcode verification before serving this page.
+    */
+    get IsPasswordProtected(): boolean {
+        return this.Get('IsPasswordProtected');
+    }
+    set IsPasswordProtected(value: boolean) {
+        this.Set('IsPasswordProtected', value);
+    }
+
+    /**
+    * * Field Name: PasswordHash
+    * * Display Name: Password Hash
+    * * SQL Data Type: nvarchar(512)
+    * * Description: Salted scrypt password hash (scrypt$N$r$p$<salt>$<hash>) managed exclusively by server-side password actions and redacted from non-system reads.
+    */
+    get PasswordHash(): string | null {
+        return this.Get('PasswordHash');
+    }
+    set PasswordHash(value: string | null) {
+        this.Set('PasswordHash', value);
+    }
+
+    /**
+    * * Field Name: PasswordHint
+    * * Display Name: Password Hint
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional short non-secret hint displayed on the BrandKit-styled passcode unlock page.
+    */
+    get PasswordHint(): string | null {
+        return this.Get('PasswordHint');
+    }
+    set PasswordHint(value: string | null) {
+        this.Set('PasswordHint', value);
+    }
+
+    /**
+    * * Field Name: PasswordUpdatedAt
+    * * Display Name: Password Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the last password set, rotation, or removal; embedded in signed unlock cookies so password changes immediately invalidate prior sessions.
+    */
+    get PasswordUpdatedAt(): Date | null {
+        return this.Get('PasswordUpdatedAt');
+    }
+    set PasswordUpdatedAt(value: Date | null) {
+        this.Set('PasswordUpdatedAt', value);
+    }
+
+    /**
     * * Field Name: ParentPage
     * * Display Name: Parent Page
     * * SQL Data Type: nvarchar(200)
@@ -137769,6 +138430,174 @@ export class MJRemoteOperationEntity extends BaseEntity<MJRemoteOperationEntityT
     }
 
     /**
+    * * Field Name: ExposureTier
+    * * Display Name: Exposure Tier
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Internal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+    * * Description: Publication exposure tier for this Remote Operation: Internal (staff/server only), AuthenticatedExternal (authenticated external surfaces), or PublicAnonymous (publicly callable on external surfaces). Effective policy is Code Floor intersect Release Metadata intersect Operator Override.
+    */
+    get ExposureTier(): 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous' {
+        return this.Get('ExposureTier');
+    }
+    set ExposureTier(value: 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous') {
+        this.Set('ExposureTier', value);
+    }
+
+    /**
+    * * Field Name: ApplicationID
+    * * Display Name: Application ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+    * * Description: Optional foreign key to Application for application-level Remote Operation governance and scoping.
+    */
+    get ApplicationID(): string | null {
+        return this.Get('ApplicationID');
+    }
+    set ApplicationID(value: string | null) {
+        this.Set('ApplicationID', value);
+    }
+
+    /**
+    * * Field Name: AuthorizationID
+    * * Display Name: Authorization ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Authorizations (vwAuthorizations.ID)
+    * * Description: Optional foreign key to Authorization evaluated centrally via AuthorizationEvaluator before invoking this Remote Operation.
+    */
+    get AuthorizationID(): string | null {
+        return this.Get('AuthorizationID');
+    }
+    set AuthorizationID(value: string | null) {
+        this.Set('AuthorizationID', value);
+    }
+
+    /**
+    * * Field Name: AllowedPrincipalClasses
+    * * Display Name: Allowed Principal Classes
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Optional comma-delimited allowlist of principal authentication classes permitted to invoke this operation (UserJWT, APIKey, MagicLink, PublicAnonymous, System). NULL inherits tier defaults.
+    */
+    get AllowedPrincipalClasses(): string | null {
+        return this.Get('AllowedPrincipalClasses');
+    }
+    set AllowedPrincipalClasses(value: string | null) {
+        this.Set('AllowedPrincipalClasses', value);
+    }
+
+    /**
+    * * Field Name: SideEffectClass
+    * * Display Name: Side Effect Class
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Write
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin
+    *   * Read
+    *   * Write
+    * * Description: Coarse side-effect classification: Read, Write, or Admin. Drives HTTP GET eligibility (Read + PublicAnonymous only) and public exposure invariants.
+    */
+    get SideEffectClass(): 'Admin' | 'Read' | 'Write' {
+        return this.Get('SideEffectClass');
+    }
+    set SideEffectClass(value: 'Admin' | 'Read' | 'Write') {
+        this.Set('SideEffectClass', value);
+    }
+
+    /**
+    * * Field Name: MaxCallsPerMinute
+    * * Display Name: Max Calls Per Minute
+    * * SQL Data Type: int
+    * * Description: Optional per-principal sliding-window rate limit (maximum calls per minute) enforced centrally in the Remote Operation dispatcher.
+    */
+    get MaxCallsPerMinute(): number | null {
+        return this.Get('MaxCallsPerMinute');
+    }
+    set MaxCallsPerMinute(value: number | null) {
+        this.Set('MaxCallsPerMinute', value);
+    }
+
+    /**
+    * * Field Name: MaxInputBytes
+    * * Display Name: Max Input Bytes
+    * * SQL Data Type: int
+    * * Description: Optional maximum serialized input payload size in bytes enforced before scope resolution and handler execution.
+    */
+    get MaxInputBytes(): number | null {
+        return this.Get('MaxInputBytes');
+    }
+    set MaxInputBytes(value: number | null) {
+        this.Set('MaxInputBytes', value);
+    }
+
+    /**
+    * * Field Name: DefaultAuditLevel
+    * * Display Name: Default Audit Level
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Errors
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Always
+    *   * Errors
+    *   * None
+    * * Description: Default audit-logging verbosity for invocations of this operation: None, Errors (log failures only), or Always (log every invocation).
+    */
+    get DefaultAuditLevel(): 'Always' | 'Errors' | 'None' {
+        return this.Get('DefaultAuditLevel');
+    }
+    set DefaultAuditLevel(value: 'Always' | 'Errors' | 'None') {
+        this.Set('DefaultAuditLevel', value);
+    }
+
+    /**
+    * * Field Name: OperatorExposureOverride
+    * * Display Name: Operator Exposure Override
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedExternal
+    *   * Internal
+    *   * PublicAnonymous
+    * * Description: Sync-exempt operator exposure ceiling override (Internal, AuthenticatedExternal, or PublicAnonymous). Can only demote below Code Floor and Release Metadata; preserved across metadata sync.
+    */
+    get OperatorExposureOverride(): 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous' | null {
+        return this.Get('OperatorExposureOverride');
+    }
+    set OperatorExposureOverride(value: 'AuthenticatedExternal' | 'Internal' | 'PublicAnonymous' | null) {
+        this.Set('OperatorExposureOverride', value);
+    }
+
+    /**
+    * * Field Name: OperatorIsInvokableOverride
+    * * Display Name: Operator Is Invokable Override
+    * * SQL Data Type: bit
+    * * Description: Sync-exempt operator emergency kill-switch. When 0, invocation is refused across all channels even when Status is Active; preserved across metadata sync.
+    */
+    get OperatorIsInvokableOverride(): boolean | null {
+        return this.Get('OperatorIsInvokableOverride');
+    }
+    set OperatorIsInvokableOverride(value: boolean | null) {
+        this.Set('OperatorIsInvokableOverride', value);
+    }
+
+    /**
+    * * Field Name: OperatorMaxCallsPerMinuteOverride
+    * * Display Name: Operator Max Calls Per Minute Override
+    * * SQL Data Type: int
+    * * Description: Sync-exempt operator rate-limit ceiling override (maximum calls per minute). Tightens below MaxCallsPerMinute when lower; preserved across metadata sync.
+    */
+    get OperatorMaxCallsPerMinuteOverride(): number | null {
+        return this.Get('OperatorMaxCallsPerMinuteOverride');
+    }
+    set OperatorMaxCallsPerMinuteOverride(value: number | null) {
+        this.Set('OperatorMaxCallsPerMinuteOverride', value);
+    }
+
+    /**
     * * Field Name: Category
     * * Display Name: Category Name
     * * SQL Data Type: nvarchar(255)
@@ -137784,6 +138613,24 @@ export class MJRemoteOperationEntity extends BaseEntity<MJRemoteOperationEntityT
     */
     get CodeApprovedByUser(): string | null {
         return this.Get('CodeApprovedByUser');
+    }
+
+    /**
+    * * Field Name: Application
+    * * Display Name: Application
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Application(): string | null {
+        return this.Get('Application');
+    }
+
+    /**
+    * * Field Name: Authorization
+    * * Display Name: Authorization
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Authorization(): string | null {
+        return this.Get('Authorization');
     }
 }
 
@@ -156369,6 +157216,16 @@ export class MJTaskDependencyEntity extends BaseEntity<MJTaskDependencyEntityTyp
     get DependsOnTask(): string | null {
         return this.Get('DependsOnTask');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(513)
+    * * Description: The task's name, then the name of the task it depends on.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -162320,6 +163177,16 @@ export class MJTestSuiteTestEntity extends BaseEntity<MJTestSuiteTestEntityType>
     */
     get Test(): string | null {
         return this.Get('Test');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(513)
+    * * Description: The suite's name, then the test's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -172113,6 +172980,16 @@ export class MJUserRoleEntity extends BaseEntity<MJUserRoleEntityType> {
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(153)
+    * * Description: The user's name, then the role's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 

@@ -19,9 +19,9 @@
  * @module @memberjunction/templates
  */
 import nunjucks from 'nunjucks';
-import { IsInheritedMemberName } from './InheritedMemberNames';
-import { AssertTemplateTreeIsSafe } from './NunjucksCompileGuard';
-import { TemplateSandboxError } from './TemplateSandboxError';
+import { IsInheritedMemberName } from './InheritedMemberNames.js';
+import { AssertTemplateTreeIsSafe } from './NunjucksCompileGuard.js';
+import { TemplateSandboxError } from './TemplateSandboxError.js';
 
 /** The parts of a nunjucks render context the guard reads. */
 interface NunjucksRenderContext {
@@ -81,7 +81,7 @@ interface NunjucksInternals {
     lexer: object;
     nodes: object;
 }
-const NUNJUCKS = nunjucks as unknown as NunjucksInternals;
+const NUNJUCKS = nunjucks as typeof nunjucks & NunjucksInternals;
 
 /** Any function a guard can replace. */
 type GuardableHook = (...args: never[]) => unknown;

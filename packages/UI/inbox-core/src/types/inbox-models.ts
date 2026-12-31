@@ -381,6 +381,26 @@ export interface InboxAccountModel {
   AccountScope: 'Personal' | 'OrgShared' | 'NativeVirtual';
   HealthStatus: InboxAccountHealth;
   LastSyncedAt?: string | null;
+  /** Timestamp of the most recent scheduled background sync attempt for this account. */
+  LastBackgroundSyncAt?: string | null;
+  /** Next scheduled UTC timestamp when background sync will evaluate this account. */
+  NextBackgroundSyncAt?: string | null;
+  /** Sanitized diagnostic error from the most recent failed sync attempt, if any. */
+  LastSyncError?: string | null;
+  /** Count of consecutive failed sync attempts driving exponential backoff. */
+  ConsecutiveSyncErrors?: number;
+  /** Timestamp when the owner was notified of a required re-authentication. */
+  ReauthNotifiedAt?: string | null;
+  /** Optional per-account background sync interval override in minutes (null = org default). */
+  BackgroundSyncIntervalMinutes?: number | null;
+  /** Organization default background sync interval in minutes (Inbox.BackgroundSyncDefaultIntervalMinutes). */
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  /** Admin-enforced minimum background sync interval in minutes (Inbox.BackgroundSyncMinIntervalMinutes). */
+  BackgroundSyncMinIntervalMinutes?: number;
+  /** Whether organization policy allows users to override per-account background sync intervals. */
+  BackgroundSyncAllowUserOverride?: boolean;
+  /** Whether the server-side Unified Inbox Background Sync scheduled job is currently Active. */
+  BackgroundSyncJobEnabled?: boolean;
   IsActive: boolean;
   /** Optional display group label override configured via `SyncPolicyJSON.GroupLabel` / `DisplayName`. */
   GroupLabel?: string | null;
@@ -410,6 +430,16 @@ export interface InboxSyncAccountResult {
   AccountID: string;
   SyncedThreads: number;
   SyncedMessages: number;
+  /** True when another worker or tab already held the atomic DB sync lease for this account. */
+  AlreadyInProgress?: boolean;
+  /** Updated account health status after the sync attempt. */
+  HealthStatus?: InboxAccountHealth;
+  /** Optional provider Retry-After delay in seconds when HTTP 429 throttled. */
+  RetryAfterSeconds?: number;
+  /** True when a once-only reauth notification was dispatched for this failure. */
+  ReauthNotified?: boolean;
+  /** Next scheduled background sync timestamp after this attempt. */
+  NextBackgroundSyncAt?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -460,6 +490,8 @@ export interface InboxUpdateAccountSyncPolicyRequest {
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
+  /** Optional per-account background sync interval override in minutes (null restores org default). */
+  BackgroundSyncIntervalMinutes?: number | null;
 }
 
 /** Result returned by host `OnUpdateAccountSyncPolicy` callback (`Inbox.UpdateAccountSyncPolicy`). */
@@ -472,6 +504,10 @@ export interface InboxUpdateAccountSyncPolicyResult {
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
   MaxSyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
   ErrorMessage?: string | null;
 }
 
@@ -510,8 +546,12 @@ export type InboxThreadViewMode = 'classic' | 'timeline';
 export type InboxHtmlEmailCanvasMode = 'match-theme' | 'light-paper';
 /** Outlook-style auto-mark-read preference persisted via `UserInfoEngine`. */
 export type InboxAutoMarkReadMode = 'on-open' | 'on-selection-change' | 'manual';
+/** Calendar workspace view mode persisted per user (`'week'` default). */
+export type InboxCalendarViewMode = 'day' | 'week' | 'agenda' | 'month';
+/** Scheduling mode sub-view persisted per user (`'team'` default). */
+export type InboxSchedulingSubViewMode = 'team' | 'booking';
 
-/** Persisted multi-pane layout dimensions, reading, and privacy flags (stored via `UserInfoEngine`). */
+/** Persisted multi-pane layout, stream filter, calendar, reading, and privacy preferences (stored via `UserInfoEngine`). */
 export interface InboxWorkspaceLayoutPrefs {
   NavWidth: number;
   ListWidth: number;
@@ -524,6 +564,16 @@ export interface InboxWorkspaceLayoutPrefs {
   Density: InboxDensity;
   ThreadViewMode: InboxThreadViewMode;
   HtmlEmailCanvasMode?: InboxHtmlEmailCanvasMode;
+  /** Whether the message list filters to unread threads only (`false` = All, `true` = Unread). */
+  UnreadOnly?: boolean;
+  /** Whether the message list filters to threads containing non-inline attachments (`false` default). */
+  HasAttachmentsOnly?: boolean;
+  /** Last active Inbox navigation view (`'inbox'` default). Overridden by explicit URL deep-link params. */
+  ActiveView?: InboxViewKey;
+  /** Last active custom or standard `MJ: User Views` ID (`null` when using built-in views). */
+  ActiveUserViewID?: string | null;
+  /** Active left-rail channel filter ID (`null` = All channels). */
+  ChannelTypeID?: string | null;
   /** Whether sending to external recipients prompts for explicit confirmation (default false). */
   RequireExternalConfirmation?: boolean;
   /** User-configured Undo Send delay in seconds (`0` = send immediately, default `0`). */
@@ -554,8 +604,14 @@ export interface InboxWorkspaceLayoutPrefs {
   BumpOnOwnReply?: InboxBumpOnOwnReplyMode;
   /** Whether the collapsible My Day / Today's Agenda split rail is expanded beside Inbox threads (default `false`). */
   ShowMyDayRail?: boolean;
-  /** Preferred Calendar workspace view mode (`'day' | 'week' | 'agenda'`, default `'week'`). */
-  CalendarViewMode?: 'day' | 'week' | 'agenda';
+  /** Preferred Calendar workspace view mode (`'day' | 'week' | 'agenda' | 'month'`, default `'week'`). */
+  CalendarViewMode?: InboxCalendarViewMode;
+  /** Calendar source IDs toggled off in the My Calendars sidebar (default `[]`). */
+  HiddenCalendarSourceIDs?: string[];
+  /** Whether the top-level Scheduling & Booking panel is active (default `false`). */
+  SchedulingOpen?: boolean;
+  /** Active Scheduling & Booking sub-view (`'team' | 'booking'`, default `'team'`). */
+  SchedulingSubView?: InboxSchedulingSubViewMode;
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -574,6 +630,11 @@ export const INBOX_AUTO_MARK_READ_DELAY_PRESETS: ReadonlyArray<number> = Object.
 export const DEFAULT_INBOX_SYNC_LOOKBACK_DAYS = 30; // balances fast onboarding sync with a full month of context
 /** Standard preset lookback windows (days) offered per account in Account & Sync settings. */
 export const INBOX_SYNC_LOOKBACK_PRESET_DAYS: ReadonlyArray<number> = Object.freeze([7, 30, 90, 365]);
+
+/** Default org background sync interval in minutes when unset in application settings. */
+export const DEFAULT_INBOX_BACKGROUND_SYNC_INTERVAL_MINUTES = 5; // 5-minute default cadence across connected Inbox accounts
+/** Preset per-account background sync intervals (minutes) offered when org policy allows user overrides. */
+export const INBOX_BACKGROUND_SYNC_INTERVAL_PRESET_MINUTES: ReadonlyArray<number> = [1, 5, 10, 15, 30, 60];
 
 /** Default width of the slide-in side-by-side Document Preview Pane in pixels. */
 export const DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX = 480; // balanced side-by-side document reading width alongside the thread
@@ -682,15 +743,47 @@ export function NormalizeInboxLayoutPrefs(
       ? rawShowMyDayRail
       : previous?.ShowMyDayRail ?? false;
   const rawCalendarViewMode = raw?.CalendarViewMode ?? raw?.calendarViewMode;
-  const calendarViewMode: 'week' | 'day' | 'agenda' =
-    rawCalendarViewMode === 'week' || rawCalendarViewMode === 'day' || rawCalendarViewMode === 'agenda'
-      ? rawCalendarViewMode
-      : previous?.CalendarViewMode ?? 'week';
-    const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
+  const calendarViewMode: InboxCalendarViewMode = isCalendarViewMode(rawCalendarViewMode)
+    ? rawCalendarViewMode
+    : previous?.CalendarViewMode ?? 'week';
+  const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
   const bumpOnOwnReply: InboxBumpOnOwnReplyMode =
     rawBumpOnOwnReply === 'chat-only' || rawBumpOnOwnReply === 'always' || rawBumpOnOwnReply === 'never'
       ? rawBumpOnOwnReply
       : previous?.BumpOnOwnReply ?? 'chat-only';
+  const rawUnreadOnly = raw?.UnreadOnly ?? raw?.unreadOnly;
+  const unreadOnly =
+    typeof rawUnreadOnly === 'boolean' ? rawUnreadOnly : previous?.UnreadOnly ?? false;
+  const rawHasAttachmentsOnly = raw?.HasAttachmentsOnly ?? raw?.hasAttachmentsOnly;
+  const hasAttachmentsOnly =
+    typeof rawHasAttachmentsOnly === 'boolean'
+      ? rawHasAttachmentsOnly
+      : previous?.HasAttachmentsOnly ?? false;
+  const rawActiveView = raw?.ActiveView ?? raw?.activeView;
+  const activeView: InboxViewKey = isInboxViewKey(rawActiveView)
+    ? rawActiveView
+    : previous?.ActiveView ?? 'inbox';
+  const hasActiveUserView = raw !== null && raw !== undefined && ('ActiveUserViewID' in raw || 'activeUserViewID' in raw);
+  const activeUserViewID = hasActiveUserView
+    ? normalizeOptionalId(raw?.ActiveUserViewID ?? raw?.activeUserViewID)
+    : previous?.ActiveUserViewID ?? null;
+  const hasChannelType = raw !== null && raw !== undefined && ('ChannelTypeID' in raw || 'channelTypeID' in raw);
+  const channelTypeID = hasChannelType
+    ? normalizeOptionalId(raw?.ChannelTypeID ?? raw?.channelTypeID)
+    : previous?.ChannelTypeID ?? null;
+  const rawHiddenCalendarIds = raw?.HiddenCalendarSourceIDs ?? raw?.hiddenCalendarSourceIDs;
+  const hiddenCalendarSourceIDs = Array.isArray(rawHiddenCalendarIds)
+    ? normalizeStringIdList(rawHiddenCalendarIds)
+    : [...(previous?.HiddenCalendarSourceIDs ?? [])];
+  const rawSchedulingOpen = raw?.SchedulingOpen ?? raw?.schedulingOpen;
+  const schedulingOpen =
+    typeof rawSchedulingOpen === 'boolean'
+      ? rawSchedulingOpen
+      : previous?.SchedulingOpen ?? false;
+  const rawSchedulingSubView = raw?.SchedulingSubView ?? raw?.schedulingSubView;
+  const schedulingSubView: InboxSchedulingSubViewMode = isSchedulingSubViewMode(rawSchedulingSubView)
+    ? rawSchedulingSubView
+    : previous?.SchedulingSubView ?? 'team';
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -706,6 +799,11 @@ export function NormalizeInboxLayoutPrefs(
       htmlCanvas === 'light-paper' || htmlCanvas === 'match-theme'
         ? htmlCanvas
         : previous?.HtmlEmailCanvasMode ?? 'match-theme',
+    UnreadOnly: unreadOnly,
+    HasAttachmentsOnly: hasAttachmentsOnly,
+    ActiveView: activeView,
+    ActiveUserViewID: activeUserViewID,
+    ChannelTypeID: channelTypeID,
     RequireExternalConfirmation:
       typeof reqExt === 'boolean' ? reqExt : previous?.RequireExternalConfirmation ?? false,
     UndoSendDelaySeconds: undoDelay,
@@ -725,7 +823,52 @@ export function NormalizeInboxLayoutPrefs(
     BumpOnOwnReply: bumpOnOwnReply,
     ShowMyDayRail: showMyDayRail,
     CalendarViewMode: calendarViewMode,
+    HiddenCalendarSourceIDs: hiddenCalendarSourceIDs,
+    SchedulingOpen: schedulingOpen,
+    SchedulingSubView: schedulingSubView,
   };
+}
+
+function isInboxViewKey(value: unknown): value is InboxViewKey {
+  return (
+    value === 'inbox' ||
+    value === 'needsReply' ||
+    value === 'starred' ||
+    value === 'snoozed' ||
+    value === 'archive' ||
+    value === 'sent' ||
+    value === 'attachments' ||
+    value === 'calendar'
+  );
+}
+
+function isCalendarViewMode(value: unknown): value is InboxCalendarViewMode {
+  return value === 'day' || value === 'week' || value === 'agenda' || value === 'month';
+}
+
+function isSchedulingSubViewMode(value: unknown): value is InboxSchedulingSubViewMode {
+  return value === 'team' || value === 'booking';
+}
+
+function normalizeOptionalId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function normalizeStringIdList(values: ReadonlyArray<unknown>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of values) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
 }
 
 function normalizeTrustedSenderList(values: ReadonlyArray<unknown>): string[] {
@@ -741,7 +884,7 @@ function normalizeTrustedSenderList(values: ReadonlyArray<unknown>): string[] {
   return out;
 }
 
-/** `MJ: User Settings` key storing unified personal Inbox preferences (layout, sending, sync, triage). */
+/** `MJ: User Settings` key storing unified personal Inbox preferences (layout, stream, calendar, sending, sync, triage, reading, privacy). */
 export const INBOX_USER_SETTINGS_KEY = 'Inbox/UserSettings';
 
 /** Standalone `MJ: User Settings` preference key for opt-in mailbox snooze folder mirroring (default `false`). */
@@ -760,6 +903,7 @@ export interface InboxUserSettings {
     RailMode: 'full' | 'slim' | 'hidden';
     RailWidthPx: number;
     ListWidthPx: number;
+    ListCollapsed: boolean;
     InspectorOpen: boolean;
     InspectorWidthPx: number;
     PreviewPaneWidthPx: number;
@@ -768,8 +912,22 @@ export interface InboxUserSettings {
     EmailBackground: 'theme' | 'light';
     ReadingPaneWidth: InboxReadingPaneWidthMode;
     BumpOnOwnReply: InboxBumpOnOwnReplyMode;
-    ShowMyDayRail?: boolean;
-    CalendarViewMode?: 'day' | 'week' | 'agenda';
+    ShowMyDayRail: boolean;
+    CalendarViewMode: InboxCalendarViewMode;
+  };
+  Stream: {
+    UnreadOnly: boolean;
+    HasAttachmentsOnly: boolean;
+    ActiveView: InboxViewKey;
+    ActiveUserViewID: string | null;
+    ChannelTypeID: string | null;
+  };
+  Calendar: {
+    ViewMode: InboxCalendarViewMode;
+    ShowMyDayRail: boolean;
+    HiddenCalendarSourceIDs: string[];
+    SchedulingOpen: boolean;
+    SchedulingSubView: InboxSchedulingSubViewMode;
   };
   Sending: {
     ConfirmExternalSend: boolean;
@@ -808,6 +966,7 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     RailMode: 'full',
     RailWidthPx: DEFAULT_INBOX_NAV_WIDTH_PX,
     ListWidthPx: DEFAULT_INBOX_LIST_WIDTH_PX,
+    ListCollapsed: false,
     InspectorOpen: true,
     InspectorWidthPx: DEFAULT_INBOX_INSPECTOR_WIDTH_PX,
     PreviewPaneWidthPx: DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
@@ -816,6 +975,22 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     EmailBackground: 'theme',
     ReadingPaneWidth: 'full' as InboxReadingPaneWidthMode,
     BumpOnOwnReply: 'chat-only' as InboxBumpOnOwnReplyMode,
+    ShowMyDayRail: false,
+    CalendarViewMode: 'week' as InboxCalendarViewMode,
+  }),
+  Stream: Object.freeze({
+    UnreadOnly: false,
+    HasAttachmentsOnly: false,
+    ActiveView: 'inbox' as InboxViewKey,
+    ActiveUserViewID: null,
+    ChannelTypeID: null,
+  }),
+  Calendar: Object.freeze({
+    ViewMode: 'week' as InboxCalendarViewMode,
+    ShowMyDayRail: false,
+    HiddenCalendarSourceIDs: [] as string[],
+    SchedulingOpen: false,
+    SchedulingSubView: 'team' as InboxSchedulingSubViewMode,
   }),
   Sending: Object.freeze({
     ConfirmExternalSend: false,
@@ -842,6 +1017,269 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
   }),
 });
 
+function createDefaultInboxUserSettingsClone(): InboxUserSettings {
+  return {
+    Version: 1,
+    Layout: { ...DEFAULT_INBOX_USER_SETTINGS.Layout },
+    Stream: { ...DEFAULT_INBOX_USER_SETTINGS.Stream },
+    Calendar: {
+      ...DEFAULT_INBOX_USER_SETTINGS.Calendar,
+      HiddenCalendarSourceIDs: [...DEFAULT_INBOX_USER_SETTINGS.Calendar.HiddenCalendarSourceIDs],
+    },
+    Sending: { ...DEFAULT_INBOX_USER_SETTINGS.Sending },
+    Sync: { ...DEFAULT_INBOX_USER_SETTINGS.Sync },
+    Triage: { ...DEFAULT_INBOX_USER_SETTINGS.Triage },
+    Reading: { ...DEFAULT_INBOX_USER_SETTINGS.Reading },
+    Privacy: { TrustedImageSenders: [...DEFAULT_INBOX_USER_SETTINGS.Privacy.TrustedImageSenders] },
+  };
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseLayoutSection(layout: Record<string, unknown>, base: InboxUserSettings): void {
+  if (layout['RailMode'] === 'full' || layout['RailMode'] === 'slim' || layout['RailMode'] === 'hidden') {
+    base.Layout.RailMode = layout['RailMode'];
+  }
+  base.Layout.RailWidthPx = paneWidth(
+    typeof layout['RailWidthPx'] === 'number' ? layout['RailWidthPx'] : undefined,
+    base.Layout.RailWidthPx,
+    MIN_INBOX_NAV_WIDTH_PX,
+    MAX_INBOX_NAV_WIDTH_PX,
+  );
+  base.Layout.ListWidthPx = paneWidth(
+    typeof layout['ListWidthPx'] === 'number' ? layout['ListWidthPx'] : undefined,
+    base.Layout.ListWidthPx,
+    MIN_INBOX_LIST_WIDTH_PX,
+    MAX_INBOX_LIST_WIDTH_PX,
+  );
+  if (typeof layout['ListCollapsed'] === 'boolean') {
+    base.Layout.ListCollapsed = layout['ListCollapsed'];
+  }
+  if (typeof layout['InspectorOpen'] === 'boolean') {
+    base.Layout.InspectorOpen = layout['InspectorOpen'];
+  }
+  base.Layout.InspectorWidthPx = paneWidth(
+    typeof layout['InspectorWidthPx'] === 'number' ? layout['InspectorWidthPx'] : undefined,
+    base.Layout.InspectorWidthPx,
+    MIN_INBOX_INSPECTOR_WIDTH_PX,
+    MAX_INBOX_INSPECTOR_WIDTH_PX,
+  );
+  base.Layout.PreviewPaneWidthPx = paneWidth(
+    typeof layout['PreviewPaneWidthPx'] === 'number' ? layout['PreviewPaneWidthPx'] : undefined,
+    base.Layout.PreviewPaneWidthPx,
+    MIN_INBOX_PREVIEW_PANE_WIDTH_PX,
+    MAX_INBOX_PREVIEW_PANE_WIDTH_PX,
+  );
+  if (layout['ThreadViewStyle'] === 'classic' || layout['ThreadViewStyle'] === 'timeline') {
+    base.Layout.ThreadViewStyle = layout['ThreadViewStyle'];
+  }
+  if (layout['Density'] === 'comfortable' || layout['Density'] === 'compact') {
+    base.Layout.Density = layout['Density'];
+  }
+  if (layout['EmailBackground'] === 'theme' || layout['EmailBackground'] === 'light') {
+    base.Layout.EmailBackground = layout['EmailBackground'];
+  }
+  if (layout['ReadingPaneWidth'] === 'full' || layout['ReadingPaneWidth'] === 'focused') {
+    base.Layout.ReadingPaneWidth = layout['ReadingPaneWidth'];
+  }
+  if (
+    layout['BumpOnOwnReply'] === 'chat-only' ||
+    layout['BumpOnOwnReply'] === 'always' ||
+    layout['BumpOnOwnReply'] === 'never'
+  ) {
+    base.Layout.BumpOnOwnReply = layout['BumpOnOwnReply'];
+  }
+  if (typeof layout['ShowMyDayRail'] === 'boolean') {
+    base.Layout.ShowMyDayRail = layout['ShowMyDayRail'];
+    base.Calendar.ShowMyDayRail = layout['ShowMyDayRail'];
+  }
+  if (isCalendarViewMode(layout['CalendarViewMode'])) {
+    base.Layout.CalendarViewMode = layout['CalendarViewMode'];
+    base.Calendar.ViewMode = layout['CalendarViewMode'];
+  }
+}
+
+function parseStreamSection(stream: Record<string, unknown>, base: InboxUserSettings): void {
+  if (typeof stream['UnreadOnly'] === 'boolean') {
+    base.Stream.UnreadOnly = stream['UnreadOnly'];
+  }
+  if (typeof stream['HasAttachmentsOnly'] === 'boolean') {
+    base.Stream.HasAttachmentsOnly = stream['HasAttachmentsOnly'];
+  }
+  if (isInboxViewKey(stream['ActiveView'])) {
+    base.Stream.ActiveView = stream['ActiveView'];
+  }
+  if ('ActiveUserViewID' in stream) {
+    base.Stream.ActiveUserViewID = normalizeOptionalId(stream['ActiveUserViewID']);
+  }
+  if ('ChannelTypeID' in stream) {
+    base.Stream.ChannelTypeID = normalizeOptionalId(stream['ChannelTypeID']);
+  }
+}
+
+function parseCalendarSection(calendar: Record<string, unknown>, base: InboxUserSettings): void {
+  if (isCalendarViewMode(calendar['ViewMode'])) {
+    base.Calendar.ViewMode = calendar['ViewMode'];
+    base.Layout.CalendarViewMode = calendar['ViewMode'];
+  }
+  if (typeof calendar['ShowMyDayRail'] === 'boolean') {
+    base.Calendar.ShowMyDayRail = calendar['ShowMyDayRail'];
+    base.Layout.ShowMyDayRail = calendar['ShowMyDayRail'];
+  }
+  if (Array.isArray(calendar['HiddenCalendarSourceIDs'])) {
+    base.Calendar.HiddenCalendarSourceIDs = normalizeStringIdList(calendar['HiddenCalendarSourceIDs']);
+  }
+  if (typeof calendar['SchedulingOpen'] === 'boolean') {
+    base.Calendar.SchedulingOpen = calendar['SchedulingOpen'];
+  }
+  if (isSchedulingSubViewMode(calendar['SchedulingSubView'])) {
+    base.Calendar.SchedulingSubView = calendar['SchedulingSubView'];
+  }
+}
+
+function parseSendingSection(sending: Record<string, unknown>, base: InboxUserSettings): void {
+  if (typeof sending['ConfirmExternalSend'] === 'boolean') {
+    base.Sending.ConfirmExternalSend = sending['ConfirmExternalSend'];
+  }
+  if (typeof sending['UndoSendDelaySeconds'] === 'number' && Number.isFinite(sending['UndoSendDelaySeconds'])) {
+    base.Sending.UndoSendDelaySeconds = Math.round(
+      Math.max(0, Math.min(MAX_INBOX_UNDO_SEND_DELAY_SECONDS, sending['UndoSendDelaySeconds'])),
+    );
+  }
+  if (sending['DefaultEmailReplyMode'] === 'reply' || sending['DefaultEmailReplyMode'] === 'reply-all') {
+    base.Sending.DefaultEmailReplyMode = sending['DefaultEmailReplyMode'];
+  }
+  if (typeof sending['AlwaysShowEmailComposer'] === 'boolean') {
+    base.Sending.AlwaysShowEmailComposer = sending['AlwaysShowEmailComposer'];
+  }
+}
+
+function parseStandaloneMirrorSnooze(raw: string | null | undefined): boolean | null {
+  if (typeof raw !== 'string') return null;
+  const parsedFlag = raw.trim().toLowerCase();
+  if (parsedFlag === 'true' || parsedFlag === '1') return true;
+  if (parsedFlag === 'false' || parsedFlag === '0') return false;
+  return null;
+}
+
+function parseSyncSection(
+  sync: Record<string, unknown> | null,
+  standaloneMirrorSnoozeRaw: string | null | undefined,
+  base: InboxUserSettings,
+): void {
+  const standalone = parseStandaloneMirrorSnooze(standaloneMirrorSnoozeRaw);
+  if (!sync) {
+    if (standalone !== null) base.Sync.MirrorSnoozeToFolder = standalone;
+    return;
+  }
+  if (typeof sync['AutoSyncIntervalSeconds'] === 'number' && Number.isFinite(sync['AutoSyncIntervalSeconds'])) {
+    const val = sync['AutoSyncIntervalSeconds'];
+    base.Sync.AutoSyncIntervalSeconds = val <= 0 ? 0 : Math.round(Math.max(15, Math.min(3600, val)));
+  }
+  if (typeof sync['SyncTagsToSource'] === 'boolean') {
+    base.Sync.SyncTagsToSource = sync['SyncTagsToSource'];
+  }
+  if (typeof sync['WriteCorrelationIdToSource'] === 'boolean') {
+    base.Sync.WriteCorrelationIdToSource = sync['WriteCorrelationIdToSource'];
+  }
+  if (typeof sync['MirrorSnoozeToFolder'] === 'boolean') {
+    base.Sync.MirrorSnoozeToFolder = sync['MirrorSnoozeToFolder'];
+  } else if (standalone !== null) {
+    base.Sync.MirrorSnoozeToFolder = standalone;
+  }
+}
+
+function parseTriageSection(triage: Record<string, unknown>, base: InboxUserSettings): void {
+  if (typeof triage['SteeringInstructions'] === 'string') {
+    base.Triage.SteeringInstructions = triage['SteeringInstructions'].trim().slice(0, MAX_INBOX_USER_STEERING_CHARS);
+  }
+  if (typeof triage['EnableSmartModelOverride'] === 'boolean') {
+    base.Triage.EnableSmartModelOverride = triage['EnableSmartModelOverride'];
+  }
+  if (typeof triage['SmartOverrideInstructions'] === 'string' && triage['SmartOverrideInstructions'].trim()) {
+    base.Triage.SmartOverrideInstructions = triage['SmartOverrideInstructions'].trim().slice(0, MAX_INBOX_USER_STEERING_CHARS);
+  }
+  if (typeof triage['PreferredSmartPromptID'] === 'string' && triage['PreferredSmartPromptID'].trim()) {
+    base.Triage.PreferredSmartPromptID = triage['PreferredSmartPromptID'].trim();
+  }
+}
+
+function parseReadingSection(reading: Record<string, unknown>, base: InboxUserSettings): void {
+  const modeVal = reading['AutoMarkReadMode'];
+  if (modeVal === 'on-open' || modeVal === 'on-selection-change' || modeVal === 'manual') {
+    base.Reading.AutoMarkReadMode = modeVal;
+  }
+  const delayVal = reading['AutoMarkReadDelaySeconds'];
+  if (typeof delayVal === 'number' && Number.isFinite(delayVal)) {
+    base.Reading.AutoMarkReadDelaySeconds = Math.round(
+      Math.max(0, Math.min(MAX_INBOX_AUTO_MARK_READ_DELAY_SECONDS, delayVal)),
+    );
+  }
+}
+
+function applyLegacyLayoutMigration(legacyLayoutRaw: string, base: InboxUserSettings): void {
+  try {
+    const legacyParsed = JSON.parse(legacyLayoutRaw) as StoredLayout;
+    const normalizedLegacy = NormalizeInboxLayoutPrefs(legacyParsed);
+    base.Layout = {
+      RailMode: normalizedLegacy.NavMode,
+      RailWidthPx: normalizedLegacy.NavWidth,
+      ListWidthPx: normalizedLegacy.ListWidth,
+      ListCollapsed: normalizedLegacy.ListCollapsed,
+      InspectorOpen: !normalizedLegacy.InspectorCollapsed,
+      InspectorWidthPx: normalizedLegacy.InspectorWidth,
+      PreviewPaneWidthPx: normalizedLegacy.PreviewPaneWidth ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
+      ThreadViewStyle: normalizedLegacy.ThreadViewMode,
+      Density: normalizedLegacy.Density,
+      EmailBackground: normalizedLegacy.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
+      ReadingPaneWidth: normalizedLegacy.ReadingPaneWidth ?? 'full',
+      BumpOnOwnReply: normalizedLegacy.BumpOnOwnReply ?? 'chat-only',
+      ShowMyDayRail: normalizedLegacy.ShowMyDayRail ?? false,
+      CalendarViewMode: normalizedLegacy.CalendarViewMode ?? 'week',
+    };
+    base.Stream = {
+      UnreadOnly: normalizedLegacy.UnreadOnly ?? false,
+      HasAttachmentsOnly: normalizedLegacy.HasAttachmentsOnly ?? false,
+      ActiveView: normalizedLegacy.ActiveView ?? 'inbox',
+      ActiveUserViewID: normalizedLegacy.ActiveUserViewID ?? null,
+      ChannelTypeID: normalizedLegacy.ChannelTypeID ?? null,
+    };
+    base.Calendar = {
+      ViewMode: normalizedLegacy.CalendarViewMode ?? 'week',
+      ShowMyDayRail: normalizedLegacy.ShowMyDayRail ?? false,
+      HiddenCalendarSourceIDs: [...(normalizedLegacy.HiddenCalendarSourceIDs ?? [])],
+      SchedulingOpen: normalizedLegacy.SchedulingOpen ?? false,
+      SchedulingSubView: normalizedLegacy.SchedulingSubView ?? 'team',
+    };
+    base.Sending = {
+      ConfirmExternalSend: Boolean(normalizedLegacy.RequireExternalConfirmation),
+      UndoSendDelaySeconds: normalizedLegacy.UndoSendDelaySeconds ?? DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS,
+      DefaultEmailReplyMode: normalizedLegacy.DefaultEmailReplyMode ?? 'reply',
+      AlwaysShowEmailComposer: normalizedLegacy.AlwaysShowEmailComposer ?? false,
+    };
+    base.Sync = {
+      AutoSyncIntervalSeconds: normalizedLegacy.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
+      SyncTagsToSource: normalizedLegacy.SyncTagsToSourceDefault ?? true,
+      WriteCorrelationIdToSource: normalizedLegacy.WriteCorrelationIdToSourceDefault ?? true,
+      MirrorSnoozeToFolder: normalizedLegacy.MirrorSnoozeToFolder ?? false,
+    };
+    base.Reading = {
+      AutoMarkReadMode: normalizedLegacy.AutoMarkReadMode ?? 'on-open',
+      AutoMarkReadDelaySeconds:
+        normalizedLegacy.AutoMarkReadDelaySeconds ?? DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS,
+    };
+    base.Privacy = {
+      TrustedImageSenders: [...(normalizedLegacy.TrustedImageSenders ?? [])],
+    };
+  } catch {
+    // Keep defaults on malformed legacy layout JSON.
+  }
+}
+
 /**
  * Parse unified `Inbox/UserSettings` JSON with transparent backward-compatible fallback migration
  * from legacy `Inbox/LayoutState` and `Inbox/TriageSteering` keys when `Inbox/UserSettings` does not exist yet.
@@ -852,143 +1290,27 @@ export function ParseInboxUserSettings(
   legacySteeringRaw?: string | null,
   standaloneMirrorSnoozeRaw?: string | null,
 ): InboxUserSettings {
-  const base: InboxUserSettings = {
-    Version: 1,
-    Layout: { ...DEFAULT_INBOX_USER_SETTINGS.Layout },
-    Sending: { ...DEFAULT_INBOX_USER_SETTINGS.Sending },
-    Sync: { ...DEFAULT_INBOX_USER_SETTINGS.Sync },
-    Triage: { ...DEFAULT_INBOX_USER_SETTINGS.Triage },
-    Reading: { ...DEFAULT_INBOX_USER_SETTINGS.Reading },
-    Privacy: { TrustedImageSenders: [...DEFAULT_INBOX_USER_SETTINGS.Privacy.TrustedImageSenders] },
-  };
+  const base = createDefaultInboxUserSettingsClone();
 
   if (raw && raw.trim()) {
     try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const layout = parsed['Layout'] as Record<string, unknown> | undefined;
-        if (layout && typeof layout === 'object') {
-          if (layout['RailMode'] === 'full' || layout['RailMode'] === 'slim' || layout['RailMode'] === 'hidden') {
-            base.Layout.RailMode = layout['RailMode'];
-          }
-          base.Layout.RailWidthPx = paneWidth(
-            typeof layout['RailWidthPx'] === 'number' ? layout['RailWidthPx'] : undefined,
-            base.Layout.RailWidthPx,
-            MIN_INBOX_NAV_WIDTH_PX,
-            MAX_INBOX_NAV_WIDTH_PX,
-          );
-          base.Layout.ListWidthPx = paneWidth(
-            typeof layout['ListWidthPx'] === 'number' ? layout['ListWidthPx'] : undefined,
-            base.Layout.ListWidthPx,
-            MIN_INBOX_LIST_WIDTH_PX,
-            MAX_INBOX_LIST_WIDTH_PX,
-          );
-          if (typeof layout['InspectorOpen'] === 'boolean') {
-            base.Layout.InspectorOpen = layout['InspectorOpen'];
-          }
-          base.Layout.InspectorWidthPx = paneWidth(
-            typeof layout['InspectorWidthPx'] === 'number' ? layout['InspectorWidthPx'] : undefined,
-            base.Layout.InspectorWidthPx,
-            MIN_INBOX_INSPECTOR_WIDTH_PX,
-            MAX_INBOX_INSPECTOR_WIDTH_PX,
-          );
-          base.Layout.PreviewPaneWidthPx = paneWidth(
-            typeof layout['PreviewPaneWidthPx'] === 'number' ? layout['PreviewPaneWidthPx'] : undefined,
-            base.Layout.PreviewPaneWidthPx,
-            MIN_INBOX_PREVIEW_PANE_WIDTH_PX,
-            MAX_INBOX_PREVIEW_PANE_WIDTH_PX,
-          );
-          if (layout['ThreadViewStyle'] === 'classic' || layout['ThreadViewStyle'] === 'timeline') {
-            base.Layout.ThreadViewStyle = layout['ThreadViewStyle'];
-          }
-          if (layout['Density'] === 'comfortable' || layout['Density'] === 'compact') {
-            base.Layout.Density = layout['Density'];
-          }
-          if (layout['EmailBackground'] === 'theme' || layout['EmailBackground'] === 'light') {
-            base.Layout.EmailBackground = layout['EmailBackground'];
-          }
-          if (layout['ReadingPaneWidth'] === 'full' || layout['ReadingPaneWidth'] === 'focused') {
-            base.Layout.ReadingPaneWidth = layout['ReadingPaneWidth'];
-          }
-          if (
-            layout['BumpOnOwnReply'] === 'chat-only' ||
-            layout['BumpOnOwnReply'] === 'always' ||
-            layout['BumpOnOwnReply'] === 'never'
-          ) {
-            base.Layout.BumpOnOwnReply = layout['BumpOnOwnReply'];
-          }
-        }
-        const sending = parsed['Sending'] as Record<string, unknown> | undefined;
-        if (sending && typeof sending === 'object') {
-          if (typeof sending['ConfirmExternalSend'] === 'boolean') {
-            base.Sending.ConfirmExternalSend = sending['ConfirmExternalSend'];
-          }
-          if (typeof sending['UndoSendDelaySeconds'] === 'number' && Number.isFinite(sending['UndoSendDelaySeconds'])) {
-            base.Sending.UndoSendDelaySeconds = Math.round(
-              Math.max(0, Math.min(MAX_INBOX_UNDO_SEND_DELAY_SECONDS, sending['UndoSendDelaySeconds'])),
-            );
-          }
-          if (sending['DefaultEmailReplyMode'] === 'reply' || sending['DefaultEmailReplyMode'] === 'reply-all') {
-            base.Sending.DefaultEmailReplyMode = sending['DefaultEmailReplyMode'];
-          }
-          if (typeof sending['AlwaysShowEmailComposer'] === 'boolean') {
-            base.Sending.AlwaysShowEmailComposer = sending['AlwaysShowEmailComposer'];
-          }
-        }
-        const sync = parsed['Sync'] as Record<string, unknown> | undefined;
-        if (sync && typeof sync === 'object') {
-          if (typeof sync['AutoSyncIntervalSeconds'] === 'number' && Number.isFinite(sync['AutoSyncIntervalSeconds'])) {
-            const val = sync['AutoSyncIntervalSeconds'];
-            base.Sync.AutoSyncIntervalSeconds = val <= 0 ? 0 : Math.round(Math.max(15, Math.min(3600, val)));
-          }
-          if (typeof sync['SyncTagsToSource'] === 'boolean') {
-            base.Sync.SyncTagsToSource = sync['SyncTagsToSource'];
-          }
-          if (typeof sync['WriteCorrelationIdToSource'] === 'boolean') {
-            base.Sync.WriteCorrelationIdToSource = sync['WriteCorrelationIdToSource'];
-          }
-          if (typeof sync['MirrorSnoozeToFolder'] === 'boolean') {
-            base.Sync.MirrorSnoozeToFolder = sync['MirrorSnoozeToFolder'];
-          } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
-            const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
-            if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
-            else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
-          }
-        } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
-          const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
-          if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
-          else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
-        }
-        const triage = parsed['Triage'] as Record<string, unknown> | undefined;
-        if (triage && typeof triage === 'object') {
-          if (typeof triage['SteeringInstructions'] === 'string') {
-            base.Triage.SteeringInstructions = triage['SteeringInstructions'].trim().slice(0, MAX_INBOX_USER_STEERING_CHARS);
-          }
-          if (typeof triage['EnableSmartModelOverride'] === 'boolean') {
-            base.Triage.EnableSmartModelOverride = triage['EnableSmartModelOverride'];
-          }
-          if (typeof triage['SmartOverrideInstructions'] === 'string' && triage['SmartOverrideInstructions'].trim()) {
-            base.Triage.SmartOverrideInstructions = triage['SmartOverrideInstructions'].trim().slice(0, MAX_INBOX_USER_STEERING_CHARS);
-          }
-          if (typeof triage['PreferredSmartPromptID'] === 'string' && triage['PreferredSmartPromptID'].trim()) {
-            base.Triage.PreferredSmartPromptID = triage['PreferredSmartPromptID'].trim();
-          }
-        }
-        const reading = parsed['Reading'] as Record<string, unknown> | undefined;
-        if (reading && typeof reading === 'object') {
-          const modeVal = reading['AutoMarkReadMode'];
-          if (modeVal === 'on-open' || modeVal === 'on-selection-change' || modeVal === 'manual') {
-            base.Reading.AutoMarkReadMode = modeVal;
-          }
-          const delayVal = reading['AutoMarkReadDelaySeconds'];
-          if (typeof delayVal === 'number' && Number.isFinite(delayVal)) {
-            base.Reading.AutoMarkReadDelaySeconds = Math.round(
-              Math.max(0, Math.min(MAX_INBOX_AUTO_MARK_READ_DELAY_SECONDS, delayVal)),
-            );
-          }
-        }
-        const privacy = parsed['Privacy'] as Record<string, unknown> | undefined;
-        if (privacy && typeof privacy === 'object' && Array.isArray(privacy['TrustedImageSenders'])) {
+      const parsed = asPlainObject(JSON.parse(raw));
+      if (parsed) {
+        const layout = asPlainObject(parsed['Layout']);
+        if (layout) parseLayoutSection(layout, base);
+        const stream = asPlainObject(parsed['Stream']);
+        if (stream) parseStreamSection(stream, base);
+        const calendar = asPlainObject(parsed['Calendar']);
+        if (calendar) parseCalendarSection(calendar, base);
+        const sending = asPlainObject(parsed['Sending']);
+        if (sending) parseSendingSection(sending, base);
+        parseSyncSection(asPlainObject(parsed['Sync']), standaloneMirrorSnoozeRaw, base);
+        const triage = asPlainObject(parsed['Triage']);
+        if (triage) parseTriageSection(triage, base);
+        const reading = asPlainObject(parsed['Reading']);
+        if (reading) parseReadingSection(reading, base);
+        const privacy = asPlainObject(parsed['Privacy']);
+        if (privacy && Array.isArray(privacy['TrustedImageSenders'])) {
           base.Privacy.TrustedImageSenders = normalizeTrustedSenderList(privacy['TrustedImageSenders']);
         }
         return base;
@@ -999,47 +1321,16 @@ export function ParseInboxUserSettings(
   }
 
   if (legacyLayoutRaw && legacyLayoutRaw.trim()) {
-    try {
-      const legacyParsed = JSON.parse(legacyLayoutRaw) as StoredLayout;
-      const normalizedLegacy = NormalizeInboxLayoutPrefs(legacyParsed);
-      base.Layout = {
-        RailMode: normalizedLegacy.NavMode,
-        RailWidthPx: normalizedLegacy.NavWidth,
-        ListWidthPx: normalizedLegacy.ListWidth,
-        InspectorOpen: !normalizedLegacy.InspectorCollapsed,
-        InspectorWidthPx: normalizedLegacy.InspectorWidth,
-        PreviewPaneWidthPx: normalizedLegacy.PreviewPaneWidth ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
-        ThreadViewStyle: normalizedLegacy.ThreadViewMode,
-        Density: normalizedLegacy.Density,
-        EmailBackground: normalizedLegacy.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
-        ReadingPaneWidth: normalizedLegacy.ReadingPaneWidth ?? 'full',
-        BumpOnOwnReply: normalizedLegacy.BumpOnOwnReply ?? 'chat-only',
-      };
-      base.Sending = {
-        ConfirmExternalSend: Boolean(normalizedLegacy.RequireExternalConfirmation),
-        UndoSendDelaySeconds: normalizedLegacy.UndoSendDelaySeconds ?? DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS,
-        DefaultEmailReplyMode: normalizedLegacy.DefaultEmailReplyMode ?? 'reply',
-        AlwaysShowEmailComposer: normalizedLegacy.AlwaysShowEmailComposer ?? false,
-      };
-      base.Sync = {
-        AutoSyncIntervalSeconds: normalizedLegacy.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
-        SyncTagsToSource: normalizedLegacy.SyncTagsToSourceDefault ?? true,
-        WriteCorrelationIdToSource: normalizedLegacy.WriteCorrelationIdToSourceDefault ?? true,
-        MirrorSnoozeToFolder: normalizedLegacy.MirrorSnoozeToFolder ?? false,
-      };
-    } catch {
-      // Keep defaults on malformed legacy layout JSON.
-    }
+    applyLegacyLayoutMigration(legacyLayoutRaw, base);
   }
 
   if (typeof legacySteeringRaw === 'string' && legacySteeringRaw.trim()) {
     base.Triage.SteeringInstructions = legacySteeringRaw.trim().slice(0, MAX_INBOX_USER_STEERING_CHARS);
   }
 
-  if (typeof standaloneMirrorSnoozeRaw === 'string') {
-    const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
-    if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
-    else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
+  const standalone = parseStandaloneMirrorSnooze(standaloneMirrorSnoozeRaw);
+  if (standalone !== null) {
+    base.Sync.MirrorSnoozeToFolder = standalone;
   }
 
   return base;
@@ -1053,28 +1344,42 @@ export function SerializeInboxUserSettings(settings: InboxUserSettings): string 
 /** Project unified {@link InboxUserSettings} into the L1 {@link InboxWorkspaceLayoutPrefs} view model. */
 export function InboxUserSettingsToLayoutPrefs(
   settings: InboxUserSettings,
-  previousListCollapsed = false,
+  previousListCollapsed?: boolean,
 ): InboxWorkspaceLayoutPrefs {
+  const showMyDay = settings.Calendar?.ShowMyDayRail ?? settings.Layout.ShowMyDayRail ?? false;
+  const calendarViewMode = settings.Calendar?.ViewMode ?? settings.Layout.CalendarViewMode ?? 'week';
+  const listCollapsed =
+    typeof settings.Layout.ListCollapsed === 'boolean'
+      ? settings.Layout.ListCollapsed
+      : Boolean(previousListCollapsed);
   return NormalizeInboxLayoutPrefs({
     NavMode: settings.Layout.RailMode,
     NavCollapsed: settings.Layout.RailMode === 'hidden',
     NavWidth: settings.Layout.RailWidthPx,
     ListWidth: settings.Layout.ListWidthPx,
-    ListCollapsed: previousListCollapsed,
+    ListCollapsed: listCollapsed,
     InspectorCollapsed: !settings.Layout.InspectorOpen,
     InspectorWidth: settings.Layout.InspectorWidthPx,
     PreviewPaneWidth: settings.Layout.PreviewPaneWidthPx,
     Density: settings.Layout.Density,
     ThreadViewMode: settings.Layout.ThreadViewStyle,
     HtmlEmailCanvasMode: settings.Layout.EmailBackground === 'light' ? 'light-paper' : 'match-theme',
+    UnreadOnly: settings.Stream?.UnreadOnly ?? false,
+    HasAttachmentsOnly: settings.Stream?.HasAttachmentsOnly ?? false,
+    ActiveView: settings.Stream?.ActiveView ?? 'inbox',
+    ActiveUserViewID: settings.Stream?.ActiveUserViewID ?? null,
+    ChannelTypeID: settings.Stream?.ChannelTypeID ?? null,
     RequireExternalConfirmation: settings.Sending.ConfirmExternalSend,
     UndoSendDelaySeconds: settings.Sending.UndoSendDelaySeconds,
     DefaultEmailReplyMode: settings.Sending.DefaultEmailReplyMode,
     AlwaysShowEmailComposer: settings.Sending.AlwaysShowEmailComposer,
     ReadingPaneWidth: settings.Layout.ReadingPaneWidth,
     BumpOnOwnReply: settings.Layout.BumpOnOwnReply,
-    ShowMyDayRail: settings.Layout.ShowMyDayRail ?? false,
-    CalendarViewMode: settings.Layout.CalendarViewMode ?? 'week',
+    ShowMyDayRail: showMyDay,
+    CalendarViewMode: calendarViewMode,
+    HiddenCalendarSourceIDs: [...(settings.Calendar?.HiddenCalendarSourceIDs ?? [])],
+    SchedulingOpen: settings.Calendar?.SchedulingOpen ?? false,
+    SchedulingSubView: settings.Calendar?.SchedulingSubView ?? 'team',
     AutoSyncIntervalSeconds: settings.Sync.AutoSyncIntervalSeconds,
     SyncTagsToSourceDefault: settings.Sync.SyncTagsToSource,
     WriteCorrelationIdToSourceDefault: settings.Sync.WriteCorrelationIdToSource,
@@ -1090,6 +1395,9 @@ export function ApplyLayoutPrefsToInboxUserSettings(
   current: InboxUserSettings,
   prefs: InboxWorkspaceLayoutPrefs,
 ): InboxUserSettings {
+  const showMyDay = prefs.ShowMyDayRail ?? current.Calendar?.ShowMyDayRail ?? current.Layout.ShowMyDayRail ?? false;
+  const calendarViewMode =
+    prefs.CalendarViewMode ?? current.Calendar?.ViewMode ?? current.Layout.CalendarViewMode ?? 'week';
   return {
     ...current,
     Version: 1,
@@ -1097,6 +1405,7 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       RailMode: prefs.NavMode,
       RailWidthPx: prefs.NavWidth,
       ListWidthPx: prefs.ListWidth,
+      ListCollapsed: Boolean(prefs.ListCollapsed),
       InspectorOpen: !prefs.InspectorCollapsed,
       InspectorWidthPx: prefs.InspectorWidth,
       PreviewPaneWidthPx: prefs.PreviewPaneWidth ?? current.Layout.PreviewPaneWidthPx,
@@ -1105,8 +1414,31 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       EmailBackground: prefs.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
       ReadingPaneWidth: prefs.ReadingPaneWidth ?? current.Layout.ReadingPaneWidth,
       BumpOnOwnReply: prefs.BumpOnOwnReply ?? current.Layout.BumpOnOwnReply,
-      ShowMyDayRail: prefs.ShowMyDayRail ?? current.Layout.ShowMyDayRail ?? false,
-      CalendarViewMode: prefs.CalendarViewMode ?? current.Layout.CalendarViewMode ?? 'week',
+      ShowMyDayRail: showMyDay,
+      CalendarViewMode: calendarViewMode,
+    },
+    Stream: {
+      UnreadOnly: prefs.UnreadOnly ?? current.Stream?.UnreadOnly ?? false,
+      HasAttachmentsOnly: prefs.HasAttachmentsOnly ?? current.Stream?.HasAttachmentsOnly ?? false,
+      ActiveView: prefs.ActiveView ?? current.Stream?.ActiveView ?? 'inbox',
+      ActiveUserViewID:
+        prefs.ActiveUserViewID !== undefined
+          ? normalizeOptionalId(prefs.ActiveUserViewID)
+          : current.Stream?.ActiveUserViewID ?? null,
+      ChannelTypeID:
+        prefs.ChannelTypeID !== undefined
+          ? normalizeOptionalId(prefs.ChannelTypeID)
+          : current.Stream?.ChannelTypeID ?? null,
+    },
+    Calendar: {
+      ViewMode: calendarViewMode,
+      ShowMyDayRail: showMyDay,
+      HiddenCalendarSourceIDs:
+        prefs.HiddenCalendarSourceIDs !== undefined
+          ? normalizeStringIdList(prefs.HiddenCalendarSourceIDs)
+          : [...(current.Calendar?.HiddenCalendarSourceIDs ?? [])],
+      SchedulingOpen: prefs.SchedulingOpen ?? current.Calendar?.SchedulingOpen ?? false,
+      SchedulingSubView: prefs.SchedulingSubView ?? current.Calendar?.SchedulingSubView ?? 'team',
     },
     Sending: {
       ConfirmExternalSend: Boolean(prefs.RequireExternalConfirmation),
@@ -2138,6 +2470,7 @@ export interface InboxWorkspaceData {
   /** Thread ID that `SlotContributions` were loaded for (`null` = global/no thread; `undefined` = unscoped/static). */
   SlotContributionsThreadID?: string | null;
   InitialView?: InboxViewKey;
+  InitialUserViewID?: string | null;
   InitialChannelID?: string | null;
   InitialAccountID?: string | null;
   InitialThreadID?: string | null;

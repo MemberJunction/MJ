@@ -5038,9 +5038,7 @@ export class RealtimeClientSessionService {
             runParams.ContextUser = executingUser;
             runParams.Params = actionParams;
             runParams.Filters = [];
-            if (provider) {
-                runParams.Provider = provider;
-            }
+            runParams.Provider = provider;
             // The session's run scope and active skills, as BaseAgent stamps them on every action call in a run
             // (#5624). The arguments are model-written, so without them a Scoped Search here runs as a direct call
             // and searches whatever tenant and skill the model names.
@@ -5052,19 +5050,20 @@ export class RealtimeClientSessionService {
                 ActiveSkillIDs: [...(input.ActiveSkillIDs ?? [])]
             };
 
+            const controller = new AbortController();
+            runParams.AbortSignal = controller.signal;
             let timerHandle: ReturnType<typeof setTimeout> | undefined;
             const timeoutPromise = new Promise<never>((_, reject) => {
                 timerHandle = setTimeout(() => {
+                    controller.abort();
                     reject(new Error(`Action '${action.Name}' execution timed out after ${timeoutMs}ms`));
                 }, timeoutMs);
-                if (typeof timerHandle.unref === 'function') {
-                    timerHandle.unref();
-                }
+                timerHandle.unref?.();
             });
 
             const result = await Promise.race([
                 AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(target.ID, () =>
-                    ActionEngineServer.Instance.RunAction(runParams)
+                    ActionEngineServer.Instance.RunAgentAction(runParams, target.ID)
                 ),
                 timeoutPromise
             ]).finally(() => {

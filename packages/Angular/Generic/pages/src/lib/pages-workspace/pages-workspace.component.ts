@@ -24,6 +24,7 @@ import {
 } from '@memberjunction/public-pages-core';
 import { PageBlockEditorComponent } from '../page-block-editor/page-block-editor.component';
 import { PageDomainsPanelComponent } from '../page-domains-panel/page-domains-panel.component';
+import { PageSettingsPanelComponent } from '../page-settings-panel/page-settings-panel.component';
 import { PageArtifactCapture } from '../page-artifact-capture';
 import { PagePublishResult } from '../page-publishing';
 import { CopyVersionDraftFields, CreateEmptyPageSpec, ParsePageSpecText } from '../page-spec-editing';
@@ -34,6 +35,8 @@ import {
     BeforePagePublishEventArgs,
     DomainSavedEventArgs,
     PageCreatedEventArgs,
+    PagePasswordChangeOutcome,
+    PagePasswordChangeRequestedEventArgs,
     PagePublishedEventArgs,
     RecordOpenRequestedEventArgs,
 } from '../pages-events';
@@ -51,14 +54,14 @@ import {
     StepSplitterValue,
 } from './pages-workspace-layout';
 
-/** The workspace's three panels. */
-export type PagesWorkspacePanel = 'compose' | 'versions' | 'domains';
+/** The workspace's four panels. */
+export type PagesWorkspacePanel = 'compose' | 'versions' | 'domains' | 'settings';
 
 /** Preview frame width preset. */
 export type PagePreviewMode = 'desktop' | 'mobile';
 
 /** Every panel, in tab order. */
-export const PAGES_WORKSPACE_PANELS: readonly PagesWorkspacePanel[] = ['compose', 'versions', 'domains'];
+export const PAGES_WORKSPACE_PANELS: readonly PagesWorkspacePanel[] = ['compose', 'versions', 'domains', 'settings'];
 
 /** Prefix of every `MJ: User Settings` key the workspace persists (via `UserInfoEngine`, never Storage). */
 export const PAGES_WORKSPACE_SETTING_PREFIX = 'mj.pages.workspace.';
@@ -201,7 +204,7 @@ const PAGE_VERSIONS_ENTITY = 'MJ: Page Versions';
 @Component({
     standalone: true,
     selector: 'mj-pages-workspace',
-    imports: [MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, SharedGenericModule, PageBlockEditorComponent, PageDomainsPanelComponent],
+    imports: [MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, SharedGenericModule, PageBlockEditorComponent, PageDomainsPanelComponent, PageSettingsPanelComponent],
     templateUrl: './pages-workspace.component.html',
     styleUrls: ['./pages-workspace.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
@@ -355,9 +358,16 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         return this._publishingVersionID;
     }
 
+    /** True while the host is running `Pages: Set Page Password`. */
+    @Input() IsUpdatingPassword = false;
+    /** Latest password-protection action outcome forwarded to `<mj-page-settings-panel>`. */
+    @Input() LastPasswordOutcome: PagePasswordChangeOutcome | null = null;
+
     @Output() SelectionChanged = new EventEmitter<string | null>();
     @Output() ActivePanelChanged = new EventEmitter<PagesWorkspacePanel>();
     @Output() PreviewVariantChanged = new EventEmitter<string | null>();
+    /** Fired when the author requests setting, rotating, generating, or clearing a page's password. */
+    @Output() PasswordChangeRequested = new EventEmitter<PagePasswordChangeRequestedEventArgs>();
     /** Cancelable. Fired before the host is asked to publish a version. */
     @Output() BeforePagePublish = new EventEmitter<BeforePagePublishEventArgs>();
     /** Fired when publishing was confirmed and not canceled; the host performs the publish. */
@@ -602,6 +612,11 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             { key: 'compose', label: 'Compose', icon: 'fa-solid fa-pen-ruler', badge: this.ErrorCount || null, badgeVariant: 'error' },
             { key: 'versions', label: 'Versions', icon: 'fa-solid fa-clock-rotate-left', badge: this.Versions.length || null },
             { key: 'domains', label: 'Domains', icon: 'fa-solid fa-globe' },
+            {
+                key: 'settings',
+                label: 'Settings',
+                icon: this.SelectedPage?.IsPasswordProtected ? 'fa-solid fa-lock' : 'fa-solid fa-sliders',
+            },
         ];
     }
 
@@ -1484,6 +1499,30 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     public OnDomainRecordOpenRequested(args: RecordOpenRequestedEventArgs): void {
         this.RecordOpenRequested.emit(args);
+    }
+
+    public OnPasswordChangeRequested(args: PagePasswordChangeRequestedEventArgs): void {
+        this.PasswordChangeRequested.emit(args);
+    }
+
+    /** Applies a host-completed password change to the cached page list without discarding unsaved spec edits. */
+    public ApplyPasswordOutcome(outcome: PagePasswordChangeOutcome): void {
+        this.LastPasswordOutcome = outcome;
+        if (outcome.Success) {
+            const page = this.Pages.find((p) => UUIDsEqual(p.ID, outcome.PageID));
+            if (page) {
+                if (outcome.IsPasswordProtected !== undefined) {
+                    page.IsPasswordProtected = outcome.IsPasswordProtected;
+                }
+                if (outcome.PasswordHint !== undefined) {
+                    page.PasswordHint = outcome.PasswordHint;
+                }
+                if (outcome.PasswordUpdatedAt !== undefined) {
+                    page.PasswordUpdatedAt = outcome.PasswordUpdatedAt ? new Date(outcome.PasswordUpdatedAt) : null;
+                }
+            }
+        }
+        this.cdr.markForCheck();
     }
 
     // ── Resizable layout (rail width, composer / preview split, collapsible panes) ───────────

@@ -1846,9 +1846,11 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
           ID: `ent-${name}`,
           Name: name,
           FieldLevelSecurityApplies: false,
+          get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
           GetUserPermisions: (user: UserInfo) => ({
             CanRead: Boolean(permsByUser[user.ID]),
           }),
+          get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
           GetDeniedReadFields: () => new Set<string>(),
         };
       }),

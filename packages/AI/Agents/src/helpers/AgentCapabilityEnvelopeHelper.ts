@@ -1,5 +1,3 @@
-import { UUIDsEqual } from '@memberjunction/global';
-import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
 /**
  * @fileoverview Centralized runtime enforcement helper for server-persisted
  * `AgentCapabilityEnvelope` on `MJ: AI Agent Runs`.
@@ -30,10 +28,9 @@ import {
     ParseCapabilityEnvelopeJSON,
     type MJAIAgentEntityExtended,
 } from '@memberjunction/ai-core-plus';
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-
 import { type ActionResult, IsReadOnlyAction, type MJActionEntityExtended } from '@memberjunction/actions-base';
-import { UUIDSet } from '@memberjunction/global';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { AgentRunContext } from './AgentRunContext';
 import { POLICY_APPROVAL_REQUIRED_RESULT_CODE } from './base-agent-types';
 

@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -339,6 +340,7 @@ function createInMemoryProvider(seed: Record<string, FakeRow[]>): InMemoryProvid
     },
   } as unknown as IMetadataProvider;
 
+  AllowInMemoryAccountSyncLeaseForTestProvider(provider);
   return { Provider: provider, Tables: tables, SaveSpy: saveSpy };
 }
 
@@ -940,7 +942,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
         }) as unknown as FakeRow,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail"}' },
+        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail","CachePolicy":"EncryptedBodyCache"}' },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1079,7 +1081,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     const { Provider, Tables, SaveSpy } = createInMemoryProvider({
       'MJ: Inbox Governance Policies': [makePolicy({ ID: ORG_POLICY_ID }) as unknown as FakeRow],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail"}' },
+        { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail","CachePolicy":"EncryptedBodyCache"}' },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ALICE_ID, ChannelTypeID: CH_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true },
@@ -1125,6 +1127,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
       DriverClass: 'OutlookGraph',
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' },
       GetDeclaredActions: () => [],
       ExecuteProviderAction: providerSpy,
       ApplyAction: providerSpy,
@@ -1266,7 +1269,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
         }) as unknown as FakeRow,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail"}' },
+        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail","CachePolicy":"EncryptedBodyCache"}' },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ALICE_ID, ChannelTypeID: CH_LOCAL_ID, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true },
@@ -1387,10 +1390,36 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     expect(migrated.Sync.WriteCorrelationIdToSource).toBe(false);
     expect(migrated.Triage.SteeringInstructions).toBe('Treat investor updates as Urgent');
 
-    // 2. Unified Inbox/UserSettings takes precedence over legacy keys when present
+    // 2. Unified Inbox/UserSettings takes precedence over legacy keys when present and preserves UI Stream/Calendar preferences
     const unified = SerializeInboxUserSettings({
       ...DEFAULT_INBOX_USER_SETTINGS,
-      Sync: { AutoSyncIntervalSeconds: 60, SyncTagsToSource: true, WriteCorrelationIdToSource: false },
+      Layout: {
+        ...DEFAULT_INBOX_USER_SETTINGS.Layout,
+        Density: 'compact',
+        ListCollapsed: true,
+        ShowMyDayRail: true,
+        CalendarViewMode: 'month',
+      },
+      Stream: {
+        UnreadOnly: true,
+        HasAttachmentsOnly: true,
+        ActiveView: 'starred',
+        ActiveUserViewID: 'view-custom-1',
+        ChannelTypeID: 'ch-outlook',
+      },
+      Calendar: {
+        ViewMode: 'month',
+        ShowMyDayRail: true,
+        HiddenCalendarSourceIDs: ['cal-personal'],
+        SchedulingOpen: true,
+        SchedulingSubView: 'booking',
+      },
+      Sync: {
+        AutoSyncIntervalSeconds: 60,
+        SyncTagsToSource: true,
+        WriteCorrelationIdToSource: false,
+        MirrorSnoozeToFolder: false,
+      },
       Triage: {
         SteeringInstructions: 'Unified steering wins',
         EnableSmartModelOverride: true,
@@ -1409,6 +1438,22 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     expect(loaded.Triage.EnableSmartModelOverride).toBe(true);
     expect(loaded.Triage.PreferredSmartPromptID).toBe(PROMPT_SMART_ID);
     expect(loaded.Sync.WriteCorrelationIdToSource).toBe(false);
+    expect(loaded.Layout.Density).toBe('compact');
+    expect(loaded.Layout.ListCollapsed).toBe(true);
+    expect(loaded.Stream).toEqual({
+      UnreadOnly: true,
+      HasAttachmentsOnly: true,
+      ActiveView: 'starred',
+      ActiveUserViewID: 'view-custom-1',
+      ChannelTypeID: 'ch-outlook',
+    });
+    expect(loaded.Calendar).toEqual({
+      ViewMode: 'month',
+      ShowMyDayRail: true,
+      HiddenCalendarSourceIDs: ['cal-personal'],
+      SchedulingOpen: true,
+      SchedulingSubView: 'booking',
+    });
   });
 
   it('registers all 5 new Remote Operations and 5 new MJ: Actions in MJGlobal ClassFactory', () => {

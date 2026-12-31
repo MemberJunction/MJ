@@ -4,6 +4,11 @@ export * from './custom/pendingEntityPermissions';
 export * from './custom/MJApplicationRoleEntityServer.server';
 export * from './custom/MJAuthorizationRoleEntityServer.server';
 export * from './custom/MJAuthorizationEntityServer.server';
+export * from './custom/MJArtifactTypeEntityServer.server.js';
+export * from './custom/MJMCPServerEntityServer.server.js';
+export * from './custom/MJEntityActionParamEntityServer.server.js';
+export * from './custom/MJActionFilterEntityServer.server.js';
+export * from './custom/MJAuthenticationProviderEntityServer.server.js';
 export * from './custom/MJActionAuthorizationEntityServer.server';
 export * from './custom/MJEntityDocumentEntityServer.server';
 export * from './custom/MJAIPromptRunEntityServer.server';
@@ -74,9 +79,14 @@ export * from './custom/MJAIAgentStepTypeEntityServer.server';
 export * from './custom/MJAIAgentPersonaEntityServer.server';
 export * from './custom/MJAIAgentCoAgentEntityServer.server';
 export * from './custom/MJAIAgentActionEntityServer.server';
+export * from './custom/MJEntityActionEntityServer.server';
+export * from './custom/MJAIAgentStepEntityServer.server';
 export * from './custom/MJAIAgentClientToolEntityServer.server';
 export * from './custom/MJAIAgentModalityEntityServer.server';
 export * from './custom/MJAIAgentRelationshipEntityServer.server';
+export * from './custom/MJAISkillActionEntityServer.server';
+export * from './custom/MJEntityActionInvocationEntityServer.server';
+export * from './custom/MJEntityActionFilterEntityServer.server';
 export * from './custom/MJAIAgentSkillEntityServer.server';
 export * from './custom/agentRelationalGrantGuard';
 export * from './custom/MJAIBridgeProviderEntityServer.server';
@@ -113,6 +123,7 @@ export * from './custom/MJRoleEntityServer.server';
 export * from './custom/MJUserRoleEntityServer.server';
 export * from './custom/MJUserRoutineEntityServer.server';
 export * from './custom/MJUserRoutineRecipientEntityServer.server';
+export * from './custom/MJAPIKeyEntityServer.server.js';
 export * from './custom/MJAPIKeyScopeEntityServer.server';
 export * from './custom/MJAPIApplicationScopeEntityServer.server';
 export * from './custom/MJRowLevelSecurityFilterEntityServer.server';
@@ -148,6 +159,7 @@ export {
 } from './custom/FormScopeGuard';
 export * from './custom/MJEntityFormOverrideEntityServer.server';
 export * from './custom/MJEntityFormContributionEntityServer.server';
+export * from './custom/MJPageEntityServer.server';
 export * from './custom/MJRecordChangeEntityServer.server';
 export * from './custom/RecordChangesReadSecurityHook';
 export * from './custom/MJRubricVersionEntityServer.server';
@@ -255,6 +267,8 @@ import { RegisterUserConnectedAccountBindingReadSecurityHook } from './custom/MJ
 import { RegisterUserWorkSurfacePreferenceReadSecurityHook } from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
 import { RegisterWorkActivityReadSecurityHook } from './custom/MJWorkActivityEntityServer.server';
 import { LoadWorkSurfaceRemoteOperations } from './custom/workSurfaceRemoteOperations';
+import { LoadExternalPortalRemoteOperations } from './custom/operations/ExternalPortalOperations.server';
+import { LoadGeneratedRemoteOperationsServer } from '@memberjunction/core-entities/remote-operations-server';
 
 // Register all 9 artifact/collection PostRunView-protected entities at module load so
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
@@ -271,6 +285,9 @@ RegisterUserConnectedAccountBindingReadSecurityHook();
 RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
 LoadWorkSurfaceRemoteOperations();
+LoadExternalPortalRemoteOperations();
+LoadGeneratedRemoteOperationsServer();
 export * from './custom/MJRecordArtifactEntityServer.server';
-
 export * from './custom/MJAIAgentChannelPolicyRuleEntityServer.server';
+export * from './custom/operations/ExternalPortalOperations.server';
+export { LoadGeneratedRemoteOperationsServer } from '@memberjunction/core-entities/remote-operations-server';

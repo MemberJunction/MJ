@@ -12,6 +12,10 @@
     },
     "primaryKey": {
       "ID": "B383B071-4DFF-4725-A319-360DDEA49044"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.537Z",
+      "checksum": "d81aad4a74d0a84a80560b0fd9233a12e86f07dd08ca44c2e97150e1ea843354"
     }
   },
   {

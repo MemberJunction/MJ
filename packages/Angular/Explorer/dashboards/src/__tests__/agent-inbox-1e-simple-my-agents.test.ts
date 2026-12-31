@@ -108,6 +108,7 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
       channel: null,
       account: AGENT_ACCOUNT_ID,
       thread: null,
+      schedView: null,
     });
 
     // Inbound URL -> Workspace controller

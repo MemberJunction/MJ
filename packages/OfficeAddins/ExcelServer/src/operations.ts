@@ -9,7 +9,7 @@
  *
  * @module @memberjunction/excel-addin-server
  */
-import { BaseRemotableOperation, EntityInfo, IMetadataProvider, IRunQueryProvider, ProjectEntityValueRowsForUser, RunQuery, RunView, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, EntityInfo, IMetadataProvider, IRunQueryProvider, ProjectEntityValueRowsForUser, RemoteOpScopeRequirement, RunQuery, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJQueryEntityExtended, QueryEngine } from '@memberjunction/core-entities';
 import {
@@ -166,6 +166,43 @@ export class ExcelAddinResolveSourceServerOperation extends ExcelAddinResolveSou
  */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.EvaluateCustomFunction')
 export class ExcelAddinEvaluateCustomFunctionServerOperation extends ExcelAddinEvaluateCustomFunctionOperation {
+    public override readonly ExposureTier = 'Internal' as const;
+
+    /**
+     * Enforces distinct API-key scopes for Query vs View evaluation:
+     * - `Kind === 'Query'` strictly requires `query:run` on the target query ID (and inherits
+     *   `APIKeyEngine`'s row-filter rejection on RLS-bypassing `query:run` scopes) — never allowing
+     *   a `view:run`-only key to execute saved SQL queries.
+     * - `Kind === 'View'` requires `view:run` on the resolved target entity name.
+     */
+    public override async GetRequiredScopes(
+        input: ExcelAddinEvaluateCustomFunctionInput,
+        context?: { provider?: IMetadataProvider; user?: UserInfo },
+    ): Promise<RemoteOpScopeRequirement[]> {
+        if (input?.Kind === 'Query') {
+            const target = (input.Target ?? '').trim();
+            if (target && context?.provider && context?.user) {
+                const query = await findQueryByIdOrName(context.provider, context.user, target);
+                if (query?.ID) {
+                    return [{ Scope: 'query:run', ResourceIds: [query.ID] }];
+                }
+            }
+            return [{ Scope: 'query:run', ResourceIds: ['*'] }];
+        }
+        if (input?.Kind === 'View') {
+            const target = (input.Target ?? '').trim();
+            if (target && context?.provider) {
+                const entity = (context.provider.Entities ?? []).find(
+                    (e) => UUIDsEqual(e.ID, target) || e.Name.toLowerCase() === target.toLowerCase(),
+                );
+                if (entity?.Name) {
+                    return [{ Scope: 'view:run', ResourceIds: [entity.Name] }];
+                }
+            }
+            return [{ Scope: 'view:run', ResourceIds: ['*'] }];
+        }
+        return [{ Scope: 'view:run', ResourceIds: ['*'] }];
+    }
     protected async Authorize(_input: ExcelAddinEvaluateCustomFunctionInput, _user: UserInfo): Promise<boolean> {
         return ExcelAddinRuntime.Instance.IsEnabled;
     }
@@ -294,7 +331,7 @@ function buildSafeViewExtraFilter(entity: EntityInfo, user: UserInfo, rawFilter:
     }
 
     const clauses = masked.split(/\s+\bAND\b\s+/i);
-    const denied = entity.GetDeniedReadFields ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entity.GetEffectiveDeniedReadFields ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const safeClauses: string[] = [];
 
     for (const maskedClause of clauses) {

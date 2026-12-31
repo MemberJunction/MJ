@@ -45,6 +45,7 @@ function makeField(overrides: Partial<EntityFieldInfo> & { Name: string }): Enti
         Type: 'nvarchar',
         TSType: EntityFieldTSType.String,
         EntityFieldValues: [],
+        DeclaredColumnRecord: { Kind: 'None' },
         ...overrides,
     } as EntityFieldInfo;
 }
@@ -69,7 +70,9 @@ function makeEntityInfo(): EntityInfo {
         CanUpdate: true,
         CanDelete: false,
     });
-    entity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set(['secretsalary']));
+    const deniedRead = new Set(['secretsalary']);
+    entity.GetDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
+    entity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
     entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set(['secretsalary', 'lockedtier']));
     return entity;
 }
@@ -171,7 +174,9 @@ describe('BulkEditSuggestRulesServerOperation ("Just Ask for Bulk Edit")', () =>
         const entity = new EntityInfo({ ID: 'ent-people', Name: 'People', AllowUpdateAPI: true });
         Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
         entity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
-        entity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+        const emptyDenied = new Set<string>();
+        entity.GetDeniedReadFields = vi.fn().mockReturnValue(emptyDenied);
+        entity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(emptyDenied);
         entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
 
         const ctx = makeContext({ allowAiAssistant: true, allowRules: true, allowAiRules: false });

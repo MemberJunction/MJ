@@ -37,6 +37,7 @@ jobs:
           sparse-checkout: |
             .github
             .changeset
+            scripts/release/lib
             migrations
             packages/MJCoreEntities/src/generated
             packages/MJServer/src/generated
@@ -350,7 +351,7 @@ jobs:
             # seeded data (e.g. prompt/template content that legitimately shows __mj.* SQL examples)
             # doesn't trip the guard. T-SQL escapes a quote by doubling it (''); slurp mode handles
             # multi-line literals. Genuine schema refs in executable DDL/DML live outside strings.
-            stripped=$(perl -0777 -pe "s/'(?:''|[^'])*'//gs" "$file")
+            stripped=$(perl -0777 -pe "s/'[^']*(?:''[^']*)*'//gs" "$file")
             if printf '%s' "$stripped" | grep -qP "__mj[^_]"; then
               echo "::error file=$file::Migration script contains a reference to a hard-coded \`__mj\` schema"
               exit 1
@@ -416,6 +417,28 @@ jobs:
         with:
           header: migration-id-determinism
           delete: true
+
+
+      - name: Check for mixed changesets (#8482) and invalid bump levels
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          ALLOW_MAJOR: ${{ contains(github.event.pull_request.labels.*.name, 'allow-major-bump') }}
+        run: |
+          set -euo pipefail
+          # Scope strictly to changesets added or modified by THIS PR (matching check-changeset-bump.mjs
+          # so a pre-existing changeset on the base branch can never block unrelated PRs).
+          PR_CHANGESETS=$(git diff --name-only --diff-filter=AM --no-renames "$BASE_SHA" "$HEAD_SHA" -- '.changeset/*.md' | grep -v '^\.changeset/README\.md$' | paste -sd, - || true)
+          if [ -z "$PR_CHANGESETS" ]; then
+            echo "No changeset files added or modified by this PR — skipping mixed-changeset guard."
+            exit 0
+          fi
+          EXTRA_ARGS=()
+          if [ "$ALLOW_MAJOR" = "true" ]; then
+            EXTRA_ARGS=(--allow-major)
+          fi
+          node scripts/release/lib/mixed-changeset-guard.mjs --line "$BASE_REF" --files "$PR_CHANGESETS" "${EXTRA_ARGS[@]}"
 
       - name: Check for minor version change
         if: steps.check_migrations.outputs.has_migrations == 'true'

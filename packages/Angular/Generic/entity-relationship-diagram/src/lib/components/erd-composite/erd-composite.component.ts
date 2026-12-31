@@ -102,7 +102,7 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   /**
    * Optional per-entity map of denied field names omitted for FLS-restricted viewers.
    * When omitted, `<mj-entity-erd>` derives denied fields automatically from
-   * `EntityInfo.GetDeniedReadFields(this.ProviderToUse.CurrentUser)`.
+   * `EntityInfo.GetEffectiveDeniedReadFields(this.ProviderToUse.CurrentUser)`.
    */
   @Input()
   public set DeniedFieldsByEntityId(value: ReadonlyMap<string, ReadonlySet<string>> | undefined) {

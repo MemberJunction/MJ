@@ -26,6 +26,7 @@ vi.mock('@memberjunction/global', () => {
     return {
         ENCRYPTION_MARKER,
         ENCRYPTED_SENTINEL,
+        NormalizeUUID: (id: string) => id.toUpperCase(),
         BaseSingleton,
         IsValueEncrypted: (value: string | null | undefined, marker?: string): boolean => {
             if (!value || typeof value !== 'string') return false;
@@ -46,6 +47,8 @@ vi.mock('@memberjunction/global', () => {
 vi.mock('@memberjunction/core', () => ({
     IMetadataProvider: {},
     LogError: vi.fn(),
+    LogErrorEx: vi.fn(),
+    WithoutDiagnosticCapture: (fn: () => void) => fn(),
     LogWarning: vi.fn(),
     UserInfo: class {},
     RegisterForStartup: () => (target: Function) => target
@@ -102,9 +105,9 @@ vi.mock('@memberjunction/core-entities', () => {
 });
 
 import { EncryptionEngine } from '../EncryptionEngine';
-import { EncryptionKeyUnavailableError, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '../EncryptionKeyUnavailableError';
+import { EncryptionKeyUnavailableError, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable, ResetEncryptionKeyUnavailableDiagnostic } from '../EncryptionKeyUnavailableError';
 import { EncryptionEngineBase } from '@memberjunction/core-entities';
-import { LogWarning } from '@memberjunction/core';
+import { LogErrorEx } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 
 const KEY_ID = '11111111-2222-3333-4444-555555555555';
@@ -140,29 +143,53 @@ describe('a key this install does not have', () => {
         vi.clearAllMocks();
     });
 
-    it('throws EncryptionKeyUnavailableError naming the key and where it is looked for', async () => {
+    it('retains operator details outside the public message', async () => {
         useKey(fakeSource(false), 'MissingKeySource');
         const err = await EncryptionEngine.Instance.Decrypt(VALUE).catch((e: unknown) => e);
         expect(IsEncryptionKeyUnavailable(err)).toBe(true);
         expect(err).toMatchObject({ KeyID: KEY_ID, KeyName: 'More Cheese Shared Key', LookupValue: 'MORECHEESE_SHARED_KEY' });
     });
 
-    it('keeps the original error when the key is there but could not be read', async () => {
+    it('hides the original error when the key is there but could not be read', async () => {
         useKey(fakeSource(true), 'FailingKeySource');
         const err = await EncryptionEngine.Instance.Decrypt(VALUE).catch((e: unknown) => e);
-        expect(IsEncryptionKeyUnavailable(err)).toBe(false);
-        expect(String(err)).toContain('is not set');
+        expect(IsEncryptionKeyUnavailable(err)).toBe(true);
+        expect(String(err)).toContain('Encryption key unavailable — contact administrator');
+    });
+
+    it('deduplicates repeated decrypt failures to a single warning log entry within the window', async () => {
+        useKey(fakeSource(false), 'DedupKeySource');
+        for (let i = 0; i < 50; i++) {
+            await expect(EncryptionEngine.Instance.Decrypt(VALUE)).rejects.toThrow('Encryption key unavailable');
+        }
+        expect(LogErrorEx).toHaveBeenCalledTimes(1);
     });
 });
 
 describe('ReportEncryptionKeyUnavailable', () => {
-    it('warns once per key, naming where to provide it', () => {
-        const err = new EncryptionKeyUnavailableError('AAAAAAAA-0000-0000-0000-000000000001', 'App Key', 'Environment Variable', 'APP_KEY');
-        ReportEncryptionKeyUnavailable(err);
-        ReportEncryptionKeyUnavailable(err);
-        ReportEncryptionKeyUnavailable(new EncryptionKeyUnavailableError('aaaaaaaa-0000-0000-0000-000000000001', 'App Key', 'Environment Variable', 'APP_KEY'));
-        expect(LogWarning).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(LogWarning).mock.calls[0][0]).toContain('"APP_KEY"');
+    it('coalesces by version and operation until recovery or expiry', () => {
+        vi.clearAllMocks();
+        vi.useFakeTimers();
+        try {
+            const err = new EncryptionKeyUnavailableError('AAAAAAAA-0000-0000-0000-000000000001', 'App Key', 'Environment Variable', 'APP_KEY');
+            ReportEncryptionKeyUnavailable(err);
+            ReportEncryptionKeyUnavailable(err);
+            ReportEncryptionKeyUnavailable(new EncryptionKeyUnavailableError('aaaaaaaa-0000-0000-0000-000000000001', 'App Key', 'Environment Variable', 'APP_KEY'));
+            expect(LogErrorEx).toHaveBeenCalledTimes(1);
+            expect(JSON.stringify(err)).not.toContain('APP_KEY');
+            expect(LogErrorEx).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ LookupName: 'APP_KEY' }) }));
+            for (const operation of ['Write', 'Read'] as const) {
+                ReportEncryptionKeyUnavailable(new EncryptionKeyUnavailableError(err.KeyID, err.KeyName, err.SourceName, err.LookupValue, '2', operation));
+            }
+            expect(LogErrorEx).toHaveBeenCalledTimes(3);
+            vi.advanceTimersByTime(15 * 60 * 1000);
+            ReportEncryptionKeyUnavailable(err);
+            ResetEncryptionKeyUnavailableDiagnostic(err);
+            ReportEncryptionKeyUnavailable(err);
+            expect(LogErrorEx).toHaveBeenCalledTimes(5);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('recognises the error by its code, not its class', () => {

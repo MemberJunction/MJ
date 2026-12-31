@@ -217,9 +217,9 @@ export const ArtifactPermissionPostRunViewHook: PostRunViewHook = async (
     const hydratedArtifactIds =
         missingIds.length > 0 ? await batchHydrateArtifactIdsByPermIds(provider, missingIds) : new Map<string, string>();
 
-    const canReadByArtifact = new Map<string, boolean>();
-    const keptRows: ArtifactPermissionViewRow[] = [];
-
+    const rowArtifactIds: Array<string | null> = [];
+    const uniqueArtIds: string[] = [];
+    const seenArtIds = new Set<string>();
     for (const row of rawRows) {
         let artifactId = readRowUuid(row, 'ArtifactID');
         if (!artifactId) {
@@ -229,30 +229,48 @@ export const ArtifactPermissionPostRunViewHook: PostRunViewHook = async (
             }
         }
         if (!artifactId || !IsValidUUID(artifactId)) {
+            rowArtifactIds.push(null);
             continue;
         }
+        rowArtifactIds.push(artifactId);
         const normArtId = NormalizeUUID(artifactId);
-        let allowed = canReadByArtifact.get(normArtId);
-        if (allowed === undefined) {
-            try {
-                const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
-                    provider,
-                    artifactId,
-                    contextUser
-                );
-                allowed = perms.CanRead;
-            } catch (error) {
-                LogError(
-                    `ArtifactPermissionPostRunViewHook failed resolving CanRead for artifact ${artifactId}: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`
-                );
-                allowed = false;
-            }
-            canReadByArtifact.set(normArtId, allowed);
+        if (!seenArtIds.has(normArtId)) {
+            seenArtIds.add(normArtId);
+            uniqueArtIds.push(artifactId);
         }
-        if (allowed) {
-            keptRows.push(StripSyntheticFieldsFromRow(row, originalFields));
+    }
+
+    const canReadByArtifact = new Map<string, boolean>();
+    if (uniqueArtIds.length > 0) {
+        try {
+            const batchPerms = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(
+                provider,
+                uniqueArtIds,
+                contextUser
+            );
+            for (const artifactId of uniqueArtIds) {
+                canReadByArtifact.set(NormalizeUUID(artifactId), Boolean(batchPerms.get(artifactId)?.CanRead));
+            }
+        } catch (error) {
+            LogError(
+                `ArtifactPermissionPostRunViewHook failed batch resolving CanRead for ${uniqueArtIds.length} artifact(s): ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            for (const artifactId of uniqueArtIds) {
+                canReadByArtifact.set(NormalizeUUID(artifactId), false);
+            }
+        }
+    }
+
+    const keptRows: ArtifactPermissionViewRow[] = [];
+    for (let i = 0; i < rawRows.length; i++) {
+        const artifactId = rowArtifactIds[i];
+        if (!artifactId) {
+            continue;
+        }
+        if (canReadByArtifact.get(NormalizeUUID(artifactId))) {
+            keptRows.push(StripSyntheticFieldsFromRow(rawRows[i], originalFields));
         }
     }
 

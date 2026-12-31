@@ -1980,7 +1980,7 @@ export default class MigrateConvert extends Command {
           warn: (msg) => this.warn(msg),
           context: '--bake-codegen',
           capture: async (entity) => {
-            const r = await sqlGen.generateSingleEntitySQLToSeparateFiles({
+            const r = await sqlGen.CaptureEntitySQL({
               pool: ds.connection,
               entity,
               directory: os.tmpdir(), // inert — writeFiles is false
@@ -1988,7 +1988,7 @@ export default class MigrateConvert extends Command {
               writeFiles: false,
               skipExecution: false,
             });
-            // generateSingleEntitySQLToSeparateFiles only GENERATES — it never executes, whatever
+            // CaptureEntitySQL only GENERATES — it never executes, whatever
             // skipExecution says. Apply the captured objects here so the working DB stays current:
             // a later migration in the same run selects from these views and calls these routines,
             // and without this its bake runs against a database that has none of them.
@@ -2002,7 +2002,7 @@ export default class MigrateConvert extends Command {
       // filter (`IncludeInAPI`, minus configured excludeSchemas), scoped to that schema so an Open
       // App's baseline does not capture core's or its dependencies' objects (issue #5364).
       // Per-object guards (VirtualEntity / AllowCreate|Update|DeleteAPI / spXGenerated) live inside
-      // generateSingleEntitySQLToSeparateFiles, so this only gates at the entity level.
+      // GenerateSingleEntitySQLToSeparateFiles, so this only gates at the entity level.
       // Provider order is name-sorted (PostProcessEntityMetadata), matching a full run.
       listBakeableEntities: async (targetSchema: string) =>
         SelectBakeableEntities(ds.provider.Entities, targetSchema, configInfo.excludeSchemas ?? []),

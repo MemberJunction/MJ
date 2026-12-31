@@ -8,6 +8,13 @@ import {
   InboxDashboardResourceComponent,
   LoadInboxDashboardResource,
 } from './Inbox/inbox-dashboard-resource.component';
+import {
+  InboxMessageRecordOpener,
+  InboxThreadRecordOpener,
+  LoadInboxRecordOpeners,
+} from './Inbox/inbox-record-openers';
+
+export { InboxMessageRecordOpener, InboxThreadRecordOpener, LoadInboxRecordOpeners };
 
 /**
  * InboxDashboardsModule — lazy-loadable Explorer surface module for the `Inbox` application.
@@ -25,5 +32,6 @@ import {
 export class InboxDashboardsModule {
   constructor() {
     LoadInboxDashboardResource();
+    LoadInboxRecordOpeners();
   }
 }

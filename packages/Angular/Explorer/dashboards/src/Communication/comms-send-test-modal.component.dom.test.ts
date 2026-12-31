@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, IRemoteOperationProvider, RunViewParams } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider, type IRemoteOperationProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
 import type {
   CommsSendTestMessageOutput,
   MJCommunicationProviderEntity,
@@ -60,6 +60,25 @@ describe('CommsSendTestModalComponent DOM', () => {
     fake.RouteOperation = routeSpy as unknown as IRemoteOperationProvider['RouteOperation'];
     return { provider: fake, routeSpy };
   }
+
+  it.each([true, false])('searches preview records by name only when the user may read the name (%s)', async (readable) => {
+    const { provider } = buildProvider({ Success: true, Mode: 'Preview', ProviderName: 'SendGrid', MessageTypeName: 'Email', FromAddress: '', ToAddress: '' });
+    const people = new EntityInfo({
+      ID: 'e-people', Name: 'People',
+      EntityFields: [{ ID: 'f-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true }, { ID: 'f-name', Name: 'Name', Sequence: 2, IsNameField: true }],
+    });
+    vi.spyOn(people, 'IsFieldReadableByUser').mockImplementation((field) => readable || field !== 'Name');
+    provider.Entities.push(people);
+    const fixture = await RenderComponentFixture(CommsSendTestModalComponent, { inputs: { Provider: provider, Open: false } });
+    const comp = fixture.componentInstance;
+    const runView = vi.spyOn(provider as IMetadataProvider & IRunViewProvider, 'RunView');
+    comp.SelectedPreviewEntityId = 'e-people';
+
+    await comp.SearchPreviewRecords();
+
+    expect(runView.mock.calls.map(([params]) => [params.EntityName, params.Fields, params.OrderBy]))
+      .toEqual([['People', readable ? ['ID', 'Name'] : ['ID'], readable ? 'Name ASC' : undefined]]);
+  });
 
   it('loads metadata when opened, previews rendered HTML/text, and sends a live test email', async () => {
     const { provider, routeSpy } = buildProvider({

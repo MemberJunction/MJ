@@ -17,6 +17,7 @@ export class MJApplicationRoleFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'roleAssignment', sectionName: 'Role Assignment', isExpanded: true },
             { sectionKey: 'accessPermissions', sectionName: 'Access Permissions', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

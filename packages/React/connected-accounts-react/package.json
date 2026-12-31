@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/connected-accounts-react",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Thin L1R React wrappers (<MJAccessBindingsDrawer /> and <MJAgentConnectedAccountsPanel />) mounting @memberjunction/connected-accounts-core/dom L1 controllers with zero duplicated UI logic.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -38,7 +38,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/connected-accounts-core": "6.3.0-edge.7"
+    "@memberjunction/connected-accounts-core": "6.3.0-edge.8"
   },
   "peerDependencies": {
     "react": "^19.1.0",

@@ -153,7 +153,7 @@ describe('GenericDatabaseProvider.CopyRLSSessionStampingConfigFrom', () => {
         Type: 'User',
     });
 
-    it('propagates verified native RLS health report, read/op verification sets, and drift map to child providers with isolated clones', async () => {
+    it('copies rollout configuration and requires independent verification for each pool', async () => {
         const { entity, filter } = makeNativeConversationEntity('Hard');
         const entities = [entity];
         const filters = [filter];
@@ -189,7 +189,14 @@ describe('GenericDatabaseProvider.CopyRLSSessionStampingConfigFrom', () => {
         child.SetTestMetadata(entities, filters);
         child.CopyRLSSessionStampingConfigFrom(parent);
 
-        expect(child.LastRLSEnforcementHealthReport).toBe(parent.LastRLSEnforcementHealthReport);
+        expect(child.LastRLSEnforcementHealthReport).toBeNull();
+        expect(child.CanSkipRead(entity, uiUser)).toBe(false);
+        for (const op of ['Create', 'Update', 'Delete'] as const) {
+            expect(child.CanSkipOp(entity, uiUser, op)).toBe(false);
+        }
+        child.LiveState = structuredClone(parent.LiveState);
+        expect((await child.VerifyRLSEnforcementRuntimeHealth()).Status).toBe('healthy');
+        expect(child.LastRLSEnforcementHealthReport).not.toBe(report);
         expect(child.CanSkipRead(entity, uiUser)).toBe(true);
         expect(child.CanSkipOp(entity, uiUser, 'Create')).toBe(true);
         expect(child.CanSkipOp(entity, uiUser, 'Update')).toBe(true);
@@ -197,7 +204,7 @@ describe('GenericDatabaseProvider.CopyRLSSessionStampingConfigFrom', () => {
         // Never skips for materialized reads
         expect(child.CanSkipRead(entity, uiUser, true)).toBe(false);
 
-        // Mutating drift on child must NOT mutate parent's cloned verification sets/maps
+        // Mutating drift on child must NOT mutate the parent's verification state
         child.MarkDriftForTest(entity.Name, 'simulated drift on child');
         expect(child.CanSkipRead(entity, uiUser)).toBe(false);
         expect(child.CanSkipOp(entity, uiUser, 'Update')).toBe(false);
@@ -237,6 +244,9 @@ describe('GenericDatabaseProvider.CopyRLSSessionStampingConfigFrom', () => {
         child.SetTestMetadata(entities, filters);
         child.CopyRLSSessionStampingConfigFrom(parent);
 
+        expect(child.CanSkipOp(entity, uiUser, 'Read')).toBe(false);
+        child.LiveState = structuredClone(parent.LiveState);
+        await child.VerifyRLSEnforcementRuntimeHealth();
         expect(child.CanSkipOp(entity, uiUser, 'Read')).toBe(true);
         expect(child.CanSkipOp(entity, uiUser, 'Create')).toBe(true);
         expect(child.CanSkipOp(entity, uiUser, 'Update')).toBe(true);

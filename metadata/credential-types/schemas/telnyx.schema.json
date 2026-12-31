@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "apiKey": {
+      "type": "string",
+      "title": "API Key",
+      "description": "Telnyx API v2 key (sent as a Bearer token) used to send messages and manage messaging-profile webhooks.",
+      "isSecret": true,
+      "order": 0
+    },
+    "phoneNumber": {
+      "type": "string",
+      "title": "Default From Number",
+      "description": "Default sending number in E.164 format (e.g. +18005550100). Optional when a messaging profile with a number pool is set.",
+      "isSecret": false,
+      "order": 1
+    },
+    "messagingProfileId": {
+      "type": "string",
+      "title": "Messaging Profile ID",
+      "description": "Messaging profile to send through; also the profile whose webhook URL inbound subscriptions manage.",
+      "isSecret": false,
+      "order": 2
+    },
+    "publicKey": {
+      "type": "string",
+      "title": "Webhook Public Key",
+      "description": "The account's Ed25519 webhook signing public key (base64, from the Telnyx portal). Required to trust inbound webhooks.",
+      "isSecret": false,
+      "order": 3
+    },
+    "defaultCountryCode": {
+      "type": "string",
+      "title": "Default Country Calling Code",
+      "description": "Digits applied to stored numbers without a + country code (e.g. 1 for US/Canada).",
+      "isSecret": false,
+      "order": 4
+    },
+    "webhookToleranceSeconds": {
+      "type": "number",
+      "title": "Webhook Replay Window (seconds)",
+      "description": "How far a webhook's telnyx-timestamp may differ from server time before it is rejected as a replay. Defaults to 300.",
+      "isSecret": false,
+      "order": 5
+    }
+  },
+  "required": ["apiKey"]
+}

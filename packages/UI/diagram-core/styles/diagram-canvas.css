@@ -97,12 +97,16 @@
 }
 
 .mj-diagram-palette-glyph {
-    width: 24px;
+    width: 18px;
     height: 18px;
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    color: var(--mj-text-secondary);
+}
+
+.mj-diagram-palette-item:hover .mj-diagram-palette-glyph {
     color: var(--mj-brand-primary);
 }
 
@@ -206,9 +210,30 @@
 }
 
 .mj-diagram-stage--grid {
-    background-image: radial-gradient(circle, var(--mj-border-strong) 1.1px, transparent 1.1px);
+    background-image: radial-gradient(
+        circle,
+        color-mix(in srgb, var(--mj-border-strong) 52%, transparent) 1px,
+        transparent 1px
+    );
     background-size: var(--mj-diagram-grid-size, 20px) var(--mj-diagram-grid-size, 20px);
     background-position: var(--mj-diagram-grid-x, 0px) var(--mj-diagram-grid-y, 0px);
+}
+
+[data-theme='dark'] .mj-diagram-stage--grid,
+[data-appearance='dark'] .mj-diagram-stage--grid {
+    background-image: radial-gradient(
+        circle,
+        color-mix(in srgb, var(--mj-border-default) 46%, transparent) 1px,
+        transparent 1px
+    );
+}
+
+[data-appearance='light'] .mj-diagram-stage--grid {
+    background-image: radial-gradient(
+        circle,
+        color-mix(in srgb, var(--mj-border-strong) 52%, transparent) 1px,
+        transparent 1px
+    );
 }
 
 .mj-diagram-stage--pan {

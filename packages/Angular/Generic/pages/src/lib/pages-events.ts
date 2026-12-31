@@ -103,3 +103,32 @@ export class RecordOpenRequestedEventArgs {
         public readonly RecordID: string,
     ) {}
 }
+
+/** Password protection mutation requested from Page Settings. */
+export type PagePasswordActionKind = 'set' | 'generate' | 'clear';
+
+/**
+ * Fired when the user submits a password-protection change from `<mj-page-settings-panel>`.
+ * The host runs the `Pages: Set Page Password` server action (never writing `PasswordHash` directly).
+ */
+export class PagePasswordChangeRequestedEventArgs {
+    constructor(
+        public readonly PageID: string,
+        public readonly Action: PagePasswordActionKind,
+        public readonly Password?: string,
+        public readonly PasswordHint?: string | null,
+    ) {}
+}
+
+/** Result returned by the host after executing `Pages: Set Page Password`. */
+export interface PagePasswordChangeOutcome {
+    Success: boolean;
+    PageID: string;
+    Action: PagePasswordActionKind;
+    Message: string;
+    IsPasswordProtected?: boolean;
+    PasswordHint?: string | null;
+    PasswordUpdatedAt?: string | null;
+    /** Transient in-memory generated password shown once when `Action === 'generate'`. */
+    GeneratedPassword?: string | null;
+}

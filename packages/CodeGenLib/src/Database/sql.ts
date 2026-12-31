@@ -385,7 +385,7 @@ public async RecompileAllBaseViews(ds: CodeGenConnection, excludeSchemas: string
         LogMessage(`Detected ${failedEntities.length} views that failed to refresh. Attempting to regenerate view definitions...`, 'Info');
         
         // Regenerate the failed views using the SQL CodeGen approach
-        const regenerateSuccess = await this.regenerateFailedBaseViews(ds, failedEntities, missingColumnsByEntity);
+        const regenerateSuccess = await this.regenerateFailedBaseViews(ds, failedEntities, excludeSchemas, missingColumnsByEntity);
         if (!regenerateSuccess) {
           logError('Failed to regenerate some base views after refresh failure');
           bSuccess = false;
@@ -698,8 +698,12 @@ ORDER BY t.[EntityName], tc.[column_id]`;
   * is set in the environment, a non-empty failure list becomes a thrown error, halting the
   * install pipeline loudly rather than reporting success while views are missing.
   *
+  * Declared columns are written as CodeGen last applied them. A view whose declared columns cannot
+  * be written is a failure and stays as it is; the SQL pass writes it once declarations are valid.
+  *
   * @param ds DataSource for database operations
   * @param entities List of entities whose views need to be regenerated
+  * @param excludeSchemas Schemas this run leaves alone
   * @param missingColumnsByEntity Optional newly discovered physical columns per entity to include
   *   when `baseViewExcludedFields` forces an explicit base-table SELECT list
   * @returns True if all regenerations succeeded, false otherwise
@@ -708,9 +712,11 @@ ORDER BY t.[EntityName], tc.[column_id]`;
  private async regenerateFailedBaseViews(
    ds: CodeGenConnection,
    entities: EntityInfo[],
+   excludeSchemas: readonly string[],
    missingColumnsByEntity?: ReadonlyMap<string, readonly string[]>
  ): Promise<boolean> {
    const sqlCodeGen = new SQLCodeGenBase();
+   sqlCodeGen.UseAppliedDeclaredColumns(excludeSchemas);
    const failures: Array<{ entity: EntityInfo; error: unknown }> = [];
 
    // Build the will-regenerate set once for the whole batch. Dialect-specific
@@ -729,7 +735,7 @@ ORDER BY t.[EntityName], tc.[column_id]`;
        // Generate the new view definition using the CodeGen approach, merging any newly
        // discovered base-table columns that aren't in stale entity.Fields metadata yet.
        const extraCols = missingColumnsByEntity?.get(entity.Name);
-       const viewSQL = await sqlCodeGen.GenerateBaseView(ds, entity, extraCols);
+       const viewSQL = await sqlCodeGen.GenerateAppliedBaseView(ds, entity, extraCols);
 
        // Route through the provider's dialect-specific fast path when present
        // (PG overrides with capture/drop/recreate/restore recovery); fall back
@@ -773,13 +779,21 @@ ORDER BY t.[EntityName], tc.[column_id]`;
    return failures.length === 0;
  }
  
+ private failedSQLFiles: readonly string[] = [];
+
+ /** The files that failed in the last {@link ExecuteSQLFiles}, as they were given to it. */
+ public get FailedSQLFiles(): readonly string[] {
+    return this.failedSQLFiles;
+ }
+
  /**
   * Executes every file, in order, even after one fails, so a single run surfaces every broken
   * object instead of stopping at the first (each provider logs its own failures). Returns false
-  * when any file failed.
+  * when any file failed, and names those in {@link FailedSQLFiles}.
   */
  public async ExecuteSQLFiles(filePaths: string[], outputMessages: boolean): Promise<boolean> {
     const failedFiles: string[] = [];
+    this.failedSQLFiles = failedFiles;
     for (const filePath of filePaths) {
        const startTime = Date.now();
        const ok = await this.ExecuteSQLFile(filePath);

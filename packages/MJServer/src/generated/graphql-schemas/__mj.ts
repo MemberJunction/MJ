@@ -650,25 +650,25 @@ export class MJAIAgentCategoryResolver extends ResolverBase {
 //****************************************************************************
 @ObjectType({ description: "Explicit allowlist channel policy rules evaluated with strict intersection (weakest wins) to compute a run CapabilityEnvelope." })
 export class MJAIAgentChannelPolicyRule_ {
-    @Field() 
+    @Field({description: "Unique identifier for the agent channel policy rule."}) 
     @MaxLength(36)
     ID: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Foreign key to the parent agent user policy communication channel."}) 
     @MaxLength(36)
     AgentUserPolicyCommunicationChannelID?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Human-readable name describing this channel policy rule."}) 
     @MaxLength(200)
     Name?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Optional plain-English explanation of when this rule matches and what it permits."}) 
     Description?: string;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Deterministic sort order used when displaying and evaluating channel policy rules."}) 
     RuleOrder?: number;
         
-    @Field(() => Boolean, {nullable: true}) 
+    @Field(() => Boolean, {nullable: true, description: "When 1, this rule participates in channel policy evaluation; inactive rules are ignored."}) 
     IsActive?: boolean;
         
     @Field({nullable: true, description: "Allowlisted CompositeFilter JSON predicate evaluated against server-computed Sender.*, Thread.*, and Message.* attributes."}) 
@@ -677,38 +677,38 @@ export class MJAIAgentChannelPolicyRule_ {
     @Field({nullable: true, description: "JSON array of permitted MJ: Actions UUIDs. Empty or NULL grants zero actions."}) 
     AllowedActionIDsJSON?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents."}) 
     AllowedSubAgentIDsJSON?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills."}) 
     AllowedSkillIDsJSON?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions."}) 
     BoundActionParamsJSON?: string;
         
-    @Field(() => Boolean, {nullable: true}) 
+    @Field(() => Boolean, {nullable: true, description: "When 1, side-effect actions and external replies require explicit owner approval before executing."}) 
     RequiresApproval?: boolean;
         
-    @Field(() => Boolean, {nullable: true}) 
+    @Field(() => Boolean, {nullable: true, description: "When 1, permits external outbound delivery without manual approval when also permitted by org policy."}) 
     AllowExternalSend?: boolean;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts."}) 
     MaxAgentTurnsPerThread?: number;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Maximum outbound replies permitted on a single thread within any rolling one-hour window."}) 
     MaxRepliesPerThreadPerHour?: number;
         
-    @Field(() => Float, {nullable: true}) 
+    @Field(() => Float, {nullable: true, description: "Optional daily AI spend ceiling in USD for runs matched under this rule."}) 
     DailySpendCapUSD?: number;
         
-    @Field(() => Float, {nullable: true}) 
+    @Field(() => Float, {nullable: true, description: "Optional per-sender daily AI spend ceiling in USD to contain inbound floods."}) 
     PerSenderDailySpendCapUSD?: number;
         
     @Field({nullable: true, description: "Context isolation mode enforced for matching runs (CleanContext omits Home Thread, memory notes, Canon, and data sources; HomeThread is permitted only for private owner runs)."}) 
     @MaxLength(30)
     IsolationMode?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Optional starter preset identifier linking this rule to a ready-made plain-English template."}) 
     @MaxLength(60)
     PresetKey?: string;
         
@@ -898,43 +898,43 @@ export class MJAIAgentChannelPolicyRuleResolver extends ResolverBase {
 //****************************************************************************
 @ObjectType({ description: "Durable multi-pod ledger tracking agent channel turn loops, hourly thread reply counts, per-sender/agent/org daily spend ceilings, and polite-decline rate limits." })
 export class MJAIAgentChannelRateLedger_ {
-    @Field() 
+    @Field({description: "Unique identifier for the channel rate ledger bucket row."}) 
     @MaxLength(36)
     ID: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Foreign key to the AI Agent whose channel activity is metered in this ledger row."}) 
     @MaxLength(36)
     AgentID?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Foreign key to the owning User for this agent channel ledger bucket."}) 
     @MaxLength(36)
     OwnerUserID?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Communication channel key (for example email or sms) scoped to this rate bucket."}) 
     @MaxLength(40)
     ChannelKey?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily)."}) 
     @MaxLength(40)
     BucketType?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID)."}) 
     @MaxLength(320)
     BucketKey?: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Inclusive UTC start timestamp of this fixed rate or spend window."}) 
     WindowStart?: Date;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Exclusive UTC end timestamp of this fixed rate or spend window."}) 
     WindowEnd?: Date;
         
-    @Field(() => Int, {nullable: true}) 
+    @Field(() => Int, {nullable: true, description: "Cumulative count of metered turns, replies, or polite declines recorded in this window."}) 
     EventCount?: number;
         
-    @Field(() => Float, {nullable: true}) 
+    @Field(() => Float, {nullable: true, description: "Cumulative AI spend in USD recorded in this window."}) 
     SpendUSD?: number;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts."}) 
     AlertSentAt?: Date;
         
     @Field() 
@@ -5227,6 +5227,10 @@ export class MJAIAgentPersona_ {
     @MaxLength(100)
     Persona?: string;
         
+    @Field({nullable: true, description: "The agent's name, then the persona's name."}) 
+    @MaxLength(358)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -9063,6 +9067,10 @@ export class MJAIAgentSkill_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Skill?: string;
+        
+    @Field({nullable: true, description: "The agent's name, then the skill's name."}) 
+    @MaxLength(513)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -13940,6 +13948,10 @@ export class MJAIModelPersona_ {
     @MaxLength(100)
     Persona?: string;
         
+    @Field({nullable: true, description: "The model's name, then the persona's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -18057,6 +18069,10 @@ export class MJAISkillAction_ {
     @MaxLength(425)
     Action?: string;
         
+    @Field({nullable: true, description: "The skill's name, then the action's name."}) 
+    @MaxLength(683)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -21143,6 +21159,10 @@ export class MJActionExecutionLog_ {
     User?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     EntityActionInvocationType?: string;
         
@@ -23235,6 +23255,10 @@ export class MJApplicationRole_ {
     @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The application's name, then the role's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -50854,6 +50878,10 @@ export class MJEntityActionFilter_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     ActionFilter?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
@@ -51089,8 +51117,16 @@ export class MJEntityActionInvocation_ {
     RuntimeUXDriverClass?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     InvocationType?: string;
+        
+    @Field({nullable: true, description: "The entity action's name, then the invocation type's name."}) 
+    @MaxLength(941)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -51218,6 +51254,10 @@ export class MJEntityActionParam_ {
         
     @Field(() => Boolean, {nullable: true, description: "Optional per-binding override of ActionParam.LogValue. NULL (the default) inherits the parameter definition. Set to 0 when this particular binding passes something sensitive through a parameter that is ordinarily safe to log - a message body through a generic Text parameter, for instance. Cannot re-enable logging for a value type the hard rule suppresses."}) 
     LogValue?: boolean;
+        
+    @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
         
     @Field({nullable: true}) 
     @MaxLength(255)
@@ -51383,6 +51423,10 @@ export class MJEntityAction_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     ScopeEntity?: string;
+        
+    @Field({nullable: true, description: "The entity's name, then the action's name."}) 
+    @MaxLength(683)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -52603,8 +52647,16 @@ export class MJEntityFieldPermission_ {
     EntityField?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(255)
+    EntityFieldEntity?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The field as Entity.Field, then the role's name."}) 
+    @MaxLength(564)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -63747,6 +63799,50 @@ export class MJInboxAccount_ {
     @MaxLength(36)
     AgentID?: string;
         
+    @Field({nullable: true, description: "Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle)."}) 
+    @MaxLength(150)
+    SyncLeaseOwner?: string;
+        
+    @Field({nullable: true, description: "UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover."}) 
+    SyncLeaseExpiresAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp of the most recent scheduled background sync attempt for this account."}) 
+    LastBackgroundSyncAt?: Date;
+        
+    @Field({nullable: true, description: "Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required)."}) 
+    NextBackgroundSyncAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication."}) 
+    ConsecutiveSyncErrors?: number;
+        
+    @Field({nullable: true, description: "UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync."}) 
+    ReauthNotifiedAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated."}) 
+    ReauthNotificationPending?: boolean;
+        
+    @Field({nullable: true, description: "Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets."}) 
+    LastReauthEpisodeConnectedAt?: Date;
+        
+    @Field({nullable: true, description: "Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy)."}) 
+    @MaxLength(36)
+    ReauthEpisodeID?: string;
+        
+    @Field({nullable: true, description: "Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode."}) 
+    ReauthNotificationClaimExpiresAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits."}) 
+    SyncConfigRevision?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset."}) 
+    CursorResetRevision?: number;
+        
+    @Field({nullable: true, description: "Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits."}) 
+    ProviderRetryAfterUntil?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes)."}) 
+    BackgroundSyncIntervalMinutes?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     ChannelType?: string;
@@ -63798,19 +63894,10 @@ export class CreateMJInboxAccountInput {
     AddressOrHandle: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
@@ -63853,19 +63940,10 @@ export class UpdateMJInboxAccountInput {
     AddressOrHandle?: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON?: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON?: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError?: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt?: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
@@ -82680,6 +82758,20 @@ export class MJPage_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "When 1, PagesEdgeRouter requires a valid signed unlock cookie or passcode verification before serving this page."}) 
+    IsPasswordProtected?: boolean;
+        
+    @Field({nullable: true, description: "Salted scrypt password hash (scrypt$N$r$p$<salt>$<hash>) managed exclusively by server-side password actions and redacted from non-system reads."}) 
+    @MaxLength(512)
+    PasswordHash?: string;
+        
+    @Field({nullable: true, description: "Optional short non-secret hint displayed on the BrandKit-styled passcode unlock page."}) 
+    @MaxLength(255)
+    PasswordHint?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp of the last password set, rotation, or removal; embedded in signed unlock cookies so password changes immediately invalidate prior sessions."}) 
+    PasswordUpdatedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(200)
     ParentPage?: string;
@@ -82748,6 +82840,18 @@ export class CreateMJPageInput {
     @Field({ nullable: true })
     Configuration: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -82799,6 +82903,18 @@ export class UpdateMJPageInput {
 
     @Field({ nullable: true })
     Configuration?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash?: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint?: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -92397,6 +92513,46 @@ export class MJRemoteOperation_ {
     @Field({nullable: true, description: "JSON array of the libraries the generated body imports: [{ \"Library\": \"@memberjunction/ai-prompts\", \"ItemsUsed\": [\"AIPromptRunner\"] }, ...]. Bound to the RemoteOperationLibrary JSONType via metadata sync so CodeGen emits a typed LibrariesObject accessor; CodeGen uses it to emit the imports at the top of the generated remote_operations.ts. NULL/empty = only the default always-available libraries are imported."}) 
     Libraries?: string;
         
+    @Field({nullable: true, description: "Publication exposure tier for this Remote Operation: Internal (staff/server only), AuthenticatedExternal (authenticated external surfaces), or PublicAnonymous (publicly callable on external surfaces). Effective policy is Code Floor intersect Release Metadata intersect Operator Override."}) 
+    @MaxLength(30)
+    ExposureTier?: string;
+        
+    @Field({nullable: true, description: "Optional foreign key to Application for application-level Remote Operation governance and scoping."}) 
+    @MaxLength(36)
+    ApplicationID?: string;
+        
+    @Field({nullable: true, description: "Optional foreign key to Authorization evaluated centrally via AuthorizationEvaluator before invoking this Remote Operation."}) 
+    @MaxLength(36)
+    AuthorizationID?: string;
+        
+    @Field({nullable: true, description: "Optional comma-delimited allowlist of principal authentication classes permitted to invoke this operation (UserJWT, APIKey, MagicLink, PublicAnonymous, System). NULL inherits tier defaults."}) 
+    @MaxLength(200)
+    AllowedPrincipalClasses?: string;
+        
+    @Field({nullable: true, description: "Coarse side-effect classification: Read, Write, or Admin. Drives HTTP GET eligibility (Read + PublicAnonymous only) and public exposure invariants."}) 
+    @MaxLength(20)
+    SideEffectClass?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Optional per-principal sliding-window rate limit (maximum calls per minute) enforced centrally in the Remote Operation dispatcher."}) 
+    MaxCallsPerMinute?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Optional maximum serialized input payload size in bytes enforced before scope resolution and handler execution."}) 
+    MaxInputBytes?: number;
+        
+    @Field({nullable: true, description: "Default audit-logging verbosity for invocations of this operation: None, Errors (log failures only), or Always (log every invocation)."}) 
+    @MaxLength(20)
+    DefaultAuditLevel?: string;
+        
+    @Field({nullable: true, description: "Sync-exempt operator exposure ceiling override (Internal, AuthenticatedExternal, or PublicAnonymous). Can only demote below Code Floor and Release Metadata; preserved across metadata sync."}) 
+    @MaxLength(30)
+    OperatorExposureOverride?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Sync-exempt operator emergency kill-switch. When 0, invocation is refused across all channels even when Status is Active; preserved across metadata sync."}) 
+    OperatorIsInvokableOverride?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Sync-exempt operator rate-limit ceiling override (maximum calls per minute). Tightens below MaxCallsPerMinute when lower; preserved across metadata sync."}) 
+    OperatorMaxCallsPerMinuteOverride?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Category?: string;
@@ -92404,6 +92560,14 @@ export class MJRemoteOperation_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     CodeApprovedByUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Application?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Authorization?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -92496,6 +92660,39 @@ export class CreateMJRemoteOperationInput {
     @Field({ nullable: true })
     Libraries: string | null;
 
+    @Field({ nullable: true })
+    ExposureTier?: string;
+
+    @Field({ nullable: true })
+    ApplicationID: string | null;
+
+    @Field({ nullable: true })
+    AuthorizationID: string | null;
+
+    @Field({ nullable: true })
+    AllowedPrincipalClasses: string | null;
+
+    @Field({ nullable: true })
+    SideEffectClass?: string;
+
+    @Field(() => Int, { nullable: true })
+    MaxCallsPerMinute: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxInputBytes: number | null;
+
+    @Field({ nullable: true })
+    DefaultAuditLevel?: string;
+
+    @Field({ nullable: true })
+    OperatorExposureOverride: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    OperatorIsInvokableOverride: boolean | null;
+
+    @Field(() => Int, { nullable: true })
+    OperatorMaxCallsPerMinuteOverride: number | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -92586,6 +92783,39 @@ export class UpdateMJRemoteOperationInput {
 
     @Field({ nullable: true })
     Libraries?: string | null;
+
+    @Field({ nullable: true })
+    ExposureTier?: string;
+
+    @Field({ nullable: true })
+    ApplicationID?: string | null;
+
+    @Field({ nullable: true })
+    AuthorizationID?: string | null;
+
+    @Field({ nullable: true })
+    AllowedPrincipalClasses?: string | null;
+
+    @Field({ nullable: true })
+    SideEffectClass?: string;
+
+    @Field(() => Int, { nullable: true })
+    MaxCallsPerMinute?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxInputBytes?: number | null;
+
+    @Field({ nullable: true })
+    DefaultAuditLevel?: string;
+
+    @Field({ nullable: true })
+    OperatorExposureOverride?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    OperatorIsInvokableOverride?: boolean | null;
+
+    @Field(() => Int, { nullable: true })
+    OperatorMaxCallsPerMinuteOverride?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -104632,6 +104862,10 @@ export class MJTaskDependency_ {
     @MaxLength(255)
     DependsOnTask?: string;
         
+    @Field({nullable: true, description: "The task's name, then the name of the task it depends on."}) 
+    @MaxLength(513)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -108042,6 +108276,10 @@ export class MJTestSuiteTest_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Test?: string;
+        
+    @Field({nullable: true, description: "The suite's name, then the test's name."}) 
+    @MaxLength(513)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -114315,6 +114553,10 @@ export class MJUserRole_ {
     @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The user's name, then the role's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];

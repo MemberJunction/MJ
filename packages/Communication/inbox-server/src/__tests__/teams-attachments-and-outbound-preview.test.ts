@@ -173,7 +173,7 @@ function makeTeamsCtx(
       DriverClass: 'TeamsDelegatedChat',
       Category: 'First Party',
       IsActive: true,
-      CapabilitiesJSON: JSON.stringify({ Shape: 'Conversation', SupportsAttachments: true }),
+      CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Conversation', SupportsAttachments: true }),
     } as unknown as MJInboxChannelTypeEntity,
     Account: {
       ID: ACCOUNT_TEAMS_ID,
@@ -772,6 +772,7 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
         Name: 'OutlookGraph',
         DisplayName: 'Outlook',
         DriverClass: 'OutlookGraph',
+        CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
         Category: 'First Party',
         IsActive: true,
       } as unknown as MJInboxChannelTypeEntity,
@@ -821,7 +822,7 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
           DisplayName: 'Microsoft Teams',
           DriverClass: 'TeamsDelegatedChat',
           Category: 'First Party',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Conversation' }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Conversation' }),
           IsActive: true,
         },
       ],
@@ -924,7 +925,7 @@ describe('Bug 2 — Outbound reply read-state and middle-rail summary attributio
           DisplayName: 'Outlook',
           DriverClass: 'OutlookGraph',
           Category: 'First Party',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail' }),
           IsActive: true,
         },
       ],
@@ -1583,6 +1584,9 @@ describe('Adversarial hardening regressions (H1, H2, H3, H5, M1, M3, M5, L2, L3)
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes('gmail.googleapis.com/gmail/v1/users/me/profile')) {
+        return new Response(JSON.stringify({ emailAddress: 'claire@cheese-federation.org', historyId: '1000' }), { status: 200 });
+      }
       if (url.includes('gmail.googleapis.com/gmail/v1/users/me/labels')) {
         return new Response(
           JSON.stringify({

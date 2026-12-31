@@ -655,15 +655,22 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
         vi.spyOn(ArtifactPermissionEngine.Instance, 'BuildReadableArtifactIdSet').mockResolvedValue(
             new Set([ARTIFACT_ID])
         );
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
-            ArtifactID: ARTIFACT_ID,
-            CanRead: true,
-            CanEdit: false,
-            CanDelete: false,
-            CanShare: false,
-            Source: 'ArtifactPermission',
-            Reason: 'Reader'
-        });
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(async (_p, ids) =>
+            new Map(
+                ids.map((id) => [
+                    id,
+                    {
+                        ArtifactID: id,
+                        CanRead: true,
+                        CanEdit: false,
+                        CanDelete: false,
+                        CanShare: false,
+                        Source: 'ArtifactPermission',
+                        Reason: 'Reader'
+                    }
+                ])
+            )
+        );
 
         const hooked = await ArtifactPreRunViewHook(
             { EntityName: 'mj: artifacts', Fields: ['Name'], MaxRows: 1, ResultType: 'simple' },
@@ -1079,15 +1086,22 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
 
         // Plain non-system user running a filtered Database RunView on MJ: Artifact Versions gets readable rows back
         const readableArtId = '99999999-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
-            ArtifactID: readableArtId,
-            CanRead: true,
-            CanEdit: false,
-            CanDelete: false,
-            CanShare: false,
-            Source: 'ArtifactPermission',
-            Reason: 'Shared'
-        });
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(async (_p, ids) =>
+            new Map(
+                ids.map((id) => [
+                    id,
+                    {
+                        ArtifactID: id,
+                        CanRead: true,
+                        CanEdit: false,
+                        CanDelete: false,
+                        CanShare: false,
+                        Source: 'ArtifactPermission',
+                        Reason: 'Shared'
+                    }
+                ])
+            )
+        );
         const dbProvider = {
             ProviderType: 'Database',
             Entities: networkProvider.Entities,

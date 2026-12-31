@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/filter-core",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Headless L0 filter protocol, operator catalog, and L1 vanilla DOM Filter Builder and Filter Pill Bar controllers for MemberJunction.",
   "type": "module",
   "mjUILayer": "L0",

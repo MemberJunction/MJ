@@ -110,6 +110,7 @@ interface GraphGapAlertDetails {
  */
 @RegisterClass(BaseAction, 'Get Graph Context')
 export class GetGraphContextAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     private static readonly DEFAULT_DEPTH = 2;
     private static readonly MAX_DEPTH = 4;
     private static readonly DEFAULT_MAX_NODES = 50;

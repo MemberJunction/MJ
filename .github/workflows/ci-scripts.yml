@@ -22,11 +22,21 @@ on:
     branches: [next]
     paths:
       - 'ci/**'
+      - 'scripts/release/**'
+      - '.github/scripts/validate-npm-packages.*'
+      - '.github/scripts/verify-pre-publish-checkpoint.mjs'
+      - '.github/scripts/seed-new-npm-package.sh'
+      - '.github/workflows/publish.yml'
       - '.github/workflows/ci-scripts.yml'
   push:
     branches: [next]
     paths:
       - 'ci/**'
+      - 'scripts/release/**'
+      - '.github/scripts/validate-npm-packages.*'
+      - '.github/scripts/verify-pre-publish-checkpoint.mjs'
+      - '.github/scripts/seed-new-npm-package.sh'
+      - '.github/workflows/publish.yml'
       - '.github/workflows/ci-scripts.yml'
   workflow_dispatch:
 
@@ -54,5 +64,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Run ci/ script tests
-        run: node --test "ci/*.test.mjs"
+      - name: Run ci/ and scripts/release/ tests
+        run: |
+          node --test "ci/*.test.mjs"
+          node --test "scripts/release/__tests__/*.test.mjs"

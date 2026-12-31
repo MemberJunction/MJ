@@ -43,6 +43,10 @@ export class ApplicationManager {
   private activeAppSwitchToken = 0;
   /** Token of the app switch that has not finished yet, or null. */
   private pendingAppSwitchToken: number | null = null;
+  /** Application ID targeted by the currently pending switch, if any. */
+  private pendingAppSwitchTargetId: string | null = null;
+  /** True only when an external CancelPendingAppSwitch() expects the unwinding switch to reactivate currentApp. */
+  private pendingAppSwitchReactivatesCurrent = false;
   private userAppConfigs$ = new BehaviorSubject<UserAppConfig[]>([]);
   private activeApp$ = new BehaviorSubject<BaseApplication | null>(null);
   private loading$ = new BehaviorSubject<boolean>(false);
@@ -610,13 +614,32 @@ export class ApplicationManager {
 
     const switchToken = ++this.activeAppSwitchToken;
     this.pendingAppSwitchToken = switchToken;
+    this.pendingAppSwitchTargetId = newApp.ID;
+    this.pendingAppSwitchReactivatesCurrent = false;
     try {
       await this.runAppSwitch(currentApp, newApp, switchToken);
     } finally {
       if (this.pendingAppSwitchToken === switchToken) {
         this.pendingAppSwitchToken = null;
+        this.pendingAppSwitchTargetId = null;
+        this.pendingAppSwitchReactivatesCurrent = false;
       }
     }
+  }
+
+  /**
+   * Synchronously cancels any unfinished `SetActiveApp()` transition so a superseded navigation
+   * (for example, opening a view or record in the current app while another app's `OnActivate()`
+   * is still awaiting) cannot finish committing `activeApp$` to the superseded application.
+   */
+  public CancelPendingAppSwitch(): void {
+    if (this.pendingAppSwitchToken === null) {
+      return;
+    }
+    this.activeAppSwitchToken++;
+    this.pendingAppSwitchToken = null;
+    this.pendingAppSwitchTargetId = null;
+    this.pendingAppSwitchReactivatesCurrent = true;
   }
 
   /** Cancels an unfinished switch away from `currentApp`; does nothing when no switch is pending. */
@@ -626,6 +649,9 @@ export class ApplicationManager {
     }
     this.activeAppSwitchToken++;
     this.pendingAppSwitchToken = null;
+    this.pendingAppSwitchTargetId = null;
+    // This caller explicitly reactivates `currentApp` below, so the unwinding switch must not duplicate it.
+    this.pendingAppSwitchReactivatesCurrent = false;
     await currentApp.OnActivate();
   }
 
@@ -637,6 +663,12 @@ export class ApplicationManager {
     }
 
     if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      const reactivateAfterCancel = this.pendingAppSwitchReactivatesCurrent && this.pendingAppSwitchToken === null;
+      const reactivateAfterOrgDisable = switchToken === this.activeAppSwitchToken && !this.isApplicationEnabledByOrg(newApp.ID);
+      if ((reactivateAfterCancel || reactivateAfterOrgDisable) && currentApp && this.activeApp$.value === currentApp && this.isApplicationEnabledByOrg(currentApp.ID)) {
+        this.pendingAppSwitchReactivatesCurrent = false;
+        await currentApp.OnActivate();
+      }
       return;
     }
 
@@ -644,7 +676,24 @@ export class ApplicationManager {
     await newApp.OnActivate();
 
     if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
-      await newApp.OnDeactivate();
+      // Only skip deactivating `newApp` when it is currently active or the destination of a *newer* switch.
+      // When `newApp` is org-disabled during its own suspended `OnActivate()`, `pendingAppSwitchToken === switchToken`
+      // so it is not owned by a newer switch and must still be deactivated cleanly.
+      const ownedByNewerPending =
+        this.pendingAppSwitchToken !== null &&
+        this.pendingAppSwitchToken !== switchToken &&
+        this.pendingAppSwitchTargetId != null &&
+        UUIDsEqual(this.pendingAppSwitchTargetId, newApp.ID);
+      const ownedByActiveOrPending = this.activeApp$.value === newApp || ownedByNewerPending;
+      if (!ownedByActiveOrPending) {
+        await newApp.OnDeactivate();
+      }
+      const reactivateAfterCancel = this.pendingAppSwitchReactivatesCurrent && this.pendingAppSwitchToken === null;
+      const reactivateAfterOrgDisable = switchToken === this.activeAppSwitchToken && !this.isApplicationEnabledByOrg(newApp.ID);
+      if ((reactivateAfterCancel || reactivateAfterOrgDisable) && currentApp && this.activeApp$.value === currentApp && this.isApplicationEnabledByOrg(currentApp.ID)) {
+        this.pendingAppSwitchReactivatesCurrent = false;
+        await currentApp.OnActivate();
+      }
       return;
     }
 

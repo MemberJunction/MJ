@@ -106,12 +106,14 @@ function makeMockEntityInfo(options: {
         Fields: fieldList,
         FieldByName: (name: string) => byName.get(name.trim().toLowerCase()),
         FieldLevelSecurityApplies: options.FieldLevelSecurityApplies ?? false,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         GetUserPermisions: (user: UserInfo) => ({
             CanRead: options.CanRead ? options.CanRead(user) : true,
             CanCreate: false,
             CanUpdate: false,
             CanDelete: false
         }),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: (user: UserInfo) =>
             options.DeniedReadFields ? options.DeniedReadFields(user) : new Set<string>()
     } as unknown as EntityInfo;
@@ -386,6 +388,7 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
         Fields: [{ Name: 'ID' }, { Name: 'Salary' }],
         CanRead: () => true,
         FieldLevelSecurityApplies: true,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         DeniedReadFields: (u) =>
             u.UserRoles.some((r) => r.Role === 'ICF HR Analyst') ? new Set<string>() : new Set<string>(['salary'])
     });

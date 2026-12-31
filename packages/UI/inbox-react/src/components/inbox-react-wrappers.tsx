@@ -9,7 +9,9 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
+  type ReactNode,
 } from 'react';
 import type {
   InboxViewKey,
@@ -58,6 +60,8 @@ export interface MJInboxWorkspaceHandle {
   GetLayoutPrefs: () => InboxWorkspaceLayoutPrefs | null;
   GetMultiSelectedThreadIDs: () => ReadonlyArray<string>;
   ClearMultiSelection: () => void;
+  GetSchedulingActive: () => boolean;
+  UpdateSchedulingActive: (active: boolean) => void;
   OpenComposeModal: () => void;
   OpenSearchModal: () => void;
   OpenGovernanceSettings: () => void;
@@ -70,11 +74,20 @@ export interface MJInboxWorkspaceProps extends CommonInboxReactProps {
   Data: InboxWorkspaceData;
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
+  CurrentUserID?: string | null;
   EnableGlobalShortcuts?: boolean;
   LayoutPrefs?: Partial<InboxWorkspaceLayoutPrefs> | null;
   /** Direct controlled-layout callback. Takes precedence over Callbacks.OnLayoutChange. */
   OnLayoutChange?: InboxWorkspaceControllerCallbacks['OnLayoutChange'];
   OutboxSettlementRetryDelayMs?: number;
+  /** Whether to show the Scheduling segment inside the single 3-tab workspace switcher. */
+  ShowSchedulingTab?: boolean;
+  /** Whether the host-managed Scheduling view is currently active below the unified topbar. */
+  SchedulingActive?: boolean;
+  /** Direct callback invoked when toggling Scheduling mode or exiting Scheduling to Inbox/Calendar. */
+  OnSchedulingActiveChange?: InboxWorkspaceControllerCallbacks['OnSchedulingActiveChange'];
+  /** Optional React content rendered directly below the unified topbar while `SchedulingActive` is true. */
+  SchedulingContent?: ReactNode;
 }
 
 /** Thin L1R React 19 wrapper mounting {@link MJInboxWorkspaceController}. */
@@ -82,10 +95,60 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
   function MJInboxWorkspace(props, ref) {
     const hostRef = useRef<HTMLDivElement | null>(null);
     const ctrlRef = useRef<MJInboxWorkspaceController | null>(null);
-    const callbacks = useMemo(() => ({
-      ...props.Callbacks,
-      OnLayoutChange: props.OnLayoutChange ?? props.Callbacks?.OnLayoutChange,
-    }), [props.Callbacks, props.OnLayoutChange]);
+    const isInitialSyncRef = useRef(true);
+    const isControlledScheduling = props.SchedulingActive !== undefined;
+    const [internalSchedulingActive, setInternalSchedulingActive] = useState<boolean>(
+      Boolean(props.SchedulingActive),
+    );
+    const [controlledSyncTick, setControlledSyncTick] = useState<number>(0);
+    const effectiveSchedulingActive =
+      props.ShowSchedulingTab === false
+        ? false
+        : isControlledScheduling
+          ? Boolean(props.SchedulingActive)
+          : internalSchedulingActive;
+
+    const externalSchedulingHandler =
+      props.OnSchedulingActiveChange ?? props.Callbacks?.OnSchedulingActiveChange;
+    const callbacks = useMemo(() => {
+      const hasIntegratedScheduling =
+        props.ShowSchedulingTab === false
+          ? false
+          : Boolean(
+              props.ShowSchedulingTab ||
+                props.SchedulingActive !== undefined ||
+                props.SchedulingContent !== undefined ||
+                externalSchedulingHandler ||
+                internalSchedulingActive,
+            );
+      return {
+        ...props.Callbacks,
+        OnLayoutChange: props.OnLayoutChange ?? props.Callbacks?.OnLayoutChange,
+        OnSchedulingActiveChange: hasIntegratedScheduling
+          ? (active: boolean, targetMode?: 'inbox' | 'calendar') => {
+              if (!isControlledScheduling) {
+                setInternalSchedulingActive(active);
+              } else {
+                setControlledSyncTick((n) => n + 1);
+              }
+              if (targetMode !== undefined) {
+                externalSchedulingHandler?.(active, targetMode);
+              } else {
+                externalSchedulingHandler?.(active);
+              }
+            }
+          : undefined,
+      };
+    }, [
+      props.Callbacks,
+      props.OnLayoutChange,
+      props.ShowSchedulingTab,
+      props.SchedulingActive,
+      props.SchedulingContent,
+      isControlledScheduling,
+      internalSchedulingActive,
+      externalSchedulingHandler,
+    ]);
 
     useEffect(() => {
       const host = hostRef.current;
@@ -94,31 +157,59 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
         Data: props.Data,
         Callbacks: callbacks,
         CurrentUserAddress: props.CurrentUserAddress,
+        CurrentUserID: props.CurrentUserID,
         EnableGlobalShortcuts: props.EnableGlobalShortcuts,
         LayoutPrefs: props.LayoutPrefs,
         OutboxSettlementRetryDelayMs: props.OutboxSettlementRetryDelayMs,
+        ShowSchedulingTab: props.ShowSchedulingTab,
+        SchedulingActive: effectiveSchedulingActive,
+        ControlledScheduling: isControlledScheduling,
       });
       ctrl.Mount(host);
       ctrlRef.current = ctrl;
+      isInitialSyncRef.current = true;
       return () => {
         ctrl.Destroy();
         ctrlRef.current = null;
       };
-      // Mount once; subsequent Data/Callbacks updates sync imperatively below.
+      // Mount once; subsequent Data/Callbacks/Scheduling updates sync in strict order below.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    // Synchronize callbacks, identity, and Scheduling mode BEFORE Data atomically so
+    // Data updates while entering Scheduling never emit stale Inbox ViewStateChanged events (Astra M3),
+    // and controlled SchedulingActive props always remain authoritative after clicks (Astra R3-M2).
     useEffect(() => {
-      ctrlRef.current?.UpdateData(props.Data);
-    }, [props.Data]);
-
-    useEffect(() => {
-      ctrlRef.current?.UpdateCallbacks(callbacks);
-    }, [callbacks]);
-
-    useEffect(() => {
-      ctrlRef.current?.UpdateCurrentUserAddress(props.CurrentUserAddress ?? null);
-    }, [props.CurrentUserAddress]);
+      const ctrl = ctrlRef.current;
+      if (!ctrl) return;
+      if (isInitialSyncRef.current) {
+        isInitialSyncRef.current = false;
+        return;
+      }
+      ctrl.UpdateCallbacks(callbacks);
+      ctrl.UpdateCurrentUserID(props.CurrentUserID ?? null);
+      ctrl.UpdateCurrentUserAddress(props.CurrentUserAddress ?? null);
+      ctrl.UpdateControlledScheduling(isControlledScheduling);
+      ctrl.UpdateShowSchedulingTab(props.ShowSchedulingTab);
+      if (props.ShowSchedulingTab === false) {
+        if (!isControlledScheduling) {
+          setInternalSchedulingActive(false);
+        }
+        ctrl.UpdateSchedulingActive(false);
+      } else if (props.SchedulingActive !== undefined) {
+        ctrl.UpdateSchedulingActive(props.SchedulingActive);
+      }
+      ctrl.UpdateData(props.Data);
+    }, [
+      callbacks,
+      props.CurrentUserID,
+      props.CurrentUserAddress,
+      props.ShowSchedulingTab,
+      props.SchedulingActive,
+      isControlledScheduling,
+      controlledSyncTick,
+      props.Data,
+    ]);
 
     useEffect(() => {
       if (props.LayoutPrefs) {
@@ -132,6 +223,22 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
         GetLayoutPrefs: () => ctrlRef.current?.GetLayoutPrefs() ?? null,
         GetMultiSelectedThreadIDs: () => ctrlRef.current?.GetMultiSelectedThreadIDs() ?? [],
         ClearMultiSelection: () => ctrlRef.current?.ClearMultiSelection(),
+        GetSchedulingActive: () => ctrlRef.current?.GetSchedulingActive() ?? false,
+        UpdateSchedulingActive: (active) => {
+          const next = Boolean(active);
+          if (props.ShowSchedulingTab === false) {
+            return;
+          }
+          if (isControlledScheduling) {
+            setControlledSyncTick((n) => n + 1);
+            if (next !== Boolean(props.SchedulingActive)) {
+              externalSchedulingHandler?.(next);
+            }
+            return;
+          }
+          setInternalSchedulingActive(next);
+          ctrlRef.current?.UpdateSchedulingActive(next);
+        },
         ApplyNavigationState: (state) => ctrlRef.current?.ApplyNavigationState(state),
         OpenComposeModal: () => ctrlRef.current?.OpenComposeModal(),
         OpenSearchModal: () => ctrlRef.current?.OpenSearchModal(),
@@ -139,18 +246,51 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
         OpenRulesModal: () => ctrlRef.current?.OpenRulesModal(),
         OpenChannelRegistry: () => ctrlRef.current?.OpenChannelRegistry(),
       }),
-      [],
+      [isControlledScheduling, props.ShowSchedulingTab, props.SchedulingActive, externalSchedulingHandler],
     );
+
+    const isSchedulingActive = effectiveSchedulingActive;
 
     return (
       <div
-        ref={hostRef}
         className={props.ClassName}
-        style={{ width: '100%', height: '100%', ...props.Style }}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          width: '100%',
+          height: '100%',
+          minHeight: 0,
+          ...props.Style,
+        }}
         data-mj-ui-layer="L1R"
         data-mj-ui-name="MJInboxWorkspace"
         data-testid={props.TestId ?? 'mj-inbox-react-workspace'}
-      />
+      >
+        <div
+          ref={hostRef}
+          style={{
+            flex: isSchedulingActive ? '0 0 auto' : '1 1 auto',
+            width: '100%',
+            height: isSchedulingActive ? 'auto' : '100%',
+            minHeight: 0,
+          }}
+        />
+        {isSchedulingActive && props.SchedulingContent ? (
+          <div
+            data-testid="inbox-scheduling-slot"
+            style={{
+              flex: '1 1 auto',
+              width: '100%',
+              minHeight: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+          >
+            {props.SchedulingContent}
+          </div>
+        ) : null}
+      </div>
     );
   },
 );

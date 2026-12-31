@@ -200,6 +200,7 @@ import { InboxSemanticMentionChecks } from '../checks/inbox-semantic-mentions.ch
 import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mentions-live.checks.js';
 import { InboxSnoozeMirrorChecks } from '../checks/inbox-snooze-mirror.checks.js';
 import { InboxMediaPreviewTilesChecks } from '../checks/inbox-media-preview-tiles.checks.js';
+import { InboxNoCachePolicyChecks } from '../checks/inbox-nocache-policy.checks.js';
 import { InboxCollabScopeGuardChecks } from '../checks/inbox-collab-scope-guard.checks.js';
 import { UnifiedSchedulingBookingChecks } from '../checks/unified-scheduling-booking.checks.js';
 import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
@@ -262,7 +263,7 @@ describe('IntegrationCheckRegistry', () => {
 });
 
 describe('migrated bundles (coverage-loss guard)', () => {
-    const bundles: Array<[string, NamedCheck[], number]> = [
+    const bundles: Array<[string, readonly NamedCheck[], number]> = [
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
@@ -466,8 +467,9 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['inbox-semantic-mentions-live', InboxSemanticMentionLiveChecks, 1],
         ['inbox-snooze-mirror', InboxSnoozeMirrorChecks, 2],
         ['inbox-media-preview-tiles', InboxMediaPreviewTilesChecks, 2],
+        ['inbox-nocache-policy', InboxNoCachePolicyChecks, 3],
         ['inbox-collab-scope-guard', InboxCollabScopeGuardChecks, 2],
-        ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 4],
+        ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 5],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
@@ -622,6 +624,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-read-hardening': 13,
         'cos-inbox-skill-live': 3,
         'dataset-cache': 4,
+        'declared-columns': 5,
         'diagnostics': 4,
         'diagram-collaboration': 5,
         'docs-slides-sheets-library': 14,
@@ -670,8 +673,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-snooze-mirror': 2,
         'inbox-user-calendars': 2,
         'inbox-media-preview-tiles': 2,
+        'inbox-nocache-policy': 3,
         'inbox-collab-scope-guard': 2,
-        'unified-scheduling-booking': 4,
+        'unified-scheduling-booking': 5,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
@@ -926,7 +930,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(379);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(381);
     });
 });
 

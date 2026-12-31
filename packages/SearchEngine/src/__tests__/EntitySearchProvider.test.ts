@@ -871,7 +871,78 @@ describe('EntitySearchProvider', () => {
 
             expect(results).toHaveLength(1);
             expect(results[0].RecordID).toBe('c-1');
-            expect(results[0].Score).toBe(0.95);
+            // Cross-field partial-title match (FirstName is IsNameField, LastName is not):
+            // scores in the partial-title cross-field tier (above body matches, strictly below exact title >= 0.95).
+            expect(results[0].Score).toBeGreaterThanOrEqual(0.58);
+            expect(results[0].Score).toBeLessThan(0.95);
+        });
+
+        it('enforces exact-title > title-prefix > title-phrase > title-tokens > body precedence without small-schema inflation', async () => {
+            // Wide schema (10 searchable fields) vs narrow schema (2 searchable fields)
+            mockEntities.push(
+                {
+                    Name: 'People',
+                    AllowUserSearchAPI: true,
+                    NameField: { Name: 'DisplayName' },
+                    Fields: [
+                        { Name: 'DisplayName', IncludeInUserSearchAPI: true, IsNameField: true, Sequence: 1 },
+                        { Name: 'FirstName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                        { Name: 'LastName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 3 },
+                        { Name: 'Email', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 4 },
+                        { Name: 'Phone', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 5 },
+                        { Name: 'Company', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 6 },
+                        { Name: 'JobTitle', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 7 },
+                        { Name: 'Department', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 8 },
+                        { Name: 'Location', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 9 },
+                        { Name: 'Notes', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 10 },
+                    ],
+                },
+                {
+                    Name: 'MJ: Inbox Threads',
+                    AllowUserSearchAPI: true,
+                    Fields: [
+                        { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 1 },
+                        { Name: 'Snippet', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                    ],
+                }
+            );
+
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'People') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'exact', DisplayName: 'Henri Dubois' },
+                            { ID: 'prefix', DisplayName: 'Henri Dubois Jr.' },
+                            { ID: 'phrase', DisplayName: 'Office of Henri Dubois' },
+                            { ID: 'tokens', DisplayName: 'Dubois, Henri' },
+                            { ID: 'body', DisplayName: 'Other Contact', Notes: 'Referred by Henri Dubois' },
+                        ],
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'narrow-thread',
+                            Subject: 'Meeting with Henri Dubois',
+                            Snippet: 'Henri Dubois sent agenda',
+                        },
+                    ],
+                };
+            });
+
+            const results = await provider.Search('henri dubois', 20, undefined, contextUser);
+            const scoreOf = (id: string) => results.find(r => r.RecordID === id)?.Score ?? -1;
+
+            expect(scoreOf('exact')).toBeGreaterThanOrEqual(0.98);
+            expect(scoreOf('exact')).toBeGreaterThan(scoreOf('prefix'));
+            expect(scoreOf('prefix')).toBeGreaterThan(scoreOf('phrase'));
+            expect(scoreOf('phrase')).toBeGreaterThan(scoreOf('tokens'));
+            expect(scoreOf('tokens')).toBeGreaterThan(scoreOf('body'));
+            // Exact match on 10-field People MUST beat phrase match on 2-field Inbox Threads!
+            expect(scoreOf('exact')).toBeGreaterThan(scoreOf('narrow-thread'));
+            expect(results[0].RecordID).toBe('exact');
         });
 
         it('keeps a record a quoted one-word query matches (agents quote their searches)', async () => {
@@ -1037,6 +1108,30 @@ describe('EntitySearchProvider', () => {
                 contextUser
             );
             expect(results.map(r => r.RecordID)).toEqual(['msg-exact']);
+        });
+
+        it('does not boost reversed-order title tokens on a quoted phrase query when only the body contains the phrase (Opus Finding #10)', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Messages',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'SenderName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 1 },
+                    { Name: 'BodyPlainText', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                ],
+            });
+
+            mockRunViewFn.mockResolvedValue({
+                Success: true,
+                Results: [
+                    // Title has reversed tokens ("Dubois, Henri"), phrase only appears in body
+                    { ID: 'msg-body-phrase', SenderName: 'Dubois, Henri', BodyPlainText: 'Met with Henri Dubois yesterday.' },
+                ],
+            });
+
+            const results = await provider.Search('"Henri Dubois"', 10, undefined, contextUser);
+            expect(results).toHaveLength(1);
+            // Must score in the body-phrase tier (<= 0.54), NOT title-all-tokens tier (0.68+)
+            expect(results[0].Score).toBeLessThanOrEqual(0.54);
         });
 
         it('enforces Zero-Bypass RLS by passing the restricted contextUser through every Inbox RunView (never leaks another user\'s rows)', async () => {

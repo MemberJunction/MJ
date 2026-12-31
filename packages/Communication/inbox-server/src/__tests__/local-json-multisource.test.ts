@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -225,7 +226,9 @@ function makeInMemoryProvider(
       return out;
     },
   };
-  return provider as unknown as IMetadataProvider;
+  const typedProvider = provider as unknown as IMetadataProvider;
+  AllowInMemoryAccountSyncLeaseForTestProvider(typedProvider);
+  return typedProvider;
 }
 
 function buildMultiSourceFixture(mailbox: string): LocalJsonMailboxState {
@@ -380,7 +383,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -726,7 +729,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
     const recordedViews: RunViewParams[] = [];
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -858,7 +861,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1111,7 +1114,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1241,7 +1244,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1577,7 +1580,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
     const AGENT_RUN_ID = 'a2000000-0000-4000-8000-000000000001';
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1810,7 +1813,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1978,7 +1981,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
       const tables: Record<string, FakeRow[]> = {
         'MJ: Inbox Channel Types': [
-          { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+          { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -2144,8 +2147,8 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true },
-        { ID: CH_SHARED_ID, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true },
+        { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
+        { ID: CH_SHARED_ID, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         { ID: CH_COLLAB_ID, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
@@ -2316,7 +2319,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -2390,7 +2393,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -2691,7 +2694,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -3056,7 +3059,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -3739,7 +3742,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4747,7 +4750,7 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
 
     const tables: Record<string, FakeRow[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         {

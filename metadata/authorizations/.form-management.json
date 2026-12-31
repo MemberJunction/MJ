@@ -1,0 +1,14 @@
+[
+  {
+    "fields": {
+      "Name": "Forms: Manage Form",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants access to the Advanced... (Manage this form) option in the entity record form View menu for managing form variants and panels."
+    },
+    "primaryKey": {
+      "ID": "AA5E5902-D546-464C-8AD4-D35B8065782E"
+    }
+  }
+]

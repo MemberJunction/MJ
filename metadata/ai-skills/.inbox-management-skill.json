@@ -20,6 +20,10 @@
           },
           "primaryKey": {
             "ID": "4E2375E6-BDCF-4C68-80DB-6CB66EB07454"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.639Z",
+            "checksum": "f20365a2c7b43c176d8ff8f358089ea20b2aab0c5cde387c4d078b1d5402018d"
           }
         },
         {
@@ -29,6 +33,10 @@
           },
           "primaryKey": {
             "ID": "8321AA3F-D85C-42C8-80F2-127C92F55817"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.653Z",
+            "checksum": "166f093f4f034d7bd8d9018e7ec82febdff1de1f6e80e8b52b1ac9f37cd978c0"
           }
         },
         {
@@ -38,6 +46,10 @@
           },
           "primaryKey": {
             "ID": "50AEC18D-CC94-4C5F-9272-06FC861253B0"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.667Z",
+            "checksum": "008b83b6fa91b456d1a7741178d570c545b4792ec2f369b54294491f794626de"
           }
         },
         {
@@ -47,6 +59,10 @@
           },
           "primaryKey": {
             "ID": "0754256E-442B-4D3F-B99A-D3FD9861541F"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.680Z",
+            "checksum": "32bd8c762dbe5de70a0cf196cb430aa531c48e414dba8f057fbae320afc182e9"
           }
         },
         {
@@ -56,6 +72,10 @@
           },
           "primaryKey": {
             "ID": "2ADC7A20-438C-48FC-BC6B-23D62D2FC2FE"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.691Z",
+            "checksum": "6f417d8e7673f383ecd3ff47600f45afb7e25e8eb961ca0d4afd318d8607c581"
           }
         },
         {
@@ -65,6 +85,10 @@
           },
           "primaryKey": {
             "ID": "10FEF2BB-0ACB-4E1E-8FE3-7A524D48ACA6"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.705Z",
+            "checksum": "5105918561977aed892092006e1308fc9acd14be810172c2e5a0f780e813f754"
           }
         },
         {
@@ -74,6 +98,10 @@
           },
           "primaryKey": {
             "ID": "7D40807E-B6FE-4607-B212-EE68B5A03711"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.720Z",
+            "checksum": "713707bfbe989dde32de53529257fdff5867673a19af8089fe243bad53c4660f"
           }
         },
         {
@@ -83,6 +111,10 @@
           },
           "primaryKey": {
             "ID": "C6D640E5-F3B0-4227-A488-CB1A2088868C"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.732Z",
+            "checksum": "c6611e902a8ee3584711dd881c1b5f7cc57d9a19c84894c1cd6ea47f12206b66"
           }
         },
         {
@@ -92,6 +124,10 @@
           },
           "primaryKey": {
             "ID": "C2E60E87-A1BD-45CC-85C4-D5EA00F8156A"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.746Z",
+            "checksum": "47d1dbdb1bb2f974952edcd8853d5477b0d252aff7b9b00aa964027019cafc46"
           }
         },
         {
@@ -101,6 +137,10 @@
           },
           "primaryKey": {
             "ID": "FE8E5487-DDEC-49D6-9A4D-DCC578C8C44D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.760Z",
+            "checksum": "df8a41f207af18ed8c588d2e53883f7464e26b2bd29af13a90cd50143cc56c2d"
           }
         },
         {
@@ -110,6 +150,10 @@
           },
           "primaryKey": {
             "ID": "6AAE7467-393B-48A0-BBAD-63584A823CBF"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.773Z",
+            "checksum": "4c79d86b4ed95b2889e9cb6d855b335ea8a24e88d5831eb8622bd0e04fa194cf"
           }
         },
         {
@@ -119,12 +163,34 @@
           },
           "primaryKey": {
             "ID": "33E5716A-D85B-4FD9-83BB-B6547F8ACF3A"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.786Z",
+            "checksum": "c0f2b06457c2357163f4a29be343667138c3db1b7d4f78ecb45d184c18409b8f"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Inbox Briefing Summary",
+            "Role": "Briefing"
+          },
+          "primaryKey": {
+            "ID": "D544A9CF-4FBC-4D3B-8076-C2401776C106"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:44.623Z",
+            "checksum": "85190d936c0b817e5ca296990ba424e57e33be92720e8f6da972ff12ddeda637"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "E6FA8D3D-2A57-4AD5-B91A-63BA1A0BACA2"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T00:24:44.612Z",
+      "checksum": "1a7fc90f9db32fc174c1144bc09d0ded2d100b4c51a1dd9f7a6bf12befdcf8ab"
     }
   }
 ]

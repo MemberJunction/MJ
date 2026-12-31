@@ -33,9 +33,6 @@ export * from './engines/user-view-smart-filter.engine.js';
 export * from './engines/semantic-mention-feedback.engine.js';
 export * from './engines/semantic-mention-decoration.engine.js';
 export * from './engines/semantic-mention-ranges.engine.js';
-export * from './types/calendar-models.js';
-export * from './engines/calendar-layout.engine.js';
-export * from './engines/calendar-conflict.engine.js';
-export * from './engines/calendar-capability.engine.js';
-export * from './engines/calendar-icf-fixtures.js';
+// Backwards-compatible calendar re-exports (canonical source is @memberjunction/calendar-core).
+export * from '@memberjunction/calendar-core';
 export * from './engines/agent-inbox-provenance.engine.js';

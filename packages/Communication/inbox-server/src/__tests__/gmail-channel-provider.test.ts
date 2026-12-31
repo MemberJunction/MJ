@@ -170,6 +170,7 @@ function makeGmailContext(options?: {
     Name: 'GmailOAuth',
     DisplayName: 'Gmail',
     DriverClass: 'GmailOAuth',
+    CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
     IsActive: options?.ChannelActive ?? true,
   } as unknown as MJInboxChannelTypeEntity;
 
@@ -238,7 +239,7 @@ describe('GmailOAuthInboxProvider — Registration, Capabilities & Metadata', ()
     const driver = registry.ResolveDriver('GmailOAuth');
     expect(driver).toBeInstanceOf(GmailOAuthInboxProvider);
     expect(driver.DriverClass).toBe('GmailOAuth');
-    expect(DeriveSourceChannelKind({ DriverClass: 'GmailOAuth', Name: 'GmailOAuth' })).toBe('Email');
+    expect(DeriveSourceChannelKind({ DriverClass: 'GmailOAuth', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', Name: 'GmailOAuth' })).toBe('Email');
 
     expect(driver.Capabilities).toMatchObject({
       Shape: 'Mail',
@@ -503,6 +504,9 @@ describe('GmailOAuthInboxProvider — SyncAccount (INBOX Default, MIME, Labels, 
           ],
         });
       }
+      if (url === `${GMAIL_API_BASE_URL}/profile`) {
+        return jsonResponse({ emailAddress: 'alice@example.com', historyId: '900150' });
+      }
       if (url.startsWith(`${GMAIL_API_BASE_URL}/messages?`)) {
         expect(url).toContain('labelIds=INBOX');
         expect(url).toContain('q=after%3A');
@@ -675,6 +679,9 @@ describe('GmailOAuthInboxProvider — SyncAccount (INBOX Default, MIME, Labels, 
       fallbackUrls.push(url);
       if (url === `${GMAIL_API_BASE_URL}/labels`) {
         return jsonResponse({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }] });
+      }
+      if (url === `${GMAIL_API_BASE_URL}/profile`) {
+        return jsonResponse({ emailAddress: 'alice@example.com', historyId: '999999' });
       }
       if (url.startsWith(`${GMAIL_API_BASE_URL}/history?`)) {
         return jsonResponse({ error: { code: 404, message: 'Start history id not found' } }, 404);
