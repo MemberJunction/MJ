@@ -171,6 +171,23 @@ describe('release-test.yml — build and shard fan-out (#6099)', () => {
         expect(testBlock).toMatch(/image:\s*redis:7-alpine/);
     });
 
+    // "Re-run failed jobs" repeats only the failed shards. The gate needs every planned shard's
+    // receipt, so a name tied to the attempt would lose the ones that passed the first time.
+    it('keeps shard receipts readable after "Re-run failed jobs"', () => {
+        const upload = readJobSteps(RELEASE_TEXT, 'test').find((s) => s.name === 'Upload unit-test shard receipt');
+        const download = readJobSteps(RELEASE_TEXT, 'unit-tests').find((s) => s.name === 'Download unit-test shard receipts');
+        expect(upload, 'test must upload a shard receipt').toBeDefined();
+        expect(download, 'unit-tests must download the shard receipts').toBeDefined();
+
+        const uploadBody = upload.body.join('\n');
+        const name = /^ {10}name:\s*(.+?)\s*$/m.exec(uploadBody)?.[1];
+        const pattern = /^ {10}pattern:\s*(.+?)\s*$/m.exec(download.body.join('\n'))?.[1];
+        expect(name).toBe('unit-shard-receipt-${{ github.run_id }}-${{ matrix.shard.index }}');
+        expect(pattern).toBe('unit-shard-receipt-${{ github.run_id }}-*');
+        // A re-run shard uploads under the same name, so it must replace its failed receipt.
+        expect(uploadBody).toMatch(/^ {10}overwrite:\s*true$/m);
+    });
+
     it('cleans up the run-scoped handoff cache and grants actions: write from publish.yml', () => {
         const cleanupBlock = readJobBlock(RELEASE_TEXT, 'cleanup');
         expect(readJobNeeds(RELEASE_TEXT, 'cleanup')).toEqual(['build', 'test', 'unit-tests']);
