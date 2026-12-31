@@ -1,5 +1,16 @@
 # @memberjunction/remote-browser-cdp
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/computer-use@6.2.9
+  - @memberjunction/remote-browser-base@6.2.9
+  - @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

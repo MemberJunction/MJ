@@ -1,5 +1,25 @@
 # @memberjunction/ng-dashboard-viewer
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/ng-artifacts@6.2.9
+  - @memberjunction/ng-base-types@6.2.9
+  - @memberjunction/ng-entity-viewer@6.2.9
+  - @memberjunction/ng-map-view@6.2.9
+  - @memberjunction/ng-query-viewer@6.2.9
+  - @memberjunction/ng-react@6.2.9
+  - @memberjunction/ng-shared-generic@6.2.9
+  - @memberjunction/ng-trees@6.2.9
+  - @memberjunction/interactive-component-types@6.2.9
+  - @memberjunction/core-entities@6.2.9
+  - @memberjunction/ng-ui-components@6.2.9
+  - @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

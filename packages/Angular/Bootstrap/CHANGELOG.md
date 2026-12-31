@@ -1,5 +1,38 @@
 # @memberjunction/ng-bootstrap
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/actions-base@6.2.9
+  - @memberjunction/ai-core-plus@6.2.9
+  - @memberjunction/communication-types@6.2.9
+  - @memberjunction/graphql-dataprovider@6.2.9
+  - @memberjunction/ng-dashboards@6.2.9
+  - @memberjunction/ai-engine-base@6.2.9
+  - @memberjunction/feature-pipelines@6.2.9
+  - @memberjunction/tag-engine-base@6.2.9
+  - @memberjunction/ai-vectors-memory@6.2.9
+  - @memberjunction/ng-auth-services@6.2.9
+  - @memberjunction/ng-core-entity-forms@6.2.9
+  - @memberjunction/ng-explorer-core@6.2.9
+  - @memberjunction/ng-explorer-settings@6.2.9
+  - @memberjunction/ng-shared@6.2.9
+  - @memberjunction/ng-artifacts@6.2.9
+  - @memberjunction/ng-clustering@6.2.9
+  - @memberjunction/ng-conversations@6.2.9
+  - @memberjunction/ng-dashboard-viewer@6.2.9
+  - @memberjunction/ng-entity-action-ux@6.2.9
+  - @memberjunction/ng-entity-viewer@6.2.9
+  - @memberjunction/ng-file-storage@6.2.9
+  - @memberjunction/entity-communications-base@6.2.9
+  - @memberjunction/core-entities@6.2.9
+  - @memberjunction/rubrics-base@6.2.9
+  - @memberjunction/ai-realtime-client@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

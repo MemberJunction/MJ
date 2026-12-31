@@ -1,5 +1,14 @@
 # @memberjunction/ai-deepinfra
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [2a0ed83]
+  - @memberjunction/ai-openai@6.2.9
+  - @memberjunction/ai@6.2.9
+  - @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

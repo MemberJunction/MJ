@@ -1,5 +1,22 @@
 # @memberjunction/ng-realtime-widget
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/ai-core-plus@6.2.9
+  - @memberjunction/graphql-dataprovider@6.2.9
+  - @memberjunction/ng-conversations@6.2.9
+  - @memberjunction/ng-realtime-channels@6.2.9
+  - @memberjunction/ng-shared-generic@6.2.9
+  - @memberjunction/realtime-runtime@6.2.9
+  - @memberjunction/ng-ui-components@6.2.9
+  - @memberjunction/ai@6.2.9
+  - @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

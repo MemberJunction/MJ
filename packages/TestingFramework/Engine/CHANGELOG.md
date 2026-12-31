@@ -1,5 +1,26 @@
 # @memberjunction/testing-engine
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/ai-agents@6.2.9
+  - @memberjunction/ai-core-plus@6.2.9
+  - @memberjunction/credentials@6.2.9
+  - @memberjunction/aiengine@6.2.9
+  - @memberjunction/ai-prompts@6.2.9
+  - @memberjunction/component-registry-client-sdk@6.2.9
+  - @memberjunction/interactive-component-types@6.2.9
+  - @memberjunction/core-entities@6.2.9
+  - @memberjunction/rubrics-base@6.2.9
+  - @memberjunction/rubrics@6.2.9
+  - @memberjunction/testing-engine-base@6.2.9
+  - @memberjunction/ai@6.2.9
+  - @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

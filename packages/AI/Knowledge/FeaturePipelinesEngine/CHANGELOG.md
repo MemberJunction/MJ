@@ -1,5 +1,28 @@
 # @memberjunction/feature-pipelines-engine
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/actions@6.2.9
+  - @memberjunction/actions-base@6.2.9
+  - @memberjunction/ai-core-plus@6.2.9
+  - @memberjunction/entity-documents@6.2.9
+  - @memberjunction/record-set-processor@6.2.9
+  - @memberjunction/templates@6.2.9
+  - @memberjunction/aiengine@6.2.9
+  - @memberjunction/feature-pipelines@6.2.9
+  - @memberjunction/ai-prompts@6.2.9
+  - @memberjunction/core-entities@6.2.9
+  - @memberjunction/record-set-processor-base@6.2.9
+  - @memberjunction/testing-engine@6.2.9
+  - @memberjunction/testing-engine-base@6.2.9
+  - @memberjunction/ai@6.2.9
+  - @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

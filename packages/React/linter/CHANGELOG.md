@@ -1,5 +1,19 @@
 # @memberjunction/react-linter
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/interactive-component-types@6.2.9
+  - @memberjunction/core-entities@6.2.9
+  - @memberjunction/react-runtime@6.2.9
+  - @memberjunction/global@6.2.9
+  - @memberjunction/sql-dialect@6.2.9
+  - @memberjunction/sql-parser@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

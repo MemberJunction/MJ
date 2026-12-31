@@ -1,5 +1,13 @@
 # @memberjunction/ng-realtime-media
 
+## 6.2.9
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.2.9
+- @memberjunction/ai@6.2.9
+- @memberjunction/ai-realtime-client@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

@@ -1,5 +1,18 @@
 # @memberjunction/ng-export-service
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/ng-base-types@6.2.9
+  - @memberjunction/ng-shared-generic@6.2.9
+  - @memberjunction/excel-addin@6.2.9
+  - @memberjunction/ng-ui-components@6.2.9
+  - @memberjunction/export-engine@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

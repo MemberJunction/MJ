@@ -1,5 +1,33 @@
 # @memberjunction/ng-entity-viewer
 
+## 6.2.9
+
+### Patch Changes
+
+- Updated dependencies [f8dde1a]
+- Updated dependencies [401f6a6]
+  - @memberjunction/core@6.2.9
+  - @memberjunction/actions-base@6.2.9
+  - @memberjunction/communication-types@6.2.9
+  - @memberjunction/ng-base-types@6.2.9
+  - @memberjunction/ng-code-editor@6.2.9
+  - @memberjunction/ng-entity-action-ux@6.2.9
+  - @memberjunction/ng-export-service@6.2.9
+  - @memberjunction/ng-filter-builder@6.2.9
+  - @memberjunction/ng-list-management@6.2.9
+  - @memberjunction/ng-map-view@6.2.9
+  - @memberjunction/ng-notifications@6.2.9
+  - @memberjunction/ng-record-changes@6.2.9
+  - @memberjunction/ng-record-merge@6.2.9
+  - @memberjunction/ng-shared-generic@6.2.9
+  - @memberjunction/ng-timeline@6.2.9
+  - @memberjunction/core-entities@6.2.9
+  - @memberjunction/excel-addin@6.2.9
+  - @memberjunction/ng-ui-components@6.2.9
+  - @memberjunction/ng-pagination@6.2.9
+  - @memberjunction/export-engine@6.2.9
+  - @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes

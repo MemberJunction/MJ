@@ -1,5 +1,7 @@
 # @memberjunction/dynamic-packages
 
+## 6.2.9
+
 ## 6.2.8
 
 ## 6.2.7

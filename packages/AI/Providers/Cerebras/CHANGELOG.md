@@ -1,5 +1,12 @@
 # Change Log - @memberjunction/ai-cerebras
 
+## 6.2.9
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.9
+- @memberjunction/global@6.2.9
+
 ## 6.2.8
 
 ### Patch Changes
