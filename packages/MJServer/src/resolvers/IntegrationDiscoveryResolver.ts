@@ -1,5 +1,5 @@
 import { Resolver, Query, Mutation, Arg, Ctx, ObjectType, Field, InputType, Int, Float } from "type-graphql";
-import { CompositeKey, DatabaseProviderBase, EntityInfo, LocalCacheManager, Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider, TransactionGroupBase } from "@memberjunction/core";
+import { EntityPermissionType, BaseEntity, CompositeKey, DatabaseProviderBase, EntityInfo, LocalCacheManager, Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider, TransactionGroupBase } from "@memberjunction/core";
 import { GetReadOnlyProvider, GetReadWriteProvider } from "../util.js";
 import { UUIDsEqual } from "@memberjunction/global";
 import { CronExpressionHelper } from "@memberjunction/scheduling-engine";
@@ -51,6 +51,7 @@ import { RuntimeSchemaManager, type RSUPipelineStep, type RSUPipelineInput } fro
 import type { SchemaBuilderOutput } from "@memberjunction/integration-schema-builder";
 import { IntegrationProgressReader } from "@memberjunction/integration-progress-artifacts";
 import type { IntegrationRunSnapshot, IntegrationRunKind } from "@memberjunction/integration-progress-artifacts";
+import { IntegrationWritePolicy, ScheduleConnectionID } from "./IntegrationWritePolicy.js";
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IntegrationCustomColumnPromoter } from "../integration/CustomColumnPromoter.js";
 import { ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DisableUnselectedEntityMaps, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled } from "../integration/EntityMapLifecycle.js";
@@ -2452,35 +2453,22 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
      *
      * @returns true if the credential was attached to the tg for deletion; false otherwise.
      */
-    private async cascadeDeleteCredential(
-        credentialID: string | null | undefined,
-        companyIntegrationID: string,
-        tg: TransactionGroupBase,
-        rv: RunView,
-        provider: IMetadataProvider,
-        user: UserInfo
-    ): Promise<boolean> {
-        if (!credentialID) return false; // no linked credential — nothing to do
-
-        // Shared-credential safety: do not delete if any OTHER CompanyIntegration uses it.
-        const sharedResult = await rv.RunView<MJCompanyIntegrationEntity>({
+    /** Preserve credentials shared by multiple connections. A failed lookup cannot establish exclusivity. */
+    private async exclusiveCredential(
+        ci: MJCompanyIntegrationEntity, rv: RunView, provider: IMetadataProvider, user: UserInfo
+    ): Promise<MJCredentialEntity | null> {
+        if (!ci.CredentialID) return null;
+        const id = sqlUuid(ci.CredentialID, 'credentialID');
+        const shared = await rv.RunView<MJCompanyIntegrationEntity>({
             EntityName: 'MJ: Company Integrations',
-            ExtraFilter: `CredentialID='${sqlUuid(credentialID, 'credentialID')}' AND ID<>'${sqlUuid(companyIntegrationID, 'companyIntegrationID')}'`,
-            ResultType: 'simple',
-            Fields: ['ID']
+            ExtraFilter: `CredentialID='${id}' AND ID<>'${sqlUuid(ci.ID, 'connection')}'`,
+            ResultType: 'simple', Fields: ['ID'], BypassCache: true
         }, user);
-        if (sharedResult.Success && sharedResult.Results.length > 0) {
-            LogStatus(`IntegrationDeleteConnection: credential ${credentialID} is shared by ${sharedResult.Results.length} other connection(s); leaving it in place`);
-            return false;
-        }
-
+        if (!shared.Success) throw new Error('Credential lookup failed');
+        if (shared.Results.length) return null;
         const credential = await provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', user);
-        const loaded = await credential.InnerLoad(CompositeKey.FromID(credentialID));
-        if (!loaded) return false; // already gone — treat as nothing to cascade
-
-        credential.TransactionGroup = tg;
-        await credential.Delete();
-        return true;
+        if (!await credential.InnerLoad(CompositeKey.FromID(id))) throw new Error('Credential unavailable');
+        return credential;
     }
 
     /**
@@ -4365,6 +4353,54 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         }
     }
 
+    private integrationWrites(ctx: AppContext) {
+        const User: UserInfo = ctx.userPayload?.userRecord;
+        const Provider = GetReadWriteProvider(ctx.providers);
+        const policy = new IntegrationWritePolicy(
+            { User, Provider },
+            (scope, resource) => this.CheckAPIKeyScopeAuthorization(scope, resource, ctx.userPayload)
+        );
+        return { policy, md: Provider, rv: new RunView(Provider) };
+    }
+
+    private async dependentRows<T extends BaseEntity>(
+        rv: RunView, user: UserInfo, name: string, filter: string
+    ): Promise<T[]> {
+        const result = await rv.RunView<T>({
+            EntityName: name, ExtraFilter: filter, ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true
+        }, user);
+        if (!result.Success) throw new Error('Dependent records unavailable');
+        return result.Results;
+    }
+
+    /** Translate entity refusals into a single abort path for the entire cascade. */
+    private *checkedDeletes(rows: readonly BaseEntity[]) {
+        for (const row of rows) {
+            yield {
+                set TransactionGroup(group: TransactionGroupBase) { row.TransactionGroup = group; },
+                async Delete(): Promise<void> {
+                    if (!await row.Delete()) throw new Error('Dependent delete failed');
+                }
+            };
+        }
+    }
+
+    private async queueDeletes(tg: TransactionGroupBase, rows: readonly BaseEntity[]): Promise<void> {
+        for (const row of this.checkedDeletes(rows)) {
+            row.TransactionGroup = tg;
+            await row.Delete();
+        }
+    }
+
+    private async mapChildren(rv: RunView, user: UserInfo, map: MJCompanyIntegrationEntityMapEntity) {
+        const filter = `EntityMapID='${sqlUuid(map.ID, 'map')}'`;
+        const [fields, watermarks] = await Promise.all([
+            this.dependentRows<MJCompanyIntegrationFieldMapEntity>(rv, user, 'MJ: Company Integration Field Maps', filter),
+            this.dependentRows<MJCompanyIntegrationSyncWatermarkEntity>(rv, user, 'MJ: Company Integration Sync Watermarks', filter)
+        ]);
+        return { fields, watermarks };
+    }
+
     @Mutation(() => MutationResultOutput)
     async IntegrationToggleSchedule(
         @Arg("scheduledJobID") scheduledJobID: string,
@@ -4372,21 +4408,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Ctx() ctx: AppContext
     ): Promise<MutationResultOutput> {
         try {
-            this.getAuthenticatedUser(ctx); // verify caller is authenticated
-            const sysUser = this.getSystemUser();
-            const md = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider;
-            const job = await md.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', sysUser);
-            const loaded = await job.InnerLoad(CompositeKey.FromID(scheduledJobID));
-            if (!loaded) return { Success: false, Message: 'ScheduledJob not found' };
-            job.Status = enabled ? 'Active' : 'Paused';
-            if (!await job.Save()) {
-                const err = job.LatestResult?.Message || 'Unknown error';
-                return { Success: false, Message: `Failed to toggle: ${err}` };
-            }
+            const { policy } = this.integrationWrites(ctx);
+            const { Job } = await policy.LoadSchedule(scheduledJobID, EntityPermissionType.Update);
+            Job.Status = enabled ? 'Active' : 'Paused';
+            if (!await Job.Save()) throw new Error('Schedule update failed');
             return { Success: true, Message: enabled ? 'Activated' : 'Paused' };
         } catch (e) {
             LogError(`IntegrationToggleSchedule error: ${e}`);
-            return { Success: false, Message: this.formatError(e) };
+            return { Success: false, Message: 'Integration operation denied or could not be completed.' };
         }
     }
 
@@ -4396,85 +4425,55 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Arg("companyIntegrationID", { nullable: true }) companyIntegrationID: string,
         @Ctx() ctx: AppContext
     ): Promise<MutationResultOutput> {
+        let tg: TransactionGroupBase | undefined;
         try {
-            this.getAuthenticatedUser(ctx); // verify caller is authenticated
-            const sysUser = this.getSystemUser(); // use system user for delete operations
-            const md = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider;
+            const { policy, md, rv } = this.integrationWrites(ctx);
+            const { Job, CompanyIntegrationID, Connection } = await policy.LoadSchedule(scheduledJobID, EntityPermissionType.Delete);
+            if (companyIntegrationID != null && !UUIDsEqual(sqlUuid(companyIntegrationID, 'connection'), CompanyIntegrationID)) {
+                throw new Error('Invalid schedule binding');
+            }
+            const linked = UUIDsEqual(Connection.ScheduledJobID, Job.ID);
+            const unlink = linked || (companyIntegrationID != null && !Connection.ScheduledJobID &&
+                (Connection.ScheduleEnabled || Connection.CronExpression != null));
+            const ci = unlink ? await policy.LoadConnection(CompanyIntegrationID, EntityPermissionType.Update) : null;
+            if (ci?.ScheduledJobID && !UUIDsEqual(ci.ScheduledJobID, Job.ID)) throw new Error('Schedule binding changed');
 
-            // Unlink from CI if provided
-            if (companyIntegrationID) {
-                const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', sysUser);
-                const ciLoaded = await ci.InnerLoad(CompositeKey.FromID(companyIntegrationID));
-                if (ciLoaded) {
-                    ci.ScheduleEnabled = false;
-                    ci.CronExpression = null;
-                    await ci.Save();
-                }
+            const sysUser = this.getSystemUser();
+            const filter = `ScheduledJobID='${sqlUuid(Job.ID, 'job')}'`;
+            const refs = await this.dependentRows<MJCompanyIntegrationEntity>(rv, sysUser, 'MJ: Company Integrations', filter);
+            if (refs.some(ref => !UUIDsEqual(ref.ID, CompanyIntegrationID)) || (refs.length && !ci)) {
+                throw new Error('Inconsistent schedule reference');
+            }
+            const runs = await this.dependentRows<MJScheduledJobRunEntity>(rv, sysUser, 'MJ: Scheduled Job Runs', filter);
+            const links: MJCompanyIntegrationRunEntity[] = [];
+            for (const run of runs) {
+                links.push(...await this.dependentRows<MJCompanyIntegrationRunEntity>(
+                    rv, sysUser, 'MJ: Company Integration Runs', `ScheduledJobRunID='${sqlUuid(run.ID, 'run')}'`
+                ));
+            }
+            if (links.some(link => !UUIDsEqual(link.CompanyIntegrationID, CompanyIntegrationID))) {
+                throw new Error('Inconsistent run reference');
             }
 
-            const rv = new RunView();
-
-            // Clear ScheduledJobID on any CompanyIntegration that references this job
-            const ciResult = await rv.RunView<MJCompanyIntegrationEntity>({
-                EntityName: 'MJ: Company Integrations',
-                ExtraFilter: `ScheduledJobID='${sqlUuid(scheduledJobID, 'scheduledJobID')}'`,
-                ResultType: 'entity_object',
-            }, sysUser);
-            if (ciResult.Success) {
-                for (const refCI of ciResult.Results) {
-                    refCI.ScheduledJobID = null;
-                    refCI.ScheduleEnabled = false;
-                    refCI.CronExpression = null;
-                    await refCI.Save();
-                }
+            tg = await md.CreateTransactionGroup();
+            if (ci) {
+                ci.TransactionGroup = tg;
+                ci.ScheduledJobID = null;
+                ci.ScheduleEnabled = false;
+                ci.CronExpression = null;
+                if (!await ci.Save()) throw new Error('Schedule unlink failed');
             }
-
-            // Null out ScheduledJobRunID on CompanyIntegrationRuns that reference this job's runs
-            const jobRunsResult = await rv.RunView<MJScheduledJobRunEntity>({
-                EntityName: 'MJ: Scheduled Job Runs',
-                ExtraFilter: `ScheduledJobID='${sqlUuid(scheduledJobID, 'scheduledJobID')}'`,
-                ResultType: 'entity_object',
-            }, sysUser);
-            if (jobRunsResult.Success) {
-                for (const jr of jobRunsResult.Results) {
-                    // Find CompanyIntegrationRuns referencing this job run and null the FK
-                    const ciRunsResult = await rv.RunView<MJCompanyIntegrationRunEntity>({
-                        EntityName: 'MJ: Company Integration Runs',
-                        ExtraFilter: `ScheduledJobRunID='${jr.ID}'`,
-                        ResultType: 'entity_object',
-                    }, sysUser);
-                    if (ciRunsResult.Success) {
-                        for (const ciRun of ciRunsResult.Results) {
-                            ciRun.ScheduledJobRunID = null;
-                            await ciRun.Save();
-                        }
-                    }
-                }
+            for (const link of links) {
+                link.TransactionGroup = tg;
+                link.ScheduledJobRunID = null;
+                if (!await link.Save()) throw new Error('Run unlink failed');
             }
-
-            // Now delete job runs + job in a transaction
-            const tg = await md.CreateTransactionGroup();
-            if (jobRunsResult.Success) {
-                for (const run of jobRunsResult.Results) {
-                    run.TransactionGroup = tg;
-                    await run.Delete();
-                }
-            }
-
-            const job = await md.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', sysUser);
-            const loaded = await job.InnerLoad(CompositeKey.FromID(scheduledJobID));
-            if (!loaded) return { Success: false, Message: 'ScheduledJob not found' };
-            job.TransactionGroup = tg;
-            await job.Delete();
-            const deleted = await tg.Submit();
-            if (!deleted) {
-                const err = job.LatestResult?.Message || 'Unknown error';
-                return { Success: false, Message: `Failed to delete: ${err}` };
-            }
-            return { Success: true, Message: `Deleted (${jobRunsResult.Results?.length ?? 0} runs removed)` };
+            await this.queueDeletes(tg, [...runs, Job]);
+            if (!await tg.Submit()) throw new Error('Schedule deletion failed');
+            return { Success: true, Message: `Deleted (${runs.length} runs removed)` };
         } catch (e) {
             LogError(`IntegrationDeleteSchedule error: ${e}`);
-            return { Success: false, Message: this.formatError(e) };
+            return { Success: false, Message: 'Integration operation denied or could not be completed.' };
         }
     }
 
@@ -4625,60 +4624,27 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Arg("entityMapIDs", () => [String]) entityMapIDs: string[],
         @Ctx() ctx: AppContext
     ): Promise<MutationResultOutput> {
+        let tg: TransactionGroupBase | undefined;
         try {
-            this.getAuthenticatedUser(ctx);
+            const { policy, md, rv } = this.integrationWrites(ctx);
+            const maps = await policy.LoadEntityMaps(entityMapIDs);
             const sysUser = this.getSystemUser();
-            const md = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider;
-            const rv = new RunView();
-            const tg = await md.CreateTransactionGroup();
-            const errors: string[] = [];
-
-            for (const entityMapID of entityMapIDs) {
-                const em = await md.GetEntityObject<MJCompanyIntegrationEntityMapEntity>('MJ: Company Integration Entity Maps', sysUser);
-                const loaded = await em.InnerLoad(CompositeKey.FromID(entityMapID));
-                if (!loaded) { errors.push(`${entityMapID}: not found`); continue; }
-
-                // Delete field maps
-                const fmResult = await rv.RunView<MJCompanyIntegrationFieldMapEntity>({
-                    EntityName: 'MJ: Company Integration Field Maps',
-                    ExtraFilter: `EntityMapID='${sqlUuid(entityMapID, 'entityMapID')}'`,
-                    ResultType: 'entity_object'
-                }, sysUser);
-                if (fmResult.Success) {
-                    for (const fm of fmResult.Results) { fm.TransactionGroup = tg; await fm.Delete(); }
-                }
-
-                // Delete watermarks
-                const wmResult = await rv.RunView<MJCompanyIntegrationSyncWatermarkEntity>({
-                    EntityName: 'MJ: Company Integration Sync Watermarks',
-                    ExtraFilter: `EntityMapID='${sqlUuid(entityMapID, 'entityMapID')}'`,
-                    ResultType: 'entity_object'
-                }, sysUser);
-                if (wmResult.Success) {
-                    for (const wm of wmResult.Results) { wm.TransactionGroup = tg; await wm.Delete(); }
-                }
-
-                // Delete record maps for THIS entity only (filter by CI + EntityID)
-                const rmResult = await rv.RunView<MJCompanyIntegrationRecordMapEntity>({
-                    EntityName: 'MJ: Company Integration Record Maps',
-                    ExtraFilter: `CompanyIntegrationID='${em.CompanyIntegrationID}' AND EntityID='${em.EntityID}'`,
-                    ResultType: 'entity_object'
-                }, sysUser);
-                if (rmResult.Success) {
-                    for (const rm of rmResult.Results) { rm.TransactionGroup = tg; await rm.Delete(); }
-                }
-
-                em.TransactionGroup = tg;
-                await em.Delete();
+            const children: BaseEntity[] = [];
+            for (const map of maps) {
+                const { fields, watermarks } = await this.mapChildren(rv, sysUser, map);
+                const records = await this.dependentRows<MJCompanyIntegrationRecordMapEntity>(
+                    rv, sysUser, 'MJ: Company Integration Record Maps',
+                    `CompanyIntegrationID='${sqlUuid(map.CompanyIntegrationID, 'connection')}' AND EntityID='${sqlUuid(map.EntityID, 'entity')}'`
+                );
+                children.push(...fields, ...watermarks, ...records);
             }
-
-            const submitted = await tg.Submit();
-            if (!submitted) return { Success: false, Message: 'Transaction failed — all deletes rolled back' };
-            if (errors.length > 0) return { Success: false, Message: `Partial: ${errors.join('; ')}` };
-            return { Success: true, Message: `Deleted ${entityMapIDs.length} entity maps (with field maps, watermarks, record maps)` };
+            tg = await md.CreateTransactionGroup();
+            await this.queueDeletes(tg, [...children, ...maps]);
+            if (!await tg.Submit()) throw new Error('Map deletion failed');
+            return { Success: true, Message: `Deleted ${maps.length} entity maps (with field maps, watermarks, record maps)` };
         } catch (e) {
             LogError(`IntegrationDeleteEntityMaps error: ${e}`);
-            return { Success: false, Message: this.formatError(e) };
+            return { Success: false, Message: 'Integration operation denied or could not be completed.' };
         }
     }
 
@@ -5502,183 +5468,88 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Arg("deleteData", { defaultValue: false }) deleteData: boolean,
         @Ctx() ctx: AppContext
     ): Promise<DeleteConnectionOutput> {
+        let tg: TransactionGroupBase | undefined;
         try {
-            this.getAuthenticatedUser(ctx); // verify caller is authenticated
-            const sysUser = this.getSystemUser(); // use system user for cascade delete
-            const md = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider;
-            const rv = new RunView();
+            const { policy, md, rv } = this.integrationWrites(ctx);
+            const ci = await policy.LoadConnection(companyIntegrationID, EntityPermissionType.Delete);
+            const sysUser = this.getSystemUser();
+            const filter = `CompanyIntegrationID='${sqlUuid(companyIntegrationID, 'connection')}'`;
+            const [runs, candidateJobs, mapRows, records, employees, credential] = await Promise.all([
+                this.dependentRows<MJCompanyIntegrationRunEntity>(rv, sysUser, 'MJ: Company Integration Runs', filter),
+                this.dependentRows<MJScheduledJobEntity>(rv, sysUser, 'MJ: Scheduled Jobs',
+                    `LOWER(Configuration) LIKE '%${companyIntegrationID.toLowerCase()}%'`),
+                this.dependentRows<MJCompanyIntegrationEntityMapEntity>(rv, sysUser, 'MJ: Company Integration Entity Maps', filter),
+                this.dependentRows<MJCompanyIntegrationRecordMapEntity>(rv, sysUser, 'MJ: Company Integration Record Maps', filter),
+                this.dependentRows<MJEmployeeCompanyIntegrationEntity>(rv, sysUser, 'MJ: Employee Company Integrations', filter),
+                this.exclusiveCredential(ci, rv, md, sysUser)
+            ]);
 
-            // Step 1: Load CompanyIntegration
-            const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', sysUser);
-            const ciLoaded = await ci.InnerLoad(CompositeKey.FromID(companyIntegrationID));
-            if (!ciLoaded) return { Success: false, Message: 'CompanyIntegration not found' };
-
-            // Cascade delete in FK-safe order using TransactionGroup
-            const tg = await md.CreateTransactionGroup();
-            let fieldMapsDeleted = 0;
-            let entityMapsDeleted = 0;
-            let schedulesDeleted = 0;
-
-            // Step 2: Null out ScheduledJobRunID on CompanyIntegrationRuns (break FK before deleting job runs)
-            const ciRunsResult = await rv.RunView<MJCompanyIntegrationRunEntity>({
-                EntityName: 'MJ: Company Integration Runs',
-                ExtraFilter: `CompanyIntegrationID='${sqlUuid(companyIntegrationID, 'companyIntegrationID')}'`,
-                ResultType: 'entity_object'
-            }, sysUser);
-            if (ciRunsResult.Success) {
-                for (const ciRun of ciRunsResult.Results) {
-                    if (ciRun.ScheduledJobRunID) {
-                        ciRun.ScheduledJobRunID = null;
-                        await ciRun.Save();
-                    }
-                }
+            // A text match only identifies candidates. Recheck the type, exact binding and caller access.
+            const jobs: MJScheduledJobEntity[] = [];
+            const jobRuns: MJScheduledJobRunEntity[] = [];
+            for (const candidate of candidateJobs) {
+                if (!UUIDsEqual(ScheduleConnectionID(candidate), ci.ID)) continue;
+                const schedule = await policy.LoadSchedule(candidate.ID, EntityPermissionType.Delete);
+                if (!UUIDsEqual(schedule.CompanyIntegrationID, ci.ID)) throw new Error('Schedule binding changed');
+                jobs.push(schedule.Job);
+                jobRuns.push(...await this.dependentRows<MJScheduledJobRunEntity>(
+                    rv, sysUser, 'MJ: Scheduled Job Runs', `ScheduledJobID='${sqlUuid(candidate.ID, 'job')}'`
+                ));
+            }
+            if (ci.ScheduledJobID && !jobs.some(job => UUIDsEqual(job.ID, ci.ScheduledJobID))) {
+                throw new Error('Inconsistent connection schedule');
+            }
+            const maps = mapRows.length ? await policy.LoadEntityMaps(mapRows.map(map => map.ID)) : [];
+            if (maps.some(map => !UUIDsEqual(map.CompanyIntegrationID, ci.ID))) throw new Error('Map binding changed');
+            const details: MJCompanyIntegrationRunDetailEntity[] = [];
+            for (const run of runs) {
+                details.push(...await this.dependentRows<MJCompanyIntegrationRunDetailEntity>(
+                    rv, sysUser, 'MJ: Company Integration Run Details', `CompanyIntegrationRunID='${sqlUuid(run.ID, 'run')}'`
+                ));
+            }
+            const fields: MJCompanyIntegrationFieldMapEntity[] = [];
+            const watermarks: MJCompanyIntegrationSyncWatermarkEntity[] = [];
+            for (const map of maps) {
+                const children = await this.mapChildren(rv, sysUser, map);
+                fields.push(...children.fields);
+                watermarks.push(...children.watermarks);
             }
 
-            // Step 3: Delete scheduled job runs + jobs (reference CI via Configuration JSON)
-            const jobsResult = await rv.RunView<MJScheduledJobEntity>({
-                EntityName: 'MJ: Scheduled Jobs',
-                ExtraFilter: `Configuration LIKE '%${sqlUuid(companyIntegrationID, 'companyIntegrationID')}%'`,
-                ResultType: 'entity_object'
-            }, sysUser);
-            if (jobsResult.Success) {
-                for (const job of jobsResult.Results) {
-                    try {
-                        const config = JSON.parse(job.Configuration || '{}') as Record<string, unknown>;
-                        if (config.CompanyIntegrationID === companyIntegrationID) {
-                            const jobRunsResult = await rv.RunView<MJScheduledJobRunEntity>({
-                                EntityName: 'MJ: Scheduled Job Runs',
-                                ExtraFilter: `ScheduledJobID='${job.ID}'`,
-                                ResultType: 'entity_object'
-                            }, sysUser);
-                            if (jobRunsResult.Success) {
-                                for (const jr of jobRunsResult.Results) {
-                                    jr.TransactionGroup = tg;
-                                    await jr.Delete();
-                                }
-                            }
-                            job.TransactionGroup = tg;
-                            await job.Delete();
-                            schedulesDeleted++;
-                        }
-                    } catch { /* skip invalid config */ }
-                }
-            }
-
-            // Step 4: Delete run details then runs (reuse ciRunsResult from Step 2)
-            if (ciRunsResult.Success) {
-                for (const run of ciRunsResult.Results) {
-                    // Delete run details first
-                    const detailsResult = await rv.RunView<MJCompanyIntegrationRunDetailEntity>({
-                        EntityName: 'MJ: Company Integration Run Details',
-                        ExtraFilter: `CompanyIntegrationRunID='${run.ID}'`,
-                        ResultType: 'entity_object'
+            tg = await md.CreateTransactionGroup();
+            if (md.Entities.some(e => e.Name === 'MJ: Company Integration Objects')) {
+                const cioResult = await rv.RunView<BaseEntity>({
+                    EntityName: 'MJ: Company Integration Objects',
+                    ExtraFilter: `CompanyIntegrationID='${sqlUuid(companyIntegrationID, 'connection')}'`,
+                    ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true
+                }, sysUser);
+                const perConnectionObjects = cioResult.Results;
+                if (!cioResult.Success) throw new Error('Catalog objects unavailable');
+                if (perConnectionObjects.length) {
+                    const objectIDs = perConnectionObjects.map(o => `'${sqlUuid(o.PrimaryKey.GetValueByFieldName('ID'), 'object')}'`).join(',');
+                    const ciofResult = await rv.RunView<BaseEntity>({
+                        EntityName: 'MJ: Company Integration Object Fields',
+                        ExtraFilter: `CompanyIntegrationObjectID IN (${objectIDs})`,
+                        ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true
                     }, sysUser);
-                    if (detailsResult.Success) {
-                        for (const detail of detailsResult.Results) {
-                            detail.TransactionGroup = tg;
-                            await detail.Delete();
-                        }
+                    if (!ciofResult.Success) throw new Error('Catalog fields unavailable');
+                    for (const field of this.checkedDeletes(ciofResult.Results)) {
+                        field.TransactionGroup = tg;
+                        await field.Delete();
                     }
-                    run.TransactionGroup = tg;
-                    await run.Delete();
-                }
-            }
-
-            // Step 4: Delete entity map children (field maps, watermarks, record maps)
-            const entityMapsResult = await rv.RunView<MJCompanyIntegrationEntityMapEntity>({
-                EntityName: 'MJ: Company Integration Entity Maps',
-                ExtraFilter: `CompanyIntegrationID='${sqlUuid(companyIntegrationID, 'companyIntegrationID')}'`,
-                ResultType: 'entity_object'
-            }, sysUser);
-            const entityMaps = entityMapsResult.Success ? entityMapsResult.Results : [];
-
-            for (const em of entityMaps) {
-                const fmResult = await rv.RunView<MJCompanyIntegrationFieldMapEntity>({
-                    EntityName: 'MJ: Company Integration Field Maps',
-                    ExtraFilter: `EntityMapID='${em.ID}'`,
-                    ResultType: 'entity_object'
-                }, sysUser);
-                if (fmResult.Success) {
-                    for (const fm of fmResult.Results) {
-                        fm.TransactionGroup = tg;
-                        if (await fm.Delete()) fieldMapsDeleted++;
-                    }
-                }
-
-                const wmResult = await rv.RunView<MJCompanyIntegrationSyncWatermarkEntity>({
-                    EntityName: 'MJ: Company Integration Sync Watermarks',
-                    ExtraFilter: `EntityMapID='${em.ID}'`,
-                    ResultType: 'entity_object'
-                }, sysUser);
-                if (wmResult.Success) {
-                    for (const wm of wmResult.Results) {
-                        wm.TransactionGroup = tg;
-                        await wm.Delete();
-                    }
-                }
-
-                const rmResult = await rv.RunView<MJCompanyIntegrationRecordMapEntity>({
-                    EntityName: 'MJ: Company Integration Record Maps',
-                    ExtraFilter: `CompanyIntegrationID='${sqlUuid(companyIntegrationID, 'companyIntegrationID')}'`,
-                    ResultType: 'entity_object'
-                }, sysUser);
-                if (rmResult.Success) {
-                    for (const rm of rmResult.Results) {
-                        rm.TransactionGroup = tg;
-                        await rm.Delete();
+                    for (const object of this.checkedDeletes(perConnectionObjects)) {
+                        object.TransactionGroup = tg;
+                        await object.Delete();
                     }
                 }
             }
 
-            // Step 5: Delete entity maps
-            for (const em of entityMaps) {
-                em.TransactionGroup = tg;
-                if (await em.Delete()) entityMapsDeleted++;
-            }
-
-            // Step 6: Delete employee-company integration links
-            const empResult = await rv.RunView<MJEmployeeCompanyIntegrationEntity>({
-                EntityName: 'MJ: Employee Company Integrations',
-                ExtraFilter: `CompanyIntegrationID='${sqlUuid(companyIntegrationID, 'companyIntegrationID')}'`,
-                ResultType: 'entity_object'
-            }, sysUser);
-            if (empResult.Success) {
-                for (const emp of empResult.Results) {
-                    emp.TransactionGroup = tg;
-                    await emp.Delete();
-                }
-            }
-
-            // Step 7: Delete the CompanyIntegration itself FIRST, so its CredentialID FK reference
-            // is gone before we delete the Credential. (Deleting the Credential first violates the
-            // CompanyIntegration.CredentialID foreign key — the constraint is checked per-statement
-            // inside the transaction — and rolls back the entire cascade.) Capture CredentialID
-            // before Delete() since we still need it for Step 8.
-            const linkedCredentialID = ci.CredentialID;
+            await this.queueDeletes(tg, [...details, ...runs, ...fields, ...watermarks, ...records, ...maps, ...employees]);
             ci.TransactionGroup = tg;
-            await ci.Delete();
+            if (!await ci.Delete()) throw new Error('Connection deletion failed');
+            await this.queueDeletes(tg, [...jobRuns, ...jobs]);
+            if (credential) await this.queueDeletes(tg, [credential]);
+            if (!await tg.Submit()) throw new Error('Connection transaction failed');
 
-            // Step 8: Delete the linked Credential (encrypted-credential row) in the SAME
-            // transaction group so it commits/rolls back atomically with the cascade — now safe
-            // because the referencing CompanyIntegration delete is queued ahead of it. Skips
-            // silently when there is no CredentialID, and refuses to delete a credential still
-            // referenced by ANOTHER CompanyIntegration (shared credential).
-            const credentialDeleted = await this.cascadeDeleteCredential(
-                linkedCredentialID, companyIntegrationID, tg, rv, md, sysUser
-            );
-
-            // Submit the transaction
-            const submitted = await tg.Submit();
-            if (!submitted) {
-                return { Success: false, Message: 'Transaction failed — all deletes rolled back' };
-            }
-
-            // deleteData=true asks us to also DROP the physical mirror tables. We deliberately do NOT:
-            // RuntimeSchemaManager rejects DROP TABLE on the __mj schema by design (a destructive-op
-            // safety guard), and there is no DROP generator. Dropping integration tables is real data
-            // loss and must be an explicit, separately-designed operation — not a silent side effect of
-            // removing a connection. So we delete the connection + all METADATA (maps/fields/schedules/
-            // credential) and RETAIN the data tables, and we say so honestly rather than claim otherwise.
             const dataNote = deleteData
                 ? ' The physical data tables were RETAINED (dropping integration tables is not performed automatically — it is a separate, explicit operation).'
                 : '';
@@ -5686,14 +5557,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             return {
                 Success: true,
                 Message: `Deleted connection and all associated metadata records.${dataNote}`,
-                EntityMapsDeleted: entityMapsDeleted,
-                FieldMapsDeleted: fieldMapsDeleted,
-                SchedulesDeleted: schedulesDeleted,
-                CredentialDeleted: credentialDeleted,
+                EntityMapsDeleted: maps.length,
+                FieldMapsDeleted: fields.length,
+                SchedulesDeleted: jobs.length,
+                CredentialDeleted: !!credential,
             };
         } catch (e) {
             LogError(`IntegrationDeleteConnection error: ${e}`);
-            return { Success: false, Message: this.formatError(e) };
+            return { Success: false, Message: 'Integration operation denied or could not be completed.' };
         }
     }
 

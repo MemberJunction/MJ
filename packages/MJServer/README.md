@@ -422,6 +422,8 @@ The server finds the MJ user by the email address in the token. Email-verificati
 - Missing, `null`, or blank string means **omitted** (`undefined`).
 - If **either** `email_verified` or `xms_edov` normalizes to `false`, the token is **always refused**, even when `requireVerifiedEmail` is off. This check runs before user lookup and before automatic user creation.
 
+**Server-wide rule.** `userHandling.requireVerifiedEmail` is off by default. When you turn it on, an external token must assert a verified email address. Providers whose tokens omit both `email_verified` and `xms_edov` (such as many Microsoft Entra ID tenants) keep working when you list the provider name (for example `'azure'`) or its issuer URL in `userHandling.verifiedEmailOptionalProviders`. On MJServer, an Entra ID (`msal`) token from a listed provider that carries only `preferred_username` still resolves to that address; the MCP server needs the `email` claim. A claim that normalizes to `false` is always refused, and a per-provider `requireVerifiedEmail: true` still requires a verified `email` claim.
+
 Each provider entry accepts `requireVerifiedEmail` (default `false`). It also applies to MCP bearer and OAuth proxy validation for that provider. When it is on:
 
 - The token must carry a verified claim (`email_verified` or `xms_edov` normalizing to `true`), or be an MJ magic-link token when claims are omitted.

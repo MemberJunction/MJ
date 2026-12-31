@@ -16,7 +16,7 @@ import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/webso
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider, GetSystemUserLookup } from '@memberjunction/core';
 import { UUIDsEqual, BaseSingleton, IsValidUUID, EscapeSQLString } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import {
@@ -2194,9 +2194,20 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     private async updateServerLastSync(serverId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
         try {
             const md = provider ?? new Metadata();
+            const systemProvider = provider ?? Metadata.Provider; // global-provider-ok: fallback when caller does not supply a per-request provider
+            // Sync bookkeeping is written as the system user when one is registered; otherwise as the caller.
+            let bookkeepingUser = contextUser;
+            try {
+                const systemUser = await GetSystemUserLookup()?.(systemProvider);
+                if (systemUser?.IsActive) {
+                    bookkeepingUser = systemUser;
+                }
+            } catch (lookupError) {
+                LogError(`MCPClientManager: system user lookup failed; recording sync as the caller: ${lookupError instanceof Error ? lookupError.message : String(lookupError)}`);
+            }
             const entity = await md.GetEntityObject<MJMCPServerEntity>(
                 MCPClientManager.ENTITY_MCP_SERVERS,
-                contextUser
+                bookkeepingUser
             );
             const loaded = await entity.Load(serverId);
             if (loaded) {

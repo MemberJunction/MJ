@@ -47,7 +47,7 @@ import { BuildRealtimeAgentFraming } from './realtime/realtime-tool-broker';
 import { RealtimeRecordingController, RealtimeRecordingMedia } from './realtime/realtime-recording-capture';
 import { resolveRecordingStorageAccountID, storeRealtimeRecording } from './realtime/realtime-recording-store';
 import { AIEngine } from '@memberjunction/aiengine';
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, WithExecutingAgent } from '@memberjunction/actions';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { AgentMemoryContextBuilder } from './agent-memory-context-builder';
 import { ConversationCompactionManager, CompactionOutcome, EffectiveContextBudget } from './ConversationCompactionManager';
@@ -1338,6 +1338,11 @@ export class BaseAgent {
     }
 
     public async Execute<C = any, R = any>(params: ExecuteAgentParams<C>): Promise<ExecuteAgentResult<R>> {
+        const run = () => this.executeInAgentScope<C, R>(params);
+        return typeof WithExecutingAgent === 'function' && params.agent?.ID ? WithExecutingAgent(params.agent.ID, run) : run();
+    }
+
+    private async executeInAgentScope<C = any, R = any>(params: ExecuteAgentParams<C>): Promise<ExecuteAgentResult<R>> {
         // Capture per-request provider for the duration of this execution so all entity
         // saves go through the isolated provider, never the global singleton's transaction.
         this._activeProvider = params.provider ?? Metadata.Provider;
@@ -6882,15 +6887,19 @@ The context is now within limits. Please retry your request with the recovered c
                 (actionContext as Record<string, unknown>).__resolvedStorageAccountId = this._resolvedStorageAccountId;
             }
 
-            // Execute the action and return the full ActionResult
-            const result = await actionEngine.RunAction({
+            // Execute the action and return the full ActionResult via server-bound agent dispatch
+            const runParams = {
                 Action: actionEntity,
                 Params: actionParams,
-                ContextUser: contextUser,
+                ContextUser: contextUser ?? params.contextUser,
+                Provider: this.ProviderToUse,
                 Filters: [],
                 SkipActionLog: false,
                 Context: actionContext
-            });
+            };
+            const result = typeof actionEngine.RunAgentAction === 'function'
+                ? await actionEngine.RunAgentAction(runParams, params.agent?.ID ?? '', this.isRuntimeAddedAction(params, actionEntity.ID))
+                : await actionEngine.RunAction(runParams);
             
             if (result.Success) {
                 this.logStatus(`   ✅ Action '${action.name}' completed successfully`, true, params);
@@ -7694,6 +7703,24 @@ The context is now within limits. Please retry your request with the recovered c
      * @protected
      * @since 2.123.0
      */
+    /**
+     * True when `actionID` was added to this live run by server-supplied `actionChanges` (`mode: 'add'`)
+     * and not removed by a later change, using the same scope rules as {@link applyActionChanges}.
+     */
+    private isRuntimeAddedAction(params: ExecuteAgentParams, actionID: string): boolean {
+        const agentID = params.agent?.ID;
+        if (!params.actionChanges?.length || !actionID || !agentID) return false;
+        const isRoot = this._depth === 0;
+        let added = false;
+        for (const change of params.actionChanges) {
+            if (!this.doesChangeScopeApply(change.scope, agentID, isRoot, change.agentIds)) continue;
+            if (change.actionIds?.some(id => UUIDsEqual(id, actionID))) {
+                added = change.mode === 'add';
+            }
+        }
+        return added;
+    }
+
     protected doesChangeScopeApply(
         scope: ActionChangeScope,
         agentId: string,

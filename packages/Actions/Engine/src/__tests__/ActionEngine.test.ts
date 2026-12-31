@@ -83,6 +83,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
     // Real MJLruCache (used by the entity-action script cache) + KeyedSerialTaskQueue (backs the real
     // BaseEntitySaveQueue that ActionEngine's action-log queue now uses) — pulled from the actual module.
     MJLruCache: (await importOriginal<typeof import('@memberjunction/global')>()).MJLruCache,
+    UUIDMap: (await importOriginal<typeof import('@memberjunction/global')>()).UUIDMap,
+    UUIDSet: (await importOriginal<typeof import('@memberjunction/global')>()).UUIDSet,
     KeyedSerialTaskQueue: (await importOriginal<typeof import('@memberjunction/global')>()).KeyedSerialTaskQueue,
     // Real RequiresSubclass decorator — imported transitively through the ActionEngine
     // module graph; the mocked module must re-export it or the suite fails to load.
@@ -123,7 +125,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
 }));
 
 // Mock @memberjunction/actions-base
-vi.mock('@memberjunction/actions-base', () => {
+vi.mock('@memberjunction/actions-base', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/actions-base')>();
     class MockActionEngineBase {
         private _Actions: Array<Record<string, unknown>> = [];
         private _ActionCategories: Array<Record<string, unknown>> = [];
@@ -170,7 +173,11 @@ vi.mock('@memberjunction/actions-base', () => {
     }
 
     return {
+        CheckActionRunAuthorization: async () => null,
         ActionEngineBase: MockActionEngineBase,
+        // The real schema and builder token: RunRuntimeAction validates the configuration before building handlers.
+        RuntimeActionConfigurationSchema: actual.RuntimeActionConfigurationSchema,
+        RuntimeActionBridgeBuilder: actual.RuntimeActionBridgeBuilder,
         SecretMaskedParamsToJSON: (params: unknown) => `masked:${JSON.stringify(params)}`,
         MJActionEntityExtended: class {
             Params: Array<Record<string, unknown>> = [];
@@ -227,8 +234,12 @@ describe('ActionEngineServer', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        Object.defineProperty(Metadata, 'Provider', { configurable: true, get: () => new Metadata() });
         // Create a fresh instance by calling the constructor directly
         engine = new ActionEngineServer();
+        engine.SetExecutionPolicy({ Check: async () => null });
+        // These tests supply the trusted action fixture directly and exercise the subsequent gates.
+        Object.defineProperty(engine, 'resolveExecutionAction', { configurable: true, value: async (action: object) => action });
         // Set up internal state
         (engine as Record<string, unknown>)['ContextUser'] = { ID: 'test-user-id', Name: 'Test User' };
     });
@@ -238,7 +249,7 @@ describe('ActionEngineServer', () => {
             const validateSpy = vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [{ Name: 'input1', Value: 'val', Type: 'Input' }],
@@ -249,7 +260,7 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(false);
             expect(result.Message).toContain('Input validation failed');
-            expect(validateSpy).toHaveBeenCalledWith(params);
+            expect(validateSpy).toHaveBeenCalledWith(expect.objectContaining(params));
         });
 
         it('should log when SkipActionLog is false and validation fails', async () => {
@@ -257,7 +268,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never).mockResolvedValue({} as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -275,7 +286,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -298,7 +309,7 @@ describe('ActionEngineServer', () => {
             } as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -307,7 +318,28 @@ describe('ActionEngineServer', () => {
 
             const result = await engine.RunAction(params as unknown as Record<string, Function>);
 
-            expect(internalSpy).toHaveBeenCalledWith(params);
+            expect(internalSpy).toHaveBeenCalledWith(expect.objectContaining(params));
+            expect(result.Success).toBe(true);
+        });
+
+        it('does not run the action when filters decline it', async () => {
+            vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(true as never);
+            vi.spyOn(engine as never, 'RunFilters' as never).mockResolvedValue(false as never);
+            const internalSpy = vi.spyOn(engine as never, 'InternalRunAction' as never);
+            const timeoutSpy = vi.spyOn(engine as never, 'RunActionWithTimeout' as never);
+
+            const params = {
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
+                ContextUser: { ID: 'user-1', Name: 'Test' },
+                Filters: [{ ID: 'f1' }],
+                Params: [],
+                SkipActionLog: true,
+            };
+
+            const result = await engine.RunAction(params as unknown as Record<string, Function>);
+
+            expect(internalSpy).not.toHaveBeenCalled();
+            expect(timeoutSpy).not.toHaveBeenCalled();
             expect(result.Success).toBe(true);
         });
     });
@@ -1086,6 +1118,7 @@ describe('ActionEngineServer', () => {
                     ID: 'action-1',
                     Name: overrides.Name ?? 'Slow Test Action',
                     DriverClass: 'TestDriver',
+                    Status: 'Active',
                     MaxExecutionTimeMS: overrides.MaxExecutionTimeMS ?? null
                 },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
@@ -1175,6 +1208,45 @@ describe('ActionEngineServer', () => {
             // The wrapper should have restored the original AbortSignal (or undefined)
             // on `params` so callers don't see our internal merged signal leaked.
             expect(params.AbortSignal).toBe(upstream.signal);
+        });
+    });
+
+    describe('RunRuntimeAction bridge context', () => {
+        it('sets trustAllowedActionsAsNested only for stored, active, approved Runtime actions', async () => {
+            const engine = new ActionEngineServer();
+            const seen: Array<{ trustAllowedActionsAsNested?: boolean }> = [];
+            mockClassFactory.CreateInstance.mockReturnValue({
+                BuildHandlers: (ctx: { trustAllowedActionsAsNested?: boolean }) => {
+                    seen.push(ctx);
+                    throw new Error('stop after BuildHandlers');
+                },
+                GetPreamble: () => '',
+            });
+            const runtime = engine as unknown as { RunRuntimeAction(p: RunActionParams): Promise<unknown> };
+            const runWith = (actionOverrides: Record<string, unknown>) =>
+                runtime.RunRuntimeAction({
+                    Action: {
+                        ID: 'runtime-1',
+                        Name: 'Runtime Action',
+                        Type: 'Runtime',
+                        Status: 'Active',
+                        CodeApprovalStatus: 'Approved',
+                        IsSaved: true,
+                        Code: 'return 1;',
+                        RuntimeActionConfigurationObject: { permissions: { allowedActions: [], allowedAgents: [], allowedEntities: [] } },
+                        ...actionOverrides,
+                    },
+                    ContextUser: { ID: 'user-1' },
+                    Params: [],
+                    Filters: [],
+                } as unknown as RunActionParams).catch(() => undefined);
+
+            await runWith({});
+            await runWith({ IsSaved: false });
+            await runWith({ CodeApprovalStatus: 'Pending' });
+            await runWith({ Status: 'Disabled' });
+
+            expect(seen.map((c) => c.trustAllowedActionsAsNested)).toEqual([true, false, false, false]);
         });
     });
 });

@@ -16,6 +16,7 @@ import { IStartupSink } from "./RegisterForStartup";
 import { CacheChangedEvent, LocalCacheManager } from "./localCacheManager";
 import { ProviderBase } from "./providerBase";
 import { TransformSimpleObjectToEntityObject } from "./util";
+import { RunWithUnboundedServerRead } from "./unboundedServerRead";
 /**
  * Property configuration for the BaseEngine class to automatically load/set properties on the class.
  */
@@ -1863,7 +1864,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         const generation = this.beginConfigRefresh(config.PropertyName);
         const p = this.RunViewProviderToUse;
         const rv = new RunView(p);
-        const result = await rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser);
+        const result = await RunWithUnboundedServerRead(
+            () => rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser)
+        );
 
         // A newer full refresh superseded us while we awaited — drop this (staler) snapshot
         // rather than clobber the newer one. The newer refresh owns the assignment, the
@@ -2004,7 +2007,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             const p = this.RunViewProviderToUse;
             const rv = new RunView(p);
             const viewConfigs = configs.map(c => this.BuildRunViewParamsForConfig(c, bypassCache));
-            const results = await rv.RunViews(viewConfigs, contextUser);
+            const results = await RunWithUnboundedServerRead(
+                () => rv.RunViews(viewConfigs, contextUser)
+            );
 
             // Process results and record entity loads for redundancy detection
             const entityNames: string[] = [];

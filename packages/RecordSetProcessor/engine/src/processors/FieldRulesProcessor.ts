@@ -145,7 +145,7 @@ export class FieldRulesProcessor implements IRecordProcessor {
             if (!(await doc.Load(EntityDocumentID))) {
                 throw new Error(`Entity Document '${EntityDocumentID}' not found`);
             }
-            const rendered = await TemplateEngineServer.Instance.RenderTemplateSimple(doc.TemplateText, Record);
+            const rendered = await TemplateEngineServer.Instance.RenderTemplateSimple(doc.TemplateText, Record, { ContextUser: context.contextUser });
             if (!rendered.Success) {
                 throw new Error(rendered.Message ?? 'entity document render failed');
             }

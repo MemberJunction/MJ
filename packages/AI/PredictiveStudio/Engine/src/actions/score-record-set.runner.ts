@@ -17,6 +17,7 @@
 
 import {
   RunView,
+  RunWithUnboundedServerRead,
   CompositeKey,
   LogError,
   type UserInfo,
@@ -175,10 +176,10 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
       throw new Error(`Score Record Set: list '${listId}' targets an unknown entity (id '${entityId}').`);
     }
 
-    const memberResult = await rv.RunView<{ RecordID: string }>(
+    const memberResult = await RunWithUnboundedServerRead(() => rv.RunView<{ RecordID: string }>(
       { EntityName: 'MJ: List Details', ExtraFilter: `ListID='${listId}'`, Fields: ['RecordID'], OrderBy: 'ID', ResultType: 'simple' },
       contextUser,
-    );
+    ));
     if (!memberResult.Success) {
       throw new Error(`Score Record Set: failed to load members for list '${listId}': ${memberResult.ErrorMessage}`);
     }
@@ -203,7 +204,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     provider?: IMetadataProvider,
   ): Promise<RecordRef[]> {
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const result = await rv.RunView<BaseEntity>(
+    const result = await RunWithUnboundedServerRead(() => rv.RunView<BaseEntity>(
       {
         EntityName: entityName,
         ExtraFilter: extraFilter,
@@ -211,7 +212,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
         ResultType: 'entity_object',
       },
       contextUser,
-    );
+    ));
     if (!result.Success) {
       throw new Error(`Score Record Set: failed to resolve scope for '${entityName}': ${result.ErrorMessage}`);
     }
@@ -226,10 +227,10 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     provider?: IMetadataProvider,
   ): Promise<RecordRef[]> {
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const result = await rv.RunView<BaseEntity>(
+    const result = await RunWithUnboundedServerRead(() => rv.RunView<BaseEntity>(
       { ViewID: params.ViewID, ResultType: 'entity_object' },
       contextUser,
-    );
+    ));
     if (!result.Success) {
       throw new Error(`Score Record Set: failed to resolve view '${params.ViewID}': ${result.ErrorMessage}`);
     }

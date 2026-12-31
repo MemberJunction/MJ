@@ -107,8 +107,10 @@ export class RunTemplateResolver extends ResolverBase {
             const result = await TemplateEngineServer.Instance.RenderTemplate(
                 templateEntity, 
                 templateContentResult.Results[0], 
-                data, 
-                true // skip validation for execution
+                data,
+                true, // skip validation for execution
+                undefined,
+                { ContextUser: currentUser }
             );
 
             const executionTime = Date.now() - startTime;

@@ -107,6 +107,7 @@ vi.mock('@memberjunction/core', () => {
     };
 });
 
+vi.mock('@memberjunction/actions', () => ({ RunAsActionRoot: <T>(work: () => T): T => work() }));
 vi.mock('@memberjunction/core-entities', () => ({
     MJScheduledJobEntity: class {
         ID = '';
@@ -162,7 +163,7 @@ const singletonStore: Record<string, unknown> = {};
 let createInstanceImpl: (base: unknown, driverClass: string) => unknown = () => undefined;
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, IsValidUUID } = await importOriginal<typeof import('@memberjunction/global')>();
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -189,6 +190,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
             }
         },
         RegisterClass: () => (target: unknown) => target,
+        IsValidUUID: (v: unknown) => typeof v === 'string' && v.length > 0,
         UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase()
     };
 });
@@ -308,6 +310,7 @@ function makeJob(overrides: Partial<Record<string, unknown>> = {}): Record<strin
         Name: 'TestJob',
         Status: 'Active',
         JobTypeID: 'type-1',
+        OwnerUserID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
         ConcurrencyMode: 'Skip',
         NextRunAt: new Date(Date.now() - 1000),  // 1s in the past → due
         StartAt: null,
@@ -330,7 +333,7 @@ function makeJob(overrides: Partial<Record<string, unknown>> = {}): Record<strin
     };
 }
 
-const mockUser = { ID: 'user-1' };
+const mockUser = { ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', IsActive: true };
 const mockBase = SchedulingEngineBase.Instance as Record<string, unknown> & {
     ScheduledJobs: Array<Record<string, unknown>>;
     ProviderToUse: {
@@ -343,6 +346,7 @@ const mockBase = SchedulingEngineBase.Instance as Record<string, unknown> & {
 
 beforeEach(() => {
     vi.clearAllMocks();
+        vi.stubGlobal('___SINGLETON__UserCache', { Users: [mockUser], GetSystemUser: () => mockUser, FindUser: async () => mockUser });
     mockExecuteSQLQueue.length = 0;
     mockRunViewQueue.length = 0;
     mockBase.ScheduledJobs = [];

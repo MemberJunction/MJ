@@ -27,6 +27,12 @@ export interface BridgeContext {
      * the default global provider when not supplied.
      */
     provider?: IMetadataProvider;
+    /**
+     * Set only by `ActionEngine` when it runs a stored, active, approved `Type='Runtime'` action, whose
+     * `config.permissions.allowedActions` was reviewed at approval. Only then do actions listed there run
+     * as nested actions of the outer run; otherwise each invoked action gets its own authorization check.
+     */
+    trustAllowedActionsAsNested?: boolean;
 }
 
 /**

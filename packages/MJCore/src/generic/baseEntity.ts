@@ -1,5 +1,5 @@
 import { MJEventType, MJGlobal, OptionalKeyedSpecialization, uuidv4, UUIDsEqual, WarningManager } from '@memberjunction/global';
-import { GetDataHooks, PreSaveHook } from './dataHooks';
+import { GetDataHooks, PreDeleteHook, PreSaveHook } from './dataHooks';
 import { EntityFieldInfo, EntityInfo, EntityFieldTSType, EntityPermissionType, RecordChange, ValidationErrorInfo, ValidationResult, EntityRelationshipInfo } from './entityInfo';
 import { EntityDeleteOptions, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunQueryProvider, IRunReportProvider, IRunViewProvider, ProviderType, SimpleEmbeddingResult } from './interfaces';
 import { Metadata } from './metadata';
@@ -8,6 +8,7 @@ import { UserInfo } from './securityInfo';
 import { TransactionGroupBase } from './transactionGroup';
 import { LogDebug, LogError, LogStatus } from './logging';
 import { CompositeKey, FieldValueCollection } from './compositeKey';
+import { SaveErrorMessageForUser } from './constraintErrorRedaction';
 import { finalize, firstValueFrom, from, Observable, of, shareReplay, Subject, Subscription, switchMap } from 'rxjs';
 import { z } from 'zod';
 
@@ -2489,6 +2490,7 @@ export abstract class BaseEntity<T = unknown> {
         const currentResultCount = this.ResultHistory.length;
         const newResult = new BaseEntityResult();
         newResult.StartedAt = new Date();
+        let databaseWriteFailed = false;
 
         try {
             const initialDirtyState = this.Dirty; // save this because parent entity save cycle, if any, will clear their dirty flags
@@ -2639,7 +2641,14 @@ export abstract class BaseEntity<T = unknown> {
                             }
                         }
 
-                        const data = await this.ProviderToUse.Save(this, this.ActiveUser, _options)
+                        let data: Record<string, unknown> | null;
+                        try {
+                            data = await this.ProviderToUse.Save(this, this.ActiveUser, _options);
+                        }
+                        catch (saveErr) {
+                            databaseWriteFailed = BaseEntity.getProviderType(this.ProviderToUse) === ProviderType.Database;
+                            throw saveErr;
+                        }
                         if (!this.TransactionGroup) {
                             // no transaction group, so we have our results here
                             const result = this.finalizeSave(data, saveSubType);
@@ -2702,8 +2711,12 @@ export abstract class BaseEntity<T = unknown> {
                 // so we need to add a new result to the history here
                 newResult.Success = false;
                 newResult.Type = this.IsSaved ? 'update' : 'create';
-                newResult.Message = e.message || null;
-                newResult.Errors = e.Errors || [];
+                if (databaseWriteFailed) {
+                    this.applyDatabaseWriteFailure(newResult, e);
+                } else {
+                    newResult.Message = e.message || null;
+                    newResult.Errors = e.Errors || [];
+                }
                 newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
                 newResult.EndedAt = new Date();
                 this.RegisterResultHistoryEntry(newResult);
@@ -2723,6 +2736,24 @@ export abstract class BaseEntity<T = unknown> {
             const hookResult = await hook(this, this.ActiveUser);
             if (hookResult === false) {
                 throw new Error('Save rejected by pre-save hook');
+            }
+            if (typeof hookResult === 'string') {
+                throw new Error(hookResult);
+            }
+        }
+    }
+
+    /**
+     * Runs all registered PreDelete hooks. If any hook returns false or a string
+     * (error message), the delete is rejected by throwing an Error.
+     */
+    private async runPreDeleteHooks(): Promise<void> {
+        const preDeleteHooks = GetDataHooks<PreDeleteHook>('PreDelete');
+        for (const hook of preDeleteHooks) {
+            const hookProvider = this.ProviderToUse && 'EntityByName' in this.ProviderToUse ? (this.ProviderToUse as unknown as IMetadataProvider) : undefined;
+            const hookResult = await hook(this, this.ContextCurrentUser, hookProvider);
+            if (hookResult === false) {
+                throw new Error('Delete rejected by pre-delete hook');
             }
             if (typeof hookResult === 'string') {
                 throw new Error(hookResult);
@@ -3295,6 +3326,7 @@ export abstract class BaseEntity<T = unknown> {
         const currentResultCount = this.ResultHistory.length;
         const newResult = new BaseEntityResult();
         newResult.StartedAt = new Date();
+        let databaseWriteFailed = false;
 
         try {
             const _options: EntityDeleteOptions = options ? options : new EntityDeleteOptions();
@@ -3359,6 +3391,10 @@ export abstract class BaseEntity<T = unknown> {
                 this.CheckPermissions(EntityPermissionType.Delete, true); // this will throw an error and exit out if we don't have permission
 
                 // Raise delete_started event before the actual delete operation begins
+                if (!_options.ReplayOnly) {
+                    await this.runPreDeleteHooks();
+                }
+
                 this.RaiseEvent('delete_started', null);
 
                 // stash the old values for the event
@@ -3372,7 +3408,15 @@ export abstract class BaseEntity<T = unknown> {
                 });
 
                 // Delete OWN row first (FK constraint: child must be deleted before parent)
-                if (await this.ProviderToUse.Delete(this, _options, this.ActiveUser)) {
+                let deletedOwnRow: boolean;
+                try {
+                    deletedOwnRow = await this.ProviderToUse.Delete(this, _options, this.ActiveUser);
+                }
+                catch (delErr) {
+                    databaseWriteFailed = BaseEntity.getProviderType(this.ProviderToUse) === ProviderType.Database;
+                    throw delErr;
+                }
+                if (deletedOwnRow) {
                     // IS-A: after own delete succeeds, cascade to parent chain
                     if (hasParentChain) {
                         // For overlapping subtypes, check if other children still reference
@@ -3486,14 +3530,29 @@ export abstract class BaseEntity<T = unknown> {
                 // so we need to add a new result to the history here
                 newResult.Success = false;
                 newResult.Type = 'delete'
-                newResult.Message = e.message || null;
-                newResult.Errors = e.Errors || [];
+                if (databaseWriteFailed) {
+                    this.applyDatabaseWriteFailure(newResult, e);
+                } else {
+                    newResult.Message = e.message || null;
+                    newResult.Errors = e.Errors || [];
+                }
                 newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
                 newResult.EndedAt = new Date();
                 this.RegisterResultHistoryEntry(newResult);
             }
             return false;
         }
+    }
+
+    /** Handle a database provider that throws before registering its own result. */
+    private applyDatabaseWriteFailure(result: BaseEntityResult, error: unknown): void {
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        result.Message = SaveErrorMessageForUser(message);
+        result.Errors = [];
+    }
+
+    private static getProviderType(provider: IEntityDataProvider | null | undefined): ProviderType | undefined {
+        return provider && 'ProviderType' in provider ? (provider as { ProviderType?: ProviderType }).ProviderType : undefined;
     }
 
     /**

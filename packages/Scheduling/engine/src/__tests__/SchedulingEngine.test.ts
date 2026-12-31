@@ -33,6 +33,7 @@ vi.mock('@memberjunction/core', () => ({
     }
 }));
 
+vi.mock('@memberjunction/actions', () => ({ RunAsActionRoot: <T>(work: () => T): T => work() }));
 vi.mock('@memberjunction/core-entities', () => ({
     MJScheduledJobEntity: class {
         ID = '';

@@ -1654,9 +1654,12 @@ export class AIPromptRunner {
       // Render the template with the full params context
       // We already have system placeholders resolved, so we'll render directly
       const renderedPrompt = await this._templateEngine.RenderTemplate(
-        template, 
-        template.GetHighestPriorityContent()!, 
-        mergedData
+        template,
+        template.GetHighestPriorityContent()!,
+        mergedData,
+        undefined,
+        undefined,
+        { ContextUser: params.contextUser }
       );
       
       if (!renderedPrompt.Success) {
@@ -3046,7 +3049,7 @@ export class AIPromptRunner {
       // almost always what the author meant. If real param validation is
       // needed (e.g., catching typos at template-author time), it should
       // live in the authoring tools, not in the runtime render path.
-      return await this._templateEngine.RenderTemplate(template, templateContent, mergedData, true, false);
+      return await this._templateEngine.RenderTemplate(template, templateContent, mergedData, true, false, { ContextUser: params.contextUser });
     } catch (error) {
       this.logError(error, {
         category: 'TemplateRendering',

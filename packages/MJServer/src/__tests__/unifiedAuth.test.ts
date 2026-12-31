@@ -146,6 +146,8 @@ function setupSuccessfulAuth() {
   // Decode returns a valid, non-expired JWT payload
   mockJwtDecode.mockReturnValue({
     iss: 'https://test-issuer.com',
+    email: 'test@example.com',
+    email_verified: true,
     sub: 'user-1',
     exp: Math.floor(Date.now() / 1000) + 3600, // 1 hour from now
   });
@@ -160,7 +162,7 @@ function setupSuccessfulAuth() {
   // jwt.verify calls the callback successfully
   mockJwtVerify.mockImplementation(
     (_token: string, _keyFn: unknown, _options: unknown, callback: (err: Error | null, decoded: unknown) => void) => {
-      callback(null, { iss: 'https://test-issuer.com', sub: 'user-1' });
+      callback(null, { iss: 'https://test-issuer.com', email: 'test@example.com', email_verified: true, sub: 'user-1' });
     }
   );
   // User info extraction

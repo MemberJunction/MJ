@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import { IMetadataProvider, Metadata } from '@memberjunction/core';
 import { MJScheduledJobRunEntity } from '@memberjunction/core-entities';
@@ -52,6 +52,10 @@ export class ExecuteScheduledJobNowAction extends BaseJobAction {
             }
 
             const job = loadResult.job!;
+            const caller = params.ContextUser;
+            if (!caller?.ID || (!caller.IsOwner && !(job.OwnerUserID && UUIDsEqual(job.OwnerUserID, caller.ID)))) {
+                return { Success: false, ResultCode: 'ACCESS_DENIED', Message: 'Only the job owner or an Owner may run this job.' };
+            }
 
             // Check if job status allows execution
             if (job.Status !== 'Active') {

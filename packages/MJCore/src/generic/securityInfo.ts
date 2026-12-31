@@ -125,6 +125,14 @@ export class UserInfo extends BaseInfo {
      * User account type (User, Owner)
      */
     Type: string = null
+
+    /**
+     * True for an Owner. `Type` is a fixed-width column, so it arrives space-padded
+     * and is compared trimmed and case-insensitively.
+     */
+    public get IsOwner(): boolean {
+        return (this.Type ?? '').trim().toLowerCase() === 'owner';
+    }
     
     /**
      * Whether this user account is currently active and can log in

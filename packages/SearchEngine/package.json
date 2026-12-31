@@ -23,7 +23,7 @@
     "@memberjunction/core-entities": "5.51.11",
     "@memberjunction/global": "5.51.11",
     "@memberjunction/storage": "5.51.11",
-    "nunjucks": "^3.2.4"
+    "nunjucks": "3.2.4"
   },
   "optionalDependencies": {
     "cohere-ai": "^7.20.0"

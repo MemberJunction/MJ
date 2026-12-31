@@ -66,7 +66,7 @@ export function NormalizeEmailVerifiedClaim(value: unknown): boolean | undefined
 /**
  * Reads the combined email-verification status from `email_verified` and Entra ID `xms_edov`.
  * Returns `false` if either claim normalizes to `false`, `true` if either normalizes to `true`,
- * and `undefined` when both are omitted.
+ * and `undefined` when both claims are absent, `null`, or blank.
  */
 export function ReadTokenEmailVerifiedStatus(payload: JwtPayload | Record<string, unknown>): boolean | undefined {
   const emailVerified = NormalizeEmailVerifiedClaim(payload['email_verified']);
@@ -108,6 +108,66 @@ export function IssuerRequiresVerifiedEmail(issuer: string | undefined): boolean
   return AuthProviderFactory.Instance.getAllByIssuer(issuer).some((p) => providersRequiringVerifiedEmail.has(p));
 }
 
+/** The `userHandling` settings that apply a verified-email rule to every external sign-in. */
+export interface VerifiedEmailUserHandling {
+  readonly requireVerifiedEmail?: boolean;
+  readonly verifiedEmailOptionalProviders?: readonly string[];
+}
+
+/** Input to {@link EvaluateServerExternalEmailVerification}. */
+export interface ServerExternalEmailVerificationInput {
+  /** Signature-checked token payload. */
+  readonly Payload: JwtPayload | Record<string, unknown>;
+  /** The server's `userHandling` settings. Missing settings mean the rule is off. */
+  readonly UserHandling: VerifiedEmailUserHandling | undefined;
+  /** Registered auth provider name, if known. */
+  readonly ProviderName?: string;
+  /** Token issuer (`iss`), if known. */
+  readonly Issuer?: string;
+}
+
+export type ServerExternalEmailVerificationResult =
+  | { readonly Allowed: true }
+  | { readonly Allowed: false; readonly Reason: string };
+
+/** True when `verifiedEmailOptionalProviders` lists the provider name or issuer (trimmed, case-insensitive). */
+export function IsOptionalVerifiedProvider(
+  userHandling: VerifiedEmailUserHandling | undefined,
+  providerName: string | undefined,
+  issuer: string | undefined
+): boolean {
+  const listed = (userHandling?.verifiedEmailOptionalProviders ?? [])
+    .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    .map((entry) => entry.trim().toLowerCase());
+  const candidates = [providerName, issuer]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .map((value) => value.trim().toLowerCase());
+  return candidates.some((candidate) => listed.includes(candidate));
+}
+
+/**
+ * Applies the server-wide `userHandling.requireVerifiedEmail` rule to an external token, the same
+ * rule MJServer sign-in applies. A token marked as not verified is always refused. When the rule
+ * is on, the token must assert a verified email address unless its provider is listed in
+ * `verifiedEmailOptionalProviders`.
+ */
+export function EvaluateServerExternalEmailVerification(input: ServerExternalEmailVerificationInput): ServerExternalEmailVerificationResult {
+  const status = ReadTokenEmailVerifiedStatus(input.Payload);
+  if (status === false) {
+    return { Allowed: false, Reason: 'the identity provider marks the email address as not verified' };
+  }
+  if (input.UserHandling?.requireVerifiedEmail !== true || status === true) {
+    return { Allowed: true };
+  }
+  if (IsOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {
+    return { Allowed: true };
+  }
+  return {
+    Allowed: false,
+    Reason: 'the server requires a verified email address and the token does not assert one (list the provider in userHandling.verifiedEmailOptionalProviders if it omits verification claims)',
+  };
+}
+
 /**
  * Returns the identity claims the user lookup may use, or null claims when the token's email
  * address cannot be accepted.
@@ -116,20 +176,38 @@ export function IssuerRequiresVerifiedEmail(issuer: string | undefined): boolean
  * @param claims the identity the provider extracted from the payload
  * @param requireVerifiedEmail the provider's `requireVerifiedEmail` setting
  */
-export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail: boolean): TokenEmailScreenResult {
+export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail = true): TokenEmailScreenResult {
+  return EvaluateTokenEmailPolicy(payload, claims, { Required: requireVerifiedEmail, AllowMissingClaim: false, VerifiedInternalIdentity: false });
+}
+
+export interface VerifiedEmailPolicy {
+  readonly Required: boolean;
+  readonly AllowMissingClaim: boolean;
+  readonly VerifiedInternalIdentity: boolean;
+}
+
+export function EvaluateTokenEmailPolicy(payload: JwtPayload, claims: LoginIdentityClaims, policy: VerifiedEmailPolicy): TokenEmailScreenResult {
   const emailVerified = ReadTokenEmailVerifiedStatus(payload);
   if (emailVerified === false) {
     return { Claims: null, Reason: 'the identity provider marks the email address as not verified' };
   }
-  if (!requireVerifiedEmail) {
+  if (!policy.Required) {
     return { Claims: claims };
   }
-  if (emailVerified !== true && payload['mj_magic_link'] !== true) {
-    return { Claims: null, Reason: 'the provider requires email_verified to be true (or xms_edov) and the token does not assert it' };
+  if (emailVerified !== true && !policy.AllowMissingClaim && !policy.VerifiedInternalIdentity) {
+    return {
+      Claims: null,
+      Reason: 'requireVerifiedEmail requires email_verified to be true (or xms_edov) and the token does not assert it (add the provider to userHandling.verifiedEmailOptionalProviders if it omits verification claims)',
+    };
+  }
+  // Providers explicitly exempted via verifiedEmailOptionalProviders (such as Entra ID tenants) may omit
+  // both email_verified/xms_edov and the `email` claim, supplying `preferred_username` instead.
+  if (policy.AllowMissingClaim && emailVerified === undefined) {
+    return claims.email ? { Claims: { email: claims.email } } : { Claims: null, Reason: 'the token has no email address' };
   }
   const emailClaim = typeof payload.email === 'string' ? payload.email : undefined;
   if (!claims.email || !EmailsMatch(claims.email, emailClaim)) {
-    return { Claims: null, Reason: 'the provider requires a verified email claim and the token has none' };
+    return { Claims: null, Reason: 'requireVerifiedEmail requires a verified email claim and the token has none' };
   }
   return { Claims: { email: claims.email } };
 }
