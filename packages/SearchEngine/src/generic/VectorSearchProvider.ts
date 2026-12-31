@@ -20,6 +20,7 @@ import { BaseSearchProvider } from './ISearchProvider';
 import type { LaneKind } from './ScopeExplanation';
 import { SearchSource, SearchFilters, SearchResultItem, SearchResultType, ScopeConstraints, ScopeExternalIndexConstraint } from './search.types';
 import { CheckScopeJsonFilter, ScopeFilterCheck } from './ScopeFilterGuard';
+import { CalibrateCosineScore, IsCosineMetric, ResolveModelCosineBaseline } from './VectorScoreCalibration';
 
 /**
  * Provides vector similarity search across all configured vector indexes.
@@ -367,6 +368,8 @@ export class VectorSearchProvider extends BaseSearchProvider {
                 this.setCachedEmbedding(cacheKey, queryVector);
             }
 
+            const cosineBaseline = ResolveModelCosineBaseline(model.APIName, model.Name);
+
             const indexPromises = indexes.map(vectorIndex => {
                 // Merge per-index rendered MetadataFilter (from scope) into the base filter
                 const perIndexRow = scopedRows?.find(
@@ -389,7 +392,9 @@ export class VectorSearchProvider extends BaseSearchProvider {
                     ScopeHasMetadataFilter: CheckScopeJsonFilter(perIndexRow?.MetadataFilter).Status === 'usable',
                 };
                 const providerConfig = perIndexRow?.ExternalIndexConfig as Record<string, unknown> | undefined;
-                return this.queryOneIndex(vectorIndex, queryVector!, query, topK, mergedFilter, providerConfig, contextUser, unmerged)
+                // Only apply cosine anisotropy calibration when the index uses cosine similarity.
+                const indexBaseline = IsCosineMetric(vectorIndex.Metric) ? cosineBaseline : 0;
+                return this.queryOneIndex(vectorIndex, queryVector!, query, topK, mergedFilter, providerConfig, contextUser, unmerged, indexBaseline)
                     .catch(error => {
                         LogError(`VectorSearchProvider: Error querying index "${vectorIndex.Name}": ${error}`);
                         return [] as SearchResultItem[];
@@ -504,7 +509,8 @@ export class VectorSearchProvider extends BaseSearchProvider {
         filter: object | undefined,
         providerConfig: Record<string, unknown> | undefined,
         contextUser: UserInfo,
-        unmerged: UnmergedFilters
+        unmerged: UnmergedFilters,
+        cosineBaseline: number = 0
     ): Promise<SearchResultItem[]> {
         const vectorDB = await this.loadVectorDatabase(vectorIndex.VectorDatabaseID, contextUser);
         if (!vectorDB) {
@@ -542,7 +548,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
                 this.getFallbackEntityName(colocated.matches, vectorIndex, contextUser),
                 this.resolveContentSourceEntities(colocated.matches, contextUser),
             ]);
-            return this.convertMatches(colocated.matches, vectorIndex.Name, fallbackEntity, entityByContentSourceID);
+            return this.convertMatches(colocated.matches, vectorIndex.Name, fallbackEntity, entityByContentSourceID, cosineBaseline);
         }
 
         const options: QueryByVectorValues = { vector: queryVector, topK, includeMetadata: true, filter, providerConfig };
@@ -557,7 +563,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
             this.getFallbackEntityName(matches, vectorIndex, contextUser),
             this.resolveContentSourceEntities(matches, contextUser),
         ]);
-        return this.convertMatches(matches, vectorIndex.Name, fallbackEntity, entityByContentSourceID);
+        return this.convertMatches(matches, vectorIndex.Name, fallbackEntity, entityByContentSourceID, cosineBaseline);
     }
 
     /**
@@ -920,12 +926,13 @@ export class VectorSearchProvider extends BaseSearchProvider {
         }
     }
 
-    /** Convert vector DB matches to SearchResultItem[] */
+    /** Convert vector DB matches to SearchResultItem[], calibrating raw cosine similarity per embedding model. */
     private convertMatches(
         matches: Array<{ id: string; score?: number; metadata?: Record<string, unknown> }>,
         indexName: string,
         fallbackEntityName?: string | null,
-        entityByContentSourceID?: Map<string, string>
+        entityByContentSourceID?: Map<string, string>,
+        cosineBaseline: number = 0
     ): SearchResultItem[] {
         const unattributed: string[] = [];
         const items = matches.map(match => {
@@ -955,16 +962,21 @@ export class VectorSearchProvider extends BaseSearchProvider {
             const rawRecordID = (meta['RecordID'] as string) || match.id;
             const recordID = this.extractRecordIDFromCompositeKey(rawRecordID);
 
+            const rawScore = match.score ?? 0;
+            const calibratedScore = CalibrateCosineScore(rawScore, cosineBaseline);
+
             const title = this.extractDisplayTitle(meta, entityName);
-            const snippet = this.extractDisplaySnippet(meta, indexName, match.score);
+            const snippet = this.extractDisplaySnippet(meta, indexName, calibratedScore);
             const entityIcon = (meta['EntityIcon'] as string) || undefined;
             const updatedAt = meta['__mj_UpdatedAt'] ? new Date(meta['__mj_UpdatedAt'] as string) : new Date();
             const metaTags = Array.isArray(meta['Tags']) ? (meta['Tags'] as string[]) : [];
 
-            const rawScore = match.score ?? 0;
-
             const entityInfo = this.Provider.EntityByName(entityName);
             const entityDisplayName = entityInfo?.DisplayName || entityName;
+
+            const scoreBreakdown = cosineBaseline > 0
+                ? { Vector: calibratedScore, VectorRaw: rawScore }
+                : { Vector: calibratedScore };
 
             return {
                 ID: recordID,
@@ -975,8 +987,8 @@ export class VectorSearchProvider extends BaseSearchProvider {
                 ResultType: 'entity-record' as SearchResultType,
                 Title: title,
                 Snippet: snippet,
-                Score: rawScore,
-                ScoreBreakdown: { Vector: rawScore },
+                Score: calibratedScore,
+                ScoreBreakdown: scoreBreakdown,
                 Tags: metaTags,
                 EntityIcon: entityIcon,
                 RecordName: title,
