@@ -1,3 +1,4 @@
+import { ComponentExecutionApproval, ResolveComponentExecutionMode } from '../sandbox/component-execution-policy';
 /**
  * @fileoverview Angular component that hosts React components with proper memory management.
  * Provides a bridge between Angular and React ecosystems in MemberJunction applications.
@@ -54,7 +55,7 @@ import { BuildHostDisplayRegistry, BuildHostPrimitiveRegistry } from '../display
 
 /**
  * Execution isolation mode for `<mj-react-component>`:
- * - `'in-realm'` (default): preserves existing in-process React rendering for 100% backward compatibility.
+ * - `'in-realm'` : requires explicit host approval.
  * - `'iframe-opaque'`: mounts the component inside an opaque-origin `<iframe sandbox="allow-scripts">`
  *   with strict CSP and fail-closed `ComponentAccessPolicy` RPC bridging.
  */
@@ -202,6 +203,12 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   set Component(value: ComponentSpec) {
     const previousComponent = this._component;
     this._component = value;
+    if (this.executionApproval && previousComponent && this.approvedSpec !== JSON.stringify(value)) {
+      this.ExecutionApproval = undefined;
+      return;
+    }
+    if (this.executionApproval) this.approvedSpec = JSON.stringify(value);
+    if (this.SandboxMode === 'iframe-opaque') return;
 
     // If already initialized and component spec changed, reinitialize
     if (this.IsInitialized && value && previousComponent !== value) {
@@ -252,15 +259,32 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   get enableLogging(): boolean {
     return this.EnableLogging;
   }
-  /**
-   * Opt-in execution isolation mode. Defaults to `'in-realm'` for 100% backward compatibility.
-   */
   private _sandboxMode: SandboxMode = 'in-realm';
+  private requestedMode?: SandboxMode;
+  private executionApproval?: ComponentExecutionApproval;
+  private approvalGateActive = false;
+  private approvedSpec?: string;
   private viewInitialized = false;
 
+  /** Supplied only by the trusted host. Approval expires when the reviewed specification changes. */
   @Input()
-  set SandboxMode(value: SandboxMode) {
-    const normalized: SandboxMode = value === 'iframe-opaque' ? 'iframe-opaque' : 'in-realm';
+  set ExecutionApproval(value: ComponentExecutionApproval | undefined) {
+    this.approvalGateActive = true;
+    this.executionApproval = value;
+    this.approvedSpec = value && JSON.stringify(this.Component);
+    this.applyExecutionPolicy();
+  }
+
+  @Input()
+  set SandboxMode(value: SandboxMode | undefined) {
+    this.requestedMode = value;
+    this.applyExecutionPolicy();
+  }
+
+  private applyExecutionPolicy(): void {
+    const normalized: SandboxMode = this.approvalGateActive
+      ? ResolveComponentExecutionMode(this.requestedMode, this.executionApproval)
+      : (this.requestedMode === 'iframe-opaque' ? 'iframe-opaque' : 'in-realm');
     if (normalized === this._sandboxMode) {
       return;
     }
@@ -801,21 +825,26 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     await this.initializeComponent();
   }
 
-  /**
-   * Initialize the React component
-   */
+  private canRunInRealm(): boolean {
+    return !this.isDestroying && this.SandboxMode === 'in-realm' &&
+      this.approvedSpec === JSON.stringify(this.Component);
+  }
+
   private async initializeComponent() {
+    if (!this.canRunInRealm()) return;
     try {
       // Ensure React is loaded
       await this.reactBridge.getReactContext();
 
       // Wait for React to be fully ready (handles first-load delay)
       await this.reactBridge.waitForReactReady();
+      if (!this.canRunInRealm()) return;
 
       // NEW: Use ComponentManager if enabled (default: true)
       if (this.UseComponentManager) {
         console.log(`🎯 [initializeComponent] Using NEW ComponentManager approach`);
         await this.loadComponentWithManager();
+        if (!this.canRunInRealm()) return;
         
         // Component is already compiled and stored in this.compiledComponent
         // No need to fetch from registry - it's already set
@@ -823,6 +852,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
         console.log(`📦 [initializeComponent] Using legacy approach (will be deprecated)`);
         // Register component hierarchy (this compiles and registers all components including from registries)
         await this.registerComponentHierarchy();
+        if (!this.canRunInRealm()) return;
         
         // The resolved spec should now be available from the registration result
         // No need to fetch again
@@ -1081,6 +1111,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     
     // Initialize metadata engine
     await ComponentMetadataEngine.Instance.Config(false, this.ProviderToUse.CurrentUser);
+    if (!this.canRunInRealm()) return;
     
     // Use the runtime's hierarchy registrar
     const registrar = new ComponentHierarchyRegistrar(
@@ -1213,6 +1244,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
    * Render the React component
    */
   private async renderComponent() {
+    if (!this.canRunInRealm()) return;
     // Don't render if component is being destroyed
     if (this.isDestroying) {
       return;
@@ -1241,6 +1273,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     let components = {};
     if (!this.UseComponentManager) {
       components = await this.resolveComponentsWithVersion(this.Component, this.componentVersion);
+      if (!this.canRunInRealm()) return;
     } else {
       // Use the dependencies that were already loaded and unwrapped by ComponentManager
       components = this.loadedDependencies;

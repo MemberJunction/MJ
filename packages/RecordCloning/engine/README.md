@@ -20,6 +20,7 @@ the field mapper, naming, JSON remap, validation and the contract types. Graph t
 | **Execute** | Plans again. Refuses with `BLOCKED`/`FORBIDDEN` when the plan is blocked, or `PLAN_CHANGED` when the hash differs from the `ExpectedPlanHash` the user reviewed. Otherwise `CloneMaterializer` builds the in-memory graph and `CloneExecutor` saves it. | the clone and its provenance |
 
 - **`ClonePlanner`** produces a deterministic `ClonePlan` (nodes, edges, field changes, warnings, `Blocked`).
+  Planning proceeds through cohesive stages: request and configuration validation, preset and option resolution, root eligibility and template-source checks, dependency graph traversal with edge-policy resolution, `ExcludeRows` filtering, target primary-key allocation (`mint`, `server`, `derived`), existing-name collision lookups and field mapping, intra-plan unique-key collision checks, and canonical plan hashing.
 - **`CloneMaterializer`** turns the plan into unsaved entity objects: the root, children in the
   parent's writable collection (or one declared with `BaseEntity.DeclareRelatedRecordsDynamic`),
   prerequisites for forward-FK targets, and sidecars.

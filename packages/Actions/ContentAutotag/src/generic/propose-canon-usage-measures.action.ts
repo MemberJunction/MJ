@@ -3,7 +3,7 @@
  *
  * Exposes {@link CanonUsageMeasuresProposer} as a first-class MJ Action invoked on demand or by
  * the disabled `'Canon Usage Measures Proposer'` scheduled job. Enforces per-graph `Use`
- * permission on writes (`Read` on `DryRun`) and aggregates audited `MJ: Audit Logs` (`Run Query`)
+ * permission including dry runs and aggregates audited `MJ: Audit Logs` (`Run Query`)
  * executions plus approved queries into deduplicated `Proposed` `Measures` edges and ledger proposals.
  *
  * @module @memberjunction/actions-content-autotag
@@ -17,7 +17,7 @@ import {
 } from '@memberjunction/content-pipeline';
 import { type IMetadataProvider, LogError, type UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { UUIDsEqual, RegisterClass } from '@memberjunction/global';
 
 /** Result returned by {@link ProposeCanonUsageMeasuresAction}. */
 export interface ProposeCanonUsageMeasuresActionResult extends ActionResultSimple {
@@ -31,6 +31,8 @@ export interface ProposeCanonUsageMeasuresActionResult extends ActionResultSimpl
 
 @RegisterClass(BaseAction, 'Propose Canon Usage Measures')
 export class ProposeCanonUsageMeasuresAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
+
     protected async InternalRunAction(params: RunActionParams): Promise<ProposeCanonUsageMeasuresActionResult> {
         try {
             if (!params.ContextUser) {
@@ -49,16 +51,21 @@ export class ProposeCanonUsageMeasuresAction extends BaseAction {
                 };
             }
 
+            const requestedLookbackDays = getNumberParam(params, 'LookbackDays');
             const graphName = getStringParam(params, 'GraphName');
             const minRunCount = getNumberParam(params, 'MinRunCount');
-            const lookbackDays = getNumberParam(params, 'LookbackDays');
+            const lookbackDays = params.ContextUser.IsOwner || requestedLookbackDays == null
+                ? requestedLookbackDays : Math.min(90, Math.max(1, Math.floor(requestedLookbackDays)));
             const includeApprovedQueries = getBooleanParam(params, 'IncludeApprovedQueries', true);
             const includeAuditLogRuns = getBooleanParam(params, 'IncludeAuditLogRuns', true);
             const requestForUserId = getStringParam(params, 'RequestForUserID');
+            if (requestForUserId && !params.ContextUser.IsOwner && !UUIDsEqual(requestForUserId, params.ContextUser.ID)) {
+                return { Success: false, ResultCode: 'ACCESS_DENIED', Message: 'Only an Owner can request work for another user.' };
+            }
             const dryRun = getBooleanParam(params, 'DryRun', false);
 
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
-            const targetGraphs = await resolveTargetCanonGraphs(graphName, dryRun, params.ContextUser, provider);
+            const targetGraphs = await resolveTargetCanonGraphs(graphName, params.ContextUser, provider);
             if ('ErrorResult' in targetGraphs) {
                 return targetGraphs.ErrorResult;
             }
@@ -126,13 +133,12 @@ export class ProposeCanonUsageMeasuresAction extends BaseAction {
 
 async function resolveTargetCanonGraphs(
     graphName: string | null,
-    dryRun: boolean,
     user: UserInfo,
     provider: IMetadataProvider,
 ): Promise<
     { readonly Graphs: readonly MJGraphEntity[] } | { readonly ErrorResult: ProposeCanonUsageMeasuresActionResult }
 > {
-    const requiredAction = dryRun ? 'Read' : 'Execute';
+    const requiredAction = 'Execute';
     if (graphName) {
         const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, undefined, provider, requiredAction);
         if (!graph || graph.Status !== 'Active' || graph.GraphType !== 'Canon') {
@@ -140,7 +146,7 @@ async function resolveTargetCanonGraphs(
                 ErrorResult: {
                     Success: false,
                     ResultCode: 'GRAPH_NOT_FOUND',
-                    Message: `Graph '${graphName}' was not found, is not an active Canon graph, or caller lacks ${dryRun ? 'Read' : 'Use'} permission.`,
+                    Message: `Graph '${graphName}' was not found, is not an active Canon graph, or caller lacks Execute permission.`,
                 },
             };
         }
@@ -152,9 +158,7 @@ async function resolveTargetCanonGraphs(
     );
     const allowed: MJGraphEntity[] = [];
     for (const g of activeCanonGraphs) {
-        const ok = dryRun
-            ? await GraphEngine.Instance.CanUserReadGraph(user, g.ID, provider)
-            : await GraphEngine.Instance.CanUserUseGraph(user, g.ID, provider);
+        const ok = await GraphEngine.Instance.CanUserUseGraph(user, g.ID, provider);
         if (ok) {
             allowed.push(g);
         }
@@ -164,7 +168,7 @@ async function resolveTargetCanonGraphs(
             ErrorResult: {
                 Success: false,
                 ResultCode: 'ACCESS_DENIED',
-                Message: `Caller lacks ${dryRun ? 'Read' : 'Use'} permission on any active Canon graph.`,
+                Message: `Caller lacks Execute permission on any active Canon graph.`,
             },
         };
     }

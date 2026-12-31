@@ -194,6 +194,7 @@ function failAgentNotBound(params: RunActionParams, denial: InboxAgentBindingDen
 
 @RegisterClass(BaseAction, 'Search Inbox Messages')
 export class SearchInboxMessagesAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
@@ -244,6 +245,7 @@ export class SearchInboxMessagesAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Get Inbox Thread')
 export class GetInboxThreadAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -277,6 +279,7 @@ export class GetInboxThreadAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Draft Inbox Reply')
 export class DraftInboxReplyAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -305,6 +308,7 @@ export class DraftInboxReplyAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Send Inbox Message')
 export class SendInboxMessageAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
@@ -412,6 +416,7 @@ export class SendInboxMessageAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Categorize & Tag Inbox Thread')
 export class CategorizeAndTagInboxThreadAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -458,6 +463,7 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Attach Inbox Message to Record')
 export class AttachInboxMessageToRecordAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -525,6 +531,7 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Snooze or Archive Inbox Thread')
 export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -594,6 +601,7 @@ function parseActionProposedRules(
 
 @RegisterClass(BaseAction, 'Simulate Inbox Triage Plan')
 export class SimulateInboxTriagePlanAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const parsedRules = parseActionProposedRules(getParamValue<unknown>(params, 'ProposedRulesJSON'));
@@ -630,6 +638,7 @@ export class SimulateInboxTriagePlanAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Apply Inbox Triage Plan')
 export class ApplyInboxTriagePlanAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
@@ -671,6 +680,7 @@ export class ApplyInboxTriagePlanAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Rollback Inbox Triage Plan')
 export class RollbackInboxTriagePlanAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const revisionId = getParamValue<string>(params, 'RevisionID');
@@ -698,6 +708,7 @@ export class RollbackInboxTriagePlanAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Explain Inbox Thread Triage')
 export class ExplainInboxThreadTriageAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -726,6 +737,7 @@ export class ExplainInboxThreadTriageAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Execute Inbox Provider Action')
 export class ExecuteInboxProviderActionAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');

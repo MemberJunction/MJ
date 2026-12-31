@@ -1,3 +1,4 @@
+import { MarkClientSafeRefusal } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { AllNodes, MJQueryDiagnosticCodes, QueryTemplate, SQLParser } from '@memberjunction/sql-parser';
 import type {
@@ -96,8 +97,8 @@ export class TemplateUnit {
             ? QuotedTagRefusalMessage(queryName, this.source, this.dialect) : null;
         const others = refusals.filter(d => !IsQuotedTagCode(d.Code));
         const rest = others.length > 0 ? `Query template ${label} cannot be rendered: ${others.map(describe).join(' ')}` : null;
-        throw new Error([quoted, rest].filter((m): m is string => m !== null).join(' ')
-            || `Query template ${label} cannot be rendered: ${refusals.map(describe).join(' ')}`);
+        throw MarkClientSafeRefusal(new Error([quoted, rest].filter((m): m is string => m !== null).join(' ')
+            || `Query template ${label} cannot be rendered: ${refusals.map(describe).join(' ')}`));
     }
 
     /**

@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { BaseAction } from '@memberjunction/actions';
+import { BaseAction, RunAsActionRoot } from '@memberjunction/actions';
 import { IMetadataProvider, LogError, Metadata, UserInfo } from '@memberjunction/core';
 import { MJUserRoutineEntity } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -56,7 +56,7 @@ export class RunUserRoutineNowAction extends BaseAction {
 
         const bookkeepingUser = SchedulingEngine.Instance.PollingContextUser ?? contextUser;
         const driver = new UserRoutineDispatcherDriver();
-        driver.RunRoutineNow(routine, bookkeepingUser).catch((error: unknown) => {
+        RunAsActionRoot(() => driver.RunRoutineNow(routine, bookkeepingUser)).catch((error: unknown) => {
             LogError(`Run User Routine Now: routine "${routine.Name}" (${routine.ID}) failed: ${error instanceof Error ? error.message : String(error)}`);
         });
 

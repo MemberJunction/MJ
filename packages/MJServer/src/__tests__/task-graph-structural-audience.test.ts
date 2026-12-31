@@ -26,6 +26,7 @@ vi.mock('@memberjunction/actions', () => {
     }
     return {
         BaseAction: MockBaseAction,
+        RunAsActionRoot: <T>(fn: () => T) => fn(),
         ActionEngineServer: {
             get Instance() {
                 return {

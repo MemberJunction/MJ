@@ -1,9 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 
 /**
- * Owner-only writes on the access-defining records (ownerOnlyWrites.ts), exercised through the two
- * guard classes that exist only for this rule: MJ: Application Roles, MJ: Authorization Roles,
- * MJ: Authorizations and MJ: Action Authorizations.
+ * Owner-only writes on the access-defining records (ownerOnlyWrites.ts), exercised through the
+ * server classes whose writes require an Owner.
  * The rule's wiring into the classes that also carry other guards is covered by their own suites.
  */
 
@@ -53,6 +52,11 @@ vi.mock('@memberjunction/core-entities', () => {
         MJApplicationRoleEntity: class extends StubEntity {},
         MJAuthorizationRoleEntity: class extends StubEntity {},
         MJAuthorizationEntity: class extends StubEntity {},
+        MJArtifactTypeEntity: class extends StubEntity {},
+        MJMCPServerEntity: class extends StubEntity {},
+        MJEntityActionParamEntity: class extends StubEntity {},
+        MJActionFilterEntity: class extends StubEntity {},
+        MJAuthenticationProviderEntity: class extends StubEntity {},
         MJActionAuthorizationEntity: class extends StubEntity {},
     };
 });
@@ -60,6 +64,11 @@ vi.mock('@memberjunction/core-entities', () => {
 import { MJApplicationRoleEntityServer } from '../custom/MJApplicationRoleEntityServer.server.js';
 import { MJAuthorizationRoleEntityServer } from '../custom/MJAuthorizationRoleEntityServer.server.js';
 import { MJAuthorizationEntityServer } from '../custom/MJAuthorizationEntityServer.server.js';
+import { MJArtifactTypeEntityServer } from '../custom/MJArtifactTypeEntityServer.server.js';
+import { MJMCPServerEntityServer } from '../custom/MJMCPServerEntityServer.server.js';
+import { MJEntityActionParamEntityServer } from '../custom/MJEntityActionParamEntityServer.server.js';
+import { MJActionFilterEntityServer } from '../custom/MJActionFilterEntityServer.server.js';
+import { MJAuthenticationProviderEntityServer } from '../custom/MJAuthenticationProviderEntityServer.server.js';
 import { MJActionAuthorizationEntityServer } from '../custom/MJActionAuthorizationEntityServer.server.js';
 
 const OWNER: StubCaller = { ID: '11111111-1111-1111-1111-111111111111', Type: 'Owner          ' };
@@ -77,10 +86,15 @@ interface GuardHooks {
 }
 
 const guards: Array<[string, () => GuardHooks, string]> = [
-    ['MJ: Application Roles', () => new MJApplicationRoleEntityServer() as GuardHooks, 'application role'],
-    ['MJ: Authorization Roles', () => new MJAuthorizationRoleEntityServer() as GuardHooks, 'authorization role'],
-    ['MJ: Authorizations', () => new MJAuthorizationEntityServer() as GuardHooks, 'authorization'],
-    ['MJ: Action Authorizations', () => new MJActionAuthorizationEntityServer() as GuardHooks, 'action authorization'],
+    ['MJ: Application Roles', () => Reflect.construct(MJApplicationRoleEntityServer, []), 'application role'],
+    ['MJ: Authorization Roles', () => Reflect.construct(MJAuthorizationRoleEntityServer, []), 'authorization role'],
+    ['MJ: Authorizations', () => Reflect.construct(MJAuthorizationEntityServer, []), 'authorization'],
+    ['MJ: Artifact Types', () => Reflect.construct(MJArtifactTypeEntityServer, []), 'artifact type'],
+    ['MJ: MCP Servers', () => Reflect.construct(MJMCPServerEntityServer, []), 'MCP server'],
+    ['MJ: Entity Action Params', () => Reflect.construct(MJEntityActionParamEntityServer, []), 'entity action parameter'],
+    ['MJ: Action Filters', () => Reflect.construct(MJActionFilterEntityServer, []), 'action filter'],
+    ['MJ: Authentication Providers', () => Reflect.construct(MJAuthenticationProviderEntityServer, []), 'authentication provider'],
+    ['MJ: Action Authorizations', () => Reflect.construct(MJActionAuthorizationEntityServer, []), 'action authorization'],
 ];
 
 describe.each(guards)('%s — Owner-only writes', (_entity, make, noun) => {

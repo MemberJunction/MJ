@@ -44,6 +44,8 @@ import {
     ProviderConfigDataBase,
     InMemoryLocalStorageProvider,
     LocalCacheManager,
+    LimitsConfigResolver,
+    IsClientSafeRefusal,
     SQLMaxLength,
     QueryResultEnricherBase,
     RunView,
@@ -56,6 +58,7 @@ import { EntityActionDispatchGuard, EntityActionEngineServer } from '@memberjunc
 import { AIEngine } from '@memberjunction/aiengine';
 import { SimpleVectorServiceProvider } from '@memberjunction/ai-vectors-memory';
 import { TransactionFrameTracker } from '../TransactionFrameTracker';
+import { GetOrCreateReadLimits, ReadLimits, RunWithReadLimitsBudget } from '../ReadLimits.js';
 import { SystemUserID } from '../systemUser';
 import type { ExecuteSQLBatchOptions } from '../GenericDatabaseProvider';
 import type { SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '../saveTypes.js';
@@ -1629,6 +1632,37 @@ describe('GenericDatabaseProvider', () => {
                 expect(recordSql).not.toContain('[Conversation].');
             });
 
+            it('probes past the deployment ceiling when a complete view bypasses its entity cap', async () => {
+                const { commentEntityInfo } = makeSelfAnchoredFixtures();
+                Object.assign(commentEntityInfo, {
+                    GetUserPermisions: () => ({ CanRead: true }),
+                    PrimaryKeys: [{ Name: 'ID', NeedsQuotes: true }],
+                    RelatedEntities: [], FieldLevelSecurityApplies: false, UserViewMaxRows: 2,
+                    RowLevelSecurityFilters: [], Permissions: [], EncryptedFields: [],
+                    BinaryFields: [], DatetimeFields: [],
+                });
+                vi.spyOn(provider, 'EntityByName').mockReturnValue(commentEntityInfo);
+                const probe = vi.spyOn(ReadLimits, 'FetchRows');
+                try {
+                    const ceiling = LimitsConfigResolver.Instance.ReadPolicy.MaxViewRows;
+                    provider.executeSQLResults = [Array.from({ length: ceiling + 1 }, (_, ID) => ({ ID }))];
+                    const result = await RunWithReadLimitsBudget(() =>
+                        provider.RunView({ EntityName: commentEntityInfo.Name, IgnoreMaxRows: true }, mockUser)
+                    );
+                    expect(probe).toHaveReturnedWith(ceiling + 1);
+                    expect(result).toMatchObject({ Success: false, Results: [], ErrorMessage: 'Resource limit exceeded.' });
+
+                    // Outside a client read budget (internal server reads), IgnoreMaxRows is not capped at MaxViewRows.
+                    provider.resetExecuteSQLState();
+                    provider.executeSQLResults = [Array.from({ length: ceiling + 1 }, (_, ID) => ({ ID }))];
+                    const serverResult = await provider.RunView({ EntityName: commentEntityInfo.Name, IgnoreMaxRows: true }, mockUser);
+                    expect(serverResult).toMatchObject({ Success: true });
+                    expect(serverResult.Results).toHaveLength(ceiling + 1);
+                } finally {
+                    probe.mockRestore();
+                }
+            });
+
             it('rewrites parent [Conversation].* to vwComments in InternalRunView and BuildRelatedRowsLoadSQL', async () => {
                 const { commentEntityInfo } = makeSelfAnchoredFixtures();
                 (provider as unknown as {
@@ -2602,6 +2636,51 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
         } as unknown as typeof Metadata.Provider);
     });
 
+    it('probes for one extra row and refuses an incomplete unpaged result', async () => {
+        const policy = LimitsConfigResolver.Instance.ReadPolicy;
+        const limit = vi.spyOn(LimitsConfigResolver.Instance, 'ReadPolicy', 'get').mockReturnValue({ ...policy, MaxQueryRows: 1 });
+        try {
+            provider.executeSQLResults = [[{ ID: 1 }, { ID: 2 }]];
+            const execute = vi.spyOn(provider, 'ExecuteSQL');
+            const result = await provider.ExecuteQueryFromSpec({ SQL: 'SELECT 1 AS ID' }, mockUser);
+            expect(execute.mock.calls[0][0]).toMatch(/\bTOP\s+2\b/i);
+            expect(result).toMatchObject({ Success: false, Results: [], ErrorMessage: 'Resource limit exceeded.' });
+            expect(IsClientSafeRefusal(result)).toBe(true);
+        } finally {
+            limit.mockRestore();
+        }
+    });
+
+    it('returns failure results for single reads after exhausting the operation budget', async () => {
+        const execute = vi.spyOn(provider, 'ExecuteSQL');
+        await RunWithReadLimitsBudget(async () => {
+            const limits = GetOrCreateReadLimits();
+            limits.ChargeBatchItems(limits.Policy.MaxBatchItems);
+            const failure = { Success: false, Results: [], ErrorMessage: 'Resource limit exceeded.' };
+            expect(await provider.RunQuery({ QueryName: 'Example' }, mockUser)).toMatchObject({ ...failure, QueryName: 'Example' });
+            expect(await provider.RunView({ EntityName: 'MJ: Users' }, mockUser)).toMatchObject(failure);
+        });
+        expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('rejects an oversized batch before scheduling database work', async () => {
+        const size = LimitsConfigResolver.Instance.ReadPolicy.MaxBatchItems + 1;
+        const execute = vi.spyOn(provider, 'ExecuteSQL');
+        const queries = await RunWithReadLimitsBudget(() =>
+            provider.RunQueries(Array.from({ length: size }, () => ({ QueryName: 'Example' })), mockUser)
+        );
+        const views = await RunWithReadLimitsBudget(() =>
+            provider.RunViews(Array.from({ length: size }, () => ({ EntityName: 'MJ: Users' })), mockUser)
+        );
+        for (const results of [queries, views]) {
+            expect(results).toHaveLength(size);
+            for (const result of results) {
+                expect(result).toMatchObject({ Success: false, ErrorMessage: 'Resource limit exceeded.' });
+            }
+        }
+        expect(execute).not.toHaveBeenCalled();
+    });
+
     it('returns RenderedSQL on success — plain SQL without templates', async () => {
         provider.executeSQLResults = [[{ ID: 1 }]];
 
@@ -2637,7 +2716,21 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
         expect(result.RenderedSQL).toMatch(/\bTOP\s+10\b/i);
     });
 
-    it('returns RenderedSQL on error — making the executed SQL visible for debugging', async () => {
+    it('returns invalid boolean refusals only from rendering, never from execution', async () => {
+        const execute = vi.spyOn(provider, 'ExecuteSQL');
+        const rendered = await provider.ExecuteQueryFromSpec({
+            SQL: 'SELECT {{ Active | sqlBoolean }} AS Flag', UsesTemplate: true, Parameters: { Active: 'yes' },
+        }, specRunner);
+        expect(rendered.ErrorMessage).toContain('Invalid boolean: yes');
+        expect(IsClientSafeRefusal(rendered)).toBe(true);
+        expect(execute).not.toHaveBeenCalled();
+        execute.mockRejectedValueOnce(new Error(rendered.ErrorMessage));
+        const executed = await provider.ExecuteQueryFromSpec({ SQL: 'SELECT 1 AS Flag' }, specRunner);
+        expect(executed.ErrorMessage).toBe('The query failed. Details are in the server log.');
+        expect(IsClientSafeRefusal(executed)).toBe(false);
+    });
+
+    it('keeps execution diagnostics and resolved parameters out of failed results', async () => {
         // Simulate a DB execution failure by making ExecuteSQL throw
         vi.spyOn(provider, 'ExecuteSQL').mockRejectedValueOnce(
             new Error('The ORDER BY clause is invalid in views, inline functions, derived tables')
@@ -2652,15 +2745,12 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
         const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
-        expect(result.ErrorMessage).toContain('ORDER BY');
-        // The rendered SQL should still be present even on failure
-        expect(result.RenderedSQL).toBeDefined();
-        expect(result.RenderedSQL).not.toContain('{{');
-        expect(result.RenderedSQL).toContain("'Active'");
-        expect(result.RenderedSQL).toMatch(/\bTOP\s+10\b/i);
+        expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
+        expect(result.RenderedSQL).toBeUndefined();
+        expect(result.AppliedParameters).toBeUndefined();
     });
 
-    it('RenderedSQL shows the MaxRows cap applied to unparseable SQL', async () => {
+    it('keeps complex SQL and date parameters out of failed results', async () => {
         // Simulate a DB execution failure
         vi.spyOn(provider, 'ExecuteSQL').mockRejectedValueOnce(
             new Error('The ORDER BY clause is invalid')
@@ -2682,12 +2772,9 @@ ORDER BY Cnt DESC`,
         const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
-        // RenderedSQL reveals the cap transformation that the error message alone cannot
-        expect(result.RenderedSQL).toBeDefined();
-        expect(result.RenderedSQL).toMatch(/^SELECT TOP 10 t\.ID/);
-        // Nunjucks tokens should be resolved
-        expect(result.RenderedSQL).not.toContain('{{');
-        expect(result.RenderedSQL).toMatch(/2024-01-01/);
+        expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
+        expect(result.RenderedSQL).toBeUndefined();
+        expect(result.AppliedParameters).toBeUndefined();
     });
 
     it('RenderedSQL is undefined when rendering itself throws (before SQL is produced)', async () => {
@@ -2704,7 +2791,8 @@ ORDER BY Cnt DESC`,
         const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
-        expect(result.ErrorMessage).toBeTruthy();
+        expect(result.ErrorMessage).toContain('Referenced query not found');
+        expect(IsClientSafeRefusal(result)).toBe(true);
         // RenderedSQL is undefined because the rendering step itself failed
         expect(result.RenderedSQL).toBeUndefined();
     });

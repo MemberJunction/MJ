@@ -1,3 +1,6 @@
+import { TemplateEngineBase } from '@memberjunction/templates-base-types';
+import type { MJTemplateEntityExtended, MJTemplateContentEntity } from '@memberjunction/core-entities';
+import { RunAsTemplateRenderUser } from '../TemplateRenderUser.js';
 /**
  * The template engine is a process-wide singleton, so the user a render runs as must come from
  * the render, never from whichever caller last configured the engine or first built its
@@ -68,7 +71,8 @@ vi.mock('@memberjunction/core-entities', () => ({
 const { mockGetAllRegistrations } = vi.hoisted(() => ({
     mockGetAllRegistrations: vi.fn().mockReturnValue([]),
 }));
-vi.mock('@memberjunction/global', () => ({
+vi.mock('@memberjunction/global', async importOriginal => ({
+    ...await importOriginal<typeof import('@memberjunction/global')>(),
     MJGlobal: {
         Instance: {
             ClassFactory: {
@@ -91,6 +95,7 @@ vi.mock('@memberjunction/global', () => ({
 vi.mock('@memberjunction/templates-base-types', () => ({
     TemplateRenderResult: class { Success = false; Output: string | null = null; Message?: string = undefined; },
     TemplateEngineBase: class {
+        ProviderToUse = { EntityByName: () => ({ GetUserPermisions: () => ({ CanRead: true }) }) };
         // TemplateEngineServer now composes this via `TemplateEngineBase.Instance` (cached singleton).
         private static _inst: unknown;
         static get Instance() { return (this._inst ??= new (this as never)()); }
@@ -156,8 +161,8 @@ const FIRST = { ID: 'first-user', Name: 'First' } as unknown as UserInfo;
 const ALICE = { ID: 'alice', Name: 'Alice' } as unknown as UserInfo;
 const BOB = { ID: 'bob', Name: 'Bob' } as unknown as UserInfo;
 
-const TEMPLATE = { ID: 'tmpl-1', Name: 'WhoAmI', ValidateTemplateInput: () => ({ Success: true, Errors: [] }), GetParametersForContent: () => [] };
-const CONTENT = { ID: 'content-1', TemplateText: 'user={% whoami "x" %}' };
+const TEMPLATE = { IsActive: true, ID: 'tmpl-1', Name: 'WhoAmI', ValidateTemplateInput: () => ({ Success: true, Errors: [] }), GetParametersForContent: () => [] };
+const CONTENT = { IsActive: true, ID: 'content-1', TemplateText: 'user={% whoami "x" %}' };
 
 describe('TemplateEngineServer — the render user reaches extensions per render', () => {
     let engine: TemplateEngineServer;
@@ -171,6 +176,36 @@ describe('TemplateEngineServer — the render user reaches extensions per render
     function render(user?: UserInfo, autoescape?: boolean) {
         return engine.RenderTemplate(TEMPLATE as never, CONTENT as never, {}, true, true, { ContextUser: user, autoescape });
     }
+
+    it('renders server-selected templates for widget guests and users without template-table read permission', async () => {
+        const local = TemplateEngineServer.Instance;
+        local.SetupNunjucks();
+        const content = { ...CONTENT, TemplateText: 'Hello {{ name }}' };
+        const run = (user: UserInfo) => local.RenderTemplate(TEMPLATE as MJTemplateEntityExtended,
+            content as MJTemplateContentEntity, { name: 'Ada' }, true, true, { ContextUser: user });
+        const base = TemplateEngineBase.Instance;
+        const previous = Object.getOwnPropertyDescriptor(base, 'ProviderToUse');
+        Object.defineProperty(base, 'ProviderToUse', { configurable: true, value: undefined });
+        try {
+            expect((await run(ALICE)).Output).toBe('Hello Ada');
+            const widgetGuest = {
+                ID: 'widget-guest',
+                IsMagicLinkAnonymous: true,
+                MagicLinkScope: { ResourceType: 'Agent', ResourceID: 'agent-1' },
+            } as UserInfo;
+            const guestResult = await run(widgetGuest);
+            expect(guestResult.Success).toBe(true);
+            expect(guestResult.Output).toBe('Hello Ada');
+
+            await local.Config(false, ALICE);
+            const standardResult = await run(ALICE);
+            expect(standardResult.Success).toBe(true);
+            expect(standardResult.Output).toBe('Hello Ada');
+        } finally {
+            if (previous) Object.defineProperty(base, 'ProviderToUse', previous);
+            else Reflect.deleteProperty(base, 'ProviderToUse');
+        }
+    });
 
     it('two concurrent renders with different users each see their own user in the extension', async () => {
         const [a, b] = await Promise.all([render(ALICE), render(BOB)]);
@@ -204,7 +239,6 @@ describe('TemplateEngineServer — the render user reaches extensions per render
     });
 
     it('a nested render with no user of its own keeps the outer render user', async () => {
-        const { RunAsTemplateRenderUser } = await import('../TemplateRenderUser');
         const result = await RunAsTemplateRenderUser(ALICE, () => engine.RenderTemplateSimple('user={% whoami "x" %}', {}));
         expect(result.Output).toBe('user=alice');
     });

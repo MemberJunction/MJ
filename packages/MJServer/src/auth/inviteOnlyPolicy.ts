@@ -17,6 +17,8 @@ export interface ExternalEmailVerificationInput {
   ProviderName?: string;
   /** Token issuer (`iss` claim). */
   Issuer?: string;
+  /** Established by the server after validating the issuing provider. */
+  VerifiedInternalIdentity?: boolean;
 }
 
 /** Result of {@link EvaluateExternalEmailVerification}. */
@@ -94,7 +96,8 @@ export function NormalizeEmailVerifiedClaim(value: unknown): boolean | undefined
 /**
  * Reads the combined email-verification status from `email_verified` and Entra ID `xms_edov`.
  * Returns `false` if either claim normalizes to `false`, `true` if either normalizes to `true`,
- * and `undefined` when both are omitted.
+ * and `undefined` when both are omitted. A `null` or blank claim counts as omitted, the same as a
+ * missing one (see {@link NormalizeEmailVerifiedClaim}).
  */
 export function ReadTokenEmailVerifiedStatus(payload: JwtPayload | Record<string, unknown>): boolean | undefined {
   const emailVerified = NormalizeEmailVerifiedClaim(payload['email_verified']);
@@ -141,17 +144,17 @@ export function EvaluateExternalEmailVerification(input: ExternalEmailVerificati
     return { Allowed: true };
   }
 
-  if (input.Payload['mj_magic_link'] === true) {
+  if (input.VerifiedInternalIdentity === true) {
     return { Allowed: true };
   }
 
-  if (isOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {
+  if (IsOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {
     return { Allowed: true };
   }
 
   return {
     Allowed: false,
-    Reason: `${prefix} external identity provider token is missing a verified email claim (email_verified: true).`,
+    Reason: `${prefix} external identity provider token is missing a verified email claim (email_verified: true). Set userHandling.verifiedEmailOptionalProviders for providers that omit this claim, or disable userHandling.requireVerifiedEmail.`,
   };
 }
 
@@ -169,7 +172,7 @@ export function EvaluateRequiredExternalEmailVerification(
   return EvaluateExternalEmailVerification(input);
 }
 
-function isOptionalVerifiedProvider(
+export function IsOptionalVerifiedProvider(
   userHandling: Partial<UserHandlingInfo> | undefined,
   providerName: string | undefined,
   issuer: string | undefined,

@@ -53,8 +53,17 @@ import { DescribeUserEmailMap } from './auth/loginEmailResolution.js';
 import { TranslateBracketsToPG } from './postgresqlCompat.js';
 import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig, WarnIfPostgreSQLConnectionBudgetExceeded, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
 import { default as jwt } from 'jsonwebtoken';
-import { contextFunction, CreateReadOnlyProvider, CreateUnifiedAuthMiddleware, getUserPayload } from './context.js';
-import { AssertRLSEnforcementStartupHealth } from '@memberjunction/generic-database-provider';
+import { contextFunction, CreateReadOnlyProvider, VerifyReadOnlyPools, CreateUnifiedAuthMiddleware, getUserPayload } from './context.js';
+import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
+import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
+import { SetMessageSendPolicy } from '@memberjunction/core-actions';
+import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute } from './SubscriptionOperation.js';
+import { CreateServerActionExecutionPolicy } from './services/ActionExecutionPolicy.js';
+import { ResolveSchemaPoolCredentials, ServerPoolVerification } from './services/PoolVerification.js';
+import { UsageReservations } from './services/UsageReservations.js';
 import { UserPayload } from './types.js';
 import {
   CreateCompressionAndEtagMiddleware,
@@ -561,7 +570,6 @@ import {
   RegisterImpersonationWebSocket,
   RunGraphQLOperationWithImpersonationSession,
   RunWithImpersonationSession,
-  ValidateImpersonationWebSocketSubscribe,
 } from './auth/impersonationGuard.js';
 import { RegisterServerArtifactFileBytesLoader } from './resolvers/ArtifactFileResolver.js';
 export { RegisterArtifactPostRunViewProtectedEntities };
@@ -636,7 +644,7 @@ MessagingAppServerContext.Instance.Configure({
 });
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
-import { execute, subscribe, type GraphQLSchema } from 'graphql';
+import { subscribe, type GraphQLSchema } from 'graphql';
 import { BaseServerMiddleware, ServerMiddlewareContext } from './middleware/BaseServerMiddleware.js';
 import { HumanTaskProviderDefaults, SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
 import { NotificationEngine } from '@memberjunction/notifications';
@@ -934,6 +942,30 @@ const setupComplete$ = new ReplaySubject(1);
   } else {
     ValidateConnectedAccountClusterConfiguration(false);
   }
+  ActionEngineServer.Instance.SetExecutionPolicy(CreateServerActionExecutionPolicy());
+  const usage = new UsageReservations(sharedCache?.Client, {
+    DailyRecipients: configInfo.usage.DailyRecipients,
+    DailyCostUsd: configInfo.usage.DailyCostUsd,
+    EstimatedCostUsd: configInfo.usage.EstimatedCostUsd,
+    AllowedDomains: configInfo.usage.AllowedDomains,
+    AllowedRecipients: configInfo.usage.AllowedRecipients,
+    RequireRedis: configInfo.usage.RequireRedis || !!process.env.REDIS_URL,
+  });
+  SetPromptUsagePolicy(usage);
+  SetMessageSendPolicy(usage);
+  SetTemplatePromptUsagePolicy(usage);
+  CredentialEngine.Instance.SetEncryptionDiagnosticResolver({
+    ReportUnavailable(encryptedValue) {
+      const { keyId, keyVersion } = EncryptionEngine.Instance.ParseEncryptedValue(encryptedValue);
+      const config = EncryptionEngine.Instance.GetKeyConfiguration(keyId);
+      if (!config) return;
+      ReportEncryptionKeyUnavailable({
+        Code: ENCRYPTION_KEY_UNAVAILABLE, KeyID: config.key.ID, KeyName: config.key.Name,
+        SourceName: config.source.DriverClass, LookupName: config.key.KeyLookupValue,
+        KeyVersion: keyVersion ?? null, Operation: 'Read',
+      });
+    },
+  });
   const effectiveStorageProvider = sharedCache
     ? WrapSharedCacheWithL1(sharedCache, configInfo.cacheSettings)
     : new InMemoryLocalStorageProvider();
@@ -953,26 +985,6 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
     AllowBootstrapEntities: rlsCfg?.allowBootstrapEntities ?? false,
   });
   provider.ValidateRLSEnforcementRolloutAtStartup();
-}
-
-/**
- * Verifies live database RLS enforcement parity, rule-hash alignment, and non-exempt MJAPI login
- * status at startup (W1, W2, W5). Logs errors with actionable fix hints and exposes degraded
- * status on `/healthcheck`. Refuses startup whenever active policies exist while session stamping
- * is off (fatal regardless of `strictStartupCheck`), and refuses elevated DDL / owner logins
- * (`db_owner`, `dbo`, `sysadmin`, `SUPERUSER`) or misconfigured enforcement under `strictStartupCheck`.
- */
-async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
-  const rlsCfg = configInfo.rlsEnforcement;
-  const effectiveMode = rlsCfg?.mode ?? 'sensitive';
-  const bypassRoleName = rlsCfg?.bypassRoleName ?? 'mj_rls_bypass';
-  const report = await provider.VerifyRLSEnforcementRuntimeHealth(bypassRoleName);
-  AssertRLSEnforcementStartupHealth(report, {
-    Mode: effectiveMode,
-    EnableRLSSessionStamping: provider.EnableRLSSessionStamping,
-    StrictStartupCheck: rlsCfg?.strictStartupCheck,
-    BypassRoleName: bypassRoleName,
-  });
 }
 
 /**
@@ -1022,6 +1034,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
   RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params) as Promise<Record<string, unknown>[]>);
 
+  const schemaCredentials = ResolveSchemaPoolCredentials(RuntimeSchemaManager.Instance.IsEnabled);
+
   if (dbType === 'postgresql') {
     // ─── PostgreSQL Path ───────────────────────────────────────────
     startupLog.BeginPhase('Connecting to database');
@@ -1062,14 +1076,6 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         types: MJPostgresTypes,
       });
       readOnlyPgPool.on('error', (err) => console.error('[PostgreSQL read-only pool] Idle connection error (connection evicted):', err.message));
-      const readOnlyTestClient = await readOnlyPgPool.connect();
-      try {
-        for (const warning of await DescribeReadOnlyLoginOverreach(readOnlyTestClient, mj_core_schema)) {
-          LogStatus(`WARNING: ${warning}`);
-        }
-      } finally {
-        readOnlyTestClient.release();
-      }
       PostgreSQLReadOnlyPool.Instance.Pool = readOnlyPgPool;
 
       const adhocReadOnlyPgPool = new pg.default.Pool({
@@ -1077,13 +1083,23 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         types: MJPostgresTypes,
       });
       adhocReadOnlyPgPool.on('error', (err) => console.error('[PostgreSQL adhoc read-only pool] Idle connection error (connection evicted):', err.message));
+      await Promise.all([readOnlyPgPool, adhocReadOnlyPgPool].map(async pool => {
+        const client = await pool.connect();
+        try {
+          for (const warning of await DescribeReadOnlyLoginOverreach(client, mj_core_schema)) {
+            LogStatus(`WARNING: ${warning}`);
+          }
+        } finally {
+          client.release();
+        }
+      }));
       PostgreSQLReadOnlyPool.Instance.AdhocPool = adhocReadOnlyPgPool;
 
       startupLog.LogIf('verbose', `Read-only PostgreSQL pools initialized (application → ${readOnlyEndpoints.Application.Host}:${readOnlyEndpoints.Application.Port}, ad-hoc → ${readOnlyEndpoints.Adhoc.Host}:${readOnlyEndpoints.Adhoc.Port}).`);
     }
     await WarnIfPostgreSQLConnectionBudgetExceeded(
       pgPool, configInfo.databaseSettings, pgReadOnlyCredentials != null,
-      !!(process.env.CODEGEN_DB_USERNAME && process.env.CODEGEN_DB_PASSWORD), LogStatus,
+      !!schemaCredentials, LogStatus,
     );
 
     // Create a DataSourceInfo with a MSSQL-compatible wrapper around pg.Pool
@@ -1130,7 +1146,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     configureRLSEnforcementOnServerProvider(provider);
     armRLSStampingCensusOnServerProvider(provider);
     auditUnscopedProtectedQueriesAtStartup(provider);
-    await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
+    await ServerPoolVerification.Verify({ Provider: provider, Pool: pgPool, Purpose: 'ReadWrite' }, configInfo.rlsEnforcement);
+    await VerifyReadOnlyPools(dataSources);
     await LoadEntityActionEngineAtStartup(UserCache.Instance.GetSystemUser(), provider);
     void ProbeRecordAccessGrantDriftAtStartup(provider, startupUser);
 
@@ -1204,14 +1221,12 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     // Running in-process keeps CodeGen inside the MJAPI event loop where it is observable and
     // bounded by advanced_generation's per-call timeout + circuit breaker. Mirrors the SQL
     // Server path below (the runner is required for BOTH platforms).
-    const pgCodegenUser = process.env.CODEGEN_DB_USERNAME;
-    const pgCodegenPass = process.env.CODEGEN_DB_PASSWORD;
-    if (pgCodegenUser && pgCodegenPass) {
+    if (schemaCredentials) {
       try {
         // CodeGen and DDL work runs long statements across every entity, so this pool gets the
         // long CodeGen timeout rather than the API one, as the SQL Server CodeGen pool does.
         const codegenPgConnectionConfig = BuildPostgreSQLConnectionConfig(
-          { ...pgEndpoint, User: pgCodegenUser, Password: pgCodegenPass },
+          { ...pgEndpoint, ...schemaCredentials },
           configInfo.databaseSettings,
           'codegen',
         );
@@ -1221,7 +1236,6 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         await codegenTestClient.query('SELECT 1');
         codegenTestClient.release();
 
-        const { RuntimeSchemaManager } = await import('@memberjunction/schema-engine');
         // Adopt the already-loaded global Metadata.Provider catalog (ignoreExistingMetadata = false)
         // so boot does not pay a second full metadata load. The refresh interval stays non-zero on
         // PostgreSQL on purpose: PostgreSQLDataProvider.AllowRefresh is `CheckRefreshIntervalSeconds > 0`,
@@ -1368,7 +1382,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       configureRLSEnforcementOnServerProvider(installedSqlServerProvider);
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
-      await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
+      await ServerPoolVerification.Verify({ Provider: installedSqlServerProvider, Pool: pool, Purpose: 'ReadWrite' }, configInfo.rlsEnforcement);
+      await VerifyReadOnlyPools(dataSources);
       await LoadEntityActionEngineAtStartup(UserCache.Instance.GetSystemUser(), installedSqlServerProvider);
       void ProbeRecordAccessGrantDriftAtStartup(installedSqlServerProvider, ResolveServerPrincipal('SQL Server grant drift probe'));
     }
@@ -1385,14 +1400,12 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     startupLog.SetDatabaseInfo('SQL Server', `${dbHost}:${dbPort}/${dbDatabase}`, entityCount);
 
     // Set up CodeGen-credentialed provider for RSU DDL operations (CREATE TABLE, CREATE SCHEMA, etc.)
-    const codegenUser = process.env.CODEGEN_DB_USERNAME;
-    const codegenPass = process.env.CODEGEN_DB_PASSWORD;
-    if (codegenUser && codegenPass) {
+    if (schemaCredentials) {
       try {
         const codegenPool = new sql.ConnectionPool({
           ...createMSSQLConfig(),
-          user: codegenUser,
-          password: codegenPass,
+          user: schemaCredentials.User,
+          password: schemaCredentials.Password,
           // CodeGen's metadata management ("manage entity fields", schema refresh) runs
           // long-running queries across ALL entities. The default API requestTimeout (30s)
           // is far too short at scale — e.g. a large integration Create-Tables pushing the
@@ -1406,7 +1419,6 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         });
         await codegenPool.connect();
 
-        const { RuntimeSchemaManager } = await import('@memberjunction/schema-engine');
         // Adopt the already-loaded global Metadata.Provider catalog (ignoreExistingMetadata = false)
         // and disable a duplicate background refresh timer (0): avoids a second full metadata load
         // on boot while explicit codegenProvider.Refresh() after DDL still reloads from the DB
@@ -1630,6 +1642,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
       RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
       RegisterDataHook('PreSave', mw.PreSave.bind(mw));
+      RegisterDataHook('PreDelete', mw.PreDelete.bind(mw));
   }
   RegisterArtifactPostRunViewProtectedEntities();
   EnsureImpersonationDataHooksRegistered();
@@ -2003,15 +2016,18 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       onSubscribe: async (ctx, msg) => {
         return RLSSessionContext.Instance.RunWithUser(ctx.extra.userPayload?.userRecord ?? null, () =>
           RunWithImpersonationSession(ctx.extra.userPayload?.impersonationSession, () =>
-            ValidateImpersonationWebSocketSubscribe(
-              ctx.extra.userPayload,
-              msg.payload?.query,
-              msg.payload?.operationName
-            )
+            PrepareSubscriptionOperation({
+              Schema: schema,
+              UserPayload: ctx.extra.userPayload,
+              Query: msg.payload.query,
+              OperationName: msg.payload.operationName,
+              Variables: msg.payload.variables,
+              Limits: configInfo.graphqlQueryLimits,
+            })
           )
         );
       },
-      execute: (args) => RunGraphQLOperationWithImpersonationSession(args, execute),
+      execute: () => RefuseWebSocketExecute(),
       subscribe: (args) => RunGraphQLOperationWithImpersonationSession(args, subscribe),
       // context() now just reads the already-validated payload — no I/O, no logging
       context: async (ctx) => {
@@ -2869,9 +2885,8 @@ function validateProvisioningPrincipals(): void {
 }
 
 async function processRSUPendingWork(): Promise<void> {
-  // Dynamic import — schema-engine is not yet published to npm, only exists as a workspace package
-  const { RuntimeSchemaManager } = await import('@memberjunction/schema-engine');
   const rsm = RuntimeSchemaManager.Instance;
+  if (!rsm.IsEnabled) return;
 
   // Get system user for server-side operations — needed to read the queue itself
   const systemUser = ResolveServerPrincipal('RSU pending work');

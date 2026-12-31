@@ -8,15 +8,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const ACTION_ID = '11111111-1111-4111-8111-111111111111';
 const AGENT_ID = '22222222-2222-4222-8222-222222222222';
 
-const { runActionSpy, runAgentSpy, actionRows, agentRows } = vi.hoisted(() => ({
+const { runActionSpy, runNestedActionSpy, runAgentSpy, actionRows, agentRows } = vi.hoisted(() => ({
     runActionSpy: vi.fn(),
+    runNestedActionSpy: vi.fn(),
     runAgentSpy: vi.fn(),
     actionRows: [] as Array<{ ID: string; Name: string }>,
     agentRows: [] as Array<{ ID: string; Name: string }>,
 }));
 
 vi.mock('@memberjunction/actions', () => ({
-    ActionEngineServer: { Instance: { Actions: actionRows, Config: vi.fn(), RunAction: runActionSpy } },
+    ActionEngineServer: { Instance: { Actions: actionRows, Config: vi.fn(), RunAction: runActionSpy, RunNestedAction: runNestedActionSpy } },
 }));
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: class { RunAgent = runAgentSpy; },
@@ -53,7 +54,11 @@ const RUN_SCOPE: ActionRunScope = {
     SecondaryScopes: { SpaceID: 'space-1' },
 };
 
-function contextWith(runScope?: ActionRunScope, audience?: ActionRunAudience): BridgeContext {
+function contextWith(
+    runScope?: ActionRunScope,
+    audience?: ActionRunAudience,
+    options?: { trustAllowedActionsAsNested?: boolean; allowAnyAction?: boolean }
+): BridgeContext {
     return {
         action: { Name: 'Test Runtime', ID: 'runtime-action' },
         config: {
@@ -61,16 +66,21 @@ function contextWith(runScope?: ActionRunScope, audience?: ActionRunAudience): B
                 allowedActions: [{ id: ACTION_ID, name: 'Scoped Search' }],
                 allowedAgents: [{ id: AGENT_ID, name: 'Helper' }],
                 allowedEntities: [],
+                ...(options?.allowAnyAction ? { allowAnyAction: true } : {}),
             },
         },
         contextUser: { ID: 'user-1', Email: 'user@example.com' },
         runScope,
         audience,
+        ...(options?.trustAllowedActionsAsNested !== undefined
+            ? { trustAllowedActionsAsNested: options.trustAllowedActionsAsNested }
+            : {}),
     } as unknown as BridgeContext;
 }
 
 beforeEach(() => {
     runActionSpy.mockReset().mockResolvedValue({ Success: true, Message: '', Params: [], Result: { ResultCode: 'SUCCESS' } });
+    runNestedActionSpy.mockReset().mockResolvedValue({ Success: true, Message: '', Params: [], Result: { ResultCode: 'SUCCESS' } });
     runAgentSpy.mockReset().mockResolvedValue({ success: true, payload: {}, agentRun: { ID: 'run-1' } });
     actionRows.splice(0, actionRows.length, { ID: ACTION_ID, Name: 'Scoped Search' });
     agentRows.splice(0, agentRows.length, { ID: AGENT_ID, Name: 'Helper' });
@@ -84,12 +94,40 @@ describe('actions.Invoke', () => {
         const sent = runActionSpy.mock.calls[0][0];
         expect(sent.RunScope).toBe(RUN_SCOPE);
         expect(sent.Audience).toBe(audience);
+        expect(runNestedActionSpy).not.toHaveBeenCalled();
     });
 
     it('sends no scope outside an agent run', async () => {
         const handlers = BuildRuntimeActionBridgeHandlers(contextWith());
         await handlers['actions.Invoke']({ ActionName: 'Scoped Search', Params: {} });
         expect(runActionSpy.mock.calls[0][0].RunScope).toBeUndefined();
+    });
+
+    it('dispatches via RunNestedAction only for explicitly allowed actions on a stored approved Runtime action', async () => {
+        const handlers = BuildRuntimeActionBridgeHandlers(contextWith(RUN_SCOPE, undefined, { trustAllowedActionsAsNested: true }));
+        await handlers['actions.Invoke']({ ActionName: 'Scoped Search', Params: { Query: 'pricing' } });
+        expect(runNestedActionSpy).toHaveBeenCalledTimes(1);
+        expect(runActionSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps RunAction (policy-checked) when trustAllowedActionsAsNested is unset (e.g. Execute Code) or matched via allowAnyAction', async () => {
+        const OTHER_ACTION_ID = '33333333-3333-4333-8333-333333333333';
+        actionRows.push({ ID: OTHER_ACTION_ID, Name: 'Privileged Action' });
+
+        // Ad-hoc caller (Execute Code): trustAllowedActionsAsNested omitted -> uses RunAction
+        const adHocHandlers = BuildRuntimeActionBridgeHandlers(contextWith());
+        await adHocHandlers['actions.Invoke']({ ActionName: 'Scoped Search', Params: {} });
+        expect(runActionSpy).toHaveBeenCalledTimes(1);
+        expect(runNestedActionSpy).not.toHaveBeenCalled();
+
+        // Even with trustAllowedActionsAsNested: true, an action matched via allowAnyAction (not explicit allowedActions) -> uses RunAction
+        runActionSpy.mockClear();
+        const allowAnyHandlers = BuildRuntimeActionBridgeHandlers(
+            contextWith(undefined, undefined, { trustAllowedActionsAsNested: true, allowAnyAction: true })
+        );
+        await allowAnyHandlers['actions.Invoke']({ ActionID: OTHER_ACTION_ID, ActionName: 'Privileged Action', Params: {} });
+        expect(runActionSpy).toHaveBeenCalledTimes(1);
+        expect(runNestedActionSpy).not.toHaveBeenCalled();
     });
 });
 

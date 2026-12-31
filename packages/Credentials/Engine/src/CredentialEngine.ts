@@ -84,7 +84,17 @@ const CREDENTIAL_ACCESS_AUDIT_LOG_TYPE_ID = '9375C9F9-1A58-44D6-9B09-8C6AF071438
 /** Name prefix that marks a per-user delegated OAuth (3LO) credential. */
 const USER_DELEGATED_CREDENTIAL_PREFIX = 'UserOAuth3LO:';
 
+export interface CredentialEncryptionDiagnosticResolver {
+    ReportUnavailable(encryptedValue: string, credentialID: string): void;
+}
+
 export class CredentialEngine extends BaseEngine<CredentialEngine> {
+    private encryptionDiagnosticResolver?: CredentialEncryptionDiagnosticResolver;
+
+    public SetEncryptionDiagnosticResolver(resolver: CredentialEncryptionDiagnosticResolver): void {
+        this.encryptionDiagnosticResolver = resolver;
+    }
+
     // Cached entity data
     private _credentials: MJCredentialEntity[] = [];
     private _credentialTypes: MJCredentialTypeEntity[] = [];
@@ -453,7 +463,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 operation: 'Decrypt',
                 subsystem: options.subsystem,
                 success: false,
-                errorMessage: error instanceof Error ? error.message : String(error),
+                errorMessage: error instanceof CredentialValuesUnreadableError
+                    ? (error.StillEncrypted ? 'ENCRYPTION_KEY_UNAVAILABLE' : 'CREDENTIAL_VALUES_UNREADABLE')
+                    : error instanceof Error ? error.message : String(error),
                 durationMs: Date.now() - startTime,
                 expirationStatus: expiration.status
             });
@@ -1005,7 +1017,13 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         }
         const stillEncrypted = IsValueEncrypted(valuesField);
         let parsed: Record<string, string> | null = null;
-        if (!stillEncrypted) {
+        if (stillEncrypted) {
+            try {
+                this.encryptionDiagnosticResolver?.ReportUnavailable(valuesField, credential.ID);
+            } catch {
+                // Diagnostic failures must never replace the safe credential error.
+            }
+        } else {
             try {
                 parsed = JSON.parse(valuesField);
             } catch {

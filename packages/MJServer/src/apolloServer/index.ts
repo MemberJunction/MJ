@@ -2,7 +2,9 @@ import { ApolloServer, ApolloServerOptions, ApolloServerPlugin } from '@apollo/s
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { Disposable } from 'graphql-ws';
 import { Server } from 'http';
-import { enableIntrospection } from '../config.js';
+import * as serverConfig from '../config.js';
+import { CreateOperationLimitRules } from './OperationLimits.js';
+import { CreateReadLimitsBudgetPlugin } from './ReadLimitsBudgetPlugin.js';
 import { CreateImpersonationApolloPlugin } from '../auth/impersonationGuard.js';
 import { AppContext } from '../types.js';
 import { Metadata } from '@memberjunction/core';
@@ -84,6 +86,7 @@ const buildApolloServer = (
   const builtInPlugins: ApolloServerPlugin<AppContext>[] = [
     ApolloServerPluginDrainHttpServer({ httpServer }),
     CreateImpersonationApolloPlugin(),
+    CreateReadLimitsBudgetPlugin(),
     integrationOperationTracer,
     ...(IsGraphQLDosTelemetryEnabled() ? [CreateGraphQLDosTelemetryPlugin({ Enabled: true })] : []),
     {
@@ -106,7 +109,7 @@ const buildApolloServer = (
     stringifyResult: StringifyGraphQLResult,
     cache: 'bounded',
     plugins: allPlugins,
-    introspection: enableIntrospection,
+    introspection: serverConfig.enableIntrospection,
     // Never send stack traces. Apollo's default turns them on unless NODE_ENV is 'production' or 'test', so a
     // host that boots with NODE_ENV unset would hand its filesystem layout and dependency versions to any
     // caller (MJ#4172). A plugin cannot strip them from every response: Apollo answers a request with no
@@ -118,6 +121,10 @@ const buildApolloServer = (
     // replaces this one and takes on that job.
     formatError: StripSQLFromGraphQLError,
     ...configOverride,
+    validationRules: [
+      ...CreateOperationLimitRules('configInfo' in serverConfig ? serverConfig.configInfo?.graphqlQueryLimits : undefined),
+      ...(configOverride.validationRules ?? []),
+    ],
   });
 };
 

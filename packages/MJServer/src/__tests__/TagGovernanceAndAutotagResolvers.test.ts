@@ -93,6 +93,7 @@ vi.mock('@memberjunction/actions', () => ({
             get Actions() {
                 return actionsList;
             },
+            CheckRunAuthorization: vi.fn().mockResolvedValue(null),
             RunAction: (...args: unknown[]) => mockRunAction(...args),
         },
     },
@@ -198,6 +199,16 @@ describe('AutotagPipelineResolver', () => {
 
         expect(res.Success).toBe(false);
         expect(res.ErrorMessage).toMatch(/Invalid pipelineRunID/);
+        expect(mockActionConfig).not.toHaveBeenCalled();
+        expect(mockRunViewFn).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-string run ID before authorization or lookup', async () => {
+        // @ts-expect-error Exercise a malformed runtime argument outside the GraphQL string contract.
+        const result = await resolver.RunAutotagPipeline(undefined, undefined, {}, {} as AppContext);
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/Invalid pipelineRunID/);
+        expect(mockActionConfig).not.toHaveBeenCalled();
         expect(mockRunViewFn).not.toHaveBeenCalled();
     });
 
@@ -231,6 +242,7 @@ describe('AutotagPipelineResolver', () => {
 
         const runInBg = (resolver as unknown as {
             runPipelineInBackground(
+                action: typeof actionsList[number],
                 pipelineRunID: string,
                 currentUser: unknown,
                 provider: unknown,
@@ -240,6 +252,7 @@ describe('AutotagPipelineResolver', () => {
         }).runPipelineInBackground.bind(resolver);
 
         await runInBg(
+            actionsList[0],
             'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
             mockUser,
             { GetEntityObject: mockGetEntityObjectFn },

@@ -72,6 +72,7 @@ interface ParsedReviewActionInputs {
  */
 @RegisterClass(BaseAction, 'Review Canon Proposals')
 export class ReviewCanonProposalsAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ReviewCanonProposalsActionResult> {
         let resetCommitted = false;
         let committedResetProposalId = '';

@@ -42,6 +42,7 @@ vi.mock('@memberjunction/generic-database-provider', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/generic-database-provider')>();
     return {
         ClientClauseScreen: actual.ClientClauseScreen,
+        RunWithReadLimitsBudget: actual.RunWithReadLimitsBudget,
         UserCache: { Instance: { get Users() { return state.cachedUsers; } } },
     };
 });

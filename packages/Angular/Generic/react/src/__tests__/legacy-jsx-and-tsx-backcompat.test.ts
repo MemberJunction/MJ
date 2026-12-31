@@ -462,11 +462,14 @@ describe('S3-Explorer Back-Compat: Legacy JSX, Explicit JSX (primitives + ops), 
       expect(initMsg!.Payload.Language).toBe('jsx');
       expect(initMsg!.Payload.AllowedOperations).toEqual([]);
 
-      // MJReactComponent preserves default in-realm mode when SandboxMode is omitted
+      // MJReactComponent defaults to in-realm and mounts ComponentFrameHost when opted into iframe-opaque
       const reactHostFixture = TestBed.createComponent(MJReactComponent);
       reactHostFixture.detectChanges();
       expect(reactHostFixture.componentInstance.SandboxMode).toBe('in-realm');
-      expect(reactHostFixture.nativeElement.querySelector('mj-component-frame-host')).toBeNull();
+      reactHostFixture.componentInstance.SandboxMode = 'iframe-opaque';
+      reactHostFixture.detectChanges();
+      expect(reactHostFixture.componentInstance.SandboxMode).toBe('iframe-opaque');
+      expect(reactHostFixture.nativeElement.querySelector('mj-component-frame-host')).not.toBeNull();
       reactHostFixture.destroy();
 
       // Legacy specs with no operations deny utilities.ops.Execute fail-closed

@@ -1,3 +1,4 @@
+import { MarkClientSafeRefusal } from '@memberjunction/core';
 import { CurrentFieldSecurityGeneration, EntityPermissionType, GetDeclaredQueryRelation, IsPlatformSQL, IsPostRunViewProtectedEntity, WellKnownUserSource, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import {
     FindForbiddenFunctionCalls,
@@ -173,10 +174,10 @@ export class ClientClauseScreen {
         if (!protectedBaseTables || protectedBaseTables.size === 0) return;
         const cteName = ClientClauseScreen.StripIdentifierQuotes(relation.TableName).trimEnd().toLowerCase();
         if (cteName.endsWith('_unfiltered')) {
-            throw new Error(`Invalid ${label}: CTE name '${cteName}' may not shadow an unfiltered RLS wrapper view (*_Unfiltered)`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: CTE name '${cteName}' may not shadow an unfiltered RLS wrapper view (*_Unfiltered)`));
         }
         if (protectedBaseTables.has(cteName)) {
-            throw new Error(`Invalid ${label}: CTE name '${cteName}' may not shadow an RLS-enforced base table`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: CTE name '${cteName}' may not shadow an RLS-enforced base table`));
         }
     }
 
@@ -217,7 +218,7 @@ export class ClientClauseScreen {
     ): void {
         if (!clause?.trim()) return;
         if (SQLParser.HasStackedStatements(clause, dialect)) {
-            throw new Error(`Invalid ${label}: multiple statements are not permitted in client-supplied filters`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: multiple statements are not permitted in client-supplied filters`));
         }
 
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
@@ -255,7 +256,7 @@ export class ClientClauseScreen {
         protectedBaseTables?: ReadonlySet<string>,
     ): void {
         if (!user) {
-            throw new Error(`Invalid ${label}: no acting user resolved for ad-hoc SQL — refusing`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: no acting user resolved for ad-hoc SQL — refusing`));
         }
         ClientClauseScreen.AssertNoIdentifierAliasNames(sqlText, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(sqlText, dialect, label);
@@ -429,7 +430,7 @@ export class ClientClauseScreen {
                     continue;
                 }
                 const source = fnName ? `the table function '${[relation.SchemaName, fnName].filter(Boolean).join('.')}'` : 'an unrecognized row source';
-                throw new Error(`Invalid ${label}: caller SQL under RLS enforcement may read only allow-listed entity views, not ${source}`);
+                throw MarkClientSafeRefusal(new Error(`Invalid ${label}: caller SQL under RLS enforcement may read only allow-listed entity views, not ${source}`));
             }
 
             const schema = ClientClauseScreen.StripIdentifierQuotes(relation.SchemaName).trimEnd().toLowerCase();
@@ -437,10 +438,10 @@ export class ClientClauseScreen {
             const qualified = schema ? `${schema}.${table}` : table;
 
             if (table.endsWith('_unfiltered')) {
-                throw new Error(`Invalid ${label}: may not reference '${qualified}' — unfiltered RLS wrapper views (*_Unfiltered) cannot be queried directly`);
+                throw MarkClientSafeRefusal(new Error(`Invalid ${label}: may not reference '${qualified}' — unfiltered RLS wrapper views (*_Unfiltered) cannot be queried directly`));
             }
             if (options?.ProtectedBaseTables && (options.ProtectedBaseTables.has(qualified) || options.ProtectedBaseTables.has(table))) {
-                throw new Error(`Invalid ${label}: may not reference '${qualified}' — RLS-enforced base tables cannot be queried directly; query the entity base view instead`);
+                throw MarkClientSafeRefusal(new Error(`Invalid ${label}: may not reference '${qualified}' — RLS-enforced base tables cannot be queried directly; query the entity base view instead`));
             }
             if (extraAllowed.has(qualified) || (!schema && extraAllowed.has(table))) {
                 continue;
@@ -449,14 +450,14 @@ export class ClientClauseScreen {
             // Must resolve unambiguously to a registered entity base view (not a base table or unknown object).
             const matched = schema ? allowedViews.Qualified.get(qualified) : allowedViews.Bare.get(table);
             if (matched === undefined || matched === null) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: caller SQL under RLS enforcement may reference only registered entity base views, CTEs, or explicitly allow-listed relations; '${qualified}' is not allow-listed`,
-                );
+                ));
             }
             if (ClientClauseScreen.RECORD_ACCESS_SUBSTRATE_ENTITIES.has(matched.Name.trim().toLowerCase())) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: caller SQL cannot read internal record-access substrate entity '${matched.Name}' ('${qualified}') without explicit allow-listing`,
-                );
+                ));
             }
         }
     }
@@ -498,12 +499,12 @@ export class ClientClauseScreen {
     public static AssertSingleStatementFragment(clause: string | null | undefined, label: string, dialect: SQLParserDialect): void {
         if (clause == null || clause === '') return;
         if (typeof clause !== 'string') {
-            throw new Error(`Invalid ${label}: expected SQL text`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: expected SQL text`));
         }
         const token = LexSQL(clause, dialect).find((t) => t.Kind === 'semicolon' || t.Kind === 'comment');
         if (token) {
             const found = token.Kind === 'semicolon' ? 'statement separators' : 'comments';
-            throw new Error(`Invalid ${label}: ${found} are not permitted in a filter or sort clause`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: ${found} are not permitted in a filter or sort clause`));
         }
     }
 
@@ -517,7 +518,7 @@ export class ClientClauseScreen {
             (t) => (t.Kind === 'word' || t.Kind === 'identifier') && SQLParser.IsIdentifierAliasName(ClientClauseScreen.StripIdentifierQuotes(t.Text).trim()),
         );
         if (token) {
-            throw new Error(`Invalid ${label}: '${token.Text}' is a name reserved for the SQL parser — use another name`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: '${token.Text}' is a name reserved for the SQL parser — use another name`));
         }
     }
 
@@ -530,9 +531,9 @@ export class ClientClauseScreen {
     public static AssertNoForbiddenFunctionCalls(sql: string, dialect: SQLParserDialect, label: string): void {
         const forbidden = FindForbiddenFunctionCalls(sql, dialect);
         if (forbidden.length > 0) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: may not call ${forbidden.join(', ')} — such a function runs SQL given as a string, reads files or other databases, acts on the server, or pauses the query, so what it reads cannot be checked`,
-            );
+            ));
         }
     }
 
@@ -548,9 +549,9 @@ export class ClientClauseScreen {
     ): void {
         const forbidden = FindForbiddenRLSObjectReferences(sql, dialect, protectedBaseTables);
         if (forbidden.length > 0) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: subquery must use an entity base view — may not reference ${forbidden.join(', ')} (unfiltered RLS wrapper views *_Unfiltered and enforced base tables cannot be read directly)`,
-            );
+            ));
         }
     }
 
@@ -655,33 +656,33 @@ export class ClientClauseScreen {
             : allowed.Qualified.get(`${schema}.${table}`.toLowerCase());
         const reference = `${schema ? schema + '.' : ''}${table}`;
         if (entity === null) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 unqualified
                     ? `Invalid ${label}: '${table}' is a base view in more than one schema — qualify it with its schema`
                     : `Invalid ${label}: '${reference}' is registered as a base view on more than one entity`,
-            );
+            ));
         }
         if (!entity) {
-            throw new Error(`Invalid ${label}: subquery must use an entity base view, not '${reference}'`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: subquery must use an entity base view, not '${reference}'`));
         }
         if (
             ClientClauseScreen.SYSTEM_ONLY_ENTITIES.has(entity.Name.trim().toLowerCase()) &&
             (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
         ) {
-            throw new Error(
-                `Invalid ${label}: entity '${entity.Name}' is a server-only D41 blind-sample holdout store and cannot be read by non-system callers (Decision A50)`,
-            );
+            throw MarkClientSafeRefusal(new Error(
+                `Invalid ${label}: entity '${entity.Name}' is a server-only blind-sample holdout store and cannot be read by non-system callers`,
+            ));
         }
         if (
             ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
             (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
         ) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
-            );
+            ));
         }
         if (user && !entity.GetUserPermisions(user).CanRead) {
-            throw new Error(`Invalid ${label}: you do not have read permission on entity '${entity.Name}' referenced by '${reference}'`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: you do not have read permission on entity '${entity.Name}' referenced by '${reference}'`));
         }
         return entity;
     }
@@ -764,32 +765,32 @@ export class ClientClauseScreen {
             ClientClauseScreen.SYSTEM_ONLY_ENTITIES.has(entity.Name.trim().toLowerCase()) &&
             !WellKnownUserSource.Instance.IsSystemUser(user)
         ) {
-            throw new Error(
-                `Invalid ${label}: entity '${entity.Name}' is a server-only D41 blind-sample holdout store and cannot be read by non-system callers (Decision A50)`,
-            );
+            throw MarkClientSafeRefusal(new Error(
+                `Invalid ${label}: entity '${entity.Name}' is a server-only blind-sample holdout store and cannot be read by non-system callers`,
+            ));
         }
         if (
             ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
             (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
         ) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
-            );
+            ));
         }
         if (IsPostRunViewProtectedEntity(entity.Name)) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: entity '${entity.Name}' enforces row-level access via server RunView hooks — SQL that reads its base view directly cannot apply those hooks; read that entity with RunView`,
-            );
+            ));
         }
         if (entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: entity '${entity.Name}' is row-level-security filtered for you — SQL that reads its base view directly cannot apply that filter; read that entity with RunView`,
-            );
+            ));
         }
         if (entity.GetDeniedReadFields(user).size > 0) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: entity '${entity.Name}' has fields you are not permitted to read — SQL that reads its base view directly cannot project them away; read that entity with RunView`,
-            );
+            ));
         }
     }
 
@@ -879,7 +880,7 @@ export class ClientClauseScreen {
                     continue;
                 }
                 const source = fnName ? `the table function '${[relation.SchemaName, fnName].filter(Boolean).join('.')}'` : 'a row source it cannot identify';
-                throw new Error(`Invalid ${label}: query may read only registered entities, not ${source}${hint}`);
+                throw MarkClientSafeRefusal(new Error(`Invalid ${label}: query may read only registered entities, not ${source}${hint}`));
             }
             const entity = ClientClauseScreen.findEntityRelation(viewAllowList, tableAllowList, relation.SchemaName, relation.TableName, label);
             if (entity) {
@@ -891,7 +892,7 @@ export class ClientClauseScreen {
                 : undefined;
             if (!declaredReads) {
                 const reference = `${relation.SchemaName ? relation.SchemaName + '.' : ''}${relation.TableName}`;
-                throw new Error(`Invalid ${label}: '${reference}' does not resolve to a registered MemberJunction entity${hint}`);
+                throw MarkClientSafeRefusal(new Error(`Invalid ${label}: '${reference}' does not resolve to a registered MemberJunction entity${hint}`));
             }
             declaredReads.forEach(add);
         }
@@ -1038,12 +1039,12 @@ export class ClientClauseScreen {
             } else if (token.Kind === 'close') {
                 depth--;
                 if (depth < 0) {
-                    throw new Error(`Invalid ${label}: unbalanced closing parenthesis in SQL fragment`);
+                    throw MarkClientSafeRefusal(new Error(`Invalid ${label}: unbalanced closing parenthesis in SQL fragment`));
                 }
             }
         }
         if (depth !== 0) {
-            throw new Error(`Invalid ${label}: unbalanced opening parenthesis in SQL fragment`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: unbalanced opening parenthesis in SQL fragment`));
         }
     }
 
@@ -1064,7 +1065,7 @@ export class ClientClauseScreen {
         if (!clause?.trim()) return [];
         ClientClauseScreen.AssertBalancedSingleFragment(clause, label, dialect);
         if (SQLParser.HasStackedStatements(clause, dialect)) {
-            throw new Error(`Invalid ${label}: multiple statements are not permitted in filters or sort clauses`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: multiple statements are not permitted in filters or sort clauses`));
         }
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
@@ -1173,9 +1174,9 @@ export class ClientClauseScreen {
                             afterAs++;
                         }
                         if (afterAs < tokens.length && tokens[afterAs].Kind === 'open') {
-                            throw new Error(
+                            throw MarkClientSafeRefusal(new Error(
                                 `Invalid ${label}: CTE column-alias lists are not permitted when field-level masking is active`,
-                            );
+                            ));
                         }
                     }
                 }
@@ -1191,21 +1192,21 @@ export class ClientClauseScreen {
                 hasSetOp = true;
             }
             if (IsKeyword(tok, 'FOR') && tokens[i + 1] && (IsKeyword(tokens[i + 1], 'JSON') || IsKeyword(tokens[i + 1], 'XML'))) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: FOR ${tokens[i + 1].Text.toUpperCase()} is not permitted when field-level masking is active`,
-                );
+                ));
             }
             if (IsKeyword(tok, 'NATURAL') && tokens[i + 1] && IsKeyword(tokens[i + 1], 'JOIN')) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: NATURAL JOIN is not permitted when field-level masking is active`,
-                );
+                ));
             }
             if ((tok.Kind === 'word' || tok.Kind === 'identifier') && tokens[i + 1]?.Kind === 'open') {
                 const fnLower = ClientClauseScreen.StripIdentifierQuotes(tok.Text).trim().toLowerCase();
                 if (ClientClauseScreen.WHOLE_ROW_SERIALIZATION_FUNCTIONS.has(fnLower)) {
-                    throw new Error(
+                    throw MarkClientSafeRefusal(new Error(
                         `Invalid ${label}: whole-row function ${tok.Text}() is not permitted when field-level masking is active`,
-                    );
+                    ));
                 }
             }
             if ((IsKeyword(tok, 'ORDER') || IsKeyword(tok, 'GROUP')) && tokens[i + 1] && IsKeyword(tokens[i + 1], 'BY')) {
@@ -1235,9 +1236,9 @@ export class ClientClauseScreen {
                                 (tokens[j].Text === '+' || tokens[j].Text === '-') &&
                                 tokens[j + 1]?.Kind === 'number';
                             if (tokens[j].Kind === 'number' || isSignedNum) {
-                                throw new Error(
+                                throw MarkClientSafeRefusal(new Error(
                                     `Invalid ${label}: ordinal ${tok.Text.toUpperCase()} BY is not permitted when field-level masking is active`,
-                                );
+                                ));
                             }
                         }
                         itemStart = tokens[j].Kind === 'comma';
@@ -1270,9 +1271,9 @@ export class ClientClauseScreen {
                     (next2.Kind === 'word' || next2.Kind === 'identifier') &&
                     next3?.Kind === 'open'
                 ) {
-                    throw new Error(
+                    throw MarkClientSafeRefusal(new Error(
                         `Invalid ${label}: derived-table column-alias lists are not permitted when field-level masking is active`,
-                    );
+                    ));
                 }
                 if (
                     next1 &&
@@ -1282,18 +1283,18 @@ export class ClientClauseScreen {
                     ) &&
                     next2?.Kind === 'open'
                 ) {
-                    throw new Error(
+                    throw MarkClientSafeRefusal(new Error(
                         `Invalid ${label}: derived-table column-alias lists are not permitted when field-level masking is active`,
-                    );
+                    ));
                 }
             }
         }
 
         // 3. Check set operations with wildcard projections
         if (hasSetOp && hasWildcardStar) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: set operations (UNION/INTERSECT/EXCEPT) with wildcard (*) projections are not permitted when field-level masking is active`,
-            );
+            ));
         }
 
         // 4. Parse with SqlDocument and check CTEs() + WholeRowConstructs() + FindProjectionStars()
@@ -1306,38 +1307,38 @@ export class ClientClauseScreen {
         const doc = SqlDocument.Parse(sql, parserDialect);
         const ctes = doc.CTEs();
         if (ctes.Complete && ctes.Value.some((c) => c.ColumnList !== null && c.ColumnList.length > 0)) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: CTE column-alias lists are not permitted when field-level masking is active`,
-            );
+            ));
         }
 
         const wholeRow = doc.WholeRowConstructs();
         if (!wholeRow.Complete) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: whole-row construct analysis could not complete safely when field-level masking is active`,
-            );
+            ));
         }
         if (wholeRow.Value.length > 0) {
             const projectionStars = FindProjectionStars(sql, parserDialect);
             for (const construct of wholeRow.Value) {
                 switch (construct.Kind) {
                     case 'ForDocument':
-                        throw new Error(
+                        throw MarkClientSafeRefusal(new Error(
                             `Invalid ${label}: ${construct.Detail} is not permitted when field-level masking is active`,
-                        );
+                        ));
                     case 'RowFunction':
                     case 'RowReference':
-                        throw new Error(
+                        throw MarkClientSafeRefusal(new Error(
                             `Invalid ${label}: whole-row construct (${construct.Detail}) is not permitted when field-level masking is active`,
-                        );
+                        ));
                     case 'NaturalJoin':
-                        throw new Error(
+                        throw MarkClientSafeRefusal(new Error(
                             `Invalid ${label}: NATURAL JOIN is not permitted when field-level masking is active`,
-                        );
+                        ));
                     case 'OrdinalOrderBy':
-                        throw new Error(
+                        throw MarkClientSafeRefusal(new Error(
                             `Invalid ${label}: ordinal ${construct.Detail} is not permitted when field-level masking is active`,
-                        );
+                        ));
                     case 'Star':
                     case 'QualifiedStar': {
                         const starOffset = sql.lastIndexOf('*', construct.Span.End - 1);
@@ -1345,9 +1346,9 @@ export class ClientClauseScreen {
                             construct.Kind === 'Star' &&
                             /\bEXISTS\s*\(\s*SELECT\s*$/i.test(sql.slice(0, construct.Span.Start));
                         if (!isExistsSelectStar && (starOffset < construct.Span.Start || !projectionStars.has(starOffset))) {
-                            throw new Error(
+                            throw MarkClientSafeRefusal(new Error(
                                 `Invalid ${label}: non-projection wildcard (${construct.Detail}) is not permitted when field-level masking is active`,
-                            );
+                            ));
                         }
                         break;
                     }
@@ -1864,14 +1865,14 @@ export class ClientClauseScreen {
         const fromView = unqualified ? viewAllowList.Bare.get(key) : viewAllowList.Qualified.get(key);
         const reference = `${schema ? schema + '.' : ''}${table}`;
         if (fromView === null) {
-            throw new Error(`Invalid ${label}: '${reference}' matches multiple entities — qualify it unambiguously`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: '${reference}' matches multiple entities — qualify it unambiguously`));
         }
         if (fromView) {
             return fromView;
         }
         const fromTable = unqualified ? tableAllowList.Bare.get(key) : tableAllowList.Qualified.get(key);
         if (fromTable === null) {
-            throw new Error(`Invalid ${label}: '${reference}' matches multiple entity base tables — qualify it unambiguously`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: '${reference}' matches multiple entity base tables — qualify it unambiguously`));
         }
         return fromTable;
     }
@@ -1940,13 +1941,13 @@ export class ClientClauseScreen {
         const reads = declared.ReadsEntities.map((entityName) => {
             const entity = byName.get(entityName.trim().toLowerCase());
             if (!entity) {
-                throw new Error(`Invalid ${label}: declared relation '${reference}' reads '${entityName}', which is not an entity on this server`);
+                throw MarkClientSafeRefusal(new Error(`Invalid ${label}: declared relation '${reference}' reads '${entityName}', which is not an entity on this server`));
             }
             if (IsPostRunViewProtectedEntity(entity.Name)) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: declared relation '${reference}' reads '${entity.Name}', whose rows are filtered by server read hooks; ` +
                     'raw SQL through it would skip that filter, so read the entity through its base view instead',
-                );
+                ));
             }
             return entity;
         });
@@ -1954,11 +1955,11 @@ export class ClientClauseScreen {
         const references = referencesOf?.(declared.SchemaName, declared.ObjectName);
         if (!references) {
             if (rlsProtected.length > 0) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: declared relation '${reference}' reads '${rlsProtected[0].Name}', whose rows are protected by row-level security; ` +
                     'the server could not read what the relation reads from the database catalog (the server login needs VIEW DEFINITION on the database), ' +
                     'so it cannot confirm the relation reads that entity through its base view',
-                );
+                ));
             }
             return reads;
         }
@@ -2010,30 +2011,30 @@ export class ClientClauseScreen {
             const viewEntity = viewAllowList.Qualified.get(key);
             const tableEntity = viewEntity ? undefined : tableAllowList.Qualified.get(key);
             if (tableEntity && ClientClauseScreen.isRLSProtectedBaseTable(tableEntity, protectedBaseTables)) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: declared relation '${reference}' reads the base table '${name}' directly, which skips the row-level security ` +
                     `of '${tableEntity.Name}'; read it through its base view instead`,
-                );
+                ));
             }
             const reached = viewEntity ?? tableEntity;
             if (!reached) {
                 if (rlsProtected.length === 0) continue;
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `Invalid ${label}: declared relation '${reference}' reads '${name}', which is not an entity's base view, ` +
                     'so the server cannot confirm it applies row-level security',
-                );
+                ));
             }
             if (!declaredIDs.has(reached.ID || reached.Name)) {
-                throw new Error(`Invalid ${label}: declared relation '${reference}' reads '${reached.Name}', which its declaration does not list`);
+                throw MarkClientSafeRefusal(new Error(`Invalid ${label}: declared relation '${reference}' reads '${reached.Name}', which its declaration does not list`));
             }
             if (viewEntity) reachedThroughView.add(viewEntity.ID || viewEntity.Name);
         }
         const unreached = rlsProtected.find((e) => !reachedThroughView.has(e.ID || e.Name));
         if (unreached) {
-            throw new Error(
+            throw MarkClientSafeRefusal(new Error(
                 `Invalid ${label}: declared relation '${reference}' reads '${unreached.Name}', but the database catalog does not show it reading ` +
                 "that entity's base view, so the server cannot confirm it applies row-level security",
-            );
+            ));
         }
     }
 
@@ -2055,7 +2056,7 @@ export class ClientClauseScreen {
     public static AssertEverySelectAccountedFor(sql: string, dialect: SQLParserDialect, reads: StatementReads, label: string): void {
         const keywords = SignificantTokens(LexSQL(sql, dialect)).filter((token) => IsKeyword(token, 'SELECT')).length;
         if (keywords !== reads.SelectCount) {
-            throw new Error(`Invalid ${label}: could not account for every subquery in it — refusing under uncertainty`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: could not account for every subquery in it — refusing under uncertainty`));
         }
     }
 
@@ -2078,7 +2079,7 @@ export class ClientClauseScreen {
             return null;
         }
         const source = name ? `the table function '${[relation.SchemaName, name].filter(Boolean).join('.')}'` : 'a row source it cannot identify';
-        throw new Error(`Invalid ${label}: a subquery may read only entity base views, not ${source}`);
+        throw MarkClientSafeRefusal(new Error(`Invalid ${label}: a subquery may read only entity base views, not ${source}`));
     }
 
     /**
@@ -2408,11 +2409,11 @@ export class ClientClauseScreen {
      */
     private static safeReadsOf(result: StrictValidationResult, unsafe: string, label: string): StatementReads {
         if (result.Refusal === 'NestedWrite') {
-            throw new Error(`Invalid ${label}: write/DDL nested in a subquery is not permitted`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: write/DDL nested in a subquery is not permitted`));
         }
         if (!result.IsValid || !result.Reads) {
             const reason = result.Reason?.trim();
-            throw new Error(reason ? `${unsafe} (${reason})` : unsafe);
+            throw MarkClientSafeRefusal(new Error(reason ? `${unsafe} (${reason})` : unsafe));
         }
         return result.Reads;
     }
@@ -2422,12 +2423,12 @@ export class ClientClauseScreen {
         if (value == null) return [];
         if (typeof value === 'string') return [{ Text: value, Dialect: dialect }];
         if (!IsPlatformSQL(value) || typeof value.default !== 'string') {
-            throw new Error(`Invalid ${label}: expected SQL text`);
+            throw MarkClientSafeRefusal(new Error(`Invalid ${label}: expected SQL text`));
         }
         const variants: ClauseVariant[] = [{ Text: value.default, Dialect: dialect }];
         for (const [variant, variantDialect] of [[value.sqlserver, new SQLServerDialect()], [value.postgresql, new PostgreSQLDialect()]] as const) {
             if (variant == null) continue;
-            if (typeof variant !== 'string') throw new Error(`Invalid ${label}: expected SQL text`);
+            if (typeof variant !== 'string') throw MarkClientSafeRefusal(new Error(`Invalid ${label}: expected SQL text`));
             variants.push({ Text: variant, Dialect: variantDialect });
         }
         return variants;

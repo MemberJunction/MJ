@@ -227,7 +227,7 @@ import { SchedulingEngine } from '../ScheduledJobEngine';
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const NOW = new Date('2026-12-18T00:55:30.000Z');
-const user = { ID: 'user-1' } as unknown as UserInfo;
+const user = { ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', IsActive: true } as UserInfo;
 
 let executed: string[] = [];
 
@@ -300,7 +300,7 @@ function seedJob(overrides: Partial<JobRow> = {}, driverClass?: string | null): 
         FailureCount: 0,
         LockToken: null,
         ExpectedCompletionAt: null,
-        OwnerUserID: 'owner-1',
+        OwnerUserID: user.ID,
         NotifyUserID: null,
         NotifyOnSuccess: false,
         NotifyOnFailure: true,
@@ -478,7 +478,7 @@ describe('the signal that a driver is missing', () => {
         expect(runsOf(id)[0].CompletedAt).not.toBeNull();
         expect(runsOf(id)[0].ErrorMessage).toContain('stays due');
         // Sent after the lock is released: a slow mail server must not keep the job from a server that can run it.
-        expect(sim.notifications).toMatchObject([{ RecipientUserID: 'owner-1', Channels: ['InApp'], JobLocked: false }]);
+        expect(sim.notifications).toMatchObject([{ RecipientUserID: user.ID, Channels: ['InApp'], JobLocked: false }]);
         expect(row(id)).toMatchObject({ NextRunAt: due, LockToken: null });
 
         // The driver arrives at last: the job runs, with nobody having to touch it.

@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ScopeEvaluator } from '../ScopeEvaluator';
 import { UserInfo } from '../__mocks__/core';
+import { UserInfo as RequestUser } from '@memberjunction/core';
 import {
     MJAPIScopeEntity,
     MJAPIApplicationScopeEntity,
@@ -43,6 +44,30 @@ describe('ScopeEvaluator', () => {
         SetMockBaseScopes([
             new MJAPIScopeEntity({ ID: 'scope-1', FullPath: 'entity:read', IsActive: true }),
         ]);
+    });
+
+    describe.each(['action-id', 'Example'])('equivalent action identifiers matching %s', pattern => {
+        it.each(['Include', 'Exclude', 'Deny'])('evaluates %s once across all aliases', async mode => {
+            const rule = {
+                ScopeID: 'scope-1', ResourcePattern: pattern, Priority: 0,
+                PatternType: mode === 'Exclude' ? 'Exclude' as const : 'Include' as const, IsDeny: mode === 'Deny',
+            };
+            SetMockBaseApplicationScopes([new MJAPIApplicationScopeEntity({
+                ...rule, ID: 'app-rule', ApplicationID: 'app-1', ResourcePattern: '*', PatternType: 'Include', IsDeny: false,
+            })]);
+            const key = { ...rule, ID: 'key-rule', APIKeyID: 'key-1' };
+            SetMockBaseKeyScopes([
+                new MJAPIKeyScopeEntity(key),
+                ...(rule.IsDeny ? [new MJAPIKeyScopeEntity({ ...key, ID: 'allow', ResourcePattern: '*', IsDeny: false })] : []),
+            ]);
+            const user = new RequestUser(null, { ID: 'user-1' });
+            for (const Resource of [['action-id', 'Example'], ['Example', 'action-id'], ['binding', 'action-id', 'Example']]) {
+                const result = await evaluator.EvaluateAccess({ ...baseRequest, Resource }, user);
+                expect(result.Allowed).toBe(mode === 'Include');
+            }
+            const unrelated = await evaluator.EvaluateAccess({ ...baseRequest, Resource: ['another-id', 'Other'] }, user);
+            expect(unrelated.Allowed).toBe(mode !== 'Include');
+        });
     });
 
     // =========================================================================
@@ -577,6 +602,30 @@ describe('ScopeEvaluator', () => {
             const result = await evaluator.EvaluateAccess(baseRequest, contextUser as never);
             expect(result.Allowed).toBe(false);
             expect(result.MatchedRowFilterIDs).toEqual([]);
+        });
+
+        it('keeps deny + Exclude as "deny everything except the pattern" across aliases', async () => {
+            SetMockBaseApplicationScopes([
+                new MJAPIApplicationScopeEntity({
+                    ID: 'app-rule', ApplicationID: 'app-1', ScopeID: 'scope-1',
+                    ResourcePattern: '*', PatternType: 'Include', IsDeny: false, Priority: 0,
+                }),
+            ]);
+            SetMockBaseKeyScopes([
+                new MJAPIKeyScopeEntity({
+                    ID: 'allow-all', APIKeyID: 'key-1', ScopeID: 'scope-1',
+                    ResourcePattern: '*', PatternType: 'Include', IsDeny: false, Priority: 0,
+                }),
+                new MJAPIKeyScopeEntity({
+                    ID: 'deny-all-but', APIKeyID: 'key-1', ScopeID: 'scope-1',
+                    ResourcePattern: 'Users', PatternType: 'Exclude', IsDeny: true, Priority: 10,
+                }),
+            ]);
+
+            for (const Resource of ['Roles', ['some-id', 'Roles']] as const) {
+                expect((await evaluator.EvaluateAccess({ ...baseRequest, Resource }, contextUser as never)).Allowed).toBe(false);
+            }
+            expect((await evaluator.EvaluateAccess({ ...baseRequest, Resource: ['some-id', 'Users'] }, contextUser as never)).Allowed).toBe(true);
         });
     });
 });

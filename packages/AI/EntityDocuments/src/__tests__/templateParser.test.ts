@@ -1,3 +1,4 @@
+import { TemplateEngineServer } from '@memberjunction/templates';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { EntityDocumentTemplateParserBase } from '../generic/EntityDocumentTemplateParserBase';
@@ -22,6 +23,31 @@ class TestParser extends EntityDocumentTemplateParserBase {
 describe('EntityDocumentTemplateParserBase', () => {
   beforeEach(() => {
     EntityDocumentTemplateParserBase.ClearCache();
+    vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue(undefined);
+  });
+
+  it('never evaluates record values as source even when they match a later slot', async () => {
+    const parser = new TestParser();
+    const record = { ID: '1', Name: '${Title} {{ Title }} ${Relationship(Notes)}', Title: 'actual' };
+    const result = await parser.Parse('{{ Name }}|${Name}|${Title}', ENTITY_ID, record, { ID: 'reader' } as UserInfo);
+    expect(result).toBe(record.Name + '|' + record.Name + '|actual');
+    expect(await parser.Parse('${Name}|${Title}', ENTITY_ID, record, { ID: 'reader' } as UserInfo)).toBe(record.Name + '|actual');
+  });
+
+  it('preserves control flow, literal document data and interpolation escaping', async () => {
+    const source = '{% if false %}${Relationship(Notes)}{% endif %}{# ${Name} #}' +
+      '{% raw %}${Name}{% endraw %}{% for x in items %}{{ x }}:${Name};{% endfor %}{{ Name }}';
+    const result = await new TestParser().Parse(source, ENTITY_ID, { ID: '1', Name: 'A&B', items: [1, 2] }, { ID: 'reader' } as UserInfo);
+    expect(result).toBe('${Name}1:A&B;2:A&B;A&amp;B');
+  });
+
+  it('preserves valid empty output and propagates compilation and slot failures', async () => {
+    const parser = new TestParser();
+    const parse = (source: string) => parser.Parse(source, ENTITY_ID, { ID: '1' }, { ID: 'reader' } as UserInfo);
+    await expect(parse('{% if false %}${Name}{% endif %}')).resolves.toBe('');
+    await expect(parse('{% if %}${Name}')).rejects.toThrow();
+    await expect(parse('{{ ID }}${Relationship(Notes)}')).rejects.toThrow(/unavailable/);
+    await expect(parse('${toString}')).resolves.toBe('');
   });
 
   it('resolves direct entity fields via ${FieldName}', async () => {
