@@ -1,0 +1,81 @@
+# .github/codeql/codeql-config-apps.yml
+#
+# JOB D — MJ Explorer and the other client apps, React, the command-line, code generation,
+# metadata sync and SQL conversion tools, and the testing framework.
+#
+# Split out of codeql-config-rest.yml on 30 December 2026, when the full js-rest scan
+# reached the 60-minute job timeout. See "WHY THE REMAINDER IS SPLIT IN THREE" in
+# codeql.yml for the measurements.
+#
+# The paths: list here is the same set of paths that codeql-config-rest.yml ignores under
+# "owned by js-apps". Change both together: a path listed in only one of them is scanned
+# twice or not at all. packages/React/runtime belongs to the security-critical job, and
+# packages/Angular/Generic to js-ui.
+#
+# The exclusion list below is the shared baseline from codeql-config.yml. Keep that section
+# identical across the config files; see the notes there for why each pattern is present
+# or absent.
+
+name: "MemberJunction CodeQL — apps, tools and testing framework"
+
+paths:
+  - 'packages/Angular/**'
+  - 'packages/React/**'
+  - 'packages/MJExplorer/**'
+  - 'packages/MobileApp/**'
+  - 'packages/DesktopApp/**'
+  - 'packages/BrowserExtension/**'
+  - 'packages/OfficeAddins/**'
+  - 'packages/TestingFramework/**'
+  - 'packages/IntegrationTests/**'
+  - 'packages/CodeGenLib/**'
+  - 'packages/DBAutoDoc/**'
+  - 'packages/MJCLI/**'
+  - 'packages/MJInstaller/**'
+  - 'packages/MetadataSync/**'
+  - 'packages/OpenApp/**'
+  - 'packages/SQLConverter/**'
+  - 'packages/SQLParser/**'
+
+paths-ignore:
+  # --- owned by the security-critical job --------------------------------------------
+  - 'packages/React/runtime/**'
+
+  # --- owned by js-ui ----------------------------------------------------------------
+  - 'packages/Angular/Generic/**'
+
+  # --- build and distribution output ------------------------------------------------
+  - '**/dist/**'
+  - '**/*.min.js'
+  - '**/*.bundle.js'
+  - '**/*.map'
+
+  # --- dependencies -----------------------------------------------------------------
+  - '**/node_modules/**'
+
+  # --- generated artifacts ----------------------------------------------------------
+  - '**/generated/**'
+  - '**/GeneratedEntities/**'
+  - '**/*.generated.ts'
+
+  # --- tests and fixtures -----------------------------------------------------------
+  # **/test/** (singular) is deliberately absent — see codeql-config.yml.
+  - '**/__tests__/**'
+  - '**/__mocks__/**'
+  - '**/*.test.ts'
+  - '**/*.test.js'
+  - '**/*.spec.ts'
+  - '**/*.spec.js'
+  - '**/tests/**'
+  - '**/fixtures/**'
+  - '**/__fixtures__/**'
+
+  # --- coverage, docs and samples ---------------------------------------------------
+  - '**/coverage/**'
+  - '**/docs/**'
+  - '**/*.md'
+
+  # --- design documents and mockups ---------------------------------------------------
+  # Kept for parity with the shared baseline; rationale in codeql-config.yml. The paths:
+  # allowlist above already keeps plans/ out of this job.
+  - 'plans/**'
