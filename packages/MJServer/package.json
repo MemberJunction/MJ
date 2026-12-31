@@ -259,6 +259,8 @@
     "zod": "^3.25.0"
   },
   "devDependencies": {
+    "@memberjunction/communication-signalwire": "6.3.0-edge.8",
+    "@memberjunction/communication-telnyx": "6.3.0-edge.8",
     "@memberjunction/conversations-runtime": "6.3.0-edge.8",
     "@memberjunction/work-queue-aws": "6.3.0-edge.8",
     "@types/express": "^5.0.6",

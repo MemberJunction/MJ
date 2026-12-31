@@ -21,6 +21,7 @@ import {
 } from '@memberjunction/ng-shared';
 import { type IMetadataProvider, RunView, CompositeKey, type RunViewResult } from '@memberjunction/core';
 import { CopyTextToClipboard, LoadCommsLogAggregates, OpenCommunicationNavItem } from './communication-ui.helpers';
+import { IsEmailOrSmsChannel, ResolveCommunicationProviderVisual } from './communication-provider-registry';
 import type { CommunicationLogsProviderFilter } from './communication-logs-resource.component';
 
 type ProviderEnterpriseScopeMode = MJCommunicationProviderEntity['EnterpriseScopeMode'];
@@ -503,30 +504,11 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     private deriveProviderKey(name: string): string {
-        const n = (name || '').trim().toLowerCase();
-        if (n.includes('sendgrid')) return 'sendgrid';
-        if (n.includes('twilio')) return 'twilio';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';
-        if (n.includes('gmail') || n.includes('google')) return 'gmail';
-        if (n.includes('expo')) return 'expo';
-        return n.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'provider';
+        return ResolveCommunicationProviderVisual(name).Key;
     }
 
     private isEmailOrSmsProvider(name: string): boolean {
-        const n = (name || '').toLowerCase();
-        return (
-            n.includes('sendgrid') ||
-            n.includes('twilio') ||
-            n.includes('gmail') ||
-            n.includes('google') ||
-            n.includes('microsoft') ||
-            n.includes('graph') ||
-            n.includes('outlook') ||
-            n.includes('ses') ||
-            n.includes('postmark') ||
-            n.includes('mail') ||
-            n.includes('sms')
-        );
+        return IsEmailOrSmsChannel(ResolveCommunicationProviderVisual(name).Channel);
     }
 
     private getProviderDescriptionFallback(name: string): string {
@@ -564,15 +546,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     private getProviderIcon(name: string): string {
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid') || n.includes('postmark')) return 'fa-solid fa-envelope';
-        if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
-        if (n.includes('expo') || n.includes('push')) return 'fa-solid fa-mobile-screen-button';
-        if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
-        if (n.includes('aws') || n.includes('ses')) return 'fa-brands fa-aws';
-        if (n.includes('slack')) return 'fa-brands fa-slack';
-        return 'fa-solid fa-server';
+        return ResolveCommunicationProviderVisual(name).IconClass;
     }
 
     public ShowTestSendModal = false;
@@ -594,13 +568,6 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     private getProviderLogoClass(name: string): string {
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'sendgrid';
-        if (n.includes('postmark')) return 'postmark';
-        if (n.includes('twilio')) return 'twilio';
-        if (n.includes('expo') || n.includes('push')) return 'expo-push';
-        if (n.includes('gmail') || n.includes('google')) return 'gmail';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';
-        return '';
+        return ResolveCommunicationProviderVisual(name).LogoClass;
     }
 }

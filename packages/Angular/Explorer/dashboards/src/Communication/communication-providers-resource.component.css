@@ -79,6 +79,11 @@
     background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
     color: var(--mj-status-error);
 }
+/* Generic SMS / voice carrier tile (Telnyx, SignalWire, Vonage, … — see communication-provider-registry.ts). */
+.provider-card-logo.sms {
+    background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
+    color: var(--mj-status-success);
+}
 .provider-card-logo.gmail {
     background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
     color: var(--mj-status-error);
