@@ -12,6 +12,7 @@ import { CredentialEngine } from '@memberjunction/credentials';
 
 export type BufferPostStatus = 'draft' | 'buffer' | 'sent' | 'failed' | 'canceled' | 'approved' | 'rejected';
 export type BufferShareMode = 'addToQueue' | 'shareNext' | 'shareNow' | 'customScheduled';
+export type BufferSchedulingType = 'automatic' | 'notification';
 
 const MAX_SEARCH_PAGES = 50;
 const MAX_RATE_LIMIT_RETRIES = 3;
@@ -249,10 +250,10 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     return 'https://api.buffer.com';
   }
 
-  /** Common params shared by all Buffer actions. */
+  /** Common params shared by all Buffer GraphQL actions (uses oauthParams directly — Buffer v2 uses ChannelID/ChannelIDs, not v1 ProfileID). */
   protected get bufferCommonParams(): ActionParam[] {
     return [
-      ...this.commonSocialParams,
+      ...this.oauthParams,
       { Name: 'OrganizationID', Type: 'Input', Value: null },
       { Name: 'CredentialID', Type: 'Input', Value: null },
     ];
@@ -378,9 +379,49 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     if (param) param.Value = value;
   }
 
+  /**
+   * Formats a caught error into a human-readable message, preserving HTTP error body
+   * details from `HttpError.Data` (truncated to 500 chars, never serializing headers or tokens).
+   */
+  protected formatBufferError(error: unknown): string {
+    if (IsHttpError(error)) {
+      const detail = this.extractHttpErrorDetail(error.Data);
+      if (detail) {
+        return `HTTP ${error.Status}: ${detail}`;
+      }
+      return error.message || `HTTP ${error.Status}`;
+    }
+    return error instanceof Error ? error.message : String(error ?? 'Unknown error occurred');
+  }
+
+  private extractHttpErrorDetail(data: unknown): string | null {
+    if (data == null) return null;
+    let detail: string | null = null;
+    if (typeof data === 'string') {
+      detail = data.trim();
+    } else if (typeof data === 'object' && !Array.isArray(data)) {
+      const obj = data as Record<string, unknown>;
+      if (Array.isArray(obj['errors']) && obj['errors'].length > 0) {
+        const first = obj['errors'][0];
+        if (first && typeof first === 'object' && typeof (first as Record<string, unknown>)['message'] === 'string') {
+          detail = String((first as Record<string, unknown>)['message']).trim();
+        }
+      }
+      if (!detail && typeof obj['message'] === 'string') {
+        detail = obj['message'].trim();
+      }
+      if (!detail && typeof obj['error'] === 'string') {
+        detail = obj['error'].trim();
+      }
+    }
+    if (!detail) return null;
+    const MAX_ERROR_DETAIL_CHARS = 500;
+    return detail.length > MAX_ERROR_DETAIL_CHARS ? `${detail.slice(0, MAX_ERROR_DETAIL_CHARS)}...` : detail;
+  }
+
   /** Build a standardized error result from a caught exception. */
   protected buildErrorResult(error: unknown, verb: string, params: ActionParam[]): ActionResultSimple {
-    const message = error instanceof Error ? error.message : 'Unknown error occurred';
+    const message = this.formatBufferError(error);
     const resultCode = this.mapBufferError(error);
     return { Success: false, ResultCode: resultCode, Message: `Failed to ${verb}: ${message}`, Params: params };
   }
@@ -404,36 +445,56 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
   // GraphQL execution
   // -----------------------------------------------------------------------
 
-  /** Execute a GraphQL query or mutation against the Buffer API. */
+  /** Execute a GraphQL query or mutation against the Buffer API with bounded HTTP 429 retries. */
   protected async executeGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
     const token = this.getAccessToken();
     if (!token) {
       throw new Error('No access token available for Buffer API');
     }
 
-    try {
-      const response = await HttpPost<GraphQLResponse<T>>(
-        this.apiBaseUrl,
-        { query, variables },
-        {
-          Headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
+    for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+      try {
+        const response = await HttpPost<GraphQLResponse<T>>(
+          this.apiBaseUrl,
+          { query, variables },
+          {
+            Headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            Timeout: 30000,
           },
-          Timeout: 30000,
-        },
-      );
+        );
 
-      this.throwOnGraphQLErrors(response.Data);
+        this.throwOnGraphQLErrors(response.Data);
 
-      if (!response.Data.data) {
-        throw new Error('No data in Buffer GraphQL response');
+        if (!response.Data.data) {
+          throw new Error('No data in Buffer GraphQL response');
+        }
+
+        return response.Data.data;
+      } catch (error) {
+        if (error instanceof BufferGraphQLError) throw error;
+
+        if (IsHttpError(error) && error.Status === 429) {
+          if (attempt >= MAX_RATE_LIMIT_RETRIES) {
+            throw new BufferGraphQLError(`Buffer API rate limit exceeded after ${MAX_RATE_LIMIT_RETRIES} retries`, {
+              code: 'RATE_LIMIT',
+            });
+          }
+          const retryAfter = error.Headers['retry-after'];
+          const seconds = retryAfter ? parseInt(String(retryAfter)) || 60 : 60;
+          await this.handleRateLimit(seconds);
+          continue;
+        }
+
+        throw error;
       }
-
-      return response.Data.data;
-    } catch (error) {
-      return this.handleExecutionError<T>(error, query, variables, 0);
     }
+
+    throw new BufferGraphQLError(`Buffer API rate limit exceeded after ${MAX_RATE_LIMIT_RETRIES} retries`, {
+      code: 'RATE_LIMIT',
+    });
   }
 
   private throwOnGraphQLErrors<T>(body: GraphQLResponse<T>): void {
@@ -441,26 +502,6 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
       const first = body.errors[0];
       throw new BufferGraphQLError(first.message, first.extensions);
     }
-  }
-
-  private async handleExecutionError<T>(error: unknown, query: string, variables: Record<string, unknown> | undefined, retryCount: number): Promise<T> {
-    if (error instanceof BufferGraphQLError) throw error;
-
-    if (IsHttpError(error) && error.Status === 429) {
-      if (retryCount >= MAX_RATE_LIMIT_RETRIES) {
-        throw new Error(`Buffer API rate limit exceeded after ${MAX_RATE_LIMIT_RETRIES} retries`);
-      }
-      const retryAfter = error.Headers['retry-after'];
-      const seconds = retryAfter ? parseInt(String(retryAfter)) || 60 : 60;
-      await this.handleRateLimit(seconds);
-      try {
-        return await this.executeGraphQL<T>(query, variables);
-      } catch (retryError) {
-        return this.handleExecutionError<T>(retryError, query, variables, retryCount + 1);
-      }
-    }
-
-    throw error;
   }
 
   // -----------------------------------------------------------------------
@@ -555,12 +596,16 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     text: string;
     mode?: BufferShareMode;
     dueAt?: string;
-    schedulingType?: string;
+    schedulingType?: BufferSchedulingType;
     assets?: BufferAssetInput[];
     tagIds?: string[];
     metadata?: Record<string, unknown>;
   }): Promise<BufferPost> {
-    const data = await this.executeGraphQL<CreatePostMutationData>(CREATE_POST_MUTATION, { input });
+    const normalizedInput = {
+      ...input,
+      schedulingType: input.schedulingType ?? ('automatic' as BufferSchedulingType),
+    };
+    const data = await this.executeGraphQL<CreatePostMutationData>(CREATE_POST_MUTATION, { input: normalizedInput });
 
     if (data.createPost.message) {
       throw new BufferGraphQLError(data.createPost.message);
@@ -772,6 +817,7 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     if (code === 'UNAUTHORIZED') return 'INVALID_TOKEN';
     if (code === 'FORBIDDEN') return 'INSUFFICIENT_PERMISSIONS';
     if (code === 'NOT_FOUND') return 'POST_NOT_FOUND';
+    if (code === 'RATE_LIMIT') return 'RATE_LIMIT';
     return 'PLATFORM_ERROR';
   }
 

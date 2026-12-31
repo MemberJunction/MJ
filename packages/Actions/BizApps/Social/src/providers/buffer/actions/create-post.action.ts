@@ -1,5 +1,5 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BufferBaseAction, BufferAssetInput, BufferPost, BufferPostStatus, BufferShareMode } from '../buffer-base.action';
+import { BufferBaseAction, BufferAssetInput, BufferPost, BufferPostStatus, BufferSchedulingType, BufferShareMode } from '../buffer-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 
@@ -46,6 +46,12 @@ function buildAssetsInput(
  * LinkedIn @mention annotations, and posting the text without them silently
  * publishes something different from what the caller composed.
  */
+function parseSchedulingType(value: unknown): BufferSchedulingType {
+  if (value === null || value === undefined || value === '') return 'automatic';
+  if (value === 'automatic' || value === 'notification') return value;
+  throw new Error("SchedulingType must be 'automatic' or 'notification'");
+}
+
 function parsePlatformMetadata(value: unknown): Record<string, unknown> | undefined {
   if (value === null || value === undefined || value === '') return undefined;
   if (typeof value === 'string') {
@@ -115,6 +121,7 @@ export class BufferCreatePostAction extends BufferBaseAction {
       const scheduledTime = this.getParamValue(Params, 'ScheduledTime') as string | null;
       const postNow = this.getParamValue(Params, 'PostNow') === true;
       const addToTop = this.getParamValue(Params, 'AddToTop') === true;
+      const schedulingType = parseSchedulingType(this.getParamValue(Params, 'SchedulingType'));
       const platformMetadata = parsePlatformMetadata(this.getParamValue(Params, 'PlatformMetadata'));
 
       if (!channelIds?.length) throw new Error('ChannelIDs array is required with at least one channel');
@@ -136,6 +143,7 @@ export class BufferCreatePostAction extends BufferBaseAction {
             text: content || '',
             mode,
             dueAt,
+            schedulingType,
             assets,
             metadata: platformMetadata,
           }),
@@ -147,7 +155,7 @@ export class BufferCreatePostAction extends BufferBaseAction {
         .map((r) => summarizePost(r.value));
       const failed = results
         .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-        .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
+        .map((r) => this.formatBufferError(r.reason));
 
       const summary = {
         totalCreated: succeeded.length,
@@ -186,6 +194,7 @@ export class BufferCreatePostAction extends BufferBaseAction {
       { Name: 'ScheduledTime', Type: 'Input', Value: null },
       { Name: 'PostNow', Type: 'Input', Value: false },
       { Name: 'AddToTop', Type: 'Input', Value: false },
+      { Name: 'SchedulingType', Type: 'Input', Value: 'automatic' },
       { Name: 'PlatformMetadata', Type: 'Input', Value: null },
       { Name: 'CreatedPosts', Type: 'Output', Value: null },
       { Name: 'Summary', Type: 'Output', Value: null },

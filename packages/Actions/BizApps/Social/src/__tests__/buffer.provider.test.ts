@@ -256,6 +256,7 @@ describe('BufferCreatePostAction', () => {
         text: 'Queued post',
         mode: 'addToQueue',
         dueAt: undefined,
+        schedulingType: 'automatic',
         // One AssetInput entry per attachment, each naming its kind. Buffer moved createPost to this
         // array form on 2026-05-25 and REJECTS the older `{ images: [...] }` object this used to
         // assert — so the previous expectation pinned a payload the vendor no longer accepts.
@@ -287,6 +288,114 @@ describe('BufferCreatePostAction', () => {
     expect(result.Success).toBe(false);
     expect(result.ResultCode).toBe('CREATE_FAILED');
     expect(result.Message).toBe('Failed to create posts: Channel not connected');
+  });
+
+  it('should pass explicit SchedulingType notification to createPost', async () => {
+    mockGraphQL([{ match: 'createPost', data: { createPost: { post: makeBufferPost() } } }]);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Notify me', SchedulingType: 'notification' }),
+    );
+    expect(result.Success).toBe(true);
+    const variables = graphQLCalls()[0].body.variables as { input: { schedulingType: string } };
+    expect(variables.input.schedulingType).toBe('notification');
+  });
+
+  it('should fail with PLATFORM_ERROR before HttpPost when SchedulingType is invalid', async () => {
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Bad', SchedulingType: 'manual' }),
+    );
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('PLATFORM_ERROR');
+    expect(result.Message).toContain("SchedulingType must be 'automatic' or 'notification'");
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('should preserve HttpError.Data error details in Summary.errors and never expose headers', async () => {
+    const makeHttpErr = (status: number, data: unknown) =>
+      Object.assign(new Error(`Request failed with status code ${status}`), {
+        Status: status,
+        Data: data,
+        Headers: { authorization: 'Bearer super-secret-token' },
+      });
+
+    http.standalone.HttpPost
+      .mockRejectedValueOnce(makeHttpErr(400, { errors: [{ message: 'Invalid video asset URL' }] }))
+      .mockRejectedValueOnce(makeHttpErr(422, { message: 'Channel queue is full' }))
+      .mockRejectedValueOnce(makeHttpErr(500, 'Upstream gateway timeout'))
+      .mockRejectedValueOnce(makeHttpErr(502, undefined));
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1', 'ch-2', 'ch-3', 'ch-4'], Content: 'Hi' }, ['CreatedPosts', 'Summary']),
+    );
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('CREATE_FAILED');
+    const summary = outParam(result, 'Summary') as { errors?: string[] };
+    expect(summary.errors).toEqual([
+      'HTTP 400: Invalid video asset URL',
+      'HTTP 422: Channel queue is full',
+      'HTTP 500: Upstream gateway timeout',
+      'Request failed with status code 502',
+    ]);
+    expect(result.Message).not.toContain('super-secret-token');
+    expect(JSON.stringify(summary)).not.toContain('super-secret-token');
+  });
+});
+
+// ─── HTTP 429 Bounded Retry & HttpError.Data Formatting ─────────────────────
+
+describe('BufferBaseAction HTTP 429 retry & error formatting', () => {
+  it('succeeds on retry after a single HTTP 429 and passes Retry-After seconds to handleRateLimit', async () => {
+    const action = new BufferGetChannelsAction();
+    const waitSpy = vi.spyOn(action as never, 'handleRateLimit').mockResolvedValue(undefined as never);
+    const err429 = Object.assign(new Error('Too Many Requests'), { Status: 429, Headers: { 'retry-after': '12' }, Data: undefined });
+
+    http.standalone.HttpPost
+      .mockRejectedValueOnce(err429)
+      .mockResolvedValueOnce({ Data: { data: { account: { organizations: [{ id: 'org-1', name: 'Org' }] } } }, Headers: {}, Status: 200 })
+      .mockResolvedValueOnce({ Data: { data: { channels: [] } }, Headers: {}, Status: 200 });
+
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }, ['Channels', 'Summary']));
+    expect(result.Success).toBe(true);
+    expect(waitSpy).toHaveBeenCalledTimes(1);
+    expect(waitSpy).toHaveBeenCalledWith(12);
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds persistent HTTP 429 to exactly 4 attempts (1 initial + 3 retries) and returns RATE_LIMIT', async () => {
+    const action = new BufferGetChannelsAction();
+    const waitSpy = vi.spyOn(action as never, 'handleRateLimit').mockResolvedValue(undefined as never);
+    const err429 = Object.assign(new Error('Too Many Requests'), { Status: 429, Headers: {}, Data: undefined });
+
+    http.standalone.HttpPost.mockRejectedValue(err429);
+
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }, ['Channels', 'Summary']));
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('RATE_LIMIT');
+    expect(result.Message).toContain('Buffer API rate limit exceeded after 3 retries');
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(4);
+    expect(waitSpy).toHaveBeenCalledTimes(3);
+    expect(waitSpy).toHaveBeenNthCalledWith(1, 60);
+    expect(waitSpy).toHaveBeenNthCalledWith(2, 60);
+    expect(waitSpy).toHaveBeenNthCalledWith(3, 60);
+  });
+
+  it('includes HttpError.Data in buildErrorResult for non-createPost actions', async () => {
+    const action = new BufferDeletePostAction();
+    const err400 = Object.assign(new Error('Request failed with status code 400'), {
+      Status: 400,
+      Data: { errors: [{ message: 'Post does not exist' }] },
+      Headers: { authorization: 'Bearer hidden-token' },
+    });
+    http.standalone.HttpPost.mockRejectedValueOnce(err400);
+
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1', PostID: 'p-missing' }));
+    expect(result.Success).toBe(false);
+    expect(result.Message).toContain('HTTP 400: Post does not exist');
+    expect(result.Message).not.toContain('hidden-token');
   });
 });
 
