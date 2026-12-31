@@ -619,6 +619,44 @@ describe('DefaultArchiveDriver', () => {
             expect(batch.records[0].fullRecord['Name']).toBe('Child');
         });
 
+        it('records the encrypted field names on each cascade batch record', async () => {
+            const { storageDriver, context } = cascadeWithEncryptedChild('child-decrypted-value');
+
+            await driver.ArchiveRecord(context);
+
+            const [, batchBuffer] = storageDriver.PutObject.mock.calls[1] as [string, Buffer, string];
+            const batch = JSON.parse(batchBuffer.toString('utf8')) as { records: Array<{ encryptedFields?: string[] }> };
+            expect(batch.records[0].encryptedFields).toEqual(['ApiKey']);
+        });
+
+        it('records the encrypted field names in the archive document', async () => {
+            const record = createMockRecord();
+            record.EntityInfo.Fields = [...record.EntityInfo.Fields, ENCRYPTED_FIELD];
+            record.Get.mockImplementation((field: string) => (field === 'ApiKey' ? 'key-value' : 'Some text'));
+            const storageDriver = createMockStorageDriver();
+            const fieldConfig = createFieldConfig({ Fields: [{ FieldName: 'Description', IsActive: true }, { FieldName: 'ApiKey', IsActive: true }] });
+            vi.mocked(EncryptionEngine.Instance.Encrypt).mockResolvedValueOnce('$ENC$k1$iv$opaque');
+
+            const result = await driver.ArchiveRecord(createArchiveContext({ record, storageDriver, fieldConfig }));
+
+            expect(result.Success).toBe(true);
+            const [, buffer] = storageDriver.PutObject.mock.calls[0] as [string, Buffer, string];
+            const writtenDoc = JSON.parse(buffer.toString('utf8')) as ArchiveDocument;
+            expect(writtenDoc.encryptedFields).toEqual(['ApiKey']);
+            expect(String(writtenDoc.archivedFields['ApiKey'])).toMatch(/^\$ENC\$/);
+        });
+
+        it('records an empty encrypted field list for an entity without encrypted fields', async () => {
+            const record = createMockRecord();
+            record.Get.mockReturnValue('Some text');
+            const storageDriver = createMockStorageDriver();
+
+            await driver.ArchiveRecord(createArchiveContext({ record, storageDriver }));
+
+            const [, buffer] = storageDriver.PutObject.mock.calls[0] as [string, Buffer, string];
+            expect((JSON.parse(buffer.toString('utf8')) as ArchiveDocument).encryptedFields).toEqual([]);
+        });
+
         it('fails the archive and deletes nothing when a dependent record\'s encrypted field cannot be encrypted', async () => {
             const { child, parent, storageDriver, context } = cascadeWithEncryptedChild('child-decrypted-value');
             vi.mocked(EncryptionEngine.Instance.Encrypt).mockRejectedValueOnce(new Error('key unavailable'));
@@ -698,7 +736,8 @@ describe('DefaultArchiveDriver', () => {
         });
 
         describe('archived values in their stored encrypted form', () => {
-            function restoreContextFor(archivedFields: Record<string, unknown>): RestoreRecordContext {
+            /** A restore context whose document lists `encryptedFields`, or omits the list when undefined. */
+            function restoreContextFor(archivedFields: Record<string, unknown>, encryptedFields?: string[]): RestoreRecordContext {
                 const archivedDoc: ArchiveDocument = {
                     archiveVersion: 1,
                     entityName: 'Test Entity',
@@ -712,6 +751,7 @@ describe('DefaultArchiveDriver', () => {
                     mode: 'StripFields',
                     archivedFields,
                     fullRecord: null,
+                    ...(encryptedFields ? { encryptedFields } : {}),
                 };
                 const archiveRunDetail = createMockRecord();
                 archiveRunDetail.Get.mockImplementation((field: string) => (field === 'StoragePath' ? 'archives/path.json' : null));
@@ -725,12 +765,14 @@ describe('DefaultArchiveDriver', () => {
                 };
             }
 
-            it('restores the original value when the field is no longer marked Encrypt', async () => {
+            it('restores the original value of a field the document lists as encrypted after the field is no longer marked Encrypt', async () => {
                 // The mock record's fields carry no Encrypt flag.
                 const restoredRecord = createMockRecord();
                 mockGetEntityObjectResult = restoredRecord;
 
-                const result = await driver.RestoreRecord(restoreContextFor({ Description: 'Original text', Notes: '$ENC$k1$iv$original notes' }));
+                const result = await driver.RestoreRecord(
+                    restoreContextFor({ Description: 'Original text', Notes: '$ENC$k1$iv$original notes' }, ['Notes']),
+                );
 
                 expect(result.Success).toBe(true);
                 expect(restoredRecord.Set).toHaveBeenCalledWith('Notes', 'original notes');
@@ -738,7 +780,39 @@ describe('DefaultArchiveDriver', () => {
                 expect(result.FieldsNotRestored).toBeUndefined();
             });
 
-            it('leaves a field unchanged and reports it when its value cannot be decrypted', async () => {
+            it('writes encrypted-form text in a field the document does not list as encrypted as it is, without decrypting it', async () => {
+                const restoredRecord = createMockRecord();
+                mockGetEntityObjectResult = restoredRecord;
+
+                const result = await driver.RestoreRecord(
+                    restoreContextFor({ Description: '$ENC$k1$iv$description text', Notes: '$ENC$k1$iv$original notes' }, ['Notes']),
+                );
+
+                expect(result.Success).toBe(true);
+                expect(restoredRecord.Set).toHaveBeenCalledWith('Description', '$ENC$k1$iv$description text');
+                expect(EncryptionEngine.Instance.Decrypt).not.toHaveBeenCalledWith('$ENC$k1$iv$description text', expect.anything());
+                expect(restoredRecord.Set).toHaveBeenCalledWith('Notes', 'original notes');
+            });
+
+            it('decrypts only fields currently marked Encrypt for a document written without an encrypted field list', async () => {
+                const restoredRecord = createMockRecord();
+                restoredRecord.EntityInfo.Fields = [
+                    { Name: 'Description', AllowsNull: true },
+                    { Name: 'Notes', AllowsNull: true, Encrypt: true },
+                ];
+                mockGetEntityObjectResult = restoredRecord;
+
+                const result = await driver.RestoreRecord(
+                    restoreContextFor({ Description: '$ENC$k1$iv$description text', Notes: '$ENC$k1$iv$original notes' }),
+                );
+
+                expect(result.Success).toBe(true);
+                expect(restoredRecord.Set).toHaveBeenCalledWith('Description', '$ENC$k1$iv$description text');
+                expect(restoredRecord.Set).toHaveBeenCalledWith('Notes', 'original notes');
+                expect(EncryptionEngine.Instance.Decrypt).toHaveBeenCalledTimes(1);
+            });
+
+            it('leaves a listed field unchanged and reports it when its value cannot be decrypted', async () => {
                 const restoredRecord = createMockRecord();
                 mockGetEntityObjectResult = restoredRecord;
                 vi.mocked(EncryptionEngine.Instance.Decrypt).mockImplementation(async (val: string) => {
@@ -746,7 +820,9 @@ describe('DefaultArchiveDriver', () => {
                     return val;
                 });
 
-                const result = await driver.RestoreRecord(restoreContextFor({ Description: 'Original text', Notes: '$ENC$k1$iv$unreadable' }));
+                const result = await driver.RestoreRecord(
+                    restoreContextFor({ Description: 'Original text', Notes: '$ENC$k1$iv$unreadable' }, ['Notes']),
+                );
 
                 expect(result.Success).toBe(true);
                 expect(result.RestoredFields).toEqual(['Description']);

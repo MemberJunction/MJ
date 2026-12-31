@@ -21,6 +21,8 @@ const { mockRunView, mockLoadEntityById, mockLoadSnapshot, mockLoadProjectedSnap
 vi.mock('@memberjunction/encryption', () => {
   const engine = {
     Config: vi.fn().mockResolvedValue(undefined),
+    IsEncrypted: (value: string) => value.startsWith('$ENC$'),
+    EncryptionKeys: [{ Marker: '$CUSTOM$' }],
     // Mirrors EncryptionEngine.Decrypt: values not in a stored encrypted form pass through.
     Decrypt: vi.fn(async (value: string) => {
       if (!value.startsWith('$ENC$') && !value.startsWith('$CUSTOM$')) return value;
@@ -31,6 +33,11 @@ vi.mock('@memberjunction/encryption', () => {
   };
   return { EncryptionEngine: { Instance: engine } };
 });
+
+interface FakeEntityForEncryption {
+  Fields: Array<{ Name: string; Encrypt: boolean }>;
+  ParentChain?: FakeEntityForEncryption[];
+}
 
 vi.mock('@memberjunction/core', () => {
   class FakeRunView {
@@ -47,6 +54,9 @@ vi.mock('@memberjunction/core', () => {
     UserInfo: class {},
     LogError: vi.fn(),
     LogStatus: vi.fn(),
+    // Mirrors the real helper: own encrypted fields plus those inherited through ParentChain.
+    EncryptedFieldsIncludingInherited: (entity: FakeEntityForEncryption) =>
+      [entity, ...(entity.ParentChain ?? [])].flatMap(e => e.Fields.filter(f => f.Encrypt)),
   };
 });
 
@@ -82,6 +92,7 @@ vi.mock('../SnapshotBuilder', () => ({
 }));
 
 import { RestoreEngine } from '../RestoreEngine';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 
 // ---------------------------------------------------------------------------
@@ -139,16 +150,16 @@ class FakeAudit {
 const ENTITY_INFO = {
   ID: 'entity-1',
   Name: 'Widgets',
-  // Token is NOT marked Encrypt: encryption was turned off after the label was made.
+  // Token is NOT marked Encrypt (for example, encryption was turned off after the label was made).
   Fields: [fieldInfo('ID', { IsPrimaryKey: true }), fieldInfo('Name'), fieldInfo('Token'), fieldInfo('Secret', { Encrypt: true })],
 };
 
 const CONTEXT_USER = { ID: 'user-1' } as UserInfo;
 
-function buildProvider(record: FakeRecord, audit: FakeAudit): IMetadataProvider {
+function buildProvider(record: FakeRecord, audit: FakeAudit, entityInfo: object = ENTITY_INFO): IMetadataProvider {
   const provider = {
-    EntityByID: () => ENTITY_INFO,
-    EntityByName: () => ENTITY_INFO,
+    EntityByID: () => entityInfo,
+    EntityByName: () => entityInfo,
     GetEntityObject: async (entityName: string) => (entityName === 'MJ: Version Label Restores' ? audit : record),
   };
   return provider as unknown as IMetadataProvider;
@@ -210,7 +221,7 @@ describe('RestoreEngine — encrypted-field placeholder', () => {
     expect(result.Details[0].Warning).toContain('Token');
   });
 
-  it('restores the original value from its stored encrypted form when the field is no longer marked Encrypt', async () => {
+  it('leaves a field that is no longer marked Encrypt unchanged and reports it when its snapshot value is in stored encrypted form', async () => {
     const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Token: 'current-token', Secret: 'other' });
     const audit = new FakeAudit();
     setUpLabel(audit, { ID: 'rec-1', Name: 'Current', Token: STORED_TOKEN, Secret: STORED_SECRET });
@@ -219,36 +230,85 @@ describe('RestoreEngine — encrypted-field placeholder', () => {
       'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit),
     );
 
-    expect(record.Get('Token')).toBe('labeled-token');
+    expect(record.Get('Token')).toBe('current-token');
     expect(record.Get('Secret')).toBe('labeled-secret');
-    expect(result.Details[0].FieldsNotRestored).toBeUndefined();
+    expect(result.Details[0].FieldsNotRestored).toEqual(['Token']);
+    expect(result.Details[0].Warning).toContain('Token');
+    expect(audit.ErrorLog).toContain('Token');
   });
 
-  it('leaves a field unchanged and reports it when its stored encrypted form cannot be decrypted', async () => {
+  it('never decrypts encrypted-form text in a field that is not marked Encrypt', async () => {
     const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Token: 'current-token' });
     const audit = new FakeAudit();
-    setUpLabel(audit, { ID: 'rec-1', Name: 'Labeled', Token: UNREADABLE });
+    setUpLabel(audit, { ID: 'rec-1', Name: STORED_SECRET, Token: STORED_TOKEN });
 
     const result = await new RestoreEngine().RestoreToLabel(
       'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit),
     );
 
+    expect(record.Get('Name')).toBe('Current');
     expect(record.Get('Token')).toBe('current-token');
-    expect(record.Get('Name')).toBe('Labeled');
-    expect(result.Details[0].FieldsNotRestored).toEqual(['Token']);
-    expect(audit.ErrorLog).toContain('Token');
+    expect(EncryptionEngine.Instance.Decrypt).not.toHaveBeenCalled();
+    expect(result.Details[0].FieldsNotRestored).toEqual(['Name', 'Token']);
   });
 
-  it('reports a value that cannot be decrypted in a dry run', async () => {
-    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Token: 'current-token' });
+  it('reports encrypted-form text in a field that is not marked Encrypt in a dry run', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current' });
     const audit = new FakeAudit();
-    setUpLabel(audit, { ID: 'rec-1', Name: 'Labeled', Token: UNREADABLE });
+    setUpLabel(audit, { ID: 'rec-1', Name: STORED_TOKEN });
 
     const result = await new RestoreEngine().RestoreToLabel(
       'label-1', { DryRun: true }, CONTEXT_USER, buildProvider(record, audit),
     );
 
-    expect(result.Details[0].FieldsNotRestored).toEqual(['Token']);
+    expect(EncryptionEngine.Instance.Decrypt).not.toHaveBeenCalled();
+    expect(result.Details[0].FieldsNotRestored).toEqual(['Name']);
+  });
+
+  it('decrypts a field marked Encrypt on an IS-A parent entity', async () => {
+    const child = {
+      ID: 'entity-1',
+      Name: 'Widgets',
+      Fields: [fieldInfo('ID', { IsPrimaryKey: true }), fieldInfo('Name'), fieldInfo('Secret')],
+      ParentChain: [{ Name: 'Parts', Fields: [fieldInfo('Secret', { Encrypt: true })] }],
+    };
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Secret: 'current-secret' });
+    const audit = new FakeAudit();
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Current', Secret: STORED_SECRET });
+
+    const result = await new RestoreEngine().RestoreToLabel(
+      'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit, child),
+    );
+
+    expect(record.Get('Secret')).toBe('labeled-secret');
+    expect(result.Details[0].FieldsNotRestored).toBeUndefined();
+  });
+
+  it('leaves an encrypted field unchanged and reports it when its stored encrypted form cannot be decrypted', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Secret: 'current-secret' });
+    const audit = new FakeAudit();
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Labeled', Secret: UNREADABLE });
+
+    const result = await new RestoreEngine().RestoreToLabel(
+      'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit),
+    );
+
+    expect(record.Get('Secret')).toBe('current-secret');
+    expect(record.Get('Name')).toBe('Labeled');
+    expect(result.Details[0].FieldsNotRestored).toEqual(['Secret']);
+    expect(audit.ErrorLog).toContain('Secret');
+  });
+
+  it('reports a value that cannot be decrypted in a dry run', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Secret: 'current-secret' });
+    const audit = new FakeAudit();
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Labeled', Secret: UNREADABLE });
+
+    const result = await new RestoreEngine().RestoreToLabel(
+      'label-1', { DryRun: true }, CONTEXT_USER, buildProvider(record, audit),
+    );
+
+    expect(result.Details[0].FieldsNotRestored).toEqual(['Secret']);
   });
 
   it('does not save a record whose current values already match the decrypted snapshot', async () => {

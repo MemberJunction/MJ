@@ -103,7 +103,8 @@ export abstract class BaseArchiveDriver {
     /**
      * Builds the ArchiveDocument JSON structure from a record context, encrypting
      * any own or IS-A inherited encrypted fields so clear-text secrets never land
-     * in external object storage. Fails closed (throws) if encryption fails.
+     * in external object storage, and recording their names in `encryptedFields`
+     * so a restore decrypts exactly those fields. Fails closed (throws) if encryption fails.
      */
     protected async BuildArchiveDocument(context: ArchiveRecordContext, versionStamp: Date): Promise<ArchiveDocument> {
         const record = context.Record;
@@ -131,6 +132,7 @@ export abstract class BaseArchiveDriver {
             mode: (context.ConfigEntity.Get('Mode') as string) ?? (context.Config.Get('DefaultMode') as string) ?? 'StripFields',
             archivedFields,
             fullRecord,
+            encryptedFields: encryptedFields.map(f => f.Name),
         };
     }
 
