@@ -3,6 +3,7 @@ import '@fortawesome/fontawesome-free/css/all.min.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@memberjunction/ui-primitives-core/styles/tokens.css';
+import '@memberjunction/calendar-core/calendar-widgets.css';
 import '@memberjunction/display-core/display-tokens.css';
 import '@memberjunction/display-react/display-react.css';
 import '@memberjunction/forms-core/forms.css';

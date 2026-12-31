@@ -31,7 +31,7 @@ import {
     IsHtmlContentType,
     PageRenderOptions,
 } from '@memberjunction/content-pipeline-base';
-import { CrawlFetchers, CrawlPage, IsHoldingOff, IsRateLimitedAnswer } from './WebsiteCrawl';
+import { CrawlFetchers, CrawlPage, CrawlPageFetchOptions, IsHoldingOff, IsRateLimitedAnswer } from './WebsiteCrawl';
 
 /** The most bytes of a sitemap or robots.txt read: the sitemap protocol's own limit for one uncompressed file. */
 export const MAX_SITEMAP_BYTES = 50 * 1024 * 1024; // 50 MB (sitemaps.org)
@@ -68,6 +68,8 @@ export interface WebsiteCrawlFetcherSettings {
     UserAgent: string;
     /** The most bytes of a page or sitemap read. Unset: no limit. */
     MaxResponseBytes?: number;
+    /** Capture rendered screenshots by default when a renderer is configured. Default false. */
+    CaptureScreenshot?: boolean;
     Signal: AbortSignal;
 }
 
@@ -79,9 +81,9 @@ export class WebsiteCrawlFetchers implements CrawlFetchers {
      * A page, through the renderer when the source has one and the address is HTML; otherwise plainly. An address the
      * SSRF guard refuses comes back {@link CrawlPage.Blocked}; one that could not be read at all, null.
      */
-    public async Page(url: string): Promise<CrawlPage | null> {
+    public async Page(url: string, requestOptions?: CrawlPageFetchOptions): Promise<CrawlPage | null> {
         try {
-            return await this.readPage(url);
+            return await this.readPage(url, requestOptions);
         } catch (error) {
             if (IsSSRFRefusal(error)) {
                 LogStatus(`AutotagWebsite: ${url} is not read: ${error.message}`);
@@ -92,11 +94,12 @@ export class WebsiteCrawlFetchers implements CrawlFetchers {
         }
     }
 
-    private async readPage(url: string): Promise<CrawlPage> {
+    private async readPage(url: string, requestOptions?: CrawlPageFetchOptions): Promise<CrawlPage> {
         const renderer = this.settings.Renderer;
         if (!renderer) {
             return this.plainPage(url);
         }
+        const captureScreenshot = requestOptions?.CaptureScreenshot === true || this.settings.CaptureScreenshot === true;
         const policy = this.settings.RenderPolicy;
         if (!policy.ProbesFirst) {
             const plain = await this.plainPage(url);
@@ -105,14 +108,15 @@ export class WebsiteCrawlFetchers implements CrawlFetchers {
             if (IsRateLimitedAnswer(plain)) {
                 return plain;
             }
-            const renders = policy.RendersAfterPlainFetch(plain, { EmptyPageTextChars: this.settings.EmptyPageTextChars });
-            return renders ? this.render(url, renderer, plain) : plain;
+            const needsRenderForShot = captureScreenshot && plain.Status >= 200 && plain.Status < 300 && IsHtmlContentType(plain.ContentType);
+            const renders = needsRenderForShot || policy.RendersAfterPlainFetch(plain, { EmptyPageTextChars: this.settings.EmptyPageTextChars });
+            return renders ? this.render(url, renderer, plain, captureScreenshot) : plain;
         }
         const head = await this.head(url);
         if (head && (IsHoldingOff(head) || !policy.RendersAfterProbe(head.ContentType))) {
             return head;
         }
-        return this.render(url, renderer, head);
+        return this.render(url, renderer, head, captureScreenshot);
     }
 
     /** A sitemap or robots.txt, with its status and headers so a rate-limited answer is retried. */
@@ -133,6 +137,10 @@ export class WebsiteCrawlFetchers implements CrawlFetchers {
                 Headers: response.Headers,
             };
         } catch (error) {
+            if (IsSSRFRefusal(error)) {
+                LogStatus(`AutotagWebsite: ${url} is not read: ${error.message}`);
+                return { Html: '', FinalURL: url, Status: 0, Blocked: true };
+            }
             LogStatus(`AutotagWebsite: could not read ${url}: ${error instanceof Error ? error.message : String(error)}`);
             return null;
         }
@@ -181,14 +189,17 @@ export class WebsiteCrawlFetchers implements CrawlFetchers {
      * The page through the renderer. A rendered page has no response headers, so those of the HEAD or plain fetch that
      * came first are carried where they still say something ({@link CarriedHeaders}).
      */
-    private async render(url: string, renderer: BasePageRenderer, before: CrawlPage | null): Promise<CrawlPage> {
+    private async render(url: string, renderer: BasePageRenderer, before: CrawlPage | null, captureScreenshot: boolean): Promise<CrawlPage> {
         const { Access, AccessOrigins } = this.settings.RenderAccess(url);
+        const renderOptions = captureScreenshot
+            ? { ...this.settings.RenderOptions, CaptureScreenshot: true }
+            : this.settings.RenderOptions;
         const rendered = await renderer.Render({
             URL: url,
             Access,
             AccessOrigins,
             TimeoutMs: this.settings.RenderTimeoutMs,
-            Options: this.settings.RenderOptions,
+            Options: renderOptions,
             Signal: this.settings.Signal,
         });
         const headers = CarriedHeaders(before, rendered.Status);
@@ -198,6 +209,7 @@ export class WebsiteCrawlFetchers implements CrawlFetchers {
             Status: rendered.Status,
             ContentType: 'text/html',
             ...(headers ? { Headers: headers } : {}),
+            ...(rendered.Screenshot ? { Screenshot: rendered.Screenshot, ScreenshotMimeType: rendered.ScreenshotMimeType ?? 'image/png' } : {}),
         };
     }
 }

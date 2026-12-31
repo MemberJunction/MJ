@@ -1,0 +1,7 @@
+# `@memberjunction/calendar-core`
+
+Canonical L0/L1 Calendar stack for MemberJunction:
+
+- **L0 (`@memberjunction/calendar-core`)**: Pure TypeScript engines with zero DOM, Angular, React, or MJ runtime dependencies (Hermes/React Native safe). Includes Month/Week/Day/Agenda placement & multi-day span packing (`CalendarPlacementEngine`), minute-accurate side-by-side timed layout (`LayoutTimedEventsForDay`), cross-calendar conflict detection & free-slot suggestion (`DetectEventConflicts`, `ComputeSuggestedTimeSlots`), metadata-driven capability gating (`ResolveCalendarFeatureVisibility`), strict `https:` meeting join URL validation (`ValidateSafeMeetingJoinUrl`), and My Day agenda summarization (`ComputeMyDaySummary`).
+- **L1 (`@memberjunction/calendar-core/dom`)**: Framework-agnostic Vanilla DOM controllers (`MJUnifiedCalendarController`, `MJCalendarEventModalController`, `MJCalendarMyDayRailController`) powering both Data Viewing (`@memberjunction/ng-calendar`, `@memberjunction/display-core`, `@memberjunction/calendar-react`) and Unified Inbox (`@memberjunction/inbox-core`, `@memberjunction/inbox-react`, `@memberjunction/ng-inbox-workspace`). All Inbox/multi-account capabilities are strictly prop/event-gated and disabled by default so Data Viewing surfaces remain clean and uncluttered.
+- **Styles (`calendar-tokens.css`, `calendar-widgets.css`)**: 100% `--mj-*` semantic design tokens with Light & Dark native parity.

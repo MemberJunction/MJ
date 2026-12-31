@@ -13175,3 +13175,18 @@ BEGIN
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIPrompt" TO "cdp_Developer"';
     END IF;
 END $$;
+
+-- Register virtual RelatedEntityNameFieldMap EntityFields projected by vwInboxAccounts and vwInboxMessages
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '16e9516f-1068-45a4-b168-9003fd4d9c67' OR ("EntityID" = '732C52C9-E214-4011-9292-83C0BFBEB87D' AND "Name" = 'Agent')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('16e9516f-1068-45a4-b168-9003fd4d9c67', '732C52C9-E214-4011-9292-83C0BFBEB87D' /* Entity: MJ: Inbox Accounts */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '732C52C9-E214-4011-9292-83C0BFBEB87D'), 'Agent', 'Agent', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1b4b6bd5-9ae3-4edb-b568-1dba8958c85e' OR ("EntityID" = '70907986-0493-4DF3-BB58-F475214FABE3' AND "Name" = 'AgentHandledByRun')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1b4b6bd5-9ae3-4edb-b568-1dba8958c85e', '70907986-0493-4DF3-BB58-F475214FABE3' /* Entity: MJ: Inbox Messages */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '70907986-0493-4DF3-BB58-F475214FABE3'), 'AgentHandledByRun', 'Agent Handled By Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;

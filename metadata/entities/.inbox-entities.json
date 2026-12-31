@@ -8,7 +8,8 @@
       "TrackRecordChanges": false,
       "AllowCaching": false,
       "AllowUserSearchAPI": true,
-      "AutoUpdateAllowUserSearchAPI": false
+      "AutoUpdateAllowUserSearchAPI": false,
+      "TrustServerCacheCompletely": false
     },
     "relatedEntities": {
       "MJ: Entity Fields": [
@@ -18,6 +19,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=DisplayLabel"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.547Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -26,12 +31,209 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=AddressOrHandle"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.558Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=SyncLeaseOwner"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.840Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=SyncLeaseExpiresAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.851Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ReauthNotificationPending"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.859Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=LastReauthEpisodeConnectedAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.868Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=SyncConfigRevision"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.876Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ProviderRetryAfterUntil"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.884Z",
+            "checksum": "2c3057a69e5371678212d40724b86430e7243f0f50ed4808545c3d8bb7d03199"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=LastBackgroundSyncAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.901Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=NextBackgroundSyncAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.909Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ConsecutiveSyncErrors"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.916Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ReauthNotifiedAt"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.924Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=BackgroundSyncIntervalMinutes"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T01:53:06.932Z",
+            "checksum": "7a30e2a99a4d8b420d7d3342e5a6b21d830bbe2f419782becacf7b0cc8e3a90e"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ReauthEpisodeID"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=ReauthNotificationClaimExpiresAt"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false,
+            "IncludeInGeneratedForm": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=CursorResetRevision"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=SyncCursorJSON"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=LastSyncError"
+          }
+        },
+        {
+          "fields": {
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=LastSyncedAt"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Accounts"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T01:29:12.615Z",
+      "checksum": "0586fde3403de2c20ada6c22b72c379a673eed1e688ec4ae10d28a24d2559d50"
     }
   },
   {
@@ -53,6 +255,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Subject"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.571Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -61,6 +267,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Snippet"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.583Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -69,12 +279,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=TriageSummary"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.594Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:21.477Z",
+      "checksum": "fd707a3dce37bbd9df676c1c065e2d8222070462dd15c99f70a9f678e7694a8d"
     }
   },
   {
@@ -98,6 +316,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=Subject"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.607Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -106,6 +328,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=BodyPlainText"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.618Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -114,6 +340,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderName"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.631Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         },
         {
@@ -122,12 +352,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderAddress"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.642Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Messages"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:21.504Z",
+      "checksum": "5f126b698fa2d02ed7448a12b3467397b732712df231d0da12506a7d4227e9df"
     }
   },
   {
@@ -149,12 +387,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&Name=TargetDisplayName"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:21.660Z",
+            "checksum": "c96189a0cfcd2e9dce66f53568923c129bed4296374325a503f88e4e08fd78d2"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Links"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:21.516Z",
+      "checksum": "f1d9cbef7be0402eb8bb958a20e390d1442745a3cc490b2995302d265da929fb"
     }
   },
   {

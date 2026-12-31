@@ -126,7 +126,7 @@ export class TagCloudAggregatorEngine {
     entityInfo?: EntityInfo | null,
     user?: UserInfo | null
   ): TagCloudProjection {
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : undefined;
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : undefined;
     const { DisplayRecords, OriginByDisplay } = buildDisplayRecordLookup(records);
     const result = TagCloudEngine.Build(DisplayRecords, config, denied);
     return restoreProjection(result, OriginByDisplay);
@@ -148,7 +148,7 @@ export class TagCloudAggregatorEngine {
     const weightOp: TagCloudWeightOp = opts.WeightOp ?? 'count';
 
     if (weightField && opts.EntityInfo && opts.User) {
-      const denied = opts.EntityInfo.GetDeniedReadFields(opts.User);
+      const denied = opts.EntityInfo.GetEffectiveDeniedReadFields(opts.User);
       if (denied.has(weightField.toLowerCase())) {
         return {
           FieldName: '__tagged_items__',

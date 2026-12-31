@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { ActionEngineServer } from '@memberjunction/actions';
+import type { MJActionEntityExtended } from '@memberjunction/actions-base';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('type-graphql', () => {
@@ -46,6 +48,10 @@ function makeContext(): AppContext {
 describe('AutotagPipelineResolver.ResumeClassificationPipeline (F-3)', () => {
     beforeEach(() => {
         ResetPipelineRunOwnersForTest();
+        const engine = ActionEngineServer.Instance;
+        vi.spyOn(engine, 'Config').mockResolvedValue();
+        vi.spyOn(engine, 'Actions', 'get').mockReturnValue([{ Name: 'Autotag and Vectorize Content', ID: ACTIVE_RUN_ID } as MJActionEntityExtended]);
+        vi.spyOn(engine, 'CheckRunAuthorization').mockResolvedValue(null);
     });
 
     it('returns an error and leaves the process run Paused without calling Save when owner registry is at capacity', async () => {
@@ -168,4 +174,15 @@ describe('AutotagPipelineResolver.ResumeClassificationPipeline (F-3)', () => {
             ErrorMessage: 'Failed to update pipeline run status',
         });
     });
+});
+
+it('refuses before registering or launching the background action', async () => {
+    const engine = ActionEngineServer.Instance;
+    vi.spyOn(engine, 'Config').mockResolvedValue();
+    vi.spyOn(engine, 'Actions', 'get').mockReturnValue([{ Name: 'Autotag and Vectorize Content', ID: ACTIVE_RUN_ID } as MJActionEntityExtended]);
+    vi.spyOn(engine, 'CheckRunAuthorization').mockResolvedValue({ ActionID: ACTIVE_RUN_ID, Reason: 'denied' });
+    const run = vi.spyOn(engine, 'RunAction');
+    const result = await new AutotagPipelineResolver().RunAutotagPipeline(undefined, undefined, undefined, makeContext());
+    expect(result.ErrorMessage).toMatch(/not permitted/);
+    expect(run).not.toHaveBeenCalled();
 });

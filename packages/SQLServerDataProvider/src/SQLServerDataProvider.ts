@@ -25,6 +25,7 @@ import {
   IRunViewProvider,
   EntityInfo,
   EntityFieldInfo,
+  GetAlwaysHiddenSnapshotFields,
   RunViewParams,
   EntityFieldTSType,
   ProviderType,
@@ -1135,6 +1136,7 @@ export class SQLServerDataProvider
       return false;
     }
     this._pool = pool;
+    this.BindVerificationPool(pool);
     if (!this.ConfigureFromGlobalMetadataSync(configData)) {
       return false;
     }
@@ -1148,6 +1150,7 @@ export class SQLServerDataProvider
     const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones global provider configuration without extra I/O
     if (globalProvider instanceof GenericDatabaseProvider) {
       this.CopyRLSSessionStampingConfigFrom(globalProvider);
+      this.ReusePoolVerificationFrom(globalProvider);
     }
     this._mstvfCapability = resolvedMstvf ?? (globalProvider instanceof SQLServerDataProvider ? globalProvider._mstvfCapability : NO_MSTVF_CAPABILITY);
     return true;
@@ -1536,6 +1539,7 @@ export class SQLServerDataProvider
 
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
     try {
+      this.BindVerificationPool(configData.ConnectionPool);
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
       // Also runs at module load (end of file); kept here so a host that cleared the store
@@ -1548,10 +1552,12 @@ export class SQLServerDataProvider
           this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
         } else if (providerToUse instanceof GenericDatabaseProvider) {
           this.CopyRLSSessionStampingConfigFrom(providerToUse);
+          this.ReusePoolVerificationFrom(providerToUse);
         } else {
           const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
           if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
             this.CopyRLSSessionStampingConfigFrom(globalProvider);
+            this.ReusePoolVerificationFrom(globalProvider);
           }
         }
       }
@@ -1959,6 +1965,8 @@ export class SQLServerDataProvider
    * This should be called when the provider is no longer needed.
    */
   public async Dispose(): Promise<void> {
+    // Before the caller closes the pool: a refresh armed by a recent metadata write must not run against it.
+    await this.StopBackgroundMetadataRefreshes();
     await this.DisposeAllSqlLoggingSessions();
 
     // Unsubscribe from the SQL queue
@@ -3053,13 +3061,23 @@ export class SQLServerDataProvider
    * column per entity field, each rendered as {@link renderResultRowSnapshotColumn} describes.
    */
   private renderResultRowSnapshotSelect(entityInfo: EntityInfo): string {
-    const cached = SQLServerDataProvider._resultRowSnapshotSelectCache.get(entityInfo);
-    if (cached) {
-      return cached;
+    const hiddenFields = GetAlwaysHiddenSnapshotFields(entityInfo.Name);
+    if (hiddenFields.size === 0) {
+      const cached = SQLServerDataProvider._resultRowSnapshotSelectCache.get(entityInfo);
+      if (cached) {
+        return cached;
+      }
     }
-    const columns = entityInfo.Fields.map((f) => `${this.renderResultRowSnapshotColumn(f)} AS ${this.QuoteIdentifier(f.Name)}`);
+    const columns = entityInfo.Fields.map((f) => {
+      const expr = hiddenFields.has(f.Name.trim().toLowerCase())
+        ? 'CAST(NULL AS NVARCHAR(1))'
+        : this.renderResultRowSnapshotColumn(f);
+      return `${expr} AS ${this.QuoteIdentifier(f.Name)}`;
+    });
     const sql = `SELECT ${columns.join(', ')} FROM @ResultTable FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES`;
-    SQLServerDataProvider._resultRowSnapshotSelectCache.set(entityInfo, sql);
+    if (hiddenFields.size === 0) {
+      SQLServerDataProvider._resultRowSnapshotSelectCache.set(entityInfo, sql);
+    }
     return sql;
   }
 

@@ -21,8 +21,14 @@ import {
   type RelatedContextCandidate,
 } from '@memberjunction/core-entities';
 import { PIIProtectionEngine } from '@memberjunction/pii-protection';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import type { MJInboxAccountEntity, MJInboxChannelTypeEntity } from '@memberjunction/core-entities';
 
+import {
+  IsInboxNoCachePolicy,
+  ResolveAccountEffectiveCachePolicy,
+  ResolveAccountsEffectiveCachePolicies,
+} from '../registries/base-channel-provider.js';
 import { SEMANTIC_SPAN_RESOLVER_ID } from '../registries/semantic-span-types.js';
 
 const INBOX_THREADS_ENTITY = 'MJ: Inbox Threads';
@@ -73,11 +79,13 @@ export class InboxGraphContributor extends BaseGraphContributor {
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    const threadRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ID' | 'Subject' | 'Snippet' | 'TriageSummary'>>(
+    const threadRes = await rv.RunView<
+      Pick<MJInboxThreadEntity, 'ID' | 'AccountID' | 'Subject' | 'Snippet' | 'TriageSummary'>
+    >(
       {
         EntityName: INBOX_THREADS_ENTITY,
         ExtraFilter: `ID = '${EscapeSQLString(threadId)}'`,
-        Fields: ['ID', 'Subject', 'Snippet', 'TriageSummary'],
+        Fields: ['ID', 'AccountID', 'Subject', 'Snippet', 'TriageSummary'],
         MaxRows: 1,
         ResultType: 'simple',
       },
@@ -85,6 +93,9 @@ export class InboxGraphContributor extends BaseGraphContributor {
     );
     const thread = threadRes.Success ? threadRes.Results[0] : undefined;
     if (!thread) {
+      return null;
+    }
+    if (await this.isThreadBlockedByNoCachePolicy(provider, contextUser, thread.AccountID)) {
       return null;
     }
 
@@ -160,11 +171,19 @@ export class InboxGraphContributor extends BaseGraphContributor {
       .join(' OR ');
 
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJInboxThreadEntity, 'ID' | 'Subject' | 'Snippet' | 'TriageSummary'>>(
+    const cachedAccountIds = await this.loadCallerVerifiedCachedAccountIds(provider, contextUser);
+    if (cachedAccountIds.Size === 0) {
+      return [];
+    }
+    const cachedInclusionClause = ` AND AccountID IN (${[...cachedAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+
+    const res = await rv.RunView<
+      Pick<MJInboxThreadEntity, 'ID' | 'AccountID' | 'Subject' | 'Snippet' | 'TriageSummary'>
+    >(
       {
         EntityName: INBOX_THREADS_ENTITY,
-        ExtraFilter: `(${predicates})`,
-        Fields: ['ID', 'Subject', 'Snippet', 'TriageSummary'],
+        ExtraFilter: `(${predicates})${cachedInclusionClause}`,
+        Fields: ['ID', 'AccountID', 'Subject', 'Snippet', 'TriageSummary'],
         OrderBy: 'LastMessageAt DESC',
         MaxRows: limit + 1,
         ResultType: 'simple',
@@ -179,6 +198,9 @@ export class InboxGraphContributor extends BaseGraphContributor {
     const candidates: RelatedContextCandidate[] = [];
     for (const row of res.Results) {
       if (!row.ID || (sourceIsThread && UUIDsEqual(row.ID, query.Source.RecordID))) {
+        continue;
+      }
+      if (!row.AccountID || !cachedAccountIds.Has(row.AccountID)) {
         continue;
       }
       const title = await this.redactPiiText((row.Subject ?? '').trim() || 'Untitled Thread');
@@ -201,6 +223,46 @@ export class InboxGraphContributor extends BaseGraphContributor {
       }
     }
     return candidates;
+  }
+
+  private async loadCallerVerifiedCachedAccountIds(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+  ): Promise<UUIDSet> {
+    const cachedIds = new UUIDSet();
+    const rv = RunView.FromMetadataProvider(provider);
+    const acctRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID'>>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        Fields: ['ID'],
+        ExtraFilter: '',
+        ResultType: 'simple',
+      },
+      contextUser,
+    );
+    if (!acctRes.Success || acctRes.Results.length === 0) {
+      return cachedIds;
+    }
+    const candidateIds = acctRes.Results.map((a) => a.ID?.trim()).filter((id): id is string => Boolean(id));
+    if (candidateIds.length === 0) {
+      return cachedIds;
+    }
+    const policyMap = await ResolveAccountsEffectiveCachePolicies(provider, contextUser, candidateIds);
+    for (const id of candidateIds) {
+      if (!IsInboxNoCachePolicy(policyMap.Get(id))) {
+        cachedIds.Add(id);
+      }
+    }
+    return cachedIds;
+  }
+
+  private async isThreadBlockedByNoCachePolicy(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    accountId: string | null | undefined,
+  ): Promise<boolean> {
+    const effective = await ResolveAccountEffectiveCachePolicy(provider, contextUser, accountId);
+    return IsInboxNoCachePolicy(effective);
   }
 
   private async resolveThreadId(

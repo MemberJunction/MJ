@@ -50,6 +50,10 @@ export interface PageRenderOptions {
     ScrollToBottom?: boolean;
     /** The `User-Agent` the browser presents. Unset: the browser's own. */
     UserAgent?: string;
+    /** Capture a PNG screenshot of the rendered page after settling. Default false. */
+    CaptureScreenshot?: boolean;
+    /** Capture the full scrollable page rather than only the viewport when {@link CaptureScreenshot} is true. Default false. */
+    ScreenshotFullPage?: boolean;
 }
 
 /** When a source's pages go through its renderer (`Configuration.PageRenderMode`); see `PageRenderPolicy.ts`. */
@@ -137,6 +141,10 @@ export interface PageRenderResult {
     FinalURL: string;
     /** The HTTP status of the page's own response; 0 when there was none. */
     Status: number;
+    /** Rendered page screenshot bytes (e.g. PNG) when {@link PageRenderOptions.CaptureScreenshot} is true. */
+    Screenshot?: Uint8Array;
+    /** MIME type of {@link Screenshot} (for example `image/png`). */
+    ScreenshotMimeType?: string;
 }
 
 /** Base class for page renderers, resolved by key from `Configuration.PageRenderer`. */

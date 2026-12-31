@@ -717,7 +717,7 @@ async function checkFunnel(ctx, expected) {
 
     // (b) Field-level security: CurrentStepID hidden, CurrentStepName readable.
     const flsUser = cloneUser(user, provider);
-    const fls = await withIntercept(entity, 'GetDeniedReadFields', (denied) => function (u) {
+    const fls = await withIntercept(entity, 'GetEffectiveDeniedReadFields', (denied) => function (u) {
         const set = new Set(denied.call(this, u));
         if (u === flsUser) set.add('currentstepid');
         return set;

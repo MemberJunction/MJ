@@ -36,7 +36,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, Metadata: MockMetadata, RunView: MockRunView, LogError: vi.fn() };
 });
 
-vi.mock('@memberjunction/generic-database-provider', () => ({
+vi.mock('@memberjunction/generic-database-provider', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/generic-database-provider')>(),
     ClientClauseScreen: { ScreenViewClauses: vi.fn(), DialectFor: vi.fn() },
 }));
 

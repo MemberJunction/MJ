@@ -1,3 +1,4 @@
+import { InboxServiceBackgroundSyncExecutor } from './engine/inbox-background-sync-executor.js';
 // MemberJunction Unified Inbox v3 — Core Primitive Server Engine
 // ZERO agent coupling: no imports of Chief of Staff or any specific agent.
 
@@ -37,7 +38,10 @@ export * from './front-door/front-door-context.js';
 export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
 export * from './engine/inbox-recipient-search.js';
+export * from './engine/inbox-account-sync-lease.js';
+export * from './engine/inbox-background-sync-policy.js';
 export * from './engine/inbox-service.js';
+export * from './engine/inbox-background-sync-executor.js';
 export * from './engine/inbox-calendar-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
 export * from './diagnostics/inbox-deployment-preflight.js';
@@ -84,6 +88,7 @@ import {
   ExplainInboxThreadTriageAction,
   GetInboxThreadAction,
   RollbackInboxTriagePlanAction,
+  GetInboxBriefingSummaryAction,
   SearchInboxMessagesAction,
   SendInboxMessageAction,
   SimulateInboxTriagePlanAction,
@@ -115,6 +120,8 @@ export function LoadInboxServer(): void {
   LoadInboxCalendarOperations();
   void InboxGetViewCountsServerOperation;
   void InboxSearchRecipientsServerOperation;
+  void InboxServiceBackgroundSyncExecutor;
+  void GetInboxBriefingSummaryAction;
   void SearchInboxMessagesAction;
   void GetInboxThreadAction;
   void DraftInboxReplyAction;

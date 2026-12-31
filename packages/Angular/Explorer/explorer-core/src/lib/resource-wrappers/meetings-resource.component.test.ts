@@ -649,22 +649,22 @@ describe('MeetingsResource', () => {
       const bizAppsRows = [
         {
           ID: 'biz-row-1',
-          Title: 'Weekly Product Sync (BizApps)',
+          Name: 'Weekly Product Sync (BizApps)',
           CoreMeetingID: 'aaaa1111-1111-1111-1111-111111111111', // case-insensitive UUID match
-          StartTime: '2026-10-04T10:00:00.000Z',
+          StartsAt: '2026-10-04T10:00:00.000Z',
           Status: 'Scheduled',
         },
         {
           ID: 'biz-row-2',
-          Title: 'Legacy Linked Review (BizApps)',
+          Name: 'Legacy Linked Review (BizApps)',
           VideoMeetingID: 'bbbb2222-2222-2222-2222-222222222222', // legacy fallback match
-          StartTime: '2026-10-05T10:00:00.000Z',
+          StartsAt: '2026-10-05T10:00:00.000Z',
           Status: 'Scheduled',
         },
         {
           ID: 'biz-row-3',
-          Title: 'In-Person Board Offsite',
-          StartTime: '2026-10-06T10:00:00.000Z',
+          Name: 'In-Person Board Offsite',
+          StartsAt: '2026-10-06T10:00:00.000Z',
           Status: 'Scheduled',
         },
       ];
@@ -717,7 +717,18 @@ describe('MeetingsResource', () => {
         ID: 'biz-ent-id',
         Name: BIZAPPS_MEETINGS_ENTITY_NAME,
         FirstPrimaryKey: { Name: 'ID' },
-        Fields: [{ Name: 'Title' }, { Name: 'Description' }, { Name: 'CoreMeetingID' }, { Name: 'VideoMeetingID' }],
+        Fields: [
+          { Name: 'Name' },
+          { Name: 'Description' },
+          { Name: 'Status' },
+          { Name: 'StartsAt' },
+          { Name: 'EndsAt' },
+          { Name: 'TimeZone' },
+          { Name: 'LocationType' },
+          { Name: 'Visibility' },
+          { Name: 'CoreMeetingID' },
+          { Name: 'VideoMeetingID' },
+        ],
       });
 
       const item = MergeAndDeduplicateMeetHomeMeetings(
@@ -731,7 +742,7 @@ describe('MeetingsResource', () => {
       await resource.SaveMeetingToBizApps(item);
       expect(fakeEntity.LoadFromData).toHaveBeenCalledWith(
         expect.objectContaining({
-          Title: sampleMeeting.Title,
+          Name: sampleMeeting.Title,
           CoreMeetingID: sampleMeeting.ID,
         }),
       );
@@ -779,8 +790,8 @@ describe('MeetingsResource', () => {
         SourceRecordID: dealRecordId,
       };
       const duplicateBizRows = [
-        { ID: 'biz-dup-1', Title: 'Dup 1', CoreMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
-        { ID: 'biz-dup-2', Title: 'Dup 2', VideoMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
+        { ID: 'biz-dup-1', Name: 'Dup 1', CoreMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
+        { ID: 'biz-dup-2', Name: 'Dup 2', VideoMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
       ];
 
       const merged = MergeAndDeduplicateMeetHomeMeetings(
@@ -801,24 +812,50 @@ describe('MeetingsResource', () => {
 
       // 2. BuildBizAppsUpcomingMeetingsFilter adds Status + recent cutoff filter
       const filter = BuildBizAppsUpcomingMeetingsFilter(
-        { Fields: [{ Name: 'Status' }, { Name: 'EndTime' }] } as never,
+        { Fields: [{ Name: 'Status' }, { Name: 'EndsAt' }] } as never,
         new Date('2026-12-15T12:00:00.000Z'),
       );
-      expect(filter).toContain("Status IN ('Scheduled', 'In Progress', 'Live')");
-      expect(filter).toContain("EndTime >= '2026-12-14T12:00:00.000Z'");
+      expect(filter).toContain("Status IN ('Scheduled', 'InProgress')");
+      expect(filter).toContain("EndsAt >= '2026-12-14T12:00:00.000Z'");
 
       // 3. SaveCoreMeetingToBizApps checks for existing row by CoreMeetingID and avoids creating a duplicate
       mockEntityByName.mockReturnValue({
         ID: 'biz-ent-id',
         Name: BIZAPPS_MEETINGS_ENTITY_NAME,
-        Fields: [{ Name: 'ID' }, { Name: 'Title' }, { Name: 'CoreMeetingID' }],
+        Fields: [{ Name: 'ID' }, { Name: 'Name' }, { Name: 'Visibility' }, { Name: 'CoreMeetingID' }],
       });
-      mockRunView.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'existing-biz-row-55' }] });
+      mockRunView.mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'existing-biz-row-55', CoreMeetingID: coreWithDeal.ID, Visibility: 'Private' }],
+      });
       mockGetEntityObject.mockClear();
 
       const dedupSave = await SaveCoreMeetingToBizApps(resource.ProviderToUse as never, coreWithDeal);
       expect(dedupSave).toEqual({ Success: true, BizAppsMeetingID: 'existing-biz-row-55' });
       expect(mockGetEntityObject).not.toHaveBeenCalled();
+
+      // 4. Ongoing BizApps-only meeting (Status='InProgress', EndsAt in future) stays visible on AgendaRows (M10)
+      mockMyMeetings.mockResolvedValueOnce([]);
+      mockEntityByName.mockReturnValue({
+        ID: 'biz-ent-id',
+        Name: BIZAPPS_MEETINGS_ENTITY_NAME,
+        Fields: [{ Name: 'ID' }, { Name: 'Name' }, { Name: 'Status' }, { Name: 'StartsAt' }, { Name: 'EndsAt' }],
+      });
+      mockRunView.mockResolvedValueOnce({
+        Success: true,
+        Results: [
+          {
+            ID: 'biz-ongoing-1',
+            Name: 'Ongoing Executive Sync',
+            Status: 'InProgress',
+            StartsAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+            EndsAt: new Date(Date.now() + 20 * 60_000).toISOString(),
+          },
+        ],
+      });
+      await resource.LoadMeetHomeData();
+      expect(resource.AgendaRows.map((r) => r.Title)).toContain('Ongoing Executive Sync');
+      expect(resource.AgendaRows.find((r) => r.Title === 'Ongoing Executive Sync')?.IsLive).toBe(true);
     });
   });
 
@@ -1953,6 +1990,180 @@ describe('MeetingsResource', () => {
         expect(resource.CanEditMeeting({ ...sampleMeeting, HostUserID: 'user-host' })).toBe(true);
         expect(resource.CanEditMeeting({ ...sampleMeeting, HostUserID: 'someone-else' })).toBe(false);
         expect(resource.CanEditMeeting({ ...sampleMeeting, HostUserID: 'user-host', Status: 'Live' })).toBe(false);
+      });
+
+      it('discards stale Meet Home responses, purges populated cache, and rejects row actions when ProviderToUse switches (R5-H5 & R6-H2)', async () => {
+        const provA = {
+          CurrentUser: { ID: 'user-a' },
+          Entities: [],
+          EntityByName: () => undefined,
+        };
+        const provB = {
+          CurrentUser: { ID: 'user-b' },
+          Entities: [],
+          EntityByName: () => undefined,
+        };
+
+        let activeProvider: object = provA;
+        Object.defineProperty(resource, 'ProviderToUse', {
+          get: () => activeProvider,
+          configurable: true,
+        });
+
+        // Step 1: Populate Meet Home under Provider A
+        mockMyMeetings.mockReset();
+        mockMyMeetings.mockResolvedValueOnce([{ ...sampleMeeting, ID: 'mtg-from-prov-a', Title: 'Secret Tenant A Call' }]);
+        await resource.LoadMeetHomeData();
+        expect(resource.UnifiedMeetings).toHaveLength(1);
+        const staleKey = resource.UnifiedMeetings[0].Key;
+        const staleItem = resource.UnifiedMeetings[0];
+
+        // Step 2: Start a refresh under Provider A, then switch to Provider B before refresh resolves ->
+        // BOTH the stale response AND Provider A's previously populated rows MUST be purged!
+        let releaseProvA: (meetings: MeetingInfo[]) => void = () => undefined;
+        mockMyMeetings.mockImplementationOnce(
+          () =>
+            new Promise<MeetingInfo[]>((resolve) => {
+              releaseProvA = resolve;
+            }),
+        );
+        const refreshA = resource.LoadMeetHomeData();
+        activeProvider = provB;
+        releaseProvA([{ ...sampleMeeting, ID: 'mtg-from-prov-a-2', Title: 'Secret Tenant A Refresh' }]);
+        await refreshA;
+        expect(resource.UnifiedMeetings).toHaveLength(0);
+
+        // Step 3: Populate under Provider B with an OPEN meeting hosted by user-a (so export WOULD succeed without stale guard — R8-L1!),
+        // then switch back to Provider A -> OverflowActionsFor purges cache AND retained provBItem MUST STILL be rejected by SaveMeetingToBizApps & OpenBusinessMeeting!
+        const provAEntitySpy = vi.fn(async () => ({
+          NewRecord: vi.fn(),
+          LoadFromData: vi.fn(async () => true),
+          Save: vi.fn(async () => true),
+          PrimaryKey: { KeyValuePairs: [{ Value: 'should-never-save' }] },
+        }));
+        const provAWithBizApps = {
+          CurrentUser: { ID: 'user-a', Type: 'Owner' },
+          Entities: [{ ID: 'biz-ent-id', Name: BIZAPPS_MEETINGS_ENTITY_NAME }],
+          EntityByName: (name: string) =>
+            name === BIZAPPS_MEETINGS_ENTITY_NAME
+              ? { ID: 'biz-ent-id', Name: BIZAPPS_MEETINGS_ENTITY_NAME, Fields: [{ Name: 'Name' }, { Name: 'CoreMeetingID' }] }
+              : undefined,
+          GetEntityObject: provAEntitySpy,
+        };
+        mockMyMeetings.mockResolvedValueOnce([
+          {
+            ...sampleMeeting,
+            ID: 'mtg-from-prov-b',
+            Title: 'Tenant B Open Call',
+            HostUserID: 'user-a',
+            AccessPolicy: 'Open',
+            SourceEntityID: 'biz-ent-id',
+            SourceRecordID: 'rec-b-1',
+          },
+        ]);
+        await resource.LoadMeetHomeData();
+        expect(resource.UnifiedMeetings).toHaveLength(1);
+        const provBKey = resource.UnifiedMeetings[0].Key;
+        const provBItem = resource.UnifiedMeetings[0];
+
+        activeProvider = provAWithBizApps;
+        mockOpenEntityRecord.mockClear();
+        mockRunView.mockClear();
+        expect(resource.OverflowActionsFor(provBKey)).toBeNull();
+        expect(resource.UnifiedMeetings).toHaveLength(0);
+
+        // Even AFTER clearMeetHomeCache() reset meetHomeLoadedScopeKey=null, retained provBItem MUST NOT trigger export or navigation!
+        await resource.SaveMeetingToBizApps(provBItem);
+        expect(provAEntitySpy).not.toHaveBeenCalled();
+        expect(mockRunView).not.toHaveBeenCalled();
+        await resource.OpenBusinessMeeting(provBItem);
+        expect(mockOpenEntityRecord).not.toHaveBeenCalled();
+
+        // Step 4 (R8-H1): Same provider AND same user-a, changing ONLY x-mj-organization-id in place ->
+        // MUST invalidate cache AND reject stale retained row export/navigation!
+        const orgHeaders = new Map<string, string>([['x-mj-organization-id', 'org-1']]);
+        const orgEntitySpy = vi.fn(async () => ({
+          NewRecord: vi.fn(),
+          LoadFromData: vi.fn(async () => true),
+          Save: vi.fn(async () => true),
+          PrimaryKey: { KeyValuePairs: [{ Value: 'should-never-save-org2' }] },
+        }));
+        const orgScopedProvider = {
+          CurrentUser: { ID: 'user-a', Type: 'Owner' },
+          GetDynamicHeaders: () => orgHeaders,
+          Entities: [{ ID: 'biz-ent-id', Name: BIZAPPS_MEETINGS_ENTITY_NAME }],
+          EntityByName: (name: string) =>
+            name === BIZAPPS_MEETINGS_ENTITY_NAME
+              ? { ID: 'biz-ent-id', Name: BIZAPPS_MEETINGS_ENTITY_NAME, Fields: [{ Name: 'Name' }, { Name: 'CoreMeetingID' }] }
+              : undefined,
+          GetEntityObject: orgEntitySpy,
+        };
+        activeProvider = orgScopedProvider;
+        mockMyMeetings.mockResolvedValueOnce([
+          {
+            ...sampleMeeting,
+            ID: 'mtg-org-1',
+            Title: 'Org 1 Open Call',
+            HostUserID: 'user-a',
+            AccessPolicy: 'Open',
+            SourceEntityID: 'biz-ent-id',
+            SourceRecordID: 'rec-org-1',
+          },
+        ]);
+        await resource.LoadMeetHomeData();
+        expect(resource.UnifiedMeetings).toHaveLength(1);
+        const org1Key = resource.UnifiedMeetings[0].Key;
+        const org1Item = resource.UnifiedMeetings[0];
+
+        // Switch ONLY x-mj-organization-id in place on the SAME provider & user!
+        orgHeaders.set('x-mj-organization-id', 'org-2');
+        mockOpenEntityRecord.mockClear();
+        mockRunView.mockClear();
+        expect(resource.OverflowActionsFor(org1Key)).toBeNull();
+        expect(resource.UnifiedMeetings).toHaveLength(0);
+        await resource.SaveMeetingToBizApps(org1Item);
+        expect(orgEntitySpy).not.toHaveBeenCalled();
+        expect(mockRunView).not.toHaveBeenCalled();
+        await resource.OpenBusinessMeeting(org1Item);
+        expect(mockOpenEntityRecord).not.toHaveBeenCalled();
+
+        // Step 5 (R8-H1 completion): Org switches IN PLACE while SaveMeetingToBizApps is awaiting Save() ->
+        // MUST discard stale BizAppsNotice and MUST NOT attach org-1's BizAppsMeetingID onto org-2's matching row!
+        orgHeaders.set('x-mj-organization-id', 'org-1');
+        let releaseOrg1Save: () => void = () => undefined;
+        orgEntitySpy.mockImplementationOnce(async () => ({
+          NewRecord: vi.fn(),
+          LoadFromData: vi.fn(async () => true),
+          Save: vi.fn(
+            () =>
+              new Promise<boolean>((resolve) => {
+                releaseOrg1Save = () => resolve(true);
+              }),
+          ),
+          PrimaryKey: { KeyValuePairs: [{ Value: 'biz-from-org-1' }] },
+        }));
+        mockMyMeetings.mockResolvedValueOnce([
+          { ...sampleMeeting, ID: 'mtg-shared-key', Title: 'Org 1 Secret Title', HostUserID: 'user-a', AccessPolicy: 'Open' },
+        ]);
+        await resource.LoadMeetHomeData();
+        const org1LiveItem = resource.UnifiedMeetings[0];
+        const inFlightExport = resource.SaveMeetingToBizApps(org1LiveItem);
+        await vi.waitFor(() => expect(orgEntitySpy).toHaveBeenCalledTimes(1));
+
+        // Switch org in place and load org-2's row with the same key BEFORE org-1's Save() resolves!
+        orgHeaders.set('x-mj-organization-id', 'org-2');
+        mockMyMeetings.mockResolvedValueOnce([
+          { ...sampleMeeting, ID: 'mtg-shared-key', Title: 'Org 2 Row', HostUserID: 'user-a', AccessPolicy: 'Open' },
+        ]);
+        await resource.LoadMeetHomeData();
+        releaseOrg1Save();
+        await inFlightExport;
+
+        expect(resource.BizAppsNotice).toBeNull();
+        expect(resource.BizAppsError).toBeNull();
+        expect(resource.UnifiedMeetings[0].BizAppsMeetingID).toBeNull();
+        expect(staleKey).toBeTruthy();
+        expect(staleItem).toBeTruthy();
       });
     });
   });

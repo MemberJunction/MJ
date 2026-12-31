@@ -630,7 +630,7 @@ export class AssembleMyBriefingAction extends BaseAction {
         const timeoutSentinel = Symbol('BRIEFING_CONTRIBUTOR_TIMEOUT');
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
         try {
-            const runPromise = ActionEngineServer.Instance.RunAction({
+            const runPromise = ActionEngineServer.Instance.RunNestedAction({
                 Action: action,
                 Params: [
                     { Name: 'HorizonDays', Type: 'Input', Value: horizonDays },

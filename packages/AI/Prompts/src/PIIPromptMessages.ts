@@ -117,11 +117,26 @@ function acceptToken(stack: JSONFrame[], tokens: TextToken[], raw: string, end: 
  * advances from the current offset. A failed candidate remains part of the surrounding prose,
  * and searching resumes at the rejected token, never at each nested opening delimiter.
  */
+function skipJsonWhitespace(source: string, index: number): number {
+    let i = index;
+    while (i < source.length) {
+        const code = source.charCodeAt(i);
+        if (code === 32 || code === 9 || code === 10 || code === 13) i++;
+        else break;
+    }
+    return i;
+}
+
+function skipAnyWhitespace(source: string, index: number): number {
+    let i = index;
+    while (i < source.length && /\s/.test(source[i])) i++;
+    return i;
+}
+
 function scanText(source: string): TextToken[] {
     const tokens: TextToken[] = [];
     const opening = /[{\[]|(?:^|```(?:json)?)\s*"/gi;
-    const lexeme = /[ \t\r\n]*("|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\],:])/y;
-    const endOfStringDocument = /\s*(?:```|$)/y;
+    const lexeme = /"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\],:]/y;
     let plainStart = 0; // Include the full prefix before the first JSON document.
     const addProse = (end: number) => {
         if (end > plainStart) tokens.push({ start: plainStart, end, value: source.slice(plainStart, end), kind: 'prose' });
@@ -133,17 +148,17 @@ function scanText(source: string): TextToken[] {
             // A standalone JSON string needs escaping too. Keep quotes within ordinary prose literal.
             const raw = readString(source, start);
             if (!raw) continue;
-            endOfStringDocument.lastIndex = start + raw.length;
-            if (!endOfStringDocument.test(source)) continue;
+            const afterRaw = skipAnyWhitespace(source, start + raw.length);
+            if (afterRaw < source.length && !source.startsWith('```', afterRaw)) continue;
             opening.lastIndex = start + raw.length;
             candidate.push({ start, end: opening.lastIndex, value: JSON.parse(raw), kind: 'string' });
         } else {
             const stack = [openFrame(source[start])];
             while (stack.length) {
-                lexeme.lastIndex = opening.lastIndex;
-                const head = lexeme.exec(source)?.[1];
+                const offset = skipJsonWhitespace(source, opening.lastIndex);
+                lexeme.lastIndex = offset;
+                const head = lexeme.exec(source)?.[0];
                 if (!head) break;
-                const offset = lexeme.lastIndex - head.length;
                 const raw = head === '"' ? readString(source, offset) : head;
                 if (!raw || !acceptToken(stack, candidate, raw, offset + raw.length)) break;
                 opening.lastIndex = offset + raw.length;

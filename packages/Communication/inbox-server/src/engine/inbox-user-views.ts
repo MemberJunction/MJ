@@ -6,7 +6,7 @@
  *   via explicit seeded IDs or trusted shared DisplayState metadata (never by custom view Name, R1-M6).
  * - Standard status views compile effective-snooze predicates before SQL paging & counting (R1-M5).
  * - Custom views ALWAYS compile from allowlisted structured `FilterState` checked against the caller's
- *   live FLS `GetDeniedReadFields(user)` on every execution — raw stored `WhereClause` /
+ *   live FLS `GetEffectiveDeniedReadFields(user)` on every execution — raw stored `WhereClause` /
  *   `SmartFilterWhereClause` SQL is NEVER trusted blindly (R1-H9).
  * - Sort ordering is compiled strictly from allowlisted columns with deterministic `ID ASC` tie-breaker
  *   and mirrored identically for multi-account JS merge (R1-M4).
@@ -1087,8 +1087,8 @@ export async function SaveInboxUserView(
     viewEntity.IsDefault = false;
   }
 
-  const deniedReadFields = threadsEntity.FieldLevelSecurityApplies
-    ? threadsEntity.GetDeniedReadFields(user)
+  const deniedReadFields = threadsEntity.EffectiveReadFieldSecurityApplies
+    ? threadsEntity.GetEffectiveDeniedReadFields(user)
     : new Set<string>();
 
   const existingHasUnstructuredWhere =

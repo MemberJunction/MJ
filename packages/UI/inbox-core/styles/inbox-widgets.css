@@ -22,6 +22,10 @@
     position: relative;
   }
 
+  .mj-inbox-root[data-scheduling-active='true'] {
+    height: auto;
+  }
+
   .mj-inbox-root *,
   .mj-inbox-root *::before,
   .mj-inbox-root *::after {
@@ -115,6 +119,11 @@
     color: var(--mj-inbox-text-muted);
     font-size: 12.5px;
     transition: border-color var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-search-trigger[hidden],
+  .mj-inbox-nav-restore[hidden] {
+    display: none;
   }
 
   .mj-inbox-search-trigger:hover {
@@ -1651,6 +1660,23 @@
     background: var(--mj-inbox-bg-subtle);
   }
 
+  .mj-inbox-account-telemetry {
+    font-size: 11px;
+    color: var(--mj-inbox-text-muted);
+    line-height: 1.35;
+  }
+
+  .mj-inbox-account-sync-error {
+    font-size: 11.5px;
+    color: var(--mj-inbox-danger);
+    background: var(--mj-inbox-danger-soft);
+    border: 1px solid var(--mj-inbox-danger-border);
+    border-radius: var(--mj-inbox-radius-sm);
+    padding: 6px 9px;
+    line-height: 1.35;
+    word-break: break-word;
+  }
+
   .mj-inbox-account-row {
     display: flex;
     align-items: center;
@@ -3168,6 +3194,10 @@
     display: flex;
     align-items: center;
     gap: 2px;
+  }
+
+  .mj-inbox-nav-restore[hidden] {
+    display: none;
   }
 
   .mj-inbox-rail-head .mj-inbox-rail-label { margin-inline-end: auto; }
@@ -6716,8 +6746,8 @@
   .mj-inbox-chat-hover-pill {
     position: absolute;
     top: -26px;
-    right: 12px;
-    left: auto;
+    left: 4px;
+    right: auto;
     z-index: var(--mj-z-dropdown);
     display: inline-flex;
     align-items: center;
@@ -6740,13 +6770,13 @@
     position: absolute;
     left: 0;
     right: 0;
-    bottom: -10px;
-    height: 10px;
+    bottom: -12px;
+    height: 12px;
   }
 
   .mj-inbox-chat-row[data-self='true'] .mj-inbox-chat-hover-pill {
     left: auto;
-    right: 12px;
+    right: 4px;
     max-width: calc(100cqi - 24px);
   }
 
@@ -6826,8 +6856,10 @@
     max-width: min(320px, 100cqi);
   }
 
-  .mj-inbox-chat-row:hover .mj-inbox-chat-hover-pill,
-  .mj-inbox-chat-row:focus-within .mj-inbox-chat-hover-pill,
+  /* Scope hover strictly to the message bubble itself and the floating pill (never empty row whitespace) */
+  .mj-inbox-chat-bubble:hover ~ .mj-inbox-chat-hover-pill,
+  .mj-inbox-chat-hover-pill:hover,
+  .mj-inbox-chat-bubble-wrap:focus-within .mj-inbox-chat-hover-pill,
   .mj-inbox-chat-row[data-actions-open='true'] .mj-inbox-chat-hover-pill {
     opacity: 1;
     pointer-events: auto;
@@ -6839,7 +6871,7 @@
     gap: 2px;
     position: relative;
     opacity: 1;
-    pointer-events: auto;
+    pointer-events: inherit;
     border: none;
     background: transparent;
     padding: 0;
@@ -6848,7 +6880,7 @@
 
   .mj-inbox-chat-hover-pill .mj-inbox-quick-react-picker {
     opacity: 1;
-    pointer-events: auto;
+    pointer-events: inherit;
     border: none;
     background: transparent;
     padding: 0;

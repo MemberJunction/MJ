@@ -22,7 +22,7 @@ import type {
   InboxAIService,
 } from '../ai/inbox-ai-service.js';
 import type { ResolvedInboxPolicyResult } from '../governance/governance-policy-engine.js';
-import type { ProviderActionDescriptor } from '../registries/base-channel-provider.js';
+import type { InboxCachePolicy, ProviderActionDescriptor } from '../registries/base-channel-provider.js';
 import type {
   InboxRuleEvaluationResult,
   InboxRuleRecord,
@@ -79,6 +79,12 @@ export interface InboxLoadedTriageContext {
   UserRoleNames: string[];
   ImportedSourceTags: string[];
   IsVIP: boolean;
+  /**
+   * Effective channel cache policy resolved fail-closed from the channel driver and
+   * `MJ: Inbox Channel Types.CapabilitiesJSON`. When `'NoCache'`, AI triage tiers and
+   * persisted prose summaries/provenance are strictly suppressed.
+   */
+  CachePolicy?: InboxCachePolicy;
   /**
    * True on an Ingestion retry when `MJ: Inbox Messages.MetadataJSON.triageCoreAppliedAt` is
    * already present — even on legacy messages written before `triageCommittedState` existed
@@ -249,6 +255,7 @@ export type InboxTriageEscalationReason = 'Urgent' | 'VIP';
  * when transient failures prevent full ingestion triage/automation/escalation completion (Astra R7-M15, R10-M7 / Opus R10-M4).
  */
 export type InboxTriagePendingReason =
+  | 'INGESTION_PENDING'
   | 'RULE_LOAD_FAILED'
   | 'WORKFLOW_RESOLUTION_FAILED'
   | 'SUPERSESSION_CHECK_FAILED'

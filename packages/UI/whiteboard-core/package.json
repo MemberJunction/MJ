@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/whiteboard-core",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Pure L0 framework-free, MJ-free collaborative whiteboard core: typed multi-page WhiteboardState engine with undo/redo & perception deltas, AI agent tool API, self-contained HTML/SVG export, item protection, context menu & tool roster models, and sandboxed widget bridge/protocol/broker.",
   "type": "module",
   "mjUILayer": "L0",
@@ -44,6 +44,6 @@
     "vitest": "^4.0.18"
   },
   "dependencies": {
-    "@memberjunction/diagram-core": "6.3.0-edge.7"
+    "@memberjunction/diagram-core": "6.3.0-edge.8"
   }
 }

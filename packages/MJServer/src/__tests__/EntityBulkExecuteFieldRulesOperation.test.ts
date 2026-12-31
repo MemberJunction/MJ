@@ -42,6 +42,7 @@ function makeField(overrides: Partial<EntityFieldInfo> & { Name: string }): Enti
         AllowUpdateAPI: true,
         ReadOnly: false,
         TSType: EntityFieldTSType.String,
+        DeclaredColumnRecord: { Kind: 'None' },
         ...overrides,
     } as EntityFieldInfo;
 }
@@ -65,7 +66,9 @@ function makeEntityInfo(opts: { deniedRead?: string[]; deniedUpdate?: string[]; 
         CanUpdate: opts.canUpdate ?? true,
         CanDelete: false,
     });
-    entity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set((opts.deniedRead ?? []).map((f) => f.toLowerCase())));
+    const deniedRead = new Set((opts.deniedRead ?? []).map((f) => f.toLowerCase()));
+    entity.GetDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
+    entity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
     entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set((opts.deniedUpdate ?? []).map((f) => f.toLowerCase())));
     return entity;
 }
@@ -366,7 +369,9 @@ describe('EntityBulkExecuteFieldRulesServerOperation', () => {
         const peopleEntity = new EntityInfo({ ID: 'ent-people', Name: 'People', AllowUpdateAPI: true });
         Object.defineProperty(peopleEntity, 'Fields', { value: peopleFields, configurable: true });
         peopleEntity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
-        peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+        const emptyDenied = new Set<string>();
+        peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(emptyDenied);
+        peopleEntity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(emptyDenied);
         peopleEntity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
 
         const user = makeUser();
@@ -428,7 +433,9 @@ describe('EntityBulkExecuteFieldRulesServerOperation', () => {
         }
 
         // FLS check: when FirstName & LastName are denied read, RecordDisplayName degrades safely to RecordKey
-        peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set(['firstname', 'lastname']));
+        const flsDenied = new Set(['firstname', 'lastname']);
+        peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(flsDenied);
+        peopleEntity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(flsDenied);
         const flsPreview = await op.ExecuteServer(
             {
                 EntityName: 'People',

@@ -1,3 +1,5 @@
+import { Component } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { CreateFailClosedGovernancePolicy, type InboxWorkspaceData } from '@memberjunction/inbox-core';
@@ -702,6 +704,302 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
     } finally {
       fixture.destroy();
       globalThis.IntersectionObserver = origIO;
+    }
+  });
+
+  it('fences previous user loader when Angular updates CurrentUserID before Callbacks on user switch', async () => {
+    const now = new Date();
+    const eventStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0, 0).toISOString();
+    const eventEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 0, 0, 0).toISOString();
+    const userASource = {
+      SourceID: 'acct-a::primary',
+      AccountID: 'acct-a',
+      CalendarID: 'primary',
+      DisplayName: 'Work',
+      AccountEmail: 'a@example.com',
+      ProviderDriver: 'OutlookGraph',
+      ProviderName: 'Microsoft Graph',
+      ColorSlot: 'brand' as const,
+      IsPrimary: true,
+      CanEdit: true,
+      Visible: true,
+      BlocksAvailability: true,
+      HealthStatus: 'Healthy' as const,
+      Capabilities: {
+        SupportsCalendarRead: true,
+        SupportsCalendarWrite: true,
+        SupportsFreeBusy: true,
+        SupportsFindMeetingTimes: true,
+        SupportsRSVP: true,
+        SupportsRecurrence: true,
+        SupportsOnlineMeetingCreation: true,
+        OnlineMeetingProvider: 'teams' as const,
+        SupportsMultipleCalendars: true,
+        SupportsRoomResources: false,
+        SupportsIncrementalSync: false,
+      },
+    };
+    const userAEvent = {
+      ID: 'acct-a::primary::secret-a',
+      SourceID: 'acct-a::primary',
+      AccountID: 'acct-a',
+      CalendarID: 'primary',
+      ExternalEventID: 'secret-a',
+      Subject: 'User A Confidential',
+      StartIso: eventStart,
+      EndIso: eventEnd,
+      IsAllDay: false,
+      IsOrganizer: true,
+      Attendees: [],
+      IsCancelled: false,
+      ShowAs: 'busy' as const,
+      ResponseStatus: 'Accepted' as const,
+      ColorSlot: 'brand' as const,
+      ProviderLabel: 'Outlook',
+    };
+    const loaderA = vi.fn(async () => ({
+      Success: true,
+      Events: [userAEvent],
+      Sources: [userASource],
+      IncompleteSources: [],
+    }));
+    const loaderB = vi.fn(async () => ({
+      Success: true,
+      Events: [],
+      Sources: [userASource],
+      IncompleteSources: [],
+    }));
+
+    const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, {
+      imports: [MJInboxWorkspaceComponent],
+      inputs: {
+        Data: { ...buildTestData(), InitialView: 'calendar' },
+        CurrentUserID: 'user-a',
+        Callbacks: { OnLoadCalendarEvents: loaderA },
+      },
+    });
+    try {
+      const comp = fixture.componentInstance;
+      const root = fixture.nativeElement as HTMLElement;
+      await vi.waitFor(() => {
+        expect(root.textContent).toContain('User A Confidential');
+      });
+
+      // Simulate Angular updating CurrentUserID BEFORE Callbacks in the same change detection pass!
+      comp.CurrentUserID = 'user-b';
+      comp.Callbacks = { OnLoadCalendarEvents: loaderB };
+      fixture.detectChanges();
+
+      await vi.waitFor(() => {
+        expect(loaderB).toHaveBeenCalled();
+        expect(root.textContent).not.toContain('User A Confidential');
+      });
+
+      // Switching Day -> Week must NOT resurrect User A's event from cache!
+      root.querySelector<HTMLButtonElement>('[data-testid="cal-view-day-btn"]')?.click();
+      root.querySelector<HTMLButtonElement>('[data-testid="cal-view-week-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(root.textContent).not.toContain('User A Confidential');
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('projects [mjInboxSchedulingContent] cleanly below the unified 3-tab switcher row in L1A Angular', () => {
+    @Component({
+      standalone: true,
+      imports: [MJInboxWorkspaceComponent],
+      template: `
+        <mj-inbox-workspace
+          [Data]="Data"
+          [Callbacks]="Callbacks"
+          [ShowSchedulingTab]="true"
+          [SchedulingActive]="SchedulingActive"
+          (SchedulingActiveChange)="OnSchedulingChange($event)"
+        >
+          @if (SchedulingActive) {
+            <div mjInboxSchedulingContent data-testid="projected-scheduling-panel">Scheduling Body</div>
+          }
+        </mj-inbox-workspace>
+      `,
+    })
+    class SchedulingHostComponent {
+      public Data = buildTestData();
+      public Callbacks = {
+        OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+      };
+      public SchedulingActive = false;
+      public Events: Array<{ Active: boolean; TargetMode?: 'inbox' | 'calendar' }> = [];
+      public OnSchedulingChange(ev: { Active: boolean; TargetMode?: 'inbox' | 'calendar' }): void {
+        this.Events.push(ev);
+        this.SchedulingActive = ev.Active;
+      }
+    }
+
+    const fixture = TestBed.createComponent(SchedulingHostComponent);
+    try {
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelectorAll('[data-testid="inbox-workspace-switcher"]').length).toBe(1);
+      expect(root.querySelector('[data-testid="projected-scheduling-panel"]')).toBeNull();
+
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingActive).toBe(true);
+      expect(root.querySelector('[data-testid="projected-scheduling-panel"]')?.textContent).toBe('Scheduling Body');
+      expect(root.querySelector('[data-testid="inbox-mode-scheduling-btn"]')?.getAttribute('aria-pressed')).toBe('true');
+
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingActive).toBe(false);
+      expect(root.querySelector('[data-testid="projected-scheduling-panel"]')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-mode-calendar-btn"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(fixture.componentInstance.Events).toEqual([
+        { Active: true, TargetMode: undefined },
+        { Active: false, TargetMode: 'calendar' },
+      ]);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('synchronizes Scheduling slot in standalone L1A Angular even without an output subscriber (Astra M2)', () => {
+    @Component({
+      standalone: true,
+      imports: [MJInboxWorkspaceComponent],
+      template: `
+        <mj-inbox-workspace [Data]="Data" [ShowSchedulingTab]="true">
+          <div mjInboxSchedulingContent data-testid="standalone-sched-slot">Standalone Scheduling</div>
+        </mj-inbox-workspace>
+      `,
+    })
+    class StandaloneHostComponent {
+      public Data = buildTestData();
+    }
+
+    const fixture = TestBed.createComponent(StandaloneHostComponent);
+    try {
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelector('[data-testid="standalone-sched-slot"]')).toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!.click();
+      fixture.detectChanges();
+      expect(root.querySelector('[data-testid="standalone-sched-slot"]')?.textContent).toBe('Standalone Scheduling');
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!.click();
+      fixture.detectChanges();
+      expect(root.querySelector('[data-testid="standalone-sched-slot"]')).toBeNull();
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('keeps Scheduling slot synchronized after imperative UpdateSchedulingActive(true) without ShowSchedulingTab (Astra M2a)', () => {
+    const impFixture = RenderComponentFixture(MJInboxWorkspaceComponent, {
+      imports: [MJInboxWorkspaceComponent],
+    });
+    try {
+      impFixture.componentInstance.Data = buildTestData();
+      impFixture.detectChanges();
+      impFixture.componentInstance.UpdateSchedulingActive(true);
+      impFixture.detectChanges();
+      const impRoot = impFixture.nativeElement as HTMLElement;
+      expect(impFixture.componentInstance.SchedulingActive).toBe(true);
+      expect(impRoot.querySelector('[data-testid="inbox-scheduling-slot"]')).not.toBeNull();
+
+      impRoot.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!.click();
+      impFixture.detectChanges();
+      expect(impFixture.componentInstance.SchedulingActive).toBe(false);
+      expect(impRoot.querySelector('[data-testid="inbox-scheduling-slot"]')).toBeNull();
+
+      // Astra R3-M3 & R4-M3: hiding ShowSchedulingTab cleanly exits Scheduling AND blocks activation while hidden
+      impFixture.componentInstance.UpdateSchedulingActive(true);
+      impFixture.detectChanges();
+      expect(impFixture.componentInstance.SchedulingActive).toBe(true);
+      impFixture.componentInstance.ShowSchedulingTab = false;
+      impFixture.detectChanges();
+      expect(impFixture.componentInstance.SchedulingActive).toBe(false);
+      expect(impRoot.querySelector('[data-testid="inbox-scheduling-slot"]')).toBeNull();
+      impFixture.componentInstance.SchedulingActive = true;
+      impFixture.detectChanges();
+      expect(impFixture.componentInstance.SchedulingActive).toBe(false);
+      expect(impRoot.querySelector('[data-testid="inbox-scheduling-slot"]')).toBeNull();
+    } finally {
+      impFixture.destroy();
+    }
+  });
+
+  it('defers controlled Scheduling transitions until host accepts and suppresses Data-driven view emissions on simultaneous entry (Astra R5-M1, R5-M2)', () => {
+    const viewEmissions: string[] = [];
+    @Component({
+      standalone: true,
+      imports: [MJInboxWorkspaceComponent],
+      template: `
+        <mj-inbox-workspace
+          [Data]="Data"
+          [SchedulingActive]="SchedulingActive"
+          [ShowSchedulingTab]="ShowSchedulingTab"
+          (SchedulingActiveChange)="OnSchedulingChange($event)"
+          (ViewStateChanged)="OnViewChanged($event.View)"
+        >
+          <div mjInboxSchedulingContent data-testid="controlled-sched-slot">Controlled</div>
+        </mj-inbox-workspace>
+      `,
+    })
+    class ControlledHostComponent {
+      public Data: InboxWorkspaceData = { ...buildTestData(), IsLoading: true };
+      public ShowSchedulingTab = true;
+      public SchedulingActive = false;
+      public AllowTransition = false;
+      public Requests: Array<{ Active: boolean; TargetMode?: 'inbox' | 'calendar' }> = [];
+      public OnSchedulingChange(ev: { Active: boolean; TargetMode?: 'inbox' | 'calendar' }): void {
+        this.Requests.push(ev);
+        if (this.AllowTransition) {
+          this.SchedulingActive = ev.Active;
+        }
+      }
+      public OnViewChanged(view: string): void {
+        viewEmissions.push(view);
+      }
+    }
+
+    const fixture = TestBed.createComponent(ControlledHostComponent);
+    try {
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+
+      // R5-M1: Parent declines transition -> Scheduling must NOT activate
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.Requests).toEqual([{ Active: true, TargetMode: undefined }]);
+      expect(fixture.componentInstance.SchedulingActive).toBe(false);
+      expect(root.querySelector('[data-testid="controlled-sched-slot"]')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-mode-scheduling-btn"]')?.getAttribute('aria-pressed')).toBe('false');
+
+      // R5-M2 & R6-L2: Simultaneous [Data] hydration (IsLoading true -> false with InitialView='starred')
+      // + [SchedulingActive]="true" must NOT emit stale view change
+      viewEmissions.length = 0;
+      fixture.componentInstance.Data = { ...buildTestData(), IsLoading: false, InitialView: 'starred' };
+      fixture.componentInstance.SchedulingActive = true;
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      expect(viewEmissions).toEqual([]);
+      expect(root.querySelector('[data-testid="controlled-sched-slot"]')?.textContent).toBe('Controlled');
+      expect(root.querySelector('[data-testid="inbox-mode-scheduling-btn"]')?.getAttribute('aria-pressed')).toBe('true');
+
+      // R6-M1: Simultaneously enabling SchedulingActive BEFORE ShowSchedulingTab in template order activates cleanly
+      fixture.componentInstance.ShowSchedulingTab = false;
+      fixture.componentInstance.SchedulingActive = false;
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      expect(root.querySelector('[data-testid="controlled-sched-slot"]')).toBeNull();
+      fixture.componentInstance.SchedulingActive = true;
+      fixture.componentInstance.ShowSchedulingTab = true;
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      expect(root.querySelector('[data-testid="controlled-sched-slot"]')?.textContent).toBe('Controlled');
+      expect(root.querySelector('[data-testid="inbox-mode-scheduling-btn"]')?.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      fixture.destroy();
     }
   });
 });

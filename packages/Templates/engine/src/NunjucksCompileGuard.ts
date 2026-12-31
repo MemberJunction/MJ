@@ -11,11 +11,12 @@
  * @module @memberjunction/templates
  */
 import nunjucks from 'nunjucks';
-import { IsInheritedMemberName } from './InheritedMemberNames';
-import { TemplateSandboxError } from './TemplateSandboxError';
+import { IsInheritedMemberName } from './InheritedMemberNames.js';
+import { TemplateSandboxError } from './TemplateSandboxError.js';
 
 /** A node of a parsed nunjucks template. nunjucks stores the node's fields as own properties. */
 interface TemplateNode {
+    readonly [field: string]: unknown;
     readonly typename: string;
     readonly lineno: number;
     readonly colno: number;
@@ -26,7 +27,7 @@ interface NunjucksInternals {
     nodes: { Node: abstract new (...args: never[]) => TemplateNode };
     compiler: { Compiler: { prototype: { _getNodeName(node: unknown): string } } };
 }
-const NUNJUCKS = nunjucks as unknown as NunjucksInternals;
+const NUNJUCKS = nunjucks as typeof nunjucks & NunjucksInternals;
 
 /**
  * Letters, combining marks, decimal digits, connector punctuation (such as `_`) and `$`. Each one is safe
@@ -51,13 +52,13 @@ const UNSAFE_CALL_NAME_CHARACTERS = /[\\\r\n\u2028\u2029]/;
  * `NunjucksCompileGuard.test.ts` compiles every kind of loop body and checks this list against the
  * generated code.
  */
-const RESERVED_LOOP_NAMES: ReadonlySet<string> = new Set([
-    'env', 'context', 'frame', 'runtime', 'cb', 'next', 'lineno', 'colno', 'output', 'tasks',
+const RESERVED_BINDING_NAMES: ReadonlySet<string> = new Set([
+    'callback', 'template', 'result', 'env', 'context', 'frame', 'runtime', 'cb', 'next', 'lineno', 'colno', 'output', 'tasks',
     'parentTemplate', 'callerFrame', 'kwargs', 'Object', 'Math', 'Error', 'undefined', 'Infinity',
 ]);
 
 /** Prefixes of generated identifiers: temporaries (`t_3`, `macro_t_3`, `hole_0`), blocks (`b_`), macro arguments (`l_`). */
-const RESERVED_LOOP_NAME_PREFIX = /^(?:t|macro_t|hole|b|l)_/;
+const RESERVED_BINDING_NAME_PREFIX = /^(?:t|macro_t|hole|b|l)_/;
 
 /**
  * Checks a parsed nunjucks template, and throws a {@link TemplateSandboxError} if a name in it could
@@ -128,16 +129,19 @@ class TemplateTreeCheck {
             case 'Set':
                 return asArray(property(node, 'targets')).forEach((target) => this.checkBindingName(target, node));
             case 'For':
-            case 'AsyncEach':
-            case 'AsyncAll':
                 return this.checkLoopNames(node);
             case 'Macro':
             case 'Caller':
                 return this.checkMacroNames(node);
+            case 'AsyncEach':
+            case 'AsyncAll':
+                this.checkLoopNames(node);
+                throw refusal(node.typename + ' is not supported in templates', node);
+            case 'Include':
             case 'Import':
-                return this.checkBindingName(property(node, 'target'), node);
             case 'FromImport':
-                return this.checkImportedNames(node);
+            case 'Extends':
+                throw refusal(node.typename + ' is not supported in templates', node);
             case 'Block':
                 return this.checkBindingName(property(node, 'name'), node);
             case 'Super':
@@ -168,7 +172,8 @@ class TemplateTreeCheck {
     /** A name that `set`, a loop, `import`, `from` or `macro` binds as a variable, or a block name. */
     private checkBindingName(nameNode: unknown, owner: TemplateNode): void {
         this.checkName(nameNode, owner);
-        this.refuseInheritedName(nameValue(nameNode), owner, 'a variable, macro or block name');
+        const name = nameValue(nameNode) ?? '';
+        this.refuseInheritedName(name, owner, 'a variable, macro or block name');
     }
 
     /** nunjucks finds a filter in a plain object, so a name it inherits would resolve to the inherited member. */
@@ -209,49 +214,26 @@ class TemplateTreeCheck {
         const loopNames = isNode(name) && name.typename === 'Array' ? asArray(property(name, 'children')) : [name];
         for (const loopName of loopNames) {
             this.checkBindingName(loopName, node);
-            const value = nameValue(loopName) ?? '';
-            if (RESERVED_LOOP_NAMES.has(value) || RESERVED_LOOP_NAME_PREFIX.test(value)) {
-                throw refusal(`Templates may not use "${value}" as a loop variable`, node);
+            const binding = nameValue(loopName) ?? '';
+            if (RESERVED_BINDING_NAMES.has(binding) || RESERVED_BINDING_NAME_PREFIX.test(binding)) {
+                throw refusal('Reserved template binding: ' + binding, node);
             }
         }
     }
 
-    /** Positional arguments, and the keys of a trailing keyword-argument dictionary, become names. */
     private checkMacroNames(node: TemplateNode): void {
         this.checkBindingName(property(node, 'name'), node);
         const args = asArray(property(property(node, 'args'), 'children'));
         args.forEach((arg, index) => {
             const isKeywordArguments = index === args.length - 1 && isNode(arg) && (arg.typename === 'Dict' || arg.typename === 'KeywordArgs');
             if (!isKeywordArguments) {
-                this.checkArgumentName(arg, node);
+                this.checkBindingName(arg, node);
                 return;
             }
-            asArray(property(arg, 'children')).forEach((pair) => this.checkArgumentName(property(pair, 'key'), node));
+            asArray(property(arg, 'children')).forEach((pair) => this.checkBindingName(property(pair, 'key'), node));
         });
     }
 
-    /**
-     * A macro or call-block argument. When a call leaves out a positional argument, nunjucks fills it from the
-     * call's keyword arguments, so an argument named after a member every object inherits would read that member.
-     */
-    private checkArgumentName(nameNode: unknown, owner: TemplateNode): void {
-        this.checkName(nameNode, owner);
-        this.refuseInheritedName(nameValue(nameNode), owner, 'a macro or call-block argument');
-    }
-
-    /** The names `from ... import` reads from the imported template, and the names it binds. */
-    private checkImportedNames(node: TemplateNode): void {
-        for (const entry of asArray(property(property(node, 'names'), 'children'))) {
-            if (isNode(entry) && entry.typename === 'Pair') {
-                this.checkBindingName(property(entry, 'key'), node);
-                this.checkBindingName(property(entry, 'value'), node);
-            } else {
-                this.checkBindingName(entry, node);
-            }
-        }
-    }
-
-    /** The compiler writes an extension tag's registered name and method into double-quoted strings. */
     private checkExtensionCall(node: TemplateNode): void {
         for (const value of [property(node, 'extName'), property(node, 'prop')]) {
             if (typeof value !== 'string' || UNSAFE_STRING_CHARACTERS.test(value)) {
@@ -287,7 +269,7 @@ function isPatternLiteral(value: unknown, owner: TemplateNode | undefined, field
 
 /** A node's field, or `undefined` when the value is not a node. */
 function property(node: unknown, key: string): unknown {
-    return isNode(node) ? (node as unknown as { readonly [field: string]: unknown })[key] : undefined;
+    return isNode(node) ? node[key] : undefined;
 }
 
 function asArray(value: unknown): readonly unknown[] {

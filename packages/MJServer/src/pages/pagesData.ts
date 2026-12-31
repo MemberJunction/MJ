@@ -16,6 +16,7 @@ import type {
     MJPageWidgetTypeEntity,
     MJSplitTestVariantEntity,
 } from '@memberjunction/core-entities';
+import { RunWithPagePasswordHashRead } from '@memberjunction/core-entities-server';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     BlockRegistry,
@@ -204,6 +205,48 @@ export class PagesDataAccess {
     /** A page by ID, or null. */
     public async LoadPage(pageID: string): Promise<MJPageEntity | null> {
         return this.loadCurrent<MJPageEntity>('MJ: Pages', pageID);
+    }
+
+    /**
+     * Loads a page's password-protection columns inside the server-only trusted hash-read scope
+     * (`BypassCache: true`) so password rotation/removal invalidates unlock cookies immediately.
+     * Callers MUST NEVER serialize `PasswordHash` to any client response or log.
+     */
+    public async LoadPagePasswordState(pageID: string): Promise<{
+        IsPasswordProtected: boolean;
+        PasswordHash: string | null;
+        PasswordHint: string | null;
+        PasswordUpdatedAt: Date | string | null;
+    } | null> {
+        return RunWithPagePasswordHashRead(async () => {
+            const result = await this.runView.RunView<{
+                ID: string;
+                IsPasswordProtected: boolean;
+                PasswordHash: string | null;
+                PasswordHint: string | null;
+                PasswordUpdatedAt: Date | string | null;
+            }>(
+                {
+                    EntityName: 'MJ: Pages',
+                    ExtraFilter: `ID='${EscapeSQLString(pageID)}'`, // pk-filter-ok: MJ: Pages has single PK ID
+                    Fields: ['ID', 'IsPasswordProtected', 'PasswordHash', 'PasswordHint', 'PasswordUpdatedAt'],
+                    BypassCache: true,
+                    ResultType: 'simple',
+                    MaxRows: 1,
+                },
+                this.ContextUser,
+            );
+            if (!result.Success || result.Results.length === 0) {
+                return null;
+            }
+            const row = result.Results[0];
+            return {
+                IsPasswordProtected: Boolean(row.IsPasswordProtected),
+                PasswordHash: row.PasswordHash ?? null,
+                PasswordHint: row.PasswordHint ?? null,
+                PasswordUpdatedAt: row.PasswordUpdatedAt ?? null,
+            };
+        });
     }
 
     private async loadCurrent<T extends MJPageEntity | MJPageVersionEntity>(name: 'MJ: Pages' | 'MJ: Page Versions', id: string): Promise<T | null> {

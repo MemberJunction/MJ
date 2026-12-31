@@ -76,16 +76,22 @@ describe('MJArtifactWorkingStateEntityServer & ArtifactWorkingStatePostRunViewHo
         const fakeDbProvider = { ProviderType: 'Database' } as unknown as IMetadataProvider;
         Object.defineProperty(devUser, 'OwningProvider', { value: fakeDbProvider, configurable: true });
 
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_p, artifactId) => ({
-                ArtifactID: artifactId,
-                CanRead: UUIDsEqual(artifactId, allowedArtifactId),
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: UUIDsEqual(artifactId, allowedArtifactId) ? 'ArtifactPermission' : 'Denied',
-                Reason: UUIDsEqual(artifactId, allowedArtifactId) ? 'Allowed' : 'Denied'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, artifactIds) =>
+                new Map(
+                    artifactIds.map((artifactId) => [
+                        artifactId,
+                        {
+                            ArtifactID: artifactId,
+                            CanRead: UUIDsEqual(artifactId, allowedArtifactId),
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: UUIDsEqual(artifactId, allowedArtifactId) ? 'ArtifactPermission' : 'Denied',
+                            Reason: UUIDsEqual(artifactId, allowedArtifactId) ? 'Allowed' : 'Denied'
+                        }
+                    ])
+                )
         );
 
         const params: RunViewParams = {
@@ -396,16 +402,22 @@ describe('MJArtifactWorkingStateEntityServer & ArtifactWorkingStatePostRunViewHo
     it('mutates params.Fields in place in ArtifactWorkingStatePreRunViewHook and strips synthetic ArtifactID in PostRunView (R5-2)', async () => {
         const fakeDbProvider = { ProviderType: 'Database' } as IMetadataProvider;
         Object.defineProperty(devUser, 'OwningProvider', { value: fakeDbProvider, configurable: true });
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_p, artifactId) => ({
-                ArtifactID: artifactId,
-                CanRead: UUIDsEqual(artifactId, allowedArtifactId),
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: UUIDsEqual(artifactId, allowedArtifactId) ? 'ArtifactPermission' : 'Denied',
-                Reason: UUIDsEqual(artifactId, allowedArtifactId) ? 'Allowed' : 'Denied'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, artifactIds) =>
+                new Map(
+                    artifactIds.map((artifactId) => [
+                        artifactId,
+                        {
+                            ArtifactID: artifactId,
+                            CanRead: UUIDsEqual(artifactId, allowedArtifactId),
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: UUIDsEqual(artifactId, allowedArtifactId) ? 'ArtifactPermission' : 'Denied',
+                            Reason: UUIDsEqual(artifactId, allowedArtifactId) ? 'Allowed' : 'Denied'
+                        }
+                    ])
+                )
         );
 
         const params: RunViewParams = {

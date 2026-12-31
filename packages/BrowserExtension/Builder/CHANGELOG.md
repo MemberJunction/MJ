@@ -1,5 +1,22 @@
 # @memberjunction/browser-extension-builder
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 1fb69a3: Upgrade white-label `BrandManifest` and `NativeBrandBuilder` to v2 (`--target mobile|desktop|extension|all`) with backward-compatible Option C Desktop `api.explorerUrl`/`api.allowedExplorerOrigins` support, legal/support `links` propagation, Decisions D1–D3 enforcement (desktop control default OFF, dual-tier mobile distribution with Apple PrivacyInfo.xcprivacy manifest and Apple Sign In toggle, and public-CWS vs enterprise-MDM browser extension stamping), and a single shared `@resvg/resvg-js` SVG-to-PNG rasterizer wired into `ExtensionBrandBuilder`.
+- 8e6aea1: Add the extensible `BaseExtensionContextProvider` registry and four reference context providers (`LinkedInPersonContextProvider`, `CompanyWebsiteOrgProvider`, `CoachMarkPlaybookProvider`, `InboxCaptureProvider`), ship the 3-level progressive-disclosure Side Panel UX (`Overview`, `Chat`, `Inbox`, `Guide`) with Dark/Light theme sync, Connected Apps drawer, opt-in Under the Hood technical inspector, live `/auth/login-screen` runtime BrandKit hydration, Chrome Web Store DOM/dependency compliance cleanup, and the `browser-extension-ci` workflow.
+- Updated dependencies [d5e82a0]
+- Updated dependencies [ff18a0e]
+- Updated dependencies [1fb69a3]
+- Updated dependencies [8e6aea1]
+- Updated dependencies [93c0d06]
+- Updated dependencies [c31fdd7]
+  - @memberjunction/browser-extension-host@6.3.0-edge.8
+  - @memberjunction/native-brand-builder@6.3.0-edge.8
+  - @memberjunction/browser-extension-core@6.3.0-edge.8
+  - @memberjunction/theme-engine@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

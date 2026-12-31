@@ -4,7 +4,7 @@ import {
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
-import type { CalendarEventDraftInput } from '@memberjunction/inbox-core';
+import type { CalendarEventDraftInput } from '@memberjunction/calendar-core';
 import {
   GetSharedInboxCalendarService,
   type CalendarAttachEventOutput,

@@ -25,6 +25,23 @@ import {
   type SchedulingHostAvailabilityInput,
 } from '@memberjunction/scheduling-core';
 import { AvailabilityProjectionService } from './availability-projection.service.js';
+import {
+  DispatchSchedulingBookingCancelled,
+  DispatchSchedulingBookingCreated,
+  DispatchSchedulingBookingRescheduled,
+  type SchedulingBookingAttendee,
+} from './scheduling-booking-hooks.js';
+import {
+  FindActiveBookingCalendarEventLinkID,
+  FindVerifiedLinkedCoreMeetingID,
+  IsSyntheticPendingCalendarEventID,
+  LinkCoreMeetingToBookingSource,
+  ProvisionMJMeetRoomForBooking,
+  ResolveActiveProviderOrganizerUser,
+  SyncBookingCalendarEventLinkOnChange,
+  SyncLinkedCoreMeetingOnBookingChange,
+  UpsertBookingCalendarEventLink,
+} from './scheduling-meeting-bridge.js';
 import { RunWithSortedSchedulingLocks } from './scheduling-lock.js';
 import {
   GenerateBookingOtpCode,
@@ -42,6 +59,39 @@ function trimTrailingSlashes(value: string): string {
   }
   return value.slice(0, end);
 }
+
+/**
+ * Process-wide per-`BookingID` serial tail map ensuring post-commit lifecycle work coordinates across
+ * independent request-scoped `IMetadataProvider` instances targeting the same booking UUID (R3-H1)
+ * without emitting unhandled rejections when queued work throws (R3-M1).
+ */
+const bookingLifecycleTails = new Map<string, Promise<void>>();
+
+function runSerializedForBooking<T>(
+  bookingID: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = bookingID.trim().toLowerCase();
+  const prev = bookingLifecycleTails.get(key) ?? Promise.resolve();
+  const resultPromise = prev.then(work);
+  const settledTail: Promise<void> = resultPromise.then(
+    () => undefined,
+    () => undefined,
+  );
+  const cleanedTail = settledTail.finally(() => {
+    if (bookingLifecycleTails.get(key) === cleanedTail) {
+      bookingLifecycleTails.delete(key);
+    }
+  });
+  bookingLifecycleTails.set(key, cleanedTail);
+  return resultPromise;
+}
+
+type BookingRevisionState =
+  | { State: 'Current' }
+  | { State: 'SupersededConfirmed'; CurrentRevision: number }
+  | { State: 'Cancelled'; CurrentRevision: number }
+  | { State: 'Unavailable'; ErrorMessage: string };
 
 const DEFAULT_HOLD_TTL_MINUTES = 5; // 5-minute reservation hold while invitee completes intake or OTP
 const APPROVAL_HOLD_TTL_MINUTES = 48 * 60; // 48-hour hold window granted ONLY after email OTP verification for RequestOnly bookings (Opus 5.6 H9/N1)
@@ -62,13 +112,29 @@ export interface CalendarDispatchEventRequest {
   Attendees: Array<{ Email: string; Name?: string }>;
   ExcludeExternalEventID?: string | null;
   ExcludeICalUID?: string | null;
+  /** Optional committed/held `MJ: Scheduling Bookings.ID` for provenance linking (e.g. MJ Meet room). */
+  BookingID?: string | null;
+  /** Optional organizer `MJ: Users.ID` used as the `HostUserID` when provisioning an MJ Meet room. */
+  OrganizerUserID?: string | null;
+  /** Optional booking origin (`PublicBooking` vs internal/direct) guiding MJ Meet access policy. */
+  Origin?: MJSchedulingBookingEntity['Origin'];
+  /** Optional per-request metadata provider (avoids global provider fallback). */
+  Provider?: IMetadataProvider;
+  /** Optional server principal for metadata lookups during provisioning. */
+  ContextUser?: UserInfo;
 }
 
 export interface CalendarDispatchResult {
   ExternalEventID: string;
+  /** `true` when an external calendar provider created a real event; `false` for synthetic/dev fallback IDs. */
+  ExternalEventCreated?: boolean;
   ICalUID: string;
   ConferenceURL: string | null;
   ConferenceStatus: MJSchedulingBookingEntity['ConferenceStatus'];
+  /** Provisioned Core `MJ: Meetings.ID` when `LocationMode === 'MJMeet'`. */
+  CoreMeetingID?: string | null;
+  /** Resolved `MJ: Communication Providers.Name` used to persist `MJ: Calendar Event Links`. */
+  CommunicationProviderName?: string | null;
 }
 
 /**
@@ -91,6 +157,9 @@ export interface ICalendarDispatchAdapter {
     Account: MJCalendarAvailabilityAccountEntity | null;
     ExternalEventID: string;
     Attendees: Array<{ Email: string; Name?: string }>;
+    CommunicationProviderName?: string | null;
+    ContextUser?: UserInfo;
+    Provider?: IMetadataProvider;
   }): Promise<void>;
 
   UpdateOrCancelEvent(params: {
@@ -101,6 +170,9 @@ export interface ICalendarDispatchAdapter {
     NewEndAt?: Date;
     TimeZone?: string;
     Reason?: string;
+    CommunicationProviderName?: string | null;
+    ContextUser?: UserInfo;
+    Provider?: IMetadataProvider;
   }): Promise<void>;
 }
 
@@ -122,18 +194,45 @@ export class DefaultCalendarDispatchAdapter implements ICalendarDispatchAdapter 
     }
     const extId = `mj-evt-${req.OperationKey.slice(0, 24)}`;
     const icalUid = `${extId}@memberjunction.org`;
+    const isMJMeet = req.LocationMode === 'MJMeet';
     const needsConference =
       req.LocationMode === 'AutoConference' ||
       req.LocationMode === 'Teams' ||
       req.LocationMode === 'GoogleMeet' ||
-      req.LocationMode === 'MJMeet';
+      isMJMeet;
+
+    if (isMJMeet && req.Provider) {
+      const mjMeet = await ProvisionMJMeetRoomForBooking({
+        BookingID: req.BookingID ?? null,
+        OrganizerUserID: req.OrganizerUserID ?? null,
+        Origin: req.Origin,
+        Title: req.Title,
+        StartsAt: req.StartAt,
+        EndsAt: req.EndAt,
+        TimeZone: req.TimeZone,
+        Provider: req.Provider,
+        ContextUser: req.ContextUser,
+      });
+      if (mjMeet.Success) {
+        return {
+          ExternalEventID: extId,
+          ExternalEventCreated: false,
+          ICalUID: icalUid,
+          ConferenceURL: mjMeet.JoinUrl,
+          ConferenceStatus: 'Provisioned',
+          CoreMeetingID: mjMeet.CoreMeetingID,
+        };
+      }
+    }
 
     // Opus 5.6 C1: Never fabricate unprovisioned Teams/Meet URLs; mark PendingRetry until a real conferencing provider provisions the link.
     return {
       ExternalEventID: extId,
+      ExternalEventCreated: false,
       ICalUID: icalUid,
       ConferenceURL: null,
       ConferenceStatus: needsConference ? 'PendingRetry' : 'NotApplicable',
+      CoreMeetingID: null,
     };
   }
 
@@ -249,6 +348,8 @@ export interface ConfirmBookingOutput {
   ICalUID?: string | null;
   ConferenceURL?: string | null;
   ConferenceStatus?: MJSchedulingBookingEntity['ConferenceStatus'];
+  CoreMeetingID?: string | null;
+  CalendarEventLinkID?: string | null;
   RescheduleToken?: string;
   CancelToken?: string;
   NeutralIcs?: string;
@@ -748,128 +849,148 @@ export class BookingTransactionService {
       ? await this.loadAvailabilityAccount(initial.WriteAvailabilityAccountID, readUser)
       : null;
 
-    // Opus 5.6 H8: Acquire sorted host locks BEFORE external calendar event creation so conflicts never leave orphan events!
-    const committed = await RunWithSortedSchedulingLocks(
-      {
-        HostUserIDs: hostIDs,
-        EventTypeID: initial.EventTypeID,
-        ContextUser: readUser,
-        Provider: this.provider,
-      },
-      async (txProvider) => {
-        const txWriteUser = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
-        const bk = await txProvider.GetEntityObject<MJSchedulingBookingEntity>(
-          'MJ: Scheduling Bookings',
-          txWriteUser,
-        );
-        if (!(await bk.Load(bookingID))) {
-          return { Ok: false as const, ErrorCode: 'NOT_FOUND' as const, ErrorMessage: 'Booking hold not found.' };
-        }
-        // Re-verify strict Held status and expiry INSIDE the exclusive lock (Opus 5.6 H2)
-        if (bk.Status !== 'Held') {
-          return { Ok: false as const, ErrorCode: 'VERIFICATION_REQUIRED' as const, ErrorMessage: 'Booking hold has already been processed.' };
-        }
-        if (bk.HoldExpiresAt && bk.HoldExpiresAt.getTime() <= Date.now()) {
-          return { Ok: false as const, ErrorCode: 'HOLD_EXPIRED' as const, ErrorMessage: 'Reservation hold expired.' };
-        }
-
-        const conflict = await this.hasActiveBookingConflict(
-          txProvider,
-          hostIDs,
-          bk.ProtectedStartAt,
-          bk.ProtectedEndAt,
-          bk.ID,
-          txWriteUser,
-        );
-        if (conflict) {
-          return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: 'Slot conflict detected under lock.' };
-        }
-
-        const live = await this.adapter.VerifyLiveFreeBusy({
+    // Opus 5.6 H8 + Astra H7: Track external side effects outside the transaction so thrown Save() or Commit() failures always compensate!
+    let pendingDispatch: CalendarDispatchResult | null = null;
+    let committed:
+      | { Ok: true; Booking: MJSchedulingBookingEntity; Dispatch: CalendarDispatchResult }
+      | { Ok: false; ErrorCode: 'NOT_FOUND' | 'VERIFICATION_REQUIRED' | 'HOLD_EXPIRED' | 'SLOT_CONFLICT'; ErrorMessage: string };
+    try {
+      committed = await RunWithSortedSchedulingLocks(
+        {
           HostUserIDs: hostIDs,
-          StartAt: bk.StartAt,
-          EndAt: bk.EndAt,
-          Provider: txProvider,
-        });
-        if (!live.Free) {
-          return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: 'Selected time is no longer available.' };
-        }
-
-        // Phase 2A: Create HOST-ONLY event (zero external attendees!) inside verified exclusive window
-        const dispatchResult = await this.adapter.CreateHostOnlyEvent({
-          Account: writeAccount,
-          Title: bk.Title,
-          StartAt: bk.StartAt,
-          EndAt: bk.EndAt,
-          TimeZone: bk.AnchorTimeZone,
-          LocationMode: eventType?.LocationMode ?? 'AutoConference',
-          LocationDetails: eventType?.LocationDetails ?? null,
-          OperationKey: bk.OperationKey,
-          Attendees: [], // Host-only event: ZERO external attendees until DB commits!
-        });
-
-        bk.Status = 'Confirmed';
-        bk.HoldExpiresAt = null;
-        bk.VerificationCodeHash = null;
-        bk.ExternalEventID = dispatchResult.ExternalEventID;
-        bk.ICalUID = dispatchResult.ICalUID;
-        bk.ConferenceURL = dispatchResult.ConferenceURL;
-        bk.ConferenceStatus = dispatchResult.ConferenceStatus;
-        bk.Revision = bk.Revision + 1;
-
-        const saved = await bk.Save();
-        if (!saved) {
-          if (dispatchResult.ExternalEventID) {
-            await this.adapter
-              .UpdateOrCancelEvent({
-                Account: writeAccount,
-                ExternalEventID: dispatchResult.ExternalEventID,
-                Operation: 'Cancel',
-                Reason: 'Database commit rollback compensation',
-              })
-              .catch(() => undefined);
+          EventTypeID: initial.EventTypeID,
+          ContextUser: readUser,
+          Provider: this.provider,
+        },
+        async (txProvider) => {
+          const txWriteUser = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
+          const bk = await txProvider.GetEntityObject<MJSchedulingBookingEntity>(
+            'MJ: Scheduling Bookings',
+            txWriteUser,
+          );
+          if (!(await bk.Load(bookingID))) {
+            return { Ok: false as const, ErrorCode: 'NOT_FOUND' as const, ErrorMessage: 'Booking hold not found.' };
           }
-          throw new Error('Failed committing booking confirmation.');
-        }
+          // Re-verify strict Held status and expiry INSIDE the exclusive lock (Opus 5.6 H2)
+          if (bk.Status !== 'Held') {
+            return { Ok: false as const, ErrorCode: 'VERIFICATION_REQUIRED' as const, ErrorMessage: 'Booking hold has already been processed.' };
+          }
+          if (bk.HoldExpiresAt && bk.HoldExpiresAt.getTime() <= Date.now()) {
+            return { Ok: false as const, ErrorCode: 'HOLD_EXPIRED' as const, ErrorMessage: 'Reservation hold expired.' };
+          }
 
-        return { Ok: true as const, Booking: bk, Dispatch: dispatchResult };
-      },
-    );
+          const conflict = await this.hasActiveBookingConflict(
+            txProvider,
+            hostIDs,
+            bk.ProtectedStartAt,
+            bk.ProtectedEndAt,
+            bk.ID,
+            txWriteUser,
+          );
+          if (conflict) {
+            return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: 'Slot conflict detected under lock.' };
+          }
 
-    if (!committed.Ok) {
+          const live = await this.adapter.VerifyLiveFreeBusy({
+            HostUserIDs: hostIDs,
+            StartAt: bk.StartAt,
+            EndAt: bk.EndAt,
+            Provider: txProvider,
+          });
+          if (!live.Free) {
+            return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: 'Selected time is no longer available.' };
+          }
+
+          // Phase 2A: Create HOST-ONLY event (zero external attendees!) inside verified exclusive window
+          const dispatchResult = await this.adapter.CreateHostOnlyEvent({
+            Account: writeAccount,
+            Title: bk.Title,
+            StartAt: bk.StartAt,
+            EndAt: bk.EndAt,
+            TimeZone: bk.AnchorTimeZone,
+            LocationMode: eventType?.LocationMode ?? 'AutoConference',
+            LocationDetails: eventType?.LocationDetails ?? null,
+            OperationKey: bk.OperationKey,
+            Attendees: [], // Host-only event: ZERO external attendees until DB commits!
+            BookingID: bk.ID,
+            OrganizerUserID: bk.OrganizerUserID,
+            Origin: bk.Origin,
+            Provider: txProvider,
+            ContextUser: txWriteUser,
+          });
+          pendingDispatch = dispatchResult;
+
+          bk.Status = 'Confirmed';
+          bk.HoldExpiresAt = null;
+          bk.VerificationCodeHash = null;
+          bk.ExternalEventID = dispatchResult.ExternalEventID;
+          bk.ICalUID = dispatchResult.ICalUID;
+          bk.ConferenceURL = dispatchResult.ConferenceURL;
+          bk.ConferenceStatus = dispatchResult.ConferenceStatus;
+          bk.Revision = bk.Revision + 1;
+
+          const saved = await bk.Save();
+          if (!saved) {
+            throw new Error('Failed committing booking confirmation.');
+          }
+
+          return { Ok: true as const, Booking: bk, Dispatch: dispatchResult };
+        },
+      );
+    } catch (txErr) {
+      if (pendingDispatch) {
+        await this.compensateFailedBookingCommit(
+          pendingDispatch,
+          writeAccount,
+          initial.OrganizerUserID,
+          readUser,
+          this.provider,
+          bookingID,
+        );
+      }
+      throw txErr;
+    }
+
+    if ('ErrorMessage' in committed) {
       return { Success: false, ErrorCode: committed.ErrorCode, ErrorMessage: committed.ErrorMessage };
     }
 
     const bk = committed.Booking;
+    const attendees = this.collectBookingAttendees(bk);
 
     // Phase 2B (non-fatal post-commit): patch verified attendees without throwing 500 on confirmed booking (Opus 5.6 H8)
     const shouldPatchAttendees = bk.VerificationStatus === 'Verified' && bk.RiskLevel !== 'Low';
-    if (shouldPatchAttendees && bk.ExternalEventID && writeAccount) {
-      const guestEmails: string[] = [];
-      if (bk.AdditionalGuestsJSON) {
-        try {
-          const parsed = JSON.parse(bk.AdditionalGuestsJSON) as unknown;
-          if (Array.isArray(parsed)) {
-            for (const g of parsed) if (typeof g === 'string' && g.includes('@')) guestEmails.push(g);
-          }
-        } catch {
-          // ignore malformed guest JSON
-        }
-      }
-      const attendees = [
-        { Email: bk.InviteeEmail, Name: bk.InviteeName },
-        ...guestEmails.map((email) => ({ Email: email })),
-      ];
+    if (
+      shouldPatchAttendees &&
+      bk.ExternalEventID &&
+      committed.Dispatch?.ExternalEventCreated !== false &&
+      !IsSyntheticPendingCalendarEventID(bk.ExternalEventID) &&
+      writeAccount
+    ) {
       try {
         await this.adapter.PatchEventAttendees({
           Account: writeAccount,
           ExternalEventID: bk.ExternalEventID,
-          Attendees: attendees,
+          Attendees: attendees.map((a) => ({ Email: a.Email, Name: a.Name ?? undefined })),
+          CommunicationProviderName: committed.Dispatch?.CommunicationProviderName ?? null,
+          ContextUser: readUser,
+          Provider: this.provider,
         });
       } catch {
         // DB booking is already durably committed; attendee sync retries asynchronously without returning 500
       }
     }
+
+    const bridge = await this.finalizeCommittedBooking({
+      Booking: bk,
+      Dispatch: committed.Dispatch,
+      Account: writeAccount,
+      AssignedHostUserIDs: hostIDs,
+      LocationMode: eventType?.LocationMode ?? 'AutoConference',
+      Attendees: attendees,
+      ContextUser: readUser,
+      CallerHint: contextUser,
+    });
 
     const rescheduleToken = SignSchedulingCapabilityToken({
       Purpose: 'manage',
@@ -901,6 +1022,8 @@ export class BookingTransactionService {
       ICalUID: bk.ICalUID,
       ConferenceURL: bk.ConferenceURL,
       ConferenceStatus: bk.ConferenceStatus,
+      CoreMeetingID: bridge.CoreMeetingID,
+      CalendarEventLinkID: bridge.CalendarEventLinkID,
       RescheduleToken: rescheduleToken,
       CancelToken: cancelToken,
       NeutralIcs: neutralIcs,
@@ -943,110 +1066,143 @@ export class BookingTransactionService {
       ? await this.loadAvailabilityAccount(initial.WriteAvailabilityAccountID, readUser)
       : null;
 
-    const committed = await RunWithSortedSchedulingLocks(
-      {
-        HostUserIDs: hostIDs,
-        EventTypeID: initial.EventTypeID,
-        ContextUser: readUser,
-        Provider: this.provider,
-      },
-      async (txProvider) => {
-        const txWriteUser = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
-        const bk = await txProvider.GetEntityObject<MJSchedulingBookingEntity>(
-          'MJ: Scheduling Bookings',
-          txWriteUser,
-        );
-        if (!(await bk.Load(bookingID))) {
-          return { Ok: false as const, ErrorCode: 'NOT_FOUND' as const, ErrorMessage: 'Booking request not found.' };
-        }
-        // Atomic inside-lock guards (Opus 5.6 N2): must be OTP-verified PendingVerification, unexpired, and in the future!
-        if (bk.Status !== 'PendingVerification' || bk.VerificationCodeHash !== null || bk.VerificationStatus !== 'Verified') {
-          return { Ok: false as const, ErrorCode: 'VERIFICATION_REQUIRED' as const, ErrorMessage: 'Booking is not awaiting host approval.' };
-        }
-        if (bk.HoldExpiresAt && bk.HoldExpiresAt.getTime() <= Date.now()) {
-          return { Ok: false as const, ErrorCode: 'HOLD_EXPIRED' as const, ErrorMessage: 'Approval hold has expired.' };
-        }
-        if (bk.StartAt.getTime() <= Date.now()) {
-          return { Ok: false as const, ErrorCode: 'HOLD_EXPIRED' as const, ErrorMessage: 'Requested meeting start time has already passed.' };
-        }
-
-        const conflict = await this.hasActiveBookingConflict(
-          txProvider,
-          hostIDs,
-          bk.ProtectedStartAt,
-          bk.ProtectedEndAt,
-          bk.ID,
-          txWriteUser,
-        );
-        if (conflict) {
-          return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: 'Slot conflict detected under lock.' };
-        }
-
-        const live = await this.adapter.VerifyLiveFreeBusy({
+    let pendingDispatch: CalendarDispatchResult | null = null;
+    let committed:
+      | { Ok: true; Booking: MJSchedulingBookingEntity; Dispatch: CalendarDispatchResult }
+      | { Ok: false; ErrorCode: 'NOT_FOUND' | 'VERIFICATION_REQUIRED' | 'HOLD_EXPIRED' | 'SLOT_CONFLICT'; ErrorMessage: string };
+    try {
+      committed = await RunWithSortedSchedulingLocks(
+        {
           HostUserIDs: hostIDs,
-          StartAt: bk.StartAt,
-          EndAt: bk.EndAt,
-          Provider: txProvider,
-        });
-        if (!live.Free) {
-          return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: live.Reason ?? 'Selected time is no longer available.' };
-        }
-
-        const dispatchResult = await this.adapter.CreateHostOnlyEvent({
-          Account: writeAccount,
-          Title: bk.Title,
-          StartAt: bk.StartAt,
-          EndAt: bk.EndAt,
-          TimeZone: bk.AnchorTimeZone,
-          LocationMode: eventType?.LocationMode ?? 'AutoConference',
-          LocationDetails: eventType?.LocationDetails ?? null,
-          OperationKey: bk.OperationKey,
-          Attendees: [],
-        });
-
-        bk.Status = 'Confirmed';
-        bk.HoldExpiresAt = null;
-        bk.ExternalEventID = dispatchResult.ExternalEventID;
-        bk.ICalUID = dispatchResult.ICalUID;
-        bk.ConferenceURL = dispatchResult.ConferenceURL;
-        bk.ConferenceStatus = dispatchResult.ConferenceStatus;
-        bk.Revision = bk.Revision + 1;
-
-        const saved = await bk.Save();
-        if (!saved) {
-          if (dispatchResult.ExternalEventID) {
-            await this.adapter
-              .UpdateOrCancelEvent({
-                Account: writeAccount,
-                ExternalEventID: dispatchResult.ExternalEventID,
-                Operation: 'Cancel',
-                Reason: 'Database commit rollback compensation',
-              })
-              .catch(() => undefined);
+          EventTypeID: initial.EventTypeID,
+          ContextUser: readUser,
+          Provider: this.provider,
+        },
+        async (txProvider) => {
+          const txWriteUser = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
+          const bk = await txProvider.GetEntityObject<MJSchedulingBookingEntity>(
+            'MJ: Scheduling Bookings',
+            txWriteUser,
+          );
+          if (!(await bk.Load(bookingID))) {
+            return { Ok: false as const, ErrorCode: 'NOT_FOUND' as const, ErrorMessage: 'Booking request not found.' };
           }
-          throw new Error('Failed committing approved booking.');
-        }
-        return { Ok: true as const, Booking: bk };
-      },
-    );
+          // Atomic inside-lock guards (Opus 5.6 N2): must be OTP-verified PendingVerification, unexpired, and in the future!
+          if (bk.Status !== 'PendingVerification' || bk.VerificationCodeHash !== null || bk.VerificationStatus !== 'Verified') {
+            return { Ok: false as const, ErrorCode: 'VERIFICATION_REQUIRED' as const, ErrorMessage: 'Booking is not awaiting host approval.' };
+          }
+          if (bk.HoldExpiresAt && bk.HoldExpiresAt.getTime() <= Date.now()) {
+            return { Ok: false as const, ErrorCode: 'HOLD_EXPIRED' as const, ErrorMessage: 'Approval hold has expired.' };
+          }
+          if (bk.StartAt.getTime() <= Date.now()) {
+            return { Ok: false as const, ErrorCode: 'HOLD_EXPIRED' as const, ErrorMessage: 'Requested meeting start time has already passed.' };
+          }
 
-    if (!committed.Ok) {
+          const conflict = await this.hasActiveBookingConflict(
+            txProvider,
+            hostIDs,
+            bk.ProtectedStartAt,
+            bk.ProtectedEndAt,
+            bk.ID,
+            txWriteUser,
+          );
+          if (conflict) {
+            return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: 'Slot conflict detected under lock.' };
+          }
+
+          const live = await this.adapter.VerifyLiveFreeBusy({
+            HostUserIDs: hostIDs,
+            StartAt: bk.StartAt,
+            EndAt: bk.EndAt,
+            Provider: txProvider,
+          });
+          if (!live.Free) {
+            return { Ok: false as const, ErrorCode: 'SLOT_CONFLICT' as const, ErrorMessage: live.Reason ?? 'Selected time is no longer available.' };
+          }
+
+          const dispatchResult = await this.adapter.CreateHostOnlyEvent({
+            Account: writeAccount,
+            Title: bk.Title,
+            StartAt: bk.StartAt,
+            EndAt: bk.EndAt,
+            TimeZone: bk.AnchorTimeZone,
+            LocationMode: eventType?.LocationMode ?? 'AutoConference',
+            LocationDetails: eventType?.LocationDetails ?? null,
+            OperationKey: bk.OperationKey,
+            Attendees: [],
+            BookingID: bk.ID,
+            OrganizerUserID: bk.OrganizerUserID,
+            Origin: bk.Origin,
+            Provider: txProvider,
+            ContextUser: txWriteUser,
+          });
+          pendingDispatch = dispatchResult;
+
+          bk.Status = 'Confirmed';
+          bk.HoldExpiresAt = null;
+          bk.ExternalEventID = dispatchResult.ExternalEventID;
+          bk.ICalUID = dispatchResult.ICalUID;
+          bk.ConferenceURL = dispatchResult.ConferenceURL;
+          bk.ConferenceStatus = dispatchResult.ConferenceStatus;
+          bk.Revision = bk.Revision + 1;
+
+          const saved = await bk.Save();
+          if (!saved) {
+            throw new Error('Failed committing approved booking.');
+          }
+          return { Ok: true as const, Booking: bk, Dispatch: dispatchResult };
+        },
+      );
+    } catch (txErr) {
+      if (pendingDispatch) {
+        await this.compensateFailedBookingCommit(
+          pendingDispatch,
+          writeAccount,
+          initial.OrganizerUserID,
+          readUser,
+          this.provider,
+          bookingID,
+        );
+      }
+      throw txErr;
+    }
+
+    if ('ErrorMessage' in committed) {
       return { Success: false, ErrorCode: committed.ErrorCode, ErrorMessage: committed.ErrorMessage };
     }
 
     const bk = committed.Booking;
-    if (bk.ExternalEventID && writeAccount) {
-      const attendees = [{ Email: bk.InviteeEmail, Name: bk.InviteeName }];
+    const attendees = this.collectBookingAttendees(bk);
+    if (
+      bk.ExternalEventID &&
+      committed.Dispatch?.ExternalEventCreated !== false &&
+      !IsSyntheticPendingCalendarEventID(bk.ExternalEventID) &&
+      writeAccount
+    ) {
       try {
         await this.adapter.PatchEventAttendees({
           Account: writeAccount,
           ExternalEventID: bk.ExternalEventID,
-          Attendees: attendees,
+          Attendees: attendees.map((a) => ({ Email: a.Email, Name: a.Name ?? undefined })),
+          CommunicationProviderName: committed.Dispatch?.CommunicationProviderName ?? null,
+          ContextUser: readUser,
+          Provider: this.provider,
         });
       } catch {
         // Non-fatal post-commit attendee sync
       }
     }
+
+    const bridge = await this.finalizeCommittedBooking({
+      Booking: bk,
+      Dispatch: committed.Dispatch,
+      Account: writeAccount,
+      AssignedHostUserIDs: hostIDs,
+      LocationMode: eventType?.LocationMode ?? 'AutoConference',
+      Attendees: attendees,
+      ContextUser: readUser,
+      CallerHint: contextUser,
+    });
 
     const manageToken = SignSchedulingCapabilityToken({
       Purpose: 'manage',
@@ -1073,6 +1229,8 @@ export class BookingTransactionService {
       ICalUID: bk.ICalUID,
       ConferenceURL: bk.ConferenceURL,
       ConferenceStatus: bk.ConferenceStatus,
+      CoreMeetingID: bridge.CoreMeetingID,
+      CalendarEventLinkID: bridge.CalendarEventLinkID,
       RescheduleToken: manageToken,
       CancelToken: manageToken,
       NeutralIcs: neutralIcs,
@@ -1115,6 +1273,14 @@ export class BookingTransactionService {
     const anchorTz = input.AnchorTimeZone || 'America/Chicago';
     const anchor = BuildDstAnchor(startMs, endMs, anchorTz);
 
+    // M5/R2-M6: Check idempotent replay BEFORE live free/busy verification so retries never conflict with their own committed event.
+    if (input.OperationKey?.trim()) {
+      const replayed = await this.tryResolveDirectBookingReplay(opKey, contextUser.ID, serverPrincipal);
+      if (replayed) {
+        return replayed;
+      }
+    }
+
     // Live provider verify before locking/creating
     const live = await this.adapter.VerifyLiveFreeBusy({
       HostUserIDs: hostIDs,
@@ -1123,135 +1289,207 @@ export class BookingTransactionService {
       Provider: this.provider,
     });
     if (!live.Free) {
+      // R2-M6: Re-check OperationKey before reporting conflict in case a concurrent retry just committed this same operation.
+      if (input.OperationKey?.trim()) {
+        const racedReplay = await this.tryResolveDirectBookingReplay(opKey, contextUser.ID, serverPrincipal);
+        if (racedReplay) {
+          return racedReplay;
+        }
+      }
       return { Success: false, ErrorCode: 'SLOT_CONFLICT', ErrorMessage: live.Reason ?? 'Slot unavailable on live provider.' };
     }
 
-
-    const txResult = await RunWithSortedSchedulingLocks(
-      {
-        HostUserIDs: hostIDs,
-        ContextUser: contextUser,
-        Provider: this.provider,
-      },
-      async (txProvider) => {
-        // Idempotency replay check by OperationKey
-        const txPrincipal = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
-        const rv = RunView.FromMetadataProvider(txProvider);
-        const existingOp = await rv.RunView<MJSchedulingBookingEntity>(
-          {
-            EntityName: 'MJ: Scheduling Bookings',
-            ExtraFilter: `OperationKey='${EscapeSQLString(opKey)}' AND OrganizerUserID='${EscapeSQLString(contextUser.ID)}'`,
-            MaxRows: 1,
-            ResultType: 'entity_object',
-            BypassCache: true,
-          },
-          txPrincipal,
-        );
-        if (existingOp.Success && existingOp.Results.length > 0) {
-          return { Ok: true as const, Booking: existingOp.Results[0]! };
-        }
-
-        const conflict = await this.hasActiveBookingConflict(
-          txProvider,
-          hostIDs,
-          new Date(startMs),
-          new Date(endMs),
-          undefined,
-          txPrincipal,
-        );
-        if (conflict) {
-          return { Ok: false as const, ErrorMessage: 'Slot conflict detected under sorted host lock.' };
-        }
-
-        let dispatchResult: CalendarDispatchResult;
-        try {
-          dispatchResult = await this.adapter.CreateHostOnlyEvent({
-            Account: writeAccount,
-            Title: input.Title.slice(0, 255),
-            StartAt: new Date(startMs),
-            EndAt: new Date(endMs),
-            TimeZone: anchorTz,
-            LocationMode: input.LocationMode ?? 'AutoConference',
-            LocationDetails: null,
-            OperationKey: opKey,
-            Attendees: [], // Host-only event: ZERO external attendees until DB commits!
-          });
-        } catch {
-          // Async conferencing fallback: Teams/Meet outages never block booking capture
-          dispatchResult = {
-            ExternalEventID: `mj-pending-${opKey.slice(0, 12)}`,
-            ICalUID: `${opKey}@memberjunction.org`,
-            ConferenceURL: null,
-            ConferenceStatus: 'PendingRetry',
-          };
-        }
-
-        const writeUser = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
-        const booking = await txProvider.GetEntityObject<MJSchedulingBookingEntity>(
-          'MJ: Scheduling Bookings',
-          writeUser,
-        );
-        booking.OrganizerUserID = contextUser.ID;
-        booking.AssignedHostUserIDsJSON = JSON.stringify(hostIDs);
-        booking.WriteAvailabilityAccountID = writeAccount?.ID ?? null;
-        booking.Title = input.Title.slice(0, 255);
-        booking.StartAt = new Date(startMs);
-        booking.EndAt = new Date(endMs);
-        booking.ProtectedStartAt = new Date(startMs);
-        booking.ProtectedEndAt = new Date(endMs);
-        booking.AnchorTimeZone = anchor.AnchorTimeZone;
-        booking.LocalStart = anchor.LocalStart;
-        booking.BookingOffsetMinutes = anchor.BookingOffsetMinutes;
-        booking.HostLocalDate = anchor.HostLocalDate;
-        booking.InviteeName = input.InviteeName;
-        booking.InviteeEmail = input.InviteeEmail.trim().toLowerCase().slice(0, 255);
-        booking.InviteeTimeZone = input.InviteeTimeZone || anchor.AnchorTimeZone;
-        booking.DurationMinutes = input.DurationMinutes;
-        booking.Origin = input.Origin;
-        booking.OperationKey = opKey;
-        booking.Status = 'Confirmed';
-        booking.RiskLevel = 'Low';
-        booking.VerificationStatus = 'Verified';
-        booking.ExternalEventID = dispatchResult.ExternalEventID;
-        booking.ICalUID = dispatchResult.ICalUID;
-        booking.ConferenceURL = dispatchResult.ConferenceURL;
-        booking.ConferenceStatus = dispatchResult.ConferenceStatus;
-        booking.Revision = 1;
-
-        const saved = await booking.Save();
-        if (!saved) {
-          if (dispatchResult.ExternalEventID) {
-            await this.adapter
-              .UpdateOrCancelEvent({
-                Account: writeAccount,
-                ExternalEventID: dispatchResult.ExternalEventID,
-                Operation: 'Cancel',
-                Reason: 'Database commit rollback compensation',
-              })
-              .catch(() => undefined);
+    let pendingDispatch: CalendarDispatchResult | null = null;
+    let txResult:
+      | { Ok: true; Booking: MJSchedulingBookingEntity; Dispatch: CalendarDispatchResult | null; Replayed: boolean }
+      | { Ok: false; ErrorMessage: string };
+    try {
+      txResult = await RunWithSortedSchedulingLocks(
+        {
+          HostUserIDs: hostIDs,
+          ContextUser: contextUser,
+          Provider: this.provider,
+        },
+        async (txProvider) => {
+          // Idempotency replay check by OperationKey
+          const txPrincipal = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
+          const rv = RunView.FromMetadataProvider(txProvider);
+          const existingOp = await rv.RunView<MJSchedulingBookingEntity>(
+            {
+              EntityName: 'MJ: Scheduling Bookings',
+              ExtraFilter: `OperationKey='${EscapeSQLString(opKey)}' AND OrganizerUserID='${EscapeSQLString(contextUser.ID)}'`,
+              MaxRows: 1,
+              ResultType: 'entity_object',
+              BypassCache: true,
+            },
+            txPrincipal,
+          );
+          if (existingOp.Success && existingOp.Results.length > 0) {
+            return { Ok: true as const, Booking: existingOp.Results[0]!, Dispatch: null, Replayed: true };
           }
-          throw new Error(`Failed saving booking: ${booking.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
-        return { Ok: true as const, Booking: booking };
-      },
-    );
 
-    if (!txResult.Ok) {
+          const conflict = await this.hasActiveBookingConflict(
+            txProvider,
+            hostIDs,
+            new Date(startMs),
+            new Date(endMs),
+            undefined,
+            txPrincipal,
+          );
+          if (conflict) {
+            return { Ok: false as const, ErrorMessage: 'Slot conflict detected under sorted host lock.' };
+          }
+
+          let dispatchResult: CalendarDispatchResult;
+          try {
+            dispatchResult = await this.adapter.CreateHostOnlyEvent({
+              Account: writeAccount,
+              Title: input.Title.slice(0, 255),
+              StartAt: new Date(startMs),
+              EndAt: new Date(endMs),
+              TimeZone: anchorTz,
+              LocationMode: input.LocationMode ?? 'AutoConference',
+              LocationDetails: null,
+              OperationKey: opKey,
+              Attendees: [], // Host-only event: ZERO external attendees until DB commits!
+              OrganizerUserID: contextUser.ID,
+              Origin: input.Origin,
+              Provider: txProvider,
+              ContextUser: txPrincipal,
+            });
+          } catch {
+            // Async conferencing fallback: Teams/Meet outages never block booking capture
+            dispatchResult = {
+              ExternalEventID: `mj-pending-${opKey.slice(0, 12)}`,
+              ExternalEventCreated: false,
+              ICalUID: `${opKey}@memberjunction.org`,
+              ConferenceURL: null,
+              ConferenceStatus: 'PendingRetry',
+              CoreMeetingID: null,
+            };
+          }
+          pendingDispatch = dispatchResult;
+
+          const writeUser = await this.resolveAuthorizedWritePrincipal(txProvider, contextUser);
+          const booking = await txProvider.GetEntityObject<MJSchedulingBookingEntity>(
+            'MJ: Scheduling Bookings',
+            writeUser,
+          );
+          booking.OrganizerUserID = contextUser.ID;
+          booking.AssignedHostUserIDsJSON = JSON.stringify(hostIDs);
+          booking.WriteAvailabilityAccountID = writeAccount?.ID ?? null;
+          booking.Title = input.Title.slice(0, 255);
+          booking.StartAt = new Date(startMs);
+          booking.EndAt = new Date(endMs);
+          booking.ProtectedStartAt = new Date(startMs);
+          booking.ProtectedEndAt = new Date(endMs);
+          booking.AnchorTimeZone = anchor.AnchorTimeZone;
+          booking.LocalStart = anchor.LocalStart;
+          booking.BookingOffsetMinutes = anchor.BookingOffsetMinutes;
+          booking.HostLocalDate = anchor.HostLocalDate;
+          booking.InviteeName = input.InviteeName;
+          booking.InviteeEmail = input.InviteeEmail.trim().toLowerCase().slice(0, 255);
+          booking.InviteeTimeZone = input.InviteeTimeZone || anchor.AnchorTimeZone;
+          booking.DurationMinutes = input.DurationMinutes;
+          booking.Origin = input.Origin;
+          booking.OperationKey = opKey;
+          booking.Status = 'Confirmed';
+          booking.RiskLevel = 'Low';
+          booking.VerificationStatus = 'Verified';
+          booking.ExternalEventID = dispatchResult.ExternalEventID;
+          booking.ICalUID = dispatchResult.ICalUID;
+          booking.ConferenceURL = dispatchResult.ConferenceURL;
+          booking.ConferenceStatus = dispatchResult.ConferenceStatus;
+          booking.Revision = 1;
+
+          const saved = await booking.Save();
+          if (!saved) {
+            throw new Error(`Failed saving booking: ${booking.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+          }
+          return { Ok: true as const, Booking: booking, Dispatch: dispatchResult, Replayed: false };
+        },
+      );
+    } catch (txErr) {
+      if (pendingDispatch) {
+        await this.compensateFailedBookingCommit(
+          pendingDispatch,
+          writeAccount,
+          contextUser.ID,
+          serverPrincipal,
+          this.provider,
+          null,
+        );
+      }
+      throw txErr;
+    }
+
+    if ('ErrorMessage' in txResult) {
       return { Success: false, ErrorCode: 'SLOT_CONFLICT', ErrorMessage: txResult.ErrorMessage };
     }
 
     const bk = txResult.Booking;
-    if (bk.ExternalEventID) {
+    const attendees = this.collectBookingAttendees(bk);
+
+    // R3-H5: Link freshly allocated MJMeet room provenance BEFORE attendee patching so a concurrent
+    // reschedule can immediately discover and synchronize the room.
+    if (!txResult.Replayed && txResult.Dispatch?.CoreMeetingID) {
+      await LinkCoreMeetingToBookingSource(
+        txResult.Dispatch.CoreMeetingID,
+        bk.ID,
+        bk.OrganizerUserID,
+        serverPrincipal,
+        this.provider,
+      );
+    }
+
+    if (
+      !txResult.Replayed &&
+      bk.ExternalEventID &&
+      txResult.Dispatch?.ExternalEventCreated !== false &&
+      !IsSyntheticPendingCalendarEventID(bk.ExternalEventID) &&
+      attendees.length > 0
+    ) {
       try {
         await this.adapter.PatchEventAttendees({
           Account: writeAccount,
           ExternalEventID: bk.ExternalEventID,
-          Attendees: [{ Email: bk.InviteeEmail, Name: bk.InviteeName }],
+          Attendees: attendees.map((a) => ({ Email: a.Email, Name: a.Name ?? undefined })),
+          CommunicationProviderName: txResult.Dispatch?.CommunicationProviderName ?? null,
+          ContextUser: serverPrincipal,
+          Provider: this.provider,
         });
       } catch {
         // Non-fatal post-commit: DB booking is durably committed; attendee patch retries asynchronously (Opus 5.6 H8)
       }
     }
+
+    const bridge = txResult.Replayed
+      ? {
+          CoreMeetingID: await FindVerifiedLinkedCoreMeetingID({
+            BookingID: bk.ID,
+            OrganizerUserID: bk.OrganizerUserID,
+            ExpectedConferenceURL: bk.ConferenceURL ?? null,
+            ContextUser: serverPrincipal,
+            Provider: this.provider,
+          }),
+          CalendarEventLinkID: await FindActiveBookingCalendarEventLinkID(
+            bk.ID,
+            serverPrincipal,
+            this.provider,
+            bk.ExternalEventID,
+          ),
+        }
+      : await this.finalizeCommittedBooking({
+          Booking: bk,
+          Dispatch: txResult.Dispatch,
+          Account: writeAccount,
+          AssignedHostUserIDs: hostIDs,
+          LocationMode: input.LocationMode ?? 'AutoConference',
+          Attendees: attendees,
+          ContextUser: serverPrincipal,
+          CallerHint: contextUser,
+          NeedsCoreMeetingSourceLink: false,
+        });
 
     return {
       Success: true,
@@ -1262,6 +1500,8 @@ export class BookingTransactionService {
       ICalUID: bk.ICalUID,
       ConferenceURL: bk.ConferenceURL,
       ConferenceStatus: bk.ConferenceStatus,
+      CoreMeetingID: bridge.CoreMeetingID,
+      CalendarEventLinkID: bridge.CalendarEventLinkID,
       AssignedHostUserIDs: hostIDs,
     };
   }
@@ -1369,30 +1609,115 @@ export class BookingTransactionService {
       if (!result) {
         return { Success: false, ErrorCode: 'VERIFICATION_REQUIRED', ErrorMessage: 'Booking could not be cancelled (revision mismatch or missing).' };
       }
-      if (result.ExternalEventID) {
-        try {
-          await this.adapter.UpdateOrCancelEvent({
-            Account: writeAccount,
-            ExternalEventID: result.ExternalEventID,
-            Operation: 'Cancel',
-            Reason: options.Reason,
-          });
-        } catch (providerErr) {
-          LogError(`Post-commit calendar cancel sync failed for booking ${result.ID}: ${providerErr instanceof Error ? providerErr.message : String(providerErr)}`);
+      const cancelledLinkID = await runSerializedForBooking(result.ID, async () => {
+        let calendarCancelSynced = true;
+        if (result.ExternalEventID && !IsSyntheticPendingCalendarEventID(result.ExternalEventID)) {
           try {
-            result.ConferenceStatus = 'PendingRetry';
-            await result.Save();
-          } catch {
-            // Best-effort retry marker; DB cancellation is already durably committed
+            await this.adapter.UpdateOrCancelEvent({
+              Account: writeAccount,
+              ExternalEventID: result.ExternalEventID,
+              Operation: 'Cancel',
+              Reason: options.Reason,
+              ContextUser: writeUser,
+              Provider: this.provider,
+            });
+          } catch (providerErr) {
+            calendarCancelSynced = false;
+            LogError(`Post-commit calendar cancel sync failed for booking ${result.ID}: ${providerErr instanceof Error ? providerErr.message : String(providerErr)}`);
+            await this.markBookingPendingRetry(result, 'post-commit calendar cancel sync failure');
           }
         }
-      }
+        const syncedLinkID =
+          calendarCancelSynced && !IsSyntheticPendingCalendarEventID(result.ExternalEventID)
+            ? await SyncBookingCalendarEventLinkOnChange({
+                BookingID: result.ID,
+                ExternalEventID: result.ExternalEventID ?? null,
+                Operation: 'Cancel',
+                ContextUser: writeUser,
+                Provider: this.provider,
+              })
+            : null;
+        await SyncLinkedCoreMeetingOnBookingChange({
+          BookingID: result.ID,
+          OrganizerUserID: result.OrganizerUserID,
+          ExpectedConferenceURL: result.ConferenceURL ?? null,
+          Operation: 'Cancel',
+          ContextUser: writeUser,
+          Provider: this.provider,
+        });
+        const hookPrincipal = await ResolveActiveProviderOrganizerUser(
+          result.OrganizerUserID,
+          options.ContextUser,
+          writeUser,
+          this.provider,
+        );
+        if (hookPrincipal) {
+          try {
+            const snapshot = await this.loadOrganizerScopedBookingSnapshot(result.ID, hookPrincipal, writeUser);
+            const organizerView = snapshot?.Booking ?? null;
+            // R3-H2, R3-H4 & R5-H3: Fail closed if organizer cannot load booking OR snapshot no longer matches committed Cancel revision;
+            // derive Reason strictly from the organizer-scoped snapshot so FLS-denied CancellationReason never leaks into hooks.
+            if (
+              snapshot &&
+              organizerView &&
+              organizerView.Status === 'Cancelled' &&
+              organizerView.Revision === result.Revision
+            ) {
+              const scopedReason = this.readOptionalFieldForOrganizer(
+                organizerView,
+                snapshot.RedactFieldForOrganizer,
+                'CancellationReason',
+                () => organizerView.CancellationReason ?? null,
+              );
+              const scopedICalUID = this.readOptionalFieldForOrganizer(
+                organizerView,
+                snapshot.RedactFieldForOrganizer,
+                'ICalUID',
+                () => organizerView.ICalUID ?? null,
+              );
+              const scopedExternalEventID = this.readOptionalFieldForOrganizer(
+                organizerView,
+                snapshot.RedactFieldForOrganizer,
+                'ExternalEventID',
+                () => organizerView.ExternalEventID ?? null,
+              );
+              await DispatchSchedulingBookingCancelled(
+                {
+                  BookingID: organizerView.ID,
+                  ICalUID: scopedICalUID,
+                  ExternalEventID: scopedExternalEventID,
+                  CalendarEventLinkID: syncedLinkID,
+                  OrganizerUserID: organizerView.OrganizerUserID,
+                  Revision: organizerView.Revision,
+                  Reason: scopedReason,
+                },
+                hookPrincipal,
+                this.provider,
+              );
+            } else {
+              LogError(
+                `Skipping OnBookingCancelled hooks for booking '${result.ID}': organizer snapshot unavailable or revision mismatch.`,
+              );
+            }
+          } catch (hookErr) {
+            LogError(
+              `Post-commit OnBookingCancelled dispatch skipped for booking '${result.ID}': ${hookErr instanceof Error ? hookErr.message : String(hookErr)}`,
+            );
+          }
+        } else {
+          LogError(
+            `Skipping OnBookingCancelled hooks for booking '${result.ID}': active organizer '${result.OrganizerUserID}' could not be resolved on provider.`,
+          );
+        }
+        return syncedLinkID;
+      });
       return {
         Success: true,
         BookingID: result.ID,
         Status: result.Status,
         Revision: result.Revision,
         ExternalEventID: result.ExternalEventID,
+        CalendarEventLinkID: cancelledLinkID,
         AssignedHostUserIDs: hostIDs,
       };
     }
@@ -1501,27 +1826,162 @@ export class BookingTransactionService {
       return { Success: false, ErrorCode: updated.ErrorCode, ErrorMessage: updated.ErrorMessage };
     }
 
-    if (updated.Booking.ExternalEventID) {
-      try {
-        await this.adapter.UpdateOrCancelEvent({
-          Account: writeAccount,
-          ExternalEventID: updated.Booking.ExternalEventID,
-          Operation: 'Reschedule',
-          NewStartAt: updated.Booking.StartAt,
-          NewEndAt: updated.Booking.EndAt,
-          TimeZone: updated.Booking.AnchorTimeZone,
-          Reason: options.Reason,
-        });
-      } catch (providerErr) {
-        LogError(`Post-commit calendar reschedule sync failed for booking ${updated.Booking.ID}: ${providerErr instanceof Error ? providerErr.message : String(providerErr)}`);
+    const rescheduledLinkID = await runSerializedForBooking(updated.Booking.ID, async () => {
+      // R2-H2, R3-H1 & R5-H2: Re-verify revision inside the process-wide per-booking serial queue before mutating
+      // the external calendar. Fail closed on SupersededConfirmed, Cancelled, OR Unavailable (marking PendingRetry
+      // when revision state cannot be confirmed) so blind out-of-order external calendar writes never run.
+      const revState = await this.checkBookingRevisionState(
+        updated.Booking.ID,
+        updated.Booking.Revision,
+        writeUser,
+      );
+      if (revState.State === 'SupersededConfirmed' || revState.State === 'Cancelled') {
+        return null;
+      }
+      if (revState.State === 'Unavailable') {
+        LogError(
+          `Post-commit calendar reschedule deferred for booking '${updated.Booking.ID}' (revision check unavailable): ${revState.ErrorMessage}`,
+        );
+        await this.markBookingPendingRetry(updated.Booking, 'pre-write revision check unavailable');
+        return null;
+      }
+
+      let calendarRescheduleSynced = true;
+      if (updated.Booking.ExternalEventID && !IsSyntheticPendingCalendarEventID(updated.Booking.ExternalEventID)) {
         try {
-          updated.Booking.ConferenceStatus = 'PendingRetry';
-          await updated.Booking.Save();
-        } catch {
-          // Best-effort retry marker; DB reschedule is already durably committed
+          await this.adapter.UpdateOrCancelEvent({
+            Account: writeAccount,
+            ExternalEventID: updated.Booking.ExternalEventID,
+            Operation: 'Reschedule',
+            NewStartAt: updated.Booking.StartAt,
+            NewEndAt: updated.Booking.EndAt,
+            TimeZone: updated.Booking.AnchorTimeZone,
+            Reason: options.Reason,
+            ContextUser: writeUser,
+            Provider: this.provider,
+          });
+        } catch (providerErr) {
+          calendarRescheduleSynced = false;
+          LogError(`Post-commit calendar reschedule sync failed for booking ${updated.Booking.ID}: ${providerErr instanceof Error ? providerErr.message : String(providerErr)}`);
+          await this.markBookingPendingRetry(updated.Booking, 'post-commit calendar reschedule sync failure');
         }
       }
-    }
+
+      const postCalRev = await this.checkBookingRevisionState(
+        updated.Booking.ID,
+        updated.Booking.Revision,
+        writeUser,
+      );
+      if (postCalRev.State === 'SupersededConfirmed' || postCalRev.State === 'Cancelled') {
+        // R5-H2: Cross-replica race — another replica committed a newer revision while our external calendar write
+        // was in flight, so our write may have overwritten the external calendar with older times. Immediately
+        // reconcile the external calendar to the latest committed DB booking state (bounded single repair pass).
+        if (calendarRescheduleSynced && updated.Booking.ExternalEventID && !IsSyntheticPendingCalendarEventID(updated.Booking.ExternalEventID)) {
+          await this.reconcileExternalCalendarToLatestBooking(
+            updated.Booking.ID,
+            updated.Booking.Revision,
+            writeAccount,
+            writeUser,
+          );
+        }
+        return null;
+      }
+      if (postCalRev.State === 'Unavailable') {
+        LogError(
+          `Post-commit reschedule finalization deferred for booking '${updated.Booking.ID}' (post-calendar revision unavailable): ${postCalRev.ErrorMessage}`,
+        );
+        // R6-M1 & R7-M1: Persist PendingRetry and verify Save() succeeded so reconciliation replays room/link/hook sync.
+        await this.markBookingPendingRetry(updated.Booking, 'post-write revision check unavailable');
+        return null;
+      }
+
+      const syncedLinkID =
+        calendarRescheduleSynced && !IsSyntheticPendingCalendarEventID(updated.Booking.ExternalEventID)
+          ? await SyncBookingCalendarEventLinkOnChange({
+              BookingID: updated.Booking.ID,
+              ExternalEventID: updated.Booking.ExternalEventID ?? null,
+              Operation: 'Reschedule',
+              ContextUser: writeUser,
+              Provider: this.provider,
+            })
+          : null;
+      await SyncLinkedCoreMeetingOnBookingChange({
+        BookingID: updated.Booking.ID,
+        OrganizerUserID: updated.Booking.OrganizerUserID,
+        ExpectedConferenceURL: updated.Booking.ConferenceURL ?? null,
+        Operation: 'Reschedule',
+        NewStartAt: updated.Booking.StartAt,
+        NewEndAt: updated.Booking.EndAt,
+        ContextUser: writeUser,
+        Provider: this.provider,
+      });
+      const reschedHookPrincipal = await ResolveActiveProviderOrganizerUser(
+        updated.Booking.OrganizerUserID,
+        options.ContextUser,
+        writeUser,
+        this.provider,
+      );
+      if (reschedHookPrincipal) {
+        try {
+          const snapshot = await this.loadOrganizerScopedBookingSnapshot(updated.Booking.ID, reschedHookPrincipal, writeUser);
+          const organizerView = snapshot?.Booking ?? null;
+          // R3-H2 & R3-H4: Validate loaded snapshot's Status & Revision IMMEDIATELY before dispatch so an interleaved
+          // reschedule/cancel during organizer resolution never emits duplicate or misclassified revision hooks!
+          const requiredReadable =
+            snapshot !== null &&
+            !snapshot.RedactFieldForOrganizer('StartAt') &&
+            !snapshot.RedactFieldForOrganizer('EndAt') &&
+            !snapshot.RedactFieldForOrganizer('AnchorTimeZone');
+          if (
+            snapshot &&
+            organizerView &&
+            requiredReadable &&
+            organizerView.Status === 'Confirmed' &&
+            organizerView.Revision === updated.Booking.Revision
+          ) {
+            await DispatchSchedulingBookingRescheduled(
+              {
+                BookingID: organizerView.ID,
+                ICalUID: this.readOptionalFieldForOrganizer(
+                  organizerView,
+                  snapshot.RedactFieldForOrganizer,
+                  'ICalUID',
+                  () => organizerView.ICalUID ?? null,
+                ),
+                ExternalEventID: this.readOptionalFieldForOrganizer(
+                  organizerView,
+                  snapshot.RedactFieldForOrganizer,
+                  'ExternalEventID',
+                  () => organizerView.ExternalEventID ?? null,
+                ),
+                CalendarEventLinkID: syncedLinkID,
+                OrganizerUserID: organizerView.OrganizerUserID,
+                StartsAt: organizerView.StartAt,
+                EndsAt: organizerView.EndAt,
+                TimeZone: organizerView.AnchorTimeZone,
+                Revision: organizerView.Revision,
+                Reason: options.Reason ?? null,
+              },
+              reschedHookPrincipal,
+              this.provider,
+            );
+          } else {
+            LogError(
+              `Skipping OnBookingRescheduled hooks for booking '${updated.Booking.ID}': organizer snapshot unavailable or superseded.`,
+            );
+          }
+        } catch (hookErr) {
+          LogError(
+            `Post-commit OnBookingRescheduled dispatch skipped for booking '${updated.Booking.ID}': ${hookErr instanceof Error ? hookErr.message : String(hookErr)}`,
+          );
+        }
+      } else {
+        LogError(
+          `Skipping OnBookingRescheduled hooks for booking '${updated.Booking.ID}': active organizer '${updated.Booking.OrganizerUserID}' could not be resolved on provider.`,
+        );
+      }
+      return syncedLinkID;
+    });
 
     return {
       Success: true,
@@ -1532,6 +1992,7 @@ export class BookingTransactionService {
       ICalUID: updated.Booking.ICalUID,
       ConferenceURL: updated.Booking.ConferenceURL,
       ConferenceStatus: updated.Booking.ConferenceStatus,
+      CalendarEventLinkID: rescheduledLinkID,
       RescheduleToken: SignSchedulingCapabilityToken({
         Purpose: 'manage',
         BookingID: updated.Booking.ID,
@@ -1592,6 +2053,577 @@ export class BookingTransactionService {
       ConsentStatus: decision,
       ConsentedPolicyRevision: writableMember.ConsentedPolicyRevision,
     };
+  }
+
+  private collectBookingAttendees(booking: MJSchedulingBookingEntity): SchedulingBookingAttendee[] {
+    const attendees: SchedulingBookingAttendee[] = [];
+    // R4-M1: Guard post-commit field reads so FLS-restricted attendee columns never throw out of a committed booking.
+    try {
+      const email = booking.InviteeEmail;
+      let name: string | undefined;
+      try {
+        name = booking.InviteeName ?? undefined;
+      } catch {
+        name = undefined;
+      }
+      if (typeof email === 'string' && email.trim().length > 0) {
+        attendees.push({ Email: email, Name: name });
+      }
+    } catch {
+      // InviteeEmail unreadable under actor FLS; skip safely
+    }
+    try {
+      const extraRaw = booking.AdditionalGuestsJSON;
+      if (extraRaw) {
+        const parsed = JSON.parse(extraRaw) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const g of parsed) {
+            if (typeof g === 'string' && g.includes('@')) {
+              attendees.push({ Email: g });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed guest JSON or FLS-restricted AdditionalGuestsJSON
+    }
+    return attendees;
+  }
+
+  /**
+   * Persists `ConferenceStatus = 'PendingRetry'` on a committed booking and verifies `Save()` succeeded (R7-M1).
+   * Restores the prior in-memory status and logs a structured error when persistence fails so callers never observe
+   * a falsely mutated in-memory `PendingRetry` state when the DB retained the prior value.
+   */
+  private async markBookingPendingRetry(booking: MJSchedulingBookingEntity, reason: string): Promise<boolean> {
+    const previousStatus = booking.ConferenceStatus;
+    try {
+      booking.ConferenceStatus = 'PendingRetry';
+      const saved = await booking.Save();
+      if (!saved) {
+        booking.ConferenceStatus = previousStatus;
+        LogError(
+          `Failed persisting PendingRetry marker for booking '${booking.ID}' (${reason}): ${
+            booking.LatestResult?.CompleteMessage ?? 'Save() returned false'
+          }`,
+        );
+        return false;
+      }
+      return true;
+    } catch (err) {
+      booking.ConferenceStatus = previousStatus;
+      LogError(
+        `Failed persisting PendingRetry marker for booking '${booking.ID}' (${reason}): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Bounded single-pass external calendar repair invoked when a post-write DB revision check discovers that
+   * another replica committed a newer revision (Reschedule or Cancel) while our external calendar update was in flight (R5-H2).
+   */
+  private async reconcileExternalCalendarToLatestBooking(
+    bookingID: string,
+    staleRevision: number,
+    writeAccount: MJCalendarAvailabilityAccountEntity | null,
+    writeUser: UserInfo,
+  ): Promise<void> {
+    try {
+      const latest = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
+        'MJ: Scheduling Bookings',
+        writeUser,
+      );
+      if (!latest || typeof latest.Load !== 'function' || !(await latest.Load(bookingID))) {
+        return;
+      }
+      if (!latest.ExternalEventID || IsSyntheticPendingCalendarEventID(latest.ExternalEventID)) {
+        return;
+      }
+      if (latest.Status === 'Cancelled') {
+        await this.adapter.UpdateOrCancelEvent({
+          Account: writeAccount,
+          ExternalEventID: latest.ExternalEventID,
+          Operation: 'Cancel',
+          ContextUser: writeUser,
+          Provider: this.provider,
+        });
+      } else if (latest.Status === 'Confirmed' && latest.Revision > staleRevision) {
+        await this.adapter.UpdateOrCancelEvent({
+          Account: writeAccount,
+          ExternalEventID: latest.ExternalEventID,
+          Operation: 'Reschedule',
+          NewStartAt: latest.StartAt,
+          NewEndAt: latest.EndAt,
+          TimeZone: latest.AnchorTimeZone,
+          ContextUser: writeUser,
+          Provider: this.provider,
+        });
+      }
+    } catch (repairErr) {
+      LogError(
+        `Cross-replica calendar reconciliation failed for booking '${bookingID}': ${
+          repairErr instanceof Error ? repairErr.message : String(repairErr)
+        }`,
+      );
+    }
+  }
+
+  private async tryResolveDirectBookingReplay(
+    opKey: string,
+    organizerUserID: string,
+    serverPrincipal: UserInfo,
+  ): Promise<ConfirmBookingOutput | null> {
+    const preRv = RunView.FromMetadataProvider(this.provider);
+    const preExisting = await preRv.RunView<MJSchedulingBookingEntity>(
+      {
+        EntityName: 'MJ: Scheduling Bookings',
+        ExtraFilter: `OperationKey='${EscapeSQLString(opKey)}' AND OrganizerUserID='${EscapeSQLString(organizerUserID)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+        BypassCache: true,
+      },
+      serverPrincipal,
+    );
+    if (!preExisting.Success || preExisting.Results.length === 0) {
+      return null;
+    }
+    const existingBk = preExisting.Results[0]!;
+    const [existingLinkID, existingCoreMeetingID] = await Promise.all([
+      FindActiveBookingCalendarEventLinkID(existingBk.ID, serverPrincipal, this.provider, existingBk.ExternalEventID),
+      FindVerifiedLinkedCoreMeetingID({
+        BookingID: existingBk.ID,
+        OrganizerUserID: existingBk.OrganizerUserID,
+        ExpectedConferenceURL: existingBk.ConferenceURL ?? null,
+        ContextUser: serverPrincipal,
+        Provider: this.provider,
+      }),
+    ]);
+    return {
+      Success: true,
+      BookingID: existingBk.ID,
+      Status: existingBk.Status,
+      Revision: existingBk.Revision,
+      ExternalEventID: existingBk.ExternalEventID,
+      ICalUID: existingBk.ICalUID,
+      ConferenceURL: existingBk.ConferenceURL,
+      ConferenceStatus: existingBk.ConferenceStatus,
+      CoreMeetingID: existingCoreMeetingID,
+      CalendarEventLinkID: existingLinkID,
+      AssignedHostUserIDs: this.parseAssignedHosts(existingBk),
+    };
+  }
+
+  /**
+   * Loads the authoritative booking snapshot for organizer hook dispatch:
+   * - When `organizerPrincipal` has direct `CanRead` permission on `MJ: Scheduling Bookings`, loads directly
+   *   as `organizerPrincipal` so entity RLS/FLS width is enforced natively (failing closed on `Load() === false` or throw).
+   * - When `MJ: Scheduling Bookings` intentionally denies direct entity-level `CanRead` to standard `UI` roles
+   *   (the shipped `.unified-scheduling-entities.json` server-mediated policy preventing direct table browsing),
+   *   reloads the committed row via `serverPrincipal`, verifies strict host ownership (`OrganizerUserID === organizerPrincipal.ID`),
+   *   and enforces per-field FLS for `organizerPrincipal` via `EntityInfo.IsFieldReadableByUser`.
+   */
+  private async loadOrganizerScopedBookingSnapshot(
+    bookingID: string,
+    organizerPrincipal: UserInfo,
+    serverPrincipal: UserInfo,
+  ): Promise<{ Booking: MJSchedulingBookingEntity; RedactFieldForOrganizer: (fieldName: string) => boolean } | null> {
+    try {
+      const bookingEntity = this.provider.EntityByName('MJ: Scheduling Bookings');
+      let hasDirectEntityRead = true;
+      if (bookingEntity && typeof bookingEntity.GetUserPermisions === 'function') {
+        const perms = bookingEntity.GetUserPermisions(organizerPrincipal);
+        if (!perms) {
+          // Fail closed when permission evaluation fails (null) — reserve server-mediated read strictly for explicit CanRead===false.
+          return null;
+        }
+        hasDirectEntityRead = perms.CanRead === true;
+      }
+
+      if (hasDirectEntityRead) {
+        const scoped = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
+          'MJ: Scheduling Bookings',
+          organizerPrincipal,
+        );
+        if (!scoped || typeof scoped.Load !== 'function') {
+          return null;
+        }
+        const loaded = await scoped.Load(bookingID);
+        if (!loaded || !UUIDsEqual(scoped.OrganizerUserID, organizerPrincipal.ID)) {
+          return null;
+        }
+        return { Booking: scoped, RedactFieldForOrganizer: () => false };
+      }
+
+      // Server-mediated host path: MJ: Scheduling Bookings intentionally withholds direct UI-role CanRead,
+      // so reload under the authorized server principal, verify OrganizerUserID ownership, and project organizer FLS.
+      const fresh = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
+        'MJ: Scheduling Bookings',
+        serverPrincipal,
+      );
+      if (!fresh || typeof fresh.Load !== 'function') {
+        return null;
+      }
+      const loaded = await fresh.Load(bookingID);
+      if (!loaded || !UUIDsEqual(fresh.OrganizerUserID, organizerPrincipal.ID)) {
+        return null;
+      }
+      const redactField = (fieldName: string): boolean =>
+        Boolean(
+          bookingEntity?.FieldLevelSecurityApplies &&
+            typeof bookingEntity.IsFieldReadableByUser === 'function' &&
+            !bookingEntity.IsFieldReadableByUser(fieldName, organizerPrincipal),
+        );
+      if (redactField('ID') || redactField('OrganizerUserID') || redactField('Status') || redactField('Revision')) {
+        return null;
+      }
+      return { Booking: fresh, RedactFieldForOrganizer: redactField };
+    } catch (err) {
+      LogError(
+        `loadOrganizerScopedBookingSnapshot failed for booking '${bookingID}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  private readOptionalFieldForOrganizer<T>(
+    _booking: MJSchedulingBookingEntity,
+    redactField: (fieldName: string) => boolean,
+    fieldName: string,
+    getter: () => T | null,
+  ): T | null {
+    if (redactField(fieldName)) {
+      return null;
+    }
+    try {
+      return getter();
+    } catch {
+      return null;
+    }
+  }
+
+  private collectBookingAttendeesForOrganizer(
+    booking: MJSchedulingBookingEntity,
+    redactField: (fieldName: string) => boolean,
+  ): SchedulingBookingAttendee[] {
+    const attendees: SchedulingBookingAttendee[] = [];
+    if (!redactField('InviteeEmail')) {
+      try {
+        const email = booking.InviteeEmail;
+        const name = this.readOptionalFieldForOrganizer(booking, redactField, 'InviteeName', () => booking.InviteeName ?? null);
+        if (typeof email === 'string' && email.trim().length > 0) {
+          attendees.push({ Email: email, Name: name ?? undefined });
+        }
+      } catch {
+        // InviteeEmail unreadable under actor FLS; skip safely
+      }
+    }
+    if (!redactField('AdditionalGuestsJSON')) {
+      try {
+        const extraRaw = booking.AdditionalGuestsJSON;
+        if (extraRaw) {
+          const parsed = JSON.parse(extraRaw) as unknown;
+          if (Array.isArray(parsed)) {
+            for (const g of parsed) {
+              if (typeof g === 'string' && g.includes('@')) {
+                attendees.push({ Email: g });
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed guest JSON or FLS-restricted AdditionalGuestsJSON
+      }
+    }
+    return attendees;
+  }
+
+  private async compensateFailedBookingCommit(
+    dispatchResult: CalendarDispatchResult,
+    writeAccount: MJCalendarAvailabilityAccountEntity | null,
+    organizerUserID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    bookingID: string | null,
+  ): Promise<void> {
+    if (
+      dispatchResult.ExternalEventID &&
+      dispatchResult.ExternalEventCreated !== false &&
+      !IsSyntheticPendingCalendarEventID(dispatchResult.ExternalEventID)
+    ) {
+      try {
+        await this.adapter.UpdateOrCancelEvent({
+          Account: writeAccount,
+          ExternalEventID: dispatchResult.ExternalEventID,
+          Operation: 'Cancel',
+          Reason: 'Database commit rollback compensation',
+          CommunicationProviderName: dispatchResult.CommunicationProviderName ?? null,
+          ContextUser: contextUser,
+          Provider: provider,
+        });
+      } catch (compErr) {
+        LogError(
+          `Booking rollback compensation failed cancelling external event '${dispatchResult.ExternalEventID}': ${
+            compErr instanceof Error ? compErr.message : String(compErr)
+          }`,
+        );
+      }
+    }
+    if (dispatchResult.CoreMeetingID) {
+      await SyncLinkedCoreMeetingOnBookingChange({
+        CoreMeetingID: dispatchResult.CoreMeetingID,
+        BookingID: bookingID,
+        OrganizerUserID: organizerUserID,
+        AllowUnlinkedProvisionedRoom: !bookingID?.trim(),
+        Operation: 'Cancel',
+        ContextUser: contextUser,
+        Provider: provider,
+      });
+    }
+  }
+
+  private async checkBookingRevisionState(
+    bookingID: string,
+    expectedRevision: number,
+    contextUser: UserInfo,
+  ): Promise<BookingRevisionState> {
+    try {
+      const rv = RunView.FromMetadataProvider(this.provider);
+      const res = await rv.RunView<{ Status: string; Revision: number }>(
+        {
+          EntityName: 'MJ: Scheduling Bookings',
+          ExtraFilter: `ID='${EscapeSQLString(bookingID)}'`,
+          Fields: ['Status', 'Revision'],
+          MaxRows: 1,
+          ResultType: 'simple',
+          BypassCache: true,
+        },
+        contextUser,
+      );
+      if (!res.Success) {
+        return { State: 'Unavailable', ErrorMessage: res.ErrorMessage ?? 'Revision lookup failed.' };
+      }
+      if (res.Results.length === 0) {
+        return { State: 'Unavailable', ErrorMessage: `Booking '${bookingID}' not found during revision verification.` };
+      }
+      const row = res.Results[0]!;
+      if (row.Status === 'Cancelled') {
+        return { State: 'Cancelled', CurrentRevision: row.Revision };
+      }
+      if (row.Status === 'Confirmed' && row.Revision === expectedRevision) {
+        return { State: 'Current' };
+      }
+      if (row.Status === 'Confirmed' && row.Revision > expectedRevision) {
+        return { State: 'SupersededConfirmed', CurrentRevision: row.Revision };
+      }
+      return {
+        State: 'Unavailable',
+        ErrorMessage: `Unexpected booking state '${row.Status}' at revision ${row.Revision} (expected Confirmed @ ${expectedRevision}).`,
+      };
+    } catch (err) {
+      return { State: 'Unavailable', ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  private async finalizeCommittedBooking(params: {
+    Booking: MJSchedulingBookingEntity;
+    Dispatch: CalendarDispatchResult | null;
+    Account: MJCalendarAvailabilityAccountEntity | null;
+    AssignedHostUserIDs: readonly string[];
+    LocationMode: MJSchedulingEventTypeEntity['LocationMode'] | null;
+    Attendees: readonly SchedulingBookingAttendee[];
+    ContextUser: UserInfo;
+    CallerHint?: UserInfo;
+    NeedsCoreMeetingSourceLink?: boolean;
+  }): Promise<{ CoreMeetingID: string | null; CalendarEventLinkID: string | null }> {
+    return runSerializedForBooking(params.Booking.ID, async () => {
+      const coreMeetingID = params.Dispatch?.CoreMeetingID ?? null;
+      if (coreMeetingID && params.NeedsCoreMeetingSourceLink) {
+        await LinkCoreMeetingToBookingSource(
+          coreMeetingID,
+          params.Booking.ID,
+          params.Booking.OrganizerUserID,
+          params.ContextUser,
+          this.provider,
+        );
+      }
+
+      // R2-H1 & R3-H5: Distinguish Current vs SupersededConfirmed vs Cancelled vs Unavailable — ONLY cancel room on positively verified Cancelled!
+      const revState = await this.checkBookingRevisionState(
+        params.Booking.ID,
+        params.Booking.Revision,
+        params.ContextUser,
+      );
+      if (revState.State === 'Cancelled') {
+        if (coreMeetingID) {
+          await SyncLinkedCoreMeetingOnBookingChange({
+            CoreMeetingID: coreMeetingID,
+            BookingID: params.Booking.ID,
+            OrganizerUserID: params.Booking.OrganizerUserID,
+            AllowUnlinkedProvisionedRoom: true,
+            Operation: 'Cancel',
+            ContextUser: params.ContextUser,
+            Provider: this.provider,
+          });
+        }
+        return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: null };
+      }
+      if (revState.State === 'SupersededConfirmed') {
+        // R3-H5 & R4-M1: Reconcile linked room times + missing calendar link against the latest confirmed revision inside try/catch so post-commit errors never fail a committed booking response!
+        let reconciledLinkID: string | null = null;
+        try {
+          const latestBooking = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
+            'MJ: Scheduling Bookings',
+            params.ContextUser,
+          );
+          if (latestBooking && typeof latestBooking.Load === 'function' && (await latestBooking.Load(params.Booking.ID))) {
+            if (coreMeetingID && latestBooking.Status === 'Confirmed') {
+              await SyncLinkedCoreMeetingOnBookingChange({
+                CoreMeetingID: coreMeetingID,
+                BookingID: latestBooking.ID,
+                OrganizerUserID: latestBooking.OrganizerUserID,
+                ExpectedConferenceURL: latestBooking.ConferenceURL ?? null,
+                Operation: 'Reschedule',
+                NewStartAt: latestBooking.StartAt,
+                NewEndAt: latestBooking.EndAt,
+                ContextUser: params.ContextUser,
+                Provider: this.provider,
+              });
+            }
+            if (latestBooking.Status === 'Confirmed') {
+              reconciledLinkID = await UpsertBookingCalendarEventLink({
+                BookingID: latestBooking.ID,
+                Account: params.Account,
+                CommunicationProviderName: params.Dispatch?.CommunicationProviderName ?? null,
+                ExternalEventID: latestBooking.ExternalEventID ?? null,
+                ExternalEventCreated: params.Dispatch?.ExternalEventCreated,
+                ICalUID: latestBooking.ICalUID ?? null,
+                ContextUser: params.ContextUser,
+                Provider: this.provider,
+              });
+            }
+          }
+        } catch (reconcileErr) {
+          LogError(
+            `finalizeCommittedBooking: SupersededConfirmed reconciliation failed for booking '${params.Booking.ID}': ${reconcileErr instanceof Error ? reconcileErr.message : String(reconcileErr)}`,
+          );
+        }
+        return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: reconciledLinkID };
+      }
+      if (revState.State === 'Unavailable') {
+        LogError(
+          `finalizeCommittedBooking: skipping link/hook for booking '${params.Booking.ID}' (room preserved for reconciliation): ${revState.ErrorMessage}`,
+        );
+        return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: null };
+      }
+
+      const calendarEventLinkID = await UpsertBookingCalendarEventLink({
+        BookingID: params.Booking.ID,
+        Account: params.Account,
+        CommunicationProviderName: params.Dispatch?.CommunicationProviderName ?? null,
+        ExternalEventID: params.Booking.ExternalEventID ?? null,
+        ExternalEventCreated: params.Dispatch?.ExternalEventCreated,
+        ICalUID: params.Booking.ICalUID ?? null,
+        ContextUser: params.ContextUser,
+        Provider: this.provider,
+      });
+
+      const hookPrincipal = await ResolveActiveProviderOrganizerUser(
+        params.Booking.OrganizerUserID,
+        params.CallerHint,
+        params.ContextUser,
+        this.provider,
+      );
+      if (!hookPrincipal) {
+        LogError(
+          `Skipping OnBookingCreated hooks for booking '${params.Booking.ID}': active organizer '${params.Booking.OrganizerUserID}' could not be resolved on provider.`,
+        );
+        return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: calendarEventLinkID };
+      }
+
+      // R3-H2, R3-H4, R4-M1: Build ALL handler DTO fields strictly from the organizer-scoped snapshot inside try/catch,
+      // failing closed on load/FLS errors or superseded revision without failing the committed booking response!
+      try {
+        const snapshot = await this.loadOrganizerScopedBookingSnapshot(params.Booking.ID, hookPrincipal, params.ContextUser);
+        const organizerBooking = snapshot?.Booking ?? null;
+        const requiredReadable =
+          snapshot !== null &&
+          !snapshot.RedactFieldForOrganizer('Title') &&
+          !snapshot.RedactFieldForOrganizer('StartAt') &&
+          !snapshot.RedactFieldForOrganizer('EndAt') &&
+          !snapshot.RedactFieldForOrganizer('AnchorTimeZone') &&
+          !snapshot.RedactFieldForOrganizer('Origin');
+        if (
+          !snapshot ||
+          !organizerBooking ||
+          !requiredReadable ||
+          organizerBooking.Status !== 'Confirmed' ||
+          organizerBooking.Revision !== params.Booking.Revision
+        ) {
+          LogError(
+            `Skipping OnBookingCreated hooks for booking '${params.Booking.ID}': organizer-scoped snapshot unavailable or revision superseded.`,
+          );
+          return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: calendarEventLinkID };
+        }
+
+        const organizerAttendees = this.collectBookingAttendeesForOrganizer(organizerBooking, snapshot.RedactFieldForOrganizer);
+        const organizerAssignedHosts = snapshot.RedactFieldForOrganizer('AssignedHostUserIDsJSON')
+          ? [organizerBooking.OrganizerUserID]
+          : this.parseAssignedHosts(organizerBooking);
+
+        await DispatchSchedulingBookingCreated(
+          {
+            BookingID: organizerBooking.ID,
+            EventTypeID: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'EventTypeID',
+              () => organizerBooking.EventTypeID ?? null,
+            ),
+            ICalUID: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'ICalUID',
+              () => organizerBooking.ICalUID ?? null,
+            ),
+            ExternalEventID: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'ExternalEventID',
+              () => organizerBooking.ExternalEventID ?? null,
+            ),
+            CoreMeetingID: coreMeetingID,
+            CalendarEventLinkID: calendarEventLinkID,
+            OrganizerUserID: organizerBooking.OrganizerUserID,
+            AssignedHostUserIDs: organizerAssignedHosts,
+            Title: organizerBooking.Title,
+            StartsAt: organizerBooking.StartAt,
+            EndsAt: organizerBooking.EndAt,
+            TimeZone: organizerBooking.AnchorTimeZone,
+            LocationMode: params.LocationMode,
+            Attendees: organizerAttendees,
+            JoinUrl: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'ConferenceURL',
+              () => organizerBooking.ConferenceURL ?? null,
+            ),
+            Origin: organizerBooking.Origin,
+            Revision: organizerBooking.Revision,
+          },
+          hookPrincipal,
+          this.provider,
+        );
+      } catch (hookErr) {
+        LogError(
+          `Post-commit OnBookingCreated dispatch skipped for booking '${params.Booking.ID}': ${hookErr instanceof Error ? hookErr.message : String(hookErr)}`,
+        );
+      }
+
+      return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: calendarEventLinkID };
+    });
   }
 
   private parseAllowedDurations(eventType: MJSchedulingEventTypeEntity): number[] {

@@ -10,6 +10,7 @@
  * @module @memberjunction/ai-mcp-server/StreamableHttpHandler
  */
 
+import { ResolvePublicOperationError } from '@memberjunction/core';
 import { randomUUID } from 'crypto';
 import type { Request, Response } from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -142,7 +143,7 @@ async function forwardToSession(
         const safePrefix = sessionId.slice(0, 8).replace(/[\r\n\t]/g, '');
         console.error('[StreamableHTTP] Error on session %s:', safePrefix, error);
         if (!res.headersSent) {
-            res.status(500).json({ error: 'Internal server error' });
+            res.status(500).json({ error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message });
         }
     }
 }
@@ -230,7 +231,7 @@ async function startSession(
             }
             res.status(500).json({
                 error: 'internal_error',
-                message: error instanceof Error ? error.message : 'Connection failed'
+                message: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
             });
         }
     } finally {

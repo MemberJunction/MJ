@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { Arg, Ctx, Field, Int, ObjectType, Query, Resolver, Root, Subscription } from 'type-graphql';
-import { EntityInfo, HidesEncryptedFieldsFromAPI, Metadata, RecordChangeFieldSecurityProjector, RecordChangesEntityName, UserInfo } from '@memberjunction/core';
+import { EntityInfo, HidesEncryptedFieldsFromAPI, IsPostRunViewProtectedEntity, Metadata, RecordChangeFieldSecurityProjector, RecordChangesEntityName, UserInfo } from '@memberjunction/core';
 import {
     CacheInvalidationBroadcastManager,
 } from '../broadcast/index.js';
@@ -61,17 +61,19 @@ export function MayBroadcastRecordData(entityName: string, entityInfo?: EntityIn
   if (allowedRecordDataEntities.length === 0) return false;
   if (hasRestrictedFields(entityName, entityInfo)) return false;
   if (isRecordChanges(entityName, entityInfo)) return false;
+  if (IsPostRunViewProtectedEntity(entityName)) return false;
   if (allowedRecordDataEntities.includes('*')) return true;
   return allowedRecordDataEntities.includes(entityName.trim().toLowerCase());
 }
 
 /**
- * Whether the entity has fields some session may not read, through field-level security or because
- * the API may not decrypt them. The entity is resolved by name when not supplied.
+ * Whether the entity has fields some session may not read: through field-level security, because
+ * one of its declared columns can be hidden from some reader, or because the API may not decrypt
+ * them. The entity is resolved by name when not supplied.
  */
 function hasRestrictedFields(entityName: string, entityInfo: EntityInfo | null | undefined): boolean {
   const info = entityInfo ?? lookUpEntity(entityName);
-  return Boolean(info?.FieldLevelSecurityApplies) || HidesEncryptedFieldsFromAPI(info);
+  return Boolean(info?.EffectiveReadFieldSecurityApplies) || HidesEncryptedFieldsFromAPI(info);
 }
 
 /**

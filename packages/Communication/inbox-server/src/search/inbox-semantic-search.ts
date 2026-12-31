@@ -37,12 +37,62 @@ import {
 import { LogError, LogStatus, RunView,
   WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { GraphEngine } from '@memberjunction/core-entities';
-import { EscapeSQLString, GetGlobalObjectStore, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   PIIProtectionEngine,
   type BuiltInPIIOperatorType,
   type PIIPolicyProfile,
 } from '@memberjunction/pii-protection';
+import {
+  IsInboxNoCachePolicy,
+  ResolveAccountEffectiveCachePolicy,
+  ResolveAccountsEffectiveCachePolicies,
+  type InboxCachePolicy,
+  type InboxChannelRegistry,
+} from '../registries/base-channel-provider.js';
+
+/**
+ * Unforgeable, provider- and principal-bound cache-policy scope for batch semantic indexing.
+ * External callers cannot instantiate this class or forge an `EncryptedBodyCache` override;
+ * instances are minted strictly by {@link ResolveVerifiedInboxCachePoliciesForIndexing}.
+ */
+export class VerifiedInboxCachePolicyScope {
+  private readonly brand = 'VerifiedInboxCachePolicyScope';
+  private constructor() {
+    void this.brand;
+  }
+
+  /** @internal */
+  public static CreateInternal(): VerifiedInboxCachePolicyScope {
+    return new VerifiedInboxCachePolicyScope();
+  }
+}
+
+const verifiedIndexingPolicyScopes = new WeakMap<
+  VerifiedInboxCachePolicyScope,
+  { Provider: IMetadataProvider; UserID: string; Policies: UUIDMap<InboxCachePolicy> }
+>();
+
+/**
+ * Resolve and bind effective cache policies for batch vector indexing under `(provider, user)`.
+ * Returns an unforgeable {@link VerifiedInboxCachePolicyScope} that avoids redundant per-message
+ * account/channel lookups without exposing a forgeable affirmative policy override.
+ */
+export async function ResolveVerifiedInboxCachePoliciesForIndexing(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  accountIds: ReadonlyArray<string>,
+  channelRegistry?: InboxChannelRegistry,
+): Promise<VerifiedInboxCachePolicyScope> {
+  const policies = await ResolveAccountsEffectiveCachePolicies(provider, user, accountIds, channelRegistry);
+  const scope = VerifiedInboxCachePolicyScope.CreateInternal();
+  verifiedIndexingPolicyScopes.set(scope, {
+    Provider: provider,
+    UserID: user.ID,
+    Policies: policies,
+  });
+  return scope;
+}
 import { SearchEngine } from '@memberjunction/search-engine';
 
 /** Default active PII Redaction Mode (`Redact`) ID from `metadata/redaction-modes/.redaction-modes.json`. */
@@ -2913,6 +2963,36 @@ export class InboxSemanticVectorService {
    * with strictly zero-prose routing metadata (`EntityName`, `RecordID`, `ThreadID`, `AccountID`,
    * `OwnerUserID`, `ReceivedAtMs`).
    */
+  private async isBlockedByNoCachePolicy(
+    provider: IMetadataProvider | null | undefined,
+    user: UserInfo | null | undefined,
+    accountId: string | null | undefined,
+    explicitPolicy?: InboxCachePolicy,
+    verifiedScope?: VerifiedInboxCachePolicyScope,
+  ): Promise<boolean> {
+    // Explicit NoCache always short-circuits to deny; an affirmative EncryptedBodyCache string
+    // supplied by a caller is NEVER trusted without provider-verified account resolution (H7).
+    if (explicitPolicy !== undefined && IsInboxNoCachePolicy(explicitPolicy)) {
+      return true;
+    }
+    if (!provider || !user || !accountId) {
+      return true;
+    }
+    if (verifiedScope) {
+      const entry = verifiedIndexingPolicyScopes.get(verifiedScope);
+      if (
+        entry &&
+        entry.Provider === provider &&
+        UUIDsEqual(entry.UserID, user.ID) &&
+        entry.Policies.Has(accountId)
+      ) {
+        return IsInboxNoCachePolicy(entry.Policies.Get(accountId));
+      }
+    }
+    const resolved = await ResolveAccountEffectiveCachePolicy(provider, user, accountId);
+    return IsInboxNoCachePolicy(resolved);
+  }
+
   public async IndexMessage(
     provider: IMetadataProvider | null | undefined,
     user: UserInfo | null | undefined,
@@ -2928,7 +3008,12 @@ export class InboxSemanticVectorService {
       /** Server-enforced TrustState; Untrusted and Quarantined messages are NEVER embedded/indexed. */
       TrustState?: string | null;
     },
-    options?: { RedactionModeID?: string | null; Profile?: PIIPolicyProfile },
+    options?: {
+      RedactionModeID?: string | null;
+      Profile?: PIIPolicyProfile;
+      CachePolicy?: InboxCachePolicy;
+      VerifiedPolicyScope?: VerifiedInboxCachePolicyScope;
+    },
   ): Promise<{
     Indexed: boolean;
     RedactionModeID: string;
@@ -2953,6 +3038,18 @@ export class InboxSemanticVectorService {
     const snapVdbId = this.vectorDatabaseId;
     const snapVdbClassKey = this.vectorDatabaseClassKey;
     const snapIndexName = this.indexName;
+
+    if (
+      await this.isBlockedByNoCachePolicy(
+        provider,
+        user,
+        message.AccountID,
+        options?.CachePolicy,
+        options?.VerifiedPolicyScope,
+      )
+    ) {
+      return { Indexed: false, RedactionModeID: 'NoCacheBlocked', RedactionCount: 0 };
+    }
 
     const policy = await ResolveInboxRedactionPolicy(
       provider,
@@ -3056,6 +3153,10 @@ export class InboxSemanticVectorService {
       ContentSourceID?: string | null;
       RedactionModeID?: string | null;
       Profile?: PIIPolicyProfile;
+      /** Optional pre-resolved effective cache policy for fail-closed NoCache enforcement (deny short-circuit only). */
+      CachePolicy?: InboxCachePolicy;
+      /** Optional unforgeable provider-bound cache-policy scope minted by ResolveVerifiedInboxCachePoliciesForIndexing. */
+      VerifiedPolicyScope?: VerifiedInboxCachePolicyScope;
       /** Invoked immediately after ContentPipeline creates ContentItemID, BEFORE fallible embedding (R2-H7). */
       OnContentItemCreated?: (contentItemId: string) => void;
     },
@@ -3079,6 +3180,38 @@ export class InboxSemanticVectorService {
     const snapVdbId = this.vectorDatabaseId;
     const snapVdbClassKey = this.vectorDatabaseClassKey;
     const snapIndexName = this.indexName;
+
+    if (
+      await this.isBlockedByNoCachePolicy(
+        provider,
+        user,
+        input.AccountID,
+        input.CachePolicy,
+        input.VerifiedPolicyScope,
+      )
+    ) {
+      return {
+        Indexed: false,
+        RedactionModeID: 'NoCacheBlocked',
+        RedactionCount: 0,
+        SegmentCount: 0,
+        VectorIDs: [],
+        ContentItemID: null,
+        PipelineConfig: {
+          RedactionModeID: 'NoCacheBlocked',
+          RedactionModeName: 'NoCacheBlocked',
+          OperatorMode: 'replace',
+          Profile: input.Profile ?? 'StructuredPII',
+          Stages: ['ScrubPIIStage', 'SegmentStage', 'EmbedStage', 'GraphStage'],
+          DeleteStages: ['DeleteStage', 'GraphEvidenceRetractor'],
+          OwnerUserID: input.OwnerUserID,
+          AccountID: input.AccountID,
+          ThreadID: input.ThreadID,
+          MessageID: input.MessageID,
+          AttachmentID: input.AttachmentID,
+        },
+      };
+    }
 
     const pipelineConfig = await BuildInboxAttachmentContentPipelineConfig(provider, user, {
       OwnerUserID: input.OwnerUserID,

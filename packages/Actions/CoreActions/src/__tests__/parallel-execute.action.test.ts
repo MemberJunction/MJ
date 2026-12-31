@@ -3,22 +3,31 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+import type { RunActionParams } from '@memberjunction/actions-base';
+
 const runActionMock = vi.fn();
 
 vi.mock('@memberjunction/actions', () => ({
     BaseAction: class BaseAction {},
-    ActionEngineServer: { Instance: { RunAction: (...args: unknown[]) => runActionMock(...args) } },
+    ActionEngineServer: {
+        Instance: {
+            Actions: [{ Name: 'FastAction' }, { Name: 'SecondAction' }],
+            CheckRunAuthorization: async () => null,
+            RunAction: (request: RunActionParams) => runActionMock(request),
+        },
+    },
 }));
 
 import { ParallelExecuteAction } from '../custom/workflow/parallel-execute.action';
 
 type Param = { Name: string; Type: 'Input' | 'Output'; Value: unknown };
 type Result = { Success: boolean; ResultCode: string; Message?: string };
-type Runnable = { InternalRunAction(params: { Params: Param[]; ContextUser?: unknown }): Promise<Result> };
+type Runnable = { InternalRunAction(params: { Params: Param[]; ContextUser?: object; Provider?: object }): Promise<Result> };
 
 function runFirstWithTimeout(timeoutMs: number): Promise<Result> {
     const action = new ParallelExecuteAction() as unknown as Runnable;
     return action.InternalRunAction({
+        ContextUser: { ID: 'user' }, Provider: {},
         Params: [
             {
                 Name: 'Actions',

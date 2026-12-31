@@ -28,23 +28,25 @@ import {
   MarkPublicGuestMeetingRequest,
   NormalizeGraphQLRoutePath,
 } from './auth/publicGuestMeetingGate.js';
-import { IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
+import { IssuerRequiresVerifiedEmail, EvaluateTokenEmailPolicy } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import {
   EvaluateExternalEmailVerification,
   IsInviteOnlyMode,
   IsVerifiedEmailRequired,
+  IsOptionalVerifiedProvider,
   ReadTokenEmailVerifiedStatus,
 } from './auth/inviteOnlyPolicy.js';
 import {
   InviteOnlyAuthenticationError,
   IsInviteOnlyAuthenticationError,
 } from './auth/inviteOnlyAuthError.js';
-import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
+import { TokenExpiredError, AuthProviderFactory, LocalDevProvider, MagicLinkProvider } from '@memberjunction/auth-providers';
 import { AuthCache, HashAuthToken } from './cache.js';
 import { userEmailMap, apiKey, mj_core_schema, configInfo } from './config.js';
-import { BuildPostgreSQLConnectionConfig, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials } from './postgresqlPoolSettings.js';
+import { BuildPostgreSQLConnectionConfig, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
 import { BuildBoundaryLogPayload } from './logging/boundaryLogPayload.js';
+import { ServerPoolVerification } from './services/PoolVerification.js';
 import { StartupLogger } from './logging/StartupLogger.js';
 import { DataSourceInfo, ProviderInfo, UserPayload } from './types.js';
 import type { MagicLinkScopeEntry } from './auth/magicLink/types.js';
@@ -55,7 +57,7 @@ import { RunWithRequestSessionId, StampProviderOriginSessionId } from './request
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
 import type { RequestHandler, Request, Response, NextFunction } from 'express';
-import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
+import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type RemoteOpPrincipalClass, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
 import { GenericDatabaseProvider, RunWithServerRequestCache } from '@memberjunction/generic-database-provider';
@@ -321,16 +323,14 @@ export function BuildMagicLinkSessionUser(userRecord: UserInfo, payload: jwt.Jwt
   // (so a guest can never run an arbitrary agent under the elevated server principal).
   const widgetGuestContext = extractWidgetGuestContext(payload);
 
-  // Named session with no resource scope and no widget/visitor context → no per-request state needed.
-  if (!isAnon && !scope && !visitorContext && !widgetGuestContext) {
-    return userRecord;
-  }
-
+  // Always clone magic-link sessions so per-session AuthMethod ('MagicLink') and optional
+  // scope/visitor/widget state never mutate a shared cached UserInfo instance.
   const sessionUser = new UserInfo(md, {
     ...userRecord,
     _UserRoles: undefined,
     UserRoles: isAnon ? synthesizedRoles : userRecord.UserRoles,
   });
+  sessionUser.AuthMethod = 'MagicLink';
   if (scope) {
     sessionUser.MagicLinkScope = scope;
   }
@@ -644,10 +644,12 @@ export const GetUserPayload = async (
             (await actingResolver(req, userRecord, validationResult.APIKeyId)) ?? undefined;
         }
 
+        userRecord.AuthMethod = 'APIKey';
         return {
           userRecord,
           email: userRecord.Email,
           sessionId,
+          AuthMethod: 'APIKey',
           apiKeyId: validationResult.APIKeyId,
           apiKeyHash: validationResult.APIKeyHash,
           ...(apiKeyExpiresAtMs !== undefined ? { apiKeyExpiresAtMs } : {}),
@@ -669,12 +671,15 @@ export const GetUserPayload = async (
       const systemKeyDigest = createHash('sha256').update(String(systemApiKey)).digest();
       const providedKeyDigest = createHash('sha256').update(String(apiKey)).digest();
       if (timingSafeEqual(systemKeyDigest, providedKeyDigest)) {
-        const systemUser = await GetSystemUser(readOnlyDataSource);
+        const resolvedSystemUser = await GetSystemUser(readOnlyDataSource);
+        const systemUser = CloneUserForSessionContext(resolvedSystemUser);
+        systemUser.AuthMethod = 'System';
         return {
           userRecord: systemUser,
           email: systemUser.Email,
           sessionId,
           isSystemUser: true,
+          AuthMethod: 'System',
           apiKey,
         };
       }
@@ -729,14 +734,28 @@ export const GetUserPayload = async (
     // Enforce global invite-only / verified-email gate before user lookup/provisioning.
     const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
-    if (IsVerifiedEmailRequired(configInfo.userHandling)) {
+    const allProvidersForIssuer = issuer ? AuthProviderFactory.Instance.getAllByIssuer(issuer) : [];
+    const isMagicLink = payload['mj_magic_link'] === true &&
+      typeof MagicLinkProvider === 'function' && matchedProvider instanceof MagicLinkProvider &&
+      allProvidersForIssuer.length > 0 && allProvidersForIssuer.every(provider => provider instanceof MagicLinkProvider);
+    const isLocalDev = payload.aud === 'mj-local-dev' && !!issuer?.endsWith('/local-dev') &&
+      typeof LocalDevProvider === 'function' && matchedProvider instanceof LocalDevProvider &&
+      allProvidersForIssuer.length > 0 && allProvidersForIssuer.every(provider => provider instanceof LocalDevProvider);
+    const internal = isMagicLink || isLocalDev;
+    const globalRequired = IsVerifiedEmailRequired(configInfo.userHandling);
+    if (globalRequired) {
       const emailVerification = EvaluateExternalEmailVerification({
         Payload: payload,
         UserHandling: configInfo.userHandling,
         ProviderName: matchedProvider?.name,
+        VerifiedInternalIdentity: internal,
         Issuer: issuer,
       });
       if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
+        const activeSetting = IsInviteOnlyMode(configInfo.userHandling)
+          ? 'userHandling.inviteOnly'
+          : 'userHandling.requireVerifiedEmail';
+        console.warn(`Token refused by ${activeSetting} (provider '${matchedProvider?.name ?? 'unknown'}'): ${emailVerification.Reason}`);
         throw new InviteOnlyAuthenticationError(emailVerification.Reason);
       }
     }
@@ -744,9 +763,17 @@ export const GetUserPayload = async (
     // Use provider to extract user information
     const userInfo = ExtractUserInfoFromPayload(payload);
     // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
-    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    const providerRequired = IssuerRequiresVerifiedEmail(issuer);
+    const screened = EvaluateTokenEmailPolicy(payload, userInfo, {
+      Required: globalRequired || providerRequired,
+      AllowMissingClaim: !providerRequired && IsOptionalVerifiedProvider(configInfo.userHandling, matchedProvider?.name, issuer),
+      VerifiedInternalIdentity: internal,
+    });
     if (!screened.Claims) {
-      console.warn(`Token refused: ${screened.Reason}`);
+      const activeSetting = providerRequired
+        ? `authProvider '${matchedProvider?.name ?? 'unknown'}' requireVerifiedEmail`
+        : (globalRequired ? 'userHandling.requireVerifiedEmail' : 'email verification policy');
+      console.warn(`Token refused by ${activeSetting}: ${screened.Reason}`);
       throw new AuthenticationError('Email address not verified');
     }
     const loginEmail = ResolveUserLookupEmail(screened.Claims, userEmailMap);
@@ -778,7 +805,7 @@ export const GetUserPayload = async (
     // Anonymous principal with an in-memory UserInfo carrying the claimed role(s), so
     // the session enforces exactly the link's granted scope (no DB accretion). No-op
     // for everything else.
-    const sessionUser = BuildMagicLinkSessionUser(userRecord, payload);
+    const sessionUser = isMagicLink ? BuildMagicLinkSessionUser(userRecord, payload) : userRecord;
 
     // Debug-only confirmation of a freshly verified token. It names the user by ID only.
     if (!cachedAuth && isDebugLogLevel()) {
@@ -834,14 +861,20 @@ export const GetUserPayload = async (
     const tokenExpiresAtMs =
       typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : undefined;
     const magicLinkScopes =
-      payload['mj_magic_link'] === true && Array.isArray(payload['mj_scopes'])
+      internal && Array.isArray(payload['mj_scopes'])
         ? (payload['mj_scopes'] as MagicLinkScopeEntry[])
         : undefined;
 
+    const authMethod: RemoteOpPrincipalClass = payload['mj_magic_link'] === true ? 'MagicLink' : 'UserJWT';
+    const stampedSessionUser =
+      authMethod === 'MagicLink' ? sessionUser : CloneUserForSessionContext(sessionUser);
+    stampedSessionUser.AuthMethod = authMethod;
+
     return {
-      userRecord: sessionUser,
-      email: sessionUser.Email,
+      userRecord: stampedSessionUser,
+      email: stampedSessionUser.Email,
       sessionId,
+      AuthMethod: authMethod,
       emailVerified,
       ...(tokenExpiresAtMs !== undefined ? { tokenExpiresAtMs } : {}),
       ...(magicLinkScopes ? { magicLinkScopes } : {}),
@@ -1160,6 +1193,7 @@ export const ContextFunction =
             userRecord: undefined,
             sessionId: `public-guest-meeting-${uuidv4()}`,
             isAnonymousGuestMeeting: true,
+            AuthMethod: 'PublicAnonymous',
           };
         } else {
           throw new AuthenticationError('No user payload — auth middleware may not have run');
@@ -1283,7 +1317,7 @@ export function TryBuildLazyPostgresProviders(
 
   const buildRoSync = (pool: import('pg').Pool, purpose: 'read-only' | 'adhoc-read-only'): DatabaseProviderBase => {
     const roConfig = new PostgreSQLProviderConfigData(
-      BuildPostgreSQLConnectionConfig({ ...endpoint, ...credentials! }, configInfo.databaseSettings, purpose),
+      readOnlyConnectionConfig(purpose),
       mj_core_schema,
       0,
       undefined,
@@ -1294,6 +1328,7 @@ export function TryBuildLazyPostgresProviders(
     if (!roProvider.ConfigureFromGlobalSync(roConfig, pool)) {
       throw new Error(`PostgreSQLDataProvider.ConfigureFromGlobalSync (${purpose}) failed after readiness check`);
     }
+    ServerPoolVerification.Apply({ Provider: roProvider, Pool: pool, Purpose: purpose === 'read-only' ? 'ReadOnly' : 'AdhocReadOnly' });
     return stampAndTrackMaterializedProvider(roProvider, sessionId, materializedProviders);
   };
 
@@ -1388,6 +1423,7 @@ function tryBuildLazySqlServerProviders(
     if (!roProvider.ConfigureFromGlobalSync(rConfig)) {
       return null;
     }
+    ServerPoolVerification.Apply({ Provider: roProvider, Pool: readOnlyPool, Purpose: 'ReadOnly' });
     return stampAndTrackMaterializedProvider(roProvider, sessionId, materializedProviders);
   };
 
@@ -1543,41 +1579,58 @@ async function tryCreatePostgresReadOnlyProvider(
     return null;
   }
 
-  try {
-    const roProvider = new PostgreSQLDataProvider();
-    const roConfig = new PostgreSQLProviderConfigData(
-      BuildPostgreSQLConnectionConfig({ ...ResolvePostgreSQLEndpoint(), ...credentials }, configInfo.databaseSettings, purpose),
-      mj_core_schema,
-      0,
-      undefined,
-      undefined,
-      false,
-    );
-    await roProvider.ConfigWithSharedPool(roConfig, readOnlyPool);
-    return roProvider;
-  } catch (_err) {
-    return null;
-  }
+  const provider = await createPgReadProvider(readOnlyPool, purpose);
+  ServerPoolVerification.Apply({ Provider: provider, Pool: readOnlyPool, Purpose: purpose === 'read-only' ? 'ReadOnly' : 'AdhocReadOnly' });
+  return provider;
 }
 
-/**
- * Attempts to create a read-only SQL Server provider.
- * Returns null if no read-only data source is available.
- */
-async function tryCreateReadOnlyProvider(
-  dataSources: DataSourceInfo[]
-): Promise<DatabaseProviderBase | null> {
-  try {
-    const readOnlyDataSource = FindReadOnlyDataSource(dataSources);
-    if (readOnlyDataSource) {
-      const roProvider = new SQLServerDataProvider();
-      const rConfig = new SQLServerProviderConfigData(readOnlyDataSource, mj_core_schema, 0, undefined, undefined, false);
-      await roProvider.Config(rConfig);
-      return roProvider as unknown as DatabaseProviderBase;
+function readOnlyConnectionConfig(purpose: 'read-only' | 'adhoc-read-only') {
+  const credentials = ResolvePostgreSQLReadOnlyCredentials(configInfo);
+  if (!credentials) throw new Error('Missing read-only credentials.');
+  const endpoints = ResolvePostgreSQLReadOnlyEndpoints({ ...ResolvePostgreSQLEndpoint(), ...credentials }, configInfo.databaseSettings);
+  return BuildPostgreSQLConnectionConfig(purpose === 'read-only' ? endpoints.Application : endpoints.Adhoc, configInfo.databaseSettings, purpose);
+}
+
+async function createPgReadProvider(pool: import('pg').Pool, purpose: 'read-only' | 'adhoc-read-only') {
+  const provider = new PostgreSQLDataProvider();
+  const config = new PostgreSQLProviderConfigData(readOnlyConnectionConfig(purpose), mj_core_schema, 0, undefined, undefined, false);
+  if (!await provider.ConfigWithSharedPool(config, pool)) throw new Error('Read-only provider configuration failed.');
+  inheritRLSSessionStampingConfig(provider);
+  return provider;
+}
+
+async function createSqlReadProvider(pool: sql.ConnectionPool) {
+  const provider = new SQLServerDataProvider();
+  const config = new SQLServerProviderConfigData(pool, mj_core_schema, 0, undefined, undefined, false);
+  if (!await provider.Config(config)) throw new Error('Read-only provider configuration failed.');
+  inheritRLSSessionStampingConfig(provider);
+  return provider;
+}
+
+async function tryCreateReadOnlyProvider(dataSources: DataSourceInfo[]): Promise<DatabaseProviderBase | null> {
+  const pool = FindReadOnlyDataSource(dataSources);
+  if (!pool) return null;
+  const provider = await createSqlReadProvider(pool);
+  ServerPoolVerification.Apply({ Provider: provider, Pool: pool, Purpose: 'ReadOnly' });
+  return provider;
+}
+
+/** Probe dedicated login and replica pools before exposing request factories. */
+export async function VerifyReadOnlyPools(dataSources: DataSourceInfo[]): Promise<void> {
+  if (resolveDbPlatformFromEnv() === 'postgresql') {
+    const pools = PostgreSQLReadOnlyPool.Instance;
+    await Promise.all([pools.Pool, pools.AdhocPool].map(async (pool, index) => {
+      if (!pool) return;
+      const provider = await createPgReadProvider(pool, index === 0 ? 'read-only' : 'adhoc-read-only');
+      await ServerPoolVerification.Verify({
+        Provider: provider, Pool: pool, Purpose: index === 0 ? 'ReadOnly' : 'AdhocReadOnly',
+      }, configInfo.rlsEnforcement);
+    }));
+  } else {
+    const pool = FindReadOnlyDataSource(dataSources);
+    if (pool) {
+      const provider = await createSqlReadProvider(pool);
+      await ServerPoolVerification.Verify({ Provider: provider, Pool: pool, Purpose: 'ReadOnly' }, configInfo.rlsEnforcement);
     }
   }
-  catch (_err) {
-    // no read only data source available, this is OK
-  }
-  return null;
 }

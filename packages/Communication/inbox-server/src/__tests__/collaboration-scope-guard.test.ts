@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CompositeKey,
@@ -350,7 +351,9 @@ function createInMemoryScopeProvider(options: {
           Name: 'MJ: Conversations',
           FirstPrimaryKey: { Name: 'ID' },
           FieldLevelSecurityApplies: true,
+          get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
           CheckPermissions: () => true,
+          get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
           GetDeniedReadFields: () => deniedConvFields,
           GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
         };
@@ -360,7 +363,9 @@ function createInMemoryScopeProvider(options: {
         Name: name,
         FirstPrimaryKey: { Name: 'ID' },
         FieldLevelSecurityApplies: false,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         CheckPermissions: () => true,
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: () => new Set<string>(),
         GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
       };
@@ -375,7 +380,9 @@ function createInMemoryScopeProvider(options: {
     RunViews: async (paramsList: RunViewParams[], contextUser?: UserInfo) =>
       Promise.all(paramsList.map((p) => runSingle(p, contextUser))),
   };
-  return provider as unknown as IMetadataProvider;
+  const typedProvider = provider as unknown as IMetadataProvider;
+  AllowInMemoryAccountSyncLeaseForTestProvider(typedProvider);
+  return typedProvider;
 }
 
 function buildCollabProviderContext(
@@ -971,9 +978,10 @@ describe('MJCollaborationInboxProvider ApplicationScope Isolation Guard', () => 
       expect(tablesMem['MJ: Inbox Threads']!.map((t) => t.ProviderThreadID)).toEqual([
         CONV_GLOBAL_ID.toLowerCase(),
       ]);
-      expect(tablesMem['MJ: Inbox Messages']!.map((m) => m.BodyPlainText)).toEqual([
-        'Hello from Global ad-hoc chat',
-      ]);
+      // MJCollaboration is CachePolicy='NoCache': synced DB rows store NULL body and live-hydrate on GetThread
+      expect(tablesMem['MJ: Inbox Messages']!.map((m) => m.BodyPlainText)).toEqual([null]);
+      const hydratedGlobal = await svc.GetThread(providerMem, alice, String(tablesMem['MJ: Inbox Threads']![0]!.ID));
+      expect(hydratedGlobal.Messages.map((m) => m.BodyPlainText)).toEqual(['Hello from Global ad-hoc chat']);
     });
 
     it('fails closed during SyncAccount when FLS hides ApplicationScope and refuses syncing as SystemUser', async () => {
@@ -1203,26 +1211,38 @@ describe('MJCollaborationInboxProvider ApplicationScope Isolation Guard', () => 
       expect(globalPreview.Success).toBe(true);
       expect(globalPreview.AudienceHash).toBeTruthy();
 
-      const queued = await svc.SendOrReply(provider, alice, {
-        AccountID: ACCT_ALICE_ID,
+      // Seed a queued outbox reply row (NoCache forces undoWindowSec=0 for interactive sends) so
+      // we can verify TOCTOU scope transition cancellation at FlushDueOutboxMessages dispatch time.
+      const queuedMsgId = '99000000-0000-4000-8000-000000007777';
+      const queuedMsg: FakeRow = {
+        ID: queuedMsgId,
         ThreadID: THR_GLOBAL_ID,
+        AccountID: ACCT_ALICE_ID,
+        OwnerUserID: USER_ALICE_ID,
+        ProviderMessageID: 'pending-toctou-scope-1',
+        Direction: 'Outbound',
         MessageKind: 'Reply',
+        SourceChannelKind: 'Collaboration',
+        SenderName: 'Alice Example',
+        SenderAddress: 'alice@example.org',
+        RecipientsJSON: JSON.stringify([{ Name: 'Bob Example', Address: 'bob@example.org', Role: 'To', IsExternal: false }]),
+        AudienceHash: globalPreview.AudienceHash!,
         Subject: 'Re: Ad-Hoc Global Team Chat',
-        BodyPlainText: 'Queued before scope transition',
-        ExpectedAudienceHash: globalPreview.AudienceHash!,
-      });
-      expect(queued.ErrorMessage).toBeUndefined();
-      expect(queued.Success).toBe(true);
-      expect(queued.OutboxState).toBe('Queued Undo');
+        BodyPlainText: null,
+        BodyHTML: null,
+        CanonicalDigest: null,
+        IsDraft: false,
+        OutboxState: 'Queued Undo',
+        OutboxSendsAt: new Date(Date.now() - 60_000),
+        MetadataJSON: JSON.stringify({ boundThreadProviderId: CONV_GLOBAL_ID.toLowerCase() }),
+      };
+      tables['MJ: Inbox Messages']!.push(queuedMsg);
 
       // 2. Simulate conversation transitioning to Application scope before outbox flush!
       const globalConv = tables['MJ: Conversations']!.find((c) => c.ID === CONV_GLOBAL_ID)!;
       globalConv.ApplicationScope = 'Application';
       globalConv.ApplicationID = APP_EMBEDDED_ID;
 
-      // Force undo timer due and flush outbox
-      const queuedMsg = tables['MJ: Inbox Messages']!.find((m) => m.ID === queued.MessageID)!;
-      queuedMsg.OutboxSendsAt = new Date(Date.now() - 60_000);
       const flushed = await svc.FlushDueOutboxMessages(provider, alice);
       expect(flushed).toBe(0);
       expect(queuedMsg.OutboxState).toBe('Cancelled');
@@ -1588,26 +1608,48 @@ describe('MJCollaborationInboxProvider ApplicationScope Isolation Guard', () => 
       const svc = new InboxService({ HmacSecret: TEST_HMAC_SECRET });
       const alice = makeUser(USER_ALICE_ID, 'Alice Example', 'alice@example.org');
 
-      // 1. Queue a brand-new compose and cancel into an editable local-thr-* draft
-      const queuedRes = await svc.SendOrReply(provider, alice, {
+      // 1. Seed an unreconciled local-thr-* compose draft (NoCache disallows persisted draft bodies & undo grace)
+      const localThreadId = '77000000-0000-4000-8000-000000008881';
+      const localDraftId = '88000000-0000-4000-8000-000000008882';
+      const localThread: FakeRow = {
+        ID: localThreadId,
         AccountID: ACCT_ALICE_ID,
-        MessageKind: 'Original',
-        Recipients: [{ Address: 'bob@example.org', Name: 'Bob Example', Role: 'To' }],
+        OwnerUserID: USER_ALICE_ID,
+        ProviderThreadID: 'local-thr-m2-draft',
         Subject: 'Local Draft Lifecycle',
-        BodyPlainText: 'Initial draft text',
+        Status: 'Open',
+        DeletionState: 'Active',
+        IsExternalAudience: false,
+        MessageCount: 1,
+      };
+      tables['MJ: Inbox Threads']!.push(localThread);
+      tables['MJ: Inbox Messages']!.push({
+        ID: localDraftId,
+        ThreadID: localThreadId,
+        AccountID: ACCT_ALICE_ID,
+        OwnerUserID: USER_ALICE_ID,
+        ProviderMessageID: 'local-msg-m2-draft',
+        Direction: 'Outbound',
+        MessageKind: 'Original',
+        SourceChannelKind: 'Collaboration',
+        SenderName: 'Alice Example',
+        SenderAddress: 'alice@example.org',
+        RecipientsJSON: JSON.stringify([{ Address: 'bob@example.org', Name: 'Bob Example', Role: 'To', IsExternal: false }]),
+        Subject: 'Local Draft Lifecycle',
+        BodyPlainText: null,
+        BodyHTML: null,
+        CanonicalDigest: null,
+        IsDraft: true,
+        OutboxState: 'None',
+        MetadataJSON: '{}',
       });
-      expect(queuedRes.Success).toBe(true);
-      expect(queuedRes.OutboxState).toBe('Queued Undo');
-      expect(queuedRes.ThreadID).toBeTruthy();
-      expect(queuedRes.MessageID).toBeTruthy();
-      const cancelRes = await svc.CancelUndoOutbox(provider, alice, queuedRes.MessageID!);
-      expect(cancelRes.Success).toBe(true);
-      const localThread = tables['MJ: Inbox Threads']!.find((t) => t.ID === queuedRes.ThreadID)!;
+      const queuedRes = { ThreadID: localThreadId, MessageID: localDraftId };
       expect(String(localThread.ProviderThreadID)).toMatch(/^local-thr-/);
 
-      // 2. Edit the unreconciled draft (UpdateDraft)
+      // 2. Edit the unreconciled draft metadata (UpdateDraft — metadata-only under NoCache)
       const upd = await svc.UpdateDraft(provider, alice, queuedRes.MessageID!, {
-        BodyPlainText: 'Updated draft text',
+        Subject: 'Local Draft Lifecycle',
+        Recipients: [{ Address: 'bob@example.org', Name: 'Bob Example', Role: 'To' }],
       });
       expect(upd.Success).toBe(true);
 
@@ -1641,9 +1683,10 @@ describe('MJCollaborationInboxProvider ApplicationScope Isolation Guard', () => 
       expect(localReact.Success).toBe(false);
       expect(localReact.ErrorMessage).toMatch(/persisted/i);
 
-      // 5. SendDraft dispatches, creates a Global unbound conversation, and reconciles ProviderThreadID
+      // 5. SendDraft dispatches with transient body, creates a Global unbound conversation, and reconciles ProviderThreadID
       tables['MJ: Inbox Governance Policies']![0]!['UndoWindowSeconds'] = 0;
       const sent = await svc.SendDraft(provider, alice, queuedRes.MessageID!, {
+        BodyPlainText: 'Updated draft text',
         ExpectedAudienceHash: prev.AudienceHash!,
         ExternalAcknowledged: prev.HasExternalRecipient,
       });

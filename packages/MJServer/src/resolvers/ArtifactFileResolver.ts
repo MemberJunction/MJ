@@ -1,5 +1,5 @@
 import { Resolver, Query, Mutation, Arg, Ctx, InputType, ObjectType, Field, Int, Float } from 'type-graphql';
-import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, MarkClientSafeRefusal, UserInfo } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
     DocumentLiveBlockEngine,
@@ -180,7 +180,7 @@ export class ArtifactFileResolver extends ResolverBase {
             throw new Error('Unauthorized');
         }
         if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
-            throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+            throw MarkClientSafeRefusal(new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE));
         }
 
         const p = GetReadWriteProvider(context.providers);
@@ -189,7 +189,7 @@ export class ArtifactFileResolver extends ResolverBase {
         const artifactVersion = await p.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', user);
         const loaded = await artifactVersion.Load(artifactVersionId);
         if (!loaded) {
-            throw new Error(`Artifact version ${artifactVersionId} not found`);
+            throw MarkClientSafeRefusal(new Error(`Artifact version ${artifactVersionId} not found`));
         }
 
         // Gate 1: Verify the caller has read permission on the parent MJ: Artifacts record
@@ -200,7 +200,7 @@ export class ArtifactFileResolver extends ResolverBase {
             user,
         );
         if (!artifactPermissions.CanRead) {
-            throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+            throw MarkClientSafeRefusal(new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE));
         }
         await this.CheckAPIKeyScopeAuthorization('artifact:read', artifactVersion.ArtifactID, context.userPayload);
 
@@ -250,7 +250,7 @@ export class ArtifactFileResolver extends ResolverBase {
             throw new Error('Unauthorized');
         }
         if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
-            throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+            throw MarkClientSafeRefusal(new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE));
         }
         await this.CheckAPIKeyScopeAuthorization('artifact:edit', input.SourceArtifactID, context.userPayload);
         const provider = GetReadWriteProvider(context.providers);

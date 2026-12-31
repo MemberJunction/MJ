@@ -1,7 +1,7 @@
 /**
- * @fileoverview Calm Option A collapsible Today / Up Next strip pinned above the
+ * @fileoverview Calm collapsible Today / Up Next strip pinned above the
  * Mobile Unified Inbox feed. Consumes shared L0 `ComputeMyDaySummary` and
- * `ValidateSafeMeetingJoinUrl` from `@memberjunction/inbox-core/calendar`.
+ * `ValidateSafeMeetingJoinUrl` from `@memberjunction/calendar-core`.
  * Primary Action Button (`Join`) is ALWAYS leftmost. Zero hardcoded colors.
  */
 
@@ -13,7 +13,7 @@ import {
     FormatJoinMeetingButtonLabel,
     ValidateSafeMeetingJoinUrl,
     type CalendarEventModel,
-} from '@memberjunction/inbox-core/calendar';
+} from '@memberjunction/calendar-core';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';

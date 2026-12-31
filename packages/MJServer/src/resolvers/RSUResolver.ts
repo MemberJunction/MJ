@@ -26,6 +26,7 @@ import {
     type RSUPipelineInput,
 } from '@memberjunction/schema-engine';
 import { readFileSync, existsSync } from 'node:fs';
+import { RequireAdministrativeAccess } from '../auth/AdministrativeAccess.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 // ─── RSU Input Types ─────────────────────────────────────────────────
@@ -197,10 +198,10 @@ export class RSUQueueStatusGQL {
 export class RSUResolver {
     /**
      * Query: Get current RSU system status.
-     * Available to any authenticated user (status is informational).
      */
     @Query(() => RSUStatusGQL, { description: 'Returns the current Runtime Schema Update status' })
-    RuntimeSchemaUpdateStatus(): RSUStatusGQL {
+    RuntimeSchemaUpdateStatus(@Ctx() context: AppContext): RSUStatusGQL {
+        RequireAdministrativeAccess(context?.userPayload);
         const rsm = RuntimeSchemaManager.Instance;
         const status = rsm.GetStatus();
         return {
@@ -222,8 +223,10 @@ export class RSUResolver {
      */
     @Query(() => [String], { description: 'Returns recent lines from the RSU pipeline log' })
     RuntimeSchemaUpdateLogTail(
-        @Arg('lines', () => Int, { defaultValue: 100 }) lines: number
+        @Arg('lines', () => Int, { defaultValue: 100 }) lines: number,
+        @Ctx() context: AppContext
     ): string[] {
+        RequireAdministrativeAccess(context?.userPayload);
         try {
             const logPath = `${process.env.RSU_WORK_DIR || process.cwd()}/rsu-pipeline.log`;
             if (!existsSync(logPath)) return ['(no log file found)'];
@@ -241,7 +244,8 @@ export class RSUResolver {
      * Shows how many requests are pending and whether a cycle is running.
      */
     @Query(() => RSUQueueStatusGQL, { description: 'Returns the RSU pipeline status' })
-    RuntimeSchemaUpdateQueueStatus(): RSUQueueStatusGQL {
+    RuntimeSchemaUpdateQueueStatus(@Ctx() context: AppContext): RSUQueueStatusGQL {
+        RequireAdministrativeAccess(context?.userPayload);
         const rsm = RuntimeSchemaManager.Instance;
         return {
             PendingCount: 0, // Batching is explicit via RunPipelineBatch — no implicit queue

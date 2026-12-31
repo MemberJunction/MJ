@@ -1,7 +1,8 @@
 {
   "$schema": "./node_modules/@memberjunction/standards/schema/mj-standards.schema.json",
-  "StandardsVersion": "6.2.0",
+  "StandardsVersion": "6.3.0",
   "Checks": {
+    "permission-metadata": { "Severity": "warn", "Roots": ["metadata/entity-permissions"] },
     "ui-layers": {
       "Severity": "error",
       "Roots": [

@@ -16,7 +16,7 @@
  *   - GRANTs and WITH GRANT OPTION round-trip
  *   - COMMENT preservation
  *   - owner preservation
- *   - willRegenerate skip — dependent in the set is NOT restored
+ *   - WillRegenerate — a dependent in the set is restored like any other
  *   - hard-fail: restore blows up → transaction rolls back, original state
  *     left intact (pre-drop data accessible, no partial destruction)
  *
@@ -413,10 +413,10 @@ describeIfPG('PG 42P16 fallback — integration', () => {
         });
     });
 
-    // ─── willRegenerate skip ─────────────────────────────────────────
+    // ─── WillRegenerate ──────────────────────────────────────────────
 
-    describe('willRegenerate skip', () => {
-        it('dependents listed in willRegenerate are NOT restored', async () => {
+    describe('WillRegenerate', () => {
+        it('dependents listed in it are restored, so views written before theirs can still read them', async () => {
             await client.query(`
                 CREATE VIEW ${SCHEMA}."vwWidgets" AS
                 SELECT "ID", "Name", "Color" FROM ${SCHEMA}."Widget"
@@ -439,8 +439,8 @@ describeIfPG('PG 42P16 fallback — integration', () => {
                 `SELECT 1 FROM pg_views WHERE schemaname = $1 AND viewname = 'vwWidgetsUpper'`,
                 [SCHEMA]
             );
-            // Skipped: CodeGen was expected to regenerate it, so fallback left it dropped.
-            expect(res.rowCount).toBe(0);
+            // Leaving it dropped until its own entity is written broke every view written in between.
+            expect(res.rowCount).toBe(1);
             // But the target itself rebuilt.
             const target = await client.query(
                 `SELECT 1 FROM pg_views WHERE schemaname = $1 AND viewname = 'vwWidgets'`,

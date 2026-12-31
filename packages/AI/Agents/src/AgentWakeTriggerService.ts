@@ -119,7 +119,6 @@ export interface UtilityMailboxIdentityConfiguration {
 export interface InboundUtilityMailboxEmailInput {
     /** Recipient mailbox address (e.g. `cos@company.com`). */
     toAddress: string;
-    /** Verified sender email address (must match an active internal MJ User's `Email`). */
     fromAddress: string;
     /** Email subject line. */
     subject: string;

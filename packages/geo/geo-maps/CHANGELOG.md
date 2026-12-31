@@ -1,5 +1,12 @@
 # @memberjunction/geo-maps
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 326b44a: Holistic security, formatting, lift-and-shift parity, and L0–L5 layering hardening across display, viewing, forms, entity/query viewers, and standards checks.
+  - Removed unused pre-release `DrilldownTabsPaneComponent` (`@memberjunction/ng-entity-viewer`) and `LegacyViewRendererBridge` (`@memberjunction/ng-data-viewer`).
+
 ## 6.3.0-edge.7
 
 ## 6.3.0-edge.6

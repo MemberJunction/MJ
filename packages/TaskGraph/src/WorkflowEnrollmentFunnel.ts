@@ -81,8 +81,8 @@ export interface FunnelFieldAccess {
  * Field-level read access for the funnel's columns. Throws when `AgentID` or `Status` is unreadable —
  * counting rows by a status the caller may not see would disclose it. Exported for tests.
  */
-export function ResolveFunnelFieldAccess(entity: Pick<EntityInfo, 'GetDeniedReadFields'>, user: UserInfo): FunnelFieldAccess {
-    const denied = entity.GetDeniedReadFields(user);
+export function ResolveFunnelFieldAccess(entity: Pick<EntityInfo, 'GetEffectiveDeniedReadFields'>, user: UserInfo): FunnelFieldAccess {
+    const denied = entity.GetEffectiveDeniedReadFields(user);
     for (const required of ['agentid', 'status']) {
         if (denied.has(required)) {
             throw new Error(`User ${user.Email ?? user.ID} cannot read ${WORKFLOW_ENROLLMENTS_ENTITY}.${required === 'agentid' ? 'AgentID' : 'Status'}; the step funnel is unavailable.`);

@@ -64,20 +64,38 @@ export function ReadEmailVerifiedClaim(payload: JwtPayload): boolean | undefined
  * @param claims the identity the provider extracted from the payload
  * @param requireVerifiedEmail the provider's `requireVerifiedEmail` setting
  */
-export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail: boolean): TokenEmailScreenResult {
+export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail = true): TokenEmailScreenResult {
+  return EvaluateTokenEmailPolicy(payload, claims, { Required: requireVerifiedEmail, AllowMissingClaim: false, VerifiedInternalIdentity: false });
+}
+
+export interface VerifiedEmailPolicy {
+  readonly Required: boolean;
+  readonly AllowMissingClaim: boolean;
+  readonly VerifiedInternalIdentity: boolean;
+}
+
+export function EvaluateTokenEmailPolicy(payload: JwtPayload, claims: LoginIdentityClaims, policy: VerifiedEmailPolicy): TokenEmailScreenResult {
   const emailVerified = ReadTokenEmailVerifiedStatus(payload);
   if (emailVerified === false) {
     return { Claims: null, Reason: 'the identity provider marks the email address as not verified' };
   }
-  if (!requireVerifiedEmail) {
+  if (!policy.Required) {
     return { Claims: claims };
   }
-  if (emailVerified !== true && payload['mj_magic_link'] !== true) {
-    return { Claims: null, Reason: 'the provider requires email_verified to be true (or xms_edov) and the token does not assert it' };
+  if (emailVerified !== true && !policy.AllowMissingClaim && !policy.VerifiedInternalIdentity) {
+    return {
+      Claims: null,
+      Reason: 'requireVerifiedEmail requires email_verified to be true (or xms_edov) and the token does not assert it (add the provider to userHandling.verifiedEmailOptionalProviders if it omits verification claims)',
+    };
+  }
+  // Providers explicitly exempted via verifiedEmailOptionalProviders (such as Entra ID tenants) may omit
+  // both email_verified/xms_edov and the `email` claim, supplying `preferred_username` instead.
+  if (policy.AllowMissingClaim && emailVerified === undefined) {
+    return claims.email ? { Claims: { email: claims.email } } : { Claims: null, Reason: 'the token has no email address' };
   }
   const emailClaim = typeof payload.email === 'string' ? payload.email : undefined;
   if (!claims.email || !EmailsMatch(claims.email, emailClaim)) {
-    return { Claims: null, Reason: 'the provider requires a verified email claim and the token has none' };
+    return { Claims: null, Reason: 'requireVerifiedEmail requires a verified email claim and the token has none' };
   }
   return { Claims: { email: claims.email } };
 }
