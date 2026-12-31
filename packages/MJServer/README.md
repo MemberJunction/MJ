@@ -63,7 +63,7 @@ flowchart TD
 - **SQL Logging**: Real-time SQL statement capture with session management, user filtering, and migration-format output
 - **AI Integration**: Resolvers for AI prompt execution, agent orchestration, text embeddings, and Skip AI
 - **Real-time Support**: WebSocket subscriptions via `graphql-ws`
-- **Response Compression**: Built-in gzip compression with configurable thresholds
+- **Response Compression**: Negotiated Brotli (`br`) and gzip compression with weak `ETag` / `304` handling and a bounded pre-compressed response cache
 - **Encryption Handling**: Transparent field-level encryption/decryption with configurable API exposure policies
 - **CloudEvents**: Optional CloudEvent emission for entity lifecycle events
 - **Telemetry**: Configurable server-side telemetry with multiple verbosity levels
@@ -1410,7 +1410,7 @@ The `RunDecision` mutation asks `Default Decision` (Gemini Decision 2 first) whe
 
 ### Response Compression
 
-Responses larger than 1KB are automatically compressed using gzip at compression level 6. Binary content types (images, video, audio) are excluded.
+JSON and text responses larger than 1 KB are automatically compressed using negotiated Brotli (`br`, quality 4) or gzip (level 6), with weak `ETag` / `If-None-Match` (`304 Not Modified`) handling and a bounded 32 MB LRU cache (`PrecompressedResponseCache` / `SharedPrecompressedResponseCache`). Non-compressible content types (SSE, images, video, audio, archives, byte ranges) bypass buffering and compression. Exported HTTP middleware utilities include `CreateCompressionAndEtagMiddleware`, `EnableGraphQLCompressionHits`, `NegotiateContentEncoding`, `ComputeWeakETag`, and `DoesIfNoneMatchMatch`.
 
 ### Connection Pooling
 
