@@ -153,6 +153,20 @@ describe('RecordChangeEncryptionScrubber row handling', () => {
         expect(nullEntry.Save).not.toHaveBeenCalled();
     });
 
+    it('counts rows needing a change in a dry run but never saves them', async () => {
+        const row = makeRow('rc-dry', {
+            ChangesJSON: JSON.stringify({ SecretValue: 'clear-value' }),
+            ChangesDescription: '',
+        });
+        serveRows([row]);
+
+        const result = await new RecordChangeEncryptionScrubber().Scrub(providerFor(entity), { DryRun: true });
+
+        expect(result.RowsNeedingScrub).toBe(1);
+        expect(result.RowsScrubbed).toBe(0);
+        expect(row.Save).not.toHaveBeenCalled();
+    });
+
     it('pages by ID keyset when a field name is given', async () => {
         const first = makeRow('rc-1', {});
         const second = makeRow('rc-2', {});

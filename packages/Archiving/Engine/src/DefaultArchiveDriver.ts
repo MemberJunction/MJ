@@ -157,11 +157,17 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
             }
 
             const document = await this.readDocumentFromStorage(context, storagePath);
-            const restoredFields = await this.applyArchivedFieldsToRecord(context, document);
+            const { RestoredFields, FieldsNotRestored } = await this.applyArchivedFieldsToRecord(context, document);
 
             return {
                 Success: true,
-                RestoredFields: restoredFields,
+                RestoredFields,
+                ...(FieldsNotRestored.length > 0
+                    ? {
+                          FieldsNotRestored,
+                          Warning: `Encrypted fields could not be restored from the archive and were left unchanged: ${FieldsNotRestored.join(', ')}`,
+                      }
+                    : {}),
             };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -599,54 +605,28 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
 
     /**
      * Applies the archived field values from the document back onto the entity record and saves.
+     * A value in its stored encrypted form is decrypted whatever the field's current Encrypt
+     * setting is, since encryption may have been turned off after the archive was written. A field
+     * whose archived value is the encrypted-field placeholder, or cannot be decrypted, keeps its
+     * current value and is listed in FieldsNotRestored.
      */
     private async applyArchivedFieldsToRecord(
         context: RestoreRecordContext,
         document: ArchiveDocument
-    ): Promise<string[]> {
-        const entityName = document.entityName;
-        const md = this.Provider;
-        const record = await md.GetEntityObject(entityName, context.ContextUser);
-
-        const compositeKey = new CompositeKey(
-            document.primaryKey.map(pk => ({ FieldName: pk.FieldName, Value: pk.Value }))
-        );
-
-        const loaded = await record.InnerLoad(compositeKey);
-        if (!loaded) {
-            throw new Error(`Failed to load record for entity "${entityName}" with key: ${JSON.stringify(document.primaryKey)}`);
-        }
-
-        const encryptedFields = EncryptedFieldsIncludingInherited(record.EntityInfo);
-        const encryptedByLower = new Map<string, EntityFieldInfo>();
-        for (const f of encryptedFields) {
-            encryptedByLower.set(f.Name.trim().toLowerCase(), f);
-            if (f.CodeName) encryptedByLower.set(f.CodeName.trim().toLowerCase(), f);
-        }
-        const encryptionEngine = encryptedByLower.size > 0 ? EncryptionEngine.Instance : null;
-        if (encryptionEngine) {
-            await encryptionEngine.Config(false, context.ContextUser);
-        }
+    ): Promise<{ RestoredFields: string[]; FieldsNotRestored: string[] }> {
+        const record = await this.loadRecordForRestore(context, document);
+        const encryptionEngine = await this.loadEncryptionEngine(context.ContextUser);
 
         const restoredFields: string[] = [];
+        const fieldsNotRestored: string[] = [];
         for (const [fieldName, fieldValue] of Object.entries(document.archivedFields)) {
-            const encField = encryptedByLower.get(fieldName.trim().toLowerCase());
-            if (encField) {
-                if (fieldValue === ENCRYPTED_SENTINEL) {
-                    LogStatus(`Skipping masked encrypted field '${fieldName}' during archive restore for ${entityName} record ${document.recordId}`);
-                    continue;
-                }
-                if (typeof fieldValue === 'string' && encryptionEngine) {
-                    const marker = encField.EncryptionKeyID ? encryptionEngine.GetKeyMarker(encField.EncryptionKeyID) : undefined;
-                    if (encryptionEngine.IsEncrypted(fieldValue, marker)) {
-                        const decrypted = await encryptionEngine.Decrypt(fieldValue, context.ContextUser);
-                        record.Set(fieldName, decrypted);
-                        restoredFields.push(fieldName);
-                        continue;
-                    }
-                }
+            const decoded = await this.decodeArchivedValue(fieldValue, encryptionEngine, context.ContextUser);
+            if ('Reason' in decoded) {
+                LogStatus(`Leaving field '${fieldName}' unchanged during archive restore for ${document.entityName} record ${document.recordId}: ${decoded.Reason}`);
+                fieldsNotRestored.push(fieldName);
+                continue;
             }
-            record.Set(fieldName, fieldValue);
+            record.Set(fieldName, decoded.Value);
             restoredFields.push(fieldName);
         }
 
@@ -655,8 +635,56 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
             throw new Error(`Failed to save restored record: ${record.LatestResult?.CompleteMessage ?? 'Unknown error'}`);
         }
 
-        LogStatus(`Restored ${restoredFields.length} fields for ${entityName} record ${document.recordId}`);
-        return restoredFields;
+        LogStatus(`Restored ${restoredFields.length} fields for ${document.entityName} record ${document.recordId}`);
+        return { RestoredFields: restoredFields, FieldsNotRestored: fieldsNotRestored };
+    }
+
+    /**
+     * Loads the encryption engine's key metadata so values written with a key's custom marker are
+     * recognized. A failure is logged and not fatal: an encrypted value then fails to decrypt and
+     * its field is reported as not restored.
+     */
+    private async loadEncryptionEngine(contextUser: UserInfo): Promise<EncryptionEngine> {
+        const engine = EncryptionEngine.Instance;
+        try {
+            await engine.Config(false, contextUser);
+        } catch (e: unknown) {
+            LogError(`Archive restore could not load encryption keys: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        return engine;
+    }
+
+    /** Loads the record an archive document belongs to; throws when it cannot be loaded. */
+    private async loadRecordForRestore(context: RestoreRecordContext, document: ArchiveDocument): Promise<BaseEntity> {
+        const record = await this.Provider.GetEntityObject(document.entityName, context.ContextUser);
+        const compositeKey = new CompositeKey(
+            document.primaryKey.map(pk => ({ FieldName: pk.FieldName, Value: pk.Value }))
+        );
+        const loaded = await record.InnerLoad(compositeKey);
+        if (!loaded) {
+            throw new Error(`Failed to load record for entity "${document.entityName}" with key: ${JSON.stringify(document.primaryKey)}`);
+        }
+        return record;
+    }
+
+    /**
+     * One archived value as it should be written. Decrypt returns a value that is not in a stored
+     * encrypted form unchanged, so only values in that form are actually decrypted.
+     */
+    private async decodeArchivedValue(
+        value: unknown,
+        engine: EncryptionEngine,
+        contextUser: UserInfo
+    ): Promise<{ Value: unknown } | { Reason: string }> {
+        if (value === ENCRYPTED_SENTINEL) {
+            return { Reason: 'the archive holds the encrypted-field placeholder' };
+        }
+        if (typeof value !== 'string' || value === '') return { Value: value };
+        try {
+            return { Value: await engine.Decrypt(value, contextUser) };
+        } catch (e: unknown) {
+            return { Reason: `the value could not be decrypted (${e instanceof Error ? e.message : String(e)})` };
+        }
     }
 }
 

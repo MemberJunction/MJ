@@ -151,6 +151,13 @@ export interface RestoreRecordResult {
     ErrorMessage?: string;
     /** List of field names that were restored */
     RestoredFields: string[];
+    /**
+     * Encrypted fields left unchanged because the archived value was the encrypted-field
+     * placeholder or could not be decrypted. Omitted when every field was restored.
+     */
+    FieldsNotRestored?: string[];
+    /** Human-readable summary of FieldsNotRestored. */
+    Warning?: string;
 }
 
 /**
