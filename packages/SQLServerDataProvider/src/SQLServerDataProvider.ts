@@ -149,6 +149,7 @@ import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
 import { ExecuteWithDeadlockRetry } from './deadlockRetry';
 import { BuildSQLServerDeclaredRelationReferencesSQL } from './declaredRelationReferenceSQL';
+import { BuildSQLServerRLSCatalogStampSQL, BuildSQLServerRLSViewGraphSQL } from './rlsViewGraphSQL';
 
 interface SQLServerRLSMstvfCapability {
   readonly canBypassOrOwner: boolean;
@@ -1515,6 +1516,55 @@ export class SQLServerDataProvider
       this.CurrentUser
     )) as DeclaredRelationReferenceRow[] | undefined;
     return ParseDeclaredRelationReferenceRows(rows ?? []);
+  }
+
+  protected override async LoadRLSViewGraph(): Promise<import('@memberjunction/generic-database-provider').RLSViewGraphRawData | null> {
+    const rows = (await this.ExecuteSQL(
+      BuildSQLServerRLSViewGraphSQL(),
+      undefined,
+      MarkInternalRLSSessionStampSkip({ description: 'load RLS view dependency graph', ignoreLogging: true }, 'clear-only'),
+      this.CurrentUser
+    )) as Array<{
+      CatalogStamp?: string;
+      EdgesJson?: string;
+      PoliciesJson?: string;
+      AnnotationsJson?: string;
+      ReadableSchemasJson?: string;
+      UnreadablePolicySchemasJson?: string;
+    }> | undefined;
+    const row = rows?.[0];
+    if (!row || !row.CatalogStamp) {
+      return null;
+    }
+    const readableSchemasRaw = row.ReadableSchemasJson
+      ? (JSON.parse(row.ReadableSchemasJson) as Array<{ SchemaName?: string }>)
+      : [];
+    const unreadablePolicySchemasRaw = row.UnreadablePolicySchemasJson
+      ? (JSON.parse(row.UnreadablePolicySchemasJson) as Array<{ SchemaName?: string }>)
+      : [];
+    return {
+      Platform: 'sqlserver',
+      CatalogStamp: String(row.CatalogStamp),
+      Edges: row.EdgesJson ? JSON.parse(row.EdgesJson) : [],
+      Policies: row.PoliciesJson ? JSON.parse(row.PoliciesJson) : [],
+      Annotations: row.AnnotationsJson ? JSON.parse(row.AnnotationsJson) : [],
+      ReadableSchemas: readableSchemasRaw
+        .map(s => s.SchemaName)
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0),
+      UnreadablePolicySchemas: unreadablePolicySchemasRaw
+        .map(s => s.SchemaName)
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0),
+    };
+  }
+
+  protected override async LoadRLSCatalogStamp(): Promise<string | null> {
+    const rows = (await this.ExecuteSQL(
+      BuildSQLServerRLSCatalogStampSQL(),
+      undefined,
+      MarkInternalRLSSessionStampSkip({ description: 'probe RLS view catalog stamp', ignoreLogging: true }, 'clear-only'),
+      this.CurrentUser
+    )) as Array<{ CatalogStamp?: string }> | undefined;
+    return rows?.[0]?.CatalogStamp ? String(rows[0].CatalogStamp) : null;
   }
 
   public override async IntrospectLiveRLSEnforcementState(
