@@ -3,7 +3,7 @@
  * - Enrichment skips CacheLocal (neither reads nor writes)
  * - isCallerNarrowedForRLSCache covers APIKeyActingContext and non-anonymous MagicLinkScope
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import { ProviderBase, QueryCacheAuthorization } from '../generic/providerBase';
 import {
@@ -43,6 +43,8 @@ function makeUser(id: string, email: string, mutate?: (u: UserInfo) => void): Us
 class Phase1CacheProvider extends ProviderBase {
     public Executions = 0;
     public ExternalMode = false;
+    public MetadataCacheEnabled = false;
+    public CallOrder: string[] = [];
 
     protected override get TrustLocalCacheCompletely(): boolean {
         return true;
@@ -52,7 +54,16 @@ class Phase1CacheProvider extends ProviderBase {
         return this.ExternalMode;
     }
 
+    protected override IsQueryCacheEnabledByMetadata(_params: RunQueryParams): boolean {
+        return this.MetadataCacheEnabled;
+    }
+
+    protected override async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+        this.CallOrder.push('PrepareQueryCache');
+    }
+
     protected override ResolveQueryCacheAuthorization(params: RunQueryParams, _user?: UserInfo): QueryCacheAuthorization {
+        this.CallOrder.push('ResolveQueryCacheAuthorization');
         return {
             resolvable: true,
             authorized: true,
@@ -188,5 +199,38 @@ describe('ProviderBase.RunQuery Phase 1 cache guards', () => {
             true
         );
         expect(scoped).toBe(true);
+    });
+
+    it('invokes PrepareQueryCache before ResolveQueryCacheAuthorization when query caching is engaged', async () => {
+        const alice = makeUser(ALICE_ID, 'alice@test.local');
+        await provider.RunQuery({ QueryID: QUERY_ID, QueryName: QUERY_NAME, CacheLocal: true }, alice);
+
+        expect(provider.CallOrder).toEqual(['PrepareQueryCache', 'ResolveQueryCacheAuthorization']);
+    });
+
+    it('honors explicit CacheLocal: false opt-out even when query metadata sets CacheEnabled = true', async () => {
+        provider.MetadataCacheEnabled = true;
+        const alice = makeUser(ALICE_ID, 'alice@test.local');
+        const setSpy = vi.spyOn(LocalCacheManager.Instance, 'SetRunQueryResult');
+
+        const first = await provider.RunQuery({ QueryID: QUERY_ID, QueryName: QUERY_NAME, CacheLocal: false }, alice);
+        const second = await provider.RunQuery({ QueryID: QUERY_ID, QueryName: QUERY_NAME, CacheLocal: false }, alice);
+
+        expect(first.Success).toBe(true);
+        expect(second.Success).toBe(true);
+        expect(second.CacheHit).not.toBe(true);
+        expect(provider.Executions).toBe(2);
+        expect(setSpy).not.toHaveBeenCalled();
+    });
+
+    it('applies the 5-minute default TTL when auto-engaged by metadata with blank CacheTTLMinutes and per-user fallback', async () => {
+        provider.MetadataCacheEnabled = true;
+        const alice = makeUser(ALICE_ID, 'alice@test.local');
+        const setSpy = vi.spyOn(LocalCacheManager.Instance, 'SetRunQueryResult');
+
+        await provider.RunQuery({ QueryID: QUERY_ID, QueryName: QUERY_NAME }, alice);
+
+        expect(setSpy).toHaveBeenCalledTimes(1);
+        expect(setSpy.mock.calls[0][6]).toBe(300_000);
     });
 });

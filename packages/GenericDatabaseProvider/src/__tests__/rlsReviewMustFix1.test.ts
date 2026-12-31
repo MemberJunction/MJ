@@ -416,4 +416,57 @@ describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run',
         expect(result).toBeNull();
         expect(provider.GetRLSViewGraph()).toBeNull();
     });
+
+    it('retries loading the RLS view graph once the 10-second failure back-off window expires', async () => {
+        const counter = { count: 0 };
+        const root = new RefreshProbeProvider();
+        root.EnableRLSSessionStamping = true;
+        root.SharedGraphLoadCounter = counter;
+        root.FailGraphLoad = true;
+
+        let nowMs = 1_000_000;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+        try {
+            // First attempt fails and arms the 10s back-off
+            await root.CallPrepareQueryCache();
+            expect(counter.count).toBe(1);
+            expect(root.GetRLSViewGraph()).toBeNull();
+
+            // Within back-off window (5s later): skipped
+            nowMs += 5_000;
+            root.FailGraphLoad = false;
+            await root.CallPrepareQueryCache();
+            expect(counter.count).toBe(1);
+            expect(root.GetRLSViewGraph()).toBeNull();
+
+            // After back-off expires (>10s later): retries and succeeds
+            nowMs += 6_000;
+            await root.CallPrepareQueryCache();
+            expect(counter.count).toBe(2);
+            expect(root.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v1');
+        } finally {
+            nowSpy.mockRestore();
+        }
+    });
+
+    it('resets the RLS view graph when a provider switches to a different physical pool without clearing the original root', async () => {
+        const poolA = { name: 'pool-a' };
+        const poolB = { name: 'pool-b' };
+
+        const root = new RefreshProbeProvider();
+        root.EnableRLSSessionStamping = true;
+        root.ExposeBindVerificationPool(poolA);
+        await root.CallPrepareQueryCache();
+        expect(root.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v1');
+
+        const child = new RefreshProbeProvider();
+        child.ExposeBindVerificationPool(poolA);
+        child.CopyRLSSessionStampingConfigFrom(root);
+        expect(child.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v1');
+
+        // Switching child to poolB must clear child's graph while leaving root's graph intact
+        child.ExposeBindVerificationPool(poolB);
+        expect(child.GetRLSViewGraph()).toBeNull();
+        expect(root.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v1');
+    });
 });
