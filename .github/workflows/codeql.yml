@@ -13,7 +13,7 @@
 # everywhere, and split the language by risk so the security-critical packages get the
 # deeper suite more often than the rest.
 #
-# WHY THE REMAINDER IS SPLIT IN THREE (js-rest, js-angular, js-apps)
+# WHY THE REMAINDER IS SPLIT IN THREE (js-rest, js-ui, js-tools)
 #
 # js-rest used to be everything outside the security-critical packages. That set grew from
 # 3,656 script files (43 MB) on 5 September 2026 to 9,173 (143 MB) on 30 December, and the
@@ -22,15 +22,16 @@
 # was responsible; nearly all the data-flow queries slowed down together. A scan that times
 # out uploads no results, so next stopped getting any for this code.
 #
-# The remainder is now three analyses of about 50 MB each, which run in parallel:
-#   js-angular   packages/Angular
-#   js-apps      client apps, packages/UI, React, command-line and code generation tools,
-#                and the testing framework
-#   js-rest      everything else, including any new package nobody has assigned yet
+# The remainder is now three analyses, which run in parallel:
+#   js-ui      browser and client code: packages/Angular, packages/UI, React and the
+#              mobile, desktop, browser-extension and Office clients
+#   js-tools   command-line, code generation and SQL tools, and the testing framework
+#   js-rest    everything else, including any new package nobody has assigned yet
 #
-# The trade: CodeQL does not follow a data flow from one analysis into another, so a flow
-# that starts in packages/UI and ends in packages/Angular is no longer seen. The same has
-# always been true between js-core and js-rest.
+# The trade: CodeQL does not follow a data flow from one analysis into another. The same has
+# always been true between js-core and js-rest. The groups follow the direction data moves
+# to limit what is lost. Keep packages/UI with packages/Angular: a first version of this
+# split separated them and lost alerts in packages/UI code that had not changed.
 #
 # When one of them passes about 30 minutes on a full scan, move packages between them or
 # split again. Do not raise the timeout.
@@ -67,7 +68,7 @@
 # current: without it, a finding merged on Tuesday shows as "new" on every other open PR
 # until the weekly run, and a finding fixed on Tuesday stays open until then.
 #
-# js-rest, js-angular and js-apps are the remainder. They run on every pull request and
+# js-rest, js-ui and js-tools are the remainder. They run on every pull request and
 # merge as well, for two reasons. Both were recorded in September, when js-rest was a single
 # analysis.
 #
@@ -175,18 +176,18 @@ jobs:
               "category": "/language:javascript-typescript/rest",
               "run_on": "always" },
 
-            { "id": "js-angular",
+            { "id": "js-ui",
               "language": "javascript-typescript",
               "queries": "security-extended",
-              "config": "./.github/codeql/codeql-config-angular.yml",
-              "category": "/language:javascript-typescript/angular",
+              "config": "./.github/codeql/codeql-config-ui.yml",
+              "category": "/language:javascript-typescript/ui",
               "run_on": "always" },
 
-            { "id": "js-apps",
+            { "id": "js-tools",
               "language": "javascript-typescript",
               "queries": "security-extended",
-              "config": "./.github/codeql/codeql-config-apps.yml",
-              "category": "/language:javascript-typescript/apps",
+              "config": "./.github/codeql/codeql-config-tools.yml",
+              "category": "/language:javascript-typescript/tools",
               "run_on": "always" }
           ]
           JSON
@@ -211,7 +212,7 @@ jobs:
     # top of the weekly run must not kill them.
     concurrency:
       group: codeql-${{ matrix.id }}-${{ github.ref }}
-      cancel-in-progress: ${{ !contains(fromJSON('["js-rest", "js-angular", "js-apps"]'), matrix.id) }}
+      cancel-in-progress: ${{ !contains(fromJSON('["js-rest", "js-ui", "js-tools"]'), matrix.id) }}
 
     permissions:
       security-events: write    # required to upload results

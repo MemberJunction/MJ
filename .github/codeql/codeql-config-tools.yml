@@ -1,30 +1,23 @@
-# .github/codeql/codeql-config-apps.yml
+# .github/codeql/codeql-config-tools.yml
 #
-# JOB D — client applications, framework-agnostic UI libraries, command-line and code
-# generation tools, and the testing framework.
+# JOB D — command-line, code generation, metadata sync and SQL conversion tools, and the
+# testing framework.
 #
 # Split out of codeql-config-rest.yml on 30 December 2026, when the full js-rest scan
 # reached the 60-minute job timeout. See "WHY THE REMAINDER IS SPLIT IN THREE" in
 # codeql.yml for the measurements.
 #
 # The paths: list here is the same set of paths that codeql-config-rest.yml ignores under
-# "owned by js-apps". Change both together: a path listed in only one of them is scanned
-# twice or not at all. packages/React/runtime belongs to the security-critical job.
+# "owned by js-tools". Change both together: a path listed in only one of them is scanned
+# twice or not at all.
 #
 # The exclusion list below is the shared baseline from codeql-config.yml. Keep that section
 # identical across the config files; see the notes there for why each pattern is present
 # or absent.
 
-name: "MemberJunction CodeQL — client apps, UI libraries and tools"
+name: "MemberJunction CodeQL — tools and testing framework"
 
 paths:
-  - 'packages/UI/**'
-  - 'packages/MobileApp/**'
-  - 'packages/DesktopApp/**'
-  - 'packages/BrowserExtension/**'
-  - 'packages/OfficeAddins/**'
-  - 'packages/MJExplorer/**'
-  - 'packages/React/**'
   - 'packages/TestingFramework/**'
   - 'packages/IntegrationTests/**'
   - 'packages/CodeGenLib/**'
@@ -37,9 +30,6 @@ paths:
   - 'packages/SQLParser/**'
 
 paths-ignore:
-  # --- owned by the security-critical job --------------------------------------------
-  - 'packages/React/runtime/**'
-
   # --- build and distribution output ------------------------------------------------
   - '**/dist/**'
   - '**/*.min.js'
