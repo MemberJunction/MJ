@@ -379,6 +379,7 @@ function assignLegacyJsonStringArrayToRecord(
         target[key] = null;
         return;
     }
+    // Malformed legacy path JSON is omitted rather than split on commas so sub-agents retain the ["*"] default.
     const parsed = parseJsonStringArray(raw);
     if (parsed !== null) {
         target[key] = parsed;
@@ -504,6 +505,7 @@ interface LegacyFieldSpecBase {
     readonly section: ConfigSectionName;
     readonly jsonKey: string;
     readonly kind: LegacyFieldSyncKind;
+    /** Explicit null in JSON must not loosen a security column (such as RequirePlanMode) that JSON never set. */
     readonly narrowOnly?: boolean;
 }
 

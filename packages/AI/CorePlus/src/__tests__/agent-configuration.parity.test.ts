@@ -729,4 +729,38 @@ describe('agent-configuration Behavioral Parity', () => {
             'DefaultAgentConfiguration.contextWindow.compactionTargetPercent must be <= 100 (got 120).',
         ]);
     });
+
+    it('covers new-record JSON-to-legacy writeback, unchanged ShouldUpdateConfiguration, and __proto__ skipping in DeepMergeAgentConfigurations', () => {
+        const newRecordSync = SyncAgentLegacyColumnsAndConfiguration({
+            IsNewRecord: true,
+            ConfigurationDirty: true,
+            ConfigurationJson: JSON.stringify({
+                execution: { modelSelectionMode: 'Agent', requirePlanMode: true },
+                memory: { maxNotesToInject: 12 },
+            }),
+            PreviousConfigurationJson: null,
+            DirtyLegacyFields: new Set(),
+            LegacyValues: {},
+        });
+        expect(newRecordSync.LegacyColumnUpdates.ModelSelectionMode).toBe('Agent');
+        expect(newRecordSync.LegacyColumnUpdates.RequirePlanMode).toBe(true);
+        expect(newRecordSync.LegacyColumnUpdates.MaxNotesToInject).toBe(12);
+
+        const unchangedSync = SyncAgentLegacyColumnsAndConfiguration({
+            IsNewRecord: false,
+            ConfigurationDirty: false,
+            ConfigurationJson: JSON.stringify({ execution: { modelSelectionMode: 'Agent' } }),
+            PreviousConfigurationJson: JSON.stringify({ execution: { modelSelectionMode: 'Agent' } }),
+            DirtyLegacyFields: new Set(),
+            LegacyValues: { ModelSelectionMode: 'Agent' },
+        });
+        expect(unchangedSync.ShouldUpdateConfiguration).toBe(false);
+        expect(unchangedSync.LegacyColumnUpdates).toEqual({});
+
+        const protoOverride = JSON.parse('{"__proto__":{"polluted":true},"execution":{"requirePlanMode":true}}') as IAgentConfiguration;
+        const mergedSafe = DeepMergeAgentConfigurations({ execution: { modelSelectionMode: 'Agent Type' } }, protoOverride);
+        expect(mergedSafe.execution?.requirePlanMode).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(mergedSafe, '__proto__')).toBe(false);
+        expect((({} as Record<string, unknown>).polluted)).toBeUndefined();
+    });
 });

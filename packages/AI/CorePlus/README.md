@@ -375,3 +375,15 @@ Canonical guides:
 - [Agent Harness Guide](../../../guides/AGENT_HARNESS_GUIDE.md)
 - [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md)
 - [Building AI Agents Guide](../../../guides/BUILDING_AI_AGENTS_GUIDE.md)
+
+## Pluggable Actionable Commands & Wire Protocol Helpers
+
+`src/ui-commands.ts` defines both built-in actionable commands (including `RequestBindingCommand` with `type: 'request:binding'`) and the open `CustomActionableCommand` plugin contract (`type: '<domain>:<action>'`).
+
+Use the exported code-level parsing and inspection helpers for server services, CLI tools, and GraphQL clients:
+- `ParseActionableCommands(raw)` / `SerializeActionableCommands(commands)`
+- `GetActionableCommandsByType(commands, type)` / `FindActionableCommand(commands, type)`
+- `ExtractActionableCommandsFromAgentResult(agentResult)`
+- Type guards: `IsRequestBindingCommand`, `IsOpenResourceCommand`, `IsOpenURLCommand`, `IsInvokeUICommand`, `IsBuiltInActionableCommand`, `IsCustomActionableCommand`
+
+See [`guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md`](../../../guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md) for full usage and security invariants.
