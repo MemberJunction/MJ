@@ -1524,13 +1524,23 @@ export class SQLServerDataProvider
       undefined,
       MarkInternalRLSSessionStampSkip({ description: 'load RLS view dependency graph', ignoreLogging: true }, 'clear-only'),
       this.CurrentUser
-    )) as Array<{ CatalogStamp?: string; EdgesJson?: string; PoliciesJson?: string; AnnotationsJson?: string; ReadableSchemasJson?: string }> | undefined;
+    )) as Array<{
+      CatalogStamp?: string;
+      EdgesJson?: string;
+      PoliciesJson?: string;
+      AnnotationsJson?: string;
+      ReadableSchemasJson?: string;
+      UnreadablePolicySchemasJson?: string;
+    }> | undefined;
     const row = rows?.[0];
     if (!row || !row.CatalogStamp) {
       return null;
     }
     const readableSchemasRaw = row.ReadableSchemasJson
       ? (JSON.parse(row.ReadableSchemasJson) as Array<{ SchemaName?: string }>)
+      : [];
+    const unreadablePolicySchemasRaw = row.UnreadablePolicySchemasJson
+      ? (JSON.parse(row.UnreadablePolicySchemasJson) as Array<{ SchemaName?: string }>)
       : [];
     return {
       Platform: 'sqlserver',
@@ -1539,6 +1549,9 @@ export class SQLServerDataProvider
       Policies: row.PoliciesJson ? JSON.parse(row.PoliciesJson) : [],
       Annotations: row.AnnotationsJson ? JSON.parse(row.AnnotationsJson) : [],
       ReadableSchemas: readableSchemasRaw
+        .map(s => s.SchemaName)
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0),
+      UnreadablePolicySchemas: unreadablePolicySchemasRaw
         .map(s => s.SchemaName)
         .filter((s): s is string => typeof s === 'string' && s.trim().length > 0),
     };

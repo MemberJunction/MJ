@@ -23,4 +23,10 @@ describe('SQL Server RLS view graph SQL', () => {
         expect(graphSQL).toContain("fn[_]rls[_]%");
         expect(stampSQL).toContain("fn[_]rls[_]%");
     });
+
+    it('reports UnreadablePolicySchemasJson for any user schema lacking VIEW DEFINITION so custom policies in other schemas cannot be missed', () => {
+        const graphSQL = BuildSQLServerRLSViewGraphSQL().toLowerCase();
+        expect(graphSQL).toContain('unreadablepolicyschemasjson');
+        expect(graphSQL).toContain('sys.schemas');
+    });
 });

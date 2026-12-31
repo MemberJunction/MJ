@@ -1,4 +1,6 @@
 import type { DatabasePlatform, EntityInfo } from '@memberjunction/core';
+import { SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
+import { LexSQL, SignificantTokens } from '@memberjunction/sql-parser';
 
 /**
  * One direct dependency edge returned by a platform's live-catalog view graph query.
@@ -51,6 +53,13 @@ export interface RLSViewGraphRawData {
      * `sys.security_policies` hides policies in schemas without `VIEW DEFINITION`.
      */
     ReadableSchemas?: readonly string[];
+    /**
+     * User schemas in the database that could hold a security policy but on which the runtime
+     * login lacks `VIEW DEFINITION` (SQL Server). Because `sys.security_policies` filters by the
+     * policy's schema rather than the target table's schema, a non-empty list means policy
+     * visibility is incomplete and cross-user query cache sharing must fail closed to per-user.
+     */
+    UnreadablePolicySchemas?: readonly string[];
 }
 
 /**
@@ -90,13 +99,70 @@ export interface RLSViewGraphDiagnostics {
     SessionOrVolatileObjects: readonly string[];
     TablesWithCustomPolicy: readonly string[];
     TablesWithAnyPolicyCount: number;
+    UnreadablePolicySchemas: readonly string[];
 }
 
 const PG_HIERARCHY_FN_PREFIX = 'fn_';
 const PG_HIERARCHY_FN_SUFFIX = '_get_hierarchy_meta';
 
-const SESSION_OR_VOLATILE_FN_PATTERN =
-    /\b(?:session_context|current_setting|getdate|getutcdate|sysutcdatetime|sysdatetimeoffset|sysdatetime|context_info|now|is_member|pg_has_role)\s*\(|\b(?:current_timestamp|current_date)\b/i;
+const DEFAULT_LEX_DIALECT = new SQLServerDialect();
+
+const SESSION_OR_VOLATILE_CALL_FUNCTIONS = new Set([
+    'session_context',
+    'current_setting',
+    'getdate',
+    'getutcdate',
+    'sysutcdatetime',
+    'sysdatetimeoffset',
+    'sysdatetime',
+    'context_info',
+    'now',
+    'clock_timestamp',
+    'statement_timestamp',
+    'transaction_timestamp',
+    'timeofday',
+    'is_member',
+    'pg_has_role',
+    'user_name',
+    'suser_sname',
+    'suser_name',
+    'original_login',
+    'random',
+    'rand',
+    'newid',
+    'newsequentialid',
+    'gen_random_uuid',
+    'uuid_generate_v4',
+]);
+
+const SESSION_OR_VOLATILE_NILADIC_KEYWORDS = new Set([
+    'current_timestamp',
+    'current_date',
+    'current_time',
+    'localtime',
+    'localtimestamp',
+    'current_user',
+    'session_user',
+    'system_user',
+    'current_role',
+]);
+
+/** Removes SQL identifier quotes (`"..."`, `[...]`, or `` `...` ``) and unescapes doubled quotes. */
+export function UnquoteSQLIdentifier(text: string): string {
+    const trimmed = text.trim();
+    if (trimmed.length >= 2) {
+        if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+            return trimmed.slice(1, -1).replace(/""/g, '"').trim();
+        }
+        if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+            return trimmed.slice(1, -1).replace(/\]\]/g, ']').trim();
+        }
+        if (trimmed.startsWith('`') && trimmed.endsWith('`')) {
+            return trimmed.slice(1, -1).replace(/``/g, '`').trim();
+        }
+    }
+    return trimmed;
+}
 
 /** Normalizes `schema` and `object` into a canonical lowercased `schema.object` key. */
 export function NormalizeCatalogObjectKey(schema: string, objectName: string): string {
@@ -104,40 +170,19 @@ export function NormalizeCatalogObjectKey(schema: string, objectName: string): s
 }
 
 /**
- * Strips SQL comments and single-quoted string literals so function-name checks do not
- * false-positive on text inside literals or comments.
+ * Strips SQL comments and string literals using {@link LexSQL} so quoted identifiers (such as
+ * `[Role's Name]` or `"Role's Name"`) are never misread as string literals.
  */
-export function StripSQLStringsAndComments(sql: string): string {
+export function StripSQLStringsAndComments(sql: string, dialect?: SQLParserDialect): string {
+    const tokens = LexSQL(sql, dialect ?? DEFAULT_LEX_DIALECT);
     let result = '';
-    let i = 0;
-    while (i < sql.length) {
-        const ch = sql[i];
-        const next = sql[i + 1];
-        if (ch === '-' && next === '-') {
-            i += 2;
-            while (i < sql.length && sql[i] !== '\n') i++;
+    for (const token of tokens) {
+        if (token.Kind === 'comment') {
             result += ' ';
-        } else if (ch === '/' && next === '*') {
-            i += 2;
-            while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++;
-            i += 2;
-            result += ' ';
-        } else if (ch === "'") {
-            i++;
-            while (i < sql.length) {
-                if (sql[i] === "'" && sql[i + 1] === "'") {
-                    i += 2;
-                } else if (sql[i] === "'") {
-                    i++;
-                    break;
-                } else {
-                    i++;
-                }
-            }
+        } else if (token.Kind === 'string') {
             result += "''";
         } else {
-            result += ch;
-            i++;
+            result += token.Text;
         }
     }
     return result;
@@ -145,13 +190,46 @@ export function StripSQLStringsAndComments(sql: string): string {
 
 /**
  * Returns true when SQL text (a rendered query, view body, or RLS filter) calls a session-context
- * or time/login-volatile function that makes cross-caller cache sharing unsafe.
+ * or time/login-volatile function that makes cross-caller cache sharing unsafe, or when the SQL
+ * contains an unterminated literal/comment or PostgreSQL Unicode-escaped identifier.
  */
-export function ContainsSessionOrVolatileFunction(sql: string | null | undefined): boolean {
+export function ContainsSessionOrVolatileFunction(
+    sql: string | null | undefined,
+    dialect?: SQLParserDialect
+): boolean {
     if (!sql || sql.trim().length === 0) {
         return false;
     }
-    return SESSION_OR_VOLATILE_FN_PATTERN.test(StripSQLStringsAndComments(sql));
+    const rawTokens = LexSQL(sql, dialect ?? DEFAULT_LEX_DIALECT);
+    for (const token of rawTokens) {
+        if (token.Unterminated) {
+            return true;
+        }
+    }
+    const tokens = SignificantTokens(rawTokens);
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (
+            token.Kind === 'word' &&
+            token.Text.toUpperCase() === 'U' &&
+            tokens[i + 1]?.Text === '&' &&
+            tokens[i + 2]?.Kind === 'identifier'
+        ) {
+            return true;
+        }
+        if (token.Kind !== 'word' && token.Kind !== 'identifier') {
+            continue;
+        }
+        const name = (token.Kind === 'identifier' ? UnquoteSQLIdentifier(token.Text) : token.Text).toLowerCase();
+        if (tokens[i + 1]?.Kind === 'open') {
+            if (SESSION_OR_VOLATILE_CALL_FUNCTIONS.has(name)) {
+                return true;
+            }
+        } else if (token.Kind === 'word' && SESSION_OR_VOLATILE_NILADIC_KEYWORDS.has(name)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function isUpperASCII(code: number): boolean {
@@ -237,6 +315,11 @@ export class RLSViewGraph {
     public readonly TablesWithCustomPolicy: ReadonlySet<string>;
     public readonly TablesWithAnyPolicy: ReadonlySet<string>;
     public readonly ReadableSchemas: ReadonlySet<string> | null;
+    public readonly UnreadablePolicySchemas: ReadonlySet<string>;
+
+    public get HasIncompletePolicyVisibility(): boolean {
+        return this.UnreadablePolicySchemas.size > 0;
+    }
 
     constructor(init: {
         Platform: DatabasePlatform;
@@ -250,6 +333,7 @@ export class RLSViewGraph {
         TablesWithCustomPolicy: ReadonlySet<string>;
         TablesWithAnyPolicy: ReadonlySet<string>;
         ReadableSchemas: ReadonlySet<string> | null;
+        UnreadablePolicySchemas: ReadonlySet<string>;
     }) {
         this.Platform = init.Platform;
         this.CatalogStamp = init.CatalogStamp;
@@ -262,6 +346,7 @@ export class RLSViewGraph {
         this.TablesWithCustomPolicy = init.TablesWithCustomPolicy;
         this.TablesWithAnyPolicy = init.TablesWithAnyPolicy;
         this.ReadableSchemas = init.ReadableSchemas;
+        this.UnreadablePolicySchemas = init.UnreadablePolicySchemas;
     }
 
     /**
@@ -358,6 +443,7 @@ export class RLSViewGraph {
             SessionOrVolatileObjects: Array.from(this.SessionOrVolatileObjects).sort(),
             TablesWithCustomPolicy: Array.from(this.TablesWithCustomPolicy).sort(),
             TablesWithAnyPolicyCount: this.TablesWithAnyPolicy.size,
+            UnreadablePolicySchemas: Array.from(this.UnreadablePolicySchemas).sort(),
         };
     }
 }
@@ -464,6 +550,9 @@ export function BuildRLSViewGraph(
     const readableSchemas = raw.ReadableSchemas
         ? new Set(raw.ReadableSchemas.map(s => s.trim().toLowerCase()).filter(s => s.length > 0))
         : null;
+    const unreadablePolicySchemas = new Set(
+        (raw.UnreadablePolicySchemas ?? []).map(s => s.trim().toLowerCase()).filter(s => s.length > 0)
+    );
 
     return new RLSViewGraph({
         Platform: raw.Platform,
@@ -477,5 +566,6 @@ export function BuildRLSViewGraph(
         TablesWithCustomPolicy: tablesWithCustomPolicy,
         TablesWithAnyPolicy: tablesWithAnyPolicy,
         ReadableSchemas: readableSchemas,
+        UnreadablePolicySchemas: unreadablePolicySchemas,
     });
 }

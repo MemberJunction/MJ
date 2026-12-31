@@ -5,7 +5,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
-import { SQLParser } from '@memberjunction/sql-parser';
+import { LexSQL, SignificantTokens, SQLParser, type SQLLexToken } from '@memberjunction/sql-parser';
 import {
     ClientClauseScreen,
     type DeclaredRelationReferenceLookup,
@@ -14,6 +14,7 @@ import {
     ContainsSessionOrVolatileFunction,
     NormalizeCatalogObjectKey,
     StripSQLStringsAndComments,
+    UnquoteSQLIdentifier,
     type RLSViewGraph,
 } from './rlsViewGraph.js';
 
@@ -144,77 +145,146 @@ function perUser(reason: string, protectedEntities: readonly string[] = []): RLS
 
 const SYSTEM_FUNCTION_SCHEMAS = new Set(['pg_catalog', 'sys', 'information_schema']);
 
-function isIdentChar(ch: string): boolean {
-    const c = ch.charCodeAt(0);
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
-}
+const SQL_NON_FUNCTION_PAREN_KEYWORDS = new Set([
+    'select', 'from', 'where', 'and', 'or', 'not', 'in', 'exists', 'any', 'some', 'all',
+    'as', 'on', 'using', 'values', 'over', 'with', 'union', 'except', 'intersect',
+    'when', 'then', 'else', 'case', 'having', 'order', 'group', 'by', 'into', 'set',
+    'join', 'apply', 'lateral', 'only', 'distinct', 'return', 'returns', 'table',
+    'between', 'like', 'ilike', 'similar', 'is', 'limit', 'offset', 'fetch', 'top',
+    'partition', 'range', 'rows', 'groups', 'filter', 'within', 'escape', 'collate',
+]);
 
-function isIdentStart(ch: string): boolean {
-    const c = ch.charCodeAt(0);
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
-}
+/**
+ * Deterministic SQL built-in functions and SQL type specifiers (used in `CAST`/`CONVERT`)
+ * that cannot read session state or user-defined functions via `search_path`. Any unqualified
+ * or system-schema function call outside this allowlist fails closed to per-user.
+ */
+const SAFE_BUILTIN_FUNCTIONS = new Set([
+    // Aggregates & window functions
+    'count', 'sum', 'avg', 'min', 'max', 'string_agg', 'array_agg', 'bool_and', 'bool_or',
+    'every', 'json_agg', 'jsonb_agg', 'json_object_agg', 'jsonb_object_agg',
+    'row_number', 'rank', 'dense_rank', 'ntile', 'lag', 'lead', 'first_value', 'last_value',
+    'nth_value', 'percent_rank', 'cume_dist', 'grouping', 'grouping_id', 'stddev', 'stddev_pop',
+    'stddev_samp', 'variance', 'var_pop', 'var_samp', 'stdev', 'stdevp', 'var', 'varp',
+    // Null & conditional
+    'coalesce', 'nullif', 'isnull', 'iif', 'greatest', 'least', 'choose',
+    // Conversion & casting
+    'cast', 'try_cast', 'convert', 'try_convert', 'parse', 'try_parse', 'format',
+    'to_char', 'to_number', 'to_date', 'to_timestamp',
+    // String functions
+    'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'btrim', 'len', 'length', 'char_length',
+    'character_length', 'octet_length', 'datalength', 'substring', 'substr', 'left', 'right',
+    'charindex', 'patindex', 'strpos', 'position', 'replace', 'translate', 'concat', 'concat_ws',
+    'reverse', 'replicate', 'repeat', 'space', 'stuff', 'split_part', 'string_split',
+    'regexp_replace', 'regexp_match', 'regexp_matches', 'initcap', 'lpad', 'rpad', 'ascii',
+    'char', 'nchar', 'unicode', 'chr', 'quote_ident', 'quote_literal', 'quotename', 'md5',
+    'hashbytes', 'encode', 'decode',
+    // Numeric & math
+    'abs', 'ceil', 'ceiling', 'floor', 'round', 'trunc', 'sign', 'power', 'pow', 'sqrt',
+    'exp', 'ln', 'log', 'log10', 'mod', 'pi', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
+    'atan2', 'degrees', 'radians', 'div', 'width_bucket', 'isfinite', 'isnumeric',
+    // Deterministic date/time manipulation (no current clock reads)
+    'dateadd', 'datediff', 'datediff_big', 'datepart', 'datename', 'datetrunc', 'date_trunc',
+    'date_part', 'extract', 'year', 'month', 'day', 'eomonth', 'datefromparts',
+    'datetimefromparts', 'datetime2fromparts', 'make_date', 'make_time', 'make_timestamp',
+    'make_timestamptz', 'make_interval', 'isdate', 'switchoffset', 'todatetimeoffset', 'age',
+    // JSON & array functions
+    'json_value', 'json_query', 'json_modify', 'isjson', 'openjson', 'json_build_object',
+    'jsonb_build_object', 'json_build_array', 'jsonb_build_array', 'json_extract_path',
+    'json_extract_path_text', 'jsonb_extract_path', 'jsonb_extract_path_text',
+    'json_array_length', 'jsonb_array_length', 'json_typeof', 'jsonb_typeof',
+    'json_array_elements', 'jsonb_array_elements', 'json_array_elements_text',
+    'jsonb_array_elements_text', 'json_each', 'jsonb_each', 'json_each_text', 'jsonb_each_text',
+    'unnest', 'array_length', 'cardinality', 'array_position', 'array_to_string', 'string_to_array',
+    // SQL type specifiers appearing in CAST/CONVERT
+    'varchar', 'nvarchar', 'varbinary', 'binary', 'decimal', 'numeric', 'float', 'real',
+    'int', 'integer', 'bigint', 'smallint', 'tinyint', 'bit', 'boolean', 'bool', 'text',
+    'ntext', 'date', 'time', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset',
+    'timestamp', 'timestamptz', 'interval', 'money', 'smallmoney', 'uniqueidentifier', 'uuid',
+    'json', 'jsonb', 'character', 'varying', 'double', 'precision', 'xml', 'bytea',
+]);
 
-function isWhitespace(ch: string): boolean {
-    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
-}
-
-function readIdentLeft(sql: string, dotIdx: number): string | null {
-    let end = dotIdx - 1;
-    while (end >= 0 && isWhitespace(sql[end])) end--;
-    if (end < 0) return null;
-    if (sql[end] === ']' || sql[end] === '"') {
-        const open = sql[end] === ']' ? '[' : '"';
-        const start = sql.lastIndexOf(open, end - 1);
-        return start >= 0 ? sql.slice(start + 1, end).trim() : null;
+function isCteColumnList(tokens: readonly SQLLexToken[], identIdx: number): boolean {
+    const openTok = tokens[identIdx + 1];
+    if (openTok?.Kind !== 'open') {
+        return false;
     }
-    let start = end;
-    while (start >= 0 && isIdentChar(sql[start])) start--;
-    const ident = sql.slice(start + 1, end + 1);
-    return ident.length > 0 && isIdentStart(ident[0]) ? ident : null;
+    const targetDepth = openTok.Depth;
+    for (let j = identIdx + 2; j < tokens.length; j++) {
+        if (tokens[j].Kind === 'close' && tokens[j].Depth === targetDepth) {
+            const afterClose = tokens[j + 1];
+            const afterAs = tokens[j + 2];
+            return (
+                afterClose?.Kind === 'word' &&
+                afterClose.Text.toUpperCase() === 'AS' &&
+                afterAs?.Kind === 'open'
+            );
+        }
+    }
+    return false;
 }
 
-function readIdentRightFollowedByParen(sql: string, dotIdx: number): string | null {
-    let start = dotIdx + 1;
-    while (start < sql.length && isWhitespace(sql[start])) start++;
-    if (start >= sql.length) return null;
-    let ident: string;
-    let after: number;
-    if (sql[start] === '[' || sql[start] === '"') {
-        const close = sql[start] === '[' ? ']' : '"';
-        const end = sql.indexOf(close, start + 1);
-        if (end < 0) return null;
-        ident = sql.slice(start + 1, end).trim();
-        after = end + 1;
-    } else if (isIdentStart(sql[start])) {
-        let end = start + 1;
-        while (end < sql.length && isIdentChar(sql[end])) end++;
-        ident = sql.slice(start, end);
-        after = end;
-    } else {
-        return null;
-    }
-    while (after < sql.length && isWhitespace(sql[after])) after++;
-    return after < sql.length && sql[after] === '(' && ident.length > 0 ? ident : null;
+interface SQLFunctionInspection {
+    SchemaQualifiedCalls: string[];
+    UnrecognizedCall: string | null;
 }
 
 /**
- * Extracts non-system `schema.function(` calls from SQL text (after stripping strings/comments)
- * using a linear scan over `.` tokens (no polynomial regexes).
- * Adding these to the view-graph roots ensures scalar functions not present in `RLSViewGraph`
- * fail closed to per-user instead of being silently ignored.
+ * Inspects every function call in `sql` using {@link LexSQL}:
+ * - Non-system `schema.function(` calls are returned in `SchemaQualifiedCalls` so `RLSViewGraph`
+ *   resolves them or fails closed.
+ * - Unqualified calls (`fn(` or `"fn"(`) and system-schema calls (`pg_catalog.fn(`) must appear
+ *   in {@link SAFE_BUILTIN_FUNCTIONS}; any other call fails closed via `UnrecognizedCall`.
  */
-function extractSchemaQualifiedFunctionCalls(sql: string): string[] {
-    const cleaned = StripSQLStringsAndComments(sql);
-    const calls = new Set<string>();
-    for (let i = 0; i < cleaned.length; i++) {
-        if (cleaned[i] !== '.') continue;
-        const schema = readIdentLeft(cleaned, i)?.toLowerCase();
-        if (!schema || SYSTEM_FUNCTION_SCHEMAS.has(schema)) continue;
-        const fnName = readIdentRightFollowedByParen(cleaned, i)?.toLowerCase();
-        if (!fnName) continue;
-        calls.add(NormalizeCatalogObjectKey(schema, fnName));
+function inspectSQLFunctionCalls(sql: string, dialect: SQLParserDialect): SQLFunctionInspection {
+    const rawTokens = LexSQL(sql, dialect);
+    for (const token of rawTokens) {
+        if (token.Unterminated) {
+            return { SchemaQualifiedCalls: [], UnrecognizedCall: '<unterminated>' };
+        }
     }
-    return Array.from(calls);
+    const tokens = SignificantTokens(rawTokens);
+    const schemaQualified = new Set<string>();
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (
+            token.Kind === 'word' &&
+            token.Text.toUpperCase() === 'U' &&
+            tokens[i + 1]?.Text === '&' &&
+            tokens[i + 2]?.Kind === 'identifier'
+        ) {
+            return { SchemaQualifiedCalls: [], UnrecognizedCall: 'unicode-escaped-identifier' };
+        }
+        if ((token.Kind !== 'word' && token.Kind !== 'identifier') || tokens[i + 1]?.Kind !== 'open') {
+            continue;
+        }
+        const fnName = (token.Kind === 'identifier' ? UnquoteSQLIdentifier(token.Text) : token.Text).toLowerCase();
+        if (tokens[i - 1]?.Kind === 'dot') {
+            const schemaTok = tokens[i - 2];
+            if (!schemaTok || (schemaTok.Kind !== 'word' && schemaTok.Kind !== 'identifier')) {
+                return { SchemaQualifiedCalls: [], UnrecognizedCall: fnName };
+            }
+            const schema = (schemaTok.Kind === 'identifier' ? UnquoteSQLIdentifier(schemaTok.Text) : schemaTok.Text).toLowerCase();
+            if (SYSTEM_FUNCTION_SCHEMAS.has(schema)) {
+                if (!SAFE_BUILTIN_FUNCTIONS.has(fnName)) {
+                    return { SchemaQualifiedCalls: [], UnrecognizedCall: `${schema}.${fnName}` };
+                }
+            } else {
+                schemaQualified.add(NormalizeCatalogObjectKey(schema, fnName));
+            }
+            continue;
+        }
+        if (token.Kind === 'word' && SQL_NON_FUNCTION_PAREN_KEYWORDS.has(fnName)) {
+            continue;
+        }
+        if (isCteColumnList(tokens, i)) {
+            continue;
+        }
+        if (!SAFE_BUILTIN_FUNCTIONS.has(fnName)) {
+            return { SchemaQualifiedCalls: [], UnrecognizedCall: fnName };
+        }
+    }
+    return { SchemaQualifiedCalls: Array.from(schemaQualified), UnrecognizedCall: null };
 }
 
 /**
@@ -299,7 +369,11 @@ function collectSQLRoots(
         const schema = rel.SchemaName && rel.SchemaName.trim().length > 0 ? rel.SchemaName : defaultSchema;
         roots.add(NormalizeCatalogObjectKey(schema, objName));
     }
-    for (const fnCall of extractSchemaQualifiedFunctionCalls(renderedSQL)) {
+    const fnInspection = inspectSQLFunctionCalls(renderedSQL, dialect);
+    if (fnInspection.UnrecognizedCall !== null) {
+        return null;
+    }
+    for (const fnCall of fnInspection.SchemaQualifiedCalls) {
         roots.add(fnCall);
     }
     return Array.from(roots);
@@ -343,10 +417,14 @@ function collectFilterReferencedRoots(
             const schema = rel.SchemaName && rel.SchemaName.trim().length > 0 ? rel.SchemaName : defaultSchema;
             filterRoots.add(NormalizeCatalogObjectKey(schema, objName));
         }
-        for (const fnCall of extractSchemaQualifiedFunctionCalls(neutralized)) {
+        const filterFnInspection = inspectSQLFunctionCalls(neutralized, dialect);
+        if (filterFnInspection.UnrecognizedCall !== null) {
+            return null;
+        }
+        for (const fnCall of filterFnInspection.SchemaQualifiedCalls) {
             filterRoots.add(fnCall);
         }
-        const strippedFilter = StripSQLStringsAndComments(neutralized);
+        const strippedFilter = StripSQLStringsAndComments(neutralized, dialect);
         const subquerySelectMatches = strippedFilter.match(/\bselect\b/gi);
         const expectedSelects = 1 + (subquerySelectMatches?.length ?? 0);
         if (reads.SelectCount < expectedSelects || ((subquerySelectMatches?.length ?? 0) > 0 && filterRoots.size === 0)) {
@@ -421,7 +499,10 @@ export function ComputeRLSCachePosture(input: ComputeRLSCachePostureInput): RLSC
     if (!ViewGraph) {
         return perUser('no-view-graph');
     }
-    if (input.RenderedSQL !== undefined && ContainsSessionOrVolatileFunction(input.RenderedSQL)) {
+    if (ViewGraph.HasIncompletePolicyVisibility) {
+        return perUser('incomplete-policy-visibility');
+    }
+    if (input.RenderedSQL !== undefined && ContainsSessionOrVolatileFunction(input.RenderedSQL, Dialect)) {
         return perUser('sql-session-or-volatile-fn');
     }
 
@@ -523,7 +604,7 @@ export function ComputeRLSCachePosture(input: ComputeRLSCachePostureInput): RLSC
 
     for (const entity of sortedEntities) {
         const clause = GetMemoizedEffectiveReadClause(Entities, entity, User, Platform);
-        if (ContainsSessionOrVolatileFunction(clause)) {
+        if (ContainsSessionOrVolatileFunction(clause, Dialect)) {
             return perUser('filter-session-or-volatile-fn', protectedNames);
         }
         if (clause.length > 0) {

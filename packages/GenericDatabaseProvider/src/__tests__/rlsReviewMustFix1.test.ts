@@ -16,11 +16,16 @@ import {
     EntityInfo,
     ProviderConfigDataBase,
     SaveSQLResult,
+    UserInfo,
 } from '@memberjunction/core';
+import { SQLServerDialect } from '@memberjunction/sql-dialect';
 import { BuildRLSViewGraph, type RLSViewGraphRawData } from '../rlsViewGraph';
+
+const TEST_SQL_DIALECT = new SQLServerDialect();
 
 class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
     override get PlatformKey(): DatabasePlatform { return 'sqlserver'; }
+    override get Dialect(): SQLServerDialect { return TEST_SQL_DIALECT; }
     protected get UUIDFunctionPattern(): RegExp { return /^$/; }
     protected get DBDefaultFunctionPattern(): RegExp { return /^$/; }
     public QuoteIdentifier(name: string): string { return `[${name}]`; }
@@ -97,9 +102,27 @@ class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
         this.HealthChecks++;
         this.LastHealthCheckBypassRole = bypassRoleName;
         if (this.FailHealthCheck) {
+            (this as unknown as { _verifiedRLSCatalogStamp: string | null })._verifiedRLSCatalogStamp = null;
             throw new Error('simulated DB hiccup during verification');
         }
+        const preVerifyStamp = await this.LoadRLSCatalogStamp();
+        const self = this as unknown as {
+            _lastRLSEnforcementHealthReport: { Status: string } | null;
+            _verifiedRLSCatalogStamp: string | null;
+        };
+        self._lastRLSEnforcementHealthReport = { Status: 'healthy' };
+        self._verifiedRLSCatalogStamp = preVerifyStamp;
         return {} as never;
+    }
+
+    public ComputePostureKeyForTest(sql: string, user: UserInfo): string | undefined {
+        const fakeQuery = {
+            ExternalDataSourceID: null,
+            QueryEntities: [],
+        };
+        return (this as unknown as {
+            computeQueryRLSPostureKey(q: unknown, renderedSQL: string | undefined, u: UserInfo | undefined): string | undefined;
+        }).computeQueryRLSPostureKey(fakeQuery, sql, user);
     }
 
     public SeedInitialGraph(stamp: string): void {
@@ -140,7 +163,8 @@ describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run',
 
         const ok = await provider.RefreshIfNeeded();
         expect(ok).toBe(true);
-        expect(provider.StampProbes).toBe(1);
+        // 1 probe in RefreshRLSViewGraphIfCatalogChanged + 1 pre-verify stamp capture in VerifyRLSEnforcementRuntimeHealth
+        expect(provider.StampProbes).toBe(2);
         expect(provider.GraphLoads).toBe(1);
         expect(provider.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v2');
     });
@@ -282,5 +306,114 @@ describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run',
 
         expect(rootCounter.count).toBe(1);
         expect(roCounter.count).toBe(1);
+    });
+
+    it('Review Item 4: policy change between startup verification and first cached query fails closed until re-verified, and RefreshIfNeeded re-verifies even when graph is current', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedEntities([
+            new EntityInfo({ ID: 'e1', Name: 'MJ: Public', SchemaName: '__mj', BaseTable: 'Public', BaseView: 'vwPublic' }),
+        ]);
+        const user = new UserInfo(provider, { ID: 'u-1', Name: 'User A', Email: 'a@test.local', Type: 'User', UserRoles: [] });
+
+        // Startup verification runs at stamp-v1 (graph not loaded yet)
+        provider.StampToReturn = 'stamp-v1';
+        await provider.VerifyRLSEnforcementRuntimeHealth();
+        expect(provider.HealthChecks).toBe(1);
+
+        // Policy changes before the first cached query
+        provider.StampToReturn = 'stamp-v2';
+        await provider.CallPrepareQueryCache();
+        expect(provider.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v2');
+
+        // Stamp mismatch (verified at stamp-v1, graph at stamp-v2) → MUST fail closed to per-user (undefined)
+        expect(provider.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toBeUndefined();
+
+        // RefreshIfNeeded sees graph is already stamp-v2, but verification was at stamp-v1 → MUST re-verify
+        provider.NeedsMetadataRefresh = false;
+        await provider.RefreshIfNeeded();
+        expect(provider.HealthChecks).toBe(2);
+        // Once verified at stamp-v2, sharing resumes
+        expect(provider.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toContain('stamp-v2');
+    });
+
+    it('Review Item 4: failed graph reload followed by policy change fails closed until re-verified, and open requests fail closed when root updates graph', async () => {
+        const pool = { name: 'shared-pool' };
+        const root = new RefreshProbeProvider();
+        root.EnableRLSSessionStamping = true;
+        root.ExposeBindVerificationPool(pool);
+        root.SeedEntities([
+            new EntityInfo({ ID: 'e1', Name: 'MJ: Public', SchemaName: '__mj', BaseTable: 'Public', BaseView: 'vwPublic' }),
+        ]);
+        const user = new UserInfo(root, { ID: 'u-1', Name: 'User A', Email: 'a@test.local', Type: 'User', UserRoles: [] });
+
+        // Startup at stamp-v1: verify + load graph
+        root.StampToReturn = 'stamp-v1';
+        await root.VerifyRLSEnforcementRuntimeHealth();
+        await root.CallPrepareQueryCache();
+        expect(root.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toContain('stamp-v1');
+
+        // Open request copies pool verification at stamp-v1
+        const openReq = new RefreshProbeProvider();
+        openReq.ExposeBindVerificationPool(pool);
+        openReq.SeedEntities(root.Entities);
+        openReq.CopyRLSSessionStampingConfigFrom(root);
+        expect(openReq.ReusePoolVerificationFrom(root)).toBe(true);
+        expect(openReq.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toContain('stamp-v1');
+
+        // Case A: failed reload clears the graph (simulating PG 100ms lock timeout)
+        root.FailGraphLoad = true;
+        await root.RefreshRLSViewGraph();
+        expect(root.GetRLSViewGraph()).toBeNull();
+        expect(openReq.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toBeUndefined();
+
+        // Policy changes to stamp-v2, then reload succeeds on root (before verification updates openReq)
+        root.FailGraphLoad = false;
+        root.StampToReturn = 'stamp-v2';
+        await root.RefreshRLSViewGraph();
+        expect(root.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v2');
+        // Both root (not yet re-verified) and openReq (still carrying stamp-v1) MUST fail closed
+        expect(root.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toBeUndefined();
+        expect(openReq.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toBeUndefined();
+
+        // Root re-verifies at stamp-v2: root resumes sharing, while openReq (copied at stamp-v1) stays fail-closed
+        await root.VerifyRLSEnforcementRuntimeHealth();
+        expect(root.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toContain('stamp-v2');
+        expect(openReq.ComputePostureKeyForTest('SELECT ID FROM __mj.vwPublic', user)).toBeUndefined();
+    });
+
+    it('ignores an older RefreshRLSViewGraph load that finishes after a full metadata refresh', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedEntities([
+            new EntityInfo({ ID: 'e1', Name: 'MJ: Public', SchemaName: '__mj', BaseTable: 'Public', BaseView: 'vwPublic' }),
+        ]);
+        provider.StampToReturn = 'stamp-old';
+        provider.GraphLoadDelayMs = 40;
+
+        // Start a slow graph load
+        const slowLoad = provider.RefreshRLSViewGraph();
+        // While it is in flight, a full metadata refresh increments generation and clears the graph
+        await new Promise(r => setTimeout(r, 10));
+        await provider.Config(new ProviderConfigDataBase());
+        await slowLoad;
+
+        // The stale load must NOT have written stamp-old into the provider's graph
+        expect(provider.GetRLSViewGraph()).toBeNull();
+    });
+
+    it('clears the previously loaded RLS view graph when a reload fails', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedEntities([
+            new EntityInfo({ ID: 'e1', Name: 'MJ: Public', SchemaName: '__mj', BaseTable: 'Public', BaseView: 'vwPublic' }),
+        ]);
+        provider.SeedInitialGraph('stamp-v1');
+        expect(provider.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v1');
+
+        provider.FailGraphLoad = true;
+        const result = await provider.RefreshRLSViewGraph();
+        expect(result).toBeNull();
+        expect(provider.GetRLSViewGraph()).toBeNull();
     });
 });

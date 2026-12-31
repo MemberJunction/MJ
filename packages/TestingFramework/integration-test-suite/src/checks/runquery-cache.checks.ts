@@ -946,20 +946,25 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 await Sleep(DEFINITION_SETTLE_MS);
 
                 // 1. Two exempt callers (both System/exempt on joined APIKey) SHARE one CacheLocal slot
-                // when runtime RLS health is verified; on an exempt/superuser login (e.g. PG CI as
-                // postgres), the fail-closed health gate must refuse cross-user sharing.
-                const rlsHealthy = gdpProvider?.LastRLSEnforcementHealthReport?.Status === 'healthy';
+                // when runtime RLS health is verified and policy visibility is complete; on an
+                // exempt/superuser login (e.g. PG CI as postgres) or a SQL Server login lacking
+                // database-level VIEW DEFINITION, the fail-closed gate must refuse cross-user sharing.
                 const warm1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
                 Assert(warm1.Success, `Q22 warm1 failed: ${warm1.ErrorMessage}`);
+                const graphAfterWarm = gdpProvider?.GetRLSViewGraph();
+                const canShare =
+                    gdpProvider?.LastRLSEnforcementHealthReport?.Status === 'healthy' &&
+                    !!graphAfterWarm &&
+                    !graphAfterWarm.HasIncompletePolicyVisibility;
                 const hit1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
                 Assert(hit1.Success && hit1.CacheHit === true, 'Q22 precondition: ambient User 1 must hit its own warmed slot');
                 const sharedHit2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
                 Assert(sharedHit2.Success, `Q22 sharedHit2 failed: ${sharedHit2.ErrorMessage}`);
-                if (rlsHealthy) {
+                if (canShare) {
                     Assert(sharedHit2.CacheHit === true, 'Q22: two exempt callers on vwAPIKeyScopes should share a CacheLocal slot');
                     AssertEqual(sharedHit2.CacheKey, hit1.CacheKey, 'Q22: two exempt callers must produce identical posture CacheKey');
                 } else {
-                    Assert(sharedHit2.CacheHit !== true, 'Q22: unhealthy/exempt RLS login must fail closed and refuse cross-user sharing');
+                    Assert(sharedHit2.CacheHit !== true, 'Q22: unhealthy/exempt RLS login or incomplete policy visibility must fail closed and refuse cross-user sharing');
                 }
 
                 // 2. Two non-exempt UI callers on vwAPIKeyScopes (joined APIKey is filtered by UserID) MUST NOT share a slot.

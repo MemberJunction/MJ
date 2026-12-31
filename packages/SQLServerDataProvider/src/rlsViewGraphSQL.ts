@@ -184,5 +184,14 @@ SELECT
         WHERE ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) = 1
            OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), N'SCHEMA', N'VIEW DEFINITION'), 0) = 1
         FOR JSON PATH
-    ), N'[]') AS ReadableSchemasJson;`;
+    ), N'[]') AS ReadableSchemasJson,
+    COALESCE((
+        SELECT s.name AS SchemaName
+        FROM sys.schemas s
+        WHERE s.name NOT IN (N'sys', N'INFORMATION_SCHEMA', N'guest')
+          AND s.schema_id NOT BETWEEN 16384 AND 16393
+          AND ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) = 0
+          AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), N'SCHEMA', N'VIEW DEFINITION'), 0) = 0
+        FOR JSON PATH
+    ), N'[]') AS UnreadablePolicySchemasJson;`;
 }

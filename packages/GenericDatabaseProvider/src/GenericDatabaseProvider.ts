@@ -996,7 +996,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this._verifiedViewReadEntitiesRef = null;
         this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
         this._verifiedNativeOpsByEntityRef = null;
-        this._rlsViewGraphState = { graph: null, loadPromise: null, lastFailureAtMs: 0, generation: 0 };
+        this._verifiedRLSCatalogStamp = null;
+        this._rlsViewGraphState = { graph: null, loadPromise: null, lastFailureAtMs: 0, generation: 0, loggedIncompleteVisibility: false };
         this._rlsDriftEntities = new Map<string, string>();
     }
 
@@ -1024,6 +1025,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         this._verifiedNativeOpsByEntity = clonedOps;
         this._verifiedNativeOpsByEntityRef = source._verifiedNativeOpsByEntityRef;
+        this._verifiedRLSCatalogStamp = source._verifiedRLSCatalogStamp;
         this._rlsHealthVerificationAttempted = source._rlsHealthVerificationAttempted;
         this._lastRLSBypassRoleName = source._lastRLSBypassRoleName;
         this._rlsDriftEntities = new Map<string, string>(source._rlsDriftEntities);
@@ -1368,6 +1370,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private _rlsViewGraphFullRefreshCount = 0;
     private _verifiedViewReadEntities: Set<string> = new Set<string>();
     private _verifiedViewReadEntitiesRef: readonly EntityInfo[] | null = null;
+    /** Catalog stamp captured right before the last healthy {@link VerifyRLSEnforcementRuntimeHealth}. */
+    private _verifiedRLSCatalogStamp: string | null = null;
 
     /** Minimum pause after a failed live-catalog graph load before retrying on a request. */
     private static readonly RLS_VIEW_GRAPH_RETRY_BACKOFF_MS = 10_000;
@@ -1381,11 +1385,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         loadPromise: Promise<RLSViewGraph | null> | null;
         lastFailureAtMs: number;
         generation: number;
+        loggedIncompleteVisibility: boolean;
     } = {
         graph: null,
         loadPromise: null,
         lastFailureAtMs: 0,
         generation: 0,
+        loggedIncompleteVisibility: false,
     };
 
     /** Live-catalog view dependency and security policy graph (loaded lazily on first cached query). */
@@ -1881,6 +1887,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         let catalogWarning: string | undefined;
         let unreadableSchemaSet = new Set<string>();
 
+        // 0. Capture the catalog stamp BEFORE introspecting live policies so a policy edit that
+        // lands during or after verification produces a newer stamp on the view graph and forces
+        // callers to fail closed until verification re-runs.
+        let preVerifyCatalogStamp: string | null = null;
+        try {
+            preVerifyCatalogStamp = await this.LoadRLSCatalogStamp();
+        } catch {
+            preVerifyCatalogStamp = null;
+        }
+
         // 1. Inspect live policies, embedded rule hashes, integrity flags, and login bypass status via provider hook.
         try {
             const liveState = await this.IntrospectLiveRLSEnforcementState(
@@ -2200,6 +2216,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this._verifiedViewReadEntitiesRef = entities;
             this._verifiedNativeOpsByEntity = verifiedNativeOpsByEntity;
             this._verifiedNativeOpsByEntityRef = entities;
+            this._verifiedRLSCatalogStamp = preVerifyCatalogStamp;
         } else {
             this._verifiedNativeReadEntities = new Set<string>();
             this._verifiedNativeReadEntitiesRef = null;
@@ -2207,6 +2224,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this._verifiedViewReadEntitiesRef = null;
             this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
             this._verifiedNativeOpsByEntityRef = null;
+            this._verifiedRLSCatalogStamp = null;
         }
 
         for (const err of errors) {
@@ -2508,6 +2526,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (state.generation === generation) {
                 state.graph = built;
                 state.lastFailureAtMs = 0;
+                if (built.HasIncompletePolicyVisibility && !state.loggedIncompleteVisibility) {
+                    state.loggedIncompleteVisibility = true;
+                    const schemas = Array.from(built.UnreadablePolicySchemas).sort().join(', ');
+                    LogStatus(
+                        `[RLS Query Cache] Cross-user RunQuery cache sharing is disabled (falling back to per-user keys) ` +
+                        `because the database login lacks VIEW DEFINITION on schema(s): ${schemas}. ` +
+                        `Grant database-level VIEW DEFINITION (e.g. GRANT VIEW DEFINITION ON DATABASE::<db> TO [<login>];) ` +
+                        `to enable shared RLS query cache slots.`
+                    );
+                }
             }
             return built;
         } catch (err) {
@@ -2533,8 +2561,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (stamp === null) {
                 return false;
             }
-            if (!this._rlsViewGraph || this._rlsViewGraph.CatalogStamp !== stamp) {
-                await this.RefreshRLSViewGraph();
+            const graphStale = !this._rlsViewGraph || this._rlsViewGraph.CatalogStamp !== stamp;
+            const verificationStale = this.EnableRLSSessionStamping && this._verifiedRLSCatalogStamp !== stamp;
+            if (graphStale || verificationStale) {
+                if (graphStale) {
+                    await this.RefreshRLSViewGraph();
+                }
                 if (this.EnableRLSSessionStamping) {
                     try {
                         await this.VerifyRLSEnforcementRuntimeHealth(this._lastRLSBypassRoleName);
@@ -9797,6 +9829,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         user: UserInfo | undefined
     ): string | undefined {
         if (!this.EnableRLSSessionStamping || query.ExternalDataSourceID || !user || !renderedSQL) {
+            return undefined;
+        }
+        // Fail closed to per-user whenever the loaded view graph and the last live RLS health
+        // verification do not describe the exact same database catalog stamp.
+        if (!this._rlsViewGraph || !this._verifiedRLSCatalogStamp || this._verifiedRLSCatalogStamp !== this._rlsViewGraph.CatalogStamp) {
             return undefined;
         }
         const declaredRoots = this.declaredQueryEntities(query)

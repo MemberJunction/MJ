@@ -884,6 +884,7 @@ describe('a server-side result cache keeps one slot per rendered statement and f
         internal['_rlsViewGraph'] = graph;
         internal['_verifiedNativeReadEntities'] = new Set(['MJ: API Keys']);
         internal['_verifiedNativeReadEntitiesRef'] = seeded;
+        internal['_verifiedRLSCatalogStamp'] = graph.CatalogStamp;
 
         await LocalCacheManager.Instance.Initialize({
             GetItem: async (k: string) => fakeStorage.get(k) ?? null,

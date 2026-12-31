@@ -768,4 +768,139 @@ describe('ComputeRLSCachePosture', () => {
         expect(alicePosture.ProtectedEntities).toContain('MJ: Conversation Artifacts');
         expect(alicePosture.PostureKey).not.toBe(bobPosture.PostureKey);
     });
+
+    it('Review Item 2 (SQL Server): apostrophe in bracket-quoted column alias does not hide SESSION_CONTEXT()', () => {
+        const sql = "SELECT Name AS [Role's Name], CONVERT(nvarchar(100), SESSION_CONTEXT(N'mj.user_id')) AS Me FROM __mj.vwPublicItems";
+        const posture = ComputeRLSCachePosture({
+            Platform: 'sqlserver',
+            Dialect: sqlDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: sqlGraph,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: sql,
+            IsCallerNarrowed: false,
+        });
+        expect(posture.Kind).toBe('per-user');
+    });
+
+    it('Review Item 2 (PostgreSQL): apostrophe in double-quoted column alias does not hide current_setting()', () => {
+        const pgGraph = BuildRLSViewGraph(
+            {
+                Platform: 'postgresql',
+                CatalogStamp: 'pg-stamp-item2',
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwPublicItems', SrcType: 'v', RefSchema: '__mj', RefObject: 'PublicItem', RefType: 'r' },
+                ],
+                Policies: [],
+                Annotations: [],
+            },
+            entities
+        );
+        const sql = `SELECT "Name" AS "Role's Name", current_setting('mj.user_id', true) AS "Me" FROM "__mj"."vwPublicItems"`;
+        const posture = ComputeRLSCachePosture({
+            Platform: 'postgresql',
+            Dialect: pgDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: pgGraph,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: sql,
+            IsCallerNarrowed: false,
+        });
+        expect(posture.Kind).toBe('per-user');
+    });
+
+    it('Review Item 3 (PostgreSQL): unqualified custom function and double-quoted current_setting() fail closed to per-user, while safe built-ins still share', () => {
+        const pgGraph = BuildRLSViewGraph(
+            {
+                Platform: 'postgresql',
+                CatalogStamp: 'pg-stamp-item3',
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwPublicItems', SrcType: 'v', RefSchema: '__mj', RefObject: 'PublicItem', RefType: 'r' },
+                ],
+                Policies: [],
+                Annotations: [],
+            },
+            entities
+        );
+
+        const unqualifiedFn = ComputeRLSCachePosture({
+            Platform: 'postgresql',
+            Dialect: pgDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: pgGraph,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: `SELECT "Name", current_mj_user() AS "Me" FROM "__mj"."vwPublicItems"`,
+            IsCallerNarrowed: false,
+        });
+        expect(unqualifiedFn.Kind).toBe('per-user');
+
+        const quotedBuiltin = ComputeRLSCachePosture({
+            Platform: 'postgresql',
+            Dialect: pgDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: pgGraph,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: `SELECT "Name", "current_setting"('mj.user_id', true) AS "Me" FROM "__mj"."vwPublicItems"`,
+            IsCallerNarrowed: false,
+        });
+        expect(quotedBuiltin.Kind).toBe('per-user');
+
+        const safeBuiltins = ComputeRLSCachePosture({
+            Platform: 'postgresql',
+            Dialect: pgDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: pgGraph,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: `SELECT COUNT(*) AS "Cnt", LOWER(COALESCE("Name", '')) AS "LowerName", CAST("ID" AS VARCHAR(50)) AS "IdStr" FROM "__mj"."vwPublicItems" GROUP BY "Name", "ID"`,
+            IsCallerNarrowed: false,
+        });
+        expect(safeBuiltins.Kind).toBe('nothing-protected');
+    });
+
+    it('Review Item 1 (SQL Server): incomplete policy visibility across unreadable user schemas fails closed to per-user', () => {
+        const incompleteGraph = BuildRLSViewGraph(
+            {
+                Platform: 'sqlserver',
+                CatalogStamp: 'stamp-incomplete-1',
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwPublicItems', SrcType: 'V', RefSchema: '__mj', RefObject: 'PublicItem', RefType: 'U' },
+                ],
+                Policies: [],
+                Annotations: [],
+                ReadableSchemas: ['__mj'],
+                UnreadablePolicySchemas: ['security', 'dbo'],
+            },
+            entities
+        );
+        expect(incompleteGraph.HasIncompletePolicyVisibility).toBe(true);
+        const posture = ComputeRLSCachePosture({
+            Platform: 'sqlserver',
+            Dialect: sqlDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: incompleteGraph,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: 'SELECT ID FROM __mj.vwPublicItems',
+            IsCallerNarrowed: false,
+        });
+        expect(posture.Kind).toBe('per-user');
+        expect(posture.PerUserReason).toBe('incomplete-policy-visibility');
+    });
 });
