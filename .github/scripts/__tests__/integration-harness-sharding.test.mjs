@@ -106,11 +106,10 @@ describe('test-harnesses/integration.mjs — dependency ordering & sharding', ()
         expect(pgJob).toContain('node test-harnesses/integration.mjs --tier live-api');
     });
 
-    it('arms Playwright E2E with E2E_ENABLED=true and a non-vacuity receipt guard in release-test.yml', () => {
+    it('arms Playwright E2E with JSON reporting and a non-vacuity receipt guard in release-test.yml', () => {
         const releaseWorkflow = readFileSync(resolve(REPO_ROOT, '.github/workflows/release-test.yml'), 'utf8');
         const e2eJob = releaseWorkflow.split('\n  e2e:\n')[1].split('\n  citizen-builder-smoke:\n')[0];
 
-        expect(e2eJob).toContain("E2E_ENABLED: 'true'");
         expect(e2eJob).toContain('PLAYWRIGHT_JSON_OUTPUT_NAME: /tmp/playwright-results.json');
         expect(e2eJob).toContain('transaction-group-cache.spec.ts');
         expect(e2eJob).toContain('Verify non-vacuous E2E execution');

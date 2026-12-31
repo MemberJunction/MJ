@@ -693,7 +693,6 @@ jobs:
       # OMNIBAR_DEBT_RULES baselining) stay opt-in until ready to gate.
       - name: Run e2e specs
         env:
-          E2E_ENABLED: 'true'
           PW_BASE_URL: http://localhost:4201
           PW_API_URL: http://localhost:4001
           PW_AUTH_MODE: ${{ steps.prereq.outputs.AUTH_MODE }}

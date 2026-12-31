@@ -559,15 +559,27 @@ function parseArgs(argv) {
     let shard = null;
     for (let i = 2; i < argv.length; i++) {
         const arg = argv[i];
-        if (arg === '--check' && argv[i + 1]) {
+        if (arg === '--check') {
+            if (!argv[i + 1] || argv[i + 1].startsWith('-')) {
+                console.error('[integration-harness] --check requires a check name.');
+                process.exit(2);
+            }
             selected.push(argv[++i]);
         } else if (arg.startsWith('--check=')) {
             selected.push(arg.slice('--check='.length));
-        } else if (arg === '--tier' && argv[i + 1]) {
+        } else if (arg === '--tier') {
+            if (!argv[i + 1] || argv[i + 1].startsWith('-')) {
+                console.error('[integration-harness] --tier requires a tier name (world, db, live-api, all).');
+                process.exit(2);
+            }
             tier = argv[++i];
         } else if (arg.startsWith('--tier=')) {
             tier = arg.slice('--tier='.length);
-        } else if (arg === '--shard' && argv[i + 1]) {
+        } else if (arg === '--shard') {
+            if (!argv[i + 1] || argv[i + 1].startsWith('-')) {
+                console.error('[integration-harness] --shard requires a K/N value (e.g. --shard 1/3).');
+                process.exit(2);
+            }
             shard = ParseShardSpec(argv[++i]);
         } else if (arg.startsWith('--shard=')) {
             shard = ParseShardSpec(arg.slice('--shard='.length));
@@ -583,6 +595,12 @@ function parseArgs(argv) {
 function resolveSelectedNames(selected, tier, shard = null) {
     let rawNames;
     if (selected.length > 0) {
+        for (const name of selected) {
+            if (!CHECK_REGISTRY[name]) {
+                console.error(`[integration-harness] Unknown check '${name}'. Available: ${Object.keys(CHECK_REGISTRY).join(', ')}`);
+                process.exit(2);
+            }
+        }
         rawNames = selected;
     } else if (!tier || tier === 'all') {
         rawNames = Object.keys(CHECK_REGISTRY);
@@ -597,6 +615,10 @@ function resolveSelectedNames(selected, tier, shard = null) {
             .map(([name]) => name);
     }
 
+    // Note: `worldGroup` co-locates checks touching the same domain schema/world on one shard
+    // to prevent cross-shard DDL/fixture contention, while `dependsOn` enforces deterministic
+    // base-slice-first ordering inside full tier runs; each check remains self-contained when
+    // invoked individually via `--check`.
     const ordered = ResolveExecutionOrder(rawNames, CHECK_REGISTRY);
     if (!shard) {
         return ordered;
